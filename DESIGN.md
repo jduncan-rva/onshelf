@@ -34,7 +34,11 @@ Cover images download asynchronously into `<data_dir>/covers/<work_id>.<ext>`, v
 
 ## 5. Idempotent StoryGraph CSV Import
 
-Matches exact StoryGraph headers (`Title`, `Author`, `Contributors`, `ISBN/UID`, `Format`, `Read Status`, `Date Added`, `Last Date Read`, `Dates Read`, `Read Count`, `Moods`, `Pace`, `Star Rating`, `Review`, `Tags`, `Owned?`), strips UTF-8 BOM, splits multi-range `Dates Read` into deterministic `read_runs` (`source='storygraph'`, `source_key`), creates a household `copy` when `Owned?` is truthy only if no imported copy already exists for that work, preserves quarter-star ratings (`0.25`), and queues new works for enrichment.
+Matches exact StoryGraph headers (`Title`, `Authors` (legacy `Author` accepted), `Contributors`, `ISBN/UID`, `Format`, `Read Status`, `Date Added`, `Last Date Read`, `Dates Read`, `Read Count`, `Moods`, `Pace`, `Star Rating`, `Review`, `Tags`, `Owned?`), strips UTF-8 BOM, splits multi-range `Dates Read` into deterministic `read_runs` (`source='storygraph'`, `source_key`), creates a household `copy` when `Owned?` is truthy only if no imported copy already exists for that work, preserves quarter-star ratings (`0.25`), and queues new works for enrichment.
+
+### Export
+
+`GET /api/v1/export/storygraph` (CLI `onshelf export storygraph`) writes a UTF-8 BOM StoryGraph CSV with the real export headers (`Authors`, `Contributors`, ... `Owned?`) so it round-trips through the importer. It is lossy by design: a DNF run with both dates re-imports as finished, and series and copy details are dropped. `GET /api/v1/export/json` (CLI `onshelf export json`) is the lossless format: `{format:"onshelf-backup", version:1, exported_at, user:{id,email,display_name}, works:[WorkDetail]}` including series positions, editions, copies, the caller's `user_book` (with `private_notes`) and all caller runs. Both export only works visible to the caller (household copy, caller `user_books`, or caller `read_runs`) and never other users' personal state, credentials, sessions, or API keys; the CSV never includes `private_notes`. JSON restore is not implemented.
 
 ## 6. REST API & OpenAPI 3.1
 
@@ -42,7 +46,7 @@ Served under `/api/v1/` with session cookie or `Authorization: Bearer onshelf_..
 
 - Auth: `GET /auth/status`, `POST /auth/setup`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/sso/start`, `GET /auth/sso/callback`, `GET /auth/me`, `GET/POST /api-keys`, `DELETE /api-keys/{id}`, `GET/POST /users` (admin).
 - Books: `GET /check`, `GET /lookup`, `GET/POST /works`, `GET/PATCH/DELETE /works/{id}`, `POST /works/{id}/enrich`, `POST /works/{id}/copies`, `PATCH/DELETE /copies/{id}`, `PUT /works/{id}/user-state`, `POST /works/{id}/read-runs`, `PATCH/DELETE /read-runs/{id}`.
-- Browse & Data: `GET /authors`, `GET /genres`, `GET /series`, `GET /series/{id}`, `GET /stats`, `PUT /goals/{year}`, `DELETE /goals/{year}`, `POST /import/storygraph`, `GET /covers/{work_id}`, `GET /health`, `GET /openapi.yaml`. (`GET /works` supports `?genre=` for shared catalog genres alongside `?tag=` for private tags.)
+- Browse & Data: `GET /authors`, `GET /genres`, `GET /series`, `GET /series/{id}`, `GET /stats`, `PUT /goals/{year}`, `DELETE /goals/{year}`, `POST /import/storygraph`, `GET /export/storygraph`, `GET /export/json`, `GET /covers/{work_id}`, `GET /health`, `GET /openapi.yaml`. (`GET /works` supports `?genre=` for shared catalog genres alongside `?tag=` for private tags.)
 
 ## 7. MCP Server (Streamable HTTP)
 

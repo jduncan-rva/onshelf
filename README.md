@@ -16,7 +16,8 @@ One static zero-CGO Go binary serves the JSON REST API, embedded Svelte 5 PWA, S
 - **Idempotent StoryGraph CSV Import:** Exact StoryGraph export headers, multi-range `Dates Read` split into separate `read_runs`, quarter-star ratings preserved, safe re-imports without duplicate copies or runs.
 - **Metadata & Cover Cache:** Open Library → Google Books → optional Hardcover (`read:catalog`) enrichment queue, local cover image caching, and manual field overrides.
 - **Quiet, Attractive Visual Views:** Cover Wall (including **Owned & Unread** physical TBR), Series gap strips (with decimal positions like `0.5` / `2.5`), Author directory, and Time-Series charts (zero gamification, zero social noise).
-- **REST + OpenAPI 3.1, MCP & CLI:** Full API under `/api/v1/` with revocable Bearer API keys (`onshelf_...`), embedded spec at `/api/v1/openapi.yaml`, a built-in MCP server at `/api/v1/mcp` for AI agents (six user-scoped tools), and `onshelf` CLI subcommands (`serve`, `check`, `import storygraph`, `user create`, `version`).
+- **Library Export:** Download a StoryGraph-shaped CSV (lossy, re-importable, no private notes) or a lossless versioned JSON backup (includes your private notes; no credentials) from the Import view, the REST API, or the CLI. Only works visible to you are exported.
+- **REST + OpenAPI 3.1, MCP & CLI:** Full API under `/api/v1/` with revocable Bearer API keys (`onshelf_...`), embedded spec at `/api/v1/openapi.yaml`, a built-in MCP server at `/api/v1/mcp` for AI agents (six user-scoped tools), and `onshelf` CLI subcommands (`serve`, `check`, `import storygraph`, `export storygraph|json`, `user create`, `version`).
 - **Dual-theme Editorial Brand:** **Bookcloth Pine** & **Gilded Brass** on **Rag Paper** (Light) / **Midnight Cloth** (Dark), bundled variable fonts (`Figtree`, `Literata`, `JetBrains Mono`) — zero external font CDNs.
 
 ## Quickstart
@@ -192,6 +193,8 @@ Each household member can link a personal Audiobookshelf account over the authen
 
 - `GET /api/v1/audiobookshelf` — inspect `{linked, server_url, allowed_server_urls, last_sync_at, last_error}`
 - `PUT /api/v1/audiobookshelf` — save `{"server_url": "...", "token": "..."}` (encrypted at rest, never echoed back; resets sync status when credentials change)
+- `GET /api/v1/export/storygraph` — StoryGraph CSV download (`onshelf-storygraph-YYYY-MM-DD.csv`)
+- `GET /api/v1/export/json` — JSON backup download (`onshelf-backup-YYYY-MM-DD.json`); CLI: `onshelf export storygraph|json --user <email> [--output path]`
 - `POST /api/v1/audiobookshelf/test` — probe `GET /api/me` with no request body and without importing
 - `POST /api/v1/audiobookshelf/sync` — run an immediate sync pass with no request body
 - `DELETE /api/v1/audiobookshelf` — delete stored credentials while retaining already-imported works and audiobook `read_runs`

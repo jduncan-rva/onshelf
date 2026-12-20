@@ -94,6 +94,8 @@ func (s *Server) routes() {
 	m.HandleFunc("PATCH /api/v1/read-runs/{id}", s.requireAuth(s.handleUpdateReadRun))
 	m.HandleFunc("DELETE /api/v1/read-runs/{id}", s.requireAuth(s.handleDeleteReadRun))
 
+	m.HandleFunc("GET /api/v1/export/storygraph", s.requireAuth(s.handleExportStoryGraph))
+	m.HandleFunc("GET /api/v1/export/json", s.requireAuth(s.handleExportJSON))
 	m.HandleFunc("GET /api/v1/authors", s.requireAuth(s.handleListAuthors))
 	m.HandleFunc("GET /api/v1/genres", s.requireAuth(s.handleListGenres))
 	m.HandleFunc("GET /api/v1/series", s.requireAuth(s.handleListSeries))
