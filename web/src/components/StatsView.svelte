@@ -132,7 +132,7 @@
     <div class="grid grid-cols-2 gap-4 lg:grid-cols-5">
       {#each [
         { label: 'Owned works', value: stats.summary.owned_works, sub: `${stats.summary.owned_copies} total copies` },
-        { label: 'Owned & Unread', value: stats.summary.owned_unread, sub: 'physical TBR' },
+        { label: 'Owned & Unread', value: stats.summary.owned_unread, sub: 'household works unread by you' },
         { label: `Read in ${stats.year}`, value: stats.summary.read_this_year, sub: `${stats.summary.pages_this_year.toLocaleString()} pages` },
         { label: 'Total read runs', value: stats.summary.read_runs_total, sub: `${stats.summary.read_works} unique works` },
         { label: 'Average rating', value: stats.summary.average_rating ? `★ ${stats.summary.average_rating.toFixed(2)}` : '—', sub: 'quarter-star scale' }
@@ -204,14 +204,14 @@
           <div class="max-w-prose">
             <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Unread backlog</h2>
             <p class="mt-1 text-xs" style="color: var(--ink-muted);">
-              Today's counts — not tied to {stats.year}. Ownership history isn't tracked, so this compares works you currently own unread with books marked TBR that you don't own.
+              Today's counts — not tied to {stats.year}. Ownership history isn't tracked. “Owned &amp; unread” counts household works you haven't marked reading, read, or DNF (none or TBR); “Wanted, not owned” counts your TBR works with no household copy.
             </p>
           </div>
           <dl class="flex flex-wrap gap-x-8 gap-y-3">
             <div>
               <dt class="flex items-center gap-1.5 text-xs" style="color: var(--ink-muted);">
                 <span class="inline-block h-2 w-2 rounded-full" style="background-color: var(--pine);" aria-hidden="true"></span>
-                Owned &amp; unread
+                Household owned, unread by you
               </dt>
               <dd class="font-mono-meta mt-1 text-2xl font-semibold tabular-nums" style="color: var(--ink);">
                 {backlog.ownedUnread}
@@ -223,7 +223,7 @@
             <div>
               <dt class="flex items-center gap-1.5 text-xs" style="color: var(--ink-muted);">
                 <span class="inline-block h-2 w-2 rounded-full" style="background-color: var(--brass);" aria-hidden="true"></span>
-                Wanted, not owned (TBR)
+                Your TBR, no household copy
               </dt>
               <dd class="font-mono-meta mt-1 text-2xl font-semibold tabular-nums" style="color: var(--ink);">
                 {backlog.unownedTbr}
@@ -242,7 +242,7 @@
               class="flex h-2.5 w-full overflow-hidden rounded-full"
               style="background-color: var(--panel);"
               role="img"
-              aria-label="Owned & unread {backlog.ownedUnread} ({backlog.ownedPct}%), Wanted, not owned (TBR) {backlog.unownedTbr} ({backlog.unownedPct}%)"
+              aria-label="Household owned, unread by you {backlog.ownedUnread} ({backlog.ownedPct}%), Your TBR, no household copy {backlog.unownedTbr} ({backlog.unownedPct}%)"
             >
               {#if backlog.ownedUnread > 0}
                 <div
