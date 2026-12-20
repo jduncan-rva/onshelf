@@ -296,3 +296,106 @@ func TestMigration005UpNext(t *testing.T) {
 		t.Fatalf("foreign key violation: %v", rows.Err())
 	}
 }
+
+func TestMigration006GoodreadsReadRuns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "pre006.db")
+	raw, err := sql.Open("sqlite", sqliteDSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = raw.Close() })
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations(name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := migrationsFS.ReadDir("migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if name := entry.Name(); name < "006" {
+			script, err := migrationsFS.ReadFile("migrations/" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := applyMigration(ctx, raw, name, script); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := raw.Exec(`
+ INSERT INTO users(id,email,display_name,password_hash,role,created_at,updated_at) VALUES ('u','u@example.test','U','h','admin',1,1),('v','v@example.test','V','h','member',1,1);
+ INSERT INTO works(id,title,sort_title,normalized_key,created_at,updated_at) VALUES ('w','W','w','w',1,1);
+ INSERT INTO editions(id,work_id,created_at) VALUES ('e','w',1);
+ INSERT INTO read_runs(id,user_id,work_id,edition_id,format,status,started_at,finished_at,pages_read,duration_seconds,source,source_key,created_at) VALUES
+  ('r1','u','w','e','hardcover','finished','2024-01-01','2024-01-09',300,NULL,'storygraph','sk',5),
+  ('r2','u','w',NULL,'audiobook','reading','2024-02-01','',NULL,60,'audiobookshelf','abs',6),
+  ('r3','v','w',NULL,'','dnf','','',NULL,NULL,'manual','',7);
+ `); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO read_runs(id,user_id,work_id,source,created_at) VALUES ('x','u','w','goodreads',1)`); err == nil {
+		t.Fatal("pre-006 schema accepted goodreads source")
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	var got string
+	if err := conn.QueryRow(`SELECT group_concat(id||':'||user_id||':'||COALESCE(edition_id,'-')||':'||format||':'||status||':'||started_at||':'||finished_at||':'||
+		COALESCE(pages_read,'-')||':'||COALESCE(duration_seconds,'-')||':'||source||':'||source_key||':'||created_at, ' ') FROM (SELECT * FROM read_runs ORDER BY id)`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	want := "r1:u:e:hardcover:finished:2024-01-01:2024-01-09:300:-:storygraph:sk:5 r2:u:-:audiobook:reading:2024-02-01::-:60:audiobookshelf:abs:6 r3:v:-::dnf:::-:-:manual::7"
+	if got != want {
+		t.Fatalf("migrated rows = %q\nwant %q", got, want)
+	}
+	var indexes int
+	if err := conn.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND tbl_name='read_runs' AND name IN
+		('idx_read_runs_user_work','idx_read_runs_user_finished','idx_read_runs_source_key')`).Scan(&indexes); err != nil || indexes != 3 {
+		t.Fatalf("indexes = %d, err=%v", indexes, err)
+	}
+	for _, tc := range []struct {
+		query string
+		ok    bool
+	}{
+		{`INSERT INTO read_runs(id,user_id,work_id,source,source_key,created_at) VALUES ('g','u','w','goodreads','sk',1)`, true},
+		{`INSERT INTO read_runs(id,user_id,work_id,source,source_key,created_at) VALUES ('g2','v','w','goodreads','sk',1)`, true},
+		{`INSERT INTO read_runs(id,user_id,work_id,source,source_key,created_at) VALUES ('d','u','w','goodreads','sk',1)`, false},
+		{`INSERT INTO read_runs(id,user_id,work_id,source,created_at) VALUES ('b','u','w','bogus',1)`, false},
+		{`INSERT INTO read_runs(id,user_id,work_id,status,created_at) VALUES ('s','u','w','paused',1)`, false},
+		{`INSERT INTO read_runs(id,user_id,work_id,created_at) VALUES ('f','missing','w',1)`, false},
+	} {
+		if _, err := conn.Exec(tc.query); (err == nil) != tc.ok {
+			t.Fatalf("%s: err=%v, want success=%v", tc.query, err, tc.ok)
+		}
+	}
+	if _, err := conn.Exec(`DELETE FROM editions WHERE id='e'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRow(`SELECT COALESCE(edition_id,'null') FROM read_runs WHERE id='r1'`).Scan(&got); err != nil || got != "null" {
+		t.Fatalf("edition FK set null = %q, err=%v", got, err)
+	}
+	if _, err := conn.Exec(`DELETE FROM users WHERE id='u'`); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := conn.QueryRow(`SELECT COUNT(*) FROM read_runs`).Scan(&left); err != nil || left != 2 {
+		t.Fatalf("runs after user cascade = %d, err=%v", left, err)
+	}
+	rows, err := conn.Query(`PRAGMA foreign_key_check`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if rows.Next() || rows.Err() != nil {
+		t.Fatalf("foreign key violation: %v", rows.Err())
+	}
+}

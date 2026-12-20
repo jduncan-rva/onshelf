@@ -1,0 +1,278 @@
+package importer
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/csv"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/jduncan-rva/onshelf/internal/library"
+)
+
+type Summary struct {
+	RowsProcessed int      `json:"rows_processed"`
+	WorksCreated  int      `json:"works_created"`
+	WorksUpdated  int      `json:"works_updated"`
+	CopiesAdded   int      `json:"copies_added"`
+	ReadRunsAdded int      `json:"read_runs_added"`
+	Skipped       int      `json:"skipped"`
+	Errors        []string `json:"errors,omitempty"`
+}
+
+const MaxCSVBytes = 25 << 20
+
+var ErrCSVTooLarge = errors.New("CSV exceeds 25 MiB limit")
+
+// csvSource holds the format-specific parts of an import; everything after
+// interpret is shared, normalized persistence.
+type csvSource struct {
+	name      string   // read run and copy source
+	label     string   // human name for errors
+	required  []string // canonical header names
+	header    func(string) string
+	interpret func(get func(string) string) importRow
+}
+
+// importRow is one normalized CSV row.
+type importRow struct {
+	work       library.CreateWorkInput
+	state      library.UserStateInput
+	ownedMin   int    // household quantity the row reports owning
+	acquiredAt string // for a newly added copy
+	runs       []parsedRun
+	runsErr    error // reported instead of expanding runs
+}
+
+type parsedRun struct {
+	started  string
+	finished string
+	status   string
+	ordinal  int // >0 for deterministic undated runs
+}
+
+func importCSV(ctx context.Context, store *library.Store, userID string, r io.Reader, src csvSource) (*Summary, error) {
+	cr, col, err := readCSV(r, src)
+	if err != nil {
+		return nil, err
+	}
+	sum := &Summary{}
+	for rowNum := 2; ; rowNum++ {
+		row, err := cr.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			sum.Errors = append(sum.Errors, fmt.Sprintf("row %d: %v", rowNum, err))
+			sum.Skipped++
+			continue
+		}
+		in := src.interpret(func(name string) string {
+			idx, ok := col[src.header(name)]
+			if !ok || idx >= len(row) {
+				return ""
+			}
+			return strings.TrimSpace(row[idx])
+		})
+		if in.work.Title == "" {
+			sum.Skipped++
+			continue
+		}
+		sum.RowsProcessed++
+		persistRow(ctx, store, userID, rowNum, src.name, in, sum)
+	}
+	return sum, nil
+}
+
+func readCSV(r io.Reader, src csvSource) (*csv.Reader, map[string]int, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, MaxCSVBytes+1))
+	if err != nil {
+		return nil, nil, fmt.Errorf("read csv: %w", err)
+	}
+	if len(raw) > MaxCSVBytes {
+		return nil, nil, ErrCSVTooLarge
+	}
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	cr := csv.NewReader(bytes.NewReader(raw))
+	cr.FieldsPerRecord = -1
+	cr.LazyQuotes = true
+	headers, err := cr.Read()
+	if err != nil {
+		return nil, nil, fmt.Errorf("read csv header: %w", err)
+	}
+	col := make(map[string]int, len(headers))
+	for i, h := range headers {
+		col[src.header(h)] = i
+	}
+	for _, name := range src.required {
+		if _, ok := col[src.header(name)]; !ok {
+			return nil, nil, fmt.Errorf("missing required '%s' column in %s CSV", name, src.label)
+		}
+	}
+	return cr, col, nil
+}
+
+func persistRow(ctx context.Context, store *library.Store, userID string, rowNum int, source string, in importRow, sum *Summary) {
+	report := func(effect string, err error) {
+		sum.Errors = append(sum.Errors, fmt.Sprintf("row %d (%s) %s: %v", rowNum, in.work.Title, effect, err))
+	}
+	workID, created, err := store.CommitWork(ctx, userID, in.work)
+	if err != nil {
+		report("create work", err)
+		sum.Skipped++
+		return
+	}
+	if created {
+		sum.WorksCreated++
+	} else {
+		sum.WorksUpdated++
+	}
+	if _, err := store.UpsertUserState(ctx, userID, workID, in.state); err != nil {
+		report("user state", err)
+	}
+	if in.ownedMin == 0 && len(in.runs) == 0 && in.runsErr == nil {
+		return
+	}
+	detail, err := store.GetWork(ctx, userID, workID)
+	if err != nil {
+		report("load work details", err)
+		return
+	}
+	if have := householdQuantity(detail.Copies); have < in.ownedMin {
+		if err := addImportedCopy(ctx, store, userID, detail, source, in, in.ownedMin-have); err != nil {
+			report("copy", err)
+		} else {
+			sum.CopiesAdded++
+		}
+	}
+	if in.runsErr != nil {
+		report("read run", in.runsErr)
+	}
+	addImportedRuns(ctx, store, userID, detail, source, in, sum, report)
+}
+
+func householdQuantity(copies []library.Copy) int {
+	total := 0
+	for _, c := range copies {
+		total += c.Quantity
+	}
+	return total
+}
+
+// addImportedCopy tops household ownership up to the reported minimum with a
+// single quantity-bearing copy; existing copies are never changed.
+func addImportedCopy(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, source string, in importRow, quantity int) error {
+	format := in.work.Format
+	if format == "unknown" || format == "ebook" || format == "audiobook" {
+		format = "paperback"
+	}
+	editionID := ""
+	if len(detail.Editions) > 0 {
+		editionID = detail.Editions[0].ID
+	}
+	_, err := store.AddCopy(ctx, userID, detail.ID, library.CopyInput{
+		EditionID: editionID, Format: format, Quantity: quantity, AcquiredAt: in.acquiredAt, Source: source,
+	})
+	return err
+}
+
+func addImportedRuns(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, source string, in importRow, sum *Summary, report func(string, error)) {
+	existingKeys := make(map[string]bool)
+	for _, er := range detail.ReadRuns {
+		if er.Source == source && er.SourceKey != "" {
+			existingKeys[er.SourceKey] = true
+		}
+	}
+	for _, rr := range in.runs {
+		sk := runSourceKey(detail.ID, rr)
+		if existingKeys[sk] {
+			continue
+		}
+		_, err := store.AddReadRun(ctx, userID, detail.ID, library.ReadRunInput{
+			Format: in.work.Format, Status: rr.status, StartedAt: rr.started,
+			FinishedAt: rr.finished, Source: source, SourceKey: sk,
+		})
+		if err != nil {
+			report("read run", err)
+			continue
+		}
+		existingKeys[sk] = true
+		sum.ReadRunsAdded++
+	}
+}
+
+func runSourceKey(workID string, rr parsedRun) string {
+	if rr.ordinal > 0 {
+		return makeSourceKey(workID, "undated", strconv.Itoa(rr.ordinal), rr.status)
+	}
+	return makeSourceKey(workID, rr.started, rr.finished, rr.status)
+}
+
+func makeSourceKey(workID, started, finished, status string) string {
+	sum := sha256.Sum256([]byte(workID + "|" + started + "|" + finished + "|" + status))
+	return hex.EncodeToString(sum[:12])
+}
+
+func normalizeDate(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "/", "-")
+	parts := strings.Split(s, "-")
+	if len(parts) == 3 && len(parts[0]) == 4 {
+		m := parts[1]
+		d := parts[2]
+		if len(m) == 1 {
+			m = "0" + m
+		}
+		if len(d) == 1 {
+			d = "0" + d
+		}
+		return parts[0] + "-" + m + "-" + d
+	}
+	if len(s) >= 10 && s[4] == '-' && s[7] == '-' {
+		return s[:10]
+	}
+	return ""
+}
+
+func parseQuarterStar(raw string) *float64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || v <= 0 {
+		return nil
+	}
+	// Snap cleanly to nearest 0.25 step within [0.25, 5.0].
+	q := math.Round(v*4) / 4
+	if q < 0.25 {
+		q = 0.25
+	}
+	if q > 5.0 {
+		q = 5.0
+	}
+	return &q
+}
+
+func splitList(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return []string{}
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}

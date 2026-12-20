@@ -64,6 +64,9 @@ type CreateWorkInput struct {
 	Rating             *float64 `json:"rating"`
 	Tags               []string `json:"tags"`
 	EnrichmentStatus   string   `json:"enrichment_status"`
+	// Importer-only knobs, not part of the REST create contract.
+	EditionPublishedYear *int `json:"-"` // edition year when distinct from the work's first year
+	FillMissing          bool `json:"-"` // seed empty, unlocked catalog fields on a matched work
 }
 
 type UpdateWorkInput struct {
@@ -129,6 +132,15 @@ func validateRunStatus(s string) bool {
 		return true
 	}
 	return false
+}
+
+// normalizeRunSource maps unknown sources to manual, which updates reader status.
+func normalizeRunSource(raw string) string {
+	switch source := strings.TrimSpace(raw); source {
+	case "storygraph", "goodreads", "audiobookshelf":
+		return source
+	}
+	return "manual"
 }
 
 func validateRating(r *float64) error {
@@ -659,13 +671,7 @@ func (s *Store) AddReadRun(ctx context.Context, userID, workID string, in ReadRu
 	if !validateRunStatus(status) {
 		return nil, fmt.Errorf("%w: invalid run status %q", ErrInvalidInput, status)
 	}
-	source := strings.TrimSpace(in.Source)
-	if source == "" {
-		source = "manual"
-	}
-	if source != "manual" && source != "storygraph" && source != "audiobookshelf" {
-		source = "manual"
-	}
+	source := normalizeRunSource(in.Source)
 	var edNull sql.NullString
 	if strings.TrimSpace(in.EditionID) != "" {
 		edNull = sql.NullString{String: strings.TrimSpace(in.EditionID), Valid: true}

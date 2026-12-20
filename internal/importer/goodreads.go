@@ -1,0 +1,162 @@
+package importer
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/jduncan-rva/onshelf/internal/library"
+)
+
+// maxReadCount bounds undated run expansion from a single row.
+const maxReadCount = 100
+
+var goodreads = csvSource{
+	name: "goodreads", label: "Goodreads", required: []string{"Title", "Author", "Exclusive Shelf"},
+	header: func(h string) string { return strings.ToLower(strings.TrimSpace(h)) }, interpret: interpretGoodreadsRow,
+}
+
+var (
+	htmlBreakRe = regexp.MustCompile(`(?i)<br\s*/?>`)
+	labelRe     = regexp.MustCompile(`[^a-z]+`)
+)
+
+// ImportGoodreadsCSV imports a standard Goodreads library export for userID.
+func ImportGoodreadsCSV(ctx context.Context, store *library.Store, userID string, r io.Reader) (*Summary, error) {
+	return importCSV(ctx, store, userID, r, goodreads)
+}
+
+func interpretGoodreadsRow(get func(string) string) importRow {
+	shelves := splitList(get("Bookshelves"))
+	status := goodreadsStatus(get("Exclusive Shelf"), shelves)
+	rating := parseQuarterStar(get("My Rating"))
+	tags := make([]string, 0, len(shelves))
+	for _, shelf := range shelves {
+		if s := strings.ToLower(shelf); s != "read" && s != "currently-reading" && s != "to-read" {
+			tags = append(tags, shelf)
+		}
+	}
+	editionYear := positiveInt(get("Year Published"))
+	workYear := positiveInt(get("Original Publication Year"))
+	if workYear == nil {
+		workYear = editionYear
+	}
+	in := importRow{
+		work: library.CreateWorkInput{
+			Title: get("Title"), Authors: goodreadsAuthors(get("Author"), get("Additional Authors")),
+			ISBN: goodreadsISBN(get("ISBN13"), get("ISBN")), Format: library.NormalizeFormat(get("Binding")),
+			Publisher: get("Publisher"), PageCount: positiveInt(get("Number of Pages")),
+			FirstPublishedYear: workYear, EditionPublishedYear: editionYear, FillMissing: true,
+			Status: status, Rating: rating, Tags: tags, EnrichmentStatus: "pending",
+		},
+		state:      library.UserStateInput{Rating: rating, Tags: tags},
+		acquiredAt: normalizeDate(get("Original Purchase Date")),
+	}
+	if status != "none" {
+		in.state.Status = &status // an unrecognized custom shelf keeps the current status
+	}
+	if owned := positiveInt(get("Owned Copies")); owned != nil {
+		in.ownedMin = *owned
+	}
+	if review := plainText(get("My Review")); review != "" {
+		in.state.Review = &review
+	}
+	if notes := plainText(get("Private Notes")); notes != "" {
+		in.state.PrivateNotes = &notes
+	}
+	if dateAdded := normalizeDate(get("Date Added")); dateAdded != "" {
+		in.state.DateAdded = &dateAdded
+	}
+	in.runs, in.runsErr = goodreadsRuns(normalizeDate(get("Date Read")), get("Read Count"))
+	return in
+}
+
+// goodreadsRuns returns a dated finished run for Date Read plus deterministic
+// undated finished runs so the total reaches Read Count. Dates are never invented.
+func goodreadsRuns(dateRead, rawCount string) ([]parsedRun, error) {
+	var runs []parsedRun
+	if dateRead != "" {
+		runs = append(runs, parsedRun{finished: dateRead, status: "finished"})
+	}
+	count := 0
+	if n := positiveInt(rawCount); n != nil {
+		count = *n
+	}
+	if count > maxReadCount {
+		return runs, fmt.Errorf("read count %d exceeds limit of %d", count, maxReadCount)
+	}
+	for ordinal := 1; len(runs) < count; ordinal++ {
+		runs = append(runs, parsedRun{status: "finished", ordinal: ordinal})
+	}
+	return runs, nil
+}
+
+func goodreadsStatus(exclusive string, shelves []string) string {
+	if isDNFLabel(exclusive) {
+		return "dnf"
+	}
+	for _, shelf := range shelves {
+		if isDNFLabel(shelf) {
+			return "dnf"
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(exclusive)) {
+	case "read":
+		return "read"
+	case "currently-reading":
+		return "reading"
+	case "to-read":
+		return "tbr"
+	}
+	return "none"
+}
+
+func isDNFLabel(raw string) bool {
+	switch labelRe.ReplaceAllString(strings.ToLower(raw), "") {
+	case "dnf", "didnotfinish", "didntfinish", "abandoned":
+		return true
+	}
+	return false
+}
+
+// goodreadsISBN strips Excel ="..." wrappers and prefers a valid ISBN13.
+func goodreadsISBN(candidates ...string) string {
+	for _, raw := range candidates {
+		raw = strings.Trim(strings.TrimPrefix(strings.TrimSpace(raw), "="), `"`)
+		if i10, i13, ok := library.NormalizeISBN(raw); ok {
+			if i13 != "" {
+				return i13
+			}
+			return i10
+		}
+	}
+	return ""
+}
+
+func goodreadsAuthors(primary, additional string) []string {
+	authors := []string{}
+	if primary != "" {
+		authors = append(authors, primary)
+	}
+	for _, name := range splitList(additional) {
+		if !strings.EqualFold(name, primary) {
+			authors = append(authors, name)
+		}
+	}
+	return authors
+}
+
+func plainText(raw string) string {
+	return strings.TrimSpace(htmlBreakRe.ReplaceAllString(raw, "\n"))
+}
+
+func positiveInt(raw string) *int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n <= 0 {
+		return nil
+	}
+	return &n
+}
