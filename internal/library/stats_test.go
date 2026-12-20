@@ -552,3 +552,76 @@ func TestStatsDNFSummary(t *testing.T) {
 		t.Fatalf("empty user: %+v", stats.DNFSummary)
 	}
 }
+
+func TestStatsUnownedTBR(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "stats.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	users := auth.NewStore(conn)
+	user, err := users.SetupAdmin(ctx, "one@example.test", "One", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := users.CreateUser(ctx, "two@example.test", "Two", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(conn, filepath.Join(dir, "covers"))
+	newWork := func(title string) string {
+		t.Helper()
+		w, err := store.CreateWork(ctx, user.ID, CreateWorkInput{Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w.ID
+	}
+	setStatus := func(userID, workID, status string) {
+		t.Helper()
+		if _, err := store.UpsertUserState(ctx, userID, workID, UserStateInput{Status: &status}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ownedTBR, ownedNone := newWork("Owned TBR"), newWork("Owned none")
+	unownedTBR, unownedReading := newWork("Unowned TBR"), newWork("Unowned reading")
+	unownedRead, unownedDNF := newWork("Unowned read"), newWork("Unowned DNF")
+	otherTBR := newWork("Other TBR")
+	for _, w := range []string{ownedTBR, ownedNone} {
+		if _, err := store.AddCopy(ctx, user.ID, w, CopyInput{Quantity: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setStatus(user.ID, ownedTBR, "tbr")
+	setStatus(user.ID, unownedTBR, "tbr")
+	setStatus(user.ID, unownedReading, "reading")
+	setStatus(user.ID, unownedRead, "read")
+	setStatus(user.ID, unownedDNF, "dnf")
+	setStatus(other.ID, otherTBR, "tbr")
+
+	current, err := store.Stats(ctx, user.ID, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Summary.UnownedTBR != 1 || current.Summary.OwnedUnread != 2 {
+		t.Fatalf("caller 2026: unowned_tbr=%d owned_unread=%d", current.Summary.UnownedTBR, current.Summary.OwnedUnread)
+	}
+	// Snapshot values ignore the selected year.
+	past, err := store.Stats(ctx, user.ID, "2019")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if past.Summary.UnownedTBR != current.Summary.UnownedTBR || past.Summary.OwnedUnread != current.Summary.OwnedUnread {
+		t.Fatalf("year-independent: 2019 %+v vs 2026 %+v", past.Summary, current.Summary)
+	}
+	otherStats, err := store.Stats(ctx, other.ID, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if otherStats.Summary.UnownedTBR != 1 {
+		t.Fatalf("other user unowned_tbr=%d", otherStats.Summary.UnownedTBR)
+	}
+}

@@ -33,6 +33,7 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 	for _, load := range []func() error{
 		func() error { return s.statsSummary(ctx, userID, &resp.Summary) },
 		func() error { return s.statsListeningTotal(ctx, userID, &resp.Summary) },
+		func() error { return s.statsUnownedTBR(ctx, userID, &resp.Summary) },
 		func() error { return s.statsMonthlyFinished(ctx, userID, resp) },
 		func() error { return s.statsMonthlyAdded(ctx, userID, resp) },
 		func() error { return s.statsYearly(ctx, userID, resp) },
@@ -64,6 +65,11 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 
 func (s *Store) statsListeningTotal(ctx context.Context, userID string, summary *StatsSummary) error {
 	return s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(`+statsListening+`), 0) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished'`, userID).Scan(&summary.ListeningSecondsTotal)
+}
+
+// statsUnownedTBR counts the caller's tbr works that have no household copy; a current snapshot independent of year.
+func (s *Store) statsUnownedTBR(ctx context.Context, userID string, summary *StatsSummary) error {
+	return s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_books ub WHERE ub.user_id = ? AND ub.status = 'tbr' AND NOT EXISTS (SELECT 1 FROM copies c WHERE c.work_id = ub.work_id)`, userID).Scan(&summary.UnownedTBR)
 }
 
 func (s *Store) statsMonthlyFinished(ctx context.Context, userID string, resp *StatsResponse) error {
