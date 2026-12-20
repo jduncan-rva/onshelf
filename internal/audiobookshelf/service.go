@@ -2,13 +2,10 @@ package audiobookshelf
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
-	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -433,7 +430,8 @@ func (s *Service) syncSnapshot(syncCtx context.Context, userID, canonicalURL, to
 		return false, err
 	}
 	upstreamUserID := strings.TrimSpace(me.ID)
-	pending, persisted, err := s.syncExistingRuns(syncCtx, userID, canonicalURL, upstreamUserID, me.MediaProgress, snapshots)
+	deduped := dedupeEligibleProgress(canonicalURL, upstreamUserID, me.MediaProgress)
+	pending, persisted, err := s.syncExistingRuns(syncCtx, userID, deduped, snapshots)
 	if err != nil {
 		return persisted, err
 	}
@@ -443,32 +441,28 @@ func (s *Service) syncSnapshot(syncCtx context.Context, userID, canonicalURL, to
 
 func (s *Service) syncExistingRuns(
 	syncCtx context.Context,
-	userID, canonicalURL, upstreamUserID string,
-	entries []ProgressEntry,
+	userID string,
+	entries []keyedProgress,
 	snapshots map[string]library.AudiobookRunSnapshot,
-) ([]ProgressEntry, bool, error) {
-	pending := make([]ProgressEntry, 0, len(entries))
+) ([]keyedProgress, bool, error) {
+	pending := make([]keyedProgress, 0, len(entries))
 	persisted := false
-	for _, p := range entries {
-		if !isEligibleProgress(p) {
-			continue
-		}
+	for _, kp := range entries {
 		if err := syncCtx.Err(); err != nil {
 			return nil, persisted, err
 		}
-		sourceKey := DeriveSourceKey(canonicalURL, upstreamUserID, strings.TrimSpace(p.LibraryItemID))
-		existing, ok := snapshots[sourceKey]
+		existing, ok := snapshots[kp.sourceKey]
 		if !ok {
-			pending = append(pending, p)
+			pending = append(pending, kp)
 			continue
 		}
-		updated, found, err := s.updateExistingRun(syncCtx, userID, sourceKey, p, existing, snapshots)
+		updated, found, err := s.updateExistingRun(syncCtx, userID, kp.sourceKey, kp.entry, existing, snapshots)
 		if err != nil {
 			return nil, persisted, err
 		}
 		if !found {
-			delete(snapshots, sourceKey)
-			pending = append(pending, p)
+			delete(snapshots, kp.sourceKey)
+			pending = append(pending, kp)
 			continue
 		}
 		persisted = persisted || updated
@@ -510,23 +504,22 @@ func (s *Service) updateExistingRun(
 func (s *Service) syncUnimportedRuns(
 	syncCtx context.Context,
 	userID, canonicalURL, token, upstreamUserID string,
-	pending []ProgressEntry,
+	pending []keyedProgress,
 	snapshots map[string]library.AudiobookRunSnapshot,
 ) (bool, error) {
 	sort.SliceStable(pending, func(i, j int) bool {
-		return progressSortTimestamp(pending[i]) > progressSortTimestamp(pending[j])
+		return progressSortTimestamp(pending[i].entry) > progressSortTimestamp(pending[j].entry)
 	})
 	persisted := false
-	for _, p := range pending {
-		itemID := strings.TrimSpace(p.LibraryItemID)
-		sourceKey := DeriveSourceKey(canonicalURL, upstreamUserID, itemID)
-		if _, exists := snapshots[sourceKey]; exists {
+	for _, kp := range pending {
+		if _, exists := snapshots[kp.sourceKey]; exists {
 			continue
 		}
 		if err := syncCtx.Err(); err != nil {
 			return persisted, err
 		}
-		added, err := s.fetchAndUpsertRun(syncCtx, userID, canonicalURL, token, upstreamUserID, itemID, sourceKey, p, snapshots)
+		itemID := strings.TrimSpace(kp.entry.LibraryItemID)
+		added, err := s.fetchAndUpsertRun(syncCtx, userID, canonicalURL, token, upstreamUserID, itemID, kp.sourceKey, kp.entry, snapshots)
 		if err != nil {
 			return persisted, err
 		}
@@ -573,125 +566,4 @@ func classifySyncErr(syncCtx context.Context, err error) error {
 		return &UpstreamError{Message: "audiobookshelf sync timed out"}
 	}
 	return err
-}
-
-func progressStatusAndDates(p ProgressEntry) (status, startedAt, finishedAt string) {
-	status = "reading"
-	startedAt = formatUnixMilliUTC(p.StartedAt)
-	if p.IsFinished {
-		status = "finished"
-		finishedAt = formatUnixMilliUTC(p.FinishedAt)
-	}
-	return status, startedAt, finishedAt
-}
-
-func progressSortTimestamp(p ProgressEntry) int64 {
-	var ts int64
-	for _, m := range []*unixMilli{p.LastUpdate, p.FinishedAt, p.StartedAt} {
-		if m != nil && int64(*m) > ts {
-			ts = int64(*m)
-		}
-	}
-	return ts
-}
-
-func nextDurationSeconds(existing *int, progressDuration float64) *int {
-	if existing != nil {
-		return existing
-	}
-	return roundDurationSeconds(0, progressDuration)
-}
-
-func sameDurationSeconds(a, b *int) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}
-
-func snapshotMatches(existing library.AudiobookRunSnapshot, status, startedAt, finishedAt string, dur *int) bool {
-	return existing.Status == status &&
-		existing.StartedAt == startedAt &&
-		existing.FinishedAt == finishedAt &&
-		sameDurationSeconds(existing.DurationSeconds, dur)
-}
-
-func isEligibleProgress(p ProgressEntry) bool {
-	if strings.TrimSpace(p.LibraryItemID) == "" {
-		return false
-	}
-	if strings.TrimSpace(p.EpisodeID) != "" {
-		return false
-	}
-	if mt := strings.TrimSpace(p.MediaItemType); mt != "" && !strings.EqualFold(mt, "book") {
-		return false
-	}
-	return p.IsFinished || p.Progress > 0 || p.CurrentTime > 0
-}
-
-func buildAudiobookRunInput(canonicalURL, upstreamUserID string, p ProgressEntry, item *ItemResponse) (library.AudiobookRunInput, bool, error) {
-	if !strings.EqualFold(strings.TrimSpace(item.MediaType), "book") {
-		return library.AudiobookRunInput{}, false, nil
-	}
-	if item.IsEbookOnly(p) {
-		return library.AudiobookRunInput{}, false, nil
-	}
-	title := strings.TrimSpace(item.Media.Metadata.Title)
-	if title == "" {
-		return library.AudiobookRunInput{}, false, &UpstreamError{Message: "audiobookshelf item response missing title"}
-	}
-	status, startedAt, finishedAt := progressStatusAndDates(p)
-	return library.AudiobookRunInput{
-		Title:           title,
-		Author:          item.PrimaryAuthor(),
-		ISBN:            strings.TrimSpace(item.Media.Metadata.ISBN),
-		ASIN:            strings.TrimSpace(item.Media.Metadata.ASIN),
-		SourceKey:       DeriveSourceKey(canonicalURL, upstreamUserID, strings.TrimSpace(p.LibraryItemID)),
-		StartedAt:       startedAt,
-		FinishedAt:      finishedAt,
-		Status:          status,
-		DurationSeconds: roundDurationSeconds(item.Media.Duration, p.Duration),
-	}, true, nil
-}
-
-func roundDurationSeconds(itemDuration, progressDuration float64) *int {
-	dur := itemDuration
-	if dur <= 0 {
-		dur = progressDuration
-	}
-	if dur <= 0 {
-		return nil
-	}
-	sec := int(math.Round(dur))
-	if sec <= 0 {
-		return nil
-	}
-	return &sec
-}
-
-// DeriveSourceKey builds an opaque, deterministic idempotency key from canonical server URL,
-// authenticated upstream Audiobookshelf user ID, and library item ID.
-func DeriveSourceKey(canonicalServerURL, upstreamUserID, libraryItemID string) string {
-	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "%d:%s|%d:%s|%d:%s",
-		len(canonicalServerURL), canonicalServerURL,
-		len(upstreamUserID), upstreamUserID,
-		len(libraryItemID), libraryItemID,
-	)
-	return "abs_" + hex.EncodeToString(h.Sum(nil))
-}
-
-func sanitizeSyncError(err error) string {
-	var upErr *UpstreamError
-	if errors.As(err, &upErr) && upErr.Message != "" {
-		return upErr.Message
-	}
-	var safeErr *SafeError
-	if errors.As(err, &safeErr) && safeErr.Message != "" {
-		return safeErr.Message
-	}
-	if errors.Is(err, ErrDecrypt) {
-		return "stored credentials could not be decrypted; save a new token"
-	}
-	return "audiobookshelf sync failed"
 }
