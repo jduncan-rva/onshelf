@@ -120,3 +120,102 @@ func TestMigration003DropsCopyShelfLocation(t *testing.T) {
 		t.Fatalf("table_info rows: %v", err)
 	}
 }
+
+func TestMigration004MovesTagsOutOfSharedFTS(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "pre004.db")
+	rawConn, err := sql.Open("sqlite", sqliteDSN(dbPath))
+	if err != nil {
+		t.Fatalf("open pre-004 sqlite: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := rawConn.ExecContext(ctx, `CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`); err != nil {
+		_ = rawConn.Close()
+		t.Fatalf("create schema_migrations: %v", err)
+	}
+	for _, name := range []string{"001_initial.sql", "002_audiobookshelf.sql", "002_sso_identities.sql", "003_drop_copy_shelf_location.sql"} {
+		raw, err := migrationsFS.ReadFile("migrations/" + name)
+		if err != nil {
+			_ = rawConn.Close()
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if err := applyMigration(ctx, rawConn, name, raw); err != nil {
+			_ = rawConn.Close()
+			t.Fatalf("apply %s: %v", name, err)
+		}
+	}
+	// Legacy state: both users' tags were merged into the shared catalog index.
+	if _, err := rawConn.ExecContext(ctx, `
+		INSERT INTO users (id, email, display_name, password_hash, role, created_at, updated_at) VALUES
+			('u1', 'alice@example.test', 'Alice', 'hash', 'admin', 1000, 1000),
+			('u2', 'bob@example.test', 'Bob', 'hash', 'member', 1000, 1000);
+		INSERT INTO works (id, title, sort_title, normalized_key, created_at, updated_at)
+			VALUES ('w1', 'Dune', 'dune', 'dune', 1000, 1000);
+		INSERT INTO user_books (user_id, work_id, status, tags_json, updated_at) VALUES
+			('u1', 'w1', 'read', '["comfortread","sci-fi"]', 1000),
+			('u2', 'w1', 'tbr', '["bobsecret"]', 1000);
+		INSERT INTO works_fts (work_id, title, authors, series, isbns, tags)
+			VALUES ('w1', 'Dune', 'Frank Herbert', 'Dune Chronicles', '9780441172719', 'comfortread sci-fi bobsecret');
+	`); err != nil {
+		_ = rawConn.Close()
+		t.Fatalf("seed legacy rows: %v", err)
+	}
+	if err := rawConn.Close(); err != nil {
+		t.Fatalf("close pre-004 db: %v", err)
+	}
+
+	conn, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open upgraded db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	count := func(query string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := conn.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		return n
+	}
+	for _, term := range []string{"dune", "herbert", "chronicles", "9780441172719"} {
+		if n := count(`SELECT COUNT(1) FROM works_fts WHERE works_fts MATCH ?`, FTSQuery(term)); n != 1 {
+			t.Fatalf("catalog term %q matched %d rows, want 1", term, n)
+		}
+	}
+	for _, term := range []string{"comfortread", "bobsecret", "sci"} {
+		if n := count(`SELECT COUNT(1) FROM works_fts WHERE works_fts MATCH ?`, FTSQuery(term)); n != 0 {
+			t.Fatalf("private tag %q still in shared FTS (%d rows)", term, n)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `SELECT tags FROM works_fts`); err == nil {
+		t.Fatal("works_fts still has a tags column")
+	}
+	ownTag := `SELECT COUNT(1) FROM user_tags_fts WHERE user_tags_fts MATCH ? AND user_id = ? AND work_id = 'w1'`
+	if n := count(ownTag, FTSQuery("comfort"), "u1"); n != 1 {
+		t.Fatalf("alice migrated tag rows = %d, want 1", n)
+	}
+	if n := count(ownTag, FTSQuery("fi"), "u1"); n != 1 {
+		t.Fatalf("alice tokenized tag rows = %d, want 1", n)
+	}
+	if n := count(ownTag, FTSQuery("bobsecret"), "u1"); n != 0 {
+		t.Fatalf("bob's tag visible to alice: %d rows", n)
+	}
+	if n := count(ownTag, FTSQuery("bobsecret"), "u2"); n != 1 {
+		t.Fatalf("bob migrated tag rows = %d, want 1", n)
+	}
+
+	// Triggers keep the personal index in sync after the upgrade.
+	if _, err := conn.ExecContext(ctx, `UPDATE user_books SET tags_json = '[]' WHERE user_id = 'u2'`); err != nil {
+		t.Fatalf("clear bob tags: %v", err)
+	}
+	if n := count(`SELECT COUNT(1) FROM user_tags_fts WHERE user_id = 'u2'`); n != 0 {
+		t.Fatalf("bob tag rows after clear = %d, want 0", n)
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM users WHERE id = 'u1'`); err != nil {
+		t.Fatalf("delete alice: %v", err)
+	}
+	if n := count(`SELECT COUNT(1) FROM user_tags_fts`); n != 0 {
+		t.Fatalf("tag rows after user cascade = %d, want 0", n)
+	}
+}
