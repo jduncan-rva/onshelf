@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -229,5 +230,71 @@ func TestResolveRequestUserPrecedence(t *testing.T) {
 				t.Fatalf("user=%+v err=%v, want id %s", u, err, tc.wantID)
 			}
 		})
+	}
+}
+
+func TestPasswordBounds(t *testing.T) {
+	t.Parallel()
+	store, _ := newSSOTestStore(t)
+	for _, pw := range []string{"1234567", strings.Repeat("é", 37), strings.Repeat("x", 73)} {
+		if _, err := hashPassword(pw); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("hash password length %d: %v", len(pw), err)
+		}
+		if _, err := store.CreateUser(context.Background(), "reader@example.com", "Reader", pw, "member"); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("create password length %d: %v", len(pw), err)
+		}
+	}
+	if _, err := hashPassword(strings.Repeat("x", 72)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestChangePassword(t *testing.T) {
+	t.Parallel()
+	store, _, admin, _ := newSSOHousehold(t)
+	ctx := context.Background()
+	keep, _, err := store.CreateSession(ctx, admin.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := store.CreateSession(ctx, admin.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, key, err := store.CreateAPIKey(ctx, admin.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkSession := func(token string, want error) {
+		t.Helper()
+		u, err := store.AuthenticateSession(ctx, token)
+		if !errors.Is(err, want) || (want == nil && !u.HasPassword) {
+			t.Fatalf("session user=%v err=%v want=%v", u, err, want)
+		}
+	}
+	if err := store.ChangePassword(ctx, admin.ID, "wrong", "new password", keep); !errors.Is(err, ErrWrongPassword) {
+		t.Fatalf("wrong password: %v", err)
+	}
+	checkSession(keep, nil)
+	checkSession(other, nil)
+	if _, err := store.AuthenticatePassword(ctx, admin.Email, "password123"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ChangePassword(ctx, admin.ID, "password123", "new password", keep); err != nil {
+		t.Fatal(err)
+	}
+	checkSession(keep, nil)
+	checkSession(other, ErrUnauthorized)
+	if u, err := store.AuthenticateAPIKey(ctx, key); err != nil || !u.HasPassword {
+		t.Fatalf("key user=%v err=%v", u, err)
+	}
+	if u, err := store.AuthenticatePassword(ctx, admin.Email, "new password"); err != nil || !u.HasPassword {
+		t.Fatalf("new login user=%v err=%v", u, err)
+	}
+	if _, err := store.AuthenticatePassword(ctx, admin.Email, "password123"); !errors.Is(err, ErrInvalidCreds) {
+		t.Fatalf("old login: %v", err)
+	}
+	if err := store.SetPassword(ctx, "missing", "new password"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("reset missing: %v", err)
 	}
 }

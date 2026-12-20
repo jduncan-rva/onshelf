@@ -4,7 +4,7 @@
 
 | Path | Role |
 | :--- | :--- |
-| `cmd/onshelf/` | Single binary entrypoint (`serve`, `check`, `import storygraph`, `user create`, `version`) |
+| `cmd/onshelf/` | Single binary entrypoint (`serve`, `check`, `import storygraph`, `user create|set-password`, `version`) |
 | `internal/version/` | Build-time version/commit/timestamp metadata |
 | `internal/db/` | Embedded `modernc.org/sqlite` WAL database, append-only `migrations/*.sql`, `NewID`, `FTSQuery` |
 | `internal/auth/` | Local bcrypt accounts, HTTP-only sessions, SHA-256 Bearer API keys (`onshelf_...`), optional OAuth2/OIDC SSO, role checks |

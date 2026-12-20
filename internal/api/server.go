@@ -66,12 +66,14 @@ func (s *Server) routes() {
 
 	// Authenticated API endpoints
 	m.HandleFunc("GET /api/v1/auth/me", s.requireAuth(s.handleMe))
+	m.HandleFunc("PUT /api/v1/auth/password", s.requireAuth(s.handleChangePassword))
 	m.HandleFunc("GET /api/v1/api-keys", s.requireAuth(s.handleListAPIKeys))
 	m.HandleFunc("POST /api/v1/api-keys", s.requireAuth(s.handleCreateAPIKey))
 	m.HandleFunc("DELETE /api/v1/api-keys/{id}", s.requireAuth(s.handleDeleteAPIKey))
 
 	m.HandleFunc("GET /api/v1/users", s.requireAdmin(s.handleListUsers))
 	m.HandleFunc("POST /api/v1/users", s.requireAdmin(s.handleCreateUser))
+	m.HandleFunc("PUT /api/v1/users/{id}/password", s.requireAdmin(s.handleSetPassword))
 
 	m.HandleFunc("GET /api/v1/offline-snapshot", s.handleOfflineSnapshot)
 	m.HandleFunc("GET /api/v1/check", s.requireAuth(s.handleCheck))
@@ -144,6 +146,8 @@ func mapErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, auth.ErrEmailTaken):
 		writeErr(w, http.StatusConflict, err.Error())
+	case errors.Is(err, auth.ErrWrongPassword):
+		writeErr(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, auth.ErrInvalidCreds):
 		writeErr(w, http.StatusUnauthorized, err.Error())
 	case errors.Is(err, auth.ErrInvalidInput), errors.Is(err, library.ErrInvalidInput):
@@ -305,6 +309,48 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, currentUser(r))
+}
+
+func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	var keepSessionToken string
+	if r.Header.Get("Authorization") == "" {
+		if cookie, err := r.Cookie(auth.SessionCookieName); err == nil {
+			keepSessionToken = cookie.Value
+		}
+	}
+	if err := s.cfg.Auth.ChangePassword(r.Context(), currentUser(r).ID, body.CurrentPassword, body.NewPassword, keepSessionToken); err != nil {
+		mapErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleSetPassword(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == currentUser(r).ID {
+		writeErr(w, http.StatusBadRequest, "use PUT /api/v1/auth/password to change your own password")
+		return
+	}
+	var body struct {
+		Password string `json:"password"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	if err := s.cfg.Auth.SetPassword(r.Context(), id, body.Password); err != nil {
+		mapErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {

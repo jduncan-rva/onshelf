@@ -222,3 +222,32 @@ func TestResolveSSOIdentityRollsBackOnIdentityInsertFailure(t *testing.T) {
 		t.Fatalf("after retry: users=%d identities=%d, want 3 and 1", users, identities)
 	}
 }
+
+func TestSSOLocalPassword(t *testing.T) {
+	t.Parallel()
+	store, _, admin, _ := newSSOHousehold(t)
+	ctx := context.Background()
+	u, err := store.ResolveSSOIdentity(ctx, ssoReader, ssoAllowAll)
+	if err != nil || u.HasPassword || !admin.HasPassword {
+		t.Fatalf("provision: %v %v", u, err)
+	}
+	if err := store.ChangePassword(ctx, u.ID, "", "new password", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ChangePassword(ctx, u.ID, "", "another password", ""); !errors.Is(err, ErrWrongPassword) {
+		t.Fatalf("second change: %v", err)
+	}
+	linked, err := store.ResolveSSOIdentity(ctx, ssoReader, SSOPolicy{})
+	if err != nil || linked.ID != u.ID || !linked.HasPassword {
+		t.Fatalf("linked: %v %v", linked, err)
+	}
+	users, err := store.ListUsers(ctx)
+	if err != nil || len(users) != 3 {
+		t.Fatalf("list: %v %v", users, err)
+	}
+	for _, user := range users {
+		if !user.HasPassword {
+			t.Fatalf("missing has_password for %s", user.Email)
+		}
+	}
+}
