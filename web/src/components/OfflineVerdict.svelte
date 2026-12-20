@@ -7,8 +7,9 @@
     match: OfflineMatch;
     syncedAt: number;
     reason?: string;
+    checkingOnline?: boolean;
   }
-  let { match, syncedAt, reason = '' }: Props = $props();
+  let { match, syncedAt, reason = '', checkingOnline = false }: Props = $props();
 
   const LIST_LIMIT = 8;
   let single = $derived(match.matches.length === 1 ? match.matches[0] : null);
@@ -32,13 +33,13 @@
   }
 </script>
 
-<section
-  class="elevated overflow-hidden rounded-2xl"
-  aria-live="polite"
->
-  <div class="border-b px-6 py-4" style={palette(single)}>
-    <div class="font-mono-meta text-[11px] uppercase tracking-wider opacity-80">
-      Cached verdict · synced <span class="tabular-nums">{syncedLabel}</span>
+<div aria-live="polite">
+  <div class="border-b px-6 py-4 pr-14" style={palette(single)}>
+    <div class="font-mono-meta flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] uppercase tracking-wider opacity-85">
+      <span>Cached verdict · synced <span class="tabular-nums">{syncedLabel}</span></span>
+      {#if checkingOnline}
+        <span aria-live="polite">· Checking online…</span>
+      {/if}
     </div>
     <div class="font-serif-editorial mt-1 text-2xl font-semibold">
       {#if single}
@@ -50,19 +51,23 @@
       {/if}
     </div>
     <p class="mt-1 text-sm opacity-90">
-      {reason ? `${reason} ` : ''}From your last sync — it may be out of date.
+      {#if checkingOnline}
+        Showing your last sync while checking OnShelf for live details.
+      {:else}
+        {reason ? `${reason} ` : ''}From your last sync — read-only and may be out of date.
+      {/if}
     </p>
   </div>
 
   <div class="p-6">
     {#if single}
       <div class="flex flex-col gap-5 sm:flex-row">
-        <div class="w-28 shrink-0">
+        <div class="w-24 shrink-0 sm:w-28">
           <BookCover title={single.title} author={single.authors[0]?.name ?? ''} />
         </div>
         <div class="min-w-0 flex-1 space-y-1.5">
-          <h2 class="font-serif-editorial text-xl font-semibold" style="color: var(--ink);">{single.title}</h2>
-          <p class="text-sm" style="color: var(--ink-muted);">{single.authors.map((a) => a.name).join(', ')}</p>
+          <h3 class="font-serif-editorial text-xl font-semibold" style="color: var(--ink);">{single.title}</h3>
+          <p class="font-serif-editorial text-sm" style="color: var(--ink-muted);">{single.authors.map((a) => a.name).join(', ')}</p>
           {#if single.series.length}
             <p class="text-xs" style="color: var(--ink-muted);">{seriesLine(single)}</p>
           {/if}
@@ -101,4 +106,4 @@
       </p>
     {/if}
   </div>
-</section>
+</div>

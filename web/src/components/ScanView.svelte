@@ -1,13 +1,36 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
-  import BookCover from './BookCover.svelte';
-  import OfflineVerdict from './OfflineVerdict.svelte';
-  import { buildCreateWorkPayload, computeWorkVerdict } from '../lib/book_workflows.mjs';
+  import { onDestroy, onMount, untrack } from 'svelte';
+  import ScanResultSheet from './ScanResultSheet.svelte';
   import { api } from '../lib/api';
+  import { computeWorkVerdict } from '../lib/book_workflows.mjs';
   import { feedback } from '../lib/feedback.mjs';
-  import { formatISBN, formatRating, statusLabel, verdictActionHint, verdictTone } from '../lib/format.mjs';
   import { CHECK_TIMEOUT_MS, isConnectivityFailure, searchSnapshot } from '../lib/offline.mjs';
+  import {
+    canDetect,
+    classifyCameraError,
+    createScanState,
+    executeWriteRequests,
+    markStreamStarted,
+    pauseDetection,
+    planAddToLibrary,
+    planAddToTBR,
+    resumeDetection,
+    setCameraStatus,
+    shouldContinueDetectLoop,
+    stopStreamState,
+    tryLockBarcode
+  } from '../lib/scan.mjs';
   import type { CheckResult, OfflineMatch, OfflineSnapshot, WorkDetail, WorkSummary } from '../lib/types';
+
+  type DetectorInstance = { detect: (el: HTMLVideoElement) => Promise<{ rawValue: string }[]> };
+  type DetectorCtor = new (opts: { formats: string[] }) => DetectorInstance;
+  type ZxingControls = { stop: () => void };
+  type ZxingReader = {
+    decodeFromVideoElement: (
+      el: HTMLVideoElement,
+      cb: (res: { getText: () => string } | undefined) => void
+    ) => Promise<ZxingControls>;
+  };
 
   interface Props {
     onSelectWork: (id: string) => void;
@@ -16,363 +39,715 @@
     snapshot: OfflineSnapshot | null;
     /** Read-only cached mode: never call the server. */
     cachedOnly?: boolean;
+    /** External overlay pause (for example, BookDetailDrawer open over ScanView). */
+    paused?: boolean;
   }
-  let { onSelectWork, onLibraryChanged, snapshot, cachedOnly = false }: Props = $props();
+  let { onSelectWork, onLibraryChanged, snapshot, cachedOnly = false, paused = false }: Props = $props();
 
-  let mode = $state<'check' | 'ingest'>('check');
   let query = $state('');
-  let ingestFormat = $state('paperback');
-  let matches = $state<WorkSummary[]>([]);
-  let history = $state<{ id: string; title: string; authors: string; format: string; outcome: string }[]>([]);
+  let scanState = $state(createScanState());
+  let cameraMessage = $state('');
+
+  let sheetOpen = $state(false);
   let checking = $state(false);
-  let matchVersion = 0;
+  let busy = $state(false);
+  let sheetError = $state('');
   let result = $state<CheckResult | null>(null);
-  let error = $state('');
   let local = $state.raw<{ match: OfflineMatch; syncedAt: number; reason: string } | null>(null);
+
+  let videoEl = $state<HTMLVideoElement | null>(null);
+  let stream: MediaStream | null = null;
+  let barcodeDetector: DetectorInstance | null = null;
+  let zxingReader: ZxingReader | null = null;
+  let zxingControls: ZxingControls | null = null;
+  let rafId = 0;
+  let detectLoopToken = 0;
+  let zxingLoopToken = 0;
+  let requestSeq = 0;
+  let startingCamera = false;
+  let destroyed = false;
+  let permissionStatus: PermissionStatus | null = null;
+  let prevExternalPaused = false;
 
   $effect(() => {
     if (!snapshot) local = null;
   });
 
-  function checkLocally(q: string, reason: string) {
-    matchVersion++;
-    matches = [];
-    result = null;
-    if (!snapshot) return false;
-    local = { match: searchSnapshot(snapshot, q), syncedAt: snapshot.synced_at, reason };
+  // Pause actual decoding when an external overlay (BookDetailDrawer) covers ScanView,
+  // and resume on the warm stream once no overlay remains open.
+  $effect(() => {
+    const extPaused = paused;
+    if (extPaused === prevExternalPaused) return;
+    prevExternalPaused = extPaused;
+    untrack(() => {
+      if (!scanState.streamActive) return;
+      if (extPaused) {
+        scanState = pauseDetection(scanState);
+        pauseDecoding();
+      } else if (!sheetOpen) {
+        resumeStreamDetection();
+      }
+    });
+  });
+
+  function snapshotResult(q: string, reason: string) {
+    if (!snapshot) return null;
+    return { match: searchSnapshot(snapshot, q), syncedAt: snapshot.synced_at, reason };
+  }
+
+  function handleBarcodeDetected(rawValue: string): boolean {
+    const locked = tryLockBarcode(scanState, rawValue, Date.now());
+    if (!locked.accepted) return false;
+    scanState = locked.state;
+    pauseDecoding();
+    void runCheck(locked.code);
     return true;
   }
 
-  let scanning = $state(false);
-  let videoEl = $state<HTMLVideoElement | null>(null);
-  let stream: MediaStream | null = null;
-  let scanStop = false;
-  let lastScanned = '';
+  function cancelDetectLoop() {
+    detectLoopToken++;
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  }
 
-  async function runCheck(qOverride?: string) {
-    const q = (qOverride ?? query).trim();
-    if (!q) return;
-    query = q;
-    checking = true;
-    error = '';
+  function stopZxingLoop() {
+    zxingLoopToken++;
+    if (zxingControls) {
+      try {
+        zxingControls.stop();
+      } catch {
+        // ignore teardown errors
+      }
+      zxingControls = null;
+    }
+  }
+
+  // Stops frame decoding on both BarcodeDetector and ZXing without releasing the warm stream.
+  function pauseDecoding() {
+    cancelDetectLoop();
+    stopZxingLoop();
+  }
+
+  function scheduleBarcodeDetector() {
+    if (!barcodeDetector || !videoEl || !canDetect(scanState) || destroyed) return;
+    cancelDetectLoop();
+    const token = detectLoopToken;
+    const detector = barcodeDetector;
+    const tick = async () => {
+      if (destroyed || token !== detectLoopToken || !canDetect(scanState) || !videoEl) return;
+      let lockAccepted = false;
+      try {
+        const codes = await detector.detect(videoEl);
+        if (destroyed || token !== detectLoopToken || !canDetect(scanState)) return;
+        const first = codes[0]?.rawValue;
+        if (first) {
+          lockAccepted = handleBarcodeDetected(first);
+        }
+      } catch {
+        // ignore transient frame decode errors
+      }
+      if (
+        shouldContinueDetectLoop({
+          destroyed,
+          tokenMatches: token === detectLoopToken,
+          detectEnabled: canDetect(scanState),
+          lockAccepted
+        })
+      ) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+    rafId = requestAnimationFrame(tick);
+  }
+
+  async function startZxingLoop(activeStream: MediaStream) {
+    if (destroyed || stream !== activeStream || !videoEl || !canDetect(scanState) || zxingControls) return;
+    const token = ++zxingLoopToken;
     try {
-      if (cachedOnly) {
-        if (!checkLocally(q, '')) error = 'No offline library is available on this device.';
+      if (!zxingReader) {
+        const { BrowserMultiFormatReader } = await import('@zxing/browser');
+        if (destroyed || stream !== activeStream || !videoEl || token !== zxingLoopToken || !canDetect(scanState)) {
+          return;
+        }
+        zxingReader = new BrowserMultiFormatReader();
+      }
+      const controls = await zxingReader.decodeFromVideoElement(videoEl, (res) => {
+        if (destroyed || stream !== activeStream || token !== zxingLoopToken) {
+          try {
+            controls.stop();
+          } catch {
+            // ignore teardown errors
+          }
+          return;
+        }
+        if (!canDetect(scanState)) {
+          stopZxingLoop();
+          return;
+        }
+        const txt = res?.getText();
+        if (txt) handleBarcodeDetected(txt);
+      });
+      if (destroyed || stream !== activeStream || token !== zxingLoopToken || !canDetect(scanState)) {
+        try {
+          controls.stop();
+        } catch {
+          // ignore teardown errors
+        }
         return;
       }
-      const res = await api<CheckResult>(`/api/v1/check?q=${encodeURIComponent(q)}`, {
-        signal: AbortSignal.timeout(CHECK_TIMEOUT_MS)
-      });
-      result = res;
-      matches = res.matches || [];
-      local = null;
-      if (mode === 'ingest') await addFromResult(true, 'none');
+      zxingControls = controls;
     } catch (err) {
-      if (!(isConnectivityFailure(err) && checkLocally(q, "Couldn't reach OnShelf.")))
-        error = err instanceof Error ? err.message : 'Check failed';
-    } finally {
-      checking = false;
+      if (destroyed || stream !== activeStream || token !== zxingLoopToken) return;
+      cameraMessage = err instanceof Error ? err.message : 'Barcode reader could not start.';
+      stopCamera();
+      scanState = setCameraStatus(scanState, 'error');
     }
   }
 
-  async function addFromResult(owned: boolean, status: 'tbr' | 'reading' | 'read' | 'none') {
-    if (!result) return;
-    error = '';
-    try {
-      let item = result.work;
-      const outcome = item?.owned ? 'Already owned' : item ? 'Copy added' : 'Added to shelf';
-      if (result.work) {
-        if (owned && !result.work.owned) {
-          await api(`/api/v1/works/${result.work.id}/copies`, {
-            method: 'POST',
-            body: JSON.stringify({ format: ingestFormat, quantity: 1 })
-          });
-        }
-        if (status !== 'none') {
-          await api(`/api/v1/works/${result.work.id}/user-state`, {
-            method: 'PUT',
-            body: JSON.stringify({ status })
-          });
-        }
-        feedback.success(owned ? 'Marked owned' : `Updated status to ${statusLabel(status)}`);
-      } else {
-        const c = result.candidate;
-        item = await api<WorkDetail>('/api/v1/works', {
-          method: 'POST',
-          body: JSON.stringify(buildCreateWorkPayload({ title: c?.title || result.query, authors: c?.authors || [], isbn: c?.isbn13 || c?.isbn10 || result.query, format: mode === 'ingest' ? ingestFormat : (c?.format || 'paperback'), owned, status }, c))
-        });
-        feedback.success(owned ? 'Added to shelf' : `Added to ${statusLabel(status)}`);
-      }
-      if (mode === 'ingest' && item) history = [{ id: item.id, title: item.title, authors: item.authors.map(a => a.name).join(', '), format: ingestFormat, outcome }, ...history];
-      onLibraryChanged();
-      result = await api<CheckResult>(`/api/v1/check?q=${encodeURIComponent(result.query)}`);
-    } catch (err) {
-      error = err instanceof Error ? err.message : 'Action failed';
+  async function startDecoding(activeStream: MediaStream) {
+    if (!videoEl || destroyed || stream !== activeStream || !canDetect(scanState)) return;
+    if (barcodeDetector) {
+      scheduleBarcodeDetector();
+      return;
     }
-  }
-
-  async function selectMatch(match: WorkSummary) {
-    if (cachedOnly || local) return;
-    const version = ++matchVersion;
-    error = '';
-    try {
-      const q = match.primary_isbn || `${match.title} ${match.authors.map(a => a.name).join(' ')}`;
-      const checked = await api<CheckResult>(`/api/v1/check?q=${encodeURIComponent(q)}`);
-      if (version !== matchVersion) return;
-      if (checked.work?.id === match.id) { result = checked; return; }
-      const work = await api<WorkDetail>(`/api/v1/works/${match.id}`);
-      if (version !== matchVersion) return;
-      result = { query: q, matched_by: 'selection', work, ...computeWorkVerdict(work) };
-    } catch (err) {
-      if (version !== matchVersion) return;
+    const Detector = (window as unknown as { BarcodeDetector?: DetectorCtor }).BarcodeDetector;
+    if (Detector && !zxingReader) {
       try {
-        const work = await api<WorkDetail>(`/api/v1/works/${match.id}`);
-        if (version !== matchVersion) return;
-        result = { query: match.title, matched_by: 'selection', work, ...computeWorkVerdict(work) };
-      } catch (fallback) { if (version === matchVersion) error = fallback instanceof Error ? fallback.message : 'Could not load match'; }
+        barcodeDetector = new Detector({ formats: ['ean_13', 'ean_8', 'upc_a'] });
+        scheduleBarcodeDetector();
+        return;
+      } catch {
+        barcodeDetector = null;
+      }
     }
+    await startZxingLoop(activeStream);
   }
 
   async function startCamera() {
-    error = '';
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-      scanning = true;
-      scanStop = false;
-      await new Promise((r) => setTimeout(r, 50));
-      if (!videoEl) return;
-      videoEl.srcObject = stream;
-      await videoEl.play();
+    if (startingCamera || destroyed) return;
+    if (scanState.streamActive && stream) {
+      resumeStreamDetection();
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      cameraMessage = 'Camera access is not available here. Use HTTPS or enter an ISBN or title below.';
+      scanState = setCameraStatus(scanState, 'no-camera');
+      return;
+    }
 
-      const Detector = (window as unknown as { BarcodeDetector?: new (opts: { formats: string[] }) => { detect: (el: HTMLVideoElement) => Promise<{ rawValue: string }[]> } }).BarcodeDetector;
-      if (Detector) {
-        const detector = new Detector({ formats: ['ean_13', 'ean_8', 'upc_a'] });
-        const tick = async () => {
-          if (scanStop || !videoEl) return;
-          try {
-            const codes = await detector.detect(videoEl);
-            if (codes[0]?.rawValue && codes[0].rawValue !== lastScanned) {
-              lastScanned = codes[0].rawValue;
-              await runCheck(codes[0].rawValue);
-              if (mode === 'check') stopCamera();
-            }
-          } catch {
-            // ignore transient frame errors
-          }
-          if (!scanStop) requestAnimationFrame(tick);
-        };
-        requestAnimationFrame(tick);
-      } else {
-        const { BrowserMultiFormatReader } = await import('@zxing/browser');
-        const reader = new BrowserMultiFormatReader();
-        const controls = await reader.decodeFromVideoElement(videoEl, (res) => {
-          if (scanStop) {
-            controls.stop();
-            return;
-          }
-          const txt = res?.getText();
-          if (txt && txt !== lastScanned) {
-            lastScanned = txt;
-            void runCheck(txt);
-            if (mode === 'check') {
-              controls.stop();
-              stopCamera();
-            }
-          }
-        });
+    startingCamera = true;
+    cameraMessage = '';
+    try {
+      const acquired = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } }
+      });
+      if (destroyed) {
+        for (const t of acquired.getTracks()) t.stop();
+        return;
       }
+      stream = acquired;
+      if (videoEl) {
+        videoEl.srcObject = acquired;
+        await videoEl.play();
+      }
+      if (destroyed || stream !== acquired) {
+        for (const t of acquired.getTracks()) t.stop();
+        if (videoEl && videoEl.srcObject === acquired) videoEl.srcObject = null;
+        return;
+      }
+      scanState = markStreamStarted(scanState);
+      if (sheetOpen || paused) {
+        scanState = pauseDetection(scanState);
+        return;
+      }
+      await startDecoding(acquired);
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Camera access unavailable — enter an ISBN or title manually.';
+      if (destroyed) return;
+      const classified = classifyCameraError(err);
+      cameraMessage = classified.message;
       stopCamera();
+      scanState = setCameraStatus(scanState, classified.status);
+    } finally {
+      startingCamera = false;
     }
   }
 
+  function resumeStreamDetection() {
+    if (!scanState.streamActive || !stream || sheetOpen || paused) return;
+    scanState = resumeDetection(scanState, Date.now());
+    void startDecoding(stream);
+  }
+
   function stopCamera() {
-    scanStop = true;
-    scanning = false;
-    lastScanned = '';
+    pauseDecoding();
+    barcodeDetector = null;
+    zxingReader = null;
     if (stream) {
       for (const t of stream.getTracks()) t.stop();
       stream = null;
     }
+    if (videoEl) {
+      videoEl.srcObject = null;
+    }
+    scanState = stopStreamState(scanState);
   }
 
-  onDestroy(stopCamera);
+  async function detectCameraAvailability() {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      cameraMessage = 'Camera access is not available here. Use HTTPS or enter an ISBN or title below.';
+      scanState = setCameraStatus(scanState, 'no-camera');
+      return;
+    }
 
-  function verdictPalette(v: CheckResult['verdict']) {
-    const tone = verdictTone(v);
-    if (tone === 'pine') return 'background-color: var(--pine-soft); border-color: color-mix(in oklch, var(--pine) 45%, transparent); color: var(--pine-ink);';
-    if (tone === 'brass') return 'background-color: var(--brass-soft); border-color: color-mix(in oklch, var(--brass) 45%, transparent); color: var(--brass-ink);';
-    if (tone === 'read') return 'background-color: var(--read-soft); border-color: color-mix(in oklch, var(--read) 45%, transparent); color: var(--read);';
-    return 'background-color: var(--panel); border-color: var(--border-strong); color: var(--ink);';
+    scanState = setCameraStatus(scanState, 'checking');
+
+    if (navigator.permissions?.query) {
+      try {
+        const perm = await navigator.permissions.query({ name: 'camera' as PermissionName });
+        if (destroyed) return;
+        permissionStatus = perm;
+        perm.onchange = () => {
+          if (destroyed) return;
+          if (perm.state === 'denied') {
+            stopCamera();
+            cameraMessage = classifyCameraError({ name: 'NotAllowedError' }).message;
+            scanState = setCameraStatus(scanState, 'denied');
+          } else if (perm.state === 'granted' && !scanState.streamActive) {
+            void startCamera();
+          } else if (perm.state === 'prompt' && !scanState.streamActive) {
+            cameraMessage = '';
+            scanState = setCameraStatus(scanState, 'prompt');
+          }
+        };
+
+        if (perm.state === 'granted') {
+          await startCamera();
+          return;
+        }
+        if (perm.state === 'denied') {
+          cameraMessage = classifyCameraError({ name: 'NotAllowedError' }).message;
+          scanState = setCameraStatus(scanState, 'denied');
+          return;
+        }
+      } catch {
+        // Permissions API doesn't support 'camera' in some browsers; fall through to device check.
+      }
+    }
+
+    if (navigator.mediaDevices.enumerateDevices) {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        if (destroyed) return;
+        const hasVideo = devices.some((d) => d.kind === 'videoinput');
+        if (!hasVideo) {
+          cameraMessage = classifyCameraError({ name: 'NotFoundError' }).message;
+          scanState = setCameraStatus(scanState, 'no-camera');
+          return;
+        }
+      } catch {
+        // ignore enumerateDevices failures and show calm 1-tap start state
+      }
+    }
+
+    if (!destroyed && !scanState.streamActive) {
+      cameraMessage = '';
+      scanState = setCameraStatus(scanState, 'prompt');
+    }
+  }
+
+  onMount(() => {
+    void detectCameraAvailability();
+  });
+
+  onDestroy(() => {
+    destroyed = true;
+    requestSeq++;
+    if (permissionStatus) {
+      permissionStatus.onchange = null;
+      permissionStatus = null;
+    }
+    stopCamera();
+  });
+
+  async function runCheck(qOverride?: string) {
+    const q = (qOverride ?? query).trim();
+    if (!q) return;
+
+    const seq = ++requestSeq;
+    query = q;
+    sheetError = '';
+    result = null;
+    sheetOpen = true;
+
+    if (scanState.streamActive) {
+      scanState = pauseDetection(scanState);
+      pauseDecoding();
+    }
+
+    const snap = snapshotResult(q, '');
+    if (cachedOnly) {
+      checking = false;
+      local = snap;
+      if (!snap) sheetError = 'No offline library is available on this device.';
+      return;
+    }
+
+    // Show local snapshot match immediately while online lookup resolves.
+    // When the snapshot has no match, leave local null so skeletons display instead of a premature miss.
+    local = snap && snap.match.matches.length > 0 ? snap : null;
+    checking = true;
+
+    try {
+      const res = await api<CheckResult>(`/api/v1/check?q=${encodeURIComponent(q)}`, {
+        signal: AbortSignal.timeout(CHECK_TIMEOUT_MS)
+      });
+      if (seq !== requestSeq) return;
+      result = res;
+      local = null;
+    } catch (err) {
+      if (seq !== requestSeq) return;
+      if (isConnectivityFailure(err) && snapshot) {
+        local = snapshotResult(q, "Couldn't reach OnShelf.");
+      } else {
+        sheetError = err instanceof Error ? err.message : 'Check failed';
+        local = null;
+      }
+    } finally {
+      if (seq === requestSeq) checking = false;
+    }
+  }
+
+  async function selectMatch(match: WorkSummary) {
+    if (cachedOnly) return;
+    const seq = ++requestSeq;
+    sheetError = '';
+    checking = true;
+    const existingMatches = result?.matches;
+    try {
+      const q = match.primary_isbn || `${match.title} ${match.authors.map((a) => a.name).join(' ')}`;
+      const checked = await api<CheckResult>(`/api/v1/check?q=${encodeURIComponent(q)}`, {
+        signal: AbortSignal.timeout(CHECK_TIMEOUT_MS)
+      });
+      if (seq !== requestSeq) return;
+      if (checked.work?.id === match.id) {
+        result = { ...checked, matches: existingMatches ?? checked.matches };
+        return;
+      }
+      const work = await api<WorkDetail>(`/api/v1/works/${match.id}`);
+      if (seq !== requestSeq) return;
+      result = { query: q, matched_by: 'selection', work, matches: existingMatches, ...computeWorkVerdict(work) };
+    } catch {
+      if (seq !== requestSeq) return;
+      try {
+        const work = await api<WorkDetail>(`/api/v1/works/${match.id}`);
+        if (seq !== requestSeq) return;
+        result = { query: match.title, matched_by: 'selection', work, matches: existingMatches, ...computeWorkVerdict(work) };
+      } catch (fallback) {
+        if (seq === requestSeq) {
+          sheetError = fallback instanceof Error ? fallback.message : 'Could not load selected match';
+        }
+      }
+    } finally {
+      if (seq === requestSeq) checking = false;
+    }
+  }
+
+  async function executeWritePlan(
+    plan: { kind: string; requests: { method: string; path: string; body: unknown }[]; toast: string } | null
+  ) {
+    if (!plan || !result || cachedOnly || checking || busy) return;
+    const seq = ++requestSeq;
+    const prevQuery = result.query;
+    const existingMatches = result.matches;
+    busy = true;
+    sheetError = '';
+    try {
+      const outcome = await executeWriteRequests(plan, {
+        result,
+        callApi: (req: { method: string; path: string; body: unknown }) =>
+          api<WorkDetail | void>(req.path, {
+            method: req.method,
+            body: JSON.stringify(req.body)
+          })
+      });
+
+      if (outcome.committedCount > 0) {
+        onLibraryChanged();
+      }
+
+      if (seq !== requestSeq) return;
+
+      // Immediately reflect all committed mutations so partial success or refresh failure
+      // cannot leave a stale unowned verdict or allow duplicate Add to library retries.
+      result = outcome.result;
+      if (outcome.ok) {
+        feedback.success(outcome.toast);
+      } else {
+        sheetError = outcome.error;
+      }
+
+      if (outcome.committedCount === 0) return;
+
+      const targetId = outcome.targetWorkId;
+      try {
+        const refreshed = await api<CheckResult>(`/api/v1/check?q=${encodeURIComponent(prevQuery)}`, {
+          signal: AbortSignal.timeout(CHECK_TIMEOUT_MS)
+        });
+        if (seq !== requestSeq) return;
+        if (!targetId || refreshed.work?.id === targetId) {
+          result = existingMatches?.length ? { ...refreshed, matches: existingMatches } : refreshed;
+          return;
+        }
+      } catch {
+        // Keep reconciled committed state and try direct work fetch below.
+      }
+      if (seq !== requestSeq || !targetId) return;
+      try {
+        const work = await api<WorkDetail>(`/api/v1/works/${targetId}`);
+        if (seq !== requestSeq) return;
+        result = {
+          query: prevQuery,
+          matched_by: 'selection',
+          work,
+          matches: existingMatches,
+          ...computeWorkVerdict(work)
+        };
+      } catch {
+        // Keep reconciled outcome.result already displayed above.
+      }
+    } finally {
+      if (seq === requestSeq) busy = false;
+    }
+  }
+
+  function handleAddToLibrary(opts: { format: 'paperback' | 'hardcover'; markRead: boolean }) {
+    void executeWritePlan(planAddToLibrary(result, opts));
+  }
+
+  function handleAddToTBR(opts: { format: 'paperback' | 'hardcover' }) {
+    void executeWritePlan(planAddToTBR(result, opts));
+  }
+
+  function dismissSheet(allowResume = true) {
+    requestSeq++;
+    sheetOpen = false;
+    checking = false;
+    busy = false;
+    sheetError = '';
+    if (allowResume && !paused && scanState.streamActive) {
+      resumeStreamDetection();
+    } else if (scanState.streamActive) {
+      scanState = pauseDetection(scanState);
+      pauseDecoding();
+    }
+  }
+
+  function handleOpenRecord(workId: string) {
+    if (checking || busy) return;
+    dismissSheet(false);
+    onSelectWork(workId);
   }
 </script>
 
-<div class="mx-auto max-w-3xl space-y-6">
-  <header class="flex flex-wrap items-end justify-between gap-4">
-    <div>
-      <h1 class="font-serif-editorial text-3xl font-semibold tracking-tight" style="color: var(--ink);">
-        Scan & Check
-      </h1>
-      <p class="mt-1 text-sm" style="color: var(--ink-muted);">
-        {cachedOnly
-          ? 'Offline — checks the library saved on this device at your last sync. Read-only.'
-          : 'Instant bookstore verdict — matches ISBNs and different editions of the same work.'}
-      </p>
-    </div>
-    {#if !cachedOnly}
-    <div class="flex rounded-xl border p-1" style="background-color: var(--panel); border-color: var(--border);">
-      <button
-        type="button"
-        onclick={() => { mode = 'check'; }}
-        class="touch-target rounded-lg px-3 py-1.5 text-xs font-semibold"
-        style={mode === 'check' ? 'background-color: var(--bg); color: var(--ink); border: 1px solid var(--border-strong);' : 'color: var(--ink-muted);'}
-      >
-        Bookstore check
-      </button>
-      <button
-        type="button"
-        onclick={() => { mode = 'ingest'; }}
-        class="touch-target rounded-lg px-3 py-1.5 text-xs font-semibold"
-        style={mode === 'ingest' ? 'background-color: var(--bg); color: var(--ink); border: 1px solid var(--border-strong);' : 'color: var(--ink-muted);'}
-      >
-        Shelf ingest
-      </button>
-    </div>
-    {/if}
+<div class="mx-auto max-w-3xl space-y-5">
+  <header>
+    <h1 class="text-2xl font-semibold tracking-tight sm:text-3xl" style="color: var(--ink);">
+      Scan & Check
+    </h1>
+    <p class="mt-1 text-sm" style="color: var(--ink-muted);">
+      {cachedOnly
+        ? 'Offline — checks the library saved on this device. Read-only.'
+        : 'Scan a barcode or search by ISBN or title to check your shelf.'}
+    </p>
   </header>
 
-  {#if local}
-    <OfflineVerdict match={local.match} syncedAt={local.syncedAt} reason={local.reason} />
-  {/if}
+  <!-- Camera-first viewfinder (Tier 1 recessed container) -->
+  <section
+    aria-label="Barcode scanner viewfinder"
+    class="relative aspect-[4/3] w-full max-h-[420px] overflow-hidden rounded-2xl border sm:aspect-[16/9]"
+    style="background-color: var(--panel); border-color: {scanState.paused ? 'var(--brass)' : 'var(--border-strong)'};"
+  >
+    <!-- svelte-ignore a11y_media_has_caption -->
+    <video
+      bind:this={videoEl}
+      playsinline
+      muted
+      autoplay
+      class="h-full w-full object-cover transition-opacity duration-150 {scanState.streamActive ? 'opacity-100' : 'pointer-events-none opacity-0'}"
+    ></video>
 
-  {#if !cachedOnly && !local && matches.length > 1}
-    <div><h2 class="text-sm font-semibold">Matching works</h2><div class="divide-y" style="border-color: var(--border);">{#each matches as match}<button type="button" class="block w-full py-3 text-left font-serif-editorial" aria-pressed={result?.work?.id === match.id} onclick={() => void selectMatch(match)}>{match.title} · {match.authors.map(a => a.name).join(', ')}</button>{/each}</div></div>
-  {/if}
-  {#if result?.lookup_error}<p role="alert" class="text-sm" style="color: var(--danger);">Catalog lookup warning: {result.lookup_error}</p>{/if}
-  <!-- Verdict Card -->
-  {#if result}
-    <section
-      class="elevated overflow-hidden rounded-2xl"
-    >
-      <div class="border-b px-6 py-4" style={verdictPalette(result.verdict)}>
-        <div class="font-mono-meta text-[11px] uppercase tracking-wider opacity-80">
-          Bookstore verdict · matched by {result.matched_by}
+    {#if scanState.streamActive}
+      {#if scanState.paused}
+        <!-- Paused feedback while sheet is open -->
+        <div class="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/45 p-4 text-center">
+          <div
+            class="font-mono-meta inline-flex items-center gap-2 rounded-full border px-4 py-1.5 text-xs font-medium uppercase tracking-wider"
+            style="background-color: var(--surface); border-color: var(--brass); color: var(--ink);"
+          >
+            <span class="h-2 w-2 rounded-full" style="background-color: var(--brass);" aria-hidden="true"></span>
+            {scanState.lockedCode ? 'Paused · Barcode locked' : paused ? 'Paused · Viewing record' : 'Paused · Viewing result'}
+          </div>
+          {#if !sheetOpen && !paused}
+            <button
+              type="button"
+              onclick={resumeStreamDetection}
+              class="btn-primary min-h-11 rounded-xl px-5 py-2.5 text-sm font-semibold"
+            >
+              Resume scanning
+            </button>
+          {/if}
         </div>
-        <div class="font-serif-editorial mt-1 text-2xl font-semibold">
-          {result.headline}
+      {:else}
+        <!-- Active scan reticle -->
+        <div class="pointer-events-none absolute inset-0 flex items-center justify-center p-8" aria-hidden="true">
+          <div class="relative h-32 w-full max-w-sm rounded-xl border border-dashed" style="border-color: color-mix(in oklch, var(--pine-on) 55%, transparent);">
+            <div class="absolute inset-x-4 top-1/2 h-0.5 -translate-y-1/2" style="background-color: var(--brass);"></div>
+          </div>
         </div>
-        <p class="mt-1 text-sm opacity-90">{verdictActionHint(result.verdict)}</p>
-      </div>
 
-      <div class="flex flex-col gap-5 p-6 sm:flex-row">
-        <div class="w-28 shrink-0">
-          {#if result.work}
-            <BookCover title={result.work.title} author={result.work.authors[0]?.name ?? ''} coverUrl={result.work.cover_url} />
-          {:else if result.candidate}
-            <BookCover title={result.candidate.title} author={result.candidate.authors?.[0] ?? ''} coverUrl={result.candidate.cover_url ?? ''} />
+        <div class="absolute inset-x-3 top-3 flex items-center justify-between gap-2">
+          <span
+            class="font-mono-meta inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-medium uppercase tracking-wider"
+            style="background-color: color-mix(in oklch, var(--surface) 88%, transparent); border-color: var(--border); color: var(--ink);"
+          >
+            <span class="h-2 w-2 rounded-full" style="background-color: var(--pine);" aria-hidden="true"></span>
+            Scanning
+          </span>
+          <button
+            type="button"
+            onclick={stopCamera}
+            class="btn-secondary min-h-11 rounded-xl px-3.5 py-2 text-xs font-semibold"
+          >
+            Stop camera
+          </button>
+        </div>
+      {/if}
+    {:else}
+      <!-- Calm inline state (checking / prompt / denied / no-camera / error) -->
+      <div class="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 py-8 text-center">
+        <div
+          class="flex h-12 w-12 items-center justify-center rounded-full border"
+          style="background-color: var(--bg); border-color: var(--border); color: {scanState.camera === 'denied' || scanState.camera === 'error' ? 'var(--danger)' : 'var(--pine-ink)'};"
+          aria-hidden="true"
+        >
+          {#if scanState.camera === 'no-camera'}
+            <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 3l18 18M15 10.5V8a2 2 0 0 0-2-2H8.5M10.5 18H5a2 2 0 0 1-2-2V9a2 2 0 0 1 1.1-1.8M21 7l-6 4.5v1L21 17V7z" />
+            </svg>
+          {:else if scanState.camera === 'denied'}
+            <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
+            </svg>
           {:else}
-            <BookCover title={result.query} />
+            <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 7V5a2 2 0 0 1 2-2h2m10 0h2a2 2 0 0 1 2 2v2m0 10v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8m4-8v8m3-8v8m3-8v8" />
+            </svg>
           {/if}
         </div>
 
-        <div class="min-w-0 flex-1 space-y-3">
-          {#if result.work}
-            <div>
-              <h2 class="font-serif-editorial text-xl font-semibold" style="color: var(--ink);">{result.work.title}</h2>
-              <p class="font-serif-editorial text-sm" style="color: var(--ink-muted);">{result.work.authors.map((a) => a.name).join(', ')}</p>
-              {#if result.work.primary_isbn}
-                <p class="font-mono-meta mt-1 text-xs" style="color: var(--ink-faint);">ISBN {formatISBN(result.work.primary_isbn)}</p>
-              {/if}
-              {#if result.work.user_rating}
-                <p class="font-mono-meta mt-1 text-xs font-semibold" style="color: var(--brass-ink);">Your rating: ★ {formatRating(result.work.user_rating)}</p>
-              {/if}
-            </div>
-            {#if result.work.copies?.length}
-              <div class="divide-y text-sm" style="border-color: var(--border);">{#each result.work.copies as copy}<div class="py-2"><span>{copy.format}{copy.quantity > 1 ? ` ×${copy.quantity}` : ''}</span>{#if copy.lent_to} <span>Lent to {copy.lent_to}</span>{/if}{#if copy.notes}<p class="font-serif-editorial">{copy.notes}</p>{/if}</div>{/each}</div>
-            {/if}
-            {#if result.work.owned && result.household_activity?.length}<div class="text-sm"><h3>Household activity</h3>{#each result.household_activity as member}<p>{member.display_name}: {member.status}</p>{/each}</div>{/if}
-            <div class="flex flex-wrap gap-2 pt-1">
-              <button type="button" onclick={() => onSelectWork(result!.work!.id)} class="btn-secondary touch-target rounded-lg px-3.5 py-2 text-xs font-semibold">
-                Open record
-              </button>
-              {#if !result.work.owned}
-                <button type="button" onclick={() => addFromResult(true, result!.work!.user_status === 'none' ? 'tbr' : result!.work!.user_status as 'tbr' | 'reading' | 'read')} class="btn-primary touch-target rounded-lg px-3.5 py-2 text-xs font-semibold">
-                  Mark owned
-                </button>
-              {/if}
-              {#if result.work.user_status !== 'tbr'}
-                <button type="button" onclick={() => addFromResult(false, 'tbr')} class="btn-secondary touch-target rounded-lg px-3.5 py-2 text-xs font-medium">
-                  Add to TBR
-                </button>
-              {/if}
-              {#if result.work.user_status !== 'reading'}
-                <button type="button" onclick={() => addFromResult(false, 'reading')} class="btn-secondary touch-target rounded-lg px-3.5 py-2 text-xs font-medium">
-                  Start reading
-                </button>
-              {/if}
-            </div>
-          {:else}
-            <div>
-              <h2 class="font-serif-editorial text-xl font-semibold" style="color: var(--ink);">
-                {result.candidate?.title ?? result.query}
-              </h2>
-              <p class="font-serif-editorial text-sm" style="color: var(--ink-muted);">
-                {result.candidate?.authors?.join(', ') || 'No matching catalog metadata found'}
-              </p>
-            </div>
-            <div class="flex flex-wrap gap-2 pt-1">
-              <button type="button" onclick={() => addFromResult(true, 'tbr')} class="btn-primary touch-target rounded-lg px-3.5 py-2 text-xs font-semibold">
-                Buy & mark owned
-              </button>
-              <button type="button" onclick={() => addFromResult(false, 'tbr')} class="btn-secondary touch-target rounded-lg px-3.5 py-2 text-xs font-medium">
-                Add to TBR
-              </button>
-            </div>
-          {/if}
-        </div>
+        {#if scanState.camera === 'checking'}
+          <p class="text-sm font-medium" style="color: var(--ink);">Checking camera…</p>
+        {:else if scanState.camera === 'denied'}
+          <div class="space-y-1">
+            <p class="text-sm font-semibold" style="color: var(--ink);">Camera access is blocked</p>
+            <p class="mx-auto max-w-sm text-xs leading-relaxed" style="color: var(--ink-muted);">
+              {cameraMessage}
+            </p>
+          </div>
+          <button
+            type="button"
+            onclick={() => void startCamera()}
+            class="btn-secondary min-h-11 rounded-xl px-4 py-2 text-sm font-semibold"
+          >
+            Try again
+          </button>
+        {:else if scanState.camera === 'no-camera'}
+          <div class="space-y-1">
+            <p class="text-sm font-semibold" style="color: var(--ink);">No camera available</p>
+            <p class="mx-auto max-w-sm text-xs leading-relaxed" style="color: var(--ink-muted);">
+              {cameraMessage}
+            </p>
+          </div>
+        {:else if scanState.camera === 'error'}
+          <div class="space-y-1">
+            <p class="text-sm font-semibold" style="color: var(--ink);">Camera couldn't start</p>
+            <p class="mx-auto max-w-sm text-xs leading-relaxed" style="color: var(--ink-muted);">
+              {cameraMessage}
+            </p>
+          </div>
+          <button
+            type="button"
+            onclick={() => void startCamera()}
+            class="btn-secondary min-h-11 rounded-xl px-4 py-2 text-sm font-semibold"
+          >
+            Try again
+          </button>
+        {:else}
+          <div class="space-y-1">
+            <p class="text-sm font-semibold" style="color: var(--ink);">Ready to scan barcodes</p>
+            <p class="mx-auto max-w-sm text-xs leading-relaxed" style="color: var(--ink-muted);">
+              Point at an ISBN barcode. The camera stays on between books.
+            </p>
+          </div>
+          <button
+            type="button"
+            onclick={() => void startCamera()}
+            class="btn-primary min-h-11 rounded-xl px-5 py-2.5 text-sm font-semibold"
+          >
+            Start camera
+          </button>
+        {/if}
       </div>
-    </section>
-  {/if}
-  <div class="border-t pt-5 space-y-4" style="border-color: var(--border);">
-    <form onsubmit={(e) => { e.preventDefault(); void runCheck(); }} class="flex flex-wrap items-end gap-2.5 rounded-xl border p-3" style="background-color: var(--panel); border-color: var(--border);">
-      <div class="min-w-[220px] flex-1"><label for="scan-query" class="block text-sm">ISBN or title</label>
+    {/if}
+  </section>
+
+  <!-- Manual ISBN / title entry bar -->
+  <form
+    onsubmit={(e) => {
+      e.preventDefault();
+      void runCheck();
+    }}
+    class="flex flex-wrap items-end gap-2.5 border-t pt-5"
+    style="border-color: var(--border);"
+  >
+    <div class="min-w-[220px] flex-1">
+      <label for="scan-manual-input" class="block text-sm font-medium" style="color: var(--ink);">
+        ISBN or title
+      </label>
       <input
-        id="scan-query"
+        id="scan-manual-input"
         name="q"
         type="text"
-        aria-label="ISBN or title to check"
         bind:value={query}
-        placeholder="Scan or enter ISBN (e.g. 9780441172719) or title…"
-        class="input-field font-mono-meta w-full px-4 py-3 text-sm"
-      /></div>
-      {#if mode === 'ingest' && !cachedOnly}<div><label for="ingest-format" class="block text-sm">Copy format</label><select id="ingest-format" bind:value={ingestFormat} class="input-field px-3 py-3"><option value="hardcover">Hardcover</option><option value="paperback">Paperback</option></select></div>{/if}
-      <button type="submit" disabled={checking} class="btn-primary touch-target rounded-xl px-5 py-3 text-sm font-semibold">
-        {checking ? 'Checking…' : 'Check'}
-      </button>
-      <button
-        type="button"
-        onclick={() => { scanning ? stopCamera() : void startCamera(); }}
-        class="btn-secondary touch-target flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-medium"
-      >
-        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2m10 0h2a2 2 0 0 1 2 2v2m0 10v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8m4-8v8m3-8v8m3-8v8" /></svg>
-        {scanning ? 'Stop camera' : 'Scan barcode'}
-      </button>
-    </form>
-
-    {#if scanning}
-      <div class="relative overflow-hidden rounded-xl border bg-black" style="border-color: var(--border-strong);">
-        <!-- svelte-ignore a11y_media_has_caption -->
-        <video bind:this={videoEl} playsinline class="max-h-72 w-full object-cover"></video>
-        <div class="pointer-events-none absolute inset-x-10 top-1/2 h-0.5 -translate-y-1/2" style="background-color: var(--brass);"></div>
-      </div>
-    {/if}
-
-    {#if error}
-      <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{error}</div>
-    {/if}
-  </div>
-
-
-  {#if history.length && !cachedOnly}<section><div class="flex justify-between"><h2>Recently ingested</h2><button type="button" onclick={() => history = []}>Clear</button></div><div class="divide-y" style="border-color: var(--border);">{#each history as entry}<div class="flex items-center justify-between gap-3 py-2"><button type="button" class="text-left font-serif-editorial" onclick={() => onSelectWork(entry.id)}>{entry.title} · {entry.authors}</button><span class="text-xs">{entry.format} · {entry.outcome}</span></div>{/each}</div></section>{/if}
+        placeholder="e.g. 9780441172719 or Dune"
+        class="input-field font-mono-meta mt-1.5 min-h-11 w-full px-4 py-2.5 text-sm"
+      />
+    </div>
+    <button
+      type="submit"
+      disabled={checking && !sheetOpen}
+      class="btn-primary min-h-11 rounded-xl px-5 py-2.5 text-sm font-semibold"
+    >
+      Check
+    </button>
+  </form>
 </div>
+
+<ScanResultSheet
+  open={sheetOpen}
+  {query}
+  loading={checking}
+  {busy}
+  error={sheetError}
+  {result}
+  {local}
+  {cachedOnly}
+  cameraActive={scanState.streamActive}
+  onClose={dismissSheet}
+  onSelectWork={handleOpenRecord}
+  onSelectMatch={(m) => void selectMatch(m)}
+  onAddToLibrary={handleAddToLibrary}
+  onAddToTBR={handleAddToTBR}
+/>

@@ -1,0 +1,453 @@
+<script lang="ts">
+  import { tick, untrack } from 'svelte';
+  import BookCover from './BookCover.svelte';
+  import OfflineVerdict from './OfflineVerdict.svelte';
+  import Skeleton from './Skeleton.svelte';
+  import { restoreFocus, trapTabKey } from '../lib/dialog.mjs';
+  import { confirmer } from '../lib/feedback.mjs';
+  import { verdictActionHint, verdictTone } from '../lib/format.mjs';
+  import {
+    buildCallerReadSummary,
+    buildResultMetadata,
+    defaultCopyFormat,
+    formatCopySummary,
+    resolveSheetView
+  } from '../lib/scan.mjs';
+  import type { CheckResult, OfflineMatch, WorkSummary } from '../lib/types';
+
+  interface Props {
+    open: boolean;
+    query: string;
+    loading: boolean;
+    busy: boolean;
+    error: string;
+    result: CheckResult | null;
+    local: { match: OfflineMatch; syncedAt: number; reason: string } | null;
+    cachedOnly: boolean;
+    cameraActive: boolean;
+    onClose: () => void;
+    onSelectWork: (id: string) => void;
+    onSelectMatch: (match: WorkSummary) => void;
+    onAddToLibrary: (opts: { format: 'paperback' | 'hardcover'; markRead: boolean }) => void;
+    onAddToTBR: (opts: { format: 'paperback' | 'hardcover' }) => void;
+  }
+
+  let {
+    open,
+    query,
+    loading,
+    busy,
+    error,
+    result,
+    local,
+    cachedOnly,
+    cameraActive,
+    onClose,
+    onSelectWork,
+    onSelectMatch,
+    onAddToLibrary,
+    onAddToTBR
+  }: Props = $props();
+
+  let dialog = $state<HTMLElement | null>(null);
+  let selectedFormat = $state<'paperback' | 'hardcover'>('paperback');
+  let markRead = $state(false);
+  let trigger: Element | null = null;
+  let lastResultKey = '';
+
+  let view = $derived(resolveSheetView({ cachedOnly, loading, result, local }));
+  let meta = $derived(buildResultMetadata(result));
+  let callerSummary = $derived(result?.work ? buildCallerReadSummary(result.work) : []);
+  let actionsDisabled = $derived(busy || loading);
+  let canAddToLibrary = $derived(Boolean(!cachedOnly && result && !result.work?.owned));
+  let canAddToTBR = $derived(Boolean(!cachedOnly && result && !result.work?.owned && result.work?.user_status !== 'tbr'));
+
+  $effect(() => {
+    if (!open) {
+      lastResultKey = '';
+      if (trigger) {
+        const prev = trigger;
+        trigger = null;
+        restoreFocus(prev);
+      }
+      return;
+    }
+    trigger = document.activeElement;
+    void tick().then(() => dialog?.focus());
+    return () => {
+      if (trigger) {
+        const prev = trigger;
+        trigger = null;
+        restoreFocus(prev);
+      }
+    };
+  });
+
+  $effect(() => {
+    const key = result ? `${result.work?.id ?? ''}|${result.candidate?.isbn13 ?? result.candidate?.isbn10 ?? ''}|${result.query}` : '';
+    if (key && key !== lastResultKey) {
+      lastResultKey = key;
+      untrack(() => {
+        selectedFormat = defaultCopyFormat(result) as 'paperback' | 'hardcover';
+        markRead = false;
+      });
+    } else if (!key) {
+      lastResultKey = '';
+    }
+  });
+
+  function close() {
+    if (!busy) onClose();
+  }
+
+  function onKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && !busy && !confirmer.current()) {
+      e.preventDefault();
+      close();
+      return;
+    }
+    trapTabKey(e, dialog);
+  }
+
+  function verdictPalette(v: CheckResult['verdict']) {
+    const tone = verdictTone(v);
+    if (tone === 'pine') return 'background-color: var(--pine-soft); border-color: color-mix(in oklch, var(--pine) 45%, transparent); color: var(--pine-ink);';
+    if (tone === 'brass') return 'background-color: var(--brass-soft); border-color: color-mix(in oklch, var(--brass) 45%, transparent); color: var(--brass-ink);';
+    if (tone === 'read') return 'background-color: var(--read-soft); border-color: color-mix(in oklch, var(--read) 45%, transparent); color: var(--read);';
+    return 'background-color: var(--panel); border-color: var(--border-strong); color: var(--ink);';
+  }
+</script>
+
+{#if open}
+  <div
+    class="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) close();
+    }}
+  >
+    <div
+      bind:this={dialog}
+      onkeydown={onKeydown}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="scan-result-title"
+      tabindex="-1"
+      class="elevated relative flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl"
+    >
+      <span id="scan-result-title" class="sr-only">
+        {#if result}
+          {result.headline} — {meta.title}
+        {:else if view === 'loading'}
+          Checking {query}
+        {:else if local}
+          Cached verdict for {local.match.query}
+        {:else}
+          Scan result
+        {/if}
+      </span>
+
+      <button
+        type="button"
+        onclick={close}
+        disabled={busy}
+        aria-label="Close result"
+        class="touch-target absolute right-2.5 top-2.5 z-10 inline-flex h-11 w-11 items-center justify-center rounded-full transition-colors hover:bg-black/10 disabled:opacity-40"
+        style="color: var(--ink);"
+      >
+        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M6 6l12 12M18 6L6 18" />
+        </svg>
+      </button>
+
+      <div class="min-h-0 flex-1 overflow-y-auto">
+        {#if view === 'loading'}
+          <div class="space-y-2 border-b px-6 py-4 pr-14" style="background-color: var(--panel); border-color: var(--border);" aria-busy="true" aria-label="Looking up book">
+            <Skeleton class="h-3 w-40" />
+            <Skeleton class="h-7 w-56" />
+            <Skeleton class="h-4 w-72 max-w-full" />
+          </div>
+          <div class="flex flex-col gap-5 p-6 sm:flex-row" aria-hidden="true">
+            <Skeleton class="aspect-[2/3] w-24 shrink-0 sm:w-28" />
+            <div class="min-w-0 flex-1 space-y-3">
+              <Skeleton class="h-6 w-3/4" />
+              <Skeleton class="h-4 w-1/2" />
+              <div class="space-y-2 pt-2">
+                <Skeleton class="h-3.5 w-2/3" />
+                <Skeleton class="h-3.5 w-1/2" />
+                <Skeleton class="h-3.5 w-3/5" />
+              </div>
+              <div class="flex gap-2 pt-3">
+                <Skeleton class="h-11 w-36" />
+                <Skeleton class="h-11 w-28" />
+              </div>
+            </div>
+          </div>
+        {:else if view === 'local_pending' && local}
+          <OfflineVerdict match={local.match} syncedAt={local.syncedAt} reason={local.reason} checkingOnline={true} />
+        {:else if view === 'offline'}
+          {#if local}
+            <OfflineVerdict match={local.match} syncedAt={local.syncedAt} reason={local.reason} />
+          {:else}
+            <div class="p-6 pr-14">
+              <p class="text-sm font-semibold" style="color: var(--ink);">Offline library unavailable</p>
+              <p role="alert" class="mt-1.5 text-sm" style="color: var(--ink-muted);">
+                {error || 'No offline library is saved on this device.'}
+              </p>
+            </div>
+          {/if}
+        {:else if view === 'result' && result}
+          <!-- Verdict banner leads -->
+          <div class="border-b px-6 py-4 pr-14" style={verdictPalette(result.verdict)}>
+            <div class="font-mono-meta text-[11px] uppercase tracking-wider opacity-80">
+              Bookstore verdict · matched by {result.matched_by}
+              {#if loading}
+                <span> · Updating…</span>
+              {/if}
+            </div>
+            <div class="font-serif-editorial mt-1 text-2xl font-semibold">
+              {result.headline}
+            </div>
+            <p class="mt-1 text-sm opacity-90">{verdictActionHint(result.verdict)}</p>
+          </div>
+
+          <div class="space-y-5 p-6">
+            {#if result.lookup_error}
+              <p role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">
+                Catalog lookup warning: {result.lookup_error}
+              </p>
+            {/if}
+
+            <!-- Cover + Title / Authors / Caller reading state -->
+            <div class="flex flex-col gap-5 sm:flex-row">
+              <div class="w-24 shrink-0 sm:w-28">
+                <BookCover
+                  title={meta.title}
+                  author={meta.authors[0] ?? ''}
+                  coverUrl={meta.coverUrl}
+                />
+              </div>
+
+              <div class="min-w-0 flex-1 space-y-2.5">
+                <div>
+                  <h2 class="font-serif-editorial text-xl font-semibold leading-snug" style="color: var(--ink);">
+                    {meta.title}
+                  </h2>
+                  {#if meta.authors.length}
+                    <p class="font-serif-editorial text-sm" style="color: var(--ink-muted);">
+                      {meta.authors.join(', ')}
+                    </p>
+                  {:else if !result.work}
+                    <p class="text-sm" style="color: var(--ink-muted);">No matching catalog metadata found</p>
+                  {/if}
+                </div>
+
+                {#if callerSummary.length}
+                  <dl class="flex flex-wrap gap-x-5 gap-y-1.5 text-xs">
+                    {#each callerSummary as item (item.label)}
+                      <div>
+                        <dt class="inline" style="color: var(--ink-faint);">{item.label}: </dt>
+                        <dd
+                          class="inline font-medium {item.mono ? 'font-mono-meta tabular-nums' : ''}"
+                          style="color: {item.label === 'Rating' ? 'var(--brass-ink)' : 'var(--ink)'};"
+                        >
+                          {item.value}
+                        </dd>
+                      </div>
+                    {/each}
+                  </dl>
+                {/if}
+
+                {#if result.work?.copies?.length}
+                  <div class="border-t pt-2.5" style="border-color: var(--border);">
+                    <h3 class="text-xs font-semibold" style="color: var(--ink-muted);">Household copies</h3>
+                    <ul class="mt-1 divide-y text-sm" style="border-color: var(--border);">
+                      {#each result.work.copies as copy (copy.id)}
+                        {@const summary = formatCopySummary(copy)}
+                        <li class="py-1.5">
+                          <span class="font-medium" style="color: var(--ink);">{summary.label}</span>
+                          {#if summary.lentTo}
+                            <span class="ml-2 text-xs" style="color: var(--ink-muted);">Lent to {summary.lentTo}</span>
+                          {/if}
+                          {#if summary.notes}
+                            <p class="font-serif-editorial mt-0.5 text-xs" style="color: var(--ink-muted);">{summary.notes}</p>
+                          {/if}
+                        </li>
+                      {/each}
+                    </ul>
+                  </div>
+                {/if}
+
+                {#if result.work?.owned && result.household_activity?.length}
+                  <div class="border-t pt-2.5 text-xs" style="border-color: var(--border);">
+                    <h3 class="font-semibold" style="color: var(--ink-muted);">Household</h3>
+                    <ul class="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+                      {#each result.household_activity as member (member.user_id)}
+                        <li style="color: var(--ink-body);">
+                          {member.display_name}: <span class="font-medium" style="color: var(--ink);">{member.status === 'read' ? 'Read' : 'Unread'}</span>
+                        </li>
+                      {/each}
+                    </ul>
+                  </div>
+                {/if}
+              </div>
+            </div>
+
+            <!-- Metadata from lookup -->
+            {#if meta.details.length}
+              <dl class="grid grid-cols-2 gap-x-5 gap-y-2.5 border-t pt-4 text-sm sm:grid-cols-3" style="border-color: var(--border);">
+                {#each meta.details as item (item.label)}
+                  <div class="min-w-0">
+                    <dt class="text-[11px] font-medium uppercase tracking-wide" style="color: var(--ink-faint);">{item.label}</dt>
+                    <dd
+                      class="mt-0.5 truncate {item.mono ? 'font-mono-meta tabular-nums text-xs' : 'text-sm'}"
+                      style="color: var(--ink);"
+                      title={item.value}
+                    >
+                      {item.value}
+                    </dd>
+                  </div>
+                {/each}
+              </dl>
+            {/if}
+
+            <!-- Multiple text matches selectable inside the sheet -->
+            {#if !cachedOnly && result.matches && result.matches.length > 1}
+              <div class="border-t pt-4" style="border-color: var(--border);">
+                <h3 class="mb-2 text-xs font-semibold uppercase tracking-wide" style="color: var(--ink-muted);">
+                  Other matching works ({result.matches.length})
+                </h3>
+                <div class="divide-y" style="border-color: var(--border);">
+                  {#each result.matches as match (match.id)}
+                    {@const active = result.work?.id === match.id}
+                    <button
+                      type="button"
+                      aria-pressed={active}
+                      disabled={loading || busy}
+                      onclick={() => onSelectMatch(match)}
+                      class="flex min-h-11 w-full items-center justify-between gap-3 px-2 py-2 text-left transition-colors hover:bg-[var(--panel-hover)] disabled:opacity-60"
+                      style={active ? 'background-color: var(--pine-soft); color: var(--pine-ink);' : 'color: var(--ink);'}
+                    >
+                      <span class="min-w-0">
+                        <span class="font-serif-editorial block truncate text-sm font-semibold">{match.title}</span>
+                        {#if match.authors.length}
+                          <span class="font-serif-editorial block truncate text-xs" style="color: {active ? 'var(--pine-ink)' : 'var(--ink-muted)'};">
+                            {match.authors.map((a) => a.name).join(', ')}
+                          </span>
+                        {/if}
+                      </span>
+                      <span class="font-mono-meta shrink-0 text-[11px] uppercase" style="color: {active ? 'var(--pine-ink)' : 'var(--ink-faint)'};">
+                        {match.owned ? 'Owned' : 'Not owned'}
+                      </span>
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+
+            {#if error}
+              <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">
+                {error}
+              </div>
+            {/if}
+
+            <!-- Add to library + format + optional Read checkbox -->
+            {#if canAddToLibrary}
+              <div class="space-y-3 border-t pt-4" style="border-color: var(--border);">
+                <div class="flex flex-wrap items-end gap-3">
+                  <div class="min-w-[140px] flex-1 sm:flex-none">
+                    <label for="scan-copy-format" class="block text-xs font-medium" style="color: var(--ink-muted);">Copy format</label>
+                    <select
+                      id="scan-copy-format"
+                      bind:value={selectedFormat}
+                      disabled={actionsDisabled}
+                      class="input-field mt-1 min-h-11 w-full px-3 py-2 text-sm disabled:opacity-55"
+                    >
+                      <option value="paperback">Paperback</option>
+                      <option value="hardcover">Hardcover</option>
+                    </select>
+                  </div>
+
+                  <label
+                    for="scan-mark-read"
+                    class="flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors {actionsDisabled ? 'cursor-not-allowed opacity-55' : 'cursor-pointer hover:bg-[var(--panel-hover)]'}"
+                    style="color: var(--ink);"
+                  >
+                    <input
+                      id="scan-mark-read"
+                      type="checkbox"
+                      bind:checked={markRead}
+                      disabled={actionsDisabled}
+                      class="h-4 w-4 accent-[var(--pine)]"
+                    />
+                    <span>Read</span>
+                  </label>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={actionsDisabled}
+                  onclick={() => {
+                    if (!actionsDisabled) onAddToLibrary({ format: selectedFormat, markRead });
+                  }}
+                  class="btn-primary min-h-11 w-full rounded-xl px-5 py-2.5 text-sm font-semibold sm:w-auto"
+                >
+                  {busy ? 'Saving…' : 'Add to library'}
+                </button>
+              </div>
+            {/if}
+          </div>
+        {:else}
+          <div class="space-y-2 p-6 pr-14">
+            <h2 class="text-base font-semibold" style="color: var(--ink);">Couldn't check “{query}”</h2>
+            <p role="alert" class="text-sm" style="color: var(--danger);">
+              {error || 'Check failed. Try again or enter a different ISBN or title.'}
+            </p>
+          </div>
+        {/if}
+      </div>
+
+      <!-- Footer bar -->
+      <div
+        class="flex flex-wrap items-center justify-between gap-2 border-t px-6 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]"
+        style="border-color: var(--border); background-color: var(--surface);"
+      >
+        <div class="flex flex-wrap gap-2">
+          {#if canAddToTBR}
+            <button
+              type="button"
+              disabled={actionsDisabled}
+              onclick={() => {
+                if (!actionsDisabled) onAddToTBR({ format: selectedFormat });
+              }}
+              class="btn-secondary min-h-11 rounded-lg px-4 py-2 text-sm font-medium"
+            >
+              Add to TBR
+            </button>
+          {/if}
+          {#if !cachedOnly && result?.work}
+            <button
+              type="button"
+              disabled={actionsDisabled}
+              onclick={() => {
+                if (!actionsDisabled && result?.work) onSelectWork(result.work.id);
+              }}
+              class="btn-secondary min-h-11 rounded-lg px-4 py-2 text-sm font-medium"
+            >
+              Open record
+            </button>
+          {/if}
+        </div>
+
+        <button
+          type="button"
+          disabled={busy}
+          onclick={close}
+          class="btn-secondary min-h-11 rounded-lg px-4 py-2 text-sm font-semibold"
+        >
+          {cameraActive ? 'Scan next' : 'Close'}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
