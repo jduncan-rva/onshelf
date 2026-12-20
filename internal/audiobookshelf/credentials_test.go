@@ -174,6 +174,53 @@ func TestCredentialStoreKeyReuseMissingAndCorruptKey(t *testing.T) {
 	}
 }
 
+func TestCredentialStoreAtomicKeyCreation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fx := newCredFixture(t)
+	keyPath := filepath.Join(fx.dir, KeyFileName)
+	if err := os.Remove(keyPath); err != nil {
+		t.Fatalf("remove key: %v", err)
+	}
+
+	// A write that lands partial bytes and then fails must not publish a key file.
+	errInjected := errors.New("injected sync failure")
+	partialWrite := func(f *os.File, key []byte) error {
+		_, _ = f.Write(key[:8])
+		return errInjected
+	}
+	if _, err := createNewKeyFileWith(keyPath, partialWrite); !errors.Is(err, errInjected) {
+		t.Fatalf("expected injected failure, got %v", err)
+	}
+	if _, err := os.Stat(keyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("key file must not exist after failed creation: %v", err)
+	}
+	if leftovers, _ := filepath.Glob(filepath.Join(fx.dir, KeyFileName+".tmp-*")); len(leftovers) != 0 {
+		t.Fatalf("temp key files left behind: %v", leftovers)
+	}
+
+	// A later startup creates the key cleanly.
+	if _, err := NewCredentialStore(ctx, fx.conn, fx.dir); err != nil {
+		t.Fatalf("reopen after failed creation: %v", err)
+	}
+	if info, err := os.Stat(keyPath); err != nil || info.Size() != keySize {
+		t.Fatalf("expected full key file after retry: info=%v err=%v", info, err)
+	}
+}
+
+func TestCredentialStoreIgnoresStrayTempKeyFile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fx := newCredFixture(t)
+	stray := filepath.Join(fx.dir, KeyFileName+".tmp-stray")
+	if err := os.WriteFile(stray, []byte("partial"), 0o600); err != nil {
+		t.Fatalf("write stray temp: %v", err)
+	}
+	if _, err := NewCredentialStore(ctx, fx.conn, fx.dir); err != nil {
+		t.Fatalf("startup with stray temp file: %v", err)
+	}
+}
+
 func TestCredentialStoreTamperAADRemovalAndCascade(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

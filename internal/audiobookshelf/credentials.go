@@ -128,24 +128,42 @@ func readExistingKey(keyPath string, info os.FileInfo) ([]byte, error) {
 	return raw, nil
 }
 
+// keyWriter fills the temp key file; it is a seam so tests can inject write/sync failures.
+type keyWriter func(f *os.File, key []byte) error
+
 func createNewKeyFile(keyPath string) ([]byte, error) {
-	if err := os.MkdirAll(filepath.Dir(keyPath), 0o755); err != nil {
+	return createNewKeyFileWith(keyPath, writeAndSyncKey)
+}
+
+// createNewKeyFileWith writes the key to a temp file beside keyPath and publishes it with
+// os.Link, which fails if keyPath already exists. A failed attempt never leaves a partial keyPath.
+func createNewKeyFileWith(keyPath string, write keyWriter) ([]byte, error) {
+	dir := filepath.Dir(keyPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("create audiobookshelf key dir: %w", err)
 	}
 	key := make([]byte, keySize)
 	if _, err := rand.Read(key); err != nil {
 		return nil, fmt.Errorf("generate audiobookshelf key: %w", err)
 	}
-	f, err := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	tmp, err := os.CreateTemp(dir, KeyFileName+".tmp-*")
 	if err != nil {
-		return nil, fmt.Errorf("create audiobookshelf key file: %w", err)
+		return nil, fmt.Errorf("create audiobookshelf key temp file: %w", err)
 	}
-	if err := writeAndSyncKey(f, key); err != nil {
-		_ = f.Close()
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	if err := write(tmp, key); err != nil {
+		_ = tmp.Close()
 		return nil, err
 	}
-	if err := f.Close(); err != nil {
-		return nil, fmt.Errorf("close audiobookshelf key file: %w", err)
+	if err := tmp.Close(); err != nil {
+		return nil, fmt.Errorf("close audiobookshelf key temp file: %w", err)
+	}
+	if err := os.Link(tmpPath, keyPath); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("audiobookshelf key file %s was created concurrently: %w", KeyFileName, err)
+		}
+		return nil, fmt.Errorf("publish audiobookshelf key file: %w", err)
 	}
 	return key, nil
 }
