@@ -2,9 +2,12 @@ package library
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -147,5 +150,62 @@ func TestStatsListeningDurations(t *testing.T) {
 	}
 	if stats.Summary.ListeningSecondsThisYear != 350 || stats.Summary.ListeningSecondsTotal != 410 || len(stats.BooksByYear) != 2 || stats.BooksByYear[0].ListeningSeconds != 10 || stats.BooksByYear[1].ListeningSeconds != 350 {
 		t.Fatalf("listening: %+v years=%+v", stats.Summary, stats.BooksByYear)
+	}
+}
+
+func TestStatsAvailableYears(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "stats.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	users := auth.NewStore(conn)
+	user, err := users.SetupAdmin(ctx, "one@example.test", "One", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := users.CreateUser(ctx, "two@example.test", "Two", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(conn, filepath.Join(dir, "covers"))
+	work, err := store.CreateWork(ctx, user.ID, CreateWorkInput{Title: "Book"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, err := store.CreateWork(ctx, user.ID, CreateWorkInput{Title: "Added"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []struct{ user, date string }{{user.ID, "2019-03-01"}, {user.ID, "2023-07-01"}, {other.ID, "2015-01-01"}} {
+		if _, err := store.AddReadRun(ctx, run.user, work.ID, ReadRunInput{Status: "finished", FinishedAt: run.date}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []struct{ user, work, date string }{{user.ID, added.ID, "2021-05-01"}, {other.ID, added.ID, "2015-02-01"}} {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO user_books(user_id, work_id, date_added, updated_at) VALUES (?, ?, ?, 0) ON CONFLICT(user_id, work_id) DO UPDATE SET date_added = excluded.date_added`, q.user, q.work, q.date); err != nil {
+			t.Fatal(err)
+		}
+	}
+	current := time.Now().Format("2006")
+	stats, err := store.Stats(ctx, user.ID, "2023")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{current, "2023", "2021", "2019"}; !slices.Equal(stats.AvailableYears, want) {
+		t.Fatalf("available years: got %v want %v", stats.AvailableYears, want)
+	}
+	stats, err = store.Stats(ctx, user.ID, "2010")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{current, "2023", "2021", "2019", "2010"}; !slices.Equal(stats.AvailableYears, want) {
+		t.Fatalf("selected year: got %v want %v", stats.AvailableYears, want)
+	}
+	if _, err := store.Stats(ctx, user.ID, "abc"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("invalid year: %v", err)
 	}
 }

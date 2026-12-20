@@ -241,6 +241,7 @@ type StatsResponse struct {
 	Year               string        `json:"year"`
 	Summary            StatsSummary  `json:"summary"`
 	BooksByMonth       []MonthBucket `json:"books_by_month"`
+	AvailableYears     []string      `json:"available_years"`
 	BooksByYear        []YearBucket  `json:"books_by_year"`
 	FormatBreakdown    []LabelCount  `json:"format_breakdown"`
 	RatingDistribution []LabelCount  `json:"rating_distribution"`
