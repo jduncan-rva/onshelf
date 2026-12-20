@@ -53,8 +53,8 @@
   function selectCandidate(c: CandidateBook) {
     selected = c; title = c.title || title; authors = c.authors?.join(', ') || '';
     isbn = c.isbn13 || c.isbn10 || ''; pageCount = c.page_count ? String(c.page_count) : '';
-    if (c.series_name) seriesName = c.series_name;
-    if (c.series_position !== undefined) seriesPos = String(c.series_position);
+    seriesName = c.series_name || prefill?.seriesName || '';
+    seriesPos = c.series_position !== undefined ? String(c.series_position) : prefill ? String(prefill.seriesPosition) : '';
     if (c.format && ['hardcover', 'paperback', 'ebook', 'audiobook'].includes(c.format)) {
       format = c.format; owned = defaultOwnedForFormat(format, owned, ownedTouched);
     }
