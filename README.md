@@ -10,7 +10,8 @@ One static zero-CGO Go binary serves the JSON REST API, embedded Svelte 5 PWA, S
 
 ## Phase 1 Features (Implemented)
 
-- **4-layer book model:** `works` → `editions` (`isbn10`/`isbn13`/`asin`) → household `copies` (format, qty, lent-to) → per-user `user_books` (status, quarter-star rating `0.25–5.0`, notes, tags) & timestamped `read_runs` (re-reads & time-series).
+- **4-layer book model:** `works` (including shared catalog `genres`) → `editions` (`isbn10`/`isbn13`/`asin`) → household `copies` (format, qty, lent-to) → per-user `user_books` (status, quarter-star rating `0.25–5.0`, notes, private `tags`) & timestamped `read_runs` (re-reads & time-series).
+- **Catalog Genres (Shared) vs. Tags (Private):** Enrichment extracts cleaned genres from Open Library subjects, Google Books categories, and Hardcover `cached_tags` (`Genre`). Filter with `GET /api/v1/works?genre=...` and `GET /api/v1/genres`, or edit and lock `genres` per work via `PATCH /api/v1/works/{id}`. Existing works are refreshed on demand with `POST /api/v1/works/{id}/enrich`.
 - **Bookstore Check & Barcode Scanner:** Exact ISBN match plus work-level matching (scanning a paperback in a bookstore matches an owned hardcover at home). Browser camera scanning (`BarcodeDetector` with `@zxing/browser` fallback).
 - **Idempotent StoryGraph CSV Import:** Exact StoryGraph export headers, multi-range `Dates Read` split into separate `read_runs`, quarter-star ratings preserved, safe re-imports without duplicate copies or runs.
 - **Metadata & Cover Cache:** Open Library → Google Books → optional Hardcover (`read:catalog`) enrichment queue, local cover image caching, and manual field overrides.
@@ -177,7 +178,7 @@ The server is stateless: only `POST` is served (`GET`/`DELETE` return `405` afte
 | Tool | Arguments | Behavior |
 | --- | --- | --- |
 | `check_book` | `q` (required): ISBN-10/13 or title/author text | Bookstore verdict (owned / read / TBR) with matched work, your reading state, and compact household read/unread summaries — same lookup as `GET /api/v1/check`. |
-| `search_library` | optional `q`, `filter` (`all`, `owned`, `owned_unread`, `tbr`, `reading`, `read`, `dnf`), `author_id`, `series_id`, `tag`, `sort` (`updated`, `title`, `year`, `author`, `rating`, `finished`), `limit` (default 200, max 500), `offset` | Returns `{works, total}` like `GET /api/v1/works`. |
+| `search_library` | optional `q`, `filter` (`all`, `owned`, `owned_unread`, `tbr`, `reading`, `read`, `dnf`), `author_id`, `series_id`, `tag`, `genre`, `sort` (`updated`, `title`, `year`, `author`, `rating`, `finished`), `limit` (default 200, max 500), `offset` | Returns `{works, total}` like `GET /api/v1/works`. `tag` matches your private tags; `genre` matches shared catalog genres. |
 | `get_work` | `work_id` (required) | Editions, household copies, and **your** reading state and read runs. Other members' activity is omitted. |
 | `set_reading_status` | `work_id`, `status` (`tbr`, `reading`, `read`, `dnf`) required; optional `rating` (0.25–5 in quarter steps), `review`, `private_notes` | Creates or updates your personal entry for an existing work; omitted optional fields keep their current values. |
 | `mark_copy_owned` | `work_id` (required); optional `edition_id`, `format` (default `paperback`), `quantity` (default 1), `lent_to`, `notes`, `acquired_at` | Adds a household copy owned by you. Additive: each call adds another copy record. |

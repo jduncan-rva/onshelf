@@ -2,6 +2,7 @@
   import { api } from '../lib/api';
   import { formatBookCount, monthShortLabel } from '../lib/format.mjs';
   import type { StatsResponse } from '../lib/types';
+  import GoalsPanel from './GoalsPanel.svelte';
 
   interface Props {
     refreshTick: number;
@@ -71,6 +72,8 @@
   </header>
 
   {#if stats}
+    <GoalsPanel {stats} {year} onChanged={load} />
+
     <!-- Summary cards -->
     <div class="grid grid-cols-2 gap-4 lg:grid-cols-5">
       {#each [

@@ -203,3 +203,63 @@ func TestAPIVisibleLibrary(t *testing.T) {
 		t.Fatalf("owned check: %d %s (%v)", res.StatusCode, body, err)
 	}
 }
+
+func TestAPIGenresRoundTrip(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+
+	// Un-genred work JSON includes "genres":[] (never null).
+	res, body := f.restAs(f.adminKey, "GET", "/api/v1/works/"+f.workA, nil)
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), `"genres":[]`) {
+		t.Fatalf("expected empty genres array: %d %s", res.StatusCode, body)
+	}
+
+	// PATCH genres normalizes and locks "genres" override.
+	res, body = f.restAs(f.adminKey, "PATCH", "/api/v1/works/"+f.workA, map[string]any{
+		"genres": []string{"  Sci-Fi ", "sci-fi", "Speculative Fiction"},
+	})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("patch workA genres = %d: %s", res.StatusCode, body)
+	}
+	var d library.WorkDetail
+	if err := json.Unmarshal(body, &d); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"genres":["Sci-Fi","Speculative Fiction"]`) || !strings.Contains(strings.Join(d.MetadataOverrides, ","), "genres") {
+		t.Fatalf("unexpected patch response: %s", body)
+	}
+
+	// Set a genre on workB (visible only to admin, not member).
+	res, body = f.restAs(f.adminKey, "PATCH", "/api/v1/works/"+f.workB, map[string]any{
+		"genres": []string{"Historical Fiction"},
+	})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("patch workB genres = %d: %s", res.StatusCode, body)
+	}
+
+	// GET /api/v1/genres respects visibility.
+	res, body = f.restAs(f.memberKey, "GET", "/api/v1/genres", nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("member genres = %d: %s", res.StatusCode, body)
+	}
+	var genresOut struct {
+		Genres []library.LabelCount `json:"genres"`
+	}
+	if err := json.Unmarshal(body, &genresOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(genresOut.Genres) != 2 || strings.Contains(string(body), "Historical Fiction") {
+		t.Fatalf("member saw unexpected genres: %s", body)
+	}
+
+	// GET /api/v1/works?genre= filters case-insensitively with whitespace.
+	res, body = f.restAs(f.memberKey, "GET", "/api/v1/works?genre=+sci-fi+", nil)
+	var listOut searchOut
+	if err := json.Unmarshal(body, &listOut); err != nil || res.StatusCode != http.StatusOK || listOut.Total != 1 || listOut.Works[0].ID != f.workA {
+		t.Fatalf("member genre filter: %d %s (%v)", res.StatusCode, body, err)
+	}
+	res, body = f.restAs(f.memberKey, "GET", "/api/v1/works?genre=Historical+Fiction", nil)
+	if err := json.Unmarshal(body, &listOut); err != nil || res.StatusCode != http.StatusOK || listOut.Total != 0 {
+		t.Fatalf("member hidden genre filter: %d %s (%v)", res.StatusCode, body, err)
+	}
+}

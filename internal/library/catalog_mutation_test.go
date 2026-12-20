@@ -153,3 +153,73 @@ func TestCatalogEnrichmentRollsBackFailedRelationship(t *testing.T) {
 		t.Fatalf("partial enrichment after failure: %+v err=%v", work, err)
 	}
 }
+
+func TestCatalogGenresEnrichmentAndLock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user := catalogFixture(t)
+
+	unlocked, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Unlocked", Owned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// First enrichment fills genres even when a series is also attached in the same pass.
+	if err := store.ApplyEnrichment(ctx, unlocked.ID, &CandidateBook{
+		SeriesName: "Saga",
+		Genres:     []string{"  Sci-Fi ", "sci-fi", "Adventure"},
+	}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	unlocked, err = store.GetWork(ctx, user, unlocked.ID)
+	if err != nil || !slices.Equal(unlocked.Genres, []string{"Sci-Fi", "Adventure"}) {
+		t.Fatalf("first enrichment genres = %+v, err=%v", unlocked, err)
+	}
+	// Unlocked work gets genres replaced on refresh.
+	if err := store.ApplyEnrichment(ctx, unlocked.ID, &CandidateBook{
+		Genres: []string{"Space Opera", "Classic"},
+	}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	unlocked, err = store.GetWork(ctx, user, unlocked.ID)
+	if err != nil || !slices.Equal(unlocked.Genres, []string{"Space Opera", "Classic"}) {
+		t.Fatalf("second enrichment genres = %+v, err=%v", unlocked, err)
+	}
+	// Omitted/nil Genres leaves existing genres and overrides untouched.
+	title := "Unlocked Renamed"
+	unlocked, err = store.UpdateWork(ctx, user, unlocked.ID, UpdateWorkInput{Title: &title})
+	if err != nil || !slices.Equal(unlocked.Genres, []string{"Space Opera", "Classic"}) || slices.Contains(unlocked.MetadataOverrides, "genres") {
+		t.Fatalf("nil genres patch altered genres/overrides: %+v err=%v", unlocked, err)
+	}
+
+	// Manual PATCH locks genres against subsequent enrichment.
+	manual := []string{"  Weird  Fiction ", "weird fiction"}
+	unlocked, err = store.UpdateWork(ctx, user, unlocked.ID, UpdateWorkInput{Genres: &manual})
+	if err != nil || !slices.Equal(unlocked.Genres, []string{"Weird Fiction"}) || !slices.Contains(unlocked.MetadataOverrides, "genres") {
+		t.Fatalf("manual genres patch: %+v err=%v", unlocked, err)
+	}
+	if err := store.ApplyEnrichment(ctx, unlocked.ID, &CandidateBook{
+		Genres: []string{"Romance"},
+	}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	unlocked, err = store.GetWork(ctx, user, unlocked.ID)
+	if err != nil || !slices.Equal(unlocked.Genres, []string{"Weird Fiction"}) {
+		t.Fatalf("locked genres overwritten: %+v err=%v", unlocked, err)
+	}
+
+	// Explicit empty slice clears genres and locks against enrichment.
+	empty := []string{}
+	unlocked, err = store.UpdateWork(ctx, user, unlocked.ID, UpdateWorkInput{Genres: &empty})
+	if err != nil || unlocked.Genres == nil || len(unlocked.Genres) != 0 {
+		t.Fatalf("clear genres patch: %+v err=%v", unlocked, err)
+	}
+	if err := store.ApplyEnrichment(ctx, unlocked.ID, &CandidateBook{
+		Genres: []string{"Mystery"},
+	}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	unlocked, err = store.GetWork(ctx, user, unlocked.ID)
+	if err != nil || unlocked.Genres == nil || len(unlocked.Genres) != 0 {
+		t.Fatalf("cleared locked genres overwritten: %+v err=%v", unlocked, err)
+	}
+}
