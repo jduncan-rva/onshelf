@@ -28,13 +28,12 @@ type WorkSummary struct {
 
 type WorkDetail struct {
 	WorkSummary
-	MetadataOverrides []string        `json:"metadata_overrides"`
-	EnrichmentError   string          `json:"enrichment_error,omitempty"`
-	Editions          []Edition       `json:"editions"`
-	Copies            []Copy          `json:"copies"`
-	UserBook          UserBook        `json:"user_book"`
-	ReadRuns          []ReadRun       `json:"read_runs"`
-	HouseholdActivity []MemberSummary `json:"household_activity"`
+	MetadataOverrides []string  `json:"metadata_overrides"`
+	EnrichmentError   string    `json:"enrichment_error,omitempty"`
+	Editions          []Edition `json:"editions"`
+	Copies            []Copy    `json:"copies"`
+	UserBook          UserBook  `json:"user_book"`
+	ReadRuns          []ReadRun `json:"read_runs"`
 }
 
 type AuthorRef struct {
@@ -136,14 +135,15 @@ type CandidateBook struct {
 }
 
 type CheckResult struct {
-	Query       string         `json:"query"`
-	MatchedBy   string         `json:"matched_by"`
-	Verdict     string         `json:"verdict"`
-	Headline    string         `json:"headline"`
-	Work        *WorkDetail    `json:"work,omitempty"`
-	Matches     []WorkSummary  `json:"matches,omitempty"`
-	Candidate   *CandidateBook `json:"candidate,omitempty"`
-	LookupError string         `json:"lookup_error,omitempty"`
+	HouseholdActivity []MemberSummary `json:"household_activity,omitempty"`
+	Query             string          `json:"query"`
+	MatchedBy         string          `json:"matched_by"`
+	Verdict           string          `json:"verdict"`
+	Headline          string          `json:"headline"`
+	Work              *WorkDetail     `json:"work,omitempty"`
+	Matches           []WorkSummary   `json:"matches,omitempty"`
+	Candidate         *CandidateBook  `json:"candidate,omitempty"`
+	LookupError       string          `json:"lookup_error,omitempty"`
 }
 
 type AuthorListItem struct {

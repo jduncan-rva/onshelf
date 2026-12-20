@@ -118,8 +118,8 @@ func (s *Store) GetWork(ctx context.Context, userID, workID string) (*WorkDetail
 		SELECT id, title, sort_title, description, first_published_year,
 		       openlibrary_work_key, hardcover_book_id, cover_path,
 		       metadata_overrides_json, enrichment_status, enrichment_error, updated_at
-		FROM works WHERE id = ?
-	`, workID).Scan(
+		FROM works w WHERE id = ? AND `+visibleWork+`
+	`, workID, userID, userID).Scan(
 		&d.ID, &d.Title, &d.SortTitle, &d.Description, &firstYear,
 		&d.OpenLibraryWorkKey, &hcID, &coverPath,
 		&overridesJSON, &d.EnrichmentStatus, &d.EnrichmentError, &d.UpdatedAt,
@@ -250,23 +250,6 @@ func (s *Store) GetWork(ctx context.Context, userID, workID string) (*WorkDetail
 		}
 	}
 
-	// Compact household summaries (other members' status only — never private notes or reviews).
-	d.HouseholdActivity = make([]MemberSummary, 0)
-	if rows, err := s.db.QueryContext(ctx, `
-		SELECT u.id, u.display_name, ub.status
-		FROM user_books ub JOIN users u ON u.id = ub.user_id
-		WHERE ub.work_id = ? AND ub.user_id != ? AND ub.status != 'none'
-		ORDER BY u.display_name ASC
-	`, workID, userID); err == nil {
-		for rows.Next() {
-			var ms MemberSummary
-			if rows.Scan(&ms.UserID, &ms.DisplayName, &ms.Status) == nil {
-				d.HouseholdActivity = append(d.HouseholdActivity, ms)
-			}
-		}
-		rows.Close()
-	}
-
 	return &d, nil
 }
 
@@ -278,8 +261,8 @@ func (s *Store) ListWorks(ctx context.Context, userID string, f ListFilter) ([]W
 		f.Limit = 500
 	}
 
-	where := []string{"1=1"}
-	args := []any{}
+	where := []string{visibleWork}
+	args := []any{userID, userID}
 
 	if q := strings.TrimSpace(f.Query); q != "" {
 		if i10, i13, ok := NormalizeISBN(q); ok {
@@ -478,14 +461,10 @@ func (s *Store) CheckBook(ctx context.Context, userID, query string, resolver Re
 		if err != nil {
 			return nil, err
 		}
-		if workID != "" {
-			detail, err := s.GetWork(ctx, userID, workID)
-			if err != nil {
-				return nil, err
-			}
-			res.MatchedBy = by
-			res.Work = detail
-			res.Verdict, res.Headline = s.computeVerdict(detail)
+		if err := s.attachCheckMatch(ctx, userID, workID, by, res); err != nil {
+			return nil, err
+		}
+		if res.Work != nil {
 			return res, nil
 		}
 
@@ -508,15 +487,8 @@ func (s *Store) CheckBook(ctx context.Context, userID, query string, resolver Re
 				if err != nil {
 					return nil, err
 				}
-				if workID != "" {
-					detail, err := s.GetWork(ctx, userID, workID)
-					if err != nil {
-						return nil, err
-					}
-					res.MatchedBy = "work_" + by
-					res.Work = detail
-					res.Verdict, res.Headline = s.computeVerdict(detail)
-					return res, nil
+				if err := s.attachCheckMatch(ctx, userID, workID, "work_"+by, res); err != nil {
+					return nil, err
 				}
 			}
 		}
@@ -529,11 +501,8 @@ func (s *Store) CheckBook(ctx context.Context, userID, query string, resolver Re
 	}
 	res.Matches = matches
 	if len(matches) > 0 {
-		detail, err := s.GetWork(ctx, userID, matches[0].ID)
-		if err == nil {
-			res.MatchedBy = "search"
-			res.Work = detail
-			res.Verdict, res.Headline = s.computeVerdict(detail)
+		if err := s.attachCheckMatch(ctx, userID, matches[0].ID, "search", res); err != nil {
+			return nil, err
 		}
 	}
 	return res, nil
@@ -547,9 +516,11 @@ func (s *Store) ListAuthors(ctx context.Context, userID string) ([]AuthorListIte
 		       COUNT(DISTINCT CASE WHEN EXISTS (SELECT 1 FROM user_books ub WHERE ub.work_id = wa.work_id AND ub.user_id = ? AND ub.status = 'read') THEN wa.work_id END) AS read_works
 		FROM authors a
 		JOIN work_authors wa ON wa.author_id = a.id
+		JOIN works w ON w.id = wa.work_id
+		WHERE `+visibleWork+`
 		GROUP BY a.id, a.name
 		ORDER BY a.name COLLATE NOCASE ASC
-	`, userID)
+	`, userID, userID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -566,25 +537,35 @@ func (s *Store) ListAuthors(ctx context.Context, userID string) ([]AuthorListIte
 }
 
 func (s *Store) ListSeries(ctx context.Context, userID string) ([]SeriesDetail, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM series ORDER BY name COLLATE NOCASE ASC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT se.id FROM series se
+		WHERE EXISTS (SELECT 1 FROM work_series ws JOIN works w ON w.id = ws.work_id
+			WHERE ws.series_id = se.id AND `+visibleWork+`)
+		ORDER BY se.name COLLATE NOCASE ASC`, userID, userID)
 	if err != nil {
 		return nil, err
 	}
 	var ids []string
 	for rows.Next() {
 		var id string
-		if rows.Scan(&id) == nil {
-			ids = append(ids, id)
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
 		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
 	}
 	rows.Close()
 
 	out := make([]SeriesDetail, 0, len(ids))
 	for _, id := range ids {
 		sd, err := s.GetSeries(ctx, userID, id)
-		if err == nil {
-			out = append(out, *sd)
+		if err != nil {
+			return nil, err
 		}
+		out = append(out, *sd)
 	}
 	return out, nil
 }
@@ -604,18 +585,15 @@ func (s *Store) GetSeries(ctx context.Context, userID, seriesID string) (*Series
 		       ws.position, ws.position_label
 		FROM work_series ws
 		JOIN works w ON w.id = ws.work_id
-		WHERE ws.series_id = ?
+		WHERE ws.series_id = ? AND `+visibleWork+`
 		ORDER BY (CASE WHEN ws.position IS NULL THEN 1 ELSE 0 END), ws.position ASC, w.sort_title ASC
-	`, seriesID)
+	`, seriesID, userID, userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
 	sd.Entries = make([]SeriesEntry, 0)
-	sd.MissingPositions = make([]int, 0)
-	presentInts := make(map[int]bool)
-	maxInt := 0
 
 	for rows.Next() {
 		var se SeriesEntry
@@ -639,13 +617,6 @@ func (s *Store) GetSeries(ctx context.Context, userID, seriesID string) (*Series
 		if pos.Valid {
 			v := pos.Float64
 			se.Position = &v
-			if v >= 1 && math.Floor(v) == v {
-				iv := int(v)
-				presentInts[iv] = true
-				if iv > maxInt {
-					maxInt = iv
-				}
-			}
 		}
 		if se.PositionLabel == "" && se.Position != nil {
 			se.PositionLabel = formatPositionLabel(se.Position)
@@ -655,20 +626,11 @@ func (s *Store) GetSeries(ctx context.Context, userID, seriesID string) (*Series
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for i := range sd.Entries {
-		_ = s.hydrateSummary(ctx, userID, &sd.Entries[i].Work)
-		if sd.Entries[i].Work.Owned {
-			sd.OwnedBooks++
-		}
-		if sd.Entries[i].Work.UserStatus == "read" {
-			sd.ReadBooks++
-		}
+	if len(sd.Entries) == 0 {
+		return nil, ErrNotFound
 	}
-	sd.TotalBooks = len(sd.Entries)
-	for n := 1; n <= maxInt; n++ {
-		if !presentInts[n] {
-			sd.MissingPositions = append(sd.MissingPositions, n)
-		}
+	if err := s.summarizeSeries(ctx, userID, &sd); err != nil {
+		return nil, err
 	}
 	return &sd, nil
 }
@@ -686,23 +648,8 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 		RecentRuns:         make([]RecentRun, 0),
 	}
 
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM works`).Scan(&resp.Summary.TotalWorks)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT work_id), COALESCE(SUM(quantity), 0) FROM copies`).Scan(&resp.Summary.OwnedWorks, &resp.Summary.OwnedCopies)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM authors`).Scan(&resp.Summary.TotalAuthors)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM series`).Scan(&resp.Summary.TotalSeries)
-	_ = s.db.QueryRowContext(ctx, `
-		SELECT COUNT(DISTINCT c.work_id) FROM copies c
-		WHERE COALESCE((SELECT ub.status FROM user_books ub WHERE ub.user_id = ? AND ub.work_id = c.work_id), 'none') IN ('none', 'tbr')
-	`, userID).Scan(&resp.Summary.OwnedUnread)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_books WHERE user_id = ? AND status = 'tbr'`, userID).Scan(&resp.Summary.TBRCount)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_books WHERE user_id = ? AND status = 'reading'`, userID).Scan(&resp.Summary.ReadingCount)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_books WHERE user_id = ? AND status = 'read'`, userID).Scan(&resp.Summary.ReadWorks)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM read_runs WHERE user_id = ? AND status = 'finished'`, userID).Scan(&resp.Summary.ReadRunsTotal)
-
-	var avg sql.NullFloat64
-	if err := s.db.QueryRowContext(ctx, `SELECT AVG(rating) FROM user_books WHERE user_id = ? AND rating IS NOT NULL`, userID).Scan(&avg); err == nil && avg.Valid {
-		v := math.Round(avg.Float64*100) / 100
-		resp.Summary.AverageRating = &v
+	if err := s.statsSummary(ctx, userID, &resp.Summary); err != nil {
+		return nil, err
 	}
 
 	// Monthly buckets for selected year (all 12 months initialized).
@@ -861,4 +808,43 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 	}
 
 	return resp, nil
+}
+
+// statsSummary collects visible catalog totals and the caller's scalar metrics.
+func (s *Store) statsSummary(ctx context.Context, userID string, summary *StatsSummary) error {
+	if err := s.visibleCatalogTotals(ctx, userID, summary); err != nil {
+		return err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT work_id), COALESCE(SUM(quantity), 0) FROM copies`).Scan(&summary.OwnedWorks, &summary.OwnedCopies); err != nil {
+		return err
+	}
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(DISTINCT c.work_id) FROM copies c
+		WHERE COALESCE((SELECT ub.status FROM user_books ub WHERE ub.user_id = ? AND ub.work_id = c.work_id), 'none') IN ('none', 'tbr')
+	`, userID).Scan(&summary.OwnedUnread); err != nil {
+		return err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_books WHERE user_id = ? AND status = 'tbr'`, userID).Scan(&summary.TBRCount); err != nil {
+		return err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_books WHERE user_id = ? AND status = 'reading'`, userID).Scan(&summary.ReadingCount); err != nil {
+		return err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_books WHERE user_id = ? AND status = 'read'`, userID).Scan(&summary.ReadWorks); err != nil {
+		return err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM read_runs WHERE user_id = ? AND status = 'finished'`, userID).Scan(&summary.ReadRunsTotal); err != nil {
+		return err
+	}
+
+	var avg sql.NullFloat64
+	if err := s.db.QueryRowContext(ctx, `SELECT AVG(rating) FROM user_books WHERE user_id = ? AND rating IS NOT NULL`, userID).Scan(&avg); err != nil {
+		return err
+	}
+	if avg.Valid {
+		v := math.Round(avg.Float64*100) / 100
+		summary.AverageRating = &v
+	}
+
+	return nil
 }

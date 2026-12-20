@@ -1,0 +1,112 @@
+package library
+
+import (
+	"context"
+	"errors"
+	"math"
+)
+
+// visibleWork is the caller's library boundary, for queries using the works
+// alias w. Bind the caller's ID twice. Catalog matching deliberately does not
+// use this predicate: an add or import may attach to any existing work.
+const visibleWork = `(EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id)
+	OR EXISTS (SELECT 1 FROM user_books ub WHERE ub.work_id = w.id AND ub.user_id = ?)
+	OR EXISTS (SELECT 1 FROM read_runs rr WHERE rr.work_id = w.id AND rr.user_id = ?))`
+
+func (s *Store) visibleCatalogTotals(ctx context.Context, userID string, summary *StatsSummary) error {
+	return s.db.QueryRowContext(ctx, `
+		WITH visible AS (SELECT w.id FROM works w WHERE `+visibleWork+`)
+		SELECT (SELECT COUNT(*) FROM visible),
+		       (SELECT COUNT(DISTINCT author_id) FROM work_authors WHERE work_id IN (SELECT id FROM visible)),
+		       (SELECT COUNT(DISTINCT series_id) FROM work_series WHERE work_id IN (SELECT id FROM visible))
+	`, userID, userID).Scan(&summary.TotalWorks, &summary.TotalAuthors, &summary.TotalSeries)
+}
+
+// attachCheckMatch leaves the default verdict untouched for an invisible
+// catalog match. No personal information about other members is attached
+// unless this work is household-owned.
+func (s *Store) attachCheckMatch(ctx context.Context, userID, workID, by string, res *CheckResult) error {
+	if workID == "" {
+		return nil
+	}
+	detail, err := s.GetWork(ctx, userID, workID)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	res.Work = detail
+	res.MatchedBy = by
+	res.Verdict, res.Headline = s.computeVerdict(detail)
+	if detail.Owned {
+		res.HouseholdActivity, err = s.householdReadSummaries(ctx, userID, workID)
+	}
+	return err
+}
+
+func (s *Store) householdReadSummaries(ctx context.Context, userID, workID string) ([]MemberSummary, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT u.id, u.display_name,
+		       CASE WHEN EXISTS (SELECT 1 FROM user_books ub WHERE ub.work_id = ? AND ub.user_id = u.id AND ub.status = 'read')
+		              OR EXISTS (SELECT 1 FROM read_runs rr WHERE rr.work_id = ? AND rr.user_id = u.id AND rr.status = 'finished')
+		            THEN 'read' ELSE 'unread' END
+		FROM users u WHERE u.id != ?
+		ORDER BY u.display_name ASC, u.id ASC
+	`, workID, workID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]MemberSummary, 0)
+	for rows.Next() {
+		var member MemberSummary
+		if err := rows.Scan(&member.UserID, &member.DisplayName, &member.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, member)
+	}
+	return out, rows.Err()
+}
+
+// summarizeSeries derives counts and gap positions from the visibility-filtered
+// entries rather than from the shared series catalog.
+func (s *Store) summarizeSeries(ctx context.Context, userID string, sd *SeriesDetail) error {
+	for i := range sd.Entries {
+		entry := &sd.Entries[i]
+		if err := s.hydrateSummary(ctx, userID, &entry.Work); err != nil {
+			return err
+		}
+		if entry.Work.Owned {
+			sd.OwnedBooks++
+		}
+		if entry.Work.UserStatus == "read" {
+			sd.ReadBooks++
+		}
+
+	}
+	sd.TotalBooks = len(sd.Entries)
+	sd.MissingPositions = missingSeriesPositions(sd.Entries)
+	return nil
+}
+
+func missingSeriesPositions(entries []SeriesEntry) []int {
+	present := make(map[int]bool)
+	maxPosition := 0
+	for _, entry := range entries {
+		if entry.Position != nil {
+			v := *entry.Position
+			if v >= 1 && math.Floor(v) == v {
+				present[int(v)] = true
+				maxPosition = max(maxPosition, int(v))
+			}
+		}
+	}
+	missing := make([]int, 0)
+	for n := 1; n <= maxPosition; n++ {
+		if !present[n] {
+			missing = append(missing, n)
+		}
+	}
+	return missing
+}
