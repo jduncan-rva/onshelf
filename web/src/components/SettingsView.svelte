@@ -1,7 +1,17 @@
 <script lang="ts">
   import { api } from '../lib/api';
+  import {
+    buildSavePayload,
+    canRunAction,
+    canSaveCredentials,
+    connectorEnabled,
+    defaultServerURL,
+    lastSyncLabel,
+    statusLine,
+    tokenPlaceholder
+  } from '../lib/audiobookshelf.mjs';
   import { mcpConfigSnippet, mcpEndpointURL } from '../lib/mcp.mjs';
-  import type { APIKey, User } from '../lib/types';
+  import type { APIKey, AudiobookshelfStatus, User } from '../lib/types';
 
   interface Props {
     user: User;
@@ -22,6 +32,13 @@
   let notice = $state('');
   let copied = $state('');
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+  let abStatus = $state<AudiobookshelfStatus | null>(null);
+  let abServerURL = $state('');
+  let abToken = $state('');
+  let abBusy = $state(false);
+  let abError = $state('');
+  let abNotice = $state('');
 
   const mcpURL = $derived(mcpEndpointURL(window.location.origin));
   const mcpSnippet = $derived(mcpConfigSnippet(window.location.origin, createdToken));
@@ -52,6 +69,75 @@
   $effect(() => {
     void load();
   });
+
+  async function loadAudiobookshelf() {
+    try {
+      const st = await api<AudiobookshelfStatus>('/api/v1/audiobookshelf');
+      abStatus = st;
+      if (!abServerURL) abServerURL = defaultServerURL(st);
+    } catch (err) {
+      abError = err instanceof Error ? err.message : 'Could not load Audiobookshelf status';
+    }
+  }
+
+  $effect(() => {
+    void loadAudiobookshelf();
+  });
+
+  async function runAudiobookshelf(action: () => Promise<void>) {
+    abBusy = true;
+    abError = '';
+    abNotice = '';
+    try {
+      await action();
+    } catch (err) {
+      abError = err instanceof Error ? err.message : 'Audiobookshelf request failed';
+    } finally {
+      abBusy = false;
+    }
+  }
+
+  function saveAudiobookshelf(e: SubmitEvent) {
+    e.preventDefault();
+    const body = buildSavePayload(abServerURL, abToken);
+    return runAudiobookshelf(async () => {
+      abStatus = await api<AudiobookshelfStatus>('/api/v1/audiobookshelf', {
+        method: 'PUT',
+        body: JSON.stringify(body)
+      });
+      abToken = '';
+      abNotice = 'Saved. Your token is stored and will not be shown again.';
+    });
+  }
+
+  function testAudiobookshelf() {
+    return runAudiobookshelf(async () => {
+      await api('/api/v1/audiobookshelf/test', { method: 'POST' });
+      abNotice = 'Connection works.';
+    });
+  }
+
+  function syncAudiobookshelf() {
+    return runAudiobookshelf(async () => {
+      try {
+        abStatus = await api<AudiobookshelfStatus>('/api/v1/audiobookshelf/sync', { method: 'POST' });
+        abNotice = 'Sync finished.';
+      } catch (err) {
+        // A failed sync records last_error server-side; refresh so the section shows it.
+        await loadAudiobookshelf();
+        throw err;
+      }
+    });
+  }
+
+  function disconnectAudiobookshelf() {
+    return runAudiobookshelf(async () => {
+      await api('/api/v1/audiobookshelf', { method: 'DELETE' });
+      abToken = '';
+      await loadAudiobookshelf();
+      abNotice = 'Disconnected. Reading history already synced from Audiobookshelf is kept.';
+    });
+  }
 
   async function createKey(e: SubmitEvent) {
     e.preventDefault();
@@ -189,6 +275,67 @@
         </div>
       </div>
     </div>
+  </section>
+
+  <!-- Audiobookshelf -->
+  <section class="rounded-2xl border p-5 space-y-4" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+    <div>
+      <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Audiobookshelf</h2>
+      <p class="text-xs" style="color: var(--ink-muted);">Import finished listens from your Audiobookshelf server into your read history.</p>
+    </div>
+
+    {#if abError}
+      <div class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{abError}</div>
+    {/if}
+    {#if abNotice}
+      <div class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--pine-soft); color: var(--pine-ink);">{abNotice}</div>
+    {/if}
+
+    {#if abStatus === null}
+      {#if !abError}
+        <p class="text-xs" style="color: var(--ink-faint);">Loading…</p>
+      {/if}
+    {:else if !connectorEnabled(abStatus)}
+      <p class="text-sm" style="color: var(--ink-muted);">
+        The operator has not enabled the Audiobookshelf connector on this server. Set <span class="font-mono-meta">ONSHELF_AUDIOBOOKSHELF_URLS</span> to allow a server.
+      </p>
+    {:else}
+      <div class="space-y-1 text-sm">
+        <p style="color: var(--ink);">{statusLine(abStatus)}</p>
+        {#if abStatus.last_sync_at}
+          <p class="text-xs" style="color: var(--ink-muted);">Last synced {lastSyncLabel(abStatus.last_sync_at)}</p>
+        {:else}
+          <p class="text-xs" style="color: var(--ink-muted);">Never synced</p>
+        {/if}
+        {#if abStatus.last_error}
+          <p class="text-xs" style="color: var(--danger);">Last error: {abStatus.last_error}</p>
+        {/if}
+      </div>
+
+      <form onsubmit={saveAudiobookshelf} class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <select bind:value={abServerURL} disabled={abBusy} aria-label="Audiobookshelf server URL" class="input-field px-3 py-2 text-sm">
+          {#each abStatus.allowed_server_urls as url (url)}
+            <option value={url}>{url}</option>
+          {/each}
+        </select>
+        <div class="flex items-center gap-2">
+          <input type="password" autocomplete="new-password" bind:value={abToken} disabled={abBusy} placeholder={tokenPlaceholder(abStatus.linked)} aria-label="Audiobookshelf API token" class="input-field min-w-0 flex-1 px-3 py-2 text-sm" />
+          {#if abStatus.linked}
+            <span class="shrink-0 text-xs font-medium" style="color: var(--pine-ink);">Token saved</span>
+          {/if}
+        </div>
+        <button type="submit" disabled={!canSaveCredentials(abServerURL, abToken, abBusy)} class="btn-primary rounded-lg px-3 py-2 text-sm font-semibold">Save</button>
+      </form>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" onclick={testAudiobookshelf} disabled={!canRunAction(abStatus, abBusy)} class="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium">Test connection</button>
+        <button type="button" onclick={syncAudiobookshelf} disabled={!canRunAction(abStatus, abBusy)} class="btn-primary rounded-lg px-3.5 py-2 text-xs font-semibold">Sync now</button>
+        <button type="button" onclick={disconnectAudiobookshelf} disabled={!canRunAction(abStatus, abBusy)} class="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium" style="color: var(--danger);">Disconnect</button>
+      </div>
+      {#if abStatus.linked}
+        <p class="text-xs" style="color: var(--ink-faint);">Disconnecting removes the saved token. Reading history already synced from Audiobookshelf is kept.</p>
+      {/if}
+    {/if}
   </section>
 
   <!-- Household users -->
