@@ -274,26 +274,9 @@ func (s *Store) CreateWork(ctx context.Context, userID string, in CreateWorkInpu
 // CommitWork returns the matched work ID and whether it was created, only after
 // the transaction commits. Callers needing details can load them separately.
 func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInput) (string, bool, error) {
-	title := strings.TrimSpace(in.Title)
-	if title == "" {
-		return "", false, fmt.Errorf("%w: title is required", ErrInvalidInput)
-	}
-	if err := validateRating(in.Rating); err != nil {
+	status, enrichStatus, err := validateCreateWork(in)
+	if err != nil {
 		return "", false, err
-	}
-	status := strings.TrimSpace(in.Status)
-	if status == "" {
-		status = "none"
-	}
-	if !validateStatus(status) {
-		return "", false, fmt.Errorf("%w: invalid status %q", ErrInvalidInput, status)
-	}
-	enrichStatus := strings.TrimSpace(in.EnrichmentStatus)
-	if enrichStatus == "" {
-		enrichStatus = "pending"
-	}
-	if enrichStatus != "pending" && enrichStatus != "complete" && enrichStatus != "failed" && enrichStatus != "manual" {
-		enrichStatus = "pending"
 	}
 
 	now := s.now().UnixMilli()
@@ -306,42 +289,14 @@ func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInpu
 	if err != nil {
 		return "", false, err
 	}
-	format := NormalizeFormat(in.Format)
-
 	if in.Owned {
-		copyFormat := format
-		if copyFormat == "unknown" || copyFormat == "" {
-			copyFormat = "paperback"
-		}
-		var edNull sql.NullString
-		if editionID != "" {
-			edNull = sql.NullString{String: editionID, Valid: true}
-		}
-		_, err = tx.ExecContext(ctx, `
-			INSERT INTO copies (id, work_id, edition_id, format, quantity, owner_user_id, source, created_at, updated_at)
-			VALUES (?, ?, ?, ?, 1, ?, 'manual', ?, ?)
-		`, db.NewID(), workID, edNull, copyFormat, userID, now, now)
-		if err != nil {
-			return "", false, fmt.Errorf("insert copy: %w", err)
+		if err := insertManualCopyTx(ctx, tx, userID, workID, editionID, in, now); err != nil {
+			return "", false, err
 		}
 	}
-
 	if userID != "" {
-		var ratingNull sql.NullFloat64
-		if in.Rating != nil {
-			ratingNull = sql.NullFloat64{Float64: *in.Rating, Valid: true}
-		}
-		dateAdded := s.now().Format("2006-01-02")
-		_, err = tx.ExecContext(ctx, `
-			INSERT INTO user_books (user_id, work_id, status, rating, tags_json, date_added, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(user_id, work_id) DO UPDATE SET
-				status = CASE WHEN excluded.status != 'none' THEN excluded.status ELSE user_books.status END,
-				rating = COALESCE(excluded.rating, user_books.rating),
-				updated_at = excluded.updated_at
-		`, userID, workID, status, ratingNull, encodeStringSlice(in.Tags), dateAdded, now)
-		if err != nil {
-			return "", false, fmt.Errorf("upsert user_book: %w", err)
+		if err := s.upsertInitialUserBookTx(ctx, tx, userID, workID, status, in, now); err != nil {
+			return "", false, err
 		}
 	}
 
@@ -352,6 +307,71 @@ func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInpu
 		return "", false, err
 	}
 	return workID, created, nil
+}
+
+func validateCreateWork(in CreateWorkInput) (string, string, error) {
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		return "", "", fmt.Errorf("%w: title is required", ErrInvalidInput)
+	}
+	if err := validateRating(in.Rating); err != nil {
+		return "", "", err
+	}
+	status := strings.TrimSpace(in.Status)
+	if status == "" {
+		status = "none"
+	}
+	if !validateStatus(status) {
+		return "", "", fmt.Errorf("%w: invalid status %q", ErrInvalidInput, status)
+	}
+	enrichStatus := strings.TrimSpace(in.EnrichmentStatus)
+	if enrichStatus == "" {
+		enrichStatus = "pending"
+	}
+	if enrichStatus != "pending" && enrichStatus != "complete" && enrichStatus != "failed" && enrichStatus != "manual" {
+		enrichStatus = "pending"
+	}
+
+	return status, enrichStatus, nil
+}
+
+func insertManualCopyTx(ctx context.Context, tx *sql.Tx, userID, workID, editionID string, in CreateWorkInput, now int64) error {
+	copyFormat := NormalizeFormat(in.Format)
+	if copyFormat == "unknown" || copyFormat == "" {
+		copyFormat = "paperback"
+	}
+	var edNull sql.NullString
+	if editionID != "" {
+		edNull = sql.NullString{String: editionID, Valid: true}
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO copies (id, work_id, edition_id, format, quantity, owner_user_id, source, created_at, updated_at)
+		VALUES (?, ?, ?, ?, 1, ?, 'manual', ?, ?)
+	`, db.NewID(), workID, edNull, copyFormat, userID, now, now)
+	if err != nil {
+		return fmt.Errorf("insert copy: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) upsertInitialUserBookTx(ctx context.Context, tx *sql.Tx, userID, workID, status string, in CreateWorkInput, now int64) error {
+	var ratingNull sql.NullFloat64
+	if in.Rating != nil {
+		ratingNull = sql.NullFloat64{Float64: *in.Rating, Valid: true}
+	}
+	dateAdded := s.now().Format("2006-01-02")
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO user_books (user_id, work_id, status, rating, tags_json, date_added, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(user_id, work_id) DO UPDATE SET
+			status = CASE WHEN excluded.status != 'none' THEN excluded.status ELSE user_books.status END,
+			rating = COALESCE(excluded.rating, user_books.rating),
+			updated_at = excluded.updated_at
+	`, userID, workID, status, ratingNull, encodeStringSlice(in.Tags), dateAdded, now)
+	if err != nil {
+		return fmt.Errorf("upsert user_book: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) UpdateWork(ctx context.Context, userID, workID string, in UpdateWorkInput) (*WorkDetail, error) {
