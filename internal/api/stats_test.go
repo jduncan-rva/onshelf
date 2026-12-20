@@ -261,3 +261,113 @@ func TestStatsAPIUnownedTBR(t *testing.T) {
 		}
 	}
 }
+
+func TestStatsAPIGenreTagRankingIsolation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "api.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	authStore := auth.NewStore(conn)
+	one, oneToken := createUserAndToken(t, authStore, "rank-one@example.test", "One", "admin", true)
+	two, twoToken := createUserAndToken(t, authStore, "rank-two@example.test", "Two", "member", false)
+	_, emptyToken := createUserAndToken(t, authStore, "rank-empty@example.test", "Empty", "member", false)
+	store := library.NewStore(conn, filepath.Join(dir, "covers"))
+	ctx := t.Context()
+	shared := func(title string, genres []string) string {
+		w, err := store.CreateWork(ctx, one.ID, library.CreateWorkInput{Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.UpdateWork(ctx, one.ID, w.ID, library.UpdateWorkInput{Genres: &genres}); err != nil {
+			t.Fatal(err)
+		}
+		return w.ID
+	}
+	w1 := shared("Shared One", []string{"Fantasy", "Adventure"})
+	w2 := shared("Shared Two", []string{"fantasy", "Mystery"})
+	tags := func(uid, work string, tags []string) {
+		t.Helper()
+		if _, err := store.UpsertUserState(ctx, uid, work, library.UserStateInput{Tags: tags}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tags(one.ID, w1, []string{"Cozy", "Favorite"})
+	tags(one.ID, w2, []string{"Cozy"})
+	tags(two.ID, w1, []string{"Brooding"})
+	tags(two.ID, w2, []string{"Gift"})
+	run := func(uid, work, date string) {
+		t.Helper()
+		if _, err := store.AddReadRun(ctx, uid, work, library.ReadRunInput{Status: "finished", FinishedAt: date}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(one.ID, w1, "2026-01-10")
+	run(one.ID, w1, "2026-02-10") // reread
+	run(one.ID, w2, "2025-06-01")
+	run(one.ID, w2, "2026-03-01")
+	run(two.ID, w1, "2026-04-01")
+	run(two.ID, w2, "2026-05-01")
+	run(two.ID, w2, "2025-01-01")
+
+	srv := NewServer(Config{Auth: authStore, Library: store})
+	type breakdown struct {
+		Genres map[string][]library.LabelCount `json:"genre_breakdown"`
+		Tags   map[string][]library.LabelCount `json:"tag_breakdown"`
+	}
+	get := func(token, year string) breakdown {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/api/v1/stats?year="+year, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("stats year=%s: %d %s", year, rec.Code, rec.Body.String())
+		}
+		var got breakdown
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	empty := []library.LabelCount{}
+	c := func(label string, count int) library.LabelCount {
+		return library.LabelCount{Label: label, Count: count}
+	}
+	for _, tc := range []struct {
+		name, token, year                        string
+		genresYear, genresAll, tagsYear, tagsAll []library.LabelCount
+	}{
+		{"one 2026", oneToken, "2026",
+			[]library.LabelCount{c("Fantasy", 3), c("Adventure", 2), c("Mystery", 1)},
+			[]library.LabelCount{c("Fantasy", 4), c("Adventure", 2), c("Mystery", 2)},
+			[]library.LabelCount{c("Cozy", 3), c("Favorite", 2)},
+			[]library.LabelCount{c("Cozy", 4), c("Favorite", 2)}},
+		{"two 2026", twoToken, "2026",
+			[]library.LabelCount{c("Fantasy", 2), c("Adventure", 1), c("Mystery", 1)},
+			[]library.LabelCount{c("Fantasy", 3), c("Mystery", 2), c("Adventure", 1)},
+			[]library.LabelCount{c("Brooding", 1), c("Gift", 1)},
+			[]library.LabelCount{c("Gift", 2), c("Brooding", 1)}},
+		{"one empty year", oneToken, "2019",
+			empty,
+			[]library.LabelCount{c("Fantasy", 4), c("Adventure", 2), c("Mystery", 2)},
+			empty,
+			[]library.LabelCount{c("Cozy", 4), c("Favorite", 2)}},
+		{"no runs", emptyToken, "2026", empty, empty, empty, empty},
+	} {
+		got := get(tc.token, tc.year)
+		for name, pair := range map[string][2][]library.LabelCount{
+			"genres year": {got.Genres["year"], tc.genresYear},
+			"genres all":  {got.Genres["all_time"], tc.genresAll},
+			"tags year":   {got.Tags["year"], tc.tagsYear},
+			"tags all":    {got.Tags["all_time"], tc.tagsAll},
+		} {
+			// DeepEqual against an empty non-nil slice also rejects JSON null.
+			if !reflect.DeepEqual(pair[0], pair[1]) {
+				t.Fatalf("%s %s: got %+v want %+v", tc.name, name, pair[0], pair[1])
+			}
+		}
+	}
+}
