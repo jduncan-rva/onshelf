@@ -2,9 +2,11 @@
   import Skeleton from './Skeleton.svelte';
   import { api } from '../lib/api';
   import { formatBookCount, formatHours, formatRating, monthShortLabel } from '../lib/format.mjs';
-  import { backlogComparison, createLatestRequest, formatRatingRows, labelCountRows, lengthDistributionRows, runLatest, yearComparisonRows, yearOptions } from '../lib/stats.mjs';
+  import { backlogComparison, createLatestRequest, formatRatingRows, labelCountRows, lengthDistributionRows, maxCount, proportionalPct, runLatest, yearComparisonRows, yearOptions } from '../lib/stats.mjs';
   import type { StatsResponse } from '../lib/types';
+  import BookCover from './BookCover.svelte';
   import GoalsPanel from './GoalsPanel.svelte';
+  import StatsBarChart from './StatsBarChart.svelte';
 
   interface Props {
     refreshTick: number;
@@ -48,26 +50,21 @@
   // Never present a previous year's data as the newly selected year.
   let current = $derived(stats && stats.year === year ? stats : null);
   let options = $derived(yearOptions(stats?.available_years, currentYear, year));
-  let comparison = $derived(stats ? yearComparisonRows(stats.available_years, stats.books_by_year) : []);
+  let comparison = $derived(current ? yearComparisonRows(current.available_years, current.books_by_year) : []);
 
-  let maxMonth = $derived(
-    stats
-      ? Math.max(1, ...stats.books_by_month.map((m) => (metric === 'books' ? m.books : m.pages)))
-      : 1
-  );
+  let monthValues = $derived(current ? current.books_by_month.map((m) => (metric === 'books' ? m.books : m.pages)) : []);
+  let monthMax = $derived(maxCount(monthValues));
   let monthBars = $derived(
-    stats
-      ? stats.books_by_month.map((m) => {
-          const val = metric === 'books' ? m.books : m.pages;
-          return {
-            month: m.month,
-            label: monthShortLabel(m.month),
-            val,
-            pct: Math.max(val > 0 ? 8 : 2, Math.round((val / maxMonth) * 100))
-          };
-        })
+    current
+      ? current.books_by_month.map((m, i) => ({
+          key: m.month,
+          label: monthShortLabel(m.month),
+          value: monthValues[i],
+          pct: proportionalPct(monthValues[i], monthMax)
+        }))
       : []
   );
+  let monthsEmpty = $derived(monthMax === 0);
   let lengthRows = $derived(
     current ? lengthDistributionRows(current.length_distribution[lengthScope]) : []
   );
@@ -81,23 +78,24 @@
       : []
   );
   let formatRatingRowsView = $derived(
-    stats ? formatRatingRows(stats.rating_by_format[ratingScope]) : []
+    current ? formatRatingRows(current.rating_by_format[ratingScope]) : []
   );
   let backlog = $derived(
-    stats ? backlogComparison(stats.summary.owned_unread, stats.summary.unowned_tbr) : null
+    current ? backlogComparison(current.summary.owned_unread, current.summary.unowned_tbr) : null
   );
-  let maxRating = $derived(
-    stats ? Math.max(1, ...stats.rating_distribution.map((r) => r.count)) : 1
-  );
+  let ratingMax = $derived(current ? maxCount(current.rating_distribution.map((r) => r.count)) : 0);
   let ratingBars = $derived(
-    stats
-      ? stats.rating_distribution.map((r) => ({
+    current
+      ? current.rating_distribution.map((r) => ({
+          key: r.label,
           label: r.label,
-          count: r.count,
-          pct: Math.max(r.count > 0 ? 10 : 3, Math.round((r.count / maxRating) * 100))
+          value: r.count,
+          pct: proportionalPct(r.count, ratingMax)
         }))
       : []
   );
+  // Same-year data kept on screen while a refresh runs or after it failed is marked as last loaded.
+  let lastLoaded = $derived(Boolean(current) && (loading || Boolean(loadError)));
 </script>
 
 <div class="space-y-6">
@@ -117,9 +115,13 @@
 
   {#if loadError}
     <div role="alert" class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 text-sm" style="border-color: var(--border); background-color: var(--panel); color: var(--ink);">
-      <span>Couldn't load stats for {year}: {loadError}</span>
+      <span>Couldn't load stats for {year}: {loadError}{#if current} Showing the last loaded {year} numbers below, which may be out of date.{/if}</span>
       <button type="button" onclick={() => void load()} class="btn-secondary touch-target min-h-11 rounded-lg px-4 text-sm font-medium">Retry</button>
     </div>
+  {/if}
+
+  {#if lastLoaded && !loadError}
+    <p role="status" class="font-mono-meta text-xs" style="color: var(--ink-muted);">Refreshing… numbers below are last loaded.</p>
   {/if}
 
   {#if current}
@@ -128,22 +130,24 @@
       <GoalsPanel {stats} year={stats.year} onChanged={load} />
     {/key}
 
-    <!-- Summary cards -->
-    <div class="grid grid-cols-2 gap-4 lg:grid-cols-5">
+    <!-- KPI strip: one hairline-divided band -->
+    <dl class="m-0 grid grid-cols-2 gap-px overflow-hidden border-y lg:grid-cols-5" style="border-color: var(--border); background-color: var(--border);">
       {#each [
-        { label: 'Owned works', value: stats.summary.owned_works, sub: `${stats.summary.owned_copies} total copies` },
-        { label: 'Owned & Unread', value: stats.summary.owned_unread, sub: 'physical TBR' },
-        { label: `Read in ${stats.year}`, value: stats.summary.read_this_year, sub: `${stats.summary.pages_this_year.toLocaleString()} pages` },
-        { label: 'Total read runs', value: stats.summary.read_runs_total, sub: `${stats.summary.read_works} unique works` },
-        { label: 'Average rating', value: stats.summary.average_rating ? `★ ${stats.summary.average_rating.toFixed(2)}` : '—', sub: 'quarter-star scale' }
-      ] as card}
-        <div class="border-t pt-4" style="border-color: var(--border);">
-          <div class="text-xs font-medium" style="color: var(--ink-muted);">{card.label}</div>
-          <div class="font-mono-meta mt-1.5 text-2xl font-semibold" style="color: var(--ink);">{card.value}</div>
-          <div class="mt-0.5 text-[11px]" style="color: var(--ink-faint);">{card.sub}</div>
+        { label: 'Owned works', value: String(stats.summary.owned_works), sub: `${stats.summary.owned_copies} total copies` },
+        { label: 'Owned & Unread', value: String(stats.summary.owned_unread), sub: 'physical TBR' },
+        { label: `Read in ${stats.year}`, value: String(stats.summary.read_this_year), sub: `${stats.summary.pages_this_year.toLocaleString()} pages` },
+        { label: 'Total read runs', value: String(stats.summary.read_runs_total), sub: `${stats.summary.read_works} unique works` },
+        { label: 'Average rating', value: stats.summary.average_rating ? `★ ${stats.summary.average_rating.toFixed(2)}` : '—', sub: stats.summary.average_rating ? 'quarter-star scale' : 'no ratings yet' }
+      ] as card, i}
+        <div class="py-4 pr-4 pl-4 first:pl-0 {i === 4 ? 'col-span-2 lg:col-span-1' : ''}" style="background-color: var(--bg);">
+          <dt class="text-xs font-medium" style="color: var(--ink-muted);">{card.label}</dt>
+          <dd class="m-0">
+            <div class="font-mono-meta mt-1.5 text-2xl font-semibold tabular-nums" style="color: var(--ink);">{card.value}</div>
+            <div class="mt-0.5 text-[11px]" style="color: var(--ink-faint);">{card.sub}</div>
+          </dd>
         </div>
       {/each}
-    </div>
+    </dl>
 
     <!-- Completed audiobook durations (media length, not measured playback) -->
     <section class="border-t pt-5" style="border-color: var(--border);">
@@ -247,13 +251,13 @@
               {#if backlog.ownedUnread > 0}
                 <div
                   class="h-full transition-all duration-200"
-                  style="width: {backlog.ownedPct}%; background-color: var(--pine);"
+                  style="width: {proportionalPct(backlog.ownedUnread, backlog.total)}%; background-color: var(--pine);"
                 ></div>
               {/if}
               {#if backlog.unownedTbr > 0}
                 <div
                   class="h-full transition-all duration-200"
-                  style="width: {backlog.unownedPct}%; background-color: var(--brass);"
+                  style="width: {proportionalPct(backlog.unownedTbr, backlog.total)}%; background-color: var(--brass);"
                 ></div>
               {/if}
             </div>
@@ -264,39 +268,29 @@
 
     <!-- Monthly chart -->
     <section class="border-t pt-6" style="border-color: var(--border);">
-      <div class="mb-5 flex items-center justify-between">
+      <div class="mb-5 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Finished by month · {stats.year}</h2>
           <p class="text-xs" style="color: var(--ink-muted);">Comparing completed reading runs across the calendar year.</p>
         </div>
-        <div class="flex rounded-lg border p-0.5" style="border-color: var(--border); background-color: var(--panel);">
-          <button
-            type="button"
-            onclick={() => { metric = 'books'; }}
-            class="touch-target rounded-md px-2.5 py-1 text-xs font-medium"
-            style={metric === 'books' ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
-          >Books</button>
-          <button
-            type="button"
-            onclick={() => { metric = 'pages'; }}
-            class="touch-target rounded-md px-2.5 py-1 text-xs font-medium"
-            style={metric === 'pages' ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
-          >Pages</button>
+        <div role="group" aria-label="Monthly metric" class="inline-flex rounded-lg border p-0.5" style="border-color: var(--border); background-color: var(--panel);">
+          {#each [['books', 'Books'], ['pages', 'Pages']] as [key, label]}
+            <button
+              type="button"
+              aria-pressed={metric === key}
+              onclick={() => { metric = key as 'books' | 'pages'; }}
+              class="touch-target min-h-11 min-w-11 rounded-md px-3 text-xs font-medium"
+              style={metric === key ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
+            >{label}</button>
+          {/each}
         </div>
       </div>
 
-      <div class="grid h-48 grid-cols-12 items-end gap-2 pt-4">
-        {#each monthBars as bar}
-          <div class="flex h-full flex-col items-center justify-end gap-1.5" title="{bar.label}: {bar.val} {metric}">
-            <span class="font-mono-meta text-[10px]" style="color: var(--ink-muted);">{bar.val > 0 ? bar.val : ''}</span>
-            <div
-              class="w-full max-w-10 rounded-t-md transition-all duration-200"
-              style="height: {bar.pct}%; background-color: {bar.val > 0 ? 'var(--pine)' : 'var(--panel)'};"
-            ></div>
-            <span class="font-mono-meta text-[10px]" style="color: var(--ink-faint);">{bar.label}</span>
-          </div>
-        {/each}
-      </div>
+      {#if monthsEmpty}
+        <p class="text-sm" style="color: var(--ink-muted);">No dated {metric === 'books' ? 'finished books' : 'pages read'} in {stats.year}.</p>
+      {:else}
+        <StatsBarChart bars={monthBars} max={monthMax} unit={metric} color="var(--pine)" ariaLabel="{metric === 'books' ? 'Books' : 'Pages'} finished by month, {stats.year}" />
+      {/if}
     </section>
 
     <!-- Book lengths (completed runs by page count; flat tier 0 canvas) -->
@@ -407,12 +401,13 @@
             Average rating per format. Uses each book's current rating, private to you.
           </p>
         </div>
-        <div class="flex rounded-lg border p-0.5" style="border-color: var(--border); background-color: var(--panel);">
+        <div role="group" aria-label="Ratings by format time range" class="inline-flex rounded-lg border p-0.5" style="border-color: var(--border); background-color: var(--panel);">
           {#each [['year', stats.year], ['all_time', 'All time']] as [key, label]}
             <button
               type="button"
+              aria-pressed={ratingScope === key}
               onclick={() => { ratingScope = key as 'year' | 'all_time'; }}
-              class="touch-target rounded-md px-2.5 py-1 text-xs font-medium"
+              class="touch-target min-h-11 min-w-11 rounded-md px-3 text-xs font-medium"
               style={ratingScope === key ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
             >{label}</button>
           {/each}
@@ -441,16 +436,13 @@
     <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
       <!-- Rating distribution -->
       <section class="border-t pt-5" style="border-color: var(--border);">
-        <h2 class="font-serif-editorial mb-4 text-lg font-semibold" style="color: var(--ink);">Rating distribution</h2>
-        <div class="grid h-36 grid-cols-9 items-end gap-2">
-          {#each ratingBars as bar}
-            <div class="flex h-full flex-col items-center justify-end gap-1">
-              <span class="font-mono-meta text-[10px]" style="color: var(--ink-muted);">{bar.count || ''}</span>
-              <div class="w-full rounded-t" style="height: {bar.pct}%; background-color: {bar.count > 0 ? 'var(--brass)' : 'var(--panel)'};"></div>
-              <span class="font-mono-meta text-[10px]" style="color: var(--ink-faint);">{bar.label}</span>
-            </div>
-          {/each}
-        </div>
+        <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Rating distribution</h2>
+        <p class="mb-4 mt-1 text-xs" style="color: var(--ink-muted);">Your current ratings across all years — not filtered by {stats.year}.</p>
+        {#if ratingMax === 0}
+          <p class="text-sm" style="color: var(--ink-muted);">No rated books yet.</p>
+        {:else}
+          <StatsBarChart bars={ratingBars} max={ratingMax} unit="books" color="var(--brass)" ariaLabel="Count of books by current rating, all years" minColWidth="2rem" />
+        {/if}
       </section>
 
       <!-- Yearly & Format summary -->
@@ -487,8 +479,11 @@
         </div>
         <div class="border-t pt-4" style="border-color: var(--border);">
           <h3 class="mb-2 text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Formats read</h3>
+          {#if stats.format_breakdown.length === 0}
+            <p class="text-xs" style="color: var(--ink-faint);">No formats recorded on reading runs yet.</p>
+          {/if}
           <div class="flex flex-wrap gap-2">
-            {#each stats.format_breakdown as f}
+            {#each stats.format_breakdown as f (f.label)}
               <span class="font-mono-meta rounded-full border px-2.5 py-1 text-xs capitalize" style="border-color: var(--border); background-color: var(--panel); color: var(--ink-body);">
                 {f.label}: {f.count}
               </span>
@@ -498,26 +493,34 @@
       </section>
     </div>
 
-    <!-- Recent runs -->
-    {#if stats.recent_runs.length > 0}
-      <section class="border-t pt-5" style="border-color: var(--border);">
-        <h2 class="font-serif-editorial mb-3 text-lg font-semibold" style="color: var(--ink);">Recent reading log</h2>
-        <ul>
-          {#each stats.recent_runs as rr}
-            <li class="flex items-center justify-between border-t py-2.5 text-sm first:border-t-0" style="border-color: var(--border);">
-              <button type="button" onclick={() => onSelectWork(rr.work_id)} class="text-left hover:underline">
-                <span class="font-serif-editorial font-medium" style="color: var(--ink);">{rr.title}</span>
-                <span class="ml-2 text-xs" style="color: var(--ink-muted);">{rr.authors}</span>
+    <!-- Recent runs (latest 15 across all years) -->
+    <section aria-labelledby="recent-log-heading" class="border-t pt-5" style="border-color: var(--border);">
+      <h2 id="recent-log-heading" class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Recent reading log</h2>
+      <p class="mb-3 mt-1 text-xs" style="color: var(--ink-muted);">Your latest 15 runs across all years — not filtered by {stats.year}.</p>
+      {#if stats.recent_runs.length === 0}
+        <p class="text-sm" style="color: var(--ink-muted);">No reading runs logged yet.</p>
+      {:else}
+        <ul class="m-0 list-none p-0">
+          {#each stats.recent_runs as rr (rr.run_id)}
+            <li class="border-t first:border-t-0" style="border-color: var(--border);">
+              <button type="button" onclick={() => onSelectWork(rr.work_id)} aria-label="Open {rr.title}" class="flex min-h-11 w-full items-center gap-3 py-2.5 text-left hover:bg-[var(--panel)]">
+                <span class="w-9 shrink-0">
+                  <BookCover title={rr.title} author={rr.authors} coverUrl={rr.cover_url ?? ''} size="sm" />
+                </span>
+                <span class="min-w-0 flex-1">
+                  <span class="font-serif-editorial block break-words text-sm font-medium" style="color: var(--ink);">{rr.title}</span>
+                  {#if rr.authors}<span class="font-serif-editorial block break-words text-xs" style="color: var(--ink-muted);">{rr.authors}</span>{/if}
+                </span>
+                <span class="font-mono-meta shrink-0 text-right text-xs" style="color: var(--ink-faint);">
+                  <span class="block">{rr.finished_at || rr.started_at || 'undated'}</span>
+                  <span class="block capitalize">{#if rr.status !== 'finished'}{rr.status.replace(/_/g, ' ')}{#if rr.format} · {/if}{/if}{rr.format}</span>
+                </span>
               </button>
-              <div class="font-mono-meta text-xs" style="color: var(--ink-faint);">
-                {rr.finished_at || rr.started_at || 'undated'}
-                {#if rr.format} · {rr.format}{/if}
-              </div>
             </li>
           {/each}
         </ul>
-      </section>
-    {/if}
+      {/if}
+    </section>
   {:else if loading && !loadError}
     <div class="grid grid-cols-2 gap-4 lg:grid-cols-5" aria-busy="true">
       <span class="sr-only" role="status">Loading stats…</span>
