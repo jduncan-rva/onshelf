@@ -61,3 +61,51 @@ export async function runLatest(latest, fetcher, { onStart, onSuccess, onError, 
     if (req.isLatest()) onSettled?.();
   }
 }
+
+/** Minimum bar width (percent) for a non-zero value, so small counts stay visible. */
+const MIN_BAR_PCT = 8;
+
+const LENGTH_LABELS = {
+  under_200: 'Under 200',
+  '200_349': '200–349',
+  '350_499': '350–499',
+  '500_plus': '500+',
+  unknown: 'Unknown length'
+};
+
+/**
+ * Bar rows for label counts, in the input order. Labels pass through verbatim.
+ * items: [{ label, count }]. pct is 0..100 relative to the largest count; non-zero counts never drop below MIN_BAR_PCT.
+ */
+export function labelCountRows(items) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const max = Math.max(0, ...items.map((i) => i.count));
+  return items.map((i) => ({
+    label: i.label,
+    count: i.count,
+    pct: i.count > 0 && max > 0 ? Math.max(MIN_BAR_PCT, Math.round((i.count / max) * 100)) : 0
+  }));
+}
+
+/**
+ * Rows for the Book lengths card, in the API's bucket order.
+ * buckets is length_distribution.year or length_distribution.all_time: [{ label: API key, count }].
+ */
+export function lengthDistributionRows(buckets) {
+  if (!Array.isArray(buckets)) return [];
+  return labelCountRows(buckets.map((b) => ({ label: LENGTH_LABELS[b.label] ?? b.label, count: b.count })));
+}
+
+/**
+ * Rows for the Ratings by format card, in the API's order (count desc, then label asc).
+ * items: [{ label, average, count }] with average on the 0..5 scale. pct is average/5 as 0..100, clamped.
+ */
+export function formatRatingRows(items) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  return items.map((i) => ({
+    label: i.label,
+    average: i.average,
+    count: i.count,
+    pct: Math.min(100, Math.max(0, Math.round((i.average / 5) * 100)))
+  }));
+}

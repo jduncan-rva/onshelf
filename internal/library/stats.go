@@ -25,7 +25,7 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 	} else if !validGoalYear(year) {
 		return nil, fmt.Errorf("%w: year must be four digits", ErrInvalidInput)
 	}
-	resp := &StatsResponse{Year: year, BooksByMonth: make([]MonthBucket, 12), BooksByYear: []YearBucket{}, FormatBreakdown: []LabelCount{}, RatingDistribution: []LabelCount{}, RecentRuns: []RecentRun{}}
+	resp := &StatsResponse{Year: year, BooksByMonth: make([]MonthBucket, 12), BooksByYear: []YearBucket{}, FormatBreakdown: []LabelCount{}, RatingDistribution: []LabelCount{}, LengthDistribution: emptyScoped(), GenreBreakdown: emptyScoped(), TagBreakdown: emptyScoped(), RatingByFormat: ScopedFormatRatings{Year: []FormatRating{}, AllTime: []FormatRating{}}, RecentRuns: []RecentRun{}}
 	for i := range resp.BooksByMonth {
 		resp.BooksByMonth[i].Month = fmt.Sprintf("%s-%02d", year, i+1)
 	}
@@ -37,6 +37,14 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 		func() error { return s.statsYearly(ctx, userID, resp) },
 		func() error { return s.statsFormats(ctx, userID, resp) },
 		func() error { return s.statsRatings(ctx, userID, resp) },
+		func() error { return s.statsLengths(ctx, userID, resp) },
+		func() error {
+			return s.statsLabelBreakdown(ctx, userID, resp.Year, `works w ON w.id = r.work_id`, `w.genres_json`, &resp.GenreBreakdown)
+		},
+		func() error {
+			return s.statsLabelBreakdown(ctx, userID, resp.Year, `user_books ub ON ub.user_id = r.user_id AND ub.work_id = r.work_id`, `ub.tags_json`, &resp.TagBreakdown)
+		},
+		func() error { return s.statsFormatRatings(ctx, userID, resp) },
 		func() error { return s.statsRecent(ctx, userID, resp) },
 		func() (err error) { resp.AvailableYears, err = s.statsAvailableYears(ctx, userID, resp.Year); return },
 	} {
@@ -149,6 +157,80 @@ func (s *Store) statsRatings(ctx context.Context, userID string, resp *StatsResp
 	}
 	return nil
 }
+
+func emptyScoped() ScopedCounts { return ScopedCounts{Year: []LabelCount{}, AllTime: []LabelCount{}} }
+
+// statsLabelBreakdown counts the caller's finished runs per distinct genre or tag for the selected year and all time.
+// join and column are trusted constants; the tag join binds ub.user_id to the run owner so only the caller's tags count.
+func (s *Store) statsLabelBreakdown(ctx context.Context, userID, year, join, column string, out *ScopedCounts) error {
+	var err error
+	if out.Year, err = s.statsLabelCounts(ctx, userID, join, column, ` AND `+statsDated+` AND substr(r.finished_at, 1, 4) = ?`, year); err != nil {
+		return err
+	}
+	out.AllTime, err = s.statsLabelCounts(ctx, userID, join, column, "")
+	return err
+}
+
+func (s *Store) statsLabelCounts(ctx context.Context, userID, join, column, filter string, args ...any) ([]LabelCount, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT MIN(trim(je.value)), COUNT(DISTINCT r.id)
+ FROM read_runs r JOIN `+join+`, json_each(CASE WHEN json_valid(`+column+`) AND json_type(`+column+`) = 'array' THEN `+column+` ELSE '[]' END) je
+ WHERE r.user_id = ? AND r.status = 'finished' AND je.type = 'text' AND trim(je.value) != ''`+filter+`
+ GROUP BY lower(trim(je.value)) ORDER BY COUNT(DISTINCT r.id) DESC, lower(MIN(trim(je.value))) ASC LIMIT 10`, append([]any{userID}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []LabelCount{}
+	for rows.Next() {
+		var b LabelCount
+		if err := rows.Scan(&b.Label, &b.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// statsLengthLabels is the fixed order of page-length buckets; every bucket is always returned.
+var statsLengthLabels = []string{"under_200", "200_349", "350_499", "500_plus", "unknown"}
+
+// statsLengths fills the caller's finished-run page-length distribution for the selected year and all time.
+func (s *Store) statsLengths(ctx context.Context, userID string, resp *StatsResponse) error {
+	var err error
+	if resp.LengthDistribution.Year, err = s.statsLengthCounts(ctx, userID, ` AND `+statsDated+` AND substr(r.finished_at, 1, 4) = ?`, resp.Year); err != nil {
+		return err
+	}
+	resp.LengthDistribution.AllTime, err = s.statsLengthCounts(ctx, userID, "")
+	return err
+}
+
+// statsLengthCounts groups finished runs by page length; extra filters are appended after the user_id predicate.
+func (s *Store) statsLengthCounts(ctx context.Context, userID, filter string, args ...any) ([]LabelCount, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT CASE WHEN pages <= 0 THEN 'unknown' WHEN pages < 200 THEN 'under_200' WHEN pages < 350 THEN '200_349' WHEN pages < 500 THEN '350_499' ELSE '500_plus' END AS bucket, COUNT(1)
+ FROM (SELECT `+statsPages+` AS pages FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished'`+filter+`) GROUP BY bucket`, append([]any{userID}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := make(map[string]int, len(statsLengthLabels))
+	for rows.Next() {
+		var label string
+		var count int
+		if err := rows.Scan(&label, &count); err != nil {
+			return nil, err
+		}
+		counts[label] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]LabelCount, 0, len(statsLengthLabels))
+	for _, label := range statsLengthLabels {
+		out = append(out, LabelCount{Label: label, Count: counts[label]})
+	}
+	return out, nil
+}
+
 func (s *Store) statsRecent(ctx context.Context, userID string, resp *StatsResponse) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT r.id, r.work_id, w.title, w.cover_path, r.format, r.status, r.started_at, r.finished_at, r.pages_read, r.source,
  COALESCE((SELECT group_concat(name, ', ') FROM (SELECT a.name FROM work_authors wa JOIN authors a ON a.id = wa.author_id WHERE wa.work_id = r.work_id ORDER BY wa.position)), '')
@@ -214,4 +296,36 @@ func (s *Store) statsSummary(ctx context.Context, userID string, summary *StatsS
 	}
 
 	return nil
+}
+
+// statsFormatRatings fills the caller's average rating per run format for the selected year and all time.
+func (s *Store) statsFormatRatings(ctx context.Context, userID string, resp *StatsResponse) error {
+	var err error
+	if resp.RatingByFormat.Year, err = s.statsFormatRatingRows(ctx, userID, ` AND `+statsDated+` AND substr(r.finished_at, 1, 4) = ?`, resp.Year); err != nil {
+		return err
+	}
+	resp.RatingByFormat.AllTime, err = s.statsFormatRatingRows(ctx, userID, "")
+	return err
+}
+
+// statsFormatRatingRows averages the caller's current ratings over distinct rated works per format.
+func (s *Store) statsFormatRatingRows(ctx context.Context, userID, filter string, args ...any) ([]FormatRating, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT fmt, ROUND(AVG(rating), 2), COUNT(1) FROM (
+ SELECT DISTINCT CASE WHEN r.format != '' THEN r.format ELSE 'unknown' END AS fmt, r.work_id, ub.rating
+ FROM read_runs r JOIN user_books ub ON ub.user_id = r.user_id AND ub.work_id = r.work_id
+ WHERE r.user_id = ? AND r.status = 'finished' AND ub.rating IS NOT NULL`+filter+`)
+ GROUP BY fmt ORDER BY COUNT(1) DESC, fmt ASC`, append([]any{userID}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []FormatRating{}
+	for rows.Next() {
+		var f FormatRating
+		if err := rows.Scan(&f.Label, &f.Average, &f.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
 }

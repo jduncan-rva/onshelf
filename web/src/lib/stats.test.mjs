@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { yearOptions, yearComparisonRows, createLatestRequest, runLatest } from './stats.mjs';
+import { yearOptions, yearComparisonRows, createLatestRequest, runLatest, lengthDistributionRows, labelCountRows, formatRatingRows } from './stats.mjs';
 
 test('yearOptions merges discovered, selected and current years newest first', () => {
   assert.deepEqual(yearOptions(['2019', '2026'], '2031', '2026'), ['2031', '2026', '2019']);
@@ -78,4 +78,94 @@ test('cancel invalidates in-flight requests', async () => {
   a.resolve('late');
   await p;
   assert.equal(state.data, null);
+});
+
+test('lengthDistributionRows maps API keys to labels and preserves order', () => {
+  const rows = lengthDistributionRows([
+    { label: 'under_200', count: 3 },
+    { label: '200_349', count: 6 },
+    { label: '350_499', count: 0 },
+    { label: '500_plus', count: 1 },
+    { label: 'unknown', count: 2 }
+  ]);
+  assert.deepEqual(rows.map((r) => r.label), ['Under 200', '200–349', '350–499', '500+', 'Unknown length']);
+  assert.deepEqual(rows.map((r) => r.count), [3, 6, 0, 1, 2]);
+});
+
+test('lengthDistributionRows scales pct to the largest count with a non-zero floor', () => {
+  const rows = lengthDistributionRows([
+    { label: 'under_200', count: 1 },
+    { label: '200_349', count: 100 },
+    { label: '350_499', count: 0 },
+    { label: '500_plus', count: 50 },
+    { label: 'unknown', count: 0 }
+  ]);
+  assert.deepEqual(rows.map((r) => r.pct), [8, 100, 0, 50, 0]);
+});
+
+test('lengthDistributionRows returns zero pct for an all-zero distribution', () => {
+  const rows = lengthDistributionRows([
+    { label: 'under_200', count: 0 },
+    { label: 'unknown', count: 0 }
+  ]);
+  assert.deepEqual(rows.map((r) => r.pct), [0, 0]);
+});
+
+test('lengthDistributionRows returns [] for empty or missing input', () => {
+  assert.deepEqual(lengthDistributionRows([]), []);
+  assert.deepEqual(lengthDistributionRows(undefined), []);
+  assert.deepEqual(lengthDistributionRows(null), []);
+});
+
+test('labelCountRows passes labels through verbatim in input order', () => {
+  const rows = labelCountRows([
+    { label: 'Fantasy', count: 5 },
+    { label: 'unknown', count: 2 },
+    { label: 'Essays', count: 0 }
+  ]);
+  assert.deepEqual(rows, [
+    { label: 'Fantasy', count: 5, pct: 100 },
+    { label: 'unknown', count: 2, pct: 40 },
+    { label: 'Essays', count: 0, pct: 0 }
+  ]);
+});
+
+test('labelCountRows applies the non-zero floor when scaling', () => {
+  const rows = labelCountRows([
+    { label: 'Big', count: 1000 },
+    { label: 'Small', count: 1 }
+  ]);
+  assert.deepEqual(rows.map((r) => r.pct), [100, 8]);
+});
+
+test('labelCountRows returns [] for empty or missing input', () => {
+  assert.deepEqual(labelCountRows([]), []);
+  assert.deepEqual(labelCountRows(undefined), []);
+  assert.deepEqual(labelCountRows(null), []);
+});
+
+test('formatRatingRows keeps API order and carries average and count', () => {
+  const rows = formatRatingRows([
+    { label: 'ebook', average: 4.5, count: 3 },
+    { label: 'paperback', average: 3.25, count: 1 }
+  ]);
+  assert.deepEqual(rows, [
+    { label: 'ebook', average: 4.5, count: 3, pct: 90 },
+    { label: 'paperback', average: 3.25, count: 1, pct: 65 }
+  ]);
+});
+
+test('formatRatingRows scales 5.0 to 100 and clamps out-of-range averages', () => {
+  const rows = formatRatingRows([
+    { label: 'audiobook', average: 5, count: 2 },
+    { label: 'hardcover', average: 5.4, count: 1 },
+    { label: 'unknown', average: -1, count: 1 }
+  ]);
+  assert.deepEqual(rows.map((r) => r.pct), [100, 100, 0]);
+});
+
+test('formatRatingRows returns [] for empty or missing input', () => {
+  assert.deepEqual(formatRatingRows([]), []);
+  assert.deepEqual(formatRatingRows(undefined), []);
+  assert.deepEqual(formatRatingRows(null), []);
 });

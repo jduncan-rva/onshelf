@@ -190,8 +190,14 @@ func (s *Store) CreateSession(ctx context.Context, userID string) (string, time.
 }
 
 func (s *Store) AuthenticateSession(ctx context.Context, raw string) (*User, error) {
+	u, _, err := s.AuthenticateSessionWithExpiry(ctx, raw)
+	return u, err
+}
+
+// AuthenticateSessionWithExpiry returns the authenticated user and the stored expiry in Unix milliseconds.
+func (s *Store) AuthenticateSessionWithExpiry(ctx context.Context, raw string) (*User, int64, error) {
 	if raw == "" {
-		return nil, ErrUnauthorized
+		return nil, 0, ErrUnauthorized
 	}
 	now := s.now().UnixMilli()
 	var u User
@@ -203,16 +209,16 @@ func (s *Store) AuthenticateSession(ctx context.Context, raw string) (*User, err
 		WHERE s.token_hash = ?
 	`, hashToken(raw)).Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.CreatedAt, &exp)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrUnauthorized
+		return nil, 0, ErrUnauthorized
 	}
 	if err != nil {
-		return nil, fmt.Errorf("authenticate session: %w", err)
+		return nil, 0, fmt.Errorf("authenticate session: %w", err)
 	}
 	if exp <= now {
 		_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(raw))
-		return nil, ErrUnauthorized
+		return nil, 0, ErrUnauthorized
 	}
-	return &u, nil
+	return &u, exp, nil
 }
 
 func (s *Store) DeleteSession(ctx context.Context, raw string) error {

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api } from '../lib/api';
-  import { formatHours, monthShortLabel } from '../lib/format.mjs';
-  import { createLatestRequest, runLatest, yearComparisonRows, yearOptions } from '../lib/stats.mjs';
+  import { formatBookCount, formatHours, formatRating, monthShortLabel } from '../lib/format.mjs';
+  import { createLatestRequest, formatRatingRows, labelCountRows, lengthDistributionRows, runLatest, yearComparisonRows, yearOptions } from '../lib/stats.mjs';
   import type { StatsResponse } from '../lib/types';
   import GoalsPanel from './GoalsPanel.svelte';
 
@@ -18,6 +18,9 @@
   let loadError = $state<string | null>(null);
   let metric = $state<'books' | 'pages'>('books');
   const latest = createLatestRequest();
+  let lengthScope = $state<'year' | 'all_time'>('year');
+  let labelScope = $state<'year' | 'all_time'>('year');
+  let ratingScope = $state<'year' | 'all_time'>('year');
 
   function load() {
     const requested = year;
@@ -63,6 +66,21 @@
           };
         })
       : []
+  );
+  let lengthRows = $derived(
+    stats ? lengthDistributionRows(stats.length_distribution[lengthScope]) : []
+  );
+  let lengthEmpty = $derived(lengthRows.every((r) => r.count === 0));
+  let labelLists = $derived(
+    stats
+      ? [
+          { title: 'Genres', noun: 'genres', rows: labelCountRows(stats.genre_breakdown[labelScope]) },
+          { title: 'Your tags', noun: 'tags', rows: labelCountRows(stats.tag_breakdown[labelScope]) }
+        ]
+      : []
+  );
+  let formatRatingRowsView = $derived(
+    stats ? formatRatingRows(stats.rating_by_format[ratingScope]) : []
   );
   let maxRating = $derived(
     stats ? Math.max(1, ...stats.rating_distribution.map((r) => r.count)) : 1
@@ -182,6 +200,133 @@
           </div>
         {/each}
       </div>
+    </section>
+
+    <!-- Book lengths (finished reads with a known page count) -->
+    <section class="rounded-2xl border p-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+      <div class="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <div class="max-w-prose">
+          <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Book lengths</h2>
+          <p class="mt-1 text-xs" style="color: var(--ink-muted);">
+            Finished reads by page count. "Unknown length" means no page count is recorded.
+          </p>
+        </div>
+        <div class="flex rounded-lg border p-0.5" style="border-color: var(--border); background-color: var(--panel);">
+          {#each [['year', stats.year], ['all_time', 'All time']] as [key, label]}
+            <button
+              type="button"
+              onclick={() => { lengthScope = key as 'year' | 'all_time'; }}
+              class="rounded-md px-2.5 py-1 text-xs font-medium"
+              style={lengthScope === key ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
+            >{label}</button>
+          {/each}
+        </div>
+      </div>
+      {#if lengthEmpty}
+        <p class="text-xs" style="color: var(--ink-faint);">No finished reads {lengthScope === 'year' ? `in ${stats.year}` : 'yet'} to measure.</p>
+      {:else}
+        <div class="space-y-2">
+          {#each lengthRows as row}
+            <div class="font-mono-meta grid grid-cols-[7.5rem_1fr_auto] items-center gap-3 text-xs">
+              <span style="color: var(--ink-muted);">{row.label}</span>
+              <div class="h-2.5 rounded-full" style="background-color: var(--panel);">
+                <div
+                  class="h-full rounded-full transition-all duration-200"
+                  style="width: {row.pct}%; background-color: var(--pine);"
+                ></div>
+              </div>
+              <span class="text-right tabular-nums" style="color: var(--ink);">{formatBookCount(row.count)}</span>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </section>
+
+    <!-- Genres & tags (finished reads; tags are private to the caller) -->
+    <section class="rounded-2xl border p-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+      <div class="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <div class="max-w-prose">
+          <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Genres &amp; tags</h2>
+          <p class="mt-1 text-xs" style="color: var(--ink-muted);">
+            Counts finished reads. Tags are private to you and use each book's current tags.
+          </p>
+        </div>
+        <div class="flex rounded-lg border p-0.5" style="border-color: var(--border); background-color: var(--panel);">
+          {#each [['year', stats.year], ['all_time', 'All time']] as [key, label]}
+            <button
+              type="button"
+              onclick={() => { labelScope = key as 'year' | 'all_time'; }}
+              class="rounded-md px-2.5 py-1 text-xs font-medium"
+              style={labelScope === key ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
+            >{label}</button>
+          {/each}
+        </div>
+      </div>
+      <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
+        {#each labelLists as list}
+          <div>
+            <h3 class="mb-2.5 text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">{list.title}</h3>
+            {#if list.rows.length === 0}
+              <p class="text-xs" style="color: var(--ink-faint);">No {list.noun} on finished reads {labelScope === 'year' ? `in ${stats.year}` : 'yet'}.</p>
+            {:else}
+              <div class="space-y-2">
+                {#each list.rows as row}
+                  <div class="font-mono-meta grid grid-cols-[7.5rem_1fr_auto] items-center gap-3 text-xs">
+                    <span class="truncate" title={row.label} style="color: var(--ink-muted);">{row.label}</span>
+                    <div class="h-2.5 rounded-full" style="background-color: var(--panel);">
+                      <div
+                        class="h-full rounded-full transition-all duration-200"
+                        style="width: {row.pct}%; background-color: var(--pine);"
+                      ></div>
+                    </div>
+                    <span class="text-right tabular-nums" style="color: var(--ink);">{formatBookCount(row.count)}</span>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    </section>
+
+    <!-- Ratings by format (rated works with a finished read in the format; ratings are private to you) -->
+    <section class="rounded-2xl border p-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+      <div class="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <div class="max-w-prose">
+          <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Ratings by format</h2>
+          <p class="mt-1 text-xs" style="color: var(--ink-muted);">
+            Average rating per format. Uses each book's current rating, private to you.
+          </p>
+        </div>
+        <div class="flex rounded-lg border p-0.5" style="border-color: var(--border); background-color: var(--panel);">
+          {#each [['year', stats.year], ['all_time', 'All time']] as [key, label]}
+            <button
+              type="button"
+              onclick={() => { ratingScope = key as 'year' | 'all_time'; }}
+              class="rounded-md px-2.5 py-1 text-xs font-medium"
+              style={ratingScope === key ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
+            >{label}</button>
+          {/each}
+        </div>
+      </div>
+      {#if formatRatingRowsView.length === 0}
+        <p class="text-xs" style="color: var(--ink-faint);">No rated finished reads {ratingScope === 'year' ? `in ${stats.year}` : 'yet'}.</p>
+      {:else}
+        <div class="space-y-2">
+          {#each formatRatingRowsView as row}
+            <div class="font-mono-meta grid grid-cols-[7.5rem_1fr_auto] items-center gap-3 text-xs">
+              <span class="truncate capitalize" title={row.label} style="color: var(--ink-muted);">{row.label}</span>
+              <div class="h-2.5 rounded-full" style="background-color: var(--panel);">
+                <div
+                  class="h-full rounded-full transition-all duration-200"
+                  style="width: {row.pct}%; background-color: var(--brass);"
+                ></div>
+              </div>
+              <span class="text-right tabular-nums whitespace-nowrap" style="color: var(--ink);">★ {formatRating(row.average)} · {formatBookCount(row.count)}</span>
+            </div>
+          {/each}
+        </div>
+      {/if}
     </section>
 
     <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">

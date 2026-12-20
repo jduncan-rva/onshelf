@@ -52,12 +52,37 @@ func TestStatsAPIListening(t *testing.T) {
 		Years []struct {
 			Seconds int `json:"listening_seconds"`
 		} `json:"books_by_year"`
+		Lengths struct {
+			Year    []library.LabelCount `json:"year"`
+			AllTime []library.LabelCount `json:"all_time"`
+		} `json:"length_distribution"`
+		Genres map[string][]library.LabelCount   `json:"genre_breakdown"`
+		Tags   map[string][]library.LabelCount   `json:"tag_breakdown"`
+		Rating map[string][]library.FormatRating `json:"rating_by_format"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
 	if body.Summary.Year != 300 || body.Summary.Total != 300 || len(body.Years) != 1 || body.Years[0].Seconds != 300 {
 		t.Fatalf("stats: %s", rec.Body.String())
+	}
+	// The seeded run has no page count, so each scope has five fixed buckets with the run in unknown.
+	for name, buckets := range map[string][]library.LabelCount{"year": body.Lengths.Year, "all_time": body.Lengths.AllTime} {
+		if len(buckets) != 5 || buckets[0].Label != "under_200" || buckets[4].Label != "unknown" || buckets[4].Count != 1 {
+			t.Fatalf("length_distribution %s: %s", name, rec.Body.String())
+		}
+	}
+	for name, scoped := range map[string]map[string][]library.LabelCount{"genre_breakdown": body.Genres, "tag_breakdown": body.Tags} {
+		for _, scope := range []string{"year", "all_time"} {
+			if scoped[scope] == nil {
+				t.Fatalf("%s.%s missing or null: %s", name, scope, rec.Body.String())
+			}
+		}
+	}
+	for _, scope := range []string{"year", "all_time"} {
+		if body.Rating[scope] == nil {
+			t.Fatalf("rating_by_format.%s missing or null: %s", scope, rec.Body.String())
+		}
 	}
 }
 
