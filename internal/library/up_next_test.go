@@ -133,3 +133,40 @@ func TestUpNextOrderingPrivacyAndCleanup(t *testing.T) {
 	check(s.DeleteWork(ctx, alice, a))
 	expect(alice)
 }
+
+func TestReadRunSourceUpNextEviction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, alice, _ := audiobookFixture(t)
+	for _, tc := range []struct {
+		source, status string
+		queued         bool
+	}{
+		{"goodreads", "finished", true}, {"goodreads", "reading", true}, {"goodreads", "dnf", true},
+		{"storygraph", "finished", true}, {"storygraph", "reading", true}, {"storygraph", "dnf", true},
+		{"manual", "finished", false}, {"manual", "reading", false}, {"manual", "dnf", false},
+	} {
+		w, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: tc.source + tc.status})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AddToUpNext(ctx, alice, w.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AddReadRun(ctx, alice, w.ID, ReadRunInput{Status: tc.status, Source: tc.source}); err != nil {
+			t.Fatal(err)
+		}
+		_, total, err := s.GetUpNext(ctx, alice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := total == 1; got != tc.queued {
+			t.Errorf("%s/%s queued=%v want %v", tc.source, tc.status, got, tc.queued)
+		}
+		if tc.queued {
+			if err := s.RemoveFromUpNext(ctx, alice, w.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}

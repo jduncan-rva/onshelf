@@ -278,3 +278,36 @@ func TestGoodreadsHelpers(t *testing.T) {
 		t.Errorf("negative overflow runs = %+v, err=%v", runs, err)
 	}
 }
+
+func TestGoodreadsImportUpNext(t *testing.T) {
+	t.Parallel()
+	_, store, userID := importFixture(t)
+	ctx := context.Background()
+	for _, title := range []string{"Later", "Done", "Now", "Quit"} {
+		w, err := store.CreateWork(ctx, userID, library.CreateWorkInput{Title: title, Authors: []string{"Writer"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.AddToUpNext(ctx, userID, w.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := goodreadsCSV(t,
+		map[string]string{"Title": "Later", "Author": "Writer", "Exclusive Shelf": "to-read", "Date Read": "2024/03/01", "Read Count": "2"},
+		map[string]string{"Title": "Done", "Author": "Writer", "Exclusive Shelf": "read", "Date Read": "2024/03/01", "Read Count": "1"},
+		map[string]string{"Title": "Now", "Author": "Writer", "Exclusive Shelf": "currently-reading", "Date Read": "2024/03/01", "Read Count": "1"},
+		map[string]string{"Title": "Quit", "Author": "Writer", "Exclusive Shelf": "DNF", "Date Read": "2024/03/01", "Read Count": "1"},
+	)
+	if sum, err := ImportGoodreadsCSV(ctx, store, userID, strings.NewReader(data)); err != nil || len(sum.Errors) != 0 {
+		t.Fatalf("import = %+v, err=%v", sum, err)
+	}
+	for title, want := range map[string]bool{"Later": true, "Done": false, "Now": false, "Quit": false} {
+		d := findWork(t, store, userID, title)
+		if (d.UpNextPosition != nil) != want {
+			t.Errorf("%s queued=%v want %v", title, d.UpNextPosition != nil, want)
+		}
+		if len(d.ReadRuns) == 0 {
+			t.Errorf("%s has no runs", title)
+		}
+	}
+}
