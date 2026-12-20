@@ -237,12 +237,36 @@ type RecentRun struct {
 }
 
 type StatsResponse struct {
-	Goal               *ReadingGoal  `json:"goal,omitempty"`
-	Year               string        `json:"year"`
-	Summary            StatsSummary  `json:"summary"`
-	BooksByMonth       []MonthBucket `json:"books_by_month"`
-	BooksByYear        []YearBucket  `json:"books_by_year"`
-	FormatBreakdown    []LabelCount  `json:"format_breakdown"`
-	RatingDistribution []LabelCount  `json:"rating_distribution"`
-	RecentRuns         []RecentRun   `json:"recent_runs"`
+	Goal               *ReadingGoal        `json:"goal,omitempty"`
+	Year               string              `json:"year"`
+	Summary            StatsSummary        `json:"summary"`
+	BooksByMonth       []MonthBucket       `json:"books_by_month"`
+	AvailableYears     []string            `json:"available_years"`
+	BooksByYear        []YearBucket        `json:"books_by_year"`
+	FormatBreakdown    []LabelCount        `json:"format_breakdown"`
+	RatingDistribution []LabelCount        `json:"rating_distribution"`
+	LengthDistribution ScopedCounts        `json:"length_distribution"`
+	GenreBreakdown     ScopedCounts        `json:"genre_breakdown"`
+	TagBreakdown       ScopedCounts        `json:"tag_breakdown"`
+	RatingByFormat     ScopedFormatRatings `json:"rating_by_format"`
+	RecentRuns         []RecentRun         `json:"recent_runs"`
+}
+
+// ScopedCounts holds label counts for the selected year and for all time; arrays are never nil.
+type ScopedCounts struct {
+	Year    []LabelCount `json:"year"`
+	AllTime []LabelCount `json:"all_time"`
+}
+
+// FormatRating is the average current rating of distinct rated works finished in one format.
+type FormatRating struct {
+	Label   string  `json:"label"`
+	Average float64 `json:"average"`
+	Count   int     `json:"count"`
+}
+
+// ScopedFormatRatings holds format ratings for the selected year and all time; arrays are never nil.
+type ScopedFormatRatings struct {
+	Year    []FormatRating `json:"year"`
+	AllTime []FormatRating `json:"all_time"`
 }
