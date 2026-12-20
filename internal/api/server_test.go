@@ -154,7 +154,7 @@ func TestAPIPrivateTagSearch(t *testing.T) {
 		{f.adminKey, "samshelf", ""},
 		{f.memberKey, "samsh", f.workA},
 		{f.memberKey, "jamiepick", ""},
-		{f.memberKey, "kindred", f.workB},
+		{f.memberKey, "kindred", ""},
 	} {
 		if got := list(tc.key, tc.q); got != tc.want {
 			t.Fatalf("list %q = %q, want %q", tc.q, got, tc.want)
@@ -168,5 +168,38 @@ func TestAPIPrivateTagSearch(t *testing.T) {
 	}
 	if c := check(f.memberKey, "9780441478125"); c.Work == nil || c.Work.ID != f.workA || c.MatchedBy != "isbn13" {
 		t.Fatalf("member ISBN check = %+v", c)
+	}
+}
+
+func TestAPIVisibleLibrary(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	for _, q := range []string{"kindred", "9780807083697"} {
+		res, body := f.restAs(f.memberKey, "GET", "/api/v1/works?q="+q, nil)
+		var out searchOut
+		if err := json.Unmarshal(body, &out); err != nil || res.StatusCode != http.StatusOK || out.Total != 0 || len(out.Works) != 0 {
+			t.Fatalf("hidden search %q: %d %s (%v)", q, res.StatusCode, body, err)
+		}
+		res, body = f.restAs(f.memberKey, "GET", "/api/v1/check?q="+q, nil)
+		var chk library.CheckResult
+		if err := json.Unmarshal(body, &chk); err != nil || res.StatusCode != http.StatusOK || chk.Work != nil || chk.Verdict != "not_in_library" || chk.MatchedBy != "none" || len(chk.HouseholdActivity) != 0 {
+			t.Fatalf("hidden check %q: %d %s (%v)", q, res.StatusCode, body, err)
+		}
+	}
+	if res, body := f.restAs(f.memberKey, "GET", "/api/v1/works/"+f.workB, nil); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("hidden detail: %d %s", res.StatusCode, body)
+	}
+	if res, body := f.restAs(f.memberKey, "GET", "/api/v1/works/"+f.workA, nil); res.StatusCode != http.StatusOK || strings.Contains(string(body), "household_activity") {
+		t.Fatalf("owned detail: %d %s", res.StatusCode, body)
+	}
+	res, body := f.restAs(f.adminKey, "GET", "/api/v1/check?q=9780807083697", nil)
+	var own library.CheckResult
+	if err := json.Unmarshal(body, &own); err != nil || res.StatusCode != http.StatusOK || own.Work == nil || own.Work.ID != f.workB || len(own.HouseholdActivity) != 0 {
+		t.Fatalf("caller-tracked check: %d %s (%v)", res.StatusCode, body, err)
+	}
+	res, body = f.restAs(f.memberKey, "GET", "/api/v1/check?q=9780441478125", nil)
+	var chk library.CheckResult
+	if err := json.Unmarshal(body, &chk); err != nil || res.StatusCode != http.StatusOK || chk.Work == nil || len(chk.HouseholdActivity) != 1 || chk.HouseholdActivity[0].Status != "unread" {
+		t.Fatalf("owned check: %d %s (%v)", res.StatusCode, body, err)
 	}
 }

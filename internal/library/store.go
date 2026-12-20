@@ -338,7 +338,7 @@ func (s *Store) CreateWork(ctx context.Context, userID string, in CreateWorkInpu
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	workID, editionID, created, err := s.matchOrCreateWorkTx(ctx, tx, in, enrichStatus, now)
+	workID, editionID, _, err := s.matchOrCreateWorkTx(ctx, tx, in, enrichStatus, now)
 	if err != nil {
 		return nil, err
 	}
@@ -362,7 +362,7 @@ func (s *Store) CreateWork(ctx context.Context, userID string, in CreateWorkInpu
 		}
 	}
 
-	if userID != "" && (status != "none" || in.Rating != nil || len(in.Tags) > 0 || created) {
+	if userID != "" {
 		var ratingNull sql.NullFloat64
 		if in.Rating != nil {
 			ratingNull = sql.NullFloat64{Float64: *in.Rating, Valid: true}

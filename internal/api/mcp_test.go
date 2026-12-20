@@ -67,7 +67,7 @@ func newMCPFixture(t *testing.T) *mcpFixture {
 		"title": "The Left Hand of Darkness", "authors": []string{"Ursula K. Le Guin"},
 		"isbn": "9780441478125", "format": "paperback", "owned": true, "status": "tbr",
 	})
-	f.workB = f.createWork(map[string]any{"title": "Kindred", "authors": []string{"Octavia E. Butler"}})
+	f.workB = f.createWork(map[string]any{"title": "Kindred", "authors": []string{"Octavia E. Butler"}, "isbn": "9780807083697"})
 	return f
 }
 
@@ -347,8 +347,8 @@ func TestMCPHouseholdPrivacy(t *testing.T) {
 	if chk.Verdict != "owned_reading" || w.UserBook.PrivateNotes != "sam secret" || len(w.ReadRuns) != 1 || w.ReadRuns[0].ID != run.ID {
 		t.Fatalf("member check = %+v", chk)
 	}
-	if len(w.HouseholdActivity) != 1 || w.HouseholdActivity[0].DisplayName != "Jamie" || w.HouseholdActivity[0].Status != "read" {
-		t.Fatalf("household summary = %+v", w.HouseholdActivity)
+	if len(chk.HouseholdActivity) != 1 || chk.HouseholdActivity[0].DisplayName != "Jamie" || chk.HouseholdActivity[0].Status != "read" {
+		t.Fatalf("household summary = %+v", chk.HouseholdActivity)
 	}
 
 	tr = f.call(f.memberKey, "get_work", map[string]any{"work_id": f.workA})
@@ -571,5 +571,38 @@ func TestMCPPrivateTagSearch(t *testing.T) {
 	}
 	if got := search(f.adminKey, "samsnext"); len(got) != 0 {
 		t.Fatalf("admin saw member tag: %v", got)
+	}
+}
+
+func TestMCPVisibleLibrary(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	for _, q := range []string{"kindred", "9780807083697"} {
+		var out searchOut
+		f.ok(f.memberKey, "search_library", map[string]any{"q": q}, &out)
+		if out.Total != 0 || len(out.Works) != 0 {
+			t.Fatalf("hidden search %q: %+v", q, out)
+		}
+		var chk library.CheckResult
+		f.ok(f.memberKey, "check_book", map[string]any{"q": q}, &chk)
+		if chk.Work != nil || chk.Verdict != "not_in_library" || chk.MatchedBy != "none" || len(chk.HouseholdActivity) != 0 {
+			t.Fatalf("hidden check %q: %+v", q, chk)
+		}
+	}
+	f.fails(f.memberKey, "get_work", map[string]any{"work_id": f.workB}, "not found")
+	var own library.CheckResult
+	f.ok(f.adminKey, "check_book", map[string]any{"q": "9780807083697"}, &own)
+	if own.Work == nil || own.Work.ID != f.workB || len(own.HouseholdActivity) != 0 {
+		t.Fatalf("caller-tracked check: %+v", own)
+	}
+	var out searchOut
+	f.ok(f.memberKey, "search_library", map[string]any{}, &out)
+	if out.Total != 1 || len(out.Works) != 1 || out.Works[0].ID != f.workA {
+		t.Fatalf("member list: %+v", out)
+	}
+	var chk library.CheckResult
+	f.ok(f.memberKey, "check_book", map[string]any{"q": "9780441478125"}, &chk)
+	if chk.Work == nil || len(chk.HouseholdActivity) != 1 || chk.HouseholdActivity[0].Status != "unread" {
+		t.Fatalf("owned check: %+v", chk)
 	}
 }

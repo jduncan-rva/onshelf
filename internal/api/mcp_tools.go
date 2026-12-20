@@ -61,22 +61,15 @@ type readRunArgs struct {
 	DurationSeconds *int   `json:"duration_seconds,omitempty" jsonschema:"listening time in seconds"`
 }
 
-// mcpWorkDetail hides other household members' activity: the shallower
-// household_activity field shadows the embedded one and is always omitted.
-type mcpWorkDetail struct {
-	*library.WorkDetail
-	HouseholdActivity []library.MemberSummary `json:"household_activity,omitempty"`
-}
-
 func (s *Server) registerMCPTools(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "check_book",
-		Description: "Bookstore verdict for an ISBN or title/author: whether the household owns it and whether you have read it. Includes compact household read/unread summaries.",
+		Description: "Bookstore verdict for an ISBN or title/author: whether the household owns it and whether you have read it. Includes compact household read/unread summaries only for household-owned works.",
 		InputSchema: mcpSchema[checkBookArgs](nil),
 	}, s.mcpCheckBook)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "search_library",
-		Description: "Search the shared household catalog with optional filters and pagination. Returns {works, total}; status and rating fields are yours only.",
+		Description: "Search household-owned works and works you personally track with optional filters and pagination. Returns {works, total}; status and rating fields are yours only.",
 		InputSchema: mcpSchema[searchLibraryArgs](map[string][]any{
 			"filter": {"all", "owned", "owned_unread", "tbr", "reading", "read", "dnf"},
 			"sort":   {"updated", "title", "year", "author", "rating", "finished"},
@@ -84,7 +77,7 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	}, s.mcpSearchLibrary)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_work",
-		Description: "Full details for one work: editions, household copies, and your own reading state and read runs.",
+		Description: "Full details for a household-owned or personally tracked work: editions, household copies, and your own reading state and read runs.",
 		InputSchema: mcpSchema[workIDArgs](nil),
 	}, s.mcpGetWork)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -186,7 +179,7 @@ func (s *Server) mcpGetWork(ctx context.Context, _ *mcp.CallToolRequest, in work
 	if err != nil {
 		return nil, nil, toolErr("get_work", err)
 	}
-	return nil, mcpWorkDetail{WorkDetail: d}, nil
+	return nil, d, nil
 }
 
 func (s *Server) mcpSetReadingStatus(ctx context.Context, _ *mcp.CallToolRequest, in readingStatusArgs) (*mcp.CallToolResult, any, error) {

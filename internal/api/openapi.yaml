@@ -167,13 +167,41 @@ paths:
   /check:
     get:
       summary: Bookstore verdict by ISBN or title/author
+      description: >-
+        Matches only household-owned or personally tracked works. Hidden catalog
+        matches are treated as misses. For an owned match only, the response may
+        include top-level household_activity summaries of other members.
       parameters:
         - name: q
           in: query
           required: true
           schema: { type: string }
       responses:
-        "200": { description: Ownership and reading verdict }
+        "200":
+          description: Ownership and reading verdict
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  query: { type: string }
+                  matched_by: { type: string }
+                  verdict: { type: string }
+                  headline: { type: string }
+                  work: { type: object, description: Work detail without household activity }
+                  matches: { type: array, items: { type: object } }
+                  candidate: { type: object }
+                  lookup_error: { type: string }
+                  household_activity:
+                    type: array
+                    description: Other household members, only for a household-owned work.
+                    items:
+                      type: object
+                      required: [user_id, display_name, status]
+                      properties:
+                        user_id: { type: string }
+                        display_name: { type: string }
+                        status: { type: string, enum: [read, unread] }
   /lookup:
     get:
       summary: Search upstream catalog metadata by ISBN or text
@@ -186,7 +214,11 @@ paths:
         "200": { description: Candidate books }
   /works:
     get:
-      summary: List and filter works in the library
+      summary: List and filter visible works in the library
+      description: >-
+        All results and totals are scoped to household-owned works and works
+        with a personal user_books row (including status none) or read run for
+        the caller, including ISBN and text searches.
       parameters:
         - { name: q, in: query, schema: { type: string } }
         - { name: filter, in: query, schema: { type: string, enum: [all, owned, owned_unread, tbr, reading, read, dnf] } }
@@ -196,14 +228,16 @@ paths:
       responses:
         "200": { description: Paginated work summaries }
     post:
-      summary: Create or reuse a work (with optional edition, copy, and user state)
+      summary: Create or reuse a shared catalog work and attach caller state (with optional edition and copy)
       responses:
         "201": { description: Work detail }
   /works/{id}:
     get:
-      summary: Get work detail with editions, copies, user state, and read runs
+      summary: Get visible work detail with editions, copies, caller state, and caller read runs
+      description: Household activity is never included.
       responses:
         "200": { description: Work detail }
+        "404": { description: Work missing or not visible to caller }
     patch:
       summary: Update work metadata (marks edited fields as manual overrides)
       responses:
@@ -252,22 +286,23 @@ paths:
         "204": { description: Deleted }
   /authors:
     get:
-      summary: List authors with owned and read counts
+      summary: List authors and counts for caller-visible works
       responses:
         "200": { description: Author list }
   /series:
     get:
-      summary: List series with ordered works and gap positions
+      summary: List series with caller-visible works and gap positions
       responses:
         "200": { description: Series list }
   /series/{id}:
     get:
-      summary: Get single series detail
+      summary: Get single series detail with caller-visible works and gaps
       responses:
         "200": { description: Series detail }
+        "404": { description: Series missing or has no caller-visible works }
   /stats:
     get:
-      summary: Time-series reading statistics for the caller
+      summary: Time-series reading statistics and visible catalog totals for the caller
       parameters:
         - { name: year, in: query, schema: { type: string } }
       responses:

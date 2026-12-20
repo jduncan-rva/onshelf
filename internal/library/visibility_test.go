@@ -1,0 +1,112 @@
+package library
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+)
+
+func TestCallerCatalogVisibility(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, alice, bob := audiobookFixture(t)
+	create := func(uid string, in CreateWorkInput) *WorkDetail {
+		t.Helper()
+		w, err := s.CreateWork(ctx, uid, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	p1, p2, p3, p9 := 1.0, 2.0, 3.0, 9.0
+	owned := create(bob, CreateWorkInput{Title: "Shared", ISBN: "9780441172719", Owned: true, Status: "dnf", Authors: []string{"Common"}, SeriesName: "Saga", SeriesPosition: &p1})
+	none := create(alice, CreateWorkInput{Title: "Mine", Authors: []string{"Common"}, SeriesName: "Saga", SeriesPosition: &p3})
+	tracked := create(alice, CreateWorkInput{Title: "Tracked", Status: "tbr"})
+	runOnly := create(alice, CreateWorkInput{Title: "Run only", Authors: []string{"Run author"}, SeriesName: "Run series"})
+	if _, err := s.AddReadRun(ctx, alice, runOnly.ID, ReadRunInput{Status: "finished", FinishedAt: "2025-01-01"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM user_books WHERE user_id = ? AND work_id = ?", alice, runOnly.ID); err != nil {
+		t.Fatal(err)
+	}
+	hidden := create(bob, CreateWorkInput{Title: "Hidden", ISBN: "9780441478125", OpenLibraryWorkKey: "/works/hidden", Status: "reading", Authors: []string{"Common", "Secret author"}, SeriesName: "Saga", SeriesPosition: &p2})
+	privateSeries := create(bob, CreateWorkInput{Title: "Secret", Authors: []string{"Secret author"}, SeriesName: "Secret series"})
+	create(bob, CreateWorkInput{Title: "Hidden finale", SeriesName: "Saga", SeriesPosition: &p9})
+
+	works, total, err := s.ListWorks(ctx, alice, ListFilter{})
+	if err != nil || total != 4 || len(works) != 4 {
+		t.Fatalf("visible works=%+v total=%d err=%v", works, total, err)
+	}
+	for _, w := range []*WorkDetail{owned, none, tracked, runOnly} {
+		d, err := s.GetWork(ctx, alice, w.ID)
+		if err != nil || d.ID != w.ID {
+			t.Fatalf("visible detail %s: %+v %v", w.ID, d, err)
+		}
+	}
+	for _, w := range []*WorkDetail{hidden, privateSeries} {
+		if _, err := s.GetWork(ctx, alice, w.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("hidden detail %s: %v", w.ID, err)
+		}
+	}
+	for _, q := range []string{"Hidden", "9780441478125", "0441478123", "Secret author"} {
+		ws, total, err := s.ListWorks(ctx, alice, ListFilter{Query: q})
+		if err != nil || total != 0 || len(ws) != 0 {
+			t.Fatalf("hidden search %q: %+v %d %v", q, ws, total, err)
+		}
+		c, err := s.CheckBook(ctx, alice, q, nil)
+		if err != nil || c.Work != nil || c.MatchedBy != "none" || c.Verdict != "not_in_library" || len(c.Matches) != 0 || len(c.HouseholdActivity) != 0 {
+			t.Fatalf("hidden check %q: %+v %v", q, c, err)
+		}
+	}
+	resolver := fakeResolver{byISBN: map[string]*CandidateBook{
+		"9780441013593": {Title: hidden.Title, OpenLibraryWorkKey: "/works/hidden"},
+	}}
+	c, err := s.CheckBook(ctx, alice, "9780441013593", resolver)
+	if err != nil || c.Work != nil || c.MatchedBy != "none" || c.Verdict != "not_in_library" || c.Candidate == nil {
+		t.Fatalf("hidden resolver match: %+v %v", c, err)
+	}
+
+	authors, err := s.ListAuthors(ctx, alice)
+	if err != nil || len(authors) != 2 || authors[0].Name != "Common" || authors[0].TotalWorks != 2 || authors[0].OwnedWorks != 1 || authors[0].ReadWorks != 0 {
+		t.Fatalf("visible authors: %+v %v", authors, err)
+	}
+	series, err := s.ListSeries(ctx, alice)
+	if err != nil || len(series) != 2 {
+		t.Fatalf("visible series: %+v %v", series, err)
+	}
+	saga, err := s.GetSeries(ctx, alice, owned.Series[0].ID)
+	if err != nil || saga.TotalBooks != 2 || saga.OwnedBooks != 1 || saga.Entries[0].Work.ID != owned.ID || saga.Entries[1].Work.ID != none.ID || !reflect.DeepEqual(saga.MissingPositions, []int{2}) {
+		t.Fatalf("visible saga: %+v %v", saga, err)
+	}
+	if _, err := s.GetSeries(ctx, alice, privateSeries.Series[0].ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("hidden series: %v", err)
+	}
+	stats, err := s.Stats(ctx, alice, "2025")
+	if err != nil || stats.Summary.TotalWorks != 4 || stats.Summary.TotalAuthors != 2 || stats.Summary.TotalSeries != 2 || stats.Summary.OwnedWorks != 1 || stats.Summary.ReadThisYear != 1 || stats.Summary.TBRCount != 1 {
+		t.Fatalf("visible stats: %+v %v", stats, err)
+	}
+
+	c, err = s.CheckBook(ctx, alice, owned.PrimaryISBN, nil)
+	if err != nil || c.Work == nil || len(c.HouseholdActivity) != 1 || c.HouseholdActivity[0].Status != "unread" || c.HouseholdActivity[0].UserID != bob {
+		t.Fatalf("owned check: %+v %v", c, err)
+	}
+	// Attaching a default-status row must reuse the hidden catalog work.
+	reused := create(alice, CreateWorkInput{Title: hidden.Title, ISBN: hidden.PrimaryISBN})
+	if reused.ID != hidden.ID || reused.UserBook.Status != "none" {
+		t.Fatalf("create did not reuse hidden work: %+v", reused)
+	}
+	c, err = s.CheckBook(ctx, alice, hidden.PrimaryISBN, nil)
+	if err != nil || c.Work == nil || c.Work.ID != hidden.ID || len(c.HouseholdActivity) != 0 {
+		t.Fatalf("unowned shared catalog check: %+v %v", c, err)
+	}
+
+	// The audiobook import path also matches across user libraries.
+	if err := s.UpsertAudiobookRun(ctx, alice, AudiobookRunInput{Title: privateSeries.Title, Author: "Secret author", SourceKey: "import", Status: "finished"}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.GetWork(ctx, alice, privateSeries.ID)
+	if err != nil || len(d.ReadRuns) != 1 {
+		t.Fatalf("import did not reuse hidden work: %+v %v", d, err)
+	}
+}
