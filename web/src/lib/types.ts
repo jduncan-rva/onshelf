@@ -184,6 +184,7 @@ export interface StatsResponse {
   goal?: ReadingGoal;
   summary: {
     listening_seconds_this_year: number;
+    listening_seconds_total: number;
     total_works: number;
     owned_works: number;
     owned_copies: number;
@@ -199,7 +200,7 @@ export interface StatsResponse {
     total_series: number;
   };
   books_by_month: { month: string; books: number; pages: number; added: number }[];
-  books_by_year: { year: string; books: number; pages: number }[];
+  books_by_year: { year: string; books: number; pages: number; listening_seconds: number }[];
   format_breakdown: { label: string; count: number }[];
   rating_distribution: { label: string; count: number }[];
   recent_runs: {

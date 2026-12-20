@@ -1,6 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { changedGenres, formatBookCount, formatISBN, formatRating, parseCommaList, verdictTone, monthShortLabel, clothPaletteForTitle } from './format.mjs';
+import { changedGenres, formatBookCount, formatHours, formatISBN, formatRating, parseCommaList, roundHours, verdictTone, monthShortLabel, clothPaletteForTitle } from './format.mjs';
+
+test('roundHours converts seconds to one-decimal hours', () => {
+  assert.equal(roundHours(0), 0);
+  assert.equal(roundHours(1800), 0.5);
+  assert.equal(roundHours(45000), 12.5);
+  assert.equal(roundHours(2699), 0.7);
+  assert.equal(roundHours(2700), 0.8);
+});
+
+test('formatHours always shows one decimal and the unit, including zero', () => {
+  assert.equal(formatHours(0), '0.0 h');
+  assert.equal(formatHours(36000), '10.0 h');
+  assert.equal(formatHours(45000), '12.5 h');
+});
 
 test('formatRating preserves quarter-star precision', () => {
   assert.equal(formatRating(4.75), '4.75');
