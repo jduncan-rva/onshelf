@@ -156,13 +156,13 @@ func TestStatsListeningDurations(t *testing.T) {
 
 func TestStatsAvailableYears(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	dir := t.TempDir()
-	conn, err := db.Open(filepath.Join(dir, "stats.db"))
+	conn, err := db.Open(filepath.Join(dir, "years.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
+	ctx := context.Background()
 	users := auth.NewStore(conn)
 	user, err := users.SetupAdmin(ctx, "one@example.test", "One", "password123")
 	if err != nil {
@@ -173,41 +173,65 @@ func TestStatsAvailableYears(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := NewStore(conn, filepath.Join(dir, "covers"))
+	store.now = func() time.Time { return time.Date(2027, 5, 1, 0, 0, 0, 0, time.UTC) }
 	work, err := store.CreateWork(ctx, user.ID, CreateWorkInput{Title: "Book"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	added, err := store.CreateWork(ctx, user.ID, CreateWorkInput{Title: "Added"})
-	if err != nil {
+	years := func(selected string) []string {
+		t.Helper()
+		resp, err := store.Stats(ctx, user.ID, selected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.AvailableYears
+	}
+	check := func(got []string, want ...string) {
+		t.Helper()
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("years = %v, want %v", got, want)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE user_books SET date_added = '' WHERE user_id = ?`, user.ID); err != nil {
 		t.Fatal(err)
 	}
-	for _, run := range []struct{ user, date string }{{user.ID, "2019-03-01"}, {user.ID, "2023-07-01"}, {other.ID, "2015-01-01"}} {
-		if _, err := store.AddReadRun(ctx, run.user, work.ID, ReadRunInput{Status: "finished", FinishedAt: run.date}); err != nil {
+	check(years(""), "2027")
+	check(years("2024"), "2027", "2024")
+
+	run := func(uid, status, started, finished string) {
+		t.Helper()
+		if _, err := conn.ExecContext(ctx, `INSERT INTO read_runs(id,user_id,work_id,format,status,started_at,finished_at,created_at) VALUES (?,?,?,'paper',?,?,?,0)`, db.NewID(), uid, work.ID, status, started, finished); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, q := range []struct{ user, work, date string }{{user.ID, added.ID, "2021-05-01"}, {other.ID, added.ID, "2015-02-01"}} {
-		if _, err := conn.ExecContext(ctx, `INSERT INTO user_books(user_id, work_id, date_added, updated_at) VALUES (?, ?, ?, 0) ON CONFLICT(user_id, work_id) DO UPDATE SET date_added = excluded.date_added`, q.user, q.work, q.date); err != nil {
-			t.Fatal(err)
+	run(user.ID, "finished", "2019-04-02", "2021")
+	run(user.ID, "reading", "2030-13-01", "garbage")
+	run(user.ID, "dnf", "", "1999-12")
+	run(other.ID, "finished", "2001-01-01", "2002-02-02")
+	if _, err := conn.ExecContext(ctx, `INSERT INTO reading_goals(user_id, year, books, updated_at) VALUES (?, '2031', 5, 0), (?, '2003', 5, 0)`, user.ID, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE user_books SET date_added = '2015-06-07' WHERE user_id = ?`, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(years(""), "2031", "2027", "2021", "2019", "2015", "1999")
+	resp, err := store.Stats(ctx, user.ID, "2021")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.BooksByYear) != 0 {
+		t.Fatalf("year-only run must not be counted: %+v", resp.BooksByYear)
+	}
+
+	if err := store.DeleteReadingGoal(ctx, user.ID, "2031"); err != nil {
+		t.Fatal(err)
+	}
+	check(years(""), "2027", "2021", "2019", "2015", "1999")
+
+	for _, bad := range []string{"26", "abcd", "2026-01"} {
+		if _, err := store.Stats(ctx, user.ID, bad); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("year %q: err = %v", bad, err)
 		}
-	}
-	current := time.Now().Format("2006")
-	stats, err := store.Stats(ctx, user.ID, "2023")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{current, "2023", "2021", "2019"}; !slices.Equal(stats.AvailableYears, want) {
-		t.Fatalf("available years: got %v want %v", stats.AvailableYears, want)
-	}
-	stats, err = store.Stats(ctx, user.ID, "2010")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{current, "2023", "2021", "2019", "2010"}; !slices.Equal(stats.AvailableYears, want) {
-		t.Fatalf("selected year: got %v want %v", stats.AvailableYears, want)
-	}
-	if _, err := store.Stats(ctx, user.ID, "abc"); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("invalid year: %v", err)
 	}
 }
 
@@ -550,5 +574,78 @@ func TestStatsDNFSummary(t *testing.T) {
 		t.Fatal(err)
 	} else if stats.DNFSummary != (DNFSummary{}) {
 		t.Fatalf("empty user: %+v", stats.DNFSummary)
+	}
+}
+
+func TestStatsUnownedTBR(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "stats.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	users := auth.NewStore(conn)
+	user, err := users.SetupAdmin(ctx, "one@example.test", "One", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := users.CreateUser(ctx, "two@example.test", "Two", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(conn, filepath.Join(dir, "covers"))
+	newWork := func(title string) string {
+		t.Helper()
+		w, err := store.CreateWork(ctx, user.ID, CreateWorkInput{Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w.ID
+	}
+	setStatus := func(userID, workID, status string) {
+		t.Helper()
+		if _, err := store.UpsertUserState(ctx, userID, workID, UserStateInput{Status: &status}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ownedTBR, ownedNone := newWork("Owned TBR"), newWork("Owned none")
+	unownedTBR, unownedReading := newWork("Unowned TBR"), newWork("Unowned reading")
+	unownedRead, unownedDNF := newWork("Unowned read"), newWork("Unowned DNF")
+	otherTBR := newWork("Other TBR")
+	for _, w := range []string{ownedTBR, ownedNone} {
+		if _, err := store.AddCopy(ctx, user.ID, w, CopyInput{Quantity: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setStatus(user.ID, ownedTBR, "tbr")
+	setStatus(user.ID, unownedTBR, "tbr")
+	setStatus(user.ID, unownedReading, "reading")
+	setStatus(user.ID, unownedRead, "read")
+	setStatus(user.ID, unownedDNF, "dnf")
+	setStatus(other.ID, otherTBR, "tbr")
+
+	current, err := store.Stats(ctx, user.ID, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Summary.UnownedTBR != 1 || current.Summary.OwnedUnread != 2 {
+		t.Fatalf("caller 2026: unowned_tbr=%d owned_unread=%d", current.Summary.UnownedTBR, current.Summary.OwnedUnread)
+	}
+	// Snapshot values ignore the selected year.
+	past, err := store.Stats(ctx, user.ID, "2019")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if past.Summary.UnownedTBR != current.Summary.UnownedTBR || past.Summary.OwnedUnread != current.Summary.OwnedUnread {
+		t.Fatalf("year-independent: 2019 %+v vs 2026 %+v", past.Summary, current.Summary)
+	}
+	otherStats, err := store.Stats(ctx, other.ID, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if otherStats.Summary.UnownedTBR != 1 {
+		t.Fatalf("other user unowned_tbr=%d", otherStats.Summary.UnownedTBR)
 	}
 }

@@ -191,6 +191,7 @@ type StatsSummary struct {
 	OwnedWorks               int      `json:"owned_works"`
 	OwnedCopies              int      `json:"owned_copies"`
 	OwnedUnread              int      `json:"owned_unread"`
+	UnownedTBR               int      `json:"unowned_tbr"`
 	TBRCount                 int      `json:"tbr_count"`
 	ReadingCount             int      `json:"reading_count"`
 	ReadWorks                int      `json:"read_works"`

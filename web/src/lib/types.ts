@@ -213,6 +213,7 @@ export interface StatsResponse {
     owned_works: number;
     owned_copies: number;
     owned_unread: number;
+    unowned_tbr: number;
     tbr_count: number;
     reading_count: number;
     read_works: number;
