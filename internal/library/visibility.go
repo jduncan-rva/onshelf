@@ -72,8 +72,6 @@ func (s *Store) householdReadSummaries(ctx context.Context, userID, workID strin
 // summarizeSeries derives counts and gap positions from the visibility-filtered
 // entries rather than from the shared series catalog.
 func (s *Store) summarizeSeries(ctx context.Context, userID string, sd *SeriesDetail) error {
-	present := make(map[int]bool)
-	maxPosition := 0
 	for i := range sd.Entries {
 		entry := &sd.Entries[i]
 		if err := s.hydrateSummary(ctx, userID, &entry.Work); err != nil {
@@ -85,6 +83,17 @@ func (s *Store) summarizeSeries(ctx context.Context, userID string, sd *SeriesDe
 		if entry.Work.UserStatus == "read" {
 			sd.ReadBooks++
 		}
+
+	}
+	sd.TotalBooks = len(sd.Entries)
+	sd.MissingPositions = missingSeriesPositions(sd.Entries)
+	return nil
+}
+
+func missingSeriesPositions(entries []SeriesEntry) []int {
+	present := make(map[int]bool)
+	maxPosition := 0
+	for _, entry := range entries {
 		if entry.Position != nil {
 			v := *entry.Position
 			if v >= 1 && math.Floor(v) == v {
@@ -93,12 +102,11 @@ func (s *Store) summarizeSeries(ctx context.Context, userID string, sd *SeriesDe
 			}
 		}
 	}
-	sd.TotalBooks = len(sd.Entries)
-	sd.MissingPositions = make([]int, 0)
+	missing := make([]int, 0)
 	for n := 1; n <= maxPosition; n++ {
 		if !present[n] {
-			sd.MissingPositions = append(sd.MissingPositions, n)
+			missing = append(missing, n)
 		}
 	}
-	return nil
+	return missing
 }
