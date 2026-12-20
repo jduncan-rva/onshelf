@@ -2,9 +2,11 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -173,5 +175,94 @@ func TestSSOProviderClientRefusesHTTPAndRedirects(t *testing.T) {
 	}
 	if _, err := dp.AuthCodeURL("state", "verifier", "nonce"); !errors.Is(err, ErrSSOUpstream) {
 		t.Fatalf("auth url with failing discovery: %v", err)
+	}
+}
+
+// Discovery is retried on the same provider after upstream and endpoint
+// validation failures, and only the successful endpoints are cached.
+func TestSSOProviderDiscoveryRecoveryCachesOnlySuccess(t *testing.T) {
+	t.Parallel()
+	const (
+		modeUpstreamFailure = iota
+		modeInsecureEndpoints
+		modeValid
+	)
+	var mode, discoveryHits atomic.Int32
+	idp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/.well-known/openid-configuration" {
+			http.NotFound(w, r)
+			return
+		}
+		discoveryHits.Add(1)
+		issuer := "https://" + r.Host
+		switch mode.Load() {
+		case modeUpstreamFailure:
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		case modeInsecureEndpoints:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                 issuer,
+				"authorization_endpoint": "http://" + r.Host + "/authorize",
+				"token_endpoint":         "http://" + r.Host + "/token",
+				"userinfo_endpoint":      "http://" + r.Host + "/userinfo",
+				"jwks_uri":               issuer + "/jwks",
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                 issuer,
+				"authorization_endpoint": issuer + "/authorize",
+				"token_endpoint":         issuer + "/token",
+				"userinfo_endpoint":      issuer + "/userinfo",
+				"jwks_uri":               issuer + "/jwks",
+			})
+		}
+	}))
+	t.Cleanup(idp.Close)
+
+	cfg := validDiscoveryConfig()
+	cfg.IssuerURL = idp.URL
+	cfg.Transport = idp.Client().Transport
+	p, err := NewSSOProvider(cfg)
+	if err != nil {
+		t.Fatalf("new provider: %v", err)
+	}
+
+	if _, err := p.AuthCodeURL("state-0", "verifier-0", "nonce-0"); !errors.Is(err, ErrSSOUpstream) {
+		t.Fatalf("upstream discovery failure: got %v, want ErrSSOUpstream", err)
+	}
+	mode.Store(modeInsecureEndpoints)
+	if _, err := p.AuthCodeURL("state-0", "verifier-0", "nonce-0"); !errors.Is(err, ErrSSOUpstream) {
+		t.Fatalf("insecure discovered endpoints: got %v, want ErrSSOUpstream", err)
+	}
+	if got := discoveryHits.Load(); got != 2 {
+		t.Fatalf("discovery hits after failures = %d, want 2", got)
+	}
+
+	mode.Store(modeValid)
+	raw, err := p.AuthCodeURL("state-1", "verifier-1", "nonce-1")
+	if err != nil {
+		t.Fatalf("valid discovery after failures: %v", err)
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse authorization URL: %v", err)
+	}
+	if want := idp.URL + "/authorize"; u.Scheme+"://"+u.Host+u.Path != want {
+		t.Fatalf("authorization endpoint = %s, want %s", u.Scheme+"://"+u.Host+u.Path, want)
+	}
+	q := u.Query()
+	if q.Get("state") != "state-1" || q.Get("nonce") != "nonce-1" || q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "" {
+		t.Fatalf("authorization query = %v, want state, nonce and S256 PKCE", q)
+	}
+	if got := discoveryHits.Load(); got != 3 {
+		t.Fatalf("discovery hits after recovery = %d, want 3", got)
+	}
+
+	// Successful endpoints are cached: a failing IdP is no longer contacted.
+	mode.Store(modeUpstreamFailure)
+	if _, err := p.AuthCodeURL("state-2", "verifier-2", "nonce-2"); err != nil {
+		t.Fatalf("cached endpoints after upstream failure: %v", err)
+	}
+	if got := discoveryHits.Load(); got != 3 {
+		t.Fatalf("discovery hits after cached success = %d, want 3", got)
 	}
 }
