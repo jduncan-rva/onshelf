@@ -113,6 +113,10 @@ func TestPrivateTagSearchIsolation(t *testing.T) {
 		t.Fatalf("alice tag filter = %v, %v", works, err)
 	}
 
+	var sharedRowID int64
+	if err := conn.QueryRowContext(ctx, `SELECT rowid FROM works_fts WHERE work_id = ?`, dune.ID).Scan(&sharedRowID); err != nil {
+		t.Fatal(err)
+	}
 	// Bob tags Dune with the same word: only Bob's own row makes it searchable for him.
 	if _, err := store.UpsertUserState(ctx, bob.ID, dune.ID, UserStateInput{Tags: []string{"comfortread"}}); err != nil {
 		t.Fatalf("bob tag dune: %v", err)
@@ -141,6 +145,11 @@ func TestPrivateTagSearchIsolation(t *testing.T) {
 	expect(alice.ID, "desertplanet")
 	checkVerdict(alice.ID, "desertplanet", "none", "")
 	expect(bob.ID, "comfortread", dune.ID)
+
+	var afterRowID int64
+	if err := conn.QueryRowContext(ctx, `SELECT rowid FROM works_fts WHERE work_id = ?`, dune.ID).Scan(&afterRowID); err != nil || afterRowID != sharedRowID {
+		t.Fatalf("private updates changed shared index rowid: before=%d after=%d err=%v", sharedRowID, afterRowID, err)
+	}
 
 	// Catalog edits still rebuild the shared index.
 	newTitle := "Dune Messiah"

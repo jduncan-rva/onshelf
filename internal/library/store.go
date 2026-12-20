@@ -335,7 +335,7 @@ func (s *Store) CreateWork(ctx context.Context, userID string, in CreateWorkInpu
 		}
 	}
 
-	if err := s.syncWorkQueueTx(ctx, tx, userID, workID, &status); err != nil {
+	if err := syncUserStateQueue(ctx, tx, userID, workID, &status); err != nil {
 		return nil, fmt.Errorf("sync work state: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -585,7 +585,7 @@ func (s *Store) upsertUserStateTx(ctx context.Context, tx *sql.Tx, userID, workI
 	if err != nil {
 		return nil, err
 	}
-	if err := s.syncWorkQueueTx(ctx, tx, userID, workID, in.Status); err != nil {
+	if err := syncUserStateQueue(ctx, tx, userID, workID, in.Status); err != nil {
 		return nil, err
 	}
 	return &cur, nil

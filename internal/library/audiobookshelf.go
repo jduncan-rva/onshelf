@@ -60,6 +60,7 @@ func (s *Store) matchOrCreateWorkTx(ctx context.Context, tx *sql.Tx, in CreateWo
 		return "", "", false, err
 	}
 	workID := match.workID
+	catalogChanged := workID == ""
 	if workID == "" {
 		workID = db.NewID()
 		if err := s.insertWorkTx(ctx, tx, workID, title, primaryAuthor, in, enrichStatus, now); err != nil {
@@ -71,8 +72,13 @@ func (s *Store) matchOrCreateWorkTx(ctx context.Context, tx *sql.Tx, in CreateWo
 		return "", "", false, err
 	}
 
+	if strings.TrimSpace(in.SeriesName) != "" {
+		catalogChanged = true
+	}
+
 	editionID := match.editionID
 	if editionID == "" && (i10 != "" || i13 != "" || asin != "" || in.PageCount != nil || strings.TrimSpace(in.Publisher) != "") {
+		catalogChanged = true
 		editionID = db.NewID()
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO editions (id, work_id, isbn10, isbn13, asin, format, title, publisher, published_year, page_count, language, created_at)
@@ -83,6 +89,11 @@ func (s *Store) matchOrCreateWorkTx(ctx context.Context, tx *sql.Tx, in CreateWo
 		}
 	}
 
+	if catalogChanged {
+		if err := s.rebuildFTSTx(ctx, tx, workID); err != nil {
+			return "", "", false, fmt.Errorf("rebuild catalog fts: %w", err)
+		}
+	}
 	return workID, editionID, match.workID == "", nil
 }
 
@@ -163,9 +174,6 @@ func (s *Store) UpsertAudiobookRun(ctx context.Context, userID string, in Audiob
 	`, userID, workID, status, now.Format("2006-01-02"), now.UnixMilli())
 	if err != nil {
 		return fmt.Errorf("upsert audiobook reader status: %w", err)
-	}
-	if err := s.rebuildFTSTx(ctx, tx, workID); err != nil {
-		return fmt.Errorf("rebuild audiobook fts: %w", err)
 	}
 	if previousStatus != in.Status {
 		if err := syncUpNext(ctx, tx, userID, workID, in.Status); err != nil {
