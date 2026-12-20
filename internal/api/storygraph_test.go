@@ -2,12 +2,14 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
@@ -148,5 +150,124 @@ func TestGoodreadsUpload(t *testing.T) {
 	var count int
 	if err := conn.QueryRow("SELECT COUNT(*) FROM works").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("works=%d err=%v", count, err)
+	}
+}
+
+func TestStoryGraphAndGoodreadsConcurrentUploads(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	authStore := auth.NewStore(conn)
+	libStore := library.NewStore(conn, dir)
+	srv := NewServer(Config{Auth: authStore, Library: libStore})
+
+	setup := httptest.NewRequest("POST", "/api/v1/auth/setup", strings.NewReader(`{"email":"alice@example.test","display_name":"Alice","password":"password123"}`))
+	setup.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, setup)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
+	}
+	aliceCookie := rec.Result().Cookies()[0]
+	var setupResp struct {
+		User struct {
+			ID string `json:"id"`
+		} `json:"user"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &setupResp); err != nil || setupResp.User.ID == "" {
+		t.Fatalf("decode setup user: %s err=%v", rec.Body.String(), err)
+	}
+	aliceID := setupResp.User.ID
+
+	if _, err := authStore.CreateUser(setup.Context(), "bob@example.test", "Bob", "password123", "member"); err != nil {
+		t.Fatal(err)
+	}
+	login := httptest.NewRequest("POST", "/api/v1/auth/login", strings.NewReader(`{"email":"bob@example.test","password":"password123"}`))
+	login.Header.Set("Content-Type", "application/json")
+	loginRec := httptest.NewRecorder()
+	srv.ServeHTTP(loginRec, login)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login: %d %s", loginRec.Code, loginRec.Body.String())
+	}
+	bobCookie := loginRec.Result().Cookies()[0]
+
+	// Seed a work with an existing manual copy so Goodreads uploads must preserve it and only add the delta.
+	manual, err := libStore.CreateWork(setup.Context(), aliceID, library.CreateWorkInput{
+		Title: "Dune", Authors: []string{"Frank Herbert"}, ISBN: "9780441172719", Owned: true, Format: "paperback",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	concurrentUpload := func(path, csv string) [2]importer.Summary {
+		t.Helper()
+		start := make(chan struct{})
+		var out [2]importer.Summary
+		var codes [2]int
+		var bodies [2]string
+		var wg sync.WaitGroup
+		for i, c := range []*http.Cookie{aliceCookie, bobCookie} {
+			wg.Add(1)
+			go func(idx int, cookie *http.Cookie) {
+				defer wg.Done()
+				req := httptest.NewRequest("POST", path, strings.NewReader(csv))
+				req.Header.Set("Content-Type", "text/csv")
+				req.AddCookie(cookie)
+				<-start
+				r := httptest.NewRecorder()
+				srv.ServeHTTP(r, req)
+				codes[idx] = r.Code
+				bodies[idx] = r.Body.String()
+				if r.Code == http.StatusOK {
+					_ = json.Unmarshal(r.Body.Bytes(), &out[idx])
+				}
+			}(i, c)
+		}
+		close(start)
+		wg.Wait()
+		for i := range 2 {
+			if codes[i] != http.StatusOK || len(out[i].Errors) != 0 {
+				t.Fatalf("upload %s [%d] = %d %s", path, i, codes[i], bodies[i])
+			}
+		}
+		return out
+	}
+
+	// StoryGraph concurrent uploads on a new owned book -> total quantity 1, 1 copy row.
+	sgOut := concurrentUpload("/api/v1/import/storygraph", "Title,Authors,ISBN/UID,Format,Read Status,Owned?\nFoundation,Isaac Asimov,9780553293357,hardcover,read,Yes\n")
+	if sgOut[0].CopiesAdded+sgOut[1].CopiesAdded != 1 {
+		t.Fatalf("storygraph copies_added = %d + %d, want 1", sgOut[0].CopiesAdded, sgOut[1].CopiesAdded)
+	}
+	works, _, err := libStore.ListWorks(setup.Context(), aliceID, library.ListFilter{Query: "9780553293357"})
+	if err != nil || len(works) != 1 {
+		t.Fatalf("lookup foundation = %+v, err=%v", works, err)
+	}
+	foundation, err := libStore.GetWork(setup.Context(), aliceID, works[0].ID)
+	if err != nil || len(foundation.Copies) != 1 || foundation.Copies[0].Quantity != 1 {
+		t.Fatalf("foundation copies = %+v, err=%v", foundation.Copies, err)
+	}
+
+	// Goodreads concurrent uploads on a book with 1 existing manual copy -> total quantity 3, 2 rows, manual copy intact.
+	grOut := concurrentUpload("/api/v1/import/goodreads", "Title,Author,ISBN13,Binding,Exclusive Shelf,Owned Copies\nDune,Frank Herbert,=\"9780441172719\",Hardcover,read,3\n")
+	if grOut[0].CopiesAdded+grOut[1].CopiesAdded != 1 {
+		t.Fatalf("goodreads copies_added = %d + %d, want 1", grOut[0].CopiesAdded, grOut[1].CopiesAdded)
+	}
+	dune, err := libStore.GetWork(setup.Context(), aliceID, manual.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, c := range dune.Copies {
+		total += c.Quantity
+	}
+	if len(dune.Copies) != 2 || total != 3 {
+		t.Fatalf("dune copies = %+v total=%d, want 2 rows totaling 3", dune.Copies, total)
+	}
+	if dune.Copies[0].Source != "manual" || dune.Copies[0].Quantity != 1 || dune.Copies[0].Format != "paperback" {
+		t.Fatalf("manual copy modified: %+v", dune.Copies[0])
 	}
 }

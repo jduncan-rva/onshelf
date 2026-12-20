@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
@@ -50,6 +51,14 @@ func duneRow(owned string) map[string]string {
 		"Exclusive Shelf": "read", "My Review": "Great<br/>book<br><BR />Yes", "Private Notes": "Signed<br>copy",
 		"Read Count": "3", "Owned Copies": owned, "Original Purchase Date": "2020/05/06",
 	}
+}
+
+func householdQuantity(copies []library.Copy) int {
+	total := 0
+	for _, c := range copies {
+		total += c.Quantity
+	}
+	return total
 }
 
 func counts(t *testing.T, conn *sql.DB) [4]int {
@@ -309,5 +318,163 @@ func TestGoodreadsImportUpNext(t *testing.T) {
 		if len(d.ReadRuns) == 0 {
 			t.Errorf("%s has no runs", title)
 		}
+	}
+}
+
+func TestConcurrentImportsHouseholdOwnership(t *testing.T) {
+	t.Parallel()
+	type importKind int
+	const (
+		kindGoodreads importKind = iota
+		kindStoryGraph
+	)
+	for _, tc := range []struct {
+		name      string
+		aliceKind importKind
+		bobKind   importKind
+		hasManual bool
+		grOwned   string
+		wantTotal int
+		maxRows   int
+		wantExact int // if > 0, assert sum(CopiesAdded) == wantExact
+	}{
+		{name: "goodreads_no_existing", aliceKind: kindGoodreads, bobKind: kindGoodreads, hasManual: false, grOwned: "3", wantTotal: 3, maxRows: 1, wantExact: 1},
+		{name: "goodreads_with_manual", aliceKind: kindGoodreads, bobKind: kindGoodreads, hasManual: true, grOwned: "3", wantTotal: 3, maxRows: 2, wantExact: 1},
+		{name: "storygraph_no_existing", aliceKind: kindStoryGraph, bobKind: kindStoryGraph, hasManual: false, wantTotal: 1, maxRows: 1, wantExact: 1},
+		{name: "goodreads_and_storygraph_no_existing", aliceKind: kindGoodreads, bobKind: kindStoryGraph, hasManual: false, grOwned: "3", wantTotal: 3, maxRows: 2},
+		{name: "goodreads_and_storygraph_with_manual", aliceKind: kindGoodreads, bobKind: kindStoryGraph, hasManual: true, grOwned: "3", wantTotal: 3, maxRows: 2, wantExact: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			conn, store, alice := importFixture(t)
+			ctx := context.Background()
+			bob, err := auth.NewStore(conn).CreateUser(ctx, "bob@example.test", "Bob", "password123", "member")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var manualID string
+			if tc.hasManual {
+				manual, err := store.CreateWork(ctx, alice, library.CreateWorkInput{
+					Title: "Dune", Authors: []string{"Frank Herbert"}, ISBN: "9780441172719", Owned: true, Format: "paperback",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				manualID = manual.ID
+			}
+			grCSV := goodreadsCSV(t, duneRow(tc.grOwned))
+			sgCSV := "Title,Authors,ISBN/UID,Format,Read Status,Owned?\nDune,Frank Herbert,9780441172719,hardcover,read,Yes\n"
+			runImport := func(userID string, kind importKind) (*Summary, error) {
+				if kind == kindGoodreads {
+					return ImportGoodreadsCSV(ctx, store, userID, strings.NewReader(grCSV))
+				}
+				return ImportStoryGraphCSV(ctx, store, userID, strings.NewReader(sgCSV))
+			}
+
+			start := make(chan struct{})
+			var sums [2]*Summary
+			var errs [2]error
+			var wg sync.WaitGroup
+			for i, job := range []struct {
+				userID string
+				kind   importKind
+			}{{alice, tc.aliceKind}, {bob.ID, tc.bobKind}} {
+				wg.Add(1)
+				go func(idx int, userID string, kind importKind) {
+					defer wg.Done()
+					<-start
+					sums[idx], errs[idx] = runImport(userID, kind)
+				}(i, job.userID, job.kind)
+			}
+			close(start)
+			wg.Wait()
+
+			copiesAdded := 0
+			for i := range 2 {
+				if errs[i] != nil || len(sums[i].Errors) != 0 {
+					t.Fatalf("import %d = %+v, err=%v", i, sums[i], errs[i])
+				}
+				copiesAdded += sums[i].CopiesAdded
+			}
+			if tc.wantExact > 0 && copiesAdded != tc.wantExact {
+				t.Fatalf("copiesAdded=%d, want %d (sums=%+v %+v)", copiesAdded, tc.wantExact, sums[0], sums[1])
+			}
+			detail := findWork(t, store, alice, "Dune")
+			if tc.hasManual && detail.ID != manualID {
+				t.Fatalf("created duplicate work %s, want %s", detail.ID, manualID)
+			}
+			if total := householdQuantity(detail.Copies); total != tc.wantTotal || len(detail.Copies) > tc.maxRows {
+				t.Fatalf("copies=%+v total=%d, want total=%d rows<=%d", detail.Copies, total, tc.wantTotal, tc.maxRows)
+			}
+			if tc.hasManual && (detail.Copies[0].Source != "manual" || detail.Copies[0].Quantity != 1 || detail.Copies[0].Format != "paperback") {
+				t.Fatalf("manual copy modified: %+v", detail.Copies[0])
+			}
+		})
+	}
+}
+
+func TestGoodreadsImportCopyEditionAttachment(t *testing.T) {
+	t.Parallel()
+	conn, store, userID := importFixture(t)
+	ctx := context.Background()
+
+	// Create work with older edition first, then a second edition with distinct ISBN.
+	olderRes, err := store.CommitWork(ctx, userID, library.CreateWorkInput{
+		Title: "Dune", Authors: []string{"Frank Herbert"}, ISBN: "9780441172719", Format: "hardcover",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Ensure strictly later created_at so detail.Editions[0] is deterministically olderRes.EditionID.
+	if _, err := conn.ExecContext(ctx, `UPDATE editions SET created_at = created_at - 10000 WHERE id = ?`, olderRes.EditionID); err != nil {
+		t.Fatal(err)
+	}
+	laterRes, err := store.CommitWork(ctx, userID, library.CreateWorkInput{
+		Title: "Dune", Authors: []string{"Frank Herbert"}, ISBN: "9780441013593", Format: "paperback",
+	})
+	if err != nil || laterRes.WorkID != olderRes.WorkID || laterRes.EditionID == olderRes.EditionID {
+		t.Fatalf("add second edition = %+v (older=%+v), err=%v", laterRes, olderRes, err)
+	}
+	// Ensure a second work has only an older edition before importing a new ISBN for it.
+	oldOnlyRes, err := store.CommitWork(ctx, userID, library.CreateWorkInput{
+		Title: "Foundation", Authors: []string{"Isaac Asimov"}, ISBN: "9780306406157", Format: "hardcover",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE editions SET created_at = created_at - 10000 WHERE id = ?`, oldOnlyRes.EditionID); err != nil {
+		t.Fatal(err)
+	}
+
+	data := goodreadsCSV(t,
+		map[string]string{
+			"Title": "Dune", "Author": "Frank Herbert", "ISBN13": `="9780441013593"`,
+			"Binding": "Paperback", "Exclusive Shelf": "read", "Owned Copies": "1",
+		},
+		map[string]string{
+			"Title": "Foundation", "Author": "Isaac Asimov", "ISBN13": `="9780140449136"`,
+			"Binding": "Paperback", "Exclusive Shelf": "read", "Owned Copies": "1",
+		},
+	)
+	sum, err := ImportGoodreadsCSV(ctx, store, userID, strings.NewReader(data))
+	if err != nil || sum.WorksCreated != 0 || sum.WorksUpdated != 2 || sum.CopiesAdded != 2 || len(sum.Errors) != 0 {
+		t.Fatalf("import = %+v, err=%v", sum, err)
+	}
+
+	dune, err := store.GetWork(ctx, userID, olderRes.WorkID)
+	if err != nil || len(dune.Editions) != 2 || dune.Editions[0].ID != olderRes.EditionID || len(dune.Copies) != 1 {
+		t.Fatalf("dune = %+v, err=%v", dune, err)
+	}
+	if dune.Copies[0].EditionID != laterRes.EditionID {
+		t.Fatalf("dune copy EditionID=%q, want later edition %q (oldest=%q)", dune.Copies[0].EditionID, laterRes.EditionID, olderRes.EditionID)
+	}
+
+	foundation, err := store.GetWork(ctx, userID, oldOnlyRes.WorkID)
+	if err != nil || len(foundation.Editions) != 2 || foundation.Editions[0].ID != oldOnlyRes.EditionID || len(foundation.Copies) != 1 {
+		t.Fatalf("foundation = %+v, err=%v", foundation, err)
+	}
+	newEd := foundation.Editions[1]
+	if newEd.ISBN13 != "9780140449136" || foundation.Copies[0].EditionID != newEd.ID {
+		t.Fatalf("foundation copy EditionID=%q, want new edition %+v (oldest=%q)", foundation.Copies[0].EditionID, newEd, oldOnlyRes.EditionID)
 	}
 }

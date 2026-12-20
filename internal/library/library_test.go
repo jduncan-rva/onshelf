@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -332,5 +333,154 @@ func TestGetSeriesDecodesNullableEntries(t *testing.T) {
 
 	if _, err := store.GetSeries(ctx, user.ID, "missing-series"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for missing series, got %v", err)
+	}
+}
+
+func TestEnsureHouseholdCopies(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx := context.Background()
+	as := auth.NewStore(conn)
+	alice, err := as.SetupAdmin(ctx, "alice@example.test", "Alice", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(conn, filepath.Join(dir, "covers"))
+
+	if c, added, err := store.EnsureHouseholdCopies(ctx, alice.ID, "missing-work", 1, CopyInput{Format: "hardcover"}); !errors.Is(err, ErrNotFound) || added || c != nil {
+		t.Fatalf("missing work = copy:%+v added:%v err:%v, want ErrNotFound", c, added, err)
+	}
+
+	work, err := store.CreateWork(ctx, alice.ID, CreateWorkInput{
+		Title: "Dune", Authors: []string{"Frank Herbert"}, ISBN: "9780441172719", Format: "hardcover",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, added, err := store.EnsureHouseholdCopies(ctx, alice.ID, work.ID, 0, CopyInput{Format: "hardcover"}); err != nil || added || c != nil {
+		t.Fatalf("zero min = copy:%+v added:%v err:%v", c, added, err)
+	}
+	edID := work.Editions[0].ID
+	c1, added, err := store.EnsureHouseholdCopies(ctx, alice.ID, work.ID, 3, CopyInput{
+		EditionID: edID, Format: "hardcover", Source: "goodreads", AcquiredAt: "2024-01-02",
+	})
+	if err != nil || !added || c1 == nil || c1.Quantity != 3 || c1.EditionID != edID || c1.Format != "hardcover" || c1.Source != "goodreads" {
+		t.Fatalf("top up to 3 = copy:%+v added:%v err:%v", c1, added, err)
+	}
+	for _, minQty := range []int{2, 3} {
+		if c, added, err := store.EnsureHouseholdCopies(ctx, alice.ID, work.ID, minQty, CopyInput{Format: "paperback"}); err != nil || added || c != nil {
+			t.Fatalf("min=%d when have=3 = copy:%+v added:%v err:%v", minQty, c, added, err)
+		}
+	}
+	c2, added, err := store.EnsureHouseholdCopies(ctx, alice.ID, work.ID, 5, CopyInput{Format: "paperback", Source: "storygraph"})
+	if err != nil || !added || c2 == nil || c2.Quantity != 2 || c2.Format != "paperback" {
+		t.Fatalf("top up to 5 = copy:%+v added:%v err:%v", c2, added, err)
+	}
+	detail, err := store.GetWork(ctx, alice.ID, work.ID)
+	if err != nil || len(detail.Copies) != 2 || detail.Copies[0].ID != c1.ID || detail.Copies[0].Quantity != 3 || detail.Copies[1].Quantity != 2 {
+		t.Fatalf("copies = %+v, err=%v", detail.Copies, err)
+	}
+}
+
+func TestEnsureHouseholdCopiesConcurrent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		hasManual bool
+		minQty    int
+		wantAdded int
+		wantRows  int
+	}{
+		{name: "no_existing", hasManual: false, minQty: 3, wantAdded: 3, wantRows: 1},
+		{name: "with_manual", hasManual: true, minQty: 3, wantAdded: 2, wantRows: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			ctx := context.Background()
+			as := auth.NewStore(conn)
+			alice, err := as.SetupAdmin(ctx, "alice@example.test", "Alice", "password123")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bob, err := as.CreateUser(ctx, "bob@example.test", "Bob", "password123", "member")
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := NewStore(conn, filepath.Join(dir, "covers"))
+			work, err := store.CreateWork(ctx, alice.ID, CreateWorkInput{
+				Title: "Dune", Authors: []string{"Frank Herbert"}, Owned: tc.hasManual, Format: "paperback",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			const workers = 8
+			start := make(chan struct{})
+			type result struct {
+				copy  *Copy
+				added bool
+				err   error
+			}
+			results := make([]result, workers)
+			var wg sync.WaitGroup
+			for i := range workers {
+				uid := alice.ID
+				if i%2 == 1 {
+					uid = bob.ID
+				}
+				wg.Add(1)
+				go func(idx int, userID string) {
+					defer wg.Done()
+					<-start
+					c, added, err := store.EnsureHouseholdCopies(ctx, userID, work.ID, tc.minQty, CopyInput{
+						Format: "hardcover", Source: "goodreads",
+					})
+					results[idx] = result{copy: c, added: added, err: err}
+				}(i, uid)
+			}
+			close(start)
+			wg.Wait()
+
+			addedCount := 0
+			for i, r := range results {
+				if r.err != nil {
+					t.Fatalf("worker %d err=%v", i, r.err)
+				}
+				if r.added {
+					addedCount++
+					if r.copy == nil || r.copy.Quantity != tc.wantAdded {
+						t.Fatalf("worker %d added copy=%+v, want quantity=%d", i, r.copy, tc.wantAdded)
+					}
+				}
+			}
+			if addedCount != 1 {
+				t.Fatalf("addedCount=%d, want 1", addedCount)
+			}
+			detail, err := store.GetWork(ctx, alice.ID, work.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			total := 0
+			for _, c := range detail.Copies {
+				total += c.Quantity
+			}
+			if len(detail.Copies) != tc.wantRows || total != tc.minQty {
+				t.Fatalf("copies=%+v total=%d, want rows=%d total=%d", detail.Copies, total, tc.wantRows, tc.minQty)
+			}
+			if tc.hasManual && (detail.Copies[0].Source != "manual" || detail.Copies[0].Quantity != 1 || detail.Copies[0].Format != "paperback") {
+				t.Fatalf("manual copy modified: %+v", detail.Copies[0])
+			}
+		})
 	}
 }

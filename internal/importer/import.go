@@ -146,32 +146,33 @@ func persistRow(ctx context.Context, store *library.Store, userID string, rowNum
 	report := func(effect string, err error) {
 		sum.Errors = append(sum.Errors, fmt.Sprintf("row %d (%s) %s: %v", rowNum, in.work.Title, effect, err))
 	}
-	workID, created, err := store.CommitWork(ctx, userID, in.work)
+	res, err := store.CommitWork(ctx, userID, in.work)
 	if err != nil {
 		report("create work", err)
 		sum.Skipped++
 		return
 	}
-	if created {
+	if res.Created {
 		sum.WorksCreated++
 	} else {
 		sum.WorksUpdated++
 	}
-	if _, err := store.UpsertUserState(ctx, userID, workID, in.state); err != nil {
+	if _, err := store.UpsertUserState(ctx, userID, res.WorkID, in.state); err != nil {
 		report("user state", err)
 	}
 	if in.ownedMin == 0 && len(in.runs) == 0 && in.runsErr == nil {
 		return
 	}
-	detail, err := store.GetWork(ctx, userID, workID)
+	detail, err := store.GetWork(ctx, userID, res.WorkID)
 	if err != nil {
 		report("load work details", err)
 		return
 	}
-	if have := householdQuantity(detail.Copies); have < in.ownedMin {
-		if err := addImportedCopy(ctx, store, userID, detail, source, in, in.ownedMin-have); err != nil {
+	if in.ownedMin > 0 {
+		added, err := addImportedCopy(ctx, store, userID, detail, res.EditionID, source, in)
+		if err != nil {
 			report("copy", err)
-		} else {
+		} else if added {
 			sum.CopiesAdded++
 		}
 	}
@@ -181,29 +182,20 @@ func persistRow(ctx context.Context, store *library.Store, userID string, rowNum
 	addImportedRuns(ctx, store, userID, detail, source, in, sum, report)
 }
 
-func householdQuantity(copies []library.Copy) int {
-	total := 0
-	for _, c := range copies {
-		total += c.Quantity
-	}
-	return total
-}
-
 // addImportedCopy tops household ownership up to the reported minimum with a
 // single quantity-bearing copy; existing copies are never changed.
-func addImportedCopy(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, source string, in importRow, quantity int) error {
+func addImportedCopy(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, editionID, source string, in importRow) (bool, error) {
 	format := in.work.Format
 	if format == "unknown" || format == "ebook" || format == "audiobook" {
 		format = "paperback"
 	}
-	editionID := ""
-	if len(detail.Editions) > 0 {
+	if editionID == "" && len(detail.Editions) > 0 {
 		editionID = detail.Editions[0].ID
 	}
-	_, err := store.AddCopy(ctx, userID, detail.ID, library.CopyInput{
-		EditionID: editionID, Format: format, Quantity: quantity, AcquiredAt: in.acquiredAt, Source: source,
+	_, added, err := store.EnsureHouseholdCopies(ctx, userID, detail.ID, in.ownedMin, library.CopyInput{
+		EditionID: editionID, Format: format, AcquiredAt: in.acquiredAt, Source: source,
 	})
-	return err
+	return added, err
 }
 
 func addImportedRuns(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, source string, in importRow, sum *Summary, report func(string, error)) {
