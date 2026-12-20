@@ -48,6 +48,7 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 		},
 		func() error { return s.statsFormatRatings(ctx, userID, resp) },
 		func() error { return s.statsRecent(ctx, userID, resp) },
+		func() error { return s.statsDNF(ctx, userID, resp) },
 	} {
 		if err := load(); err != nil {
 			return nil, err
@@ -124,7 +125,7 @@ func (s *Store) statsYearly(ctx context.Context, userID string, resp *StatsRespo
 // statsAvailableYears lists the caller's own history years plus the current and selected year, newest first.
 func (s *Store) statsAvailableYears(ctx context.Context, userID string, resp *StatsResponse) error {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT substr(r.finished_at, 1, 4) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' AND `+statsDated+`
+		SELECT substr(r.finished_at, 1, 4) FROM read_runs r WHERE r.user_id = ? AND r.status IN ('finished', 'dnf') AND `+statsDated+`
 		UNION
 		SELECT substr(date_added, 1, 4) FROM user_books WHERE user_id = ? AND substr(date_added, 1, 4) GLOB '[0-9][0-9][0-9][0-9]'`, userID, userID)
 	if err != nil {
@@ -358,4 +359,14 @@ func (s *Store) statsFormatRatingRows(ctx context.Context, userID, filter string
 		out = append(out, f)
 	}
 	return out, rows.Err()
+}
+
+// statsDNF counts the caller's logged DNF attempts (one per run) for the selected year and all time,
+// plus works currently marked dnf; the snapshot is independent of logged runs.
+func (s *Store) statsDNF(ctx context.Context, userID string, resp *StatsResponse) error {
+	d := &resp.DNFSummary
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1), COALESCE(SUM(`+statsDated+` AND substr(r.finished_at, 1, 4) = ?), 0) FROM read_runs r WHERE r.user_id = ? AND r.status = 'dnf'`, resp.Year, userID).Scan(&d.AllTime, &d.Year); err != nil {
+		return err
+	}
+	return s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_books WHERE user_id = ? AND status = 'dnf'`, userID).Scan(&d.CurrentWorks)
 }
