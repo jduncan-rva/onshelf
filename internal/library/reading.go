@@ -311,16 +311,18 @@ func (s *Store) insertReadRun(ctx context.Context, r *ReadRun, edNull sql.NullSt
 	if err != nil {
 		return err
 	}
-	if r.Source == "manual" && (r.Status == "finished" || r.Status == "reading") {
-		status := r.Status
-		if status == "finished" {
-			status = "read"
-		}
-		if _, err := s.upsertUserStateTx(ctx, tx, r.UserID, r.WorkID, UserStateInput{Status: &status}); err != nil {
+	if r.Source == "manual" {
+		if r.Status == "finished" || r.Status == "reading" {
+			status := r.Status
+			if status == "finished" {
+				status = "read"
+			}
+			if _, err := s.upsertUserStateTx(ctx, tx, r.UserID, r.WorkID, UserStateInput{Status: &status}); err != nil {
+				return err
+			}
+		} else if err := syncUpNext(ctx, tx, r.UserID, r.WorkID, r.Status); err != nil {
 			return err
 		}
-	} else if err := syncUpNext(ctx, tx, r.UserID, r.WorkID, r.Status); err != nil {
-		return err
 	}
 	return tx.Commit()
 }

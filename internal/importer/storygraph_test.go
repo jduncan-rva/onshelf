@@ -321,3 +321,35 @@ func TestStoryGraphUndatedSourceKeyCompatibility(t *testing.T) {
 		t.Fatalf("undated source key = %q, want %q", got, want)
 	}
 }
+
+func TestStoryGraphImportUpNext(t *testing.T) {
+	t.Parallel()
+	_, store, userID := importFixture(t)
+	ctx := context.Background()
+	for _, title := range []string{"Later", "Done", "Now", "Quit"} {
+		w, err := store.CreateWork(ctx, userID, library.CreateWorkInput{Title: title, Authors: []string{"Writer"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.AddToUpNext(ctx, userID, w.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := "Title,Authors,Read Status,Dates Read,Read Count\n" +
+		"Later,Writer,to-read,2024/01/05-2024/01/28,2\n" +
+		"Done,Writer,read,2024/01/05-2024/01/28,1\n" +
+		"Now,Writer,currently-reading,2023/01/05-2023/01/28,1\n" +
+		"Quit,Writer,did-not-finish,2023/01/05-2023/01/28,1\n"
+	if sum, err := ImportStoryGraphCSV(ctx, store, userID, strings.NewReader(data)); err != nil || len(sum.Errors) != 0 {
+		t.Fatalf("import = %+v, err=%v", sum, err)
+	}
+	for title, want := range map[string]bool{"Later": true, "Done": false, "Now": false, "Quit": false} {
+		d := findWork(t, store, userID, title)
+		if (d.UpNextPosition != nil) != want {
+			t.Errorf("%s queued=%v want %v", title, d.UpNextPosition != nil, want)
+		}
+		if len(d.ReadRuns) == 0 {
+			t.Errorf("%s has no runs", title)
+		}
+	}
+}
