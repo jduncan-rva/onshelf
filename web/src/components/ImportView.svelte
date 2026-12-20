@@ -16,26 +16,30 @@
   let error = $state('');
   let fileInput: HTMLInputElement | undefined = $state();
 
+  // Keeps the native input in step with the selected file so the two can never disagree.
+  function syncInput(next: File | null) {
+    if (!fileInput) return;
+    const transfer = new DataTransfer();
+    if (next) transfer.items.add(next);
+    fileInput.files = transfer.files;
+  }
+
   function selectFile(next: File | null) {
     error = '';
     summary = null;
-    if (!next) {
-      file = null;
+    const rejection = next ? csvFileError(next) : null;
+    if (next && !rejection) {
+      file = next;
+      syncInput(next);
       return;
     }
-    const rejection = csvFileError(next);
-    if (rejection) {
-      file = null;
-      error = rejection;
-      if (fileInput) fileInput.value = '';
-      return;
-    }
-    file = next;
+    file = null;
+    error = rejection ?? '';
+    syncInput(null);
   }
 
   function clearFile() {
     selectFile(null);
-    if (fileInput) fileInput.value = '';
   }
 
   function onDragOver(e: DragEvent) {
@@ -155,7 +159,7 @@
           />
 
           {#if file}
-            <div class="mt-3 flex items-center justify-between gap-3 rounded-lg border px-3 py-2" style="border-color: var(--border); background-color: var(--surface);">
+            <div class="mt-3 flex items-center justify-between gap-3 border-y py-2" style="border-color: var(--border);">
               <p class="min-w-0 truncate text-sm" style="color: var(--ink);">
                 {file.name}
                 <span class="font-mono-meta ml-2 text-xs" style="color: var(--ink-muted);">{formatFileSize(file.size)}</span>
@@ -182,28 +186,22 @@
 
       {#if summary}
         {@const errors = summary.errors ?? []}
-        <section
-          role="status"
-          class="rounded-xl border p-5"
-          style={errors.length
-            ? 'background-color: var(--brass-soft); border-color: color-mix(in oklch, var(--brass) 45%, transparent); color: var(--brass-ink);'
-            : 'background-color: var(--pine-soft); border-color: color-mix(in oklch, var(--pine) 35%, transparent); color: var(--pine-ink);'}
-        >
-          <h3 class="text-base font-semibold">{importResultHeading(errors.length)}</h3>
-          <dl class="font-mono-meta mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
-            <div><dt class="opacity-75">Rows processed</dt><dd class="text-lg font-semibold">{summary.rows_processed}</dd></div>
-            <div><dt class="opacity-75">Works created</dt><dd class="text-lg font-semibold">{summary.works_created}</dd></div>
-            <div><dt class="opacity-75">Works matched</dt><dd class="text-lg font-semibold">{summary.works_updated}</dd></div>
-            <div><dt class="opacity-75">Copies added</dt><dd class="text-lg font-semibold">{summary.copies_added}</dd></div>
-            <div><dt class="opacity-75">Read runs added</dt><dd class="text-lg font-semibold">{summary.read_runs_added}</dd></div>
-            <div><dt class="opacity-75">Skipped</dt><dd class="text-lg font-semibold">{summary.skipped}</dd></div>
+        <section role="status" class="border-t pt-5" style="border-color: var(--border);">
+          <h3 class="text-base font-semibold" style="color: {errors.length ? 'var(--brass-ink)' : 'var(--pine-ink)'};">{importResultHeading(errors.length)}</h3>
+          <dl class="font-mono-meta mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-3" style="color: var(--ink-body);">
+            <div><dt style="color: var(--ink-muted);">Rows processed</dt><dd class="text-lg font-semibold" style="color: var(--ink);">{summary.rows_processed}</dd></div>
+            <div><dt style="color: var(--ink-muted);">Works created</dt><dd class="text-lg font-semibold" style="color: var(--ink);">{summary.works_created}</dd></div>
+            <div><dt style="color: var(--ink-muted);">Works matched</dt><dd class="text-lg font-semibold" style="color: var(--ink);">{summary.works_updated}</dd></div>
+            <div><dt style="color: var(--ink-muted);">Copies added</dt><dd class="text-lg font-semibold" style="color: var(--ink);">{summary.copies_added}</dd></div>
+            <div><dt style="color: var(--ink-muted);">Read runs added</dt><dd class="text-lg font-semibold" style="color: var(--ink);">{summary.read_runs_added}</dd></div>
+            <div><dt style="color: var(--ink-muted);">Skipped</dt><dd class="text-lg font-semibold" style="color: var(--ink);">{summary.skipped}</dd></div>
           </dl>
 
           {#if errors.length}
-            <h4 class="mt-5 text-xs font-semibold uppercase tracking-wide opacity-75">Rows not imported</h4>
+            <h4 class="mt-5 text-xs font-semibold uppercase tracking-wide" style="color: var(--ink-muted);">Row errors</h4>
             <ul role="list" class="mt-2">
               {#each errors as rowError}
-                <li class="border-t py-2 text-sm first:border-t-0" style="border-color: color-mix(in oklch, var(--brass) 45%, transparent);">{rowError}</li>
+                <li class="border-t py-2 text-sm first:border-t-0" style="border-color: var(--border); color: var(--ink-body);">{rowError}</li>
               {/each}
             </ul>
           {/if}
