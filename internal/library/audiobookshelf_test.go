@@ -187,3 +187,40 @@ func TestAudiobookCompetingCreates(t *testing.T) {
 		t.Fatalf("duplicate catalog works: %d, %v", total, err)
 	}
 }
+
+func TestAudiobookSnapshotDoesNotRebuildCatalog(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, user, _ := audiobookFixture(t)
+	in := AudiobookRunInput{Title: "Snapshot", SourceKey: "snapshot", Status: "reading"}
+	if err := s.UpsertAudiobookRun(ctx, user, in); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `DROP TABLE works_fts`); err != nil {
+		t.Fatal(err)
+	}
+	in.Status = "finished"
+	if err := s.UpsertAudiobookRun(ctx, user, in); err != nil {
+		t.Fatalf("update snapshot: %v", err)
+	}
+	var status string
+	if err := s.db.QueryRowContext(ctx, `SELECT status FROM read_runs WHERE source_key = ?`, in.SourceKey).Scan(&status); err != nil || status != "finished" {
+		t.Fatalf("status=%q err=%v", status, err)
+	}
+}
+
+func TestCatalogIndexFailureRollsBack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, user, _ := audiobookFixture(t)
+	if _, err := s.db.ExecContext(ctx, `DROP TABLE works_fts`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateWork(ctx, user, CreateWorkInput{Title: "Must rollback"}); err == nil {
+		t.Fatal("expected index failure")
+	}
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM works WHERE title = ?`, "Must rollback").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("works=%d err=%v", count, err)
+	}
+}

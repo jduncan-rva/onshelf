@@ -167,13 +167,6 @@ func finishWorkDeletion(ctx context.Context, tx *sql.Tx, userID, workID string) 
 	return compactQueue(ctx, tx, userID)
 }
 
-func (s *Store) syncWorkQueueTx(ctx context.Context, tx *sql.Tx, userID, workID string, status *string) error {
-	if err := syncUserStateQueue(ctx, tx, userID, workID, status); err != nil {
-		return err
-	}
-	return s.rebuildFTSTx(ctx, tx, workID)
-}
-
 func (s *Store) insertReadRun(ctx context.Context, r *ReadRun, edNull sql.NullString) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
