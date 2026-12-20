@@ -606,3 +606,17 @@ func TestMCPVisibleLibrary(t *testing.T) {
 		t.Fatalf("owned check: %+v", chk)
 	}
 }
+
+func TestAPIDeleteWorkGuard(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	f.tagWork(f.memberKey, f.workB, "samsecret")
+	res, body := f.restAs(f.adminKey, "DELETE", "/api/v1/works/"+f.workB, nil)
+	if res.StatusCode != http.StatusConflict || !strings.Contains(string(body), "household member") {
+		t.Fatalf("delete = %d: %s", res.StatusCode, body)
+	}
+	f.tagWork(f.memberKey, f.workB)
+	if res, body := f.restAs(f.adminKey, "DELETE", "/api/v1/works/"+f.workB, nil); res.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete after clear = %d: %s", res.StatusCode, body)
+	}
+}

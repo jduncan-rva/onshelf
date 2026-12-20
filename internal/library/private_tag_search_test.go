@@ -150,7 +150,7 @@ func TestPrivateTagSearchIsolation(t *testing.T) {
 	expect(bob.ID, "messiah", dune.ID)
 
 	// Deleting a work cascades user_books and drops its private tag rows.
-	if err := store.DeleteWork(ctx, emma.ID); err != nil {
+	if err := store.DeleteWork(ctx, bob.ID, emma.ID); err != nil {
 		t.Fatalf("delete work: %v", err)
 	}
 	var leftover int
