@@ -9,8 +9,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-
-	"github.com/jduncan-rva/onshelf/internal/db"
 )
 
 func (s *Store) hydrateSummary(ctx context.Context, userID string, ws *WorkSummary) error {
@@ -288,11 +286,9 @@ func (s *Store) ListWorks(ctx context.Context, userID string, f ListFilter) ([]W
 			where = append(where, `EXISTS (SELECT 1 FROM editions e WHERE e.work_id = w.id AND (e.isbn13 = ? OR e.isbn10 = ?))`)
 			args = append(args, i13, i10)
 		} else {
-			ftsq := db.FTSQuery(q)
-			if ftsq != "" {
-				where = append(where, `w.id IN (SELECT work_id FROM works_fts WHERE works_fts MATCH ?)`)
-				args = append(args, ftsq)
-			}
+			termWhere, termArgs := textSearchClauses(userID, q)
+			where = append(where, termWhere...)
+			args = append(args, termArgs...)
 		}
 	}
 

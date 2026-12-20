@@ -498,3 +498,78 @@ func TestMCPInvalidCalls(t *testing.T) {
 		t.Fatalf("failed calls mutated state: status=%s copies=%d runs=%d", w.UserBook.Status, len(w.Copies), len(w.ReadRuns))
 	}
 }
+
+// restAs calls the REST API authenticated by the given API key.
+func (f *mcpFixture) restAs(key, method, path string, body any) (*http.Response, []byte) {
+	f.t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		_ = json.NewEncoder(&buf).Encode(body)
+	}
+	req, _ := http.NewRequest(method, f.url+path, &buf)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+key)
+	return f.do(req)
+}
+
+// tagWork replaces the key owner's personal tags on a work via REST.
+func (f *mcpFixture) tagWork(key, workID string, tags ...string) {
+	f.t.Helper()
+	if tags == nil {
+		tags = []string{} // explicit empty list clears tags; null leaves them unchanged
+	}
+	if res, body := f.restAs(key, "PUT", "/api/v1/works/"+workID+"/user-state", map[string]any{"tags": tags}); res.StatusCode != http.StatusOK {
+		f.t.Fatalf("tag work = %d: %s", res.StatusCode, body)
+	}
+}
+
+func TestMCPPrivateTagSearch(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	f.tagWork(f.adminKey, f.workA, "jamiepick")
+
+	search := func(key, q string) []string {
+		t.Helper()
+		var s searchOut
+		f.ok(key, "search_library", map[string]any{"q": q}, &s)
+		ids := []string{}
+		for _, w := range s.Works {
+			ids = append(ids, w.ID)
+		}
+		return ids
+	}
+	check := func(key, q string) library.CheckResult {
+		t.Helper()
+		var c library.CheckResult
+		f.ok(key, "check_book", map[string]any{"q": q}, &c)
+		return c
+	}
+
+	if got := search(f.adminKey, "jamie darkness"); !slices.Equal(got, []string{f.workA}) {
+		t.Fatalf("admin own-tag search = %v", got)
+	}
+	if got := search(f.memberKey, "jamiepick"); len(got) != 0 {
+		t.Fatalf("member saw admin tag via search_library: %v", got)
+	}
+	if c := check(f.memberKey, "jamiepick"); c.Work != nil || len(c.Matches) != 0 {
+		t.Fatalf("member saw admin tag via check_book: %+v", c)
+	}
+	if c := check(f.adminKey, "jamiepick"); c.Work == nil || c.Work.ID != f.workA || c.MatchedBy != "search" {
+		t.Fatalf("admin own-tag check_book = %+v", c)
+	}
+	if c := check(f.memberKey, "9780441478125"); c.Work == nil || c.Work.ID != f.workA || c.MatchedBy != "isbn13" {
+		t.Fatalf("member ISBN check_book = %+v", c)
+	}
+
+	f.tagWork(f.memberKey, f.workB, "samsnext")
+	f.tagWork(f.adminKey, f.workA)
+	if got := search(f.adminKey, "jamiepick"); len(got) != 0 {
+		t.Fatalf("admin removed tag still matches: %v", got)
+	}
+	if got := search(f.memberKey, "sams butler"); !slices.Equal(got, []string{f.workB}) {
+		t.Fatalf("member own-tag search = %v", got)
+	}
+	if got := search(f.adminKey, "samsnext"); len(got) != 0 {
+		t.Fatalf("admin saw member tag: %v", got)
+	}
+}

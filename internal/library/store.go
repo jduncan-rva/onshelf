@@ -240,6 +240,8 @@ func (s *Store) upsertSeriesTx(ctx context.Context, tx *sql.Tx, name string) (st
 	return id, nil
 }
 
+// rebuildFTSTx refreshes the shared catalog index for a work. Personal tags are
+// indexed per user in user_tags_fts by user_books triggers (migration 004).
 func (s *Store) rebuildFTSTx(ctx context.Context, tx *sql.Tx, workID string) error {
 	var title string
 	if err := tx.QueryRowContext(ctx, `SELECT title FROM works WHERE id = ?`, workID).Scan(&title); err != nil {
@@ -297,24 +299,13 @@ func (s *Store) rebuildFTSTx(ctx context.Context, tx *sql.Tx, workID string) err
 		rows.Close()
 	}
 
-	var tags []string
-	if rows, err := tx.QueryContext(ctx, `SELECT tags_json FROM user_books WHERE work_id = ?`, workID); err == nil {
-		for rows.Next() {
-			var raw string
-			if rows.Scan(&raw) == nil {
-				tags = append(tags, decodeStringSlice(raw)...)
-			}
-		}
-		rows.Close()
-	}
-
 	if _, err := tx.ExecContext(ctx, `DELETE FROM works_fts WHERE work_id = ?`, workID); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `
-		INSERT INTO works_fts (work_id, title, authors, series, isbns, tags)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`, workID, title, strings.Join(authors, " "), strings.Join(seriesNames, " "), strings.Join(isbns, " "), strings.Join(tags, " "))
+		INSERT INTO works_fts (work_id, title, authors, series, isbns)
+		VALUES (?, ?, ?, ?, ?)
+	`, workID, title, strings.Join(authors, " "), strings.Join(seriesNames, " "), strings.Join(isbns, " "))
 	return err
 }
 

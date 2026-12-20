@@ -110,3 +110,63 @@ func TestAPIRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected shelf field in check JSON: %s", checkRec.Body.String())
 	}
 }
+
+func TestAPIPrivateTagSearch(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	f.tagWork(f.adminKey, f.workA, "jamiepick")
+	f.tagWork(f.memberKey, f.workA, "samshelf")
+
+	list := func(key, q string) string {
+		t.Helper()
+		res, body := f.restAs(key, "GET", "/api/v1/works?q="+q, nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("list works %q = %d: %s", q, res.StatusCode, body)
+		}
+		var out struct {
+			Works []library.WorkSummary `json:"works"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatalf("decode list: %v: %s", err, body)
+		}
+		ids := []string{}
+		for _, w := range out.Works {
+			ids = append(ids, w.ID)
+		}
+		return strings.Join(ids, ",")
+	}
+	check := func(key, q string) library.CheckResult {
+		t.Helper()
+		res, body := f.restAs(key, "GET", "/api/v1/check?q="+q, nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("check %q = %d: %s", q, res.StatusCode, body)
+		}
+		var c library.CheckResult
+		if err := json.Unmarshal(body, &c); err != nil {
+			t.Fatalf("decode check: %v: %s", err, body)
+		}
+		return c
+	}
+
+	for _, tc := range []struct{ key, q, want string }{
+		{f.adminKey, "jamie", f.workA},
+		{f.adminKey, "guin+jamiepick", f.workA},
+		{f.adminKey, "samshelf", ""},
+		{f.memberKey, "samsh", f.workA},
+		{f.memberKey, "jamiepick", ""},
+		{f.memberKey, "kindred", f.workB},
+	} {
+		if got := list(tc.key, tc.q); got != tc.want {
+			t.Fatalf("list %q = %q, want %q", tc.q, got, tc.want)
+		}
+	}
+	if c := check(f.memberKey, "jamiepick"); c.Work != nil || c.Verdict != "not_in_library" {
+		t.Fatalf("member check saw admin tag: %+v", c)
+	}
+	if c := check(f.adminKey, "jamiepick"); c.Work == nil || c.Work.ID != f.workA {
+		t.Fatalf("admin own-tag check = %+v", c)
+	}
+	if c := check(f.memberKey, "9780441478125"); c.Work == nil || c.Work.ID != f.workA || c.MatchedBy != "isbn13" {
+		t.Fatalf("member ISBN check = %+v", c)
+	}
+}
