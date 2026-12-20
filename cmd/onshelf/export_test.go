@@ -4,10 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+var errStdoutClosed = errors.New("stdout closed")
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errStdoutClosed }
 
 func TestExportHandlerLookup(t *testing.T) {
 	t.Parallel()
@@ -60,5 +68,16 @@ func TestExportFile(t *testing.T) {
 	}
 	if _, err := os.Stat(missingPath); !os.IsNotExist(err) {
 		t.Fatalf("output must not be created for missing user: %v", err)
+	}
+}
+
+func TestExportFileReturnsStdoutWriteFailure(t *testing.T) {
+	t.Parallel()
+	as, store, user := newCLITestStores(t)
+	for _, kind := range []string{"storygraph", "json"} {
+		err := exportFile(context.Background(), kind, exportHandler(kind), as, store, user.Email, "", failingWriter{})
+		if !errors.Is(err, errStdoutClosed) || !strings.Contains(err.Error(), "export "+kind+":") {
+			t.Fatalf("kind %q: want contextual stdout write error, got %v", kind, err)
+		}
 	}
 }
