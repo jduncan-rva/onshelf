@@ -13,7 +13,6 @@
 
   let mode = $state<'check' | 'ingest'>('check');
   let query = $state('');
-  let shelfLocation = $state('Living Room');
   let checking = $state(false);
   let result = $state<CheckResult | null>(null);
   let error = $state('');
@@ -53,7 +52,7 @@
         if (owned && !result.work.owned) {
           await api(`/api/v1/works/${result.work.id}/copies`, {
             method: 'POST',
-            body: JSON.stringify({ format: 'paperback', quantity: 1, shelf_location: shelfLocation })
+            body: JSON.stringify({ format: 'paperback', quantity: 1 })
           });
         }
         if (status !== 'none') {
@@ -62,7 +61,7 @@
             body: JSON.stringify({ status })
           });
         }
-        notice = owned ? `Marked owned (${shelfLocation})` : `Updated status to ${statusLabel(status)}`;
+        notice = owned ? 'Marked owned' : `Updated status to ${statusLabel(status)}`;
       } else {
         const c = result.candidate;
         await api<WorkDetail>('/api/v1/works', {
@@ -80,11 +79,10 @@
             series_name: c?.series_name ?? '',
             series_position: c?.series_position,
             owned,
-            shelf_location: owned ? shelfLocation : '',
             status
           })
         });
-        notice = owned ? `Added to shelf (${shelfLocation})` : `Added to ${statusLabel(status)}`;
+        notice = owned ? 'Added to shelf' : `Added to ${statusLabel(status)}`;
       }
       onLibraryChanged();
       result = await api<CheckResult>(`/api/v1/check?q=${encodeURIComponent(result.query)}`);
@@ -221,13 +219,6 @@
         {scanning ? 'Stop camera' : 'Scan barcode'}
       </button>
     </form>
-
-    {#if mode === 'ingest'}
-      <div class="flex items-center gap-2.5 text-xs" style="color: var(--ink-muted);">
-        <span>Auto-add destination shelf:</span>
-        <input type="text" bind:value={shelfLocation} class="input-field px-2.5 py-1 text-xs" />
-      </div>
-    {/if}
 
     {#if scanning}
       <div class="relative overflow-hidden rounded-xl border bg-black" style="border-color: var(--border-strong);">
