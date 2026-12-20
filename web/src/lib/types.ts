@@ -103,12 +103,6 @@ export interface ReadRun {
   source: string;
 }
 
-export interface MemberSummary {
-  user_id: string;
-  display_name: string;
-  status: string;
-}
-
 export interface WorkDetail extends WorkSummary {
   metadata_overrides: string[];
   enrichment_error?: string;
@@ -116,7 +110,6 @@ export interface WorkDetail extends WorkSummary {
   copies: Copy[];
   user_book: UserBook;
   read_runs: ReadRun[];
-  household_activity: MemberSummary[];
 }
 
 export interface CandidateBook {
