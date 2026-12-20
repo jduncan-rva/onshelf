@@ -160,25 +160,73 @@ func (r *Resolver) Search(ctx context.Context, query string) ([]library.Candidat
 	return out, nil
 }
 
+type olEdition struct {
+	Title         string   `json:"title"`
+	NumberOfPages int      `json:"number_of_pages"`
+	Publishers    []string `json:"publishers"`
+	PublishDate   string   `json:"publish_date"`
+	PhysicalFmt   string   `json:"physical_format"`
+	Covers        []int    `json:"covers"`
+	Works         []struct {
+		Key string `json:"key"`
+	} `json:"works"`
+	Authors []struct {
+		Key string `json:"key"`
+	} `json:"authors"`
+}
+
+type olWork struct {
+	Title       string   `json:"title"`
+	Description any      `json:"description"`
+	Covers      []int    `json:"covers"`
+	Subjects    []string `json:"subjects"`
+	Authors     []struct {
+		Author struct {
+			Key string `json:"key"`
+		} `json:"author"`
+	} `json:"authors"`
+}
+
+func olCoverURL(id int) string {
+	return fmt.Sprintf("https://covers.openlibrary.org/b/id/%d-L.jpg?default=false", id)
+}
+
+// lookupOpenLibraryISBN runs the stages: edition (fatal) -> work (optional) -> authors (optional) -> ISBN cover fallback.
 func (r *Resolver) lookupOpenLibraryISBN(ctx context.Context, isbn, i10, i13 string) (*library.CandidateBook, error) {
 	base := strings.TrimRight(r.cfg.OpenLibraryBase, "/")
-	var ed struct {
-		Title         string   `json:"title"`
-		NumberOfPages int      `json:"number_of_pages"`
-		Publishers    []string `json:"publishers"`
-		PublishDate   string   `json:"publish_date"`
-		PhysicalFmt   string   `json:"physical_format"`
-		Covers        []int    `json:"covers"`
-		Works         []struct {
-			Key string `json:"key"`
-		} `json:"works"`
-		Authors []struct {
-			Key string `json:"key"`
-		} `json:"authors"`
-	}
+	var ed olEdition
 	if _, err := r.getJSON(ctx, base+"/isbn/"+url.PathEscape(isbn)+".json", &ed); err != nil {
 		return nil, err
 	}
+	cand := candidateFromOLEdition(&ed, i10, i13)
+	authorKeys := make([]string, 0)
+	for _, a := range ed.Authors {
+		if a.Key != "" {
+			authorKeys = append(authorKeys, a.Key)
+		}
+	}
+	if len(ed.Works) > 0 && ed.Works[0].Key != "" {
+		cand.OpenLibraryWorkKey = ed.Works[0].Key
+		var work olWork
+		if _, err := r.getJSON(ctx, base+cand.OpenLibraryWorkKey+".json", &work); err == nil {
+			authorKeys = mergeOLWork(cand, &work, authorKeys)
+		}
+	}
+	for _, ak := range authorKeys {
+		var author struct {
+			Name string `json:"name"`
+		}
+		if _, err := r.getJSON(ctx, base+ak+".json", &author); err == nil && author.Name != "" {
+			cand.Authors = append(cand.Authors, author.Name)
+		}
+	}
+	if cand.CoverURL == "" && i13 != "" {
+		cand.CoverURL = fmt.Sprintf("https://covers.openlibrary.org/b/isbn/%s-L.jpg?default=false", i13)
+	}
+	return cand, nil
+}
+
+func candidateFromOLEdition(ed *olEdition, i10, i13 string) *library.CandidateBook {
 	cand := &library.CandidateBook{
 		Title:   ed.Title,
 		ISBN10:  i10,
@@ -198,57 +246,30 @@ func (r *Resolver) lookupOpenLibraryISBN(ctx context.Context, isbn, i10, i13 str
 		cand.FirstPublishedYear = &y
 	}
 	if len(ed.Covers) > 0 && ed.Covers[0] > 0 {
-		cand.CoverURL = fmt.Sprintf("https://covers.openlibrary.org/b/id/%d-L.jpg?default=false", ed.Covers[0])
+		cand.CoverURL = olCoverURL(ed.Covers[0])
 	}
-	authorKeys := make([]string, 0)
-	for _, a := range ed.Authors {
-		if a.Key != "" {
-			authorKeys = append(authorKeys, a.Key)
+	return cand
+}
+
+// mergeOLWork fills gaps in cand from work (edition title/cover win) and returns the author keys to resolve.
+func mergeOLWork(cand *library.CandidateBook, work *olWork, authorKeys []string) []string {
+	if cand.Title == "" {
+		cand.Title = work.Title
+	}
+	cand.Description = extractOLDescription(work.Description)
+	cand.Genres = cleanSubjects(work.Subjects)
+	if cand.CoverURL == "" && len(work.Covers) > 0 && work.Covers[0] > 0 {
+		cand.CoverURL = olCoverURL(work.Covers[0])
+	}
+	if len(authorKeys) > 0 {
+		return authorKeys
+	}
+	for _, wa := range work.Authors {
+		if wa.Author.Key != "" {
+			authorKeys = append(authorKeys, wa.Author.Key)
 		}
 	}
-	if len(ed.Works) > 0 && ed.Works[0].Key != "" {
-		cand.OpenLibraryWorkKey = ed.Works[0].Key
-		var work struct {
-			Title       string   `json:"title"`
-			Description any      `json:"description"`
-			Covers      []int    `json:"covers"`
-			Subjects    []string `json:"subjects"`
-			Authors     []struct {
-				Author struct {
-					Key string `json:"key"`
-				} `json:"author"`
-			} `json:"authors"`
-		}
-		if _, err := r.getJSON(ctx, base+cand.OpenLibraryWorkKey+".json", &work); err == nil {
-			if cand.Title == "" {
-				cand.Title = work.Title
-			}
-			cand.Description = extractOLDescription(work.Description)
-			cand.Genres = cleanSubjects(work.Subjects)
-			if cand.CoverURL == "" && len(work.Covers) > 0 && work.Covers[0] > 0 {
-				cand.CoverURL = fmt.Sprintf("https://covers.openlibrary.org/b/id/%d-L.jpg?default=false", work.Covers[0])
-			}
-			if len(authorKeys) == 0 {
-				for _, wa := range work.Authors {
-					if wa.Author.Key != "" {
-						authorKeys = append(authorKeys, wa.Author.Key)
-					}
-				}
-			}
-		}
-	}
-	for _, ak := range authorKeys {
-		var author struct {
-			Name string `json:"name"`
-		}
-		if _, err := r.getJSON(ctx, base+ak+".json", &author); err == nil && author.Name != "" {
-			cand.Authors = append(cand.Authors, author.Name)
-		}
-	}
-	if cand.CoverURL == "" && i13 != "" {
-		cand.CoverURL = fmt.Sprintf("https://covers.openlibrary.org/b/isbn/%s-L.jpg?default=false", i13)
-	}
-	return cand, nil
+	return authorKeys
 }
 
 func (r *Resolver) lookupGoogleBooksISBN(ctx context.Context, isbn, i10, i13 string) (*library.CandidateBook, error) {
@@ -525,44 +546,64 @@ func (e *Enricher) processOnce() {
 			return
 		default:
 		}
-		var cand *library.CandidateBook
-		var lookupErr string
-		isbn := p.ISBN13
-		if isbn == "" {
-			isbn = p.ISBN10
-		}
-		if isbn != "" {
-			c, err := e.resolver.LookupISBN(ctx, isbn)
-			if err != nil {
-				lookupErr = err.Error()
-			} else {
-				cand = c
-			}
-		} else if p.Title != "" {
-			q := p.Title
-			if p.PrimaryAuthor != "" {
-				q += " " + p.PrimaryAuthor
-			}
-			matches, err := e.resolver.Search(ctx, q)
-			if err != nil {
-				lookupErr = err.Error()
-			} else if len(matches) > 0 {
-				c := matches[0]
-				cand = &c
-			}
-		}
-		coverFile := ""
-		coverURL := p.CoverSourceURL
-		if coverURL == "" && cand != nil {
-			coverURL = cand.CoverURL
-		}
-		if !p.HasCover && coverURL != "" {
-			if f, err := e.resolver.DownloadCover(ctx, p.ID, coverURL); err == nil {
-				coverFile = f
-			}
-		}
-		if err := e.store.ApplyEnrichment(ctx, p.ID, cand, coverFile, lookupErr); err != nil {
-			log.Printf("enricher: apply failed for %s: %v", p.ID, err)
-		}
+		e.enrichWork(ctx, p)
 	}
+}
+
+// enrichWork resolves one pending work and persists the outcome.
+func (e *Enricher) enrichWork(ctx context.Context, p library.PendingWork) {
+	cand, lookupErr := e.lookupCandidate(ctx, p)
+	coverFile := e.fetchCover(ctx, p, cand)
+	if err := e.store.ApplyEnrichment(ctx, p.ID, cand, coverFile, lookupErr); err != nil {
+		log.Printf("enricher: apply failed for %s: %v", p.ID, err)
+	}
+}
+
+// lookupCandidate uses ISBN-13 then ISBN-10 when present (no title fallback), else title + primary author search.
+func (e *Enricher) lookupCandidate(ctx context.Context, p library.PendingWork) (*library.CandidateBook, string) {
+	isbn := p.ISBN13
+	if isbn == "" {
+		isbn = p.ISBN10
+	}
+	if isbn != "" {
+		c, err := e.resolver.LookupISBN(ctx, isbn)
+		if err != nil {
+			return nil, err.Error()
+		}
+		return c, ""
+	}
+	if p.Title == "" {
+		return nil, ""
+	}
+	q := p.Title
+	if p.PrimaryAuthor != "" {
+		q += " " + p.PrimaryAuthor
+	}
+	matches, err := e.resolver.Search(ctx, q)
+	if err != nil {
+		return nil, err.Error()
+	}
+	if len(matches) == 0 {
+		return nil, ""
+	}
+	return &matches[0], ""
+}
+
+// fetchCover downloads a cover unless one exists; CoverSourceURL wins over the candidate's URL.
+func (e *Enricher) fetchCover(ctx context.Context, p library.PendingWork, cand *library.CandidateBook) string {
+	if p.HasCover {
+		return ""
+	}
+	coverURL := p.CoverSourceURL
+	if coverURL == "" && cand != nil {
+		coverURL = cand.CoverURL
+	}
+	if coverURL == "" {
+		return ""
+	}
+	f, err := e.resolver.DownloadCover(ctx, p.ID, coverURL)
+	if err != nil {
+		return ""
+	}
+	return f
 }
