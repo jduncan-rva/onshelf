@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from './Skeleton.svelte';
   import BookCover from './BookCover.svelte';
   import { api } from '../lib/api';
   import { statusLabel } from '../lib/format.mjs';
@@ -12,12 +13,16 @@
 
   let seriesList = $state<SeriesDetail[]>([]);
   let loading = $state(true);
+  let loadError = $state('');
 
   async function load() {
     loading = true;
+    loadError = '';
     try {
       const res = await api<{ series: SeriesDetail[] }>('/api/v1/series');
       seriesList = res.series;
+    } catch (err) {
+      loadError = err instanceof Error ? err.message : 'Could not load series';
     } finally {
       loading = false;
     }
@@ -54,17 +59,31 @@
     <p class="mt-1 text-sm" style="color: var(--ink-muted);">Reading order with decimal slots and missing-volume gap detection.</p>
   </header>
 
-  {#if loading}
-    <p class="py-12 text-center text-sm" style="color: var(--ink-muted);">Loading series…</p>
+  {#if loadError}
+    <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{loadError}</div>
+  {:else if loading && seriesList.length === 0}
+    <div class="space-y-6" aria-busy="true">
+      <span class="sr-only" role="status">Loading series…</span>
+      {#each Array(2) as _}
+        <div class="space-y-3">
+          <Skeleton class="h-5 w-48" />
+          <div class="flex gap-3">
+            {#each Array(5) as _}
+              <Skeleton class="aspect-[2/3] w-32 shrink-0" />
+            {/each}
+          </div>
+        </div>
+      {/each}
+    </div>
   {:else if seriesList.length === 0}
-    <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong); background-color: var(--surface);">
+    <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong);">
       <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">No series tracked yet</p>
       <p class="mt-1 text-sm" style="color: var(--ink-muted);">Assign a series name and number on any book record to track gaps and reading progress.</p>
     </div>
   {:else}
     <div class="space-y-6">
       {#each seriesList as s (s.id)}
-        <section class="rounded-2xl border p-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+        <section class="border-t pt-5" style="border-color: var(--border);">
           <div class="mb-4 flex flex-wrap items-baseline justify-between gap-2">
             <div>
               <h2 class="font-serif-editorial text-xl font-semibold" style="color: var(--ink);">{s.name}</h2>

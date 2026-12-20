@@ -72,8 +72,7 @@
 
 <div class="canvas-bg flex min-h-screen items-center justify-center p-6">
   <div
-    class="w-full max-w-md rounded-2xl border p-8"
-    style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);"
+    class="w-full max-w-md"
   >
     <div class="mb-6 flex flex-col items-center text-center">
       <BrandMark size={64} />
@@ -95,7 +94,7 @@
       >
         <span>{notice}</span>
         {#if onRetry}
-          <button type="button" onclick={onRetry} class="btn-secondary min-h-11 rounded-lg px-3 text-xs font-semibold">Try again</button>
+          <button type="button" onclick={onRetry} class="btn-secondary touch-target min-h-11 rounded-lg px-3 text-xs font-semibold">Try again</button>
         {/if}
       </div>
     {/if}
@@ -175,7 +174,7 @@
         />
       </div>
 
-      <button type="submit" disabled={busy} class="btn-primary w-full rounded-xl px-4 py-2.5 text-sm font-semibold">
+      <button type="submit" disabled={busy} class="btn-primary touch-target w-full rounded-xl px-4 py-2.5 text-sm font-semibold">
         {busy ? 'Working…' : needsSetup ? 'Create admin account' : 'Sign in'}
       </button>
     </form>

@@ -25,9 +25,10 @@ func (s *Store) hydrateSummary(ctx context.Context, userID string, ws *WorkSumma
 		return nil
 	}
 	return s.db.QueryRowContext(ctx, `
-		SELECT COUNT(1), COALESCE(MAX(finished_at), '') FROM read_runs
+		SELECT COUNT(1), COALESCE(MAX(finished_at), ''),
+		       (SELECT position FROM user_up_next WHERE user_id = ? AND work_id = ?) FROM read_runs
 		WHERE user_id = ? AND work_id = ? AND status = 'finished'
-	`, userID, ws.ID).Scan(&ws.ReadCount, &ws.LastFinishedAt)
+	`, userID, ws.ID, userID, ws.ID).Scan(&ws.ReadCount, &ws.LastFinishedAt, &ws.UpNextPosition)
 }
 
 func (s *Store) hydrateCatalogSummary(ctx context.Context, ws *WorkSummary) error {
@@ -207,12 +208,13 @@ func (s *Store) GetWork(ctx context.Context, userID, workID string) (*WorkDetail
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, title, sort_title, description, first_published_year,
 		       openlibrary_work_key, hardcover_book_id, cover_path,
-		       metadata_overrides_json, enrichment_status, enrichment_error, updated_at
+		       metadata_overrides_json, enrichment_status, enrichment_error, updated_at,
+		       (SELECT position FROM user_up_next WHERE work_id = w.id AND user_id = ?)
 		FROM works w WHERE id = ? AND `+visibleWork+`
-	`, workID, userID, userID).Scan(
+	`, userID, workID, userID, userID, userID).Scan(
 		&d.ID, &d.Title, &d.SortTitle, &d.Description, &d.FirstPublishedYear,
 		&d.OpenLibraryWorkKey, &d.HardcoverBookID, &coverPath,
-		&overridesJSON, &d.EnrichmentStatus, &d.EnrichmentError, &d.UpdatedAt,
+		&overridesJSON, &d.EnrichmentStatus, &d.EnrichmentError, &d.UpdatedAt, &d.UpNextPosition,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -260,6 +262,13 @@ func (s *Store) ListWorks(ctx context.Context, userID string, f ListFilter) ([]W
 		f.Limit = 500
 	}
 
+	return s.listWorks(ctx, userID, f)
+}
+
+func (s *Store) listWorks(ctx context.Context, userID string, f ListFilter) ([]WorkSummary, int, error) {
+	if f.Filter == "up_next" && f.Sort == "" {
+		f.Sort = "up_next"
+	}
 	whereSQL, args := listWorksWhere(userID, f)
 
 	var total int
@@ -307,7 +316,7 @@ func (s *Store) ListWorks(ctx context.Context, userID string, f ListFilter) ([]W
 
 func listWorksWhere(userID string, f ListFilter) (string, []any) {
 	where := []string{visibleWork}
-	args := []any{userID, userID}
+	args := []any{userID, userID, userID}
 
 	if q := strings.TrimSpace(f.Query); q != "" {
 		if i10, i13, ok := NormalizeISBN(q); ok {
@@ -321,6 +330,9 @@ func listWorksWhere(userID string, f ListFilter) (string, []any) {
 	}
 
 	switch f.Filter {
+	case "up_next":
+		where = append(where, `EXISTS (SELECT 1 FROM user_up_next WHERE work_id = w.id AND user_id = ?)`)
+		args = append(args, userID)
 	case "owned":
 		where = append(where, `EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id)`)
 	case "owned_unread":
@@ -356,6 +368,8 @@ func listWorksWhere(userID string, f ListFilter) (string, []any) {
 
 func listWorksOrder(userID, sortBy string) (string, []any) {
 	switch sortBy {
+	case "up_next":
+		return `(SELECT position FROM user_up_next WHERE work_id = w.id AND user_id = ?) ASC NULLS LAST, w.sort_title ASC`, []any{userID}
 	case "title":
 		return "w.sort_title ASC", nil
 	case "year":
@@ -484,7 +498,7 @@ func (s *Store) ListAuthors(ctx context.Context, userID string) ([]AuthorListIte
 		WHERE `+visibleWork+`
 		GROUP BY a.id, a.name
 		ORDER BY a.name COLLATE NOCASE ASC
-	`, userID, userID, userID)
+	`, userID, userID, userID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -504,7 +518,7 @@ func (s *Store) ListSeries(ctx context.Context, userID string) ([]SeriesDetail, 
 	rows, err := s.db.QueryContext(ctx, `SELECT se.id FROM series se
 		WHERE EXISTS (SELECT 1 FROM work_series ws JOIN works w ON w.id = ws.work_id
 			WHERE ws.series_id = se.id AND `+visibleWork+`)
-		ORDER BY se.name COLLATE NOCASE ASC`, userID, userID)
+		ORDER BY se.name COLLATE NOCASE ASC`, userID, userID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -551,7 +565,7 @@ func (s *Store) GetSeries(ctx context.Context, userID, seriesID string) (*Series
 		JOIN works w ON w.id = ws.work_id
 		WHERE ws.series_id = ? AND `+visibleWork+`
 		ORDER BY (CASE WHEN ws.position IS NULL THEN 1 ELSE 0 END), ws.position ASC, w.sort_title ASC
-	`, seriesID, userID, userID)
+	`, seriesID, userID, userID, userID)
 	if err != nil {
 		return nil, err
 	}

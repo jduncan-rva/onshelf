@@ -33,8 +33,7 @@
 </script>
 
 <section
-  class="overflow-hidden rounded-2xl border"
-  style="background-color: var(--surface); border-color: var(--border-strong); box-shadow: var(--shadow-card);"
+  class="elevated overflow-hidden rounded-2xl"
   aria-live="polite"
 >
   <div class="border-b px-6 py-4" style={palette(single)}>
