@@ -8,10 +8,10 @@
     size?: 'sm' | 'md' | 'lg';
   }
   let { title, author = '', coverUrl = '', size = 'md' }: Props = $props();
-  let failed = $state(false);
+  let failedUrl = $state('');
 
   let palette = $derived(clothPaletteForTitle(title));
-  let showImage = $derived(Boolean(coverUrl) && !failed);
+  let showImage = $derived(Boolean(coverUrl) && failedUrl !== coverUrl);
   let titleClass = $derived(
     size === 'sm' ? 'text-[10px] leading-tight' : size === 'lg' ? 'text-xl leading-snug' : 'text-sm leading-snug'
   );
@@ -30,7 +30,7 @@
       alt={title}
       loading="lazy"
       class="h-full w-full object-cover"
-      onerror={() => { failed = true; }}
+      onerror={() => { failedUrl = coverUrl; }}
     />
   {:else}
     <!-- Tactile clothbound hardcover fallback cover -->
@@ -46,7 +46,7 @@
           </div>
           <div class="space-y-1.5">
             {#if author}
-              <div class="uppercase tracking-[0.08em] opacity-85 line-clamp-2 {authorClass}">
+              <div class="font-serif-editorial uppercase tracking-[0.08em] opacity-85 line-clamp-2 {authorClass}">
                 {author}
               </div>
             {/if}
