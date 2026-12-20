@@ -135,6 +135,36 @@
       </div>
     </section>
 
+    <!-- DNF (Did not finish) summary -->
+    <section class="rounded-2xl border p-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+      <div class="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
+        <div class="max-w-prose">
+          <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Did not finish (DNF)</h2>
+          <p class="mt-1 text-xs" style="color: var(--ink-muted);">
+            Historical counts use logged DNF runs (all time includes undated runs). Current works marked DNF are a separate snapshot and are not added to those totals.
+          </p>
+        </div>
+        <div class="flex flex-wrap items-end gap-x-8 gap-y-4">
+          <dl class="flex flex-wrap gap-x-8 gap-y-3">
+            <div>
+              <dt class="text-xs" style="color: var(--ink-muted);">Logged in {stats.year}</dt>
+              <dd class="font-mono-meta mt-1 text-2xl font-semibold tabular-nums" style="color: var(--ink);">{stats.dnf_summary.year}</dd>
+            </div>
+            <div>
+              <dt class="text-xs" style="color: var(--ink-muted);">Logged all time</dt>
+              <dd class="font-mono-meta mt-1 text-2xl font-semibold tabular-nums" style="color: var(--ink);">{stats.dnf_summary.all_time}</dd>
+            </div>
+          </dl>
+          <dl class="border-t pt-4 sm:border-l sm:border-t-0 sm:pl-8 sm:pt-0" style="border-color: var(--border);">
+            <div>
+              <dt class="text-xs" style="color: var(--ink-muted);">Currently DNF (works)</dt>
+              <dd class="font-mono-meta mt-1 text-2xl font-semibold tabular-nums" style="color: var(--ink);">{stats.dnf_summary.current_works}</dd>
+            </div>
+          </dl>
+        </div>
+      </div>
+    </section>
+
     <!-- Monthly chart -->
     <section class="rounded-2xl border p-6" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
       <div class="mb-5 flex items-center justify-between">
