@@ -335,8 +335,8 @@ func (s *Store) CreateWork(ctx context.Context, userID string, in CreateWorkInpu
 		}
 	}
 
-	if err := s.rebuildFTSTx(ctx, tx, workID); err != nil {
-		return nil, fmt.Errorf("rebuild fts: %w", err)
+	if err := s.syncWorkQueueTx(ctx, tx, userID, workID, &status); err != nil {
+		return nil, fmt.Errorf("sync work state: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -387,14 +387,8 @@ func (s *Store) DeleteWork(ctx context.Context, userID, workID string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var others int
-	if err := tx.QueryRowContext(ctx, `SELECT
-		(SELECT COUNT(1) FROM user_books WHERE work_id = ? AND user_id <> ? AND (status <> 'none' OR rating IS NOT NULL OR review <> '' OR private_notes <> '' OR tags_json <> '[]' OR moods_json <> '[]' OR pace <> ''))
-		+ (SELECT COUNT(1) FROM read_runs WHERE work_id = ? AND user_id <> ?)`, workID, userID, workID, userID).Scan(&others); err != nil {
+	if err := checkOtherWorkRefs(ctx, tx, userID, workID); err != nil {
 		return err
-	}
-	if others > 0 {
-		return ErrConflict
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM works WHERE id = ?`, workID)
 	if err != nil {
@@ -404,7 +398,9 @@ func (s *Store) DeleteWork(ctx context.Context, userID, workID string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	_, _ = tx.ExecContext(ctx, `DELETE FROM works_fts WHERE work_id = ?`, workID)
+	if err := finishWorkDeletion(ctx, tx, userID, workID); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -524,6 +520,17 @@ func (s *Store) UpsertUserState(ctx context.Context, userID, workID string, in U
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	cur, err := s.upsertUserStateTx(ctx, tx, userID, workID, in)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return cur, nil
+}
+
+func (s *Store) upsertUserStateTx(ctx context.Context, tx *sql.Tx, userID, workID string, in UserStateInput) (*UserBook, error) {
 	var exists int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM works WHERE id = ?`, workID).Scan(&exists); err != nil || exists == 0 {
 		return nil, ErrNotFound
@@ -539,7 +546,7 @@ func (s *Store) UpsertUserState(ctx context.Context, userID, workID string, in U
 	}
 	var ratingNull sql.NullFloat64
 	var tagsJSON, moodsJSON string
-	err = tx.QueryRowContext(ctx, `
+	err := tx.QueryRowContext(ctx, `
 		SELECT status, rating, review, private_notes, tags_json, moods_json, pace, date_added, updated_at
 		FROM user_books WHERE user_id = ? AND work_id = ?
 	`, userID, workID).Scan(&cur.Status, &ratingNull, &cur.Review, &cur.PrivateNotes, &tagsJSON, &moodsJSON, &cur.Pace, &cur.DateAdded, &cur.UpdatedAt)
@@ -554,6 +561,37 @@ func (s *Store) UpsertUserState(ctx context.Context, userID, workID string, in U
 		return nil, err
 	}
 
+	applyUserStateInput(&cur, in)
+	cur.UpdatedAt = s.now().UnixMilli()
+
+	var saveRating sql.NullFloat64
+	if cur.Rating != nil {
+		saveRating = sql.NullFloat64{Float64: *cur.Rating, Valid: true}
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO user_books (user_id, work_id, status, rating, review, private_notes, tags_json, moods_json, pace, date_added, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(user_id, work_id) DO UPDATE SET
+			status = excluded.status,
+			rating = excluded.rating,
+			review = excluded.review,
+			private_notes = excluded.private_notes,
+			tags_json = excluded.tags_json,
+			moods_json = excluded.moods_json,
+			pace = excluded.pace,
+			date_added = excluded.date_added,
+			updated_at = excluded.updated_at
+	`, cur.UserID, cur.WorkID, cur.Status, saveRating, cur.Review, cur.PrivateNotes, encodeStringSlice(cur.Tags), encodeStringSlice(cur.Moods), cur.Pace, cur.DateAdded, cur.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.syncWorkQueueTx(ctx, tx, userID, workID, in.Status); err != nil {
+		return nil, err
+	}
+	return &cur, nil
+}
+
+func applyUserStateInput(cur *UserBook, in UserStateInput) {
 	if in.Status != nil {
 		cur.Status = *in.Status
 	}
@@ -581,36 +619,6 @@ func (s *Store) UpsertUserState(ctx context.Context, userID, workID string, in U
 	if in.DateAdded != nil {
 		cur.DateAdded = strings.TrimSpace(*in.DateAdded)
 	}
-	cur.UpdatedAt = s.now().UnixMilli()
-
-	var saveRating sql.NullFloat64
-	if cur.Rating != nil {
-		saveRating = sql.NullFloat64{Float64: *cur.Rating, Valid: true}
-	}
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO user_books (user_id, work_id, status, rating, review, private_notes, tags_json, moods_json, pace, date_added, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(user_id, work_id) DO UPDATE SET
-			status = excluded.status,
-			rating = excluded.rating,
-			review = excluded.review,
-			private_notes = excluded.private_notes,
-			tags_json = excluded.tags_json,
-			moods_json = excluded.moods_json,
-			pace = excluded.pace,
-			date_added = excluded.date_added,
-			updated_at = excluded.updated_at
-	`, cur.UserID, cur.WorkID, cur.Status, saveRating, cur.Review, cur.PrivateNotes, encodeStringSlice(cur.Tags), encodeStringSlice(cur.Moods), cur.Pace, cur.DateAdded, cur.UpdatedAt)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.rebuildFTSTx(ctx, tx, workID); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return &cur, nil
 }
 
 func (s *Store) AddReadRun(ctx context.Context, userID, workID string, in ReadRunInput) (*ReadRun, error) {
@@ -632,13 +640,6 @@ func (s *Store) AddReadRun(ctx context.Context, userID, workID string, in ReadRu
 	if strings.TrimSpace(in.EditionID) != "" {
 		edNull = sql.NullString{String: strings.TrimSpace(in.EditionID), Valid: true}
 	}
-	var pagesNull, durNull sql.NullInt64
-	if in.PagesRead != nil {
-		pagesNull = sql.NullInt64{Int64: int64(*in.PagesRead), Valid: true}
-	}
-	if in.DurationSeconds != nil {
-		durNull = sql.NullInt64{Int64: int64(*in.DurationSeconds), Valid: true}
-	}
 	r := &ReadRun{
 		ID:              db.NewID(),
 		UserID:          userID,
@@ -657,29 +658,22 @@ func (s *Store) AddReadRun(ctx context.Context, userID, workID string, in ReadRu
 	if r.Format == "unknown" {
 		r.Format = ""
 	}
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO read_runs (id, user_id, work_id, edition_id, format, status, started_at, finished_at, pages_read, duration_seconds, source, source_key, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, r.ID, r.UserID, r.WorkID, edNull, r.Format, r.Status, r.StartedAt, r.FinishedAt, pagesNull, durNull, r.Source, r.SourceKey, r.CreatedAt)
-	if err != nil {
+	if err := s.insertReadRun(ctx, r, edNull); err != nil {
 		return nil, err
-	}
-	// Keep user_books status aligned when logging a finished run manually.
-	if status == "finished" && source == "manual" {
-		st := "read"
-		_, _ = s.UpsertUserState(ctx, userID, workID, UserStateInput{Status: &st})
-	} else if status == "reading" && source == "manual" {
-		st := "reading"
-		_, _ = s.UpsertUserState(ctx, userID, workID, UserStateInput{Status: &st})
 	}
 	return r, nil
 }
 
 func (s *Store) UpdateReadRun(ctx context.Context, userID, runID string, in ReadRunInput) (*ReadRun, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	var r ReadRun
 	var edNull sql.NullString
 	var pagesNull, durNull sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		SELECT id, user_id, work_id, edition_id, format, status, started_at, finished_at, pages_read, duration_seconds, source, source_key, created_at
 		FROM read_runs WHERE id = ? AND user_id = ?
 	`, runID, userID).Scan(&r.ID, &r.UserID, &r.WorkID, &edNull, &r.Format, &r.Status, &r.StartedAt, &r.FinishedAt, &pagesNull, &durNull, &r.Source, &r.SourceKey, &r.CreatedAt)
@@ -689,6 +683,7 @@ func (s *Store) UpdateReadRun(ctx context.Context, userID, runID string, in Read
 	if err != nil {
 		return nil, err
 	}
+	previousStatus := r.Status
 	if in.Status != "" {
 		if !validateRunStatus(in.Status) {
 			return nil, fmt.Errorf("%w: invalid run status %q", ErrInvalidInput, in.Status)
@@ -702,18 +697,7 @@ func (s *Store) UpdateReadRun(ctx context.Context, userID, runID string, in Read
 	r.FinishedAt = strings.TrimSpace(in.FinishedAt)
 	r.PagesRead = in.PagesRead
 	r.DurationSeconds = in.DurationSeconds
-	var savePages, saveDur sql.NullInt64
-	if r.PagesRead != nil {
-		savePages = sql.NullInt64{Int64: int64(*r.PagesRead), Valid: true}
-	}
-	if r.DurationSeconds != nil {
-		saveDur = sql.NullInt64{Int64: int64(*r.DurationSeconds), Valid: true}
-	}
-	_, err = s.db.ExecContext(ctx, `
-		UPDATE read_runs SET format = ?, status = ?, started_at = ?, finished_at = ?, pages_read = ?, duration_seconds = ?
-		WHERE id = ? AND user_id = ?
-	`, r.Format, r.Status, r.StartedAt, r.FinishedAt, savePages, saveDur, r.ID, userID)
-	if err != nil {
+	if err := saveReadRun(ctx, tx, &r, previousStatus); err != nil {
 		return nil, err
 	}
 	return &r, nil

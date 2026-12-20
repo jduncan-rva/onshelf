@@ -3,6 +3,7 @@
   import BookCover from './BookCover.svelte';
   import OfflineVerdict from './OfflineVerdict.svelte';
   import { api } from '../lib/api';
+  import { feedback } from '../lib/feedback.mjs';
   import { formatISBN, formatRating, statusLabel, verdictActionHint, verdictTone } from '../lib/format.mjs';
   import { CHECK_TIMEOUT_MS, isConnectivityFailure, searchSnapshot } from '../lib/offline.mjs';
   import type { CheckResult, OfflineMatch, OfflineSnapshot, WorkDetail } from '../lib/types';
@@ -22,7 +23,6 @@
   let checking = $state(false);
   let result = $state<CheckResult | null>(null);
   let error = $state('');
-  let notice = $state('');
   let local = $state.raw<{ match: OfflineMatch; syncedAt: number; reason: string } | null>(null);
 
   $effect(() => {
@@ -48,7 +48,6 @@
     query = q;
     checking = true;
     error = '';
-    notice = '';
     try {
       if (cachedOnly) {
         if (!checkLocally(q, '')) error = 'No offline library is available on this device.';
@@ -87,7 +86,7 @@
             body: JSON.stringify({ status })
           });
         }
-        notice = owned ? 'Marked owned' : `Updated status to ${statusLabel(status)}`;
+        feedback.success(owned ? 'Marked owned' : `Updated status to ${statusLabel(status)}`);
       } else {
         const c = result.candidate;
         await api<WorkDetail>('/api/v1/works', {
@@ -108,7 +107,7 @@
             status
           })
         });
-        notice = owned ? 'Added to shelf' : `Added to ${statusLabel(status)}`;
+        feedback.success(owned ? 'Added to shelf' : `Added to ${statusLabel(status)}`);
       }
       onLibraryChanged();
       result = await api<CheckResult>(`/api/v1/check?q=${encodeURIComponent(result.query)}`);
@@ -209,16 +208,16 @@
       <button
         type="button"
         onclick={() => { mode = 'check'; }}
-        class="rounded-lg px-3 py-1.5 text-xs font-semibold"
-        style={mode === 'check' ? 'background-color: var(--surface); color: var(--ink); box-shadow: var(--shadow-card);' : 'color: var(--ink-muted);'}
+        class="touch-target rounded-lg px-3 py-1.5 text-xs font-semibold"
+        style={mode === 'check' ? 'background-color: var(--bg); color: var(--ink); border: 1px solid var(--border-strong);' : 'color: var(--ink-muted);'}
       >
         Bookstore check
       </button>
       <button
         type="button"
         onclick={() => { mode = 'ingest'; }}
-        class="rounded-lg px-3 py-1.5 text-xs font-semibold"
-        style={mode === 'ingest' ? 'background-color: var(--surface); color: var(--ink); box-shadow: var(--shadow-card);' : 'color: var(--ink-muted);'}
+        class="touch-target rounded-lg px-3 py-1.5 text-xs font-semibold"
+        style={mode === 'ingest' ? 'background-color: var(--bg); color: var(--ink); border: 1px solid var(--border-strong);' : 'color: var(--ink-muted);'}
       >
         Shelf ingest
       </button>
@@ -226,7 +225,7 @@
     {/if}
   </header>
 
-  <div class="rounded-2xl border p-5 space-y-4" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+  <div class="border-t pt-5 space-y-4" style="border-color: var(--border);">
     <form onsubmit={(e) => { e.preventDefault(); void runCheck(); }} class="flex flex-wrap gap-2.5">
       <input
         id="scan-query"
@@ -237,13 +236,13 @@
         placeholder="Scan or enter ISBN (e.g. 9780441172719) or title…"
         class="input-field font-mono-meta min-w-[220px] flex-1 px-4 py-3 text-sm"
       />
-      <button type="submit" disabled={checking} class="btn-primary rounded-xl px-5 py-3 text-sm font-semibold">
+      <button type="submit" disabled={checking} class="btn-primary touch-target rounded-xl px-5 py-3 text-sm font-semibold">
         {checking ? 'Checking…' : 'Check'}
       </button>
       <button
         type="button"
         onclick={() => { scanning ? stopCamera() : void startCamera(); }}
-        class="btn-secondary flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-medium"
+        class="btn-secondary touch-target flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-medium"
       >
         <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2m10 0h2a2 2 0 0 1 2 2v2m0 10v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8m4-8v8m3-8v8m3-8v8" /></svg>
         {scanning ? 'Stop camera' : 'Scan barcode'}
@@ -259,10 +258,7 @@
     {/if}
 
     {#if error}
-      <div class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{error}</div>
-    {/if}
-    {#if notice}
-      <div class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--pine-soft); color: var(--pine-ink);">{notice}</div>
+      <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{error}</div>
     {/if}
   </div>
 
@@ -273,8 +269,7 @@
   <!-- Verdict Card -->
   {#if result}
     <section
-      class="overflow-hidden rounded-2xl border"
-      style="background-color: var(--surface); border-color: var(--border-strong); box-shadow: var(--shadow-card);"
+      class="elevated overflow-hidden rounded-2xl"
     >
       <div class="border-b px-6 py-4" style={verdictPalette(result.verdict)}>
         <div class="font-mono-meta text-[11px] uppercase tracking-wider opacity-80">
@@ -310,21 +305,21 @@
               {/if}
             </div>
             <div class="flex flex-wrap gap-2 pt-1">
-              <button type="button" onclick={() => onSelectWork(result!.work!.id)} class="btn-secondary rounded-lg px-3.5 py-2 text-xs font-semibold">
+              <button type="button" onclick={() => onSelectWork(result!.work!.id)} class="btn-secondary touch-target rounded-lg px-3.5 py-2 text-xs font-semibold">
                 Open record
               </button>
               {#if !result.work.owned}
-                <button type="button" onclick={() => addFromResult(true, result!.work!.user_status === 'none' ? 'tbr' : result!.work!.user_status as 'tbr' | 'reading' | 'read')} class="btn-primary rounded-lg px-3.5 py-2 text-xs font-semibold">
+                <button type="button" onclick={() => addFromResult(true, result!.work!.user_status === 'none' ? 'tbr' : result!.work!.user_status as 'tbr' | 'reading' | 'read')} class="btn-primary touch-target rounded-lg px-3.5 py-2 text-xs font-semibold">
                   Mark owned
                 </button>
               {/if}
               {#if result.work.user_status !== 'tbr'}
-                <button type="button" onclick={() => addFromResult(false, 'tbr')} class="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium">
+                <button type="button" onclick={() => addFromResult(false, 'tbr')} class="btn-secondary touch-target rounded-lg px-3.5 py-2 text-xs font-medium">
                   Add to TBR
                 </button>
               {/if}
               {#if result.work.user_status !== 'reading'}
-                <button type="button" onclick={() => addFromResult(false, 'reading')} class="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium">
+                <button type="button" onclick={() => addFromResult(false, 'reading')} class="btn-secondary touch-target rounded-lg px-3.5 py-2 text-xs font-medium">
                   Start reading
                 </button>
               {/if}
@@ -339,10 +334,10 @@
               </p>
             </div>
             <div class="flex flex-wrap gap-2 pt-1">
-              <button type="button" onclick={() => addFromResult(true, 'tbr')} class="btn-primary rounded-lg px-3.5 py-2 text-xs font-semibold">
+              <button type="button" onclick={() => addFromResult(true, 'tbr')} class="btn-primary touch-target rounded-lg px-3.5 py-2 text-xs font-semibold">
                 Buy & mark owned
               </button>
-              <button type="button" onclick={() => addFromResult(false, 'tbr')} class="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium">
+              <button type="button" onclick={() => addFromResult(false, 'tbr')} class="btn-secondary touch-target rounded-lg px-3.5 py-2 text-xs font-medium">
                 Add to TBR
               </button>
             </div>

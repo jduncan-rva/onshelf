@@ -1,8 +1,11 @@
 <script lang="ts">
+  import Skeleton from './Skeleton.svelte';
   import BookCover from './BookCover.svelte';
+  import UpNextQueue from './UpNextQueue.svelte';
   import { api } from '../lib/api';
   import { formatRating, statusLabel } from '../lib/format.mjs';
-  import type { GenreCount, WorkSummary } from '../lib/types';
+  import { canReorderUpNext, formatUpNextBadge } from '../lib/upNext.mjs';
+  import type { GenreCount, UpNextResponse, WorkSummary } from '../lib/types';
 
   interface Props {
     initialAuthorId?: string;
@@ -16,13 +19,16 @@
   let works = $state<WorkSummary[]>([]);
   let total = $state(0);
   let loading = $state(true);
+  let loadError = $state('');
   let query = $state('');
-  let filter = $state<'all' | 'owned' | 'owned_unread' | 'tbr' | 'reading' | 'read' | 'dnf'>('all');
+  let filter = $state<'all' | 'owned' | 'owned_unread' | 'up_next' | 'tbr' | 'reading' | 'read' | 'dnf'>('all');
   let sort = $state<'updated' | 'title' | 'author' | 'rating' | 'finished'>('updated');
   let genre = $state('');
   let genres = $state<GenreCount[]>([]);
   let genreError = $state('');
   let authorId = $state('');
+  let queueMode = $derived(canReorderUpNext({ filter, query, authorId, genre }));
+  let queueFiltered = $derived(filter === 'up_next' && !queueMode);
 
   $effect(() => {
     authorId = initialAuthorId;
@@ -30,16 +36,26 @@
 
   async function fetchWorks() {
     loading = true;
+    loadError = '';
     try {
+      if (canReorderUpNext({ filter, query, authorId, genre })) {
+        const ur = await api<UpNextResponse>('/api/v1/up-next');
+        works = ur.works;
+        total = ur.total;
+        return;
+      }
       const p = new URLSearchParams();
       if (query.trim()) p.set('q', query.trim());
       if (filter !== 'all') p.set('filter', filter);
       if (authorId) p.set('author_id', authorId);
       if (genre) p.set('genre', genre);
-      if (sort) p.set('sort', sort);
+      if (filter === 'up_next') p.set('sort', 'up_next');
+      else if (sort) p.set('sort', sort);
       const wr = await api<{ works: WorkSummary[]; total: number }>(`/api/v1/works?${p.toString()}`);
       works = wr.works;
       total = wr.total;
+    } catch (err) {
+      loadError = err instanceof Error ? err.message : 'Could not load your shelf';
     } finally {
       loading = false;
     }
@@ -66,6 +82,7 @@
     void sort;
     void genre;
     void authorId;
+    void queueMode;
     void fetchWorks();
   });
 
@@ -83,6 +100,7 @@
     { value: 'all', label: 'All' },
     { value: 'owned', label: 'Owned' },
     { value: 'owned_unread', label: 'Owned & Unread' },
+    { value: 'up_next', label: 'Up Next' },
     { value: 'tbr', label: 'TBR' },
     { value: 'reading', label: 'Reading' },
     { value: 'read', label: 'Read' },
@@ -99,11 +117,11 @@
       <p class="mt-1 text-sm" style="color: var(--ink-muted);">
         <span class="font-mono-meta">{total}</span> {total === 1 ? 'book' : 'books'} matching this view
         {#if authorId && onClearAuthor}
-          · <button type="button" onclick={onClearAuthor} class="underline" style="color: var(--pine-ink);">Clear author filter</button>
+          · <button type="button" onclick={onClearAuthor} class="touch-target underline" style="color: var(--pine-ink);">Clear author filter</button>
         {/if}
       </p>
     </div>
-    <button type="button" onclick={onOpenAdd} class="btn-primary rounded-xl px-4 py-2 text-sm font-semibold">
+    <button type="button" onclick={onOpenAdd} class="btn-primary touch-target rounded-xl px-4 py-2 text-sm font-semibold">
       + Add book
     </button>
   </header>
@@ -136,7 +154,7 @@
         </select>
       {/if}
 
-      <select id="shelf-sort" name="sort" aria-label="Sort books" bind:value={sort} class="input-field pl-3 pr-7 py-2 text-xs">
+      <select id="shelf-sort" disabled={filter === 'up_next'} hidden={filter === 'up_next'} name="sort" aria-label="Sort books" bind:value={sort} class="input-field pl-3 pr-7 py-2 text-xs">
         <option value="updated">Recently updated</option>
         <option value="title">Title (A–Z)</option>
         <option value="author">Author (A–Z)</option>
@@ -150,7 +168,8 @@
         <button
           type="button"
           onclick={() => { filter = opt.value; }}
-          class="rounded-full border px-3 py-1 text-xs font-medium transition-colors"
+          aria-pressed={filter === opt.value}
+          class="min-h-[44px] rounded-full border px-4 py-1 text-xs font-medium transition-colors"
           style={filter === opt.value
             ? 'background-color: var(--pine); color: var(--pine-on); border-color: var(--pine);'
             : 'background-color: var(--surface); color: var(--ink-body); border-color: var(--border);'}
@@ -161,14 +180,40 @@
     </div>
   </div>
 
+  {#if queueFiltered}
+    <p class="text-xs" style="color: var(--ink-muted);">Clear the search, author, or genre filter to reorder your Up Next queue.</p>
+  {/if}
+
   <!-- Cover wall -->
-  {#if loading && works.length === 0}
-    <div class="py-16 text-center text-sm" style="color: var(--ink-muted);">Loading your shelf…</div>
+  {#if loadError}
+    <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{loadError}</div>
+  {:else if loading && works.length === 0}
+    <div class="grid grid-cols-2 gap-x-5 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6" aria-busy="true">
+      <span class="sr-only" role="status">Loading your shelf…</span>
+      {#each Array(12) as _}
+        <div class="space-y-2.5">
+          <Skeleton class="aspect-[2/3] w-full" />
+          <Skeleton class="h-3.5 w-4/5" />
+          <Skeleton class="h-3 w-3/5" />
+        </div>
+      {/each}
+    </div>
+  {:else if queueMode && works.length === 0}
+    <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong);">
+      <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">Your Up Next queue is empty</p>
+      <p class="mt-1 text-sm" style="color: var(--ink-muted);">Browse TBR or All books and add a title to Up Next from its details.</p>
+      <div class="mt-4 flex justify-center gap-2">
+        <button type="button" onclick={() => { filter = 'tbr'; }} class="btn-secondary min-h-[44px] rounded-xl px-4 py-2 text-sm font-medium">Browse TBR</button>
+        <button type="button" onclick={() => { filter = 'all'; }} class="btn-secondary min-h-[44px] rounded-xl px-4 py-2 text-sm font-medium">Browse all books</button>
+      </div>
+    </div>
+  {:else if queueMode}
+    <UpNextQueue {works} {onSelectWork} onChanged={(w) => { works = w; total = w.length; }} />
   {:else if works.length === 0}
-    <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong); background-color: var(--surface);">
+    <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong);">
       <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">Nothing on this shelf yet</p>
       <p class="mt-1 text-sm" style="color: var(--ink-muted);">Add a book manually or import a StoryGraph CSV export to populate your cover wall.</p>
-      <button type="button" onclick={onOpenAdd} class="btn-primary mt-4 rounded-xl px-4 py-2 text-sm font-semibold">+ Add your first book</button>
+      <button type="button" onclick={onOpenAdd} class="btn-primary touch-target mt-4 rounded-xl px-4 py-2 text-sm font-semibold">+ Add your first book</button>
     </div>
   {:else}
     <div class="grid grid-cols-2 gap-x-5 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
@@ -176,18 +221,10 @@
         <button
           type="button"
           onclick={() => onSelectWork(work.id)}
-          class="group flex flex-col text-left transition-transform duration-150 hover:-translate-y-0.5 focus:outline-none"
+          class="group flex flex-col text-left transition-transform duration-150 hover:-translate-y-0.5"
         >
           <div class="relative w-full">
             <BookCover title={work.title} author={work.authors[0]?.name ?? ''} coverUrl={work.cover_url} />
-            {#if work.owned}
-              <span
-                class="absolute right-2 top-2 rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide shadow-sm"
-                style="background-color: var(--pine); color: var(--pine-on);"
-              >
-                OWNED
-              </span>
-            {/if}
           </div>
           <div class="mt-2.5 space-y-1">
             <div class="font-serif-editorial text-sm font-semibold leading-snug line-clamp-2 group-hover:underline" style="color: var(--ink);">
@@ -197,6 +234,14 @@
               {work.authors.map((a) => a.name).join(', ') || 'Unknown author'}
             </div>
             <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+              {#if work.up_next_position}
+                <span class="font-mono-meta rounded-full px-2 py-0.5 text-[10px] font-semibold" style="background-color: var(--brass-soft); color: var(--brass-ink);">
+                  {formatUpNextBadge(work.up_next_position)}
+                </span>
+              {/if}
+              {#if work.owned}
+                <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold" style="background-color: var(--pine-soft); color: var(--pine-ink);">Owned</span>
+              {/if}
               {#if work.user_status !== 'none'}
                 <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold" style={statusStyle(work.user_status)}>
                   {statusLabel(work.user_status)}

@@ -42,14 +42,14 @@
     </p>
   </header>
 
-  <section class="rounded-2xl border p-6 space-y-4" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+  <section class="border-t pt-6 space-y-4" style="border-color: var(--border);">
     <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Export your library</h2>
     <p class="text-sm" style="color: var(--ink-muted);">
       The StoryGraph CSV re-imports into StoryGraph or OnShelf. The JSON backup is the complete copy, including private notes. Exports include only your own reading data.
     </p>
     <div class="flex flex-wrap gap-3">
-      <a href="/api/v1/export/storygraph" download class="btn-primary rounded-xl px-5 py-2.5 text-sm font-semibold">Download StoryGraph CSV</a>
-      <a href="/api/v1/export/json" download class="btn-secondary rounded-xl px-5 py-2.5 text-sm font-semibold">Download OnShelf backup (JSON)</a>
+      <a href="/api/v1/export/storygraph" download class="btn-primary touch-target rounded-xl px-5 py-2.5 text-sm font-semibold">Download StoryGraph CSV</a>
+      <a href="/api/v1/export/json" download class="btn-secondary touch-target rounded-xl px-5 py-2.5 text-sm font-semibold">Download OnShelf backup (JSON)</a>
     </div>
   </section>
 
@@ -60,7 +60,7 @@
     </p>
   </div>
 
-  <form onsubmit={upload} class="rounded-2xl border p-6 space-y-4" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+  <form onsubmit={upload} class="border-t pt-6 space-y-4" style="border-color: var(--border);">
     <div class="rounded-xl border-2 border-dashed p-8 text-center" style="border-color: var(--border-strong); background-color: var(--panel);">
       <input
         type="file"
@@ -77,16 +77,16 @@
     </div>
 
     {#if error}
-      <div class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{error}</div>
+      <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{error}</div>
     {/if}
 
-    <button type="submit" disabled={!file || busy} class="btn-primary rounded-xl px-5 py-2.5 text-sm font-semibold">
+    <button type="submit" disabled={!file || busy} class="btn-primary touch-target rounded-xl px-5 py-2.5 text-sm font-semibold">
       {busy ? 'Importing…' : 'Import CSV'}
     </button>
   </form>
 
   {#if summary}
-    <section class="rounded-2xl border p-5" style="background-color: var(--pine-soft); border-color: color-mix(in oklch, var(--pine) 35%, transparent); color: var(--pine-ink);">
+    <section role="status" class="rounded-2xl border p-5" style="background-color: var(--pine-soft); border-color: color-mix(in oklch, var(--pine) 35%, transparent); color: var(--pine-ink);">
       <h2 class="font-serif-editorial text-lg font-semibold">Import complete</h2>
       <dl class="font-mono-meta mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
         <div><dt class="opacity-75">Rows processed</dt><dd class="text-lg font-semibold">{summary.rows_processed}</dd></div>
