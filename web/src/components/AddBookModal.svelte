@@ -1,6 +1,10 @@
 <script lang="ts">
   import { api } from '../lib/api';
-  import { feedback } from '../lib/feedback.mjs';
+  import BookCover from './BookCover.svelte';
+  import { trapTabKey, restoreFocus } from '../lib/dialog.mjs';
+  import { buildCreateWorkPayload, defaultOwnedForFormat } from '../lib/book_workflows.mjs';
+  import { tick } from 'svelte';
+  import { confirmer, feedback } from '../lib/feedback.mjs';
   import type { CandidateBook, WorkDetail } from '../lib/types';
 
   interface Props {
@@ -23,24 +27,47 @@
   let looking = $state(false);
   let error = $state('');
 
+  let candidates = $state<CandidateBook[]>([]);
+  let selected = $state<CandidateBook | null>(null);
+  let ownedTouched = $state(false);
+  let dialog = $state<HTMLElement | null>(null);
+  let trigger: HTMLElement | null = null;
+  $effect(() => {
+    if (open) {
+      trigger = document.activeElement as HTMLElement;
+      void tick().then(() => dialog?.querySelector<HTMLElement>('input')?.focus());
+      return () => { reset(); restoreFocus(trigger); };
+    }
+  });
+  function reset() {
+    title = ''; authors = ''; isbn = ''; format = 'hardcover'; seriesName = ''; seriesPos = '';
+    owned = true; ownedTouched = false; status = 'tbr'; pageCount = ''; error = ''; candidates = []; selected = null;
+  }
+  function close() { if (!busy) onClose(); }
+  function selectCandidate(c: CandidateBook) {
+    selected = c; title = c.title || title; authors = c.authors?.join(', ') || '';
+    isbn = c.isbn13 || c.isbn10 || isbn; pageCount = c.page_count ? String(c.page_count) : '';
+    seriesName = c.series_name || ''; seriesPos = c.series_position !== undefined ? String(c.series_position) : '';
+    if (c.format && ['hardcover', 'paperback', 'ebook', 'audiobook'].includes(c.format)) {
+      format = c.format; owned = defaultOwnedForFormat(format, owned, ownedTouched);
+    }
+  }
+  function keydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && !busy && !confirmer.current()) { e.preventDefault(); close(); }
+    else trapTabKey(e, dialog);
+  }
   async function lookup() {
     const q = isbn.trim() || title.trim();
     if (!q) return;
     looking = true;
     error = '';
     try {
-      const res = await api<{ candidates: CandidateBook[] }>(`/api/v1/lookup?q=${encodeURIComponent(q)}`);
-      const c = res.candidates?.[0];
-      if (!c) {
-        error = 'No catalog match found — you can still save manually.';
-        return;
-      }
-      title = c.title || title;
-      if (c.authors?.length) authors = c.authors.join(', ');
-      if (c.isbn13 || c.isbn10) isbn = c.isbn13 || c.isbn10 || isbn;
-      if (c.page_count) pageCount = String(c.page_count);
-      if (c.series_name) seriesName = c.series_name;
-      if (c.series_position !== undefined) seriesPos = String(c.series_position);
+      const res = await api<{ candidates: CandidateBook[]; enrichment_enabled?: boolean; error?: string }>(`/api/v1/lookup?q=${encodeURIComponent(q)}`);
+      candidates = res.candidates || []; selected = null;
+      if (res.error) error = res.error;
+      else if (res.enrichment_enabled === false) error = 'Catalog lookup is disabled — you can still save manually.';
+      else if (!candidates.length) error = 'No catalog match found — you can still save manually.';
+      if (candidates.length === 1) selectCandidate(candidates[0]);
     } catch (err) {
       error = err instanceof Error ? err.message : 'Lookup failed';
     } finally {
@@ -54,17 +81,7 @@
     busy = true;
     error = '';
     try {
-      const payload = {
-        title: title.trim(),
-        authors: authors.split(',').map((s) => s.trim()).filter(Boolean),
-        isbn: isbn.trim(),
-        format,
-        series_name: seriesName.trim(),
-        series_position: seriesPos.trim() ? Number(seriesPos.trim()) : null,
-        owned,
-        status,
-        page_count: pageCount.trim() ? Number(pageCount.trim()) : null
-      };
+      const payload = buildCreateWorkPayload({ title, authors, isbn, format, series_name: seriesName, series_position: seriesPos, owned, status, page_count: pageCount }, selected);
       const created = await api<WorkDetail>('/api/v1/works', {
         method: 'POST',
         body: JSON.stringify(payload)
@@ -87,13 +104,14 @@
 </script>
 
 {#if open}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]" role="dialog" aria-modal="true">
-    <div
-      class="elevated elevated-drawer w-full max-w-lg rounded-2xl p-6"
+  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) close(); }}>
+    <span class="sr-only" id="add-book-heading">Add a book</span>
+    <div bind:this={dialog} onkeydown={keydown} role="dialog" aria-modal="true" aria-labelledby="add-book-heading" tabindex="-1"
+      class="elevated elevated-drawer max-h-[90vh] overflow-y-auto w-full max-w-lg rounded-2xl p-6"
     >
       <div class="mb-4 flex items-center justify-between">
         <h2 class="font-serif-editorial text-xl font-semibold" style="color: var(--ink);">Add a book</h2>
-        <button type="button" onclick={onClose} class="touch-target rounded-lg p-1.5 text-sm hover:opacity-80" style="color: var(--ink-muted);" aria-label="Close">
+        <button type="button" onclick={close} class="touch-target rounded-lg p-1.5 text-sm hover:opacity-80" style="color: var(--ink-muted);" aria-label="Close">
           <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18L18 6M6 6l12 12" /></svg>
         </button>
       </div>
@@ -105,47 +123,61 @@
       {/if}
 
       <form onsubmit={submit} class="space-y-3.5">
+        <label for="add-isbn" class="block text-sm">ISBN</label>
         <div class="flex gap-2">
-          <input type="text" bind:value={isbn} placeholder="ISBN-10 or ISBN-13 (optional)" class="input-field font-mono-meta flex-1 px-3 py-2 text-sm" />
+          <input id="add-isbn" type="text" bind:value={isbn} placeholder="ISBN-10 or ISBN-13 (optional)" class="input-field font-mono-meta flex-1 px-3 py-2 text-sm" />
           <button type="button" onclick={lookup} disabled={looking} class="btn-secondary touch-target rounded-lg px-3 py-2 text-xs font-medium">
             {looking ? 'Looking up…' : 'Lookup'}
           </button>
         </div>
 
-        <input type="text" required bind:value={title} placeholder="Book title" class="input-field w-full px-3 py-2 text-sm" />
-        <input type="text" bind:value={authors} placeholder="Author(s), comma-separated" class="input-field w-full px-3 py-2 text-sm" />
+        {#if candidates.length > 1}
+          <div class="divide-y" style="border-color: var(--border);" aria-label="Catalog candidates">
+            {#each candidates as c}
+              <button type="button" onclick={() => selectCandidate(c)} class="flex w-full items-center gap-3 py-2 text-left" aria-pressed={selected === c}>
+                <div class="w-12 shrink-0"><BookCover title={c.title} author={c.authors?.[0] || ''} coverUrl={c.cover_url || ''} size="sm" /></div>
+                <span><span class="font-serif-editorial block">{c.title} · {c.authors?.join(', ')}</span><span class="font-mono-meta text-xs">{[c.first_published_year, c.isbn13 || c.isbn10, c.publisher, c.source].filter(Boolean).join(' · ')}</span></span>
+              </button>
+            {/each}
+          </div>
+        {/if}
+        {#if selected}<p class="text-xs" style="color: var(--ink-muted);">Enriched metadata attached. <button type="button" onclick={() => selected = null} class="underline">Clear selection</button></p>{/if}
+        <label for="add-title" class="block text-sm">Title</label>
+        <input id="add-title" type="text" required bind:value={title} placeholder="Book title" class="input-field w-full px-3 py-2 text-sm" />
+        <label for="add-authors" class="block text-sm">Authors</label>
+        <input id="add-authors" type="text" bind:value={authors} placeholder="Author(s), comma-separated" class="input-field w-full px-3 py-2 text-sm" />
 
         <div class="grid grid-cols-2 gap-3">
-          <input type="text" bind:value={seriesName} placeholder="Series name (optional)" class="input-field px-3 py-2 text-sm" />
-          <input type="number" step="0.1" bind:value={seriesPos} placeholder="Book # (e.g. 2.5)" class="input-field font-mono-meta px-3 py-2 text-sm" />
+          <div><label for="add-series">Series</label><input id="add-series" type="text" bind:value={seriesName} placeholder="Series name (optional)" class="input-field w-full px-3 py-2 text-sm" /></div>
+          <div><label for="add-position">Series position</label><input id="add-position" type="number" step="0.1" bind:value={seriesPos} placeholder="Book # (e.g. 2.5)" class="input-field font-mono-meta w-full px-3 py-2 text-sm" /></div>
         </div>
 
         <div class="grid grid-cols-3 gap-3">
-          <select bind:value={format} class="input-field px-3 py-2 text-sm">
+          <div><label for="add-format">Format</label><select id="add-format" bind:value={format} onchange={() => owned = defaultOwnedForFormat(format, owned, ownedTouched)} class="input-field px-3 py-2 text-sm">
             <option value="hardcover">Hardcover</option>
             <option value="paperback">Paperback</option>
             <option value="ebook">Ebook</option>
             <option value="audiobook">Audiobook</option>
-          </select>
-          <select bind:value={status} class="input-field px-3 py-2 text-sm">
+          </select></div>
+          <div><label for="add-status">Status</label><select id="add-status" bind:value={status} class="input-field px-3 py-2 text-sm">
             <option value="tbr">TBR</option>
             <option value="reading">Reading</option>
             <option value="read">Read</option>
             <option value="dnf">DNF</option>
             <option value="none">Unlisted</option>
-          </select>
-          <input type="number" min="1" bind:value={pageCount} placeholder="Pages" class="input-field font-mono-meta px-3 py-2 text-sm" />
+          </select></div>
+          <div><label for="add-pages">Pages</label><input id="add-pages" type="number" min="1" bind:value={pageCount} placeholder="Pages" class="input-field font-mono-meta w-full px-3 py-2 text-sm" /></div>
         </div>
 
         <div class="flex items-center gap-4 pt-1">
           <label class="flex cursor-pointer items-center gap-2 text-sm" style="color: var(--ink);">
-            <input type="checkbox" bind:checked={owned} class="h-4 w-4 accent-[var(--pine)]" />
+            <input type="checkbox" bind:checked={owned} onchange={() => ownedTouched = true} class="h-4 w-4 accent-[var(--pine)]" />
             We own a physical copy
           </label>
         </div>
 
         <div class="flex justify-end gap-2 pt-3">
-          <button type="button" onclick={onClose} class="btn-secondary touch-target rounded-lg px-4 py-2 text-sm">Cancel</button>
+          <button type="button" onclick={close} class="btn-secondary touch-target rounded-lg px-4 py-2 text-sm">Cancel</button>
           <button type="submit" disabled={busy} class="btn-primary touch-target rounded-lg px-4 py-2 text-sm font-semibold">
             {busy ? 'Saving…' : 'Save book'}
           </button>
