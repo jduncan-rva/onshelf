@@ -19,6 +19,22 @@ components:
       in: cookie
       name: onshelf_session
   schemas:
+    ReadingGoalInput:
+      type: object
+      additionalProperties: false
+      description: At least one positive target is required.
+      properties:
+        books: { type: integer, minimum: 1 }
+        pages: { type: integer, minimum: 1 }
+        listening_hours: { type: integer, minimum: 1 }
+    ReadingGoal:
+      type: object
+      required: [year]
+      properties:
+        year: { type: string, pattern: '^[0-9]{4}$' }
+        books: { type: integer, minimum: 1 }
+        pages: { type: integer, minimum: 1 }
+        listening_hours: { type: integer, minimum: 1 }
     AudiobookshelfStatus:
       type: object
       required: [linked, server_url, allowed_server_urls, last_sync_at, last_error]
@@ -309,10 +325,35 @@ paths:
   /stats:
     get:
       summary: Time-series reading statistics and visible catalog totals for the caller
+      description: The summary includes listening_seconds_this_year. The caller’s private goal for the selected year is included as goal when set.
       parameters:
         - { name: year, in: query, schema: { type: string } }
       responses:
         "200": { description: Stats payload }
+  /goals/{year}:
+    parameters:
+      - { name: year, in: path, required: true, schema: { type: string, pattern: '^[0-9]{4}$' } }
+    put:
+      summary: Set or replace the caller's annual reading goal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReadingGoalInput" }
+      responses:
+        "200":
+          description: Saved goal
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReadingGoal" }
+        "400": { description: Invalid year or targets }
+        "401": { description: Authentication required }
+    delete:
+      summary: Clear the caller's annual reading goal
+      responses:
+        "204": { description: Goal cleared or already absent }
+        "400": { description: Invalid year }
+        "401": { description: Authentication required }
   /import/storygraph:
     post:
       summary: Idempotent StoryGraph CSV import (multipart file field "file" or raw text/csv body)

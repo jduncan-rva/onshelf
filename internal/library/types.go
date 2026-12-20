@@ -182,19 +182,20 @@ type ListFilter struct {
 }
 
 type StatsSummary struct {
-	TotalWorks    int      `json:"total_works"`
-	OwnedWorks    int      `json:"owned_works"`
-	OwnedCopies   int      `json:"owned_copies"`
-	OwnedUnread   int      `json:"owned_unread"`
-	TBRCount      int      `json:"tbr_count"`
-	ReadingCount  int      `json:"reading_count"`
-	ReadWorks     int      `json:"read_works"`
-	ReadRunsTotal int      `json:"read_runs_total"`
-	ReadThisYear  int      `json:"read_this_year"`
-	PagesThisYear int      `json:"pages_this_year"`
-	AverageRating *float64 `json:"average_rating,omitempty"`
-	TotalAuthors  int      `json:"total_authors"`
-	TotalSeries   int      `json:"total_series"`
+	ListeningSecondsThisYear int      `json:"listening_seconds_this_year"`
+	TotalWorks               int      `json:"total_works"`
+	OwnedWorks               int      `json:"owned_works"`
+	OwnedCopies              int      `json:"owned_copies"`
+	OwnedUnread              int      `json:"owned_unread"`
+	TBRCount                 int      `json:"tbr_count"`
+	ReadingCount             int      `json:"reading_count"`
+	ReadWorks                int      `json:"read_works"`
+	ReadRunsTotal            int      `json:"read_runs_total"`
+	ReadThisYear             int      `json:"read_this_year"`
+	PagesThisYear            int      `json:"pages_this_year"`
+	AverageRating            *float64 `json:"average_rating,omitempty"`
+	TotalAuthors             int      `json:"total_authors"`
+	TotalSeries              int      `json:"total_series"`
 }
 
 type MonthBucket struct {
@@ -231,6 +232,7 @@ type RecentRun struct {
 }
 
 type StatsResponse struct {
+	Goal               *ReadingGoal  `json:"goal,omitempty"`
 	Year               string        `json:"year"`
 	Summary            StatsSummary  `json:"summary"`
 	BooksByMonth       []MonthBucket `json:"books_by_month"`
