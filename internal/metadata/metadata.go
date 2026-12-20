@@ -102,23 +102,7 @@ func (r *Resolver) LookupISBN(ctx context.Context, rawISBN string) (*library.Can
 	}
 	if r.cfg.HardcoverToken != "" {
 		if hc, err := r.lookupHardcoverISBN(ctx, isbn); err == nil && hc != nil {
-			if cand == nil {
-				cand = hc
-			} else {
-				if cand.SeriesName == "" && hc.SeriesName != "" {
-					cand.SeriesName = hc.SeriesName
-					cand.SeriesPosition = hc.SeriesPosition
-				}
-				if cand.HardcoverBookID == nil && hc.HardcoverBookID != nil {
-					cand.HardcoverBookID = hc.HardcoverBookID
-				}
-				if cand.CoverURL == "" && hc.CoverURL != "" {
-					cand.CoverURL = hc.CoverURL
-				}
-				if cand.Description == "" && hc.Description != "" {
-					cand.Description = hc.Description
-				}
-			}
+			cand = mergeHardcover(cand, hc)
 		}
 	}
 	return cand, nil
@@ -225,9 +209,10 @@ func (r *Resolver) lookupOpenLibraryISBN(ctx context.Context, isbn, i10, i13 str
 	if len(ed.Works) > 0 && ed.Works[0].Key != "" {
 		cand.OpenLibraryWorkKey = ed.Works[0].Key
 		var work struct {
-			Title       string `json:"title"`
-			Description any    `json:"description"`
-			Covers      []int  `json:"covers"`
+			Title       string   `json:"title"`
+			Description any      `json:"description"`
+			Covers      []int    `json:"covers"`
+			Subjects    []string `json:"subjects"`
 			Authors     []struct {
 				Author struct {
 					Key string `json:"key"`
@@ -239,6 +224,7 @@ func (r *Resolver) lookupOpenLibraryISBN(ctx context.Context, isbn, i10, i13 str
 				cand.Title = work.Title
 			}
 			cand.Description = extractOLDescription(work.Description)
+			cand.Genres = cleanSubjects(work.Subjects)
 			if cand.CoverURL == "" && len(work.Covers) > 0 && work.Covers[0] > 0 {
 				cand.CoverURL = fmt.Sprintf("https://covers.openlibrary.org/b/id/%d-L.jpg?default=false", work.Covers[0])
 			}
@@ -280,6 +266,7 @@ func (r *Resolver) lookupGoogleBooksISBN(ctx context.Context, isbn, i10, i13 str
 				PublishedDate string   `json:"publishedDate"`
 				PageCount     int      `json:"pageCount"`
 				Language      string   `json:"language"`
+				Categories    []string `json:"categories"`
 				ImageLinks    struct {
 					Thumbnail string `json:"thumbnail"`
 				} `json:"imageLinks"`
@@ -299,6 +286,7 @@ func (r *Resolver) lookupGoogleBooksISBN(ctx context.Context, isbn, i10, i13 str
 		Description: vi.Description,
 		Publisher:   vi.Publisher,
 		Language:    vi.Language,
+		Genres:      cleanGoogleCategories(vi.Categories),
 		ISBN10:      i10,
 		ISBN13:      i13,
 		Source:      "google_books",
@@ -317,7 +305,7 @@ func (r *Resolver) lookupGoogleBooksISBN(ctx context.Context, isbn, i10, i13 str
 }
 
 func (r *Resolver) lookupHardcoverISBN(ctx context.Context, isbn string) (*library.CandidateBook, error) {
-	query := `query($isbn: String!) { editions(where: {isbn_13: {_eq: $isbn}}, limit: 1) { book { id title description pages release_year image { url } book_series(limit: 1) { position series { name } } } } }`
+	query := `query($isbn: String!) { editions(where: {isbn_13: {_eq: $isbn}}, limit: 1) { book { id title description pages release_year cached_tags image { url } book_series(limit: 1) { position series { name } } } } }`
 	body, _ := json.Marshal(map[string]any{
 		"query":     query,
 		"variables": map[string]any{"isbn": isbn},
@@ -341,11 +329,12 @@ func (r *Resolver) lookupHardcoverISBN(ctx context.Context, isbn string) (*libra
 		Data struct {
 			Editions []struct {
 				Book struct {
-					ID          int    `json:"id"`
-					Title       string `json:"title"`
-					Description string `json:"description"`
-					Pages       int    `json:"pages"`
-					ReleaseYear int    `json:"release_year"`
+					ID          int             `json:"id"`
+					Title       string          `json:"title"`
+					Description string          `json:"description"`
+					Pages       int             `json:"pages"`
+					ReleaseYear int             `json:"release_year"`
+					CachedTags  json.RawMessage `json:"cached_tags"`
 					Image       *struct {
 						URL string `json:"url"`
 					} `json:"image"`
@@ -370,6 +359,7 @@ func (r *Resolver) lookupHardcoverISBN(ctx context.Context, isbn string) (*libra
 		Title:           b.Title,
 		Description:     b.Description,
 		HardcoverBookID: &b.ID,
+		Genres:          extractHardcoverGenres(b.CachedTags),
 		Source:          "hardcover",
 	}
 	if b.Pages > 0 {

@@ -97,6 +97,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/export/storygraph", s.requireAuth(s.handleExportStoryGraph))
 	m.HandleFunc("GET /api/v1/export/json", s.requireAuth(s.handleExportJSON))
 	m.HandleFunc("GET /api/v1/authors", s.requireAuth(s.handleListAuthors))
+	m.HandleFunc("GET /api/v1/genres", s.requireAuth(s.handleListGenres))
 	m.HandleFunc("GET /api/v1/series", s.requireAuth(s.handleListSeries))
 	m.HandleFunc("GET /api/v1/series/{id}", s.requireAuth(s.handleGetSeries))
 	m.HandleFunc("PUT /api/v1/goals/{year}", s.requireAuth(s.handleSetGoal))
@@ -426,6 +427,7 @@ func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {
 		AuthorID: q.Get("author_id"),
 		SeriesID: q.Get("series_id"),
 		Tag:      q.Get("tag"),
+		Genre:    q.Get("genre"),
 		Sort:     q.Get("sort"),
 		Limit:    limit,
 		Offset:   offset,

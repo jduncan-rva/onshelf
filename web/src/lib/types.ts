@@ -44,6 +44,7 @@ export interface WorkSummary {
   user_status: 'none' | 'tbr' | 'reading' | 'read' | 'dnf';
   user_rating?: number;
   tags: string[];
+  genres: string[];
   primary_isbn?: string;
   page_count?: number;
   last_finished_at?: string;
@@ -127,7 +128,13 @@ export interface CandidateBook {
   cover_url?: string;
   series_name?: string;
   series_position?: number;
+  genres?: string[];
   source?: string;
+}
+
+export interface GenreCount {
+  label: string;
+  count: number;
 }
 
 export interface CheckResult {

@@ -136,7 +136,10 @@ func (s *Store) editRelationshipsTx(ctx context.Context, tx *sql.Tx, workID stri
 			return err
 		}
 	}
-	return s.editSeriesTx(ctx, tx, workID, overrides, in)
+	if err := s.editSeriesTx(ctx, tx, workID, overrides, in); err != nil {
+		return err
+	}
+	return s.editGenresTx(ctx, tx, workID, overrides, in.Genres)
 }
 
 func (s *Store) editSeriesTx(ctx context.Context, tx *sql.Tx, workID string, overrides map[string]bool, in UpdateWorkInput) error {
@@ -229,10 +232,12 @@ func (s *Store) fillRelationshipsTx(ctx context.Context, tx *sql.Tx, workID stri
 			return err
 		}
 		if count == 0 {
-			return s.attachSeriesTx(ctx, tx, workID, cand.SeriesName, cand.SeriesPosition)
+			if err := s.attachSeriesTx(ctx, tx, workID, cand.SeriesName, cand.SeriesPosition); err != nil {
+				return err
+			}
 		}
 	}
-	return nil
+	return s.fillGenresTx(ctx, tx, workID, overrides, cand.Genres)
 }
 
 func (s *Store) fillAuthorsTx(ctx context.Context, tx *sql.Tx, workID string, authors []string) error {
