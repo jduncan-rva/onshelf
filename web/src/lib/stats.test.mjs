@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { backlogComparison, yearOptions, yearComparisonRows, createLatestRequest, runLatest, lengthDistributionRows, labelCountRows, formatRatingRows } from './stats.mjs';
+import { backlogComparison, yearOptions, yearComparisonRows, createLatestRequest, runLatest, lengthDistributionRows, labelCountRows, formatRatingRows, proportionalPct, maxCount } from './stats.mjs';
 
 test('yearOptions merges discovered, selected and current years newest first', () => {
   assert.deepEqual(yearOptions(['2019', '2026'], '2031', '2026'), ['2031', '2026', '2019']);
@@ -106,14 +106,14 @@ test('lengthDistributionRows preserves non-default order and passes unrecognized
   assert.deepEqual(rows.map((r) => r.count), [1, 4, 2]);
 });
 
-test('lengthDistributionRows scales pct to the largest count with a non-zero floor', () => {
+test('lengthDistributionRows scales pct to the largest count exactly', () => {
   const rows = lengthDistributionRows([
     { label: 'short', count: 1 },
     { label: 'medium', count: 100 },
     { label: 'long', count: 50 },
     { label: 'unknown', count: 0 }
   ]);
-  assert.deepEqual(rows.map((r) => r.pct), [8, 100, 50, 0]);
+  assert.deepEqual(rows.map((r) => r.pct), [1, 100, 50, 0]);
 });
 
 test('lengthDistributionRows handles unknown-only history without treating it as empty', () => {
@@ -160,12 +160,12 @@ test('labelCountRows passes labels through verbatim in input order', () => {
   ]);
 });
 
-test('labelCountRows applies the non-zero floor when scaling', () => {
+test('labelCountRows scales tiny counts without a floor', () => {
   const rows = labelCountRows([
     { label: 'Big', count: 1000 },
     { label: 'Small', count: 1 }
   ]);
-  assert.deepEqual(rows.map((r) => r.pct), [100, 8]);
+  assert.deepEqual(rows.map((r) => r.pct), [100, 0.1]);
 });
 
 test('labelCountRows returns [] for empty or missing input', () => {
@@ -251,4 +251,38 @@ test('backlogComparison returns 0/0 shares with no NaN for zero or invalid total
     ownedPct: 0,
     unownedPct: 0
   });
+});
+
+test('proportionalPct is exact for unequal, tiny, zero and all-zero data', () => {
+  assert.equal(proportionalPct(50, 200), 25);
+  assert.equal(proportionalPct(200, 200), 100);
+  assert.equal(proportionalPct(1, 10000), 0.01);
+  assert.equal(proportionalPct(0, 10), 0);
+  assert.equal(proportionalPct(0, 0), 0);
+  assert.equal(proportionalPct(3, 0), 0);
+  assert.equal(proportionalPct(NaN, 5), 0);
+});
+
+test('maxCount gives the common maximum, 0 for empty data', () => {
+  assert.equal(maxCount([2, 9, 4]), 9);
+  assert.equal(maxCount([0, 0]), 0);
+  assert.equal(maxCount([]), 0);
+  assert.equal(maxCount(undefined), 0);
+});
+
+test('monthly books/pages and rating counts scale against one common maximum in order', () => {
+  const months = [
+    { month: '2026-01', books: 1, pages: 5000 },
+    { month: '2026-02', books: 0, pages: 0 },
+    { month: '2026-03', books: 4, pages: 10 }
+  ];
+  for (const [key, expected] of [['books', [25, 0, 100]], ['pages', [100, 0, 0.2]]]) {
+    const vals = months.map((m) => m[key]);
+    const max = maxCount(vals);
+    assert.deepEqual(vals.map((v) => proportionalPct(v, max)), expected);
+  }
+  const ratings = [{ label: '0.5', count: 0 }, { label: '4', count: 3 }, { label: '5', count: 1 }];
+  const max = maxCount(ratings.map((r) => r.count));
+  assert.deepEqual(ratings.map((r) => r.label), ['0.5', '4', '5']);
+  assert.deepEqual(ratings.map((r) => proportionalPct(r.count, max)), [0, 100, (1 / 3) * 100]);
 });
