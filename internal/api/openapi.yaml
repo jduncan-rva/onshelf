@@ -19,6 +19,18 @@ components:
       in: cookie
       name: onshelf_session
   schemas:
+    User:
+      type: object
+      required: [id, email, display_name, role, created_at, has_password]
+      properties:
+        id: { type: string }
+        email: { type: string }
+        display_name: { type: string }
+        role: { type: string, enum: [admin, member] }
+        created_at: { type: integer, format: int64 }
+        has_password:
+          type: boolean
+          description: Whether the user has local password credentials.
     ImportSummary:
       type: object
       required: [rows_processed, works_created, works_updated, copies_added, read_runs_added, skipped]
@@ -224,7 +236,10 @@ paths:
                 properties:
                   needs_setup: { type: boolean }
                   authenticated: { type: boolean }
-                  user: { type: [object, "null"] }
+                  user:
+                    anyOf:
+                      - $ref: '#/components/schemas/User'
+                      - type: "null"
                   enrichment_enabled: { type: boolean }
                   sso_enabled: { type: boolean }
                   sso_label: { type: string }
@@ -285,7 +300,33 @@ paths:
     get:
       summary: Current authenticated user
       responses:
-        "200": { description: User profile }
+        "200":
+          description: User profile including has_password
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+  /auth/password:
+    put:
+      summary: Change the caller's local password
+      description: Keeps the calling cookie session only; Bearer requests revoke all sessions. API keys and SSO links are preserved.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [new_password]
+              properties:
+                current_password: { type: string, description: Required if has_password is true }
+                new_password: { type: string, description: At least 8 and at most 72 bytes }
+      responses:
+        "200": { description: "Password changed; returns {ok:true}" }
+        "400": { description: Invalid body or password length }
+        "401": { description: Authentication required }
+        "403": { description: Current password is incorrect }
+        "404": { description: User not found }
   /api-keys:
     get:
       summary: List caller API keys
@@ -309,6 +350,31 @@ paths:
       summary: Create a household user (admin only)
       responses:
         "201": { description: User created }
+  /users/{id}/password:
+    put:
+      summary: Reset another user's local password (admin only)
+      description: Revokes all target sessions but preserves API keys and SSO links.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password: { type: string, description: At least 8 and at most 72 bytes }
+      responses:
+        "200": { description: "Password reset; returns {ok:true}" }
+        "400": { description: Invalid body or password length or attempted self-reset }
+        "401": { description: Authentication required }
+        "403": { description: Admin access required }
+        "404": { description: Target user not found }
   /offline-snapshot:
     get:
       summary: Synchronize the browser's read-only bookstore cache

@@ -8,6 +8,7 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	golang.org/x/crypto v0.60.0
 	golang.org/x/oauth2 v0.38.0
+	golang.org/x/term v0.48.0
 	modernc.org/sqlite v1.64.0
 )
 

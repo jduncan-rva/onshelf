@@ -24,12 +24,13 @@ const (
 )
 
 var (
-	ErrUnauthorized = errors.New("unauthorized")
-	ErrNotFound     = errors.New("not found")
-	ErrAlreadySetUp = errors.New("initial admin account already exists")
-	ErrEmailTaken   = errors.New("email already in use")
-	ErrInvalidInput = errors.New("invalid input")
-	ErrInvalidCreds = errors.New("invalid email or password")
+	ErrUnauthorized  = errors.New("unauthorized")
+	ErrNotFound      = errors.New("not found")
+	ErrAlreadySetUp  = errors.New("initial admin account already exists")
+	ErrEmailTaken    = errors.New("email already in use")
+	ErrInvalidInput  = errors.New("invalid input")
+	ErrWrongPassword = errors.New("current password is incorrect")
+	ErrInvalidCreds  = errors.New("invalid email or password")
 )
 
 type User struct {
@@ -38,6 +39,7 @@ type User struct {
 	DisplayName string `json:"display_name"`
 	Role        string `json:"role"`
 	CreatedAt   int64  `json:"created_at"`
+	HasPassword bool   `json:"has_password"`
 }
 
 type APIKey struct {
@@ -78,6 +80,20 @@ func (s *Store) UserCount(ctx context.Context) (int, error) {
 	return n, nil
 }
 
+func hashPassword(pw string) (string, error) {
+	if len(pw) < 8 {
+		return "", fmt.Errorf("%w: password must be at least 8 characters", ErrInvalidInput)
+	}
+	if len(pw) > 72 {
+		return "", fmt.Errorf("%w: password must be at most 72 bytes", ErrInvalidInput)
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
+	if err != nil {
+		return "", fmt.Errorf("hash password: %w", err)
+	}
+	return string(hash), nil
+}
+
 func prepareNewUser(email, displayName, password, role string, now int64) (*User, string, error) {
 	email = strings.TrimSpace(strings.ToLower(email))
 	displayName = strings.TrimSpace(displayName)
@@ -87,15 +103,12 @@ func prepareNewUser(email, displayName, password, role string, now int64) (*User
 	if displayName == "" {
 		return nil, "", fmt.Errorf("%w: display name is required", ErrInvalidInput)
 	}
-	if len(password) < 8 {
-		return nil, "", fmt.Errorf("%w: password must be at least 8 characters", ErrInvalidInput)
-	}
 	if role != "admin" && role != "member" {
 		return nil, "", fmt.Errorf("%w: role must be admin or member", ErrInvalidInput)
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hash, err := hashPassword(password)
 	if err != nil {
-		return nil, "", fmt.Errorf("hash password: %w", err)
+		return nil, "", err
 	}
 	u := &User{
 		ID:          db.NewID(),
@@ -103,8 +116,9 @@ func prepareNewUser(email, displayName, password, role string, now int64) (*User
 		DisplayName: displayName,
 		Role:        role,
 		CreatedAt:   now,
+		HasPassword: true,
 	}
-	return u, string(hash), nil
+	return u, hash, nil
 }
 
 func (s *Store) SetupAdmin(ctx context.Context, email, displayName, password string) (*User, error) {
@@ -157,7 +171,7 @@ func (s *Store) CreateUser(ctx context.Context, email, displayName, password, ro
 
 func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, email, display_name, role, created_at
+		SELECT id, email, display_name, role, created_at, password_hash != ''
 		FROM users
 		ORDER BY created_at ASC
 	`)
@@ -168,7 +182,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 	out := make([]User, 0)
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.CreatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.CreatedAt, &u.HasPassword); err != nil {
 			return nil, fmt.Errorf("scan user: %w", err)
 		}
 		out = append(out, u)
@@ -194,7 +208,69 @@ func (s *Store) AuthenticatePassword(ctx context.Context, email, password string
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); err != nil {
 		return nil, ErrInvalidCreds
 	}
+	u.HasPassword = hash != ""
 	return &u, nil
+}
+
+// ChangePassword changes local credentials and revokes all but the calling session.
+func (s *Store) ChangePassword(ctx context.Context, userID, currentPassword, newPassword, keepSessionToken string) error {
+	hash, err := hashPassword(newPassword)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin password change: %w", err)
+	}
+	defer tx.Rollback()
+	var oldHash string
+	err = tx.QueryRowContext(ctx, `SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&oldHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("read password hash: %w", err)
+	}
+	if oldHash != "" && bcrypt.CompareHashAndPassword([]byte(oldHash), []byte(currentPassword)) != nil {
+		return ErrWrongPassword
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ? AND password_hash = ?`, hash, s.now().UnixMilli(), userID, oldHash)
+	return finishPasswordUpdate(ctx, tx, res, err, userID, keepSessionToken)
+}
+
+// SetPassword resets local credentials and revokes every session for the user.
+func (s *Store) SetPassword(ctx context.Context, userID, newPassword string) error {
+	hash, err := hashPassword(newPassword)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin password reset: %w", err)
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`, hash, s.now().UnixMilli(), userID)
+	return finishPasswordUpdate(ctx, tx, res, err, userID, "")
+}
+
+func finishPasswordUpdate(ctx context.Context, tx *sql.Tx, res sql.Result, err error, userID, keepSessionToken string) error {
+	if err != nil {
+		return fmt.Errorf("update password: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("password update rows affected: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`, userID, hashToken(keepSessionToken)); err != nil {
+		return fmt.Errorf("revoke sessions: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit password update: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) CreateSession(ctx context.Context, userID string) (string, time.Time, error) {
@@ -228,11 +304,11 @@ func (s *Store) AuthenticateSessionWithExpiry(ctx context.Context, raw string) (
 	var u User
 	var exp int64
 	err := s.db.QueryRowContext(ctx, `
-		SELECT u.id, u.email, u.display_name, u.role, u.created_at, s.expires_at
+		SELECT u.id, u.email, u.display_name, u.role, u.created_at, u.password_hash != '', s.expires_at
 		FROM sessions s
 		JOIN users u ON u.id = s.user_id
 		WHERE s.token_hash = ?
-	`, hashToken(raw)).Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.CreatedAt, &exp)
+	`, hashToken(raw)).Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.CreatedAt, &u.HasPassword, &exp)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, ErrUnauthorized
 	}
@@ -332,11 +408,11 @@ func (s *Store) AuthenticateAPIKey(ctx context.Context, raw string) (*User, erro
 	var u User
 	var keyID string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT k.id, u.id, u.email, u.display_name, u.role, u.created_at
+		SELECT k.id, u.id, u.email, u.display_name, u.role, u.created_at, u.password_hash != ''
 		FROM api_keys k
 		JOIN users u ON u.id = k.user_id
 		WHERE k.key_hash = ?
-	`, h).Scan(&keyID, &u.ID, &u.Email, &u.DisplayName, &u.Role, &u.CreatedAt)
+	`, h).Scan(&keyID, &u.ID, &u.Email, &u.DisplayName, &u.Role, &u.CreatedAt, &u.HasPassword)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrUnauthorized
 	}

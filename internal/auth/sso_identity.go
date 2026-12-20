@@ -54,7 +54,7 @@ func (s *Store) ResolveSSOIdentity(ctx context.Context, id SSOIdentity, policy S
 
 func (s *Store) resolveSSOIdentityTx(ctx context.Context, tx *sql.Tx, id SSOIdentity, policy SSOPolicy) (*User, error) {
 	u, err := scanSSOUser(tx.QueryRowContext(ctx, `
-		SELECT u.id, u.email, u.display_name, u.role, u.created_at
+		SELECT u.id, u.email, u.display_name, u.role, u.created_at, u.password_hash != ''
 		FROM sso_identities i
 		JOIN users u ON u.id = i.user_id
 		WHERE i.provider = ? AND i.subject = ?
@@ -72,7 +72,7 @@ func (s *Store) resolveSSOIdentityTx(ctx context.Context, tx *sql.Tx, id SSOIden
 	}
 
 	u, err = scanSSOUser(tx.QueryRowContext(ctx, `
-		SELECT id, email, display_name, role, created_at FROM users WHERE email = ?
+		SELECT id, email, display_name, role, created_at, password_hash != '' FROM users WHERE email = ?
 	`, id.Email))
 	if err != nil {
 		return nil, err
@@ -85,7 +85,7 @@ func (s *Store) resolveSSOIdentityTx(ctx context.Context, tx *sql.Tx, id SSOIden
 
 func scanSSOUser(row *sql.Row) (*User, error) {
 	var u User
-	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.CreatedAt)
+	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.CreatedAt, &u.HasPassword)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

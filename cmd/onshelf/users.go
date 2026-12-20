@@ -1,11 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
+	"golang.org/x/term"
 )
 
 // userLister is the subset of *auth.Store needed to resolve a user by email.
@@ -27,4 +33,59 @@ func resolveUser(ctx context.Context, users userLister, email string) (auth.User
 		}
 	}
 	return auth.User{}, fmt.Errorf("user %q not found", email)
+}
+
+func setUserPassword(ctx context.Context, store *auth.Store, args []string, stdin io.Reader, stderr io.Writer) error {
+	fs := flag.NewFlagSet("user set-password", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	email := fs.String("email", "", "user email")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *email == "" || fs.NArg() != 0 {
+		return errors.New("usage: onshelf user set-password --email <email>")
+	}
+	u, err := resolveUser(ctx, store, *email)
+	if err != nil {
+		return err
+	}
+	password, err := readNewPassword(stdin, stderr)
+	if err != nil {
+		return err
+	}
+	if err := store.SetPassword(ctx, u.ID, password); err != nil {
+		return err
+	}
+	fmt.Fprintf(stderr, "password updated for %s; all sessions revoked\n", u.Email)
+	return nil
+}
+
+func readNewPassword(stdin io.Reader, stderr io.Writer) (string, error) {
+	if file, ok := stdin.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
+		fd := int(file.Fd())
+		fmt.Fprint(stderr, "New password: ")
+		password, err := term.ReadPassword(fd)
+		fmt.Fprintln(stderr)
+		if err != nil {
+			return "", fmt.Errorf("read password: %w", err)
+		}
+		fmt.Fprint(stderr, "Confirm password: ")
+		confirmation, err := term.ReadPassword(fd)
+		fmt.Fprintln(stderr)
+		if err != nil {
+			return "", fmt.Errorf("read confirmation: %w", err)
+		}
+		if string(password) != string(confirmation) {
+			return "", errors.New("passwords do not match")
+		}
+		return string(password), nil
+	}
+	line, err := bufio.NewReader(stdin).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", fmt.Errorf("read password: %w", err)
+	}
+	if strings.HasSuffix(line, "\n") {
+		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+	}
+	return line, nil
 }

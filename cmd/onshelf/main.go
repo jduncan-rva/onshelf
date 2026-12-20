@@ -51,7 +51,7 @@ func main() {
 	case "user":
 		runUser(os.Args[2:])
 	default:
-		fmt.Fprintf(os.Stderr, "usage: onshelf <serve|check|import storygraph|goodreads|export storygraph|export json|user create|version>\n")
+		fmt.Fprintf(os.Stderr, "usage: onshelf <serve|check|import storygraph|goodreads|export storygraph|export json|user create|set-password|version>\n")
 		os.Exit(1)
 	}
 }
@@ -179,15 +179,30 @@ func runCheck(args []string) {
 }
 
 func runUser(args []string) {
-	if len(args) < 1 || args[0] != "create" {
-		log.Fatal("usage: onshelf user create --email <email> --name <name> --password <pass> [--role admin|member]")
+	if len(args) == 0 {
+		log.Fatal("usage: onshelf user <create|set-password>")
 	}
+	switch args[0] {
+	case "create":
+		runUserCreate(args[1:])
+	case "set-password":
+		_, _, store, _, _, closeDB := openStores()
+		defer closeDB()
+		if err := setUserPassword(context.Background(), store, args[1:], os.Stdin, os.Stderr); err != nil {
+			log.Fatal(err)
+		}
+	default:
+		log.Fatal("usage: onshelf user <create|set-password>")
+	}
+}
+
+func runUserCreate(args []string) {
 	fs := flag.NewFlagSet("user create", flag.ExitOnError)
 	email := fs.String("email", "", "user email")
 	name := fs.String("name", "", "display name")
 	password := fs.String("password", "", "password (min 8 chars)")
 	role := fs.String("role", "member", "admin or member")
-	_ = fs.Parse(args[1:])
+	_ = fs.Parse(args)
 	_, _, authStore, _, _, closeDB := openStores()
 	defer closeDB()
 
