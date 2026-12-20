@@ -278,8 +278,7 @@ func (s *Store) listWorks(ctx context.Context, userID string, f ListFilter) ([]W
 
 	orderSQL, orderArgs := listWorksOrder(userID, f.Sort)
 	querySQL := `
-		SELECT w.id, w.title, w.sort_title, w.description, w.first_published_year,
-		       w.openlibrary_work_key, w.hardcover_book_id, w.cover_path, w.enrichment_status, w.updated_at
+		SELECT ` + workSummaryColumns + `
 		FROM works w
 		WHERE ` + whereSQL + `
 		ORDER BY ` + orderSQL + `, w.id ASC
@@ -295,11 +294,9 @@ func (s *Store) listWorks(ctx context.Context, userID string, f ListFilter) ([]W
 	out := make([]WorkSummary, 0)
 	for rows.Next() {
 		var ws WorkSummary
-		var coverPath string
-		if err := rows.Scan(&ws.ID, &ws.Title, &ws.SortTitle, &ws.Description, &ws.FirstPublishedYear, &ws.OpenLibraryWorkKey, &ws.HardcoverBookID, &coverPath, &ws.EnrichmentStatus, &ws.UpdatedAt); err != nil {
+		if err := scanWorkSummary(rows, &ws); err != nil {
 			return nil, 0, err
 		}
-		ws.HasCover = coverPath != ""
 		out = append(out, ws)
 	}
 	if err := rows.Err(); err != nil {
@@ -312,6 +309,26 @@ func (s *Store) listWorks(ctx context.Context, userID string, f ListFilter) ([]W
 		}
 	}
 	return out, total, nil
+}
+
+// workSummaryColumns selects the columns read by scanWorkSummary; keep them in sync.
+const workSummaryColumns = `w.id, w.title, w.sort_title, w.description, w.first_published_year,
+		       w.openlibrary_work_key, w.hardcover_book_id, w.cover_path, w.enrichment_status, w.updated_at`
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+// scanWorkSummary scans workSummaryColumns followed by any extra destinations.
+func scanWorkSummary(row rowScanner, ws *WorkSummary, extra ...any) error {
+	var coverPath string
+	dest := []any{&ws.ID, &ws.Title, &ws.SortTitle, &ws.Description, &ws.FirstPublishedYear,
+		&ws.OpenLibraryWorkKey, &ws.HardcoverBookID, &coverPath, &ws.EnrichmentStatus, &ws.UpdatedAt}
+	if err := row.Scan(append(dest, extra...)...); err != nil {
+		return err
+	}
+	ws.HasCover = coverPath != ""
+	return nil
 }
 
 func listWorksWhere(userID string, f ListFilter) (string, []any) {
@@ -579,9 +596,7 @@ func (s *Store) GetSeries(ctx context.Context, userID, seriesID string) (*Series
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT w.id, w.title, w.sort_title, w.description, w.first_published_year,
-		       w.openlibrary_work_key, w.hardcover_book_id, w.cover_path, w.enrichment_status, w.updated_at,
-		       ws.position, ws.position_label
+		SELECT `+workSummaryColumns+`, ws.position, ws.position_label
 		FROM work_series ws
 		JOIN works w ON w.id = ws.work_id
 		WHERE ws.series_id = ? AND `+visibleWork+`
@@ -593,31 +608,12 @@ func (s *Store) GetSeries(ctx context.Context, userID, seriesID string) (*Series
 	defer rows.Close()
 
 	sd.Entries = make([]SeriesEntry, 0)
-
 	for rows.Next() {
 		var se SeriesEntry
-		var fy, hc sql.NullInt64
-		var pos sql.NullFloat64
-		var coverPath string
-		if err := rows.Scan(&se.Work.ID, &se.Work.Title, &se.Work.SortTitle, &se.Work.Description, &fy,
-			&se.Work.OpenLibraryWorkKey, &hc, &coverPath, &se.Work.EnrichmentStatus, &se.Work.UpdatedAt,
-			&pos, &se.PositionLabel); err != nil {
+		if err := scanWorkSummary(rows, &se.Work, &se.Position, &se.PositionLabel); err != nil {
 			return nil, err
 		}
-		if fy.Valid {
-			v := int(fy.Int64)
-			se.Work.FirstPublishedYear = &v
-		}
-		if hc.Valid {
-			v := int(hc.Int64)
-			se.Work.HardcoverBookID = &v
-		}
-		se.Work.HasCover = coverPath != ""
-		if pos.Valid {
-			v := pos.Float64
-			se.Position = &v
-		}
-		if se.PositionLabel == "" && se.Position != nil {
+		if se.PositionLabel == "" {
 			se.PositionLabel = formatPositionLabel(se.Position)
 		}
 		sd.Entries = append(sd.Entries, se)

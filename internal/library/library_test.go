@@ -252,3 +252,85 @@ func TestDeleteWorkGuardsOtherUsersHistory(t *testing.T) {
 		t.Fatalf("run delete err=%v count=%d", err, count(rr))
 	}
 }
+
+func TestGetSeriesDecodesNullableEntries(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	authStore := auth.NewStore(conn)
+	user, err := authStore.SetupAdmin(context.Background(), "series@example.test", "Series", "password123")
+	if err != nil {
+		t.Fatalf("setup admin: %v", err)
+	}
+	store := NewStore(conn, filepath.Join(dir, "covers"))
+	ctx := context.Background()
+
+	year := 1999
+	hardcover := 42
+	pos1 := 1.0
+	pos25 := 2.5
+	alpha, err := store.CreateWork(ctx, user.ID, CreateWorkInput{
+		Title: "Alpha", Authors: []string{"A"}, SeriesName: "Saga", SeriesPosition: &pos1,
+		FirstPublishedYear: &year, HardcoverBookID: &hardcover, Owned: true,
+	})
+	if err != nil {
+		t.Fatalf("create alpha: %v", err)
+	}
+	beta, err := store.CreateWork(ctx, user.ID, CreateWorkInput{
+		Title: "Beta", Authors: []string{"B"}, SeriesName: "Saga", SeriesPosition: &pos25, Owned: true,
+	})
+	if err != nil {
+		t.Fatalf("create beta: %v", err)
+	}
+	gamma, err := store.CreateWork(ctx, user.ID, CreateWorkInput{
+		Title: "Gamma", Authors: []string{"C"}, SeriesName: "Saga", Owned: true,
+	})
+	if err != nil {
+		t.Fatalf("create gamma: %v", err)
+	}
+
+	// Alpha: cover present, derived label (stored label cleared). Beta: explicit label overrides derived.
+	if _, err := store.db.ExecContext(ctx, `UPDATE works SET cover_path = 'alpha.jpg' WHERE id = ?`, alpha.ID); err != nil {
+		t.Fatalf("set cover: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE work_series SET position_label = '' WHERE work_id = ?`, alpha.ID); err != nil {
+		t.Fatalf("clear alpha label: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE work_series SET position_label = 'Part 2.5' WHERE work_id = ?`, beta.ID); err != nil {
+		t.Fatalf("set beta label: %v", err)
+	}
+
+	sd, err := store.GetSeries(ctx, user.ID, alpha.Series[0].ID)
+	if err != nil {
+		t.Fatalf("get series: %v", err)
+	}
+	if len(sd.Entries) != 3 {
+		t.Fatalf("expected 3 entries, got %+v", sd.Entries)
+	}
+	a, b, c := sd.Entries[0], sd.Entries[1], sd.Entries[2]
+	if a.Work.ID != alpha.ID || b.Work.ID != beta.ID || c.Work.ID != gamma.ID {
+		t.Fatalf("unexpected entry order: %s %s %s", a.Work.ID, b.Work.ID, c.Work.ID)
+	}
+
+	if a.Work.FirstPublishedYear == nil || *a.Work.FirstPublishedYear != 1999 ||
+		a.Work.HardcoverBookID == nil || *a.Work.HardcoverBookID != 42 ||
+		!a.Work.HasCover || a.Position == nil || *a.Position != 1 || a.PositionLabel != "1" {
+		t.Fatalf("unexpected alpha entry: %+v", a)
+	}
+	if b.Work.FirstPublishedYear != nil || b.Work.HardcoverBookID != nil || b.Work.HasCover ||
+		b.Position == nil || *b.Position != 2.5 || b.PositionLabel != "Part 2.5" {
+		t.Fatalf("unexpected beta entry: %+v", b)
+	}
+	if c.Position != nil || c.PositionLabel != "" || c.Work.FirstPublishedYear != nil || c.Work.HasCover {
+		t.Fatalf("unexpected gamma entry: %+v", c)
+	}
+
+	if _, err := store.GetSeries(ctx, user.ID, "missing-series"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing series, got %v", err)
+	}
+}
