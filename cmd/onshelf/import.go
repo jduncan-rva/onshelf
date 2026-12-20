@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
-	"fmt"
 	"io"
 	"log"
 	"os"
@@ -16,11 +15,28 @@ import (
 
 const importUsage = "usage: onshelf import <storygraph|goodreads> --user <email> <file.csv>"
 
+type importFunc func(context.Context, *library.Store, string, io.Reader) (*importer.Summary, error)
+
+// importHandler is the single authoritative import kind lookup. It returns nil for unsupported kinds.
+func importHandler(kind string) importFunc {
+	switch kind {
+	case "storygraph":
+		return importer.ImportStoryGraphCSV
+	case "goodreads":
+		return importer.ImportGoodreadsCSV
+	}
+	return nil
+}
+
 func runImport(args []string) {
-	if len(args) == 0 || (args[0] != "storygraph" && args[0] != "goodreads") {
+	if len(args) == 0 {
 		log.Fatal(importUsage)
 	}
 	kind := args[0]
+	fn := importHandler(kind)
+	if fn == nil {
+		log.Fatal(importUsage)
+	}
 	fs := flag.NewFlagSet("import "+kind, flag.ExitOnError)
 	userEmail := fs.String("user", "", "target user email")
 	_ = fs.Parse(args[1:])
@@ -29,21 +45,12 @@ func runImport(args []string) {
 	}
 	_, _, authStore, libStore, _, closeDB := openStores()
 	defer closeDB()
-	if err := importFile(context.Background(), kind, authStore, libStore, *userEmail, fs.Arg(0), os.Stdout); err != nil {
+	if err := importFile(context.Background(), fn, authStore, libStore, *userEmail, fs.Arg(0), os.Stdout); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func importFile(ctx context.Context, kind string, authStore *auth.Store, store *library.Store, email, path string, out io.Writer) error {
-	var fn func(context.Context, *library.Store, string, io.Reader) (*importer.Summary, error)
-	switch kind {
-	case "storygraph":
-		fn = importer.ImportStoryGraphCSV
-	case "goodreads":
-		fn = importer.ImportGoodreadsCSV
-	default:
-		return fmt.Errorf("unknown import kind %q", kind)
-	}
+func importFile(ctx context.Context, fn importFunc, authStore *auth.Store, store *library.Store, email, path string, out io.Writer) error {
 	user, err := resolveUser(ctx, authStore, email)
 	if err != nil {
 		return err
