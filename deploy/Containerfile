@@ -1,0 +1,22 @@
+FROM docker.io/library/node:22-alpine AS web
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json* ./
+RUN npm install --no-audit --no-fund
+COPY web/ ./
+RUN npm run build && touch dist/.keep
+
+FROM docker.io/library/golang:1.26-alpine AS go
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+COPY --from=web /src/web/dist ./web/dist
+RUN CGO_ENABLED=0 go build -ldflags "-s -w" -o /out/onshelf ./cmd/onshelf
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=go /out/onshelf /onshelf
+ENV ONSHELF_ADDR=:8085
+ENV ONSHELF_DATA_DIR=/data
+EXPOSE 8085
+VOLUME ["/data"]
+ENTRYPOINT ["/onshelf", "serve"]

@@ -1,0 +1,244 @@
+package library
+
+// WorkSummary is returned in cover walls, search results, series strips, and check cards.
+type WorkSummary struct {
+	ID                 string      `json:"id"`
+	Title              string      `json:"title"`
+	SortTitle          string      `json:"sort_title"`
+	Description        string      `json:"description"`
+	FirstPublishedYear *int        `json:"first_published_year,omitempty"`
+	OpenLibraryWorkKey string      `json:"openlibrary_work_key,omitempty"`
+	HardcoverBookID    *int        `json:"hardcover_book_id,omitempty"`
+	HasCover           bool        `json:"has_cover"`
+	CoverURL           string      `json:"cover_url,omitempty"`
+	EnrichmentStatus   string      `json:"enrichment_status"`
+	Authors            []AuthorRef `json:"authors"`
+	Series             []SeriesRef `json:"series"`
+	OwnedCopies        int         `json:"owned_copies"`
+	Owned              bool        `json:"owned"`
+	ShelfLocations     []string    `json:"shelf_locations"`
+	UserStatus         string      `json:"user_status"`
+	UserRating         *float64    `json:"user_rating,omitempty"`
+	Tags               []string    `json:"tags"`
+	PrimaryISBN        string      `json:"primary_isbn,omitempty"`
+	PageCount          *int        `json:"page_count,omitempty"`
+	LastFinishedAt     string      `json:"last_finished_at,omitempty"`
+	ReadCount          int         `json:"read_count"`
+	UpdatedAt          int64       `json:"updated_at"`
+}
+
+type WorkDetail struct {
+	WorkSummary
+	MetadataOverrides []string        `json:"metadata_overrides"`
+	EnrichmentError   string          `json:"enrichment_error,omitempty"`
+	Editions          []Edition       `json:"editions"`
+	Copies            []Copy          `json:"copies"`
+	UserBook          UserBook        `json:"user_book"`
+	ReadRuns          []ReadRun       `json:"read_runs"`
+	HouseholdActivity []MemberSummary `json:"household_activity"`
+}
+
+type AuthorRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Role string `json:"role,omitempty"`
+}
+
+type SeriesRef struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Position      *float64 `json:"position,omitempty"`
+	PositionLabel string   `json:"position_label,omitempty"`
+}
+
+type Edition struct {
+	ID              string `json:"id"`
+	WorkID          string `json:"work_id"`
+	ISBN10          string `json:"isbn10,omitempty"`
+	ISBN13          string `json:"isbn13,omitempty"`
+	ASIN            string `json:"asin,omitempty"`
+	Format          string `json:"format"`
+	Title           string `json:"title,omitempty"`
+	Publisher       string `json:"publisher,omitempty"`
+	PublishedYear   *int   `json:"published_year,omitempty"`
+	PageCount       *int   `json:"page_count,omitempty"`
+	DurationSeconds *int   `json:"duration_seconds,omitempty"`
+	Language        string `json:"language,omitempty"`
+}
+
+type Copy struct {
+	ID            string `json:"id"`
+	WorkID        string `json:"work_id"`
+	EditionID     string `json:"edition_id,omitempty"`
+	Format        string `json:"format"`
+	Quantity      int    `json:"quantity"`
+	ShelfLocation string `json:"shelf_location"`
+	OwnerUserID   string `json:"owner_user_id,omitempty"`
+	LentTo        string `json:"lent_to"`
+	Notes         string `json:"notes"`
+	AcquiredAt    string `json:"acquired_at"`
+	Source        string `json:"source"`
+	CreatedAt     int64  `json:"created_at"`
+	UpdatedAt     int64  `json:"updated_at"`
+}
+
+type UserBook struct {
+	UserID       string   `json:"user_id"`
+	WorkID       string   `json:"work_id"`
+	Status       string   `json:"status"`
+	Rating       *float64 `json:"rating,omitempty"`
+	Review       string   `json:"review"`
+	PrivateNotes string   `json:"private_notes"`
+	Tags         []string `json:"tags"`
+	Moods        []string `json:"moods"`
+	Pace         string   `json:"pace"`
+	DateAdded    string   `json:"date_added"`
+	UpdatedAt    int64    `json:"updated_at"`
+}
+
+type ReadRun struct {
+	ID              string `json:"id"`
+	UserID          string `json:"user_id"`
+	WorkID          string `json:"work_id"`
+	EditionID       string `json:"edition_id,omitempty"`
+	Format          string `json:"format"`
+	Status          string `json:"status"`
+	StartedAt       string `json:"started_at"`
+	FinishedAt      string `json:"finished_at"`
+	PagesRead       *int   `json:"pages_read,omitempty"`
+	DurationSeconds *int   `json:"duration_seconds,omitempty"`
+	Source          string `json:"source"`
+	SourceKey       string `json:"source_key,omitempty"`
+	CreatedAt       int64  `json:"created_at"`
+}
+
+type MemberSummary struct {
+	UserID      string `json:"user_id"`
+	DisplayName string `json:"display_name"`
+	Status      string `json:"status"`
+}
+
+type CandidateBook struct {
+	Title              string   `json:"title"`
+	Authors            []string `json:"authors"`
+	Description        string   `json:"description,omitempty"`
+	FirstPublishedYear *int     `json:"first_published_year,omitempty"`
+	OpenLibraryWorkKey string   `json:"openlibrary_work_key,omitempty"`
+	HardcoverBookID    *int     `json:"hardcover_book_id,omitempty"`
+	ISBN10             string   `json:"isbn10,omitempty"`
+	ISBN13             string   `json:"isbn13,omitempty"`
+	Format             string   `json:"format,omitempty"`
+	Publisher          string   `json:"publisher,omitempty"`
+	PageCount          *int     `json:"page_count,omitempty"`
+	Language           string   `json:"language,omitempty"`
+	CoverURL           string   `json:"cover_url,omitempty"`
+	SeriesName         string   `json:"series_name,omitempty"`
+	SeriesPosition     *float64 `json:"series_position,omitempty"`
+	Source             string   `json:"source,omitempty"`
+}
+
+type CheckResult struct {
+	Query       string         `json:"query"`
+	MatchedBy   string         `json:"matched_by"`
+	Verdict     string         `json:"verdict"`
+	Headline    string         `json:"headline"`
+	Work        *WorkDetail    `json:"work,omitempty"`
+	Matches     []WorkSummary  `json:"matches,omitempty"`
+	Candidate   *CandidateBook `json:"candidate,omitempty"`
+	LookupError string         `json:"lookup_error,omitempty"`
+}
+
+type AuthorListItem struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	TotalWorks int    `json:"total_works"`
+	OwnedWorks int    `json:"owned_works"`
+	ReadWorks  int    `json:"read_works"`
+}
+
+type SeriesEntry struct {
+	Work          WorkSummary `json:"work"`
+	Position      *float64    `json:"position,omitempty"`
+	PositionLabel string      `json:"position_label,omitempty"`
+}
+
+type SeriesDetail struct {
+	ID               string        `json:"id"`
+	Name             string        `json:"name"`
+	TotalBooks       int           `json:"total_books"`
+	OwnedBooks       int           `json:"owned_books"`
+	ReadBooks        int           `json:"read_books"`
+	MissingPositions []int         `json:"missing_positions"`
+	Entries          []SeriesEntry `json:"entries"`
+}
+
+type ListFilter struct {
+	Query         string
+	Filter        string // all, owned, owned_unread, tbr, reading, read, dnf
+	AuthorID      string
+	SeriesID      string
+	ShelfLocation string
+	Tag           string
+	Sort          string // updated, title, author, rating, finished, added
+	Limit         int
+	Offset        int
+}
+
+type StatsSummary struct {
+	TotalWorks    int      `json:"total_works"`
+	OwnedWorks    int      `json:"owned_works"`
+	OwnedCopies   int      `json:"owned_copies"`
+	OwnedUnread   int      `json:"owned_unread"`
+	TBRCount      int      `json:"tbr_count"`
+	ReadingCount  int      `json:"reading_count"`
+	ReadWorks     int      `json:"read_works"`
+	ReadRunsTotal int      `json:"read_runs_total"`
+	ReadThisYear  int      `json:"read_this_year"`
+	PagesThisYear int      `json:"pages_this_year"`
+	AverageRating *float64 `json:"average_rating,omitempty"`
+	TotalAuthors  int      `json:"total_authors"`
+	TotalSeries   int      `json:"total_series"`
+}
+
+type MonthBucket struct {
+	Month string `json:"month"` // YYYY-MM
+	Books int    `json:"books"`
+	Pages int    `json:"pages"`
+	Added int    `json:"added"`
+}
+
+type YearBucket struct {
+	Year  string `json:"year"`
+	Books int    `json:"books"`
+	Pages int    `json:"pages"`
+}
+
+type LabelCount struct {
+	Label string `json:"label"`
+	Count int    `json:"count"`
+}
+
+type RecentRun struct {
+	RunID      string `json:"run_id"`
+	WorkID     string `json:"work_id"`
+	Title      string `json:"title"`
+	Authors    string `json:"authors"`
+	HasCover   bool   `json:"has_cover"`
+	CoverURL   string `json:"cover_url,omitempty"`
+	Format     string `json:"format"`
+	Status     string `json:"status"`
+	StartedAt  string `json:"started_at"`
+	FinishedAt string `json:"finished_at"`
+	PagesRead  *int   `json:"pages_read,omitempty"`
+	Source     string `json:"source"`
+}
+
+type StatsResponse struct {
+	Year               string        `json:"year"`
+	Summary            StatsSummary  `json:"summary"`
+	BooksByMonth       []MonthBucket `json:"books_by_month"`
+	BooksByYear        []YearBucket  `json:"books_by_year"`
+	FormatBreakdown    []LabelCount  `json:"format_breakdown"`
+	RatingDistribution []LabelCount  `json:"rating_distribution"`
+	RecentRuns         []RecentRun   `json:"recent_runs"`
+}

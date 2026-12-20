@@ -1,0 +1,30 @@
+# AGENTS.md
+
+**OnShelf** (`onshelf`) is an open-source, self-hosted home library and reading essentials tracker built as one static Go + Svelte 5 binary.
+
+| Path | Role |
+| :--- | :--- |
+| `cmd/onshelf/` | Single binary entrypoint (`serve`, `check`, `import storygraph`, `user create`, `version`) |
+| `internal/version/` | Build-time version/commit/timestamp metadata |
+| `internal/db/` | Embedded `modernc.org/sqlite` WAL database, `migrations/*.sql`, `NewID`, `FTSQuery` |
+| `internal/auth/` | Local bcrypt accounts, HTTP-only sessions, SHA-256 Bearer API keys (`onshelf_...`), role checks |
+| `internal/metadata/` | Pluggable ISBN/work lookup (Open Library, Google Books, optional Hardcover `read:catalog`), local cover cache, background enrichment worker |
+| `internal/library/` | 4-layer book store (`works`, `editions`, `copies`, `user_books`, `read_runs`), `series` gap detection, ISBN normalization, `CheckBook` verdict, time-series stats, FTS5 sync |
+| `internal/importer/` | Idempotent StoryGraph CSV importer |
+| `internal/api/` | JSON REST API (`/api/v1/`), embedded OpenAPI 3.1 spec, cover serving, embedded SPA fallback |
+| `web/` | Svelte 5 + TypeScript + Tailwind CSS v4 SPA embedded via `web/embed.go` |
+| `deploy/` | `Containerfile` and rootful Podman Quadlet (`onshelf.container`) |
+
+Canonical specs: [`BRAND.md`](BRAND.md), [`UX.md`](UX.md), [`DESIGN.md`](DESIGN.md).
+
+## Engineering Standards
+
+- **Zero-CGO dependency discipline:** Keep `CGO_ENABLED=0` compatibility intact (`modernc.org/sqlite`, standard library first).
+- **Simple design:** Avoid speculative abstractions, duplicate helpers, or dead knobs. Fail loudly with clear error context.
+- **Privacy & scope boundaries:** Household `copies` and catalog `works`/`editions`/`series` are shared across household users. Personal `user_books` (`private_notes`, ratings, status) and `read_runs` belong to each user; other users' states are surfaced only as minimal read/unread summaries inside `CheckBook`.
+- **Go test parallelism & fixtures:** Place `t.Parallel()` at the entry of isolated top-level `Test*` functions. Give each test its own `t.TempDir()`, file-backed SQLite (never `db.Open(":memory:")`), and clean `t.Cleanup` teardown order. Do not parallelize tests mutating process-global state.
+- **Embedded assets invariant:** Keep `web/dist/.keep` tracked in git so `go build` / `go test` compile `web/embed.go` without running Vite first.
+
+## Verification Gate
+
+Run `make test` before committing (`gofmt` check, `go vet ./...`, `go test -timeout 15m ./...`, `web` unit tests, `web` production build, and `web/dist/.keep` check).

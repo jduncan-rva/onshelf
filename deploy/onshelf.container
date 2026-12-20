@@ -1,0 +1,14 @@
+[Unit]
+Description=OnShelf Home Library Server
+After=network-online.target
+
+[Container]
+Image=ghcr.io/jduncan-rva/onshelf:latest
+PublishPort=8085:8085
+Volume=/var/lib/onshelf:/data:Z
+Environment=ONSHELF_ADDR=:8085
+Environment=ONSHELF_DATA_DIR=/data
+AutoUpdate=registry
+
+[Install]
+WantedBy=multi-user.target

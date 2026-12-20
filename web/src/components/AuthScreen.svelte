@@ -1,0 +1,127 @@
+<script lang="ts">
+  import BrandMark from './BrandMark.svelte';
+  import { api } from '../lib/api';
+  import type { User } from '../lib/types';
+
+  interface Props {
+    needsSetup: boolean;
+    onSuccess: (user: User) => void;
+  }
+  let { needsSetup, onSuccess }: Props = $props();
+
+  let email = $state('');
+  let displayName = $state('');
+  let password = $state('');
+  let busy = $state(false);
+  let error = $state('');
+
+  async function submit(e: SubmitEvent) {
+    e.preventDefault();
+    error = '';
+    busy = true;
+    try {
+      if (needsSetup) {
+        const res = await api<{ user: User }>('/api/v1/auth/setup', {
+          method: 'POST',
+          body: JSON.stringify({ email, display_name: displayName, password })
+        });
+        onSuccess(res.user);
+      } else {
+        const res = await api<{ user: User }>('/api/v1/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ email, password })
+        });
+        onSuccess(res.user);
+      }
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Authentication failed';
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<div class="canvas-bg flex min-h-screen items-center justify-center p-6">
+  <div
+    class="w-full max-w-md rounded-2xl border p-8"
+    style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);"
+  >
+    <div class="mb-6 flex flex-col items-center text-center">
+      <BrandMark size={64} />
+      <h1 class="font-serif-editorial mt-3 text-3xl font-semibold tracking-tight" style="color: var(--ink);">
+        OnShelf
+      </h1>
+      <p class="mt-1.5 text-sm" style="color: var(--ink-muted);">
+        {needsSetup
+          ? 'Create your household admin account to start cataloging.'
+          : 'Sign in to check your home library and reading list.'}
+      </p>
+    </div>
+
+    {#if error}
+      <div
+        class="mb-4 rounded-lg border px-3.5 py-2.5 text-sm"
+        style="background-color: var(--danger-soft); border-color: color-mix(in oklch, var(--danger) 35%, transparent); color: var(--danger);"
+      >
+        {error}
+      </div>
+    {/if}
+
+    <form onsubmit={submit} class="space-y-4">
+      {#if needsSetup}
+        <div>
+          <label for="display_name" class="mb-1.5 block text-xs font-medium uppercase tracking-wide" style="color: var(--ink-muted);">
+            Display name
+          </label>
+          <input
+            id="display_name"
+            type="text"
+            required
+            bind:value={displayName}
+            placeholder="Jamie"
+            class="input-field w-full px-3.5 py-2.5 text-sm"
+          />
+        </div>
+      {/if}
+
+      <div>
+        <label for="email" class="mb-1.5 block text-xs font-medium uppercase tracking-wide" style="color: var(--ink-muted);">
+          Email
+        </label>
+        <input
+          id="email"
+          type="email"
+          required
+          autocomplete="email"
+          bind:value={email}
+          placeholder="reader@household.local"
+          class="input-field w-full px-3.5 py-2.5 text-sm"
+        />
+      </div>
+
+      <div>
+        <label for="password" class="mb-1.5 block text-xs font-medium uppercase tracking-wide" style="color: var(--ink-muted);">
+          Password
+        </label>
+        <input
+          id="password"
+          type="password"
+          required
+          minlength={needsSetup ? 8 : 1}
+          autocomplete={needsSetup ? 'new-password' : 'current-password'}
+          bind:value={password}
+          placeholder={needsSetup ? 'At least 8 characters' : 'Your password'}
+          class="input-field w-full px-3.5 py-2.5 text-sm"
+        />
+      </div>
+
+      <button type="submit" disabled={busy} class="btn-primary w-full rounded-xl px-4 py-2.5 text-sm font-semibold">
+        {busy ? 'Working…' : needsSetup ? 'Create admin account' : 'Sign in'}
+      </button>
+    </form>
+
+    <div class="mt-6 text-center text-xs" style="color: var(--ink-faint);">
+      Self-hosted home library · <span class="font-mono-meta">onshelf.cc</span>
+    </div>
+  </div>
+</div>

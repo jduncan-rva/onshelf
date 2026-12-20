@@ -1,0 +1,199 @@
+openapi: 3.1.0
+info:
+  title: OnShelf API
+  version: 0.1.0
+  description: Self-hosted home library and reading essentials tracker API.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+  - sessionCookie: []
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Revocable API key prefixed with onshelf_
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: onshelf_session
+paths:
+  /health:
+    get:
+      summary: Health check
+      security: []
+      responses:
+        "200": { description: OK }
+  /auth/status:
+    get:
+      summary: Auth bootstrap and current user status
+      security: []
+      responses:
+        "200": { description: Status payload }
+  /auth/setup:
+    post:
+      summary: Create the initial admin account (only when 0 users exist)
+      security: []
+      responses:
+        "201": { description: Admin created }
+  /auth/login:
+    post:
+      summary: Sign in with email and password
+      security: []
+      responses:
+        "200": { description: Session established }
+  /auth/logout:
+    post:
+      summary: Sign out and clear session cookie
+      responses:
+        "200": { description: Logged out }
+  /auth/me:
+    get:
+      summary: Current authenticated user
+      responses:
+        "200": { description: User profile }
+  /api-keys:
+    get:
+      summary: List caller API keys
+      responses:
+        "200": { description: API key list }
+    post:
+      summary: Create a revocable API key
+      responses:
+        "201": { description: API key created (plaintext returned once) }
+  /api-keys/{id}:
+    delete:
+      summary: Revoke an API key
+      responses:
+        "204": { description: Revoked }
+  /users:
+    get:
+      summary: List household users (admin only)
+      responses:
+        "200": { description: User list }
+    post:
+      summary: Create a household user (admin only)
+      responses:
+        "201": { description: User created }
+  /check:
+    get:
+      summary: Bookstore verdict by ISBN or title/author
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Ownership and reading verdict }
+  /lookup:
+    get:
+      summary: Search upstream catalog metadata by ISBN or text
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Candidate books }
+  /works:
+    get:
+      summary: List and filter works in the library
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: filter, in: query, schema: { type: string, enum: [all, owned, owned_unread, tbr, reading, read, dnf] } }
+        - { name: author_id, in: query, schema: { type: string } }
+        - { name: series_id, in: query, schema: { type: string } }
+        - { name: shelf, in: query, schema: { type: string } }
+        - { name: sort, in: query, schema: { type: string, enum: [updated, title, author, rating, finished, year] } }
+      responses:
+        "200": { description: Paginated work summaries }
+    post:
+      summary: Create or reuse a work (with optional edition, copy, and user state)
+      responses:
+        "201": { description: Work detail }
+  /works/{id}:
+    get:
+      summary: Get work detail with editions, copies, user state, and read runs
+      responses:
+        "200": { description: Work detail }
+    patch:
+      summary: Update work metadata (marks edited fields as manual overrides)
+      responses:
+        "200": { description: Updated work detail }
+    delete:
+      summary: Delete a work and its cached cover
+      responses:
+        "204": { description: Deleted }
+  /works/{id}/enrich:
+    post:
+      summary: Queue a work for upstream metadata and cover enrichment
+      responses:
+        "202": { description: Queued }
+  /works/{id}/copies:
+    post:
+      summary: Add a household physical copy
+      responses:
+        "201": { description: Copy created }
+  /copies/{id}:
+    patch:
+      summary: Update a household physical copy
+      responses:
+        "200": { description: Copy updated }
+    delete:
+      summary: Delete a household physical copy
+      responses:
+        "204": { description: Deleted }
+  /works/{id}/user-state:
+    put:
+      summary: Update caller reading status, quarter-star rating, review, notes, tags
+      responses:
+        "200": { description: UserBook updated }
+  /works/{id}/read-runs:
+    post:
+      summary: Log a read run for the caller
+      responses:
+        "201": { description: Read run created }
+  /read-runs/{id}:
+    patch:
+      summary: Update a read run
+      responses:
+        "200": { description: Read run updated }
+    delete:
+      summary: Delete a read run
+      responses:
+        "204": { description: Deleted }
+  /authors:
+    get:
+      summary: List authors with owned and read counts
+      responses:
+        "200": { description: Author list }
+  /series:
+    get:
+      summary: List series with ordered works and gap positions
+      responses:
+        "200": { description: Series list }
+  /series/{id}:
+    get:
+      summary: Get single series detail
+      responses:
+        "200": { description: Series detail }
+  /stats:
+    get:
+      summary: Time-series reading statistics for the caller
+      parameters:
+        - { name: year, in: query, schema: { type: string } }
+      responses:
+        "200": { description: Stats payload }
+  /import/storygraph:
+    post:
+      summary: Idempotent StoryGraph CSV import (multipart file field "file" or raw text/csv body)
+      responses:
+        "200": { description: Import summary }
+  /covers/{work_id}:
+    get:
+      summary: Serve cached cover image for a work
+      security: []
+      responses:
+        "200": { description: Image bytes }
+        "404": { description: No cover cached }

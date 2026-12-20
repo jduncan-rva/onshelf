@@ -1,0 +1,222 @@
+export interface User {
+  id: string;
+  email: string;
+  display_name: string;
+  role: 'admin' | 'member';
+  created_at: number;
+}
+
+export interface APIKey {
+  id: string;
+  name: string;
+  prefix: string;
+  last_used_at?: number;
+  created_at: number;
+}
+
+export interface AuthorRef {
+  id: string;
+  name: string;
+  role?: string;
+}
+
+export interface SeriesRef {
+  id: string;
+  name: string;
+  position?: number;
+  position_label?: string;
+}
+
+export interface WorkSummary {
+  id: string;
+  title: string;
+  sort_title: string;
+  description: string;
+  first_published_year?: number;
+  openlibrary_work_key?: string;
+  has_cover: boolean;
+  cover_url?: string;
+  enrichment_status: string;
+  authors: AuthorRef[];
+  series: SeriesRef[];
+  owned_copies: number;
+  owned: boolean;
+  shelf_locations: string[];
+  user_status: 'none' | 'tbr' | 'reading' | 'read' | 'dnf';
+  user_rating?: number;
+  tags: string[];
+  primary_isbn?: string;
+  page_count?: number;
+  last_finished_at?: string;
+  read_count: number;
+  updated_at: number;
+}
+
+export interface Edition {
+  id: string;
+  work_id: string;
+  isbn10?: string;
+  isbn13?: string;
+  asin?: string;
+  format: string;
+  title?: string;
+  publisher?: string;
+  published_year?: number;
+  page_count?: number;
+  language?: string;
+}
+
+export interface Copy {
+  id: string;
+  work_id: string;
+  edition_id?: string;
+  format: string;
+  quantity: number;
+  shelf_location: string;
+  owner_user_id?: string;
+  lent_to: string;
+  notes: string;
+  acquired_at: string;
+  source: string;
+}
+
+export interface UserBook {
+  user_id: string;
+  work_id: string;
+  status: 'none' | 'tbr' | 'reading' | 'read' | 'dnf';
+  rating?: number;
+  review: string;
+  private_notes: string;
+  tags: string[];
+  moods: string[];
+  pace: string;
+  date_added: string;
+}
+
+export interface ReadRun {
+  id: string;
+  user_id: string;
+  work_id: string;
+  format: string;
+  status: 'reading' | 'finished' | 'dnf';
+  started_at: string;
+  finished_at: string;
+  pages_read?: number;
+  source: string;
+}
+
+export interface MemberSummary {
+  user_id: string;
+  display_name: string;
+  status: string;
+}
+
+export interface WorkDetail extends WorkSummary {
+  metadata_overrides: string[];
+  enrichment_error?: string;
+  editions: Edition[];
+  copies: Copy[];
+  user_book: UserBook;
+  read_runs: ReadRun[];
+  household_activity: MemberSummary[];
+}
+
+export interface CandidateBook {
+  title: string;
+  authors: string[];
+  description?: string;
+  first_published_year?: number;
+  openlibrary_work_key?: string;
+  hardcover_book_id?: number;
+  isbn10?: string;
+  isbn13?: string;
+  format?: string;
+  publisher?: string;
+  page_count?: number;
+  cover_url?: string;
+  series_name?: string;
+  series_position?: number;
+  source?: string;
+}
+
+export interface CheckResult {
+  query: string;
+  matched_by: string;
+  verdict: 'owned_unread' | 'owned_reading' | 'owned_read' | 'not_owned_tbr' | 'not_owned_read' | 'not_in_library';
+  headline: string;
+  work?: WorkDetail;
+  matches?: WorkSummary[];
+  candidate?: CandidateBook;
+  lookup_error?: string;
+}
+
+export interface AuthorListItem {
+  id: string;
+  name: string;
+  total_works: number;
+  owned_works: number;
+  read_works: number;
+}
+
+export interface SeriesEntry {
+  work: WorkSummary;
+  position?: number;
+  position_label?: string;
+}
+
+export interface SeriesDetail {
+  id: string;
+  name: string;
+  total_books: number;
+  owned_books: number;
+  read_books: number;
+  missing_positions: number[];
+  entries: SeriesEntry[];
+}
+
+export interface StatsResponse {
+  year: string;
+  summary: {
+    total_works: number;
+    owned_works: number;
+    owned_copies: number;
+    owned_unread: number;
+    tbr_count: number;
+    reading_count: number;
+    read_works: number;
+    read_runs_total: number;
+    read_this_year: number;
+    pages_this_year: number;
+    average_rating?: number;
+    total_authors: number;
+    total_series: number;
+  };
+  books_by_month: { month: string; books: number; pages: number; added: number }[];
+  books_by_year: { year: string; books: number; pages: number }[];
+  format_breakdown: { label: string; count: number }[];
+  rating_distribution: { label: string; count: number }[];
+  recent_runs: {
+    run_id: string;
+    work_id: string;
+    title: string;
+    authors: string;
+    has_cover: boolean;
+    cover_url?: string;
+    format: string;
+    status: string;
+    started_at: string;
+    finished_at: string;
+    pages_read?: number;
+    source: string;
+  }[];
+}
+
+export interface ImportSummary {
+  rows_processed: number;
+  works_created: number;
+  works_updated: number;
+  copies_added: number;
+  read_runs_added: number;
+  skipped: number;
+  errors?: string[];
+}

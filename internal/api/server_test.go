@@ -1,0 +1,106 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"github.com/jduncan-rva/onshelf/internal/auth"
+	"github.com/jduncan-rva/onshelf/internal/db"
+	"github.com/jduncan-rva/onshelf/internal/library"
+	"github.com/jduncan-rva/onshelf/internal/metadata"
+)
+
+func TestAPIRoundTrip(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	srv := NewServer(Config{
+		Auth:     auth.NewStore(conn),
+		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
+		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
+	})
+
+	do := func(method, path string, body any, bearer string) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if r := do("GET", "/api/v1/health", nil, ""); r.Code != http.StatusOK {
+		t.Fatalf("health status = %d", r.Code)
+	}
+	if r := do("GET", "/api/v1/openapi.yaml", nil, ""); r.Code != http.StatusOK {
+		t.Fatalf("openapi status = %d", r.Code)
+	}
+	if r := do("GET", "/api/v1/works", nil, ""); r.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 unauth works, got %d", r.Code)
+	}
+
+	setupRec := do("POST", "/api/v1/auth/setup", map[string]string{
+		"email":        "jamie@example.test",
+		"display_name": "Jamie",
+		"password":     "password123",
+	}, "")
+	if setupRec.Code != http.StatusCreated {
+		t.Fatalf("setup = %d: %s", setupRec.Code, setupRec.Body.String())
+	}
+	cookie := setupRec.Result().Cookies()[0]
+
+	// Create API key via session cookie.
+	keyReq := httptest.NewRequest("POST", "/api/v1/api-keys", bytes.NewBufferString(`{"name":"CLI"}`))
+	keyReq.Header.Set("Content-Type", "application/json")
+	keyReq.AddCookie(cookie)
+	keyRec := httptest.NewRecorder()
+	srv.ServeHTTP(keyRec, keyReq)
+	if keyRec.Code != http.StatusCreated {
+		t.Fatalf("create api key = %d: %s", keyRec.Code, keyRec.Body.String())
+	}
+	var keyResp struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(keyRec.Body.Bytes(), &keyResp)
+
+	// Create book and check via Bearer API key.
+	createRec := do("POST", "/api/v1/works", map[string]any{
+		"title":          "The Left Hand of Darkness",
+		"authors":        []string{"Ursula K. Le Guin"},
+		"isbn":           "9780441478125",
+		"format":         "paperback",
+		"owned":          true,
+		"shelf_location": "Study",
+		"status":         "tbr",
+	}, keyResp.Token)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create work = %d: %s", createRec.Code, createRec.Body.String())
+	}
+
+	checkRec := do("GET", "/api/v1/check?q=978-0-441-47812-5", nil, keyResp.Token)
+	if checkRec.Code != http.StatusOK {
+		t.Fatalf("check = %d: %s", checkRec.Code, checkRec.Body.String())
+	}
+	var chk library.CheckResult
+	_ = json.Unmarshal(checkRec.Body.Bytes(), &chk)
+	if chk.Verdict != "owned_unread" {
+		t.Fatalf("expected owned_unread, got %+v", chk)
+	}
+}

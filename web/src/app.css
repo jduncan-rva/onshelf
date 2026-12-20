@@ -1,0 +1,165 @@
+@import "@fontsource-variable/figtree";
+@import "@fontsource-variable/literata";
+@import "@fontsource-variable/jetbrains-mono";
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --font-sans: "Figtree Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Literata Variable", ui-serif, Georgia, serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, monospace;
+
+  /* Rag Paper (Light, OKLCH Hue 84) */
+  --bg: oklch(0.982 0.006 84);
+  --surface: oklch(0.996 0.003 84);
+  --panel: oklch(0.955 0.008 84);
+  --panel-hover: oklch(0.928 0.010 84);
+  --border: oklch(0.900 0.010 84);
+  --border-strong: oklch(0.825 0.013 84);
+  --ink: oklch(0.215 0.018 155);
+  --ink-body: oklch(0.305 0.016 140);
+  --ink-muted: oklch(0.495 0.014 84);
+  --ink-faint: oklch(0.630 0.013 84);
+
+  /* Bookcloth Pine (Hue 160) */
+  --pine: oklch(0.450 0.105 160);
+  --pine-hover: oklch(0.385 0.092 160);
+  --pine-soft: oklch(0.930 0.028 160);
+  --pine-ink: oklch(0.320 0.080 160);
+  --pine-on: oklch(0.985 0.005 84);
+
+  /* Gilded Brass (Hue 78) */
+  --brass: oklch(0.700 0.132 78);
+  --brass-soft: oklch(0.945 0.036 78);
+  --brass-ink: oklch(0.460 0.105 72);
+
+  /* Restrained Semantic Statuses */
+  --reading: oklch(0.495 0.115 225);
+  --reading-soft: oklch(0.935 0.025 225);
+  --read: oklch(0.470 0.095 145);
+  --read-soft: oklch(0.935 0.028 145);
+  --dnf: oklch(0.500 0.080 50);
+  --dnf-soft: oklch(0.935 0.022 50);
+  --danger: oklch(0.505 0.165 20);
+  --danger-soft: oklch(0.940 0.030 20);
+
+  --shadow-card: 0 1px 2px oklch(0.20 0.015 155 / 0.06), 0 6px 20px oklch(0.20 0.015 155 / 0.05);
+  --shadow-drawer: -12px 0 40px oklch(0.18 0.015 155 / 0.14);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Midnight Cloth (Dark, OKLCH Hue 175) */
+  --bg: oklch(0.155 0.010 175);
+  --surface: oklch(0.195 0.012 175);
+  --panel: oklch(0.215 0.012 175);
+  --panel-hover: oklch(0.265 0.013 175);
+  --border: oklch(0.305 0.014 175);
+  --border-strong: oklch(0.390 0.015 170);
+  --ink: oklch(0.920 0.010 86);
+  --ink-body: oklch(0.840 0.010 88);
+  --ink-muted: oklch(0.675 0.012 110);
+  --ink-faint: oklch(0.530 0.012 145);
+
+  --pine: oklch(0.640 0.115 160);
+  --pine-hover: oklch(0.710 0.105 160);
+  --pine-soft: oklch(0.255 0.052 160);
+  --pine-ink: oklch(0.810 0.088 160);
+  --pine-on: oklch(0.150 0.020 165);
+
+  --brass: oklch(0.770 0.125 80);
+  --brass-soft: oklch(0.275 0.050 76);
+  --brass-ink: oklch(0.860 0.100 82);
+
+  --reading: oklch(0.720 0.100 225);
+  --reading-soft: oklch(0.255 0.045 225);
+  --read: oklch(0.700 0.095 145);
+  --read-soft: oklch(0.245 0.045 145);
+  --dnf: oklch(0.720 0.070 50);
+  --dnf-soft: oklch(0.265 0.035 50);
+  --danger: oklch(0.700 0.140 20);
+  --danger-soft: oklch(0.265 0.055 20);
+
+  --shadow-card: 0 2px 4px oklch(0.08 0.01 175 / 0.45), 0 8px 24px oklch(0.08 0.01 175 / 0.35);
+  --shadow-drawer: -12px 0 40px oklch(0.06 0.01 175 / 0.65);
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  background-color: var(--bg);
+  color: var(--ink-body);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Subtle archival linen texture on the main canvas */
+.canvas-bg {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(circle at 15% 0%, color-mix(in oklch, var(--pine) 4%, transparent) 0%, transparent 45%),
+    repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 23px,
+      color-mix(in oklch, var(--ink) 2.2%, transparent) 24px
+    );
+}
+
+.font-serif-editorial {
+  font-family: var(--font-serif);
+}
+
+.font-mono-meta {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+.btn-primary {
+  background-color: var(--pine);
+  color: var(--pine-on);
+  transition: background-color 120ms ease, transform 80ms ease;
+}
+.btn-primary:hover:not(:disabled) {
+  background-color: var(--pine-hover);
+}
+.btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-secondary {
+  background-color: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border-strong);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.btn-secondary:hover:not(:disabled) {
+  background-color: var(--panel-hover);
+}
+
+.input-field {
+  background-color: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border-strong);
+  border-radius: 0.625rem;
+  outline: none;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.input-field:focus {
+  border-color: var(--pine);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--pine) 18%, transparent);
+}

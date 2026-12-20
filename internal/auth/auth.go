@@ -1,0 +1,346 @@
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jduncan-rva/onshelf/internal/db"
+	"golang.org/x/crypto/bcrypt"
+)
+
+const (
+	SessionCookieName = "onshelf_session"
+	sessionTTL        = 30 * 24 * time.Hour
+	apiKeyPrefix      = "onshelf_"
+)
+
+var (
+	ErrUnauthorized = errors.New("unauthorized")
+	ErrForbidden    = errors.New("forbidden")
+	ErrNotFound     = errors.New("not found")
+	ErrAlreadySetUp = errors.New("initial admin account already exists")
+	ErrEmailTaken   = errors.New("email already in use")
+	ErrInvalidInput = errors.New("invalid input")
+	ErrInvalidCreds = errors.New("invalid email or password")
+)
+
+type User struct {
+	ID          string `json:"id"`
+	Email       string `json:"email"`
+	DisplayName string `json:"display_name"`
+	Role        string `json:"role"`
+	CreatedAt   int64  `json:"created_at"`
+}
+
+type APIKey struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Prefix     string `json:"prefix"`
+	LastUsedAt *int64 `json:"last_used_at,omitempty"`
+	CreatedAt  int64  `json:"created_at"`
+}
+
+type Store struct {
+	db  *sql.DB
+	now func() time.Time
+}
+
+func NewStore(conn *sql.DB) *Store {
+	return &Store{db: conn, now: time.Now}
+}
+
+func hashToken(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func randomToken(nBytes int) (string, error) {
+	b := make([]byte, nBytes)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+func (s *Store) UserCount(ctx context.Context) (int, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM users`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count users: %w", err)
+	}
+	return n, nil
+}
+
+func (s *Store) SetupAdmin(ctx context.Context, email, displayName, password string) (*User, error) {
+	count, err := s.UserCount(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if count > 0 {
+		return nil, ErrAlreadySetUp
+	}
+	return s.CreateUser(ctx, email, displayName, password, "admin")
+}
+
+func (s *Store) CreateUser(ctx context.Context, email, displayName, password, role string) (*User, error) {
+	email = strings.TrimSpace(strings.ToLower(email))
+	displayName = strings.TrimSpace(displayName)
+	if email == "" || !strings.Contains(email, "@") {
+		return nil, fmt.Errorf("%w: valid email is required", ErrInvalidInput)
+	}
+	if displayName == "" {
+		return nil, fmt.Errorf("%w: display name is required", ErrInvalidInput)
+	}
+	if len(password) < 8 {
+		return nil, fmt.Errorf("%w: password must be at least 8 characters", ErrInvalidInput)
+	}
+	if role != "admin" && role != "member" {
+		return nil, fmt.Errorf("%w: role must be admin or member", ErrInvalidInput)
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return nil, fmt.Errorf("hash password: %w", err)
+	}
+	now := s.now().UnixMilli()
+	u := &User{
+		ID:          db.NewID(),
+		Email:       email,
+		DisplayName: displayName,
+		Role:        role,
+		CreatedAt:   now,
+	}
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO users (id, email, display_name, password_hash, role, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, u.ID, u.Email, u.DisplayName, string(hash), u.Role, now, now)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return nil, ErrEmailTaken
+		}
+		return nil, fmt.Errorf("insert user: %w", err)
+	}
+	return u, nil
+}
+
+func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, email, display_name, role, created_at
+		FROM users
+		ORDER BY created_at ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list users: %w", err)
+	}
+	defer rows.Close()
+	out := make([]User, 0)
+	for rows.Next() {
+		var u User
+		if err := rows.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan user: %w", err)
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) AuthenticatePassword(ctx context.Context, email, password string) (*User, error) {
+	email = strings.TrimSpace(strings.ToLower(email))
+	var u User
+	var hash string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, email, display_name, role, created_at, password_hash
+		FROM users
+		WHERE email = ?
+	`, email).Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.CreatedAt, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrInvalidCreds
+	}
+	if err != nil {
+		return nil, fmt.Errorf("query user: %w", err)
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); err != nil {
+		return nil, ErrInvalidCreds
+	}
+	return &u, nil
+}
+
+func (s *Store) CreateSession(ctx context.Context, userID string) (string, time.Time, error) {
+	raw, err := randomToken(32)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("generate session token: %w", err)
+	}
+	now := s.now()
+	exp := now.Add(sessionTTL)
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
+		VALUES (?, ?, ?, ?, ?)
+	`, db.NewID(), userID, hashToken(raw), exp.UnixMilli(), now.UnixMilli())
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("insert session: %w", err)
+	}
+	return raw, exp, nil
+}
+
+func (s *Store) AuthenticateSession(ctx context.Context, raw string) (*User, error) {
+	if raw == "" {
+		return nil, ErrUnauthorized
+	}
+	now := s.now().UnixMilli()
+	var u User
+	var exp int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT u.id, u.email, u.display_name, u.role, u.created_at, s.expires_at
+		FROM sessions s
+		JOIN users u ON u.id = s.user_id
+		WHERE s.token_hash = ?
+	`, hashToken(raw)).Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.CreatedAt, &exp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrUnauthorized
+	}
+	if err != nil {
+		return nil, fmt.Errorf("authenticate session: %w", err)
+	}
+	if exp <= now {
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(raw))
+		return nil, ErrUnauthorized
+	}
+	return &u, nil
+}
+
+func (s *Store) DeleteSession(ctx context.Context, raw string) error {
+	if raw == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(raw))
+	return err
+}
+
+func (s *Store) CreateAPIKey(ctx context.Context, userID, name string) (APIKey, string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return APIKey{}, "", fmt.Errorf("%w: key name is required", ErrInvalidInput)
+	}
+	secret, err := randomToken(24)
+	if err != nil {
+		return APIKey{}, "", fmt.Errorf("generate api key: %w", err)
+	}
+	raw := apiKeyPrefix + secret
+	prefix := raw
+	if len(prefix) > 14 {
+		prefix = prefix[:14]
+	}
+	now := s.now().UnixMilli()
+	k := APIKey{
+		ID:        db.NewID(),
+		Name:      name,
+		Prefix:    prefix,
+		CreatedAt: now,
+	}
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO api_keys (id, user_id, name, prefix, key_hash, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, k.ID, userID, k.Name, k.Prefix, hashToken(raw), now)
+	if err != nil {
+		return APIKey{}, "", fmt.Errorf("insert api key: %w", err)
+	}
+	return k, raw, nil
+}
+
+func (s *Store) ListAPIKeys(ctx context.Context, userID string) ([]APIKey, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, name, prefix, last_used_at, created_at
+		FROM api_keys
+		WHERE user_id = ?
+		ORDER BY created_at DESC
+	`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list api keys: %w", err)
+	}
+	defer rows.Close()
+	out := make([]APIKey, 0)
+	for rows.Next() {
+		var k APIKey
+		var last sql.NullInt64
+		if err := rows.Scan(&k.ID, &k.Name, &k.Prefix, &last, &k.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan api key: %w", err)
+		}
+		if last.Valid {
+			v := last.Int64
+			k.LastUsedAt = &v
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteAPIKey(ctx context.Context, userID, keyID string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM api_keys WHERE id = ? AND user_id = ?`, keyID, userID)
+	if err != nil {
+		return fmt.Errorf("delete api key: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) AuthenticateAPIKey(ctx context.Context, raw string) (*User, error) {
+	if !strings.HasPrefix(raw, apiKeyPrefix) {
+		return nil, ErrUnauthorized
+	}
+	h := hashToken(raw)
+	var u User
+	var keyID string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT k.id, u.id, u.email, u.display_name, u.role, u.created_at
+		FROM api_keys k
+		JOIN users u ON u.id = k.user_id
+		WHERE k.key_hash = ?
+	`, h).Scan(&keyID, &u.ID, &u.Email, &u.DisplayName, &u.Role, &u.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrUnauthorized
+	}
+	if err != nil {
+		return nil, fmt.Errorf("authenticate api key: %w", err)
+	}
+	_, _ = s.db.ExecContext(ctx, `UPDATE api_keys SET last_used_at = ? WHERE id = ?`, s.now().UnixMilli(), keyID)
+	return &u, nil
+}
+
+type userContextKey struct{}
+
+func WithUser(ctx context.Context, u *User) context.Context {
+	return context.WithValue(ctx, userContextKey{}, u)
+}
+
+func UserFromContext(ctx context.Context) (*User, bool) {
+	u, ok := ctx.Value(userContextKey{}).(*User)
+	return u, ok && u != nil
+}
+
+// ResolveRequestUser checks Bearer API keys first, then the session cookie.
+func (s *Store) ResolveRequestUser(r *http.Request) (*User, error) {
+	if h := strings.TrimSpace(r.Header.Get("Authorization")); h != "" {
+		if token, ok := strings.CutPrefix(h, "Bearer "); ok {
+			return s.AuthenticateAPIKey(r.Context(), strings.TrimSpace(token))
+		}
+		if token, ok := strings.CutPrefix(h, "bearer "); ok {
+			return s.AuthenticateAPIKey(r.Context(), strings.TrimSpace(token))
+		}
+		return nil, ErrUnauthorized
+	}
+	cookie, err := r.Cookie(SessionCookieName)
+	if err != nil || cookie.Value == "" {
+		return nil, ErrUnauthorized
+	}
+	return s.AuthenticateSession(r.Context(), cookie.Value)
+}

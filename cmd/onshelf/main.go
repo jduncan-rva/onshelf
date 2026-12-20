@@ -1,0 +1,212 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/jduncan-rva/onshelf/internal/api"
+	"github.com/jduncan-rva/onshelf/internal/auth"
+	"github.com/jduncan-rva/onshelf/internal/db"
+	"github.com/jduncan-rva/onshelf/internal/importer"
+	"github.com/jduncan-rva/onshelf/internal/library"
+	"github.com/jduncan-rva/onshelf/internal/metadata"
+	"github.com/jduncan-rva/onshelf/internal/version"
+)
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		runServe()
+		return
+	}
+	switch os.Args[1] {
+	case "serve":
+		runServe()
+	case "version":
+		info := version.Current()
+		fmt.Printf("onshelf %s (commit %s, built %s)\n", info.Version, info.Commit, info.BuildTime)
+	case "check":
+		runCheck(os.Args[2:])
+	case "import":
+		runImport(os.Args[2:])
+	case "user":
+		runUser(os.Args[2:])
+	default:
+		fmt.Fprintf(os.Stderr, "usage: onshelf <serve|check|import storygraph|user create|version>\n")
+		os.Exit(1)
+	}
+}
+
+func openStores() (dataDir string, authStore *auth.Store, libStore *library.Store, resolver *metadata.Resolver, closeFn func()) {
+	dataDir = envOr("ONSHELF_DATA_DIR", "./data")
+	coversDir := filepath.Join(dataDir, "covers")
+	conn, err := db.Open(filepath.Join(dataDir, "onshelf.db"))
+	if err != nil {
+		log.Fatalf("open database: %v", err)
+	}
+	authStore = auth.NewStore(conn)
+	libStore = library.NewStore(conn, coversDir)
+	resolver = metadata.NewResolver(metadata.Config{
+		GoogleBooksKey: os.Getenv("ONSHELF_GOOGLE_BOOKS_KEY"),
+		HardcoverToken: os.Getenv("ONSHELF_HARDCOVER_TOKEN"),
+		CoversDir:      coversDir,
+		Disabled:       os.Getenv("ONSHELF_DISABLE_ENRICHMENT") == "1",
+	})
+	return dataDir, authStore, libStore, resolver, func() { _ = conn.Close() }
+}
+
+func runServe() {
+	addr := envOr("ONSHELF_ADDR", ":8085")
+	cookieSecure := os.Getenv("ONSHELF_COOKIE_SECURE") == "1"
+
+	dataDir, authStore, libStore, resolver, closeDB := openStores()
+	defer closeDB()
+
+	enricher := metadata.NewEnricher(libStore, resolver)
+	enricher.Start()
+	defer enricher.Stop()
+
+	handler := api.NewServer(api.Config{
+		Auth:         authStore,
+		Library:      libStore,
+		Resolver:     resolver,
+		Enricher:     enricher,
+		CookieSecure: cookieSecure,
+	})
+	httpSrv := &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		log.Printf("onshelf %s listening on %s (data: %s, enrichment: %v)", version.Version, addr, dataDir, resolver.Enabled())
+		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("listen: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = httpSrv.Shutdown(shutdownCtx)
+}
+
+func runCheck(args []string) {
+	fs := flag.NewFlagSet("check", flag.ExitOnError)
+	userEmail := fs.String("user", "", "user email for personal reading status")
+	_ = fs.Parse(args)
+	if fs.NArg() == 0 {
+		log.Fatal("usage: onshelf check [--user email] <isbn-or-title>")
+	}
+	_, authStore, libStore, resolver, closeDB := openStores()
+	defer closeDB()
+
+	ctx := context.Background()
+	userID := ""
+	if *userEmail != "" {
+		users, _ := authStore.ListUsers(ctx)
+		for _, u := range users {
+			if u.Email == *userEmail {
+				userID = u.ID
+				break
+			}
+		}
+	} else {
+		users, _ := authStore.ListUsers(ctx)
+		if len(users) > 0 {
+			userID = users[0].ID
+		}
+	}
+	res, err := libStore.CheckBook(ctx, userID, fs.Arg(0), resolver)
+	if err != nil {
+		log.Fatal(err)
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(res)
+}
+
+func runImport(args []string) {
+	if len(args) < 1 || args[0] != "storygraph" {
+		log.Fatal("usage: onshelf import storygraph --user <email> <file.csv>")
+	}
+	fs := flag.NewFlagSet("import storygraph", flag.ExitOnError)
+	userEmail := fs.String("user", "", "target user email")
+	_ = fs.Parse(args[1:])
+	if *userEmail == "" || fs.NArg() < 1 {
+		log.Fatal("usage: onshelf import storygraph --user <email> <file.csv>")
+	}
+	_, authStore, libStore, _, closeDB := openStores()
+	defer closeDB()
+
+	ctx := context.Background()
+	users, err := authStore.ListUsers(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	var userID string
+	for _, u := range users {
+		if u.Email == *userEmail {
+			userID = u.ID
+			break
+		}
+	}
+	if userID == "" {
+		log.Fatalf("user %q not found", *userEmail)
+	}
+	f, err := os.Open(fs.Arg(0))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer f.Close()
+
+	sum, err := importer.ImportStoryGraphCSV(ctx, libStore, userID, f)
+	if err != nil {
+		log.Fatal(err)
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(sum)
+}
+
+func runUser(args []string) {
+	if len(args) < 1 || args[0] != "create" {
+		log.Fatal("usage: onshelf user create --email <email> --name <name> --password <pass> [--role admin|member]")
+	}
+	fs := flag.NewFlagSet("user create", flag.ExitOnError)
+	email := fs.String("email", "", "user email")
+	name := fs.String("name", "", "display name")
+	password := fs.String("password", "", "password (min 8 chars)")
+	role := fs.String("role", "member", "admin or member")
+	_ = fs.Parse(args[1:])
+	_, authStore, _, _, closeDB := openStores()
+	defer closeDB()
+
+	u, err := authStore.CreateUser(context.Background(), *email, *name, *password, *role)
+	if err != nil {
+		log.Fatal(err)
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(u)
+}

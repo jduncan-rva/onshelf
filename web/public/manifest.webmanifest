@@ -1,0 +1,17 @@
+{
+  "name": "OnShelf",
+  "short_name": "OnShelf",
+  "description": "Self-hosted home library and reading essentials tracker",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F7F5EE",
+  "theme_color": "#1D5441",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
