@@ -2,7 +2,12 @@ package api
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -21,11 +26,19 @@ import (
 const (
 	testAliceSecret     = "abs_secret_alice_token_never_echo"
 	testRawUpstreamLeak = "UPSTREAM_RAW_ERROR_SECRET_PAYLOAD"
+	// testAliceReplacementToken is accepted by the mock upstream after Alice re-saves her token.
+	testAliceReplacementToken = "abs_secret_alice_replacement_never_echo"
+	// testBobABSToken is Bob's Audiobookshelf token; the mock accepts it alongside Alice's.
+	testBobABSToken = "abs_secret_bob_token_never_echo"
 )
 
 type apiTestHarness struct {
 	t   *testing.T
 	srv *Server
+	db  *sql.DB
+	// aliceID and bobID identify the two fixture users created by setupEnabledAPIHarness.
+	aliceID string
+	bobID   string
 }
 
 func (h *apiTestHarness) doRaw(method, path, rawBody, bearer string) *httptest.ResponseRecorder {
@@ -53,12 +66,44 @@ func (h *apiTestHarness) doJSON(method, path string, body any, bearer string) *h
 	return h.doRaw(method, path, string(raw), bearer)
 }
 
-func (h *apiTestHarness) assertNoLeak(rec *httptest.ResponseRecorder) {
+// assertNoLeak fails if the response body echoes a known secret or any of the extra needles (e.g. ciphertext).
+func (h *apiTestHarness) assertNoLeak(rec *httptest.ResponseRecorder, extra ...string) {
 	h.t.Helper()
 	body := rec.Body.String()
-	if strings.Contains(body, testAliceSecret) || strings.Contains(body, testRawUpstreamLeak) {
-		h.t.Fatalf("response leaked secret content (status=%d): %s", rec.Code, body)
+	needles := append([]string{testAliceSecret, testAliceReplacementToken, testBobABSToken, testRawUpstreamLeak}, extra...)
+	for _, n := range needles {
+		if strings.Contains(body, n) {
+			h.t.Fatalf("response leaked secret content (status=%d): %s", rec.Code, body)
+		}
 	}
+}
+
+// connRow is the stored Audiobookshelf connection state for one user, read directly from SQL.
+type connRow struct {
+	ServerURL  string
+	Blob       []byte
+	LastSyncAt sql.NullString
+	LastError  string
+}
+
+func (h *apiTestHarness) connRow(userID string) connRow {
+	h.t.Helper()
+	var r connRow
+	err := h.db.QueryRow(`SELECT server_url, encrypted_token, last_sync_at, last_error
+		FROM audiobookshelf_connections WHERE user_id = ?`, userID).Scan(&r.ServerURL, &r.Blob, &r.LastSyncAt, &r.LastError)
+	if err != nil {
+		h.t.Fatalf("read connection row for %s: %v", userID, err)
+	}
+	return r
+}
+
+func (h *apiTestHarness) countAudiobookRuns(userID string) int {
+	h.t.Helper()
+	var n int
+	if err := h.db.QueryRow(`SELECT COUNT(1) FROM read_runs WHERE user_id = ? AND source = 'audiobookshelf'`, userID).Scan(&n); err != nil {
+		h.t.Fatalf("count audiobook runs for %s: %v", userID, err)
+	}
+	return n
 }
 
 func createUserAndToken(t *testing.T, authStore *auth.Store, email, name, role string, first bool) (*auth.User, string) {
@@ -199,12 +244,20 @@ func (m *mockAPIABS) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		<-m.releaseSync
 	}
-	if r.Header.Get("Authorization") != "Bearer "+testAliceSecret {
+	if !isAcceptedABSToken(r.Header.Get("Authorization")) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(testRawUpstreamLeak))
 		return
 	}
 	m.serveOK(w, r.URL.Path)
+}
+
+func isAcceptedABSToken(authHeader string) bool {
+	switch authHeader {
+	case "Bearer " + testAliceSecret, "Bearer " + testAliceReplacementToken, "Bearer " + testBobABSToken:
+		return true
+	}
+	return false
 }
 
 func (m *mockAPIABS) serveOK(w http.ResponseWriter, path string) {
@@ -229,8 +282,8 @@ func setupEnabledAPIHarness(t *testing.T) (*apiTestHarness, *mockAPIABS, string,
 
 	authStore := auth.NewStore(conn)
 	libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
-	_, aliceKey := createUserAndToken(t, authStore, "alice@example.test", "Alice", "member", true)
-	_, bobKey := createUserAndToken(t, authStore, "bob@example.test", "Bob", "member", false)
+	alice, aliceKey := createUserAndToken(t, authStore, "alice@example.test", "Alice", "member", true)
+	bob, bobKey := createUserAndToken(t, authStore, "bob@example.test", "Bob", "member", false)
 
 	mock := startMockAPIABS(t)
 	svc, err := audiobookshelf.NewService(audiobookshelf.Config{
@@ -241,7 +294,7 @@ func setupEnabledAPIHarness(t *testing.T) (*apiTestHarness, *mockAPIABS, string,
 	}
 	t.Cleanup(svc.Stop)
 
-	h := &apiTestHarness{t: t, srv: NewServer(Config{
+	h := &apiTestHarness{t: t, db: conn, aliceID: alice.ID, bobID: bob.ID, srv: NewServer(Config{
 		Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: svc,
 	})}
 	return h, mock, aliceKey, bobKey
@@ -411,5 +464,115 @@ func assertBusyAndUpstream502(t *testing.T, h *apiTestHarness, mock *mockAPIABS,
 	_ = json.Unmarshal(stRec.Body.Bytes(), &st)
 	if st.LastSyncAt == nil || !strings.Contains(st.LastError, "HTTP 500") {
 		t.Fatalf("expected retained last_sync_at and HTTP 500 last_error, got %+v", st)
+	}
+}
+
+func TestAudiobookshelfAPICorruptedCredentialRecovery(t *testing.T) {
+	t.Parallel()
+	h, mock, aliceKey, bobKey := setupEnabledAPIHarness(t)
+
+	for _, who := range []struct{ key, token string }{{aliceKey, testAliceSecret}, {bobKey, testBobABSToken}} {
+		if r := h.doJSON("PUT", "/api/v1/audiobookshelf", map[string]string{
+			"server_url": mock.srv.URL, "token": who.token,
+		}, who.key); r.Code != http.StatusOK {
+			t.Fatalf("PUT = %d: %s", r.Code, r.Body.String())
+		}
+	}
+	if r := h.doJSON("POST", "/api/v1/audiobookshelf/sync", nil, aliceKey); r.Code != http.StatusOK {
+		t.Fatalf("alice initial sync = %d: %s", r.Code, r.Body.String())
+	}
+	if n := h.countAudiobookRuns(h.aliceID); n != 1 {
+		t.Fatalf("alice audiobook runs before corruption = %d, want 1", n)
+	}
+
+	// Corrupt only Alice's stored ciphertext; keep the original blob to prove it is never echoed.
+	aliceBefore := h.connRow(h.aliceID)
+	aliceBlobHex := hex.EncodeToString(aliceBefore.Blob)
+	aliceBlobB64 := base64.StdEncoding.EncodeToString(aliceBefore.Blob)
+	bobBefore := h.connRow(h.bobID)
+	if _, err := h.db.Exec(`UPDATE audiobookshelf_connections SET encrypted_token = X'010203' WHERE user_id = ?`, h.aliceID); err != nil {
+		t.Fatalf("corrupt alice ciphertext: %v", err)
+	}
+
+	for _, ep := range []string{"/api/v1/audiobookshelf/test", "/api/v1/audiobookshelf/sync"} {
+		r := h.doJSON("POST", ep, nil, aliceKey)
+		if r.Code != http.StatusBadGateway {
+			t.Fatalf("corrupt alice POST %s = %d, want 502: %s", ep, r.Code, r.Body.String())
+		}
+		if !strings.Contains(r.Body.String(), "save a new token") {
+			t.Fatalf("corrupt alice POST %s missing re-save guidance: %s", ep, r.Body.String())
+		}
+		h.assertNoLeak(r, aliceBlobHex, aliceBlobB64)
+	}
+	if got := h.connRow(h.bobID); string(got.Blob) != string(bobBefore.Blob) || got.ServerURL != bobBefore.ServerURL || got.LastError != bobBefore.LastError {
+		t.Fatalf("bob credential state changed during alice failures: before=%+v after=%+v", bobBefore, got)
+	}
+
+	// Alice re-saves a valid token: the old corrupted row is replaced and sync status is reset.
+	putRec := h.doJSON("PUT", "/api/v1/audiobookshelf", map[string]string{
+		"server_url": mock.srv.URL, "token": testAliceReplacementToken,
+	}, aliceKey)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("replacement PUT = %d: %s", putRec.Code, putRec.Body.String())
+	}
+	h.assertNoLeak(putRec, aliceBlobHex, aliceBlobB64)
+	var putSt audiobookshelf.Status
+	_ = json.Unmarshal(putRec.Body.Bytes(), &putSt)
+	if !putSt.Linked || putSt.LastSyncAt != nil || putSt.LastError != "" {
+		t.Fatalf("replacement PUT should reset sync status, got %+v", putSt)
+	}
+
+	if r := h.doJSON("POST", "/api/v1/audiobookshelf/test", nil, aliceKey); r.Code != http.StatusNoContent {
+		t.Fatalf("alice test after re-save = %d: %s", r.Code, r.Body.String())
+	}
+	syncRec := h.doJSON("POST", "/api/v1/audiobookshelf/sync", nil, aliceKey)
+	if syncRec.Code != http.StatusOK {
+		t.Fatalf("alice sync after re-save = %d: %s", syncRec.Code, syncRec.Body.String())
+	}
+	h.assertNoLeak(syncRec, testAliceReplacementToken)
+	var syncSt audiobookshelf.Status
+	_ = json.Unmarshal(syncRec.Body.Bytes(), &syncSt)
+	if syncSt.LastSyncAt == nil || syncSt.LastError != "" {
+		t.Fatalf("alice sync status after re-save = %+v", syncSt)
+	}
+	if n := h.countAudiobookRuns(h.aliceID); n != 1 {
+		t.Fatalf("alice audiobook runs after re-save = %d, want 1 (history retained, no duplicates)", n)
+	}
+	if n := h.countAudiobookRuns(h.bobID); n != 0 {
+		t.Fatalf("bob audiobook runs before his own sync = %d, want 0", n)
+	}
+	if r := h.doJSON("GET", "/api/v1/works?filter=read", nil, aliceKey); !strings.Contains(r.Body.String(), `"total":1`) {
+		t.Fatalf("alice read works after re-save = %s", r.Body.String())
+	}
+
+	// Bob's connector stays functional and its stored credential is never rewritten by Alice's recovery.
+	if got := h.connRow(h.bobID); string(got.Blob) != string(bobBefore.Blob) || got.ServerURL != bobBefore.ServerURL {
+		t.Fatalf("bob credential rewritten by alice recovery: before=%+v after=%+v", bobBefore, got)
+	}
+	if r := h.doJSON("POST", "/api/v1/audiobookshelf/test", nil, bobKey); r.Code != http.StatusNoContent {
+		t.Fatalf("bob test = %d: %s", r.Code, r.Body.String())
+	}
+	if r := h.doJSON("POST", "/api/v1/audiobookshelf/sync", nil, bobKey); r.Code != http.StatusOK {
+		t.Fatalf("bob sync = %d: %s", r.Code, r.Body.String())
+	}
+	if n := h.countAudiobookRuns(h.bobID); n != 1 {
+		t.Fatalf("bob audiobook runs after his sync = %d, want 1", n)
+	}
+	if n := h.countAudiobookRuns(h.aliceID); n != 1 {
+		t.Fatalf("alice audiobook runs changed by bob's sync = %d, want 1", n)
+	}
+}
+
+func TestAudiobookshelfWriteErrDeadlineExceeded(t *testing.T) {
+	t.Parallel()
+	for name, err := range map[string]error{
+		"direct":  context.DeadlineExceeded,
+		"wrapped": fmt.Errorf("fetch item: %w", context.DeadlineExceeded),
+	} {
+		rec := httptest.NewRecorder()
+		writeAudiobookshelfErr(rec, err)
+		if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "audiobookshelf request timed out") {
+			t.Fatalf("%s DeadlineExceeded = %d: %s, want 502 timeout", name, rec.Code, rec.Body.String())
+		}
 	}
 }
