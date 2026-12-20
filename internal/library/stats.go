@@ -9,6 +9,9 @@ import (
 	"strings"
 )
 
+// Dated aggregates include only runs with a recognizable year and month.
+const statsDated = `substr(r.finished_at, 1, 7) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]' AND substr(r.finished_at, 6, 2) BETWEEN '01' AND '12'`
+
 const statsPages = `COALESCE(r.pages_read, (SELECT e.page_count FROM editions e WHERE e.work_id = r.work_id AND e.page_count IS NOT NULL LIMIT 1), 0)`
 
 func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse, error) {
@@ -36,7 +39,7 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 }
 
 func (s *Store) statsMonthlyFinished(ctx context.Context, userID string, resp *StatsResponse) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT substr(r.finished_at, 1, 7), COUNT(1), SUM(`+statsPages+`) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' AND substr(r.finished_at, 1, 4) = ? GROUP BY 1`, userID, resp.Year)
+	rows, err := s.db.QueryContext(ctx, `SELECT substr(r.finished_at, 1, 7), COUNT(1), SUM(`+statsPages+`) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' AND substr(r.finished_at, 1, 4) = ? AND `+statsDated+` GROUP BY 1`, userID, resp.Year)
 	if err != nil {
 		return err
 	}
@@ -75,7 +78,7 @@ func (s *Store) statsMonthlyAdded(ctx context.Context, userID string, resp *Stat
 	return rows.Err()
 }
 func (s *Store) statsYearly(ctx context.Context, userID string, resp *StatsResponse) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT substr(r.finished_at, 1, 4), COUNT(1), SUM(`+statsPages+`) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' AND length(r.finished_at) >= 4 GROUP BY 1 ORDER BY 1`, userID)
+	rows, err := s.db.QueryContext(ctx, `SELECT substr(r.finished_at, 1, 4), COUNT(1), SUM(`+statsPages+`) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' AND `+statsDated+` GROUP BY 1 ORDER BY 1`, userID)
 	if err != nil {
 		return err
 	}

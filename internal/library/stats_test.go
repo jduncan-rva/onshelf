@@ -40,7 +40,7 @@ func TestStatsMetricsAndIsolation(t *testing.T) {
 	for _, run := range []struct {
 		user, date string
 		pages      *int
-	}{{user.ID, "2026-01-03", nil}, {user.ID, "2026-02-04", &pages}, {other.ID, "2026-03-01", &pages}} {
+	}{{user.ID, "2026-01-03", nil}, {user.ID, "2026-02-04", &pages}, {user.ID, "2026", &pages}, {other.ID, "2026-03-01", &pages}} {
 		if _, err := store.AddReadRun(ctx, run.user, work.ID, ReadRunInput{Status: "finished", FinishedAt: run.date, PagesRead: run.pages}); err != nil {
 			t.Fatal(err)
 		}
@@ -57,7 +57,7 @@ func TestStatsMetricsAndIsolation(t *testing.T) {
 	if books != 2 || totalPages != 246 || stats.Summary.ReadThisYear != books || stats.Summary.PagesThisYear != totalPages || len(stats.BooksByYear) != 1 || stats.BooksByYear[0].Books != books || stats.BooksByYear[0].Pages != totalPages {
 		t.Fatalf("inconsistent totals: %+v months=%+v years=%+v", stats.Summary, stats.BooksByMonth, stats.BooksByYear)
 	}
-	if len(stats.RecentRuns) != 2 || stats.RecentRuns[0].Authors != "First, Second" {
+	if stats.Summary.ReadRunsTotal != 3 || len(stats.RecentRuns) != 3 || stats.RecentRuns[0].Authors != "First, Second" {
 		t.Fatalf("recent runs: %+v", stats.RecentRuns)
 	}
 	if stats.Summary.AverageRating == nil || *stats.Summary.AverageRating != rating || stats.RatingDistribution[0].Count != 0 || stats.RatingDistribution[7].Count != 1 {
