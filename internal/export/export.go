@@ -52,45 +52,8 @@ func StoryGraphCSV(ctx context.Context, store *library.Store, userID string, w i
 }
 
 func csvRow(d library.WorkDetail) []string {
-	var authors, contributors []string
-	for _, a := range d.Authors {
-		if a.Role == "" || a.Role == "author" {
-			authors = append(authors, a.Name)
-		} else {
-			contributors = append(contributors, a.Name)
-		}
-	}
-	format := ""
-	if len(d.ReadRuns) > 0 { // newest first
-		format = d.ReadRuns[0].Format
-	} else if len(d.Editions) > 0 {
-		format = d.Editions[0].Format
-	}
-	if format == "unknown" {
-		format = ""
-	}
-
-	// Runs are newest first; Dates Read reads oldest first.
-	var dates []string
-	lastRead, finished := "", 0
-	for i := len(d.ReadRuns) - 1; i >= 0; i-- {
-		r := d.ReadRuns[i]
-		switch {
-		case r.StartedAt != "" && r.FinishedAt != "":
-			dates = append(dates, csvDate(r.StartedAt)+"-"+csvDate(r.FinishedAt))
-		case r.StartedAt != "":
-			dates = append(dates, csvDate(r.StartedAt))
-		case r.FinishedAt != "":
-			dates = append(dates, csvDate(r.FinishedAt))
-		}
-		if r.Status == "finished" {
-			finished++
-		}
-		if r.FinishedAt > lastRead {
-			lastRead = r.FinishedAt
-		}
-	}
-
+	authors, contributors := splitAuthors(d.Authors)
+	dates, lastRead, finished := summarizeRuns(d.ReadRuns)
 	rating := ""
 	if d.UserBook.Rating != nil {
 		rating = strconv.FormatFloat(*d.UserBook.Rating, 'f', -1, 64)
@@ -101,10 +64,64 @@ func csvRow(d library.WorkDetail) []string {
 	}
 	return []string{
 		d.Title, strings.Join(authors, ", "), strings.Join(contributors, ", "), d.PrimaryISBN,
-		format, statusNames[d.UserBook.Status], csvDate(d.UserBook.DateAdded),
+		exportFormat(d), statusNames[d.UserBook.Status], csvDate(d.UserBook.DateAdded),
 		csvDate(lastRead), strings.Join(dates, ", "), strconv.Itoa(finished),
 		strings.Join(d.UserBook.Moods, ", "), d.UserBook.Pace, "", "", "", "", "",
 		rating, d.UserBook.Review, "", "", strings.Join(d.UserBook.Tags, ", "), owned,
+	}
+}
+
+func splitAuthors(refs []library.AuthorRef) (authors, contributors []string) {
+	for _, a := range refs {
+		if a.Role == "" || a.Role == "author" {
+			authors = append(authors, a.Name)
+		} else {
+			contributors = append(contributors, a.Name)
+		}
+	}
+	return authors, contributors
+}
+
+// exportFormat is the caller's latest run format, else the first edition's.
+func exportFormat(d library.WorkDetail) string {
+	format := ""
+	if len(d.ReadRuns) > 0 { // newest first
+		format = d.ReadRuns[0].Format
+	} else if len(d.Editions) > 0 {
+		format = d.Editions[0].Format
+	}
+	if format == "unknown" {
+		return ""
+	}
+	return format
+}
+
+// summarizeRuns returns Dates Read entries (oldest first), the latest
+// finished date, and the finished-run count. Runs arrive newest first.
+func summarizeRuns(runs []library.ReadRun) (dates []string, lastRead string, finished int) {
+	for i := len(runs) - 1; i >= 0; i-- {
+		r := runs[i]
+		if d := runDates(r); d != "" {
+			dates = append(dates, d)
+		}
+		if r.Status == "finished" {
+			finished++
+		}
+		if r.FinishedAt > lastRead {
+			lastRead = r.FinishedAt
+		}
+	}
+	return dates, lastRead, finished
+}
+
+func runDates(r library.ReadRun) string {
+	switch {
+	case r.StartedAt != "" && r.FinishedAt != "":
+		return csvDate(r.StartedAt) + "-" + csvDate(r.FinishedAt)
+	case r.StartedAt != "":
+		return csvDate(r.StartedAt)
+	default:
+		return csvDate(r.FinishedAt)
 	}
 }
 
