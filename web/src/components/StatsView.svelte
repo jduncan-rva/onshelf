@@ -96,6 +96,12 @@
   );
   // Same-year data kept on screen while a refresh runs or after it failed is marked as last loaded.
   let lastLoaded = $derived(Boolean(current) && (loading || Boolean(loadError)));
+
+  // Align left-column cells with the page edge (cols 0, 2, 4 in 2-col mobile; col 0 in 5-col desktop).
+  function kpiCellClass(i: number): string {
+    const leftPad = i === 0 ? 'pl-0' : i % 2 === 0 ? 'pl-0 lg:pl-4' : 'pl-4';
+    return i === 4 ? `${leftPad} col-span-2 lg:col-span-1` : leftPad;
+  }
 </script>
 
 <div class="space-y-6">
@@ -126,10 +132,6 @@
 
   {#if current}
     {@const stats = current}
-    {#key stats.year}
-      <GoalsPanel {stats} year={stats.year} onChanged={load} />
-    {/key}
-
     <!-- KPI strip: one hairline-divided band -->
     <dl class="m-0 grid grid-cols-2 gap-px overflow-hidden border-y lg:grid-cols-5" style="border-color: var(--border); background-color: var(--border);">
       {#each [
@@ -139,7 +141,7 @@
         { label: 'Total read runs', value: String(stats.summary.read_runs_total), sub: `${stats.summary.read_works} unique works` },
         { label: 'Average rating', value: stats.summary.average_rating ? `★ ${stats.summary.average_rating.toFixed(2)}` : '—', sub: stats.summary.average_rating ? 'quarter-star scale' : 'no ratings yet' }
       ] as card, i}
-        <div class="py-4 pr-4 pl-4 first:pl-0 {i === 4 ? 'col-span-2 lg:col-span-1' : ''}" style="background-color: var(--bg);">
+        <div class="py-4 pr-4 {kpiCellClass(i)}" style="background-color: var(--bg);">
           <dt class="text-xs font-medium" style="color: var(--ink-muted);">{card.label}</dt>
           <dd class="m-0">
             <div class="font-mono-meta mt-1.5 text-2xl font-semibold tabular-nums" style="color: var(--ink);">{card.value}</div>
@@ -148,6 +150,10 @@
         </div>
       {/each}
     </dl>
+
+    {#key stats.year}
+      <GoalsPanel {stats} year={stats.year} onChanged={load} />
+    {/key}
 
     <!-- Completed audiobook durations (media length, not measured playback) -->
     <section class="border-t pt-5" style="border-color: var(--border);">
@@ -503,8 +509,8 @@
         <ul class="m-0 list-none p-0">
           {#each stats.recent_runs as rr (rr.run_id)}
             <li class="border-t first:border-t-0" style="border-color: var(--border);">
-              <button type="button" onclick={() => onSelectWork(rr.work_id)} aria-label="Open {rr.title}" class="flex min-h-11 w-full items-center gap-3 py-2.5 text-left hover:bg-[var(--panel)]">
-                <span class="w-9 shrink-0">
+              <button type="button" onclick={() => onSelectWork(rr.work_id)} class="flex min-h-11 w-full items-center gap-3 py-2.5 text-left hover:bg-[var(--panel)]">
+                <span class="w-9 shrink-0" aria-hidden="true">
                   <BookCover title={rr.title} author={rr.authors} coverUrl={rr.cover_url ?? ''} size="sm" />
                 </span>
                 <span class="min-w-0 flex-1">
@@ -522,15 +528,17 @@
       {/if}
     </section>
   {:else if loading && !loadError}
-    <div class="grid grid-cols-2 gap-4 lg:grid-cols-5" aria-busy="true">
+    <div aria-busy="true">
       <span class="sr-only" role="status">Loading stats…</span>
-      {#each Array(5) as _}
-        <div class="space-y-2 border-t pt-4" style="border-color: var(--border);">
-          <Skeleton class="h-3 w-24" />
-          <Skeleton class="h-7 w-16" />
-          <Skeleton class="h-3 w-28" />
-        </div>
-      {/each}
+      <div class="grid grid-cols-2 gap-px overflow-hidden border-y lg:grid-cols-5" style="border-color: var(--border); background-color: var(--border);">
+        {#each Array(5) as _, i}
+          <div class="py-4 pr-4 {kpiCellClass(i)}" style="background-color: var(--bg);">
+            <Skeleton class="h-4 w-24 max-w-full" />
+            <Skeleton class="mt-1.5 h-8 w-16 max-w-full" />
+            <Skeleton class="mt-0.5 h-4 w-28 max-w-full" />
+          </div>
+        {/each}
+      </div>
     </div>
   {/if}
 </div>
