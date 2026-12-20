@@ -89,7 +89,9 @@ func goodreadsRuns(dateRead, rawCount string) ([]parsedRun, error) {
 }
 
 func reconcileGoodreadsRuns(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, source string, in importRow, sum *Summary, report func(string, error)) {
-	if len(in.runs) == 0 {
+	// An invalid Read Count is reported by persistRow; a truncated in.runs must
+	// never be sent as a count snapshot that would prune existing runs.
+	if in.runsErr != nil || len(in.runs) == 0 {
 		return
 	}
 	requested := make([]library.ReadRunInput, 0, len(in.runs))
