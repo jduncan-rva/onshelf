@@ -185,11 +185,36 @@ export interface ReadingGoal {
   listening_hours?: number;
 }
 
+/** A label with a count, as returned by the stats API. */
+export interface LabelCount {
+  label: string;
+  count: number;
+}
+
+/** Label counts for the selected year and for all time. */
+export interface ScopedLabelCounts {
+  year: LabelCount[];
+  all_time: LabelCount[];
+}
+
+export interface FormatRating {
+  label: string;
+  average: number;
+  count: number;
+}
+
+export interface ScopedFormatRatings {
+  year: FormatRating[];
+  all_time: FormatRating[];
+}
+
 export interface StatsResponse {
   year: string;
+  available_years: string[];
   goal?: ReadingGoal;
   summary: {
     listening_seconds_this_year: number;
+    listening_seconds_total: number;
     total_works: number;
     owned_works: number;
     owned_copies: number;
@@ -204,10 +229,19 @@ export interface StatsResponse {
     total_authors: number;
     total_series: number;
   };
+  dnf_summary: {
+    year: number;
+    all_time: number;
+    current_works: number;
+  };
   books_by_month: { month: string; books: number; pages: number; added: number }[];
-  books_by_year: { year: string; books: number; pages: number }[];
+  books_by_year: { year: string; books: number; pages: number; listening_seconds: number }[];
+  length_distribution: ScopedLabelCounts;
+  genre_breakdown: ScopedLabelCounts;
+  tag_breakdown: ScopedLabelCounts;
   format_breakdown: { label: string; count: number }[];
   rating_distribution: { label: string; count: number }[];
+  rating_by_format: ScopedFormatRatings;
   recent_runs: {
     run_id: string;
     work_id: string;
@@ -240,4 +274,36 @@ export interface AudiobookshelfStatus {
   allowed_server_urls: string[];
   last_sync_at: string | null;
   last_error: string;
+}
+
+export interface OfflineWork {
+  id: string;
+  title: string;
+  authors: AuthorRef[];
+  series: SeriesRef[];
+  owned_copies: number;
+  user_status: 'none' | 'tbr' | 'reading' | 'read' | 'dnf';
+  isbn10s: string[];
+  isbn13s: string[];
+  verdict: CheckResult['verdict'];
+  headline: string;
+}
+
+/** GET /api/v1/offline-snapshot; times are Unix milliseconds. */
+export interface OfflineSnapshot {
+  user_id: string;
+  session_expires_at: number;
+  synced_at: number;
+  works: OfflineWork[];
+}
+
+export interface OfflineMatch {
+  query: string;
+  kind: 'isbn' | 'text';
+  matches: OfflineWork[];
+}
+
+export interface ShellStatus {
+  state: 'pending' | 'ready' | 'disabled' | 'unsupported' | 'failed';
+  detail: string;
 }

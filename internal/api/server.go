@@ -74,6 +74,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/users", s.requireAdmin(s.handleListUsers))
 	m.HandleFunc("POST /api/v1/users", s.requireAdmin(s.handleCreateUser))
 
+	m.HandleFunc("GET /api/v1/offline-snapshot", s.handleOfflineSnapshot)
 	m.HandleFunc("GET /api/v1/check", s.requireAuth(s.handleCheck))
 	m.HandleFunc("GET /api/v1/lookup", s.requireAuth(s.handleLookup))
 

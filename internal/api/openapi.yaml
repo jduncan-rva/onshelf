@@ -121,6 +121,46 @@ components:
           type: string
           minLength: 1
           description: Audiobookshelf personal API token (encrypted at rest, never echoed)
+    OfflineWork:
+      type: object
+      required: [id, title, authors, series, owned_copies, user_status, isbn10s, isbn13s, verdict, headline]
+      additionalProperties: false
+      properties:
+        id: { type: string }
+        title: { type: string }
+        authors:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              role: { type: string }
+        series:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              position: { type: number }
+              position_label: { type: string }
+        owned_copies: { type: integer, minimum: 0 }
+        user_status:
+          type: string
+          enum: [none, tbr, reading, read, dnf]
+        isbn10s:
+          type: array
+          items: { type: string }
+        isbn13s:
+          type: array
+          items: { type: string }
+        verdict:
+          type: string
+          enum: [owned_unread, owned_reading, owned_read, not_owned_tbr, not_owned_read, not_in_library]
+        headline: { type: string }
     BackupDocument:
       type: object
       required: [format, version, exported_at, user, works]
@@ -254,6 +294,48 @@ paths:
       summary: Create a household user (admin only)
       responses:
         "201": { description: User created }
+  /offline-snapshot:
+    get:
+      summary: Synchronize the browser's read-only bookstore cache
+      description: >-
+        Cookie-session bootstrap, not a Bearer API key or MCP operation.
+        Returns every work visible to the current user (household copies,
+        their user-book rows or read runs), all known edition ISBNs, and
+        their work-level verdict. No upstream lookup, other members' state,
+        or detailed personal data. A cached result may be stale; absence
+        cannot establish that an unknown edition is not owned.
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: Complete snapshot
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user_id, session_expires_at, synced_at, works]
+                additionalProperties: false
+                properties:
+                  user_id: { type: string }
+                  session_expires_at:
+                    type: integer
+                    format: int64
+                    description: Actual server session expiry in Unix milliseconds
+                  synced_at:
+                    type: integer
+                    format: int64
+                    description: Snapshot completion time in Unix milliseconds
+                  works:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/OfflineWork'
+        "401":
+          description: Absent, invalid, or expired cookie session
+        "500":
+          description: Snapshot unavailable; no partial result
   /check:
     get:
       summary: Bookstore verdict by ISBN or title/author
@@ -524,11 +606,83 @@ paths:
   /stats:
     get:
       summary: Time-series reading statistics and visible catalog totals for the caller
-      description: The summary includes listening_seconds_this_year. The caller’s private goal for the selected year is included as goal when set.
+      description: The caller’s private goal for the selected year is included as goal when set. Listening totals are completed audiobook media durations, not measured playback time. available_years lists the caller's own history years (finished or DNF dated runs and date-added years) plus the current and selected year, newest first; other members' history never contributes. books_by_year is the caller's all-years comparison series, ascending.
       parameters:
-        - { name: year, in: query, schema: { type: string } }
+        - { name: year, in: query, description: Four-digit calendar year; defaults to the current year when omitted., schema: { type: string, pattern: '^[0-9]{4}$' } }
       responses:
-        "200": { description: Stats payload }
+        "200":
+          description: Stats payload
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  year: { type: string }
+                  available_years: { type: array, items: { type: string, pattern: '^[0-9]{4}$' }, description: Distinct caller-scoped years sorted descending; never null. }
+                  dnf_summary:
+                    type: object
+                    description: The caller's private did-not-finish summary; all fields always present. year and all_time count logged read runs with status dnf, one per attempt (repeats count). year uses the finish month of dated runs in the selected calendar year; all_time includes undated and year-only runs. current_works is a snapshot of works whose current status is dnf, regardless of logged runs, and is not added to the run counts. Status changes alone do not log runs.
+                    required: [year, all_time, current_works]
+                    properties:
+                      year: { type: integer }
+                      all_time: { type: integer }
+                      current_works: { type: integer }
+                  summary:
+                    type: object
+                    properties:
+                      listening_seconds_this_year: { type: integer, description: Completed audiobook seconds in the selected calendar year with a valid month. }
+                      listening_seconds_total: { type: integer, description: All-time completed audiobook seconds including undated and year-only runs. }
+                  books_by_year:
+                    type: array
+                    description: The caller's all-years comparison series (dated finished runs only), ascending by year. Use it to compare totals across years.
+                    items:
+                      type: object
+                      properties:
+                        year: { type: string }
+                        books: { type: integer }
+                        pages: { type: integer }
+                        listening_seconds: { type: integer, description: Completed audiobook seconds in this calendar year with a valid month. }
+                  books_by_month: { type: array, items: { type: object } }
+                  format_breakdown: { type: array, items: { type: object } }
+                  rating_distribution: { type: array, items: { type: object } }
+                  length_distribution:
+                    type: object
+                    description: The caller's finished read runs bucketed by page count (run pages_read, else the work edition page_count; zero or missing counts as unknown). Each array always has these five entries in this order, with zero counts kept. Buckets are under_200 (<200 pages), 200_349, 350_499, 500_plus (>=500), and unknown. Rereads count per run. Other members' runs and unfinished runs never contribute.
+                    properties:
+                      year:
+                        type: array
+                        description: Finished runs with a valid finish month in the selected year only.
+                        minItems: 5
+                        maxItems: 5
+                        items: { type: object, properties: { label: { type: string, enum: ["under_200", "200_349", "350_499", "500_plus", "unknown"] }, count: { type: integer } } }
+                      all_time:
+                        type: array
+                        description: All finished runs including undated and year-only runs.
+                        minItems: 5
+                        maxItems: 5
+                        items: { type: object, properties: { label: { type: string, enum: ["under_200", "200_349", "350_499", "500_plus", "unknown"] }, count: { type: integer } } }
+                  genre_breakdown:
+                    type: object
+                    description: The caller's finished read runs counted per catalog genre (shared works.genres_json). A run with several genres counts once toward each distinct genre; runs without genres are not counted. Rereads count per run. Labels group case-insensitively on trimmed text; the shown label is the alphabetically smallest variant. Each array is sorted by count descending then label ascending, capped at the top 10, never null, possibly empty. Other members' runs and unfinished runs never contribute.
+                    properties:
+                      year: { type: array, description: Runs with a valid finish month in the selected year only., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
+                      all_time: { type: array, description: All finished runs including undated ones., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
+                  tag_breakdown:
+                    type: object
+                    description: Same counting, ordering, and scoping rules as genre_breakdown, but labels are the caller's own private tags (user_books.tags_json). Runs are attributed using the caller's current tags, so editing tags changes historical attribution. Other members' tags never contribute or appear.
+                    properties:
+                      year: { type: array, description: Runs with a valid finish month in the selected year only., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
+                      all_time: { type: array, description: All finished runs including undated ones., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
+                  rating_by_format:
+                    type: object
+                    description: Average rating per run format over the caller's finished runs. Each run is attributed using the caller's current rating of its work (editing a rating changes history); unrated works are excluded. Count is the number of distinct rated works with a finished run in that format, so rereads do not double-weight; average is the mean of those ratings rounded to 2 decimals. Empty formats are labelled unknown. Each array is sorted by count descending then label ascending, never null, possibly empty. Other members' runs and ratings never contribute.
+                    properties:
+                      year: { type: array, description: Runs with a valid finish month in the selected year only., items: { type: object, properties: { label: { type: string }, average: { type: number }, count: { type: integer } } } }
+                      all_time: { type: array, description: All finished runs including undated ones., items: { type: object, properties: { label: { type: string }, average: { type: number }, count: { type: integer } } } }
+                  recent_runs: { type: array, items: { type: object } }
+                  goal: { $ref: "#/components/schemas/ReadingGoal" }
+        "400": { description: Invalid year (must match ^[0-9]{4}$) }
+        "401": { description: Authentication required }
   /goals/{year}:
     parameters:
       - { name: year, in: path, required: true, schema: { type: string, pattern: '^[0-9]{4}$' } }
