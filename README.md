@@ -15,7 +15,7 @@ One static zero-CGO Go binary serves the JSON REST API, embedded Svelte 5 PWA, S
 - **Idempotent StoryGraph CSV Import:** Exact StoryGraph export headers, multi-range `Dates Read` split into separate `read_runs`, quarter-star ratings preserved, safe re-imports without duplicate copies or runs.
 - **Metadata & Cover Cache:** Open Library → Google Books → optional Hardcover (`read:catalog`) enrichment queue, local cover image caching, and manual field overrides.
 - **Quiet, Attractive Visual Views:** Cover Wall (including **Owned & Unread** physical TBR), Series gap strips (with decimal positions like `0.5` / `2.5`), Author directory, and Time-Series charts (zero gamification, zero social noise).
-- **REST + OpenAPI 3.1 & CLI:** Full API under `/api/v1/` with revocable Bearer API keys (`onshelf_...`), embedded spec at `/api/v1/openapi.yaml`, and `onshelf` CLI subcommands (`serve`, `check`, `import storygraph`, `user create`, `version`).
+- **REST + OpenAPI 3.1, MCP & CLI:** Full API under `/api/v1/` with revocable Bearer API keys (`onshelf_...`), embedded spec at `/api/v1/openapi.yaml`, a built-in MCP server at `/api/v1/mcp` for AI agents (six user-scoped tools), and `onshelf` CLI subcommands (`serve`, `check`, `import storygraph`, `user create`, `version`).
 - **Dual-theme Editorial Brand:** **Bookcloth Pine** & **Gilded Brass** on **Rag Paper** (Light) / **Midnight Cloth** (Dark), bundled variable fonts (`Figtree`, `Literata`, `JetBrains Mono`) — zero external font CDNs.
 
 ## Quickstart
@@ -30,15 +30,186 @@ make run
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `ONSHELF_ADDR` | `:8085` | HTTP listen address |
-| `ONSHELF_DATA_DIR` | `./data` | Directory holding `onshelf.db` and `covers/` |
+| `ONSHELF_DATA_DIR` | `./data` | Directory holding `onshelf.db`, `audiobookshelf.key`, and `covers/` |
+| `ONSHELF_AUDIOBOOKSHELF_URLS` | *(unset / disabled)* | Comma-separated allowlist of approved Audiobookshelf `http://` or `https://` base URLs (with optional reverse-proxy path prefix); empty disables outbound connector requests |
 | `ONSHELF_GOOGLE_BOOKS_KEY` | *(unset)* | Optional Google Books API key for fallback enrichment |
 | `ONSHELF_HARDCOVER_TOKEN` | *(unset)* | Optional Hardcover `read:catalog` token for series/edition enrichment |
 | `ONSHELF_DISABLE_ENRICHMENT` | `0` | Set to `1` to disable outbound background metadata lookups |
 | `ONSHELF_COOKIE_SECURE` | `0` | Set to `1` when served behind HTTPS |
 
+### Single Sign-On (optional)
+
+OnShelf can sign users in through **one** external OAuth2/OIDC provider using the authorization code flow with PKCE (S256). SSO is disabled unless `ONSHELF_SSO_*` variables are set; a partial, conflicting or invalid configuration stops `onshelf serve` at startup with an error. Local password login and API keys keep working either way.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ONSHELF_SSO_CLIENT_ID` | *(unset)* | OAuth2 client ID registered with the provider (required) |
+| `ONSHELF_SSO_CLIENT_SECRET` | *(unset)* | OAuth2 client secret (required) |
+| `ONSHELF_SSO_REDIRECT_URL` | *(unset)* | Absolute public URL of this server ending in `/api/v1/auth/sso/callback` (required); register exactly this value as the redirect URI at the provider |
+| `ONSHELF_SSO_ISSUER_URL` | *(unset)* | **Discovery mode:** HTTPS OIDC issuer; endpoints and signing keys come from `/.well-known/openid-configuration` |
+| `ONSHELF_SSO_AUTH_URL`, `ONSHELF_SSO_TOKEN_URL`, `ONSHELF_SSO_USERINFO_URL` | *(unset)* | **Explicit mode:** HTTPS authorization, token and UserInfo endpoints of a trusted plain OAuth2 provider (all three required) |
+| `ONSHELF_SSO_NAMESPACE` | *(unset)* | **Explicit mode:** stable name for this provider's identities (required). Changing it later orphans existing links |
+| `ONSHELF_SSO_SCOPES` | `openid profile email` | Space-separated scopes to request; discovery mode must include `openid` |
+| `ONSHELF_SSO_LABEL` | `SSO` | Optional display label for the sign-in button (trimmed, up to 64 characters, no control characters; setting it alone does not enable SSO) |
+| `ONSHELF_SSO_ALLOW_EMAIL_LINKING` | `0` | Set to `1` to let a first-time SSO identity sign in as the existing local account with the same verified email |
+| `ONSHELF_SSO_ALLOW_PROVISIONING` | `0` | Set to `1` to create a new member account for a first-time SSO identity with no matching local account |
+| `ONSHELF_SSO_TRUST_ADMIN_ROLE` | `0` | Set to `1` to create newly provisioned accounts as `admin` when the provider reports `role: admin` |
+
+Set either the issuer URL **or** the explicit endpoints plus namespace, never both. In discovery mode the identity namespace is the issuer URL exactly as configured.
+
+- **Provider trust and claims:** provider URLs must be HTTPS with a certificate trusted by the host; provider requests are time- and size-bounded and redirects are never followed. The identity is read server-side from the UserInfo endpoint and must contain a stable non-empty `sub`, a valid `email` with `email_verified: true` (JSON boolean), and a non-empty `name`. An optional `role` must be `admin` or `member`. In discovery mode the ID token's issuer, signature, audience, expiry and nonce are verified and its `sub` must equal the UserInfo `sub`. In explicit mode OnShelf trusts whatever the configured UserInfo endpoint returns for the exchanged access token.
+- **Local bootstrap:** the first admin account is always created locally (`/api/v1/auth/setup`). Until it exists, SSO cannot sign anyone in and `sso_enabled` in `GET /api/v1/auth/status` is `false` (`sso_label` is `""`).
+- **Account linking vs. provisioning:** with both `ALLOW_EMAIL_LINKING` and `ALLOW_PROVISIONING` set to `0` (the default), only identities that are already linked to an OnShelf user can sign in. Turn on `ONSHELF_SSO_ALLOW_EMAIL_LINKING=1` when household members already have local OnShelf accounts: on their first SSO sign-in, OnShelf matches their verified email to the existing local account and links them permanently (without changing their password, role or library data). Turn on `ONSHELF_SSO_ALLOW_PROVISIONING=1` when you want new household members who do not yet have an OnShelf account to get a passwordless `member` account automatically on first sign-in. Once linked, an identity is recognised by provider namespace + `sub` alone, so a later email change at the provider never moves it to a different account, and each local account can be linked to one SSO identity only.
+- **Endpoints and errors:** `GET /api/v1/auth/sso/start` redirects (`302`) the browser to the provider; `GET /api/v1/auth/sso/callback` finishes sign-in, sets the normal session cookie and redirects (`303`) to `/`. Browser-facing failures never render raw JSON or leak provider payloads, codes or tokens: every failure clears the attempt cookie, sets `Cache-Control: no-store`, creates no session, writes details to the server log only, and redirects (`303`) to `/?sso_error=<code>`. When `sso_enabled` is `true`, the sign-in screen shows a `Sign in with <ONSHELF_SSO_LABEL>` button (defaulting to `Sign in with SSO`) and translates `sso_error` codes into plain, actionable messages:
+  - `cancelled` — sign-in was cancelled or denied at the provider
+  - `expired` — sign-in attempt expired, was replayed, came from another browser or lacked a code
+  - `provider` — the provider request or OIDC discovery failed
+  - `rejected` — the provider did not return an acceptable verified identity (`sub`, verified `email`, `name`)
+  - `not_permitted` — linking/provisioning policy does not allow this account
+  - `setup_required` — initial local admin setup is not complete yet
+  - `disabled` — SSO is not configured
+  - `busy` — too many pending sign-in attempts in flight; try again shortly
+  - `failed` — unexpected internal error
+
+#### Provider examples
+
+Register the exact `ONSHELF_SSO_REDIRECT_URL` (`https://<your-onshelf-host>/api/v1/auth/sso/callback`) as an allowed redirect URI at the provider.
+
+**Sadie's OAuth server (explicit mode):**
+
+```bash
+ONSHELF_SSO_LABEL=Sadie
+ONSHELF_SSO_CLIENT_ID=your-client-id
+ONSHELF_SSO_CLIENT_SECRET=your-client-secret
+ONSHELF_SSO_REDIRECT_URL=https://onshelf.example.com/api/v1/auth/sso/callback
+ONSHELF_SSO_AUTH_URL=https://auth.example.com/oauth/authorize
+ONSHELF_SSO_TOKEN_URL=https://auth.example.com/oauth/token
+ONSHELF_SSO_USERINFO_URL=https://auth.example.com/oauth/userinfo
+ONSHELF_SSO_NAMESPACE=sadie
+ONSHELF_SSO_ALLOW_EMAIL_LINKING=1
+```
+
+**PocketID (OIDC discovery mode):**
+
+```bash
+ONSHELF_SSO_LABEL=PocketID
+ONSHELF_SSO_CLIENT_ID=your-client-id
+ONSHELF_SSO_CLIENT_SECRET=your-client-secret
+ONSHELF_SSO_REDIRECT_URL=https://onshelf.example.com/api/v1/auth/sso/callback
+ONSHELF_SSO_ISSUER_URL=https://id.example.com
+ONSHELF_SSO_ALLOW_EMAIL_LINKING=1
+```
+
+**Authentik (OIDC discovery mode):**
+
+Create an OAuth2/OpenID Provider in Authentik (Confidential client, with `https://onshelf.example.com/api/v1/auth/sso/callback` as the Redirect URI) and copy its OpenID Issuer URL (which includes the application slug and trailing slash):
+
+```bash
+ONSHELF_SSO_LABEL=Authentik
+ONSHELF_SSO_CLIENT_ID=your-client-id
+ONSHELF_SSO_CLIENT_SECRET=your-client-secret
+ONSHELF_SSO_REDIRECT_URL=https://onshelf.example.com/api/v1/auth/sso/callback
+ONSHELF_SSO_ISSUER_URL=https://auth.example.com/application/o/onshelf/
+ONSHELF_SSO_ALLOW_EMAIL_LINKING=1
+```
+
+## MCP Server
+
+OnShelf exposes a [Model Context Protocol](https://modelcontextprotocol.io) server on the same listener as the REST API:
+
+```
+POST http://<host>:8085/api/v1/mcp      # Streamable HTTP, stateless, JSON responses
+```
+
+**Authentication is a Bearer API key only.** Create a key under **Settings → API Keys** (or `POST /api/v1/api-keys` while signed in) and send it on every request as `Authorization: Bearer onshelf_...`. Session cookies are never accepted on this endpoint and there is no OAuth flow; requests without a valid key (including revoked keys) get `401` with a `WWW-Authenticate: Bearer` challenge. Every tool acts as the key's owner. Revoking the key in Settings cuts off access immediately.
+
+Settings also shows the endpoint URL and a copyable connection snippet next to your API keys.
+
+### Client setup
+
+Generic Streamable HTTP JSON (same snippet as Settings; works in Claude Code `.mcp.json`, Cursor, Sadie, and other clients that accept custom headers):
+
+```json
+{
+  "mcpServers": {
+    "onshelf": {
+      "type": "http",
+      "url": "https://onshelf.example.com/api/v1/mcp",
+      "headers": { "Authorization": "Bearer onshelf_your_key_here" }
+    }
+  }
+}
+```
+
+Claude Code CLI:
+
+```bash
+claude mcp add --transport http onshelf https://onshelf.example.com/api/v1/mcp --header "Authorization: Bearer onshelf_your_key_here"
+```
+
+Gemini CLI (`~/.gemini/settings.json`; Gemini uses `httpUrl` for Streamable HTTP):
+
+```json
+{
+  "mcpServers": {
+    "onshelf": {
+      "httpUrl": "https://onshelf.example.com/api/v1/mcp",
+      "headers": { "Authorization": "Bearer onshelf_your_key_here" }
+    }
+  }
+}
+```
+
+Or add it from the command line with `gemini mcp add --transport http onshelf https://onshelf.example.com/api/v1/mcp --header "Authorization: Bearer onshelf_your_key_here"`.
+
+Smoke test with `curl` (lists the six tools; a `200` JSON-RPC response confirms the key and endpoint work):
+
+```bash
+curl -sS -X POST https://onshelf.example.com/api/v1/mcp \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Authorization: Bearer onshelf_your_key_here" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+```
+
+The server is stateless: only `POST` is served (`GET`/`DELETE` return `405` after authentication), no `Mcp-Session-Id` is issued, and no SSE stream is kept open. Request bodies are capped at 2 MiB. Browser requests carrying a cross-origin `Origin`/`Sec-Fetch-Site` are rejected with `403`; native clients omit `Origin` and are unaffected. When a reverse proxy connects to OnShelf over loopback (`127.0.0.1`), have it forward a loopback `Host` header or listen on a non-loopback address, because the MCP SDK's DNS-rebinding guard rejects loopback connections with a non-loopback `Host`.
+
+| Tool | Arguments | Behavior |
+| --- | --- | --- |
+| `check_book` | `q` (required): ISBN-10/13 or title/author text | Bookstore verdict (owned / read / TBR) with matched work, your reading state, and compact household read/unread summaries — same lookup as `GET /api/v1/check`. |
+| `search_library` | optional `q`, `filter` (`all`, `owned`, `owned_unread`, `tbr`, `reading`, `read`, `dnf`), `author_id`, `series_id`, `shelf`, `tag`, `sort` (`updated`, `title`, `year`, `author`, `rating`, `finished`), `limit` (default 200, max 500), `offset` | Returns `{works, total}` like `GET /api/v1/works`. |
+| `get_work` | `work_id` (required) | Editions, household copies, and **your** reading state and read runs. Other members' activity is omitted. |
+| `set_reading_status` | `work_id`, `status` (`tbr`, `reading`, `read`, `dnf`) required; optional `rating` (0.25–5 in quarter steps), `review`, `private_notes` | Creates or updates your personal entry for an existing work; omitted optional fields keep their current values. |
+| `mark_copy_owned` | `work_id` (required); optional `edition_id`, `format` (default `paperback`), `quantity` (default 1), `shelf_location`, `lent_to`, `notes`, `acquired_at` | Adds a household copy owned by you. Additive: each call adds another copy record. |
+| `log_read_run` | `work_id` (required); optional `status` (`reading`, `finished`, `dnf`; default `finished`), `edition_id`, `format`, `started_at`, `finished_at`, `pages_read`, `duration_seconds` | Logs one of your read-throughs; `finished` also sets your status to `read`, `reading` sets it to `reading`. |
+
+Status, copy, and run tools only act on existing work IDs (from `check_book` or `search_library`); they never import new catalog works. Invalid arguments, unknown work IDs, and library failures come back as MCP tool errors (`isError: true`); unknown tools are JSON-RPC errors. No tool accepts a user ID, so a key can never read or change another member's notes, reviews, ratings, or runs.
+
+## Audiobookshelf Connector
+
+Each household member can link a personal Audiobookshelf account over the authenticated REST API:
+
+- `GET /api/v1/audiobookshelf` — inspect `{linked, server_url, allowed_server_urls, last_sync_at, last_error}`
+- `PUT /api/v1/audiobookshelf` — save `{"server_url": "...", "token": "..."}` (encrypted at rest, never echoed back; resets sync status when credentials change)
+- `POST /api/v1/audiobookshelf/test` — probe `GET /api/me` with no request body and without importing
+- `POST /api/v1/audiobookshelf/sync` — run an immediate sync pass with no request body
+- `DELETE /api/v1/audiobookshelf` — delete stored credentials while retaining already-imported works and audiobook `read_runs`
+
+### Trust Boundary & Networking
+
+Because the production Podman Quadlet runs with host networking (`Network=host`), outbound Audiobookshelf requests are disabled by default and permitted only to exact canonical base URLs listed in `ONSHELF_AUDIOBOOKSHELF_URLS` (including any reverse-proxy path prefix, e.g. `https://media.example.com/audiobookshelf`). Userinfo, query strings, fragments, and HTTP redirects are refused on every request. Plain `http://` is supported for trusted LAN / self-hosted instances, though `https://` is preferred whenever traffic crosses untrusted networks.
+
+### Encryption Key & Data Directory Protection
+
+Saved Audiobookshelf tokens are encrypted with AES-256-GCM (using the OnShelf `user_id` as associated data and a fresh random nonce per write) under a 32-byte key stored at `$ONSHELF_DATA_DIR/audiobookshelf.key` (`0600`). Restrict filesystem access to `$ONSHELF_DATA_DIR` and back up `audiobookshelf.key` separately from `onshelf.db` backups. If encrypted credentials exist in SQLite and `audiobookshelf.key` is missing or corrupt, OnShelf fails loudly on startup rather than silently regenerating a new key over saved credentials.
+
+### Polling Interval & Snapshot Semantics
+
+Linked accounts are polled on server startup and on a fixed **15-minute** interval (or on demand via `POST /api/v1/audiobookshelf/sync`). Sync reads Audiobookshelf's `GET /api/me` (`mediaProgress`) and `GET /api/items/{id}` endpoints, which expose a **current per-item listening snapshot** rather than multi-reread playback history. Podcast episodes, ebook-only items, and unstarted items are ignored; in-progress and finished audiobooks (even if hidden from continue-listening) match catalog works in order (`ISBN` → `ASIN` → normalized `Title + Author`) and idempotently update the caller's audiobook `read_runs` and reading status without creating physical household copies or deleting runs.
+
 ## Roadmap
 
-- **Phase 2:** OAuth2/OIDC client login (Sadie IdP via `/oauth/userinfo` + PocketID/Authentik/Authelia), built-in MCP server, and periodic Audiobookshelf sync feeding audiobook `read_runs`.
+- **Phase 2:** Audiobookshelf Settings UI controls *(OAuth2/OIDC sign-in UI, built-in MCP server, and periodic Audiobookshelf connector/API sync implemented — see sections above)*.
 - **Phase 3:** Thin Android companion app (CameraX + ML Kit barcode scanner + offline Room/SQLite bookstore cache).
 
 ## Verification

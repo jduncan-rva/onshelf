@@ -4,8 +4,8 @@
 
 Single static zero-CGO Go binary (`cmd/onshelf`) backed by embedded SQLite (`modernc.org/sqlite`, WAL + FTS5), local cover image storage (`<data_dir>/covers/`), and an embedded Svelte 5 + TypeScript + Tailwind CSS v4 PWA (`web/embed.go`).
 
-- **Phase 1 (Current):** Local accounts (`bcrypt` + HTTP-only sessions) + Bearer API keys (`onshelf_...`), 4-layer book model, Open Library / Google Books / optional Hardcover catalog enrichment, local cover cache, idempotent StoryGraph CSV import, Bookstore Check & browser barcode scanner, Series gaps, Author directory, Time-Series stats, REST + OpenAPI 3.1, CLI.
-- **Phase 2:** Generic OAuth2/OIDC client (connecting to Sadie's OAuth server via `/oauth/userinfo`, or PocketID/Authentik/Authelia), built-in MCP server, and periodic Audiobookshelf sync polling finished/in-progress audiobooks into `read_runs`.
+- **Phase 1 (Current):** Local accounts (`bcrypt` + HTTP-only sessions), optional OAuth2/OIDC SSO (Sadie's OAuth server via `/oauth/userinfo`, PocketID, Authentik; see §8), Bearer API keys (`onshelf_...`), 4-layer book model, Open Library / Google Books / optional Hardcover catalog enrichment, local cover cache, idempotent StoryGraph CSV import, Bookstore Check & browser barcode scanner, Series gaps, Author directory, Time-Series stats, REST + OpenAPI 3.1, built-in MCP server (`/api/v1/mcp`, see §7), CLI.
+- **Phase 2:** Periodic Audiobookshelf sync polling finished/in-progress audiobooks into `read_runs`.
 - **Phase 3:** Thin Android companion app (CameraX + ML Kit Barcode Scanning + offline Room/SQLite mirror of owned works and TBR).
 
 ## 2. 4-Layer Data Model
@@ -40,6 +40,28 @@ Matches exact StoryGraph headers (`Title`, `Author`, `Contributors`, `ISBN/UID`,
 
 Served under `/api/v1/` with session cookie or `Authorization: Bearer onshelf_...` API key. Spec embedded and served at `GET /api/v1/openapi.yaml`.
 
-- Auth: `GET /auth/status`, `POST /auth/setup`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`, `GET/POST /api-keys`, `DELETE /api-keys/{id}`, `GET/POST /users` (admin).
+- Auth: `GET /auth/status`, `POST /auth/setup`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/sso/start`, `GET /auth/sso/callback`, `GET /auth/me`, `GET/POST /api-keys`, `DELETE /api-keys/{id}`, `GET/POST /users` (admin).
 - Books: `GET /check`, `GET /lookup`, `GET/POST /works`, `GET/PATCH/DELETE /works/{id}`, `POST /works/{id}/enrich`, `POST /works/{id}/copies`, `PATCH/DELETE /copies/{id}`, `PUT /works/{id}/user-state`, `POST /works/{id}/read-runs`, `PATCH/DELETE /read-runs/{id}`.
 - Browse & Data: `GET /authors`, `GET /series`, `GET /series/{id}`, `GET /stats`, `POST /import/storygraph`, `GET /covers/{work_id}`, `GET /health`, `GET /openapi.yaml`.
+
+## 7. MCP Server (Streamable HTTP)
+
+`POST /api/v1/mcp` serves the Model Context Protocol on the same listener and in the same binary as the REST API.
+
+- **Transport:** Stateless Streamable HTTP with JSON responses (no SSE streams, no `Mcp-Session-Id`). `GET` and `DELETE` return `405` after authentication. Request bodies are capped at 2 MiB.
+- **Cross-origin protection:** Requests carrying a cross-origin `Origin` / `Sec-Fetch-Site` are rejected with `403`. Native MCP clients omit `Origin` and are unaffected.
+- **Auth:** Bearer API key only (`Authorization: Bearer onshelf_...`). Session cookies are rejected, there is no OAuth flow, and missing, invalid, or revoked keys get `401` with `WWW-Authenticate: Bearer`. Revoking a key in Settings takes effect on the next request.
+- **Tools (6):** `check_book`, `search_library`, `get_work`, `set_reading_status`, `mark_copy_owned`, `log_read_run`. Each mirrors an existing REST operation and is documented in README.md.
+- **Privacy & household boundaries:** Tools run as the key's owner, and no tool accepts a user ID. Personal state (`user_books`, `read_runs`, ratings, reviews, private notes) is read and written only for the caller. `check_book` and `get_work` expose other members' activity only as minimal read/unread summaries, and `get_work` omits it entirely. `mark_copy_owned` adds household `copies` attributed to the caller and never edits other members' copies. Status, copy, and run tools only act on existing `works` (they never create catalog works).
+- **Errors:** Invalid arguments, unknown work IDs, and library failures are tool results with `isError: true`. Unknown tools are JSON-RPC errors.
+- **Parity with REST:** The MCP tools call the same library layer as the REST handlers, so verdicts, validation, and privacy rules match `GET /api/v1/check`, `GET /api/v1/works`, and the `/works/{id}` user-state and read-run routes.
+- **Discovery:** Settings → API Keys shows the endpoint URL and a copyable MCP connection snippet alongside key management and the OpenAPI 3.1 link (`GET /api/v1/openapi.yaml`).
+
+## 8. Authentication & Single Sign-On
+
+- **Local bootstrap first:** The initial `admin` account is always created locally via `POST /api/v1/auth/setup`. While zero users exist, `GET /api/v1/auth/status` reports `sso_enabled: false` and `sso_label: ""`, and SSO endpoints reject attempts (`setup_required`). Local password login and Bearer API keys remain active when SSO is enabled.
+- **Single optional provider:** Configured via `ONSHELF_SSO_*` in either OIDC discovery mode (`ONSHELF_SSO_ISSUER_URL`) or explicit HTTPS OAuth2 mode (`AUTH_URL`, `TOKEN_URL`, `USERINFO_URL`, `NAMESPACE`). Partial or conflicting config fails startup; provider HTTP calls enforce HTTPS, timeouts, response size limits, and no redirects.
+- **PKCE & browser binding:** `GET /api/v1/auth/sso/start` creates a single-use attempt (state, S256 PKCE verifier, OIDC nonce in discovery mode, 10-minute TTL, bounded in-memory store) bound to the browser with an HttpOnly `SameSite=Lax` `onshelf_sso` cookie. `GET /api/v1/auth/sso/callback` consumes the attempt once, exchanges the code, verifies the ID token (discovery mode), and reads `sub`, verified `email`, `name`, and optional `role` from UserInfo.
+- **Operator label:** `ONSHELF_SSO_LABEL` (trimmed, up to 64 characters, no control characters; defaults to `"SSO"`) is returned by `GET /api/v1/auth/status` as `sso_label` when `sso_enabled` is `true` (and `""` otherwise) for the auth screen's SSO button.
+- **Browser error redirects (`sso_error`):** Failures on `/auth/sso/start` and `/auth/sso/callback` never render JSON or expose provider payloads, codes, or tokens; they log details server-side, set `Cache-Control: no-store`, clear `onshelf_sso` on callback, create no session, and redirect (`303`) to `/?sso_error=<code>` with one of: `cancelled`, `expired`, `provider`, `rejected`, `not_permitted`, `setup_required`, `disabled`, `busy`, or `failed`.
+- **Linking & provisioning policy:** Linked identities match on `(provider_namespace, sub)` alone. By default (`ALLOW_EMAIL_LINKING=0`, `ALLOW_PROVISIONING=0`), only pre-linked identities can sign in. `ALLOW_EMAIL_LINKING=1` links a first-time identity to an existing account by verified email without altering its password, role, or data; `ALLOW_PROVISIONING=1` creates a passwordless `member` account (or `admin` only when `TRUST_ADMIN_ROLE=1` and the provider claims `role: admin`).

@@ -1,19 +1,23 @@
 <script lang="ts">
   import BrandMark from './BrandMark.svelte';
   import { api } from '../lib/api';
+  import { ssoErrorMessage } from '../lib/sso.mjs';
   import type { User } from '../lib/types';
 
   interface Props {
     needsSetup: boolean;
+    ssoEnabled: boolean;
+    ssoLabel: string;
+    ssoError: string;
     onSuccess: (user: User) => void;
   }
-  let { needsSetup, onSuccess }: Props = $props();
+  let { needsSetup, ssoEnabled, ssoLabel, ssoError, onSuccess }: Props = $props();
 
   let email = $state('');
   let displayName = $state('');
   let password = $state('');
   let busy = $state(false);
-  let error = $state('');
+  let error = $state(ssoError ? ssoErrorMessage(ssoError, ssoLabel) : '');
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
@@ -60,10 +64,27 @@
 
     {#if error}
       <div
+        role="alert"
         class="mb-4 rounded-lg border px-3.5 py-2.5 text-sm"
         style="background-color: var(--danger-soft); border-color: color-mix(in oklch, var(--danger) 35%, transparent); color: var(--danger);"
       >
         {error}
+      </div>
+    {/if}
+
+    {#if !needsSetup && ssoEnabled}
+      <a
+        href="/api/v1/auth/sso/start"
+        class="btn-secondary flex min-h-11 w-full items-center justify-center rounded-xl px-4 py-2.5 text-sm font-semibold"
+        style="background-color: var(--surface); border-color: var(--border-strong); color: var(--ink);"
+      >
+        Sign in with {ssoLabel}
+      </a>
+
+      <div class="my-5 flex items-center gap-3 text-xs uppercase tracking-wide" style="color: var(--ink-faint);">
+        <span class="h-px flex-1" style="background-color: var(--border);"></span>
+        or
+        <span class="h-px flex-1" style="background-color: var(--border);"></span>
       </div>
     {/if}
 
