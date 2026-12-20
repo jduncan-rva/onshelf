@@ -32,14 +32,15 @@ func TestStoryGraphImportIdempotent(t *testing.T) {
 
 	// Includes UTF-8 BOM, multi-range Dates Read, quarter-star rating, blank ISBN, and Owned? = Yes.
 	csvData := "\xEF\xBB\xBFTitle,Authors,Contributors,ISBN/UID,Format,Read Status,Date Added,Last Date Read,Dates Read,Read Count,Moods,Pace,Character- or Plot-Driven?,Strong Character Development?,Loveable Characters?,Diverse Characters?,Flawed Characters?,Star Rating,Review,Content Warnings,Content Warning Description,Tags,Owned?\n" +
-		"Dune,Frank Herbert,,9780441172719,hardcover,read,2024/01/02,2025/02/10,\"2024/01/05-2024/01/28, 2025/01/15-2025/02/10\",2,\"adventurous, reflective\",medium,,,,,,4.75,Masterpiece,,,sci-fi,Yes\n" +
-		"Piranesi,Susanna Clarke,,,paperback,to-read,2026/03/01,,,,\"mysterious\",slow,,,,,,,,,,\"favorites, fantasy\",Yes\n"
+		"Dune,\"Frank Herbert, Brian Herbert\",\"FRANK HERBERT, Illustrator\",9780441172719,hardcover,read,2024/01/02,2025/02/10,\"2024/01/05-2024/01/28, 2025/01/15-2025/02/10\",3,\"adventurous, reflective\",medium,,,,,,4.75,Masterpiece,,,sci-fi,Yes\n" +
+		"Piranesi,Susanna Clarke,,,paperback,to-read,2026/03/01,,,,\"mysterious\",slow,,,,,,,,,,\"favorites, fantasy\",Yes\n" +
+		"Undated,Writer,,,,read,,,,2,,,,,,,,,,,,,Yes\n"
 
 	first, err := ImportStoryGraphCSV(context.Background(), store, user.ID, strings.NewReader(csvData))
 	if err != nil {
 		t.Fatalf("first import: %v", err)
 	}
-	if first.WorksCreated != 2 || first.CopiesAdded != 2 || first.ReadRunsAdded != 2 {
+	if first.WorksCreated != 3 || first.CopiesAdded != 3 || first.ReadRunsAdded != 5 || len(first.Errors) != 0 {
 		t.Fatalf("unexpected first import summary: %+v", first)
 	}
 
@@ -48,17 +49,23 @@ func TestStoryGraphImportIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second import: %v", err)
 	}
-	if second.WorksCreated != 0 || second.WorksUpdated != 2 || second.CopiesAdded != 0 || second.ReadRunsAdded != 0 {
+	if second.WorksCreated != 0 || second.WorksUpdated != 3 || second.CopiesAdded != 0 || second.ReadRunsAdded != 0 {
 		t.Fatalf("re-import duplicated records: %+v", second)
 	}
 
 	works, total, err := store.ListWorks(context.Background(), user.ID, library.ListFilter{})
-	if err != nil || total != 2 || len(works) != 2 {
-		t.Fatalf("expected 2 works, got %d (err=%v)", total, err)
+	if err != nil || total != 3 || len(works) != 3 {
+		t.Fatalf("expected 3 works, got %d (err=%v)", total, err)
 	}
 	for _, w := range works {
+		if w.Title == "Undated" && w.ReadCount != 2 {
+			t.Fatalf("unexpected undated state: %+v", w)
+		}
 		if w.Title == "Dune" {
-			if w.UserRating == nil || *w.UserRating != 4.75 || w.ReadCount != 2 || !w.Owned {
+			if len(w.Authors) != 3 || w.Authors[0].Name != "Frank Herbert" || w.Authors[1].Name != "Brian Herbert" || w.Authors[2].Name != "Illustrator" {
+				t.Fatalf("unexpected authors: %+v", w.Authors)
+			}
+			if w.UserRating == nil || *w.UserRating != 4.75 || w.ReadCount != 3 || !w.Owned {
 				t.Fatalf("unexpected Dune state: %+v", w)
 			}
 		}
@@ -238,6 +245,29 @@ func TestParseDatesRead(t *testing.T) {
 	} {
 		if got := parseDatesRead(tc.dates, tc.last, tc.status); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("parse %q, %q, %q = %+v, want %+v", tc.dates, tc.last, tc.status, got, tc.want)
+		}
+	}
+}
+
+func TestInterpretReadCount(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status, count string
+		want          int
+	}{
+		{"read", "", 0}, {"read", "invalid", 0}, {"read", "-1", 0},
+		{"reading", "2", 0}, {"read", "2", 2},
+	} {
+		got := interpretStoryGraphRow(func(key string) string {
+			return map[string]string{"Title": "Book", "Read Status": tc.status, "Read Count": tc.count}[key]
+		})
+		if len(got.runs) != tc.want {
+			t.Errorf("status %q count %q: got %+v", tc.status, tc.count, got.runs)
+		}
+		for _, run := range got.runs {
+			if run.status != "finished" || run.started != "" || run.finished != "" {
+				t.Errorf("unexpected undated run: %+v", run)
+			}
 		}
 	}
 }

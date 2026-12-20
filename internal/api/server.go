@@ -296,7 +296,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(auth.SessionCookieName); err == nil && c.Value != "" {
-		_ = s.cfg.Auth.DeleteSession(r.Context(), c.Value)
+		if err := s.cfg.Auth.DeleteSession(r.Context(), c.Value); err != nil {
+			mapErr(w, err)
+			return
+		}
 	}
 	s.clearSessionCookie(w)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

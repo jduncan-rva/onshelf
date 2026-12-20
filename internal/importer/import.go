@@ -191,6 +191,10 @@ func addImportedRuns(ctx context.Context, store *library.Store, userID string, d
 	}
 	for _, rr := range in.runs {
 		sk := runSourceKey(detail.ID, rr)
+		if source == "storygraph" && rr.ordinal > 0 {
+			sum := sha256.Sum256([]byte(detail.ID + "||" + "|" + rr.status + "|" + strconv.Itoa(rr.ordinal)))
+			sk = hex.EncodeToString(sum[:12])
+		}
 		if existingKeys[sk] {
 			continue
 		}
