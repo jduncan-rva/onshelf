@@ -172,3 +172,28 @@ func TestCheckBookPaths(t *testing.T) {
 		t.Fatalf("text search: %+v %v", c, err)
 	}
 }
+
+func TestMissingSeriesPositionsBounded(t *testing.T) {
+	t.Parallel()
+	pos := func(v float64) *float64 { return &v }
+	entries := func(vals ...float64) []SeriesEntry {
+		out := make([]SeriesEntry, len(vals))
+		for i, v := range vals {
+			out[i] = SeriesEntry{Position: pos(v)}
+		}
+		return out
+	}
+
+	if got := missingSeriesPositions(entries(1, 3, 1e9)); !reflect.DeepEqual(got, []int{2}) {
+		t.Fatalf("missing {1, 3, 1e9} = %v, want [2]", got)
+	}
+	if got := missingSeriesPositions(entries(1, 2.5, 3)); !reflect.DeepEqual(got, []int{2}) {
+		t.Fatalf("missing {1, 2.5, 3} = %v, want [2]", got)
+	}
+	if got := missingSeriesPositions(entries(1, maxGapPosition+1, 3)); !reflect.DeepEqual(got, []int{2}) {
+		t.Fatalf("missing {1, %d, 3} = %v, want [2]", maxGapPosition+1, got)
+	}
+	if got := missingSeriesPositions(entries(1, maxGapPosition)); len(got) != maxGapPosition-2 {
+		t.Fatalf("len(missing {1, %d}) = %d, want %d", maxGapPosition, len(got), maxGapPosition-2)
+	}
+}

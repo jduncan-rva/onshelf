@@ -36,6 +36,17 @@ func insertCopyTx(ctx context.Context, tx *sql.Tx, userID, workID string, in Cop
 	editionID := strings.TrimSpace(in.EditionID)
 	var edNull sql.NullString
 	if editionID != "" {
+		var edWorkID string
+		err := tx.QueryRowContext(ctx, `SELECT work_id FROM editions WHERE id = ?`, editionID).Scan(&edWorkID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: edition %q not found", ErrInvalidInput, editionID)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("lookup edition: %w", err)
+		}
+		if edWorkID != workID {
+			return nil, fmt.Errorf("%w: edition %q does not belong to work %q", ErrInvalidInput, editionID, workID)
+		}
 		edNull = sql.NullString{String: editionID, Valid: true}
 	}
 	c := &Copy{
