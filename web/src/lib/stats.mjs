@@ -1,27 +1,69 @@
 /**
- * Pure bar math for the Stats view's multi-year comparison, shared by the Svelte UI and node unit tests.
+ * Stats view helpers: year discovery, multi-year comparison rows, and
+ * latest-request-only async handling. Shared by StatsView and node unit tests.
  */
 
-/** Minimum bar width (percent) for a non-zero value, so small years stay visible. */
-const MIN_BAR_PCT = 8;
+/** Server-discovered years plus the selected/current ones, deduplicated, newest first. */
+export function yearOptions(availableYears, ...extra) {
+  const set = new Set([...(availableYears ?? []), ...extra].filter(Boolean));
+  return [...set].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
+}
+
+/** One row per discoverable year (newest first); years without dated completions are zero rows. */
+export function yearComparisonRows(availableYears, booksByYear) {
+  const byYear = new Map((booksByYear ?? []).map((y) => [y.year, y]));
+  return yearOptions(availableYears, ...byYear.keys()).map((year) => {
+    const y = byYear.get(year);
+    return {
+      year,
+      books: y?.books ?? 0,
+      pages: y?.pages ?? 0,
+      listening_seconds: y?.listening_seconds ?? 0
+    };
+  });
+}
 
 /**
- * One row per entry of books_by_year, newest year first.
- * value is the raw metric in its natural unit (books, pages, or listening seconds); the caller formats it.
- * pct is 0..100 relative to the largest value; non-zero values never drop below MIN_BAR_PCT.
+ * Only the most recently begun request is "latest". begin() aborts the previous
+ * request; cancel() invalidates everything (component cleanup).
  */
-export function yearComparisonRows(booksByYear, metric, selectedYear) {
-  if (!Array.isArray(booksByYear) || booksByYear.length === 0) return [];
-  const field = metric === 'pages' ? 'pages' : metric === 'hours' ? 'listening_seconds' : 'books';
-  const max = Math.max(0, ...booksByYear.map((y) => y[field]));
-  return booksByYear
-    .map((y) => {
-      const value = y[field];
-      const pct = value > 0 && max > 0 ? Math.max(MIN_BAR_PCT, Math.round((value / max) * 100)) : 0;
-      return { year: y.year, value, pct, selected: y.year === selectedYear };
-    })
-    .sort((a, b) => b.year.localeCompare(a.year));
+export function createLatestRequest() {
+  let seq = 0;
+  let controller = null;
+  return {
+    begin() {
+      controller?.abort();
+      controller = new AbortController();
+      const id = ++seq;
+      return { signal: controller.signal, isLatest: () => id === seq };
+    },
+    cancel() {
+      seq++;
+      controller?.abort();
+      controller = null;
+    }
+  };
 }
+
+/**
+ * Runs fetcher(signal) as the latest request. Stale results/errors are ignored and
+ * never touch loading. Callbacks: onStart, onSuccess(data), onError(err), onSettled.
+ */
+export async function runLatest(latest, fetcher, { onStart, onSuccess, onError, onSettled }) {
+  const req = latest.begin();
+  onStart?.();
+  try {
+    const data = await fetcher(req.signal);
+    if (req.isLatest()) onSuccess?.(data);
+  } catch (err) {
+    if (req.isLatest()) onError?.(err);
+  } finally {
+    if (req.isLatest()) onSettled?.();
+  }
+}
+
+/** Minimum bar width (percent) for a non-zero value, so small counts stay visible. */
+const MIN_BAR_PCT = 8;
 
 const LENGTH_LABELS = {
   under_200: 'Under 200',
@@ -66,4 +108,20 @@ export function formatRatingRows(items) {
     count: i.count,
     pct: Math.min(100, Math.max(0, Math.round((i.average / 5) * 100)))
   }));
+}
+
+/**
+ * Present-day unread backlog comparison between owned-unread works and unowned TBR works.
+ * Returns both counts, their total, and integer percentage shares summing to 100 when total > 0 (0/0 when total is 0).
+ */
+export function backlogComparison(ownedUnread, unownedTbr) {
+  const owned = Math.max(0, Number.isFinite(ownedUnread) ? Math.trunc(ownedUnread) : 0);
+  const unowned = Math.max(0, Number.isFinite(unownedTbr) ? Math.trunc(unownedTbr) : 0);
+  const total = owned + unowned;
+  if (total === 0) {
+    return { ownedUnread: 0, unownedTbr: 0, total: 0, ownedPct: 0, unownedPct: 0 };
+  }
+  const ownedPct = Math.round((owned / total) * 100);
+  const unownedPct = 100 - ownedPct;
+  return { ownedUnread: owned, unownedTbr: unowned, total, ownedPct, unownedPct };
 }

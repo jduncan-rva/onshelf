@@ -1,7 +1,8 @@
 <script lang="ts">
+  import Skeleton from './Skeleton.svelte';
   import { api } from '../lib/api';
   import { formatBookCount, formatHours, formatRating, monthShortLabel } from '../lib/format.mjs';
-  import { formatRatingRows, labelCountRows, lengthDistributionRows, yearComparisonRows } from '../lib/stats.mjs';
+  import { backlogComparison, createLatestRequest, formatRatingRows, labelCountRows, lengthDistributionRows, runLatest, yearComparisonRows, yearOptions } from '../lib/stats.mjs';
   import type { StatsResponse } from '../lib/types';
   import GoalsPanel from './GoalsPanel.svelte';
 
@@ -11,16 +12,30 @@
   }
   let { refreshTick, onSelectWork }: Props = $props();
 
-  let year = $state(String(new Date().getFullYear()));
+  const currentYear = String(new Date().getFullYear());
+  let year = $state(currentYear);
   let stats = $state<StatsResponse | null>(null);
+  let loading = $state(false);
+  let loadError = $state<string | null>(null);
   let metric = $state<'books' | 'pages'>('books');
-  let yearMetric = $state<'books' | 'pages' | 'hours'>('books');
+  const latest = createLatestRequest();
   let lengthScope = $state<'year' | 'all_time'>('year');
   let labelScope = $state<'year' | 'all_time'>('year');
   let ratingScope = $state<'year' | 'all_time'>('year');
 
-  async function load() {
-    stats = await api<StatsResponse>(`/api/v1/stats?year=${encodeURIComponent(year)}`);
+  function load() {
+    const requested = year;
+    return runLatest(
+      latest,
+      (signal) =>
+        api<StatsResponse>(`/api/v1/stats?year=${encodeURIComponent(requested)}`, { signal }),
+      {
+        onStart: () => { loading = true; loadError = null; },
+        onSuccess: (data) => { stats = data; },
+        onError: (err) => { loadError = err instanceof Error ? err.message : String(err); },
+        onSettled: () => { loading = false; }
+      }
+    );
   }
 
   $effect(() => {
@@ -28,6 +43,12 @@
     void year;
     void load();
   });
+  $effect(() => () => latest.cancel());
+
+  // Never present a previous year's data as the newly selected year.
+  let current = $derived(stats && stats.year === year ? stats : null);
+  let options = $derived(yearOptions(stats?.available_years, currentYear, year));
+  let comparison = $derived(stats ? yearComparisonRows(stats.available_years, stats.books_by_year) : []);
 
   let maxMonth = $derived(
     stats
@@ -47,7 +68,6 @@
         })
       : []
   );
-  let yearRows = $derived(stats ? yearComparisonRows(stats.books_by_year, yearMetric, year) : []);
   let lengthRows = $derived(
     stats ? lengthDistributionRows(stats.length_distribution[lengthScope]) : []
   );
@@ -63,7 +83,9 @@
   let formatRatingRowsView = $derived(
     stats ? formatRatingRows(stats.rating_by_format[ratingScope]) : []
   );
-  let yearOptions = $derived(stats?.available_years ?? [year]);
+  let backlog = $derived(
+    stats ? backlogComparison(stats.summary.owned_unread, stats.summary.unowned_tbr) : null
+  );
   let maxRating = $derived(
     stats ? Math.max(1, ...stats.rating_distribution.map((r) => r.count)) : 1
   );
@@ -85,16 +107,26 @@
       <p class="mt-1 text-sm" style="color: var(--ink-muted);">Time-series history and shelf overview — zero streaks or gamification.</p>
     </div>
     <div class="flex items-center gap-2">
-      <select id="stats-year" name="year" aria-label="Stats year" bind:value={year} class="input-field font-mono-meta pl-3 pr-7 py-1.5 text-sm">
-        {#each yearOptions as yr}
+      <select id="stats-year" name="year" aria-label="Stats year" bind:value={year} class="input-field font-mono-meta min-h-11 pl-3 pr-7 py-1.5 text-sm">
+        {#each options as yr (yr)}
           <option value={yr}>{yr}</option>
         {/each}
       </select>
     </div>
   </header>
 
-  {#if stats}
-    <GoalsPanel {stats} {year} onChanged={load} />
+  {#if loadError}
+    <div role="alert" class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 text-sm" style="border-color: var(--border); background-color: var(--panel); color: var(--ink);">
+      <span>Couldn't load stats for {year}: {loadError}</span>
+      <button type="button" onclick={() => void load()} class="btn-secondary touch-target min-h-11 rounded-lg px-4 text-sm font-medium">Retry</button>
+    </div>
+  {/if}
+
+  {#if current}
+    {@const stats = current}
+    {#key stats.year}
+      <GoalsPanel {stats} year={stats.year} onChanged={load} />
+    {/key}
 
     <!-- Summary cards -->
     <div class="grid grid-cols-2 gap-4 lg:grid-cols-5">
@@ -105,7 +137,7 @@
         { label: 'Total read runs', value: stats.summary.read_runs_total, sub: `${stats.summary.read_works} unique works` },
         { label: 'Average rating', value: stats.summary.average_rating ? `★ ${stats.summary.average_rating.toFixed(2)}` : '—', sub: 'quarter-star scale' }
       ] as card}
-        <div class="rounded-2xl border p-4" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+        <div class="border-t pt-4" style="border-color: var(--border);">
           <div class="text-xs font-medium" style="color: var(--ink-muted);">{card.label}</div>
           <div class="font-mono-meta mt-1.5 text-2xl font-semibold" style="color: var(--ink);">{card.value}</div>
           <div class="mt-0.5 text-[11px]" style="color: var(--ink-faint);">{card.sub}</div>
@@ -114,7 +146,7 @@
     </div>
 
     <!-- Completed audiobook durations (media length, not measured playback) -->
-    <section class="rounded-2xl border p-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+    <section class="border-t pt-5" style="border-color: var(--border);">
       <div class="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
         <div class="max-w-prose">
           <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Completed audiobooks</h2>
@@ -136,7 +168,7 @@
     </section>
 
     <!-- DNF (Did not finish) summary -->
-    <section class="rounded-2xl border p-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+    <section class="border-t pt-5" style="border-color: var(--border);">
       <div class="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
         <div class="max-w-prose">
           <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Did not finish (DNF)</h2>
@@ -165,8 +197,73 @@
       </div>
     </section>
 
+    <!-- Unread backlog (present-day snapshot) -->
+    {#if backlog}
+      <section class="border-t pt-5" style="border-color: var(--border);">
+        <div class="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
+          <div class="max-w-prose">
+            <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Unread backlog</h2>
+            <p class="mt-1 text-xs" style="color: var(--ink-muted);">
+              Today's counts — not tied to {stats.year}. Ownership history isn't tracked, so this compares works you currently own unread with books marked TBR that you don't own.
+            </p>
+          </div>
+          <dl class="flex flex-wrap gap-x-8 gap-y-3">
+            <div>
+              <dt class="flex items-center gap-1.5 text-xs" style="color: var(--ink-muted);">
+                <span class="inline-block h-2 w-2 rounded-full" style="background-color: var(--pine);" aria-hidden="true"></span>
+                Owned &amp; unread
+              </dt>
+              <dd class="font-mono-meta mt-1 text-2xl font-semibold tabular-nums" style="color: var(--ink);">
+                {backlog.ownedUnread}
+                {#if backlog.total > 0}
+                  <span class="ml-1 text-xs font-normal" style="color: var(--ink-faint);">{backlog.ownedPct}%</span>
+                {/if}
+              </dd>
+            </div>
+            <div>
+              <dt class="flex items-center gap-1.5 text-xs" style="color: var(--ink-muted);">
+                <span class="inline-block h-2 w-2 rounded-full" style="background-color: var(--brass);" aria-hidden="true"></span>
+                Wanted, not owned (TBR)
+              </dt>
+              <dd class="font-mono-meta mt-1 text-2xl font-semibold tabular-nums" style="color: var(--ink);">
+                {backlog.unownedTbr}
+                {#if backlog.total > 0}
+                  <span class="ml-1 text-xs font-normal" style="color: var(--ink-faint);">{backlog.unownedPct}%</span>
+                {/if}
+              </dd>
+            </div>
+          </dl>
+        </div>
+        <div class="mt-4">
+          {#if backlog.total === 0}
+            <p class="text-xs" style="color: var(--ink-faint);">No owned unread books or unowned TBR items right now.</p>
+          {:else}
+            <div
+              class="flex h-2.5 w-full overflow-hidden rounded-full"
+              style="background-color: var(--panel);"
+              role="img"
+              aria-label="Owned & unread {backlog.ownedUnread} ({backlog.ownedPct}%), Wanted, not owned (TBR) {backlog.unownedTbr} ({backlog.unownedPct}%)"
+            >
+              {#if backlog.ownedUnread > 0}
+                <div
+                  class="h-full transition-all duration-200"
+                  style="width: {backlog.ownedPct}%; background-color: var(--pine);"
+                ></div>
+              {/if}
+              {#if backlog.unownedTbr > 0}
+                <div
+                  class="h-full transition-all duration-200"
+                  style="width: {backlog.unownedPct}%; background-color: var(--brass);"
+                ></div>
+              {/if}
+            </div>
+          {/if}
+        </div>
+      </section>
+    {/if}
+
     <!-- Monthly chart -->
-    <section class="rounded-2xl border p-6" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+    <section class="border-t pt-6" style="border-color: var(--border);">
       <div class="mb-5 flex items-center justify-between">
         <div>
           <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Finished by month · {stats.year}</h2>
@@ -176,13 +273,13 @@
           <button
             type="button"
             onclick={() => { metric = 'books'; }}
-            class="rounded-md px-2.5 py-1 text-xs font-medium"
+            class="touch-target rounded-md px-2.5 py-1 text-xs font-medium"
             style={metric === 'books' ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
           >Books</button>
           <button
             type="button"
             onclick={() => { metric = 'pages'; }}
-            class="rounded-md px-2.5 py-1 text-xs font-medium"
+            class="touch-target rounded-md px-2.5 py-1 text-xs font-medium"
             style={metric === 'pages' ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
           >Pages</button>
         </div>
@@ -203,7 +300,7 @@
     </section>
 
     <!-- Book lengths (finished reads with a known page count) -->
-    <section class="rounded-2xl border p-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+    <section class="border-t pt-5" style="border-color: var(--border);">
       <div class="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div class="max-w-prose">
           <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Book lengths</h2>
@@ -216,7 +313,7 @@
             <button
               type="button"
               onclick={() => { lengthScope = key as 'year' | 'all_time'; }}
-              class="rounded-md px-2.5 py-1 text-xs font-medium"
+              class="touch-target rounded-md px-2.5 py-1 text-xs font-medium"
               style={lengthScope === key ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
             >{label}</button>
           {/each}
@@ -243,7 +340,7 @@
     </section>
 
     <!-- Genres & tags (finished reads; tags are private to the caller) -->
-    <section class="rounded-2xl border p-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+    <section class="border-t pt-5" style="border-color: var(--border);">
       <div class="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div class="max-w-prose">
           <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Genres &amp; tags</h2>
@@ -256,7 +353,7 @@
             <button
               type="button"
               onclick={() => { labelScope = key as 'year' | 'all_time'; }}
-              class="rounded-md px-2.5 py-1 text-xs font-medium"
+              class="touch-target rounded-md px-2.5 py-1 text-xs font-medium"
               style={labelScope === key ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
             >{label}</button>
           {/each}
@@ -290,7 +387,7 @@
     </section>
 
     <!-- Ratings by format (rated works with a finished read in the format; ratings are private to you) -->
-    <section class="rounded-2xl border p-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+    <section class="border-t pt-5" style="border-color: var(--border);">
       <div class="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div class="max-w-prose">
           <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Ratings by format</h2>
@@ -303,7 +400,7 @@
             <button
               type="button"
               onclick={() => { ratingScope = key as 'year' | 'all_time'; }}
-              class="rounded-md px-2.5 py-1 text-xs font-medium"
+              class="touch-target rounded-md px-2.5 py-1 text-xs font-medium"
               style={ratingScope === key ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
             >{label}</button>
           {/each}
@@ -331,7 +428,7 @@
 
     <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
       <!-- Rating distribution -->
-      <section class="rounded-2xl border p-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+      <section class="border-t pt-5" style="border-color: var(--border);">
         <h2 class="font-serif-editorial mb-4 text-lg font-semibold" style="color: var(--ink);">Rating distribution</h2>
         <div class="grid h-36 grid-cols-9 items-end gap-2">
           {#each ratingBars as bar}
@@ -345,39 +442,34 @@
       </section>
 
       <!-- Yearly & Format summary -->
-      <section class="rounded-2xl border p-5 space-y-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+      <section class="border-t pt-5 space-y-5" style="border-color: var(--border);">
         <div>
-          <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-            <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Years compared</h2>
-            <div class="flex rounded-lg border p-0.5" style="border-color: var(--border); background-color: var(--panel);">
-              {#each [['books', 'Books'], ['pages', 'Pages'], ['hours', 'Hours']] as [key, label]}
-                <button
-                  type="button"
-                  onclick={() => { yearMetric = key as 'books' | 'pages' | 'hours'; }}
-                  class="rounded-md px-2.5 py-1 text-xs font-medium"
-                  style={yearMetric === key ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
-                >{label}</button>
-              {/each}
-            </div>
-          </div>
-          {#if yearRows.length === 0}
-            <p class="text-xs" style="color: var(--ink-faint);">No dated reads yet.</p>
+          <h2 class="font-serif-editorial mb-1 text-lg font-semibold" style="color: var(--ink);">By year</h2>
+          {#if comparison.length === 0}
+            <p class="text-xs" style="color: var(--ink-faint);">No dated reading history yet.</p>
           {:else}
-            <div class="space-y-2">
-              {#each yearRows as row}
-                <div class="font-mono-meta grid grid-cols-[3.5rem_1fr_auto] items-center gap-3 text-xs">
-                  <span class={row.selected ? 'font-semibold' : ''} style="color: {row.selected ? 'var(--ink)' : 'var(--ink-muted)'};">{row.year}</span>
-                  <div class="h-2.5 rounded-full" style="background-color: var(--panel);">
-                    <div
-                      class="h-full rounded-full transition-all duration-200"
-                      style="width: {row.pct}%; background-color: var(--pine); opacity: {row.selected ? 1 : 0.45};"
-                    ></div>
-                  </div>
-                  <span class="text-right tabular-nums" style="color: {row.selected ? 'var(--ink)' : 'var(--ink-muted)'};">
-                    {#if yearMetric === 'books'}{formatBookCount(row.value)}{:else if yearMetric === 'pages'}{row.value.toLocaleString()} pp.{:else}{formatHours(row.value)}{/if}
-                  </span>
-                </div>
-              {/each}
+            <p class="mb-2 text-xs" style="color: var(--ink-muted);">Completed runs with a known finish month. Year-only or undated history is not counted.</p>
+            <div class="overflow-x-auto">
+              <table class="w-full text-sm">
+                <thead>
+                  <tr class="text-left text-xs" style="color: var(--ink-muted);">
+                    <th scope="col" class="py-1.5 pr-3 font-medium">Year</th>
+                    <th scope="col" class="px-2 py-1.5 text-right font-medium">Books</th>
+                    <th scope="col" class="px-2 py-1.5 text-right font-medium">Pages</th>
+                    <th scope="col" class="py-1.5 pl-2 text-right font-medium">Listening hours</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each comparison as row (row.year)}
+                    <tr class="border-t" style="border-color: var(--border);">
+                      <th scope="row" class="font-mono-meta py-2 pr-3 text-left font-medium tabular-nums" style="color: var(--ink);">{row.year}</th>
+                      <td class="font-mono-meta px-2 py-2 text-right tabular-nums" style="color: var(--ink-body);">{row.books}</td>
+                      <td class="font-mono-meta px-2 py-2 text-right tabular-nums" style="color: var(--ink-body);">{row.pages.toLocaleString()}</td>
+                      <td class="font-mono-meta py-2 pl-2 text-right tabular-nums" style="color: var(--ink-body);">{formatHours(row.listening_seconds)}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
             </div>
           {/if}
         </div>
@@ -396,7 +488,7 @@
 
     <!-- Recent runs -->
     {#if stats.recent_runs.length > 0}
-      <section class="rounded-2xl border p-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+      <section class="border-t pt-5" style="border-color: var(--border);">
         <h2 class="font-serif-editorial mb-3 text-lg font-semibold" style="color: var(--ink);">Recent reading log</h2>
         <ul>
           {#each stats.recent_runs as rr}
@@ -414,5 +506,16 @@
         </ul>
       </section>
     {/if}
+  {:else if loading && !loadError}
+    <div class="grid grid-cols-2 gap-4 lg:grid-cols-5" aria-busy="true">
+      <span class="sr-only" role="status">Loading stats…</span>
+      {#each Array(5) as _}
+        <div class="space-y-2 border-t pt-4" style="border-color: var(--border);">
+          <Skeleton class="h-3 w-24" />
+          <Skeleton class="h-7 w-16" />
+          <Skeleton class="h-3 w-28" />
+        </div>
+      {/each}
+    </div>
   {/if}
 </div>
