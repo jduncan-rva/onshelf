@@ -23,6 +23,12 @@ Single static zero-CGO Go binary (`cmd/onshelf`) backed by embedded SQLite (`mod
 3. Otherwise search `works_fts` and return the strongest match (or multiple matches for selection).
 4. Only works with a household copy, a caller-owned `user_books` row (including `none`), or a caller read run are visible. Hidden catalog matches are treated like misses; add/import still use the shared catalog for deduplication. Compute verdict: `owned_unread` | `owned_reading` | `owned_read` | `not_owned_tbr` | `not_owned_read` | `not_in_library`, including household copies, current user's reading state & runs, other household members' read/unread summaries (top-level `household_activity`, only for household-owned works), and optional upstream `candidate` ready for 1-tap add.
 
+### Offline browser check
+
+In a secure context (HTTPS or localhost), the production PWA can cache its static shell for offline access. API responses are not HTTP-cached. The browser explicitly syncs `GET /api/v1/offline-snapshot` (`Cache-Control: no-store`, cookie session only; no Bearer fallback). The response contains the caller's ID, exact server-side session expiry and sync time (Unix milliseconds), and all visible works. Each entry contains ID, title, author/series refs, shared copy total, caller status, all known edition ISBNs, and the same verdict/headline as the online check. No ratings, reviews, notes, tags, read runs, household member summaries, or covers are included.
+
+Offline access is read-only Scan & Check, not a new authenticated session. The browser retains a single previously synchronized user's snapshot, bound to its original session expiry, and clears it on local sign-out, expiry, account switch or observed online authentication rejection. Remote revocation cannot be observed without connectivity. Results describe cached data as of the last successful sync; even an exact match may be stale, and a miss cannot establish the book is not owned (unknown editions and upstream work matching are unavailable). No offline login or queued writes.
+
 ## 4. Metadata Enrichment & Cover Cache
 
 Lookup order:

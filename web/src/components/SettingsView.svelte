@@ -11,15 +11,29 @@
     tokenPlaceholder
   } from '../lib/audiobookshelf.mjs';
   import { mcpConfigSnippet, mcpEndpointURL } from '../lib/mcp.mjs';
-  import type { APIKey, AudiobookshelfStatus, User } from '../lib/types';
+  import type { APIKey, AudiobookshelfStatus, OfflineSnapshot, ShellStatus, User } from '../lib/types';
 
   interface Props {
     user: User;
     theme: 'light' | 'dark';
+    shellStatus: ShellStatus;
+    snapshot: OfflineSnapshot | null;
+    syncBusy: boolean;
+    syncError: string;
+    onSync: () => void;
     onToggleTheme: () => void;
     onLogout: () => void;
   }
-  let { user, theme, onToggleTheme, onLogout }: Props = $props();
+  let { user, theme, shellStatus, snapshot, syncBusy, syncError, onSync, onToggleTheme, onLogout }: Props = $props();
+
+  const when = (ms: number) => new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const shellLine = $derived(
+    shellStatus.state === 'pending'
+      ? 'Installing the offline app…'
+      : shellStatus.state === 'ready'
+        ? `Installed — Scan & Check opens without a connection. ${shellStatus.detail}`
+        : shellStatus.detail
+  );
 
   let keys = $state<APIKey[]>([]);
   let users = $state<User[]>([]);
@@ -207,6 +221,36 @@
         Sign out
       </button>
     </div>
+  </section>
+
+  <section class="rounded-2xl border p-5 space-y-3" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Offline bookstore check</h2>
+        <p class="text-xs" style="color: var(--ink-muted);">
+          Keeps a read-only copy of your library on this device for Scan & Check without a connection.
+        </p>
+      </div>
+      <button type="button" onclick={onSync} disabled={syncBusy} class="btn-secondary min-h-11 rounded-lg px-3.5 text-xs font-semibold">
+        {syncBusy ? 'Syncing…' : 'Sync now'}
+      </button>
+    </div>
+    <p class="text-sm" style="color: {shellStatus.state === 'failed' ? 'var(--danger)' : 'var(--ink-body)'};">{shellLine}</p>
+    <p class="font-mono-meta text-xs tabular-nums" style="color: var(--ink-body);">
+      {#if snapshot}
+        {snapshot.works.length} books synced {when(snapshot.synced_at)} · usable offline until {when(snapshot.session_expires_at)}
+      {:else}
+        Not synced on this device yet.
+      {/if}
+    </p>
+    {#if syncError}
+      <div class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">
+        Offline sync failed: {syncError}
+      </div>
+    {/if}
+    <p class="text-xs" style="color: var(--ink-muted);">
+      Signing out, switching accounts or session expiry clears it. If your session is revoked on the server, this device only notices once it is back online.
+    </p>
   </section>
 
   <!-- API keys -->
