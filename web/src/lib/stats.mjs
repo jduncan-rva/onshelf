@@ -32,16 +32,24 @@ const LENGTH_LABELS = {
 };
 
 /**
+ * Bar rows for label counts, in the input order. Labels pass through verbatim.
+ * items: [{ label, count }]. pct is 0..100 relative to the largest count; non-zero counts never drop below MIN_BAR_PCT.
+ */
+export function labelCountRows(items) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const max = Math.max(0, ...items.map((i) => i.count));
+  return items.map((i) => ({
+    label: i.label,
+    count: i.count,
+    pct: i.count > 0 && max > 0 ? Math.max(MIN_BAR_PCT, Math.round((i.count / max) * 100)) : 0
+  }));
+}
+
+/**
  * Rows for the Book lengths card, in the API's bucket order.
  * buckets is length_distribution.year or length_distribution.all_time: [{ label: API key, count }].
- * pct is 0..100 relative to the largest count; non-zero counts never drop below MIN_BAR_PCT.
  */
 export function lengthDistributionRows(buckets) {
-  if (!Array.isArray(buckets) || buckets.length === 0) return [];
-  const max = Math.max(0, ...buckets.map((b) => b.count));
-  return buckets.map((b) => ({
-    label: LENGTH_LABELS[b.label] ?? b.label,
-    count: b.count,
-    pct: b.count > 0 && max > 0 ? Math.max(MIN_BAR_PCT, Math.round((b.count / max) * 100)) : 0
-  }));
+  if (!Array.isArray(buckets)) return [];
+  return labelCountRows(buckets.map((b) => ({ label: LENGTH_LABELS[b.label] ?? b.label, count: b.count })));
 }

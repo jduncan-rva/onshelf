@@ -179,6 +179,18 @@ export interface ReadingGoal {
   listening_hours?: number;
 }
 
+/** A label with a count, as returned by the stats API. */
+export interface LabelCount {
+  label: string;
+  count: number;
+}
+
+/** Label counts for the selected year and for all time. */
+export interface ScopedLabelCounts {
+  year: LabelCount[];
+  all_time: LabelCount[];
+}
+
 export interface StatsResponse {
   year: string;
   available_years: string[];
@@ -202,7 +214,9 @@ export interface StatsResponse {
   };
   books_by_month: { month: string; books: number; pages: number; added: number }[];
   books_by_year: { year: string; books: number; pages: number; listening_seconds: number }[];
-  length_distribution: { year: { label: string; count: number }[]; all_time: { label: string; count: number }[] };
+  length_distribution: ScopedLabelCounts;
+  genre_breakdown: ScopedLabelCounts;
+  tag_breakdown: ScopedLabelCounts;
   format_breakdown: { label: string; count: number }[];
   rating_distribution: { label: string; count: number }[];
   recent_runs: {
