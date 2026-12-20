@@ -264,19 +264,29 @@ func (s *Store) rebuildFTSTx(ctx context.Context, tx *sql.Tx, workID string) err
 }
 
 func (s *Store) CreateWork(ctx context.Context, userID string, in CreateWorkInput) (*WorkDetail, error) {
+	workID, _, err := s.CommitWork(ctx, userID, in)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetWork(ctx, userID, workID)
+}
+
+// CommitWork returns the matched work ID and whether it was created, only after
+// the transaction commits. Callers needing details can load them separately.
+func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInput) (string, bool, error) {
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
-		return nil, fmt.Errorf("%w: title is required", ErrInvalidInput)
+		return "", false, fmt.Errorf("%w: title is required", ErrInvalidInput)
 	}
 	if err := validateRating(in.Rating); err != nil {
-		return nil, err
+		return "", false, err
 	}
 	status := strings.TrimSpace(in.Status)
 	if status == "" {
 		status = "none"
 	}
 	if !validateStatus(status) {
-		return nil, fmt.Errorf("%w: invalid status %q", ErrInvalidInput, status)
+		return "", false, fmt.Errorf("%w: invalid status %q", ErrInvalidInput, status)
 	}
 	enrichStatus := strings.TrimSpace(in.EnrichmentStatus)
 	if enrichStatus == "" {
@@ -289,12 +299,12 @@ func (s *Store) CreateWork(ctx context.Context, userID string, in CreateWorkInpu
 	now := s.now().UnixMilli()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return "", false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	workID, editionID, _, err := s.matchOrCreateWorkTx(ctx, tx, in, enrichStatus, now)
+	workID, editionID, created, err := s.matchOrCreateWorkTx(ctx, tx, in, enrichStatus, now)
 	if err != nil {
-		return nil, err
+		return "", false, err
 	}
 	format := NormalizeFormat(in.Format)
 
@@ -312,7 +322,7 @@ func (s *Store) CreateWork(ctx context.Context, userID string, in CreateWorkInpu
 			VALUES (?, ?, ?, ?, 1, ?, 'manual', ?, ?)
 		`, db.NewID(), workID, edNull, copyFormat, userID, now, now)
 		if err != nil {
-			return nil, fmt.Errorf("insert copy: %w", err)
+			return "", false, fmt.Errorf("insert copy: %w", err)
 		}
 	}
 
@@ -331,17 +341,17 @@ func (s *Store) CreateWork(ctx context.Context, userID string, in CreateWorkInpu
 				updated_at = excluded.updated_at
 		`, userID, workID, status, ratingNull, encodeStringSlice(in.Tags), dateAdded, now)
 		if err != nil {
-			return nil, fmt.Errorf("upsert user_book: %w", err)
+			return "", false, fmt.Errorf("upsert user_book: %w", err)
 		}
 	}
 
 	if err := syncUserStateQueue(ctx, tx, userID, workID, &status); err != nil {
-		return nil, fmt.Errorf("sync work state: %w", err)
+		return "", false, fmt.Errorf("sync work state: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, err
+		return "", false, err
 	}
-	return s.GetWork(ctx, userID, workID)
+	return workID, created, nil
 }
 
 func (s *Store) UpdateWork(ctx context.Context, userID, workID string, in UpdateWorkInput) (*WorkDetail, error) {

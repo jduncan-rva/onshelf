@@ -42,7 +42,9 @@ Cover images download asynchronously into `<data_dir>/covers/<work_id>.<ext>`, v
 
 ## 5. Idempotent StoryGraph CSV Import
 
-Matches exact StoryGraph headers (`Title`, `Authors` (legacy `Author` accepted), `Contributors`, `ISBN/UID`, `Format`, `Read Status`, `Date Added`, `Last Date Read`, `Dates Read`, `Read Count`, `Moods`, `Pace`, `Star Rating`, `Review`, `Tags`, `Owned?`), strips UTF-8 BOM, splits multi-range `Dates Read` into deterministic `read_runs` (`source='storygraph'`, `source_key`), creates a household `copy` when `Owned?` is truthy only if no imported copy already exists for that work, preserves quarter-star ratings (`0.25`), and queues new works for enrichment.
+Matches exact StoryGraph headers (`Title`, `Authors` (legacy `Author` accepted), `Contributors`, `ISBN/UID`, `Format`, `Read Status`, `Date Added`, `Last Date Read`, `Dates Read`, `Read Count`, `Moods`, `Pace`, `Star Rating`, `Review`, `Tags`, `Owned?`), strips UTF-8 BOM, splits multi-range `Dates Read` into deterministic `read_runs` (`source='storygraph'`, `source_key`), creates a household `copy` when `Owned?` is truthy only if no household copy already exists for that work (unknown, ebook and audiobook copy formats fall back to paperback), preserves quarter-star ratings (`0.25`), and queues new works for enrichment.
+
+CSV input is capped at 25 MiB before any import writes. REST applies the same cap to the entire request body (including multipart framing), returning HTTP 413 for oversized uploads.
 
 ### Export
 
