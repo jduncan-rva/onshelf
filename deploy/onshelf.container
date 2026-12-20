@@ -1,14 +1,40 @@
+# OnShelf as a rootful Podman Quadlet on apps.
+# Rootful + Network=host serves :8085 directly behind Caddy.
+#
+# Install on apps:
+#   sudo mkdir -p /home/jduncan/onshelf-data
+#   sudo cp deploy/onshelf.container /etc/containers/systemd/onshelf.container
+#   sudo systemctl daemon-reload && sudo systemctl restart onshelf.service
+
 [Unit]
-Description=OnShelf Home Library Server
+Description=OnShelf Home Library
+Wants=network-online.target
 After=network-online.target
+RequiresMountsFor=%t/containers
+RequiresMountsFor=/home/jduncan/onshelf-data
 
 [Container]
-Image=ghcr.io/jduncan-rva/onshelf:latest
-PublishPort=8085:8085
-Volume=/var/lib/onshelf:/data:Z
-Environment=ONSHELF_ADDR=:8085
+ContainerName=onshelf
+Image=apps.tail73a9d1.ts.net:5000/onshelf/onshelf:latest
+Network=host
+Pull=never
+StopTimeout=60
+
+Volume=/home/jduncan/onshelf-data:/data
+
 Environment=ONSHELF_DATA_DIR=/data
-AutoUpdate=registry
+Environment=ONSHELF_ADDR=:8085
+Environment=ONSHELF_COOKIE_SECURE=1
+Environment=TZ=America/New_York
+
+HealthCmd=curl -fsS -m 5 http://127.0.0.1:8085/api/v1/health
+HealthInterval=30s
+HealthRetries=3
+
+[Service]
+TimeoutStopSec=75
+Restart=always
+RestartSec=3
 
 [Install]
 WantedBy=multi-user.target

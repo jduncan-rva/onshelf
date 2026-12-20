@@ -1,0 +1,78 @@
+{
+  "$schema": "https://wedgwood.local/schemas/wedgwood.v2.json",
+  "version": 2,
+  "path_images": {
+    "web": "apps.tail73a9d1.ts.net:5000/wedgwood/stack-node:latest"
+  },
+  "defaults": {
+    "image": "apps.tail73a9d1.ts.net:5000/wedgwood/stack-go:latest",
+    "timeout_minutes": 20,
+    "build_env": {
+      "NPM_CONFIG_CACHE": "/cache/npm"
+    },
+    "build_caches": [
+      { "name": "gomod", "mount_path": "/go/pkg/mod" },
+      { "name": "gobuild", "mount_path": "/go/cache" },
+      { "name": "npm", "mount_path": "/cache/npm" }
+    ]
+  },
+  "ci": {
+    "checks": [
+      {
+        "name": "go",
+        "paths": ["cmd/**", "internal/**", "deploy/**", "web/embed.go", "go.mod", "go.sum", "Makefile", ".wedgwood"],
+        "resources": { "cpu": 4, "memory_mb": 3072 },
+        "command": "make test-go"
+      },
+      {
+        "name": "web",
+        "paths": ["web/**"],
+        "image": "apps.tail73a9d1.ts.net:5000/wedgwood/stack-node:latest",
+        "resources": { "cpu": 2, "memory_mb": 2048 },
+        "command": "cd web && npm ci --no-audit --no-fund && npm test && npm run build"
+      },
+      {
+        "name": "build",
+        "paths": ["cmd/**", "internal/**", "web/**", "Makefile", "deploy/build-stamp.sh", "go.mod", "go.sum"],
+        "resources": { "cpu": 4, "memory_mb": 2048 },
+        "command": "out=$(mktemp -d) && trap 'rm -rf \"$out\"' EXIT && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o \"$out/onshelf\" ./cmd/onshelf"
+      }
+    ]
+  },
+  "cache_warmups": [
+    {
+      "name": "go",
+      "caches": ["gomod", "gobuild"],
+      "node_selector": { "os": "linux", "runtime": "podman" },
+      "command": "go mod download && go build -p 2 ./..."
+    },
+    {
+      "name": "npm",
+      "image": "apps.tail73a9d1.ts.net:5000/wedgwood/stack-node:latest",
+      "caches": ["npm"],
+      "node_selector": { "os": "linux", "runtime": "podman" },
+      "command": "cd web && npm ci --no-audit --no-fund"
+    }
+  ],
+  "environments": {
+    "prod": {
+      "kind": "podman",
+      "target": "apps",
+      "url": "https://onshelf.duncanfamily.cc",
+      "image": "apps.tail73a9d1.ts.net:5000/wedgwood/stack-buildah:latest",
+      "node_selector": { "os": "linux", "arch": "amd64" },
+      "timeout_minutes": 20,
+      "triggers": ["ci"],
+      "bindings": { "secrets": ["deploy-ssh-key"] },
+      "steps": [
+        {
+          "name": "deploy",
+          "action": "deploy",
+          "container_build": true,
+          "secrets": ["deploy-ssh-key"],
+          "command": "./deploy/deploy.sh prod"
+        }
+      ]
+    }
+  }
+}

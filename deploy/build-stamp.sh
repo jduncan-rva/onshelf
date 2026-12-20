@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Resolves VERSION, COMMIT, and BUILD_TIME from Git HEAD and enforces
+# WEDGWOOD_COMMIT_SHA when supplied.
+#
+# Usage:
+#   source deploy/build-stamp.sh [--canonical]
+
+_onshelf_resolve_git_head() {
+  local canonical="$1"
+  local head_sha=""
+  head_sha="$(git rev-parse --verify HEAD 2>/dev/null || true)"
+
+  local wedgwood_sha="${WEDGWOOD_COMMIT_SHA:-}"
+  if [ -z "$head_sha" ]; then
+    if [ "$canonical" -eq 1 ]; then
+      echo "build-stamp.sh: git HEAD is required for canonical deploy stamp" >&2
+      return 1
+    fi
+    if [ -n "$wedgwood_sha" ]; then
+      echo "build-stamp.sh: WEDGWOOD_COMMIT_SHA ($wedgwood_sha) set without git HEAD" >&2
+      return 1
+    fi
+    return 0
+  fi
+
+  if [ -n "$wedgwood_sha" ] && [ "$wedgwood_sha" != "$head_sha" ]; then
+    echo "build-stamp.sh: WEDGWOOD_COMMIT_SHA ($wedgwood_sha) does not match git HEAD ($head_sha)" >&2
+    return 1
+  fi
+
+  printf '%s' "$head_sha"
+}
+
+_onshelf_resolve_build_stamp() {
+  local canonical=0
+  if [ "${1:-}" = "--canonical" ]; then
+    canonical=1
+    shift
+  fi
+  if [ "$#" -gt 0 ]; then
+    echo "build-stamp.sh: unknown option: $1" >&2
+    return 2
+  fi
+
+  local head_sha
+  head_sha="$(_onshelf_resolve_git_head "$canonical")" || return $?
+
+  local default_version="dev" default_commit="local" default_build_time
+  if [ -n "$head_sha" ]; then
+    default_version="v0.1.0-${head_sha}"
+    default_commit="${head_sha}"
+  fi
+  default_build_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+  if [ "$canonical" -eq 1 ]; then
+    VERSION="$default_version"
+    COMMIT="$default_commit"
+    BUILD_TIME="$default_build_time"
+  else
+    VERSION="${VERSION:-$default_version}"
+    COMMIT="${COMMIT:-$default_commit}"
+    BUILD_TIME="${BUILD_TIME:-$default_build_time}"
+  fi
+
+  export VERSION COMMIT BUILD_TIME
+}
+
+_onshelf_resolve_build_stamp "$@"

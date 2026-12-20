@@ -1,22 +1,48 @@
-FROM docker.io/library/node:22-alpine AS web
-WORKDIR /src/web
-COPY web/package.json web/package-lock.json* ./
-RUN npm install --no-audit --no-fund
-COPY web/ ./
-RUN npm run build && touch dist/.keep
+ARG NODE_IMAGE=docker.io/library/node:22-bookworm-slim
+ARG GO_IMAGE=docker.io/library/golang:1.26
 
-FROM docker.io/library/golang:1.26-alpine AS go
-WORKDIR /src
+FROM ${NODE_IMAGE} AS web-builder
+# container_build runs rootless Podman with UID 0 mapped to the host user, so
+# mounted host build caches (/cache/npm, /go/pkg/mod, /go/cache) are owned by UID 0.
+USER 0
+WORKDIR /workspace/web
+ENV NPM_CONFIG_CACHE=/cache/npm
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/index.html web/vite.config.ts web/svelte.config.js web/tsconfig.json ./
+COPY web/public ./public
+COPY web/src ./src
+RUN npm run build
+
+FROM ${GO_IMAGE} AS builder
+ARG VERSION=dev
+ARG COMMIT=dev
+ARG BUILD_TIME=unknown
+
+USER 0
+WORKDIR /workspace
+ENV GOMODCACHE=/go/pkg/mod \
+    GOCACHE=/go/cache
 COPY go.mod go.sum ./
 RUN go mod download
-COPY . .
-COPY --from=web /src/web/dist ./web/dist
-RUN CGO_ENABLED=0 go build -ldflags "-s -w" -o /out/onshelf ./cmd/onshelf
+COPY cmd ./cmd
+COPY internal ./internal
+COPY web/embed.go ./web/embed.go
+COPY --from=web-builder /workspace/web/dist ./web/dist
+RUN CGO_ENABLED=0 GOOS=linux go build \
+  -ldflags "-s -w -X github.com/jduncan-rva/onshelf/internal/version.Version=${VERSION} -X github.com/jduncan-rva/onshelf/internal/version.Commit=${COMMIT} -X github.com/jduncan-rva/onshelf/internal/version.BuildTime=${BUILD_TIME}" \
+  -o /out/onshelf ./cmd/onshelf
 
-FROM gcr.io/distroless/static-debian12:nonroot
-COPY --from=go /out/onshelf /onshelf
-ENV ONSHELF_ADDR=:8085
-ENV ONSHELF_DATA_DIR=/data
+FROM docker.io/library/alpine:3.21
+RUN apk add --no-cache ca-certificates curl tzdata sqlite
+COPY --from=builder /out/onshelf /usr/local/bin/onshelf
+RUN chmod 0755 /usr/local/bin/onshelf
+
+ENV ONSHELF_ADDR=0.0.0.0:8085 \
+    ONSHELF_DATA_DIR=/data
+
 EXPOSE 8085
-VOLUME ["/data"]
-ENTRYPOINT ["/onshelf", "serve"]
+HEALTHCHECK --interval=10s --timeout=5s --start-period=5s --retries=3 \
+  CMD curl -fsS -m 5 http://127.0.0.1:8085/api/v1/health || exit 1
+ENTRYPOINT ["/usr/local/bin/onshelf"]
+CMD ["serve"]

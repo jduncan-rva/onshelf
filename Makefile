@@ -16,12 +16,7 @@ build-web: web-deps
 
 build: build-web
 	VERSION='$(subst ','\'',$(VERSION))' COMMIT='$(subst ','\'',$(COMMIT))' BUILD_TIME='$(subst ','\'',$(BUILD_TIME))' \
-		bash -euo pipefail -c '\
-			v="$${VERSION:-dev}"; \
-			c="$${COMMIT:-$$(git rev-parse --short HEAD 2>/dev/null || echo unknown)}"; \
-			t="$${BUILD_TIME:-$$(date -u +%Y-%m-%dT%H:%M:%SZ)}"; \
-			LDFLAGS="-s -w -X github.com/jduncan-rva/onshelf/internal/version.Version=$${v} -X github.com/jduncan-rva/onshelf/internal/version.Commit=$${c} -X github.com/jduncan-rva/onshelf/internal/version.BuildTime=$${t}"; \
-			CGO_ENABLED=0 go build -ldflags "$${LDFLAGS}" -o bin/onshelf ./cmd/onshelf'
+		bash -euo pipefail -c 'source ./deploy/build-stamp.sh && LDFLAGS="-s -w -X github.com/jduncan-rva/onshelf/internal/version.Version=$${VERSION} -X github.com/jduncan-rva/onshelf/internal/version.Commit=$${COMMIT} -X github.com/jduncan-rva/onshelf/internal/version.BuildTime=$${BUILD_TIME}" && CGO_ENABLED=0 go build -ldflags "$${LDFLAGS}" -o bin/onshelf ./cmd/onshelf'
 
 build-linux: build-web
 	@mkdir -p bin/linux-amd64 bin/linux-arm64
