@@ -505,6 +505,12 @@ paths:
                     properties:
                       listening_seconds_this_year: { type: integer, description: Completed audiobook seconds in the selected calendar year with a valid month. }
                       listening_seconds_total: { type: integer, description: All-time completed audiobook seconds including undated and year-only runs. }
+                      owned_unread:
+                        type: integer
+                        description: Present-day caller-scoped snapshot, independent of year. Distinct works with a household copy whose caller status is none or tbr. Owned tbr works count here, not in unowned_tbr.
+                      unowned_tbr:
+                        type: integer
+                        description: Present-day caller-scoped snapshot, independent of year. The caller's tbr works with no household copy. Disjoint from owned_unread.
                   books_by_year:
                     type: array
                     description: The caller's all-years comparison series (dated finished runs only), ascending by year. Use it to compare totals across years.
