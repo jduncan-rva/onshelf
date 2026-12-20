@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"testing"
 
@@ -22,6 +23,7 @@ func TestStatsAPIListening(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	authStore := auth.NewStore(conn)
 	user, token := createUserAndToken(t, authStore, "stats@example.test", "Stats", "admin", true)
+	_, otherToken := createUserAndToken(t, authStore, "stats-other@example.test", "Other", "member", false)
 	store := library.NewStore(conn, filepath.Join(dir, "covers"))
 	work, err := store.CreateWork(t.Context(), user.ID, library.CreateWorkInput{Title: "Audio"})
 	if err != nil {
@@ -29,6 +31,9 @@ func TestStatsAPIListening(t *testing.T) {
 	}
 	_, err = conn.ExecContext(t.Context(), `INSERT INTO read_runs(id,user_id,work_id,format,status,finished_at,duration_seconds,created_at) VALUES ('run',?,?,'audiobook','finished','2026-01-01',300,0)`, user.ID, work.ID)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(t.Context(), `INSERT INTO read_runs(id,user_id,work_id,status,finished_at,pages_read,created_at) VALUES ('older',?,?,'finished','2025-01-01',500,0)`, user.ID, work.ID); err != nil {
 		t.Fatal(err)
 	}
 	srv := NewServer(Config{Auth: authStore, Library: store})
@@ -64,14 +69,37 @@ func TestStatsAPIListening(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Summary.Year != 300 || body.Summary.Total != 300 || len(body.Years) != 1 || body.Years[0].Seconds != 300 {
+	if body.Summary.Year != 300 || body.Summary.Total != 300 || len(body.Years) != 2 || body.Years[1].Seconds != 300 {
 		t.Fatalf("stats: %s", rec.Body.String())
 	}
-	// The seeded run has no page count, so each scope has five fixed buckets with the run in unknown.
-	for name, buckets := range map[string][]library.LabelCount{"year": body.Lengths.Year, "all_time": body.Lengths.AllTime} {
-		if len(buckets) != 5 || buckets[0].Label != "under_200" || buckets[4].Label != "unknown" || buckets[4].Count != 1 {
+	// The seeded run has no page count, so each scope has four fixed buckets with the run in unknown.
+	for name, tc := range map[string]struct {
+		buckets []library.LabelCount
+		long    int
+	}{"year": {body.Lengths.Year, 0}, "all_time": {body.Lengths.AllTime, 1}} {
+		if !reflect.DeepEqual(tc.buckets, []library.LabelCount{{Label: "short", Count: 0}, {Label: "medium", Count: 0}, {Label: "long", Count: tc.long}, {Label: "unknown", Count: 1}}) {
 			t.Fatalf("length_distribution %s: %s", name, rec.Body.String())
 		}
+	}
+	req = httptest.NewRequest("GET", "/api/v1/stats?year=2026", nil)
+	req.Header.Set("Authorization", "Bearer "+otherToken)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("other stats: %d %s", rec.Code, rec.Body.String())
+	}
+	var other struct {
+		Lengths struct {
+			Year    []library.LabelCount `json:"year"`
+			AllTime []library.LabelCount `json:"all_time"`
+		} `json:"length_distribution"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &other); err != nil {
+		t.Fatal(err)
+	}
+	zero := []library.LabelCount{{Label: "short"}, {Label: "medium"}, {Label: "long"}, {Label: "unknown"}}
+	if !reflect.DeepEqual(other.Lengths.Year, zero) || !reflect.DeepEqual(other.Lengths.AllTime, zero) {
+		t.Fatalf("other lengths: %s", rec.Body.String())
 	}
 	for name, scoped := range map[string]map[string][]library.LabelCount{"genre_breakdown": body.Genres, "tag_breakdown": body.Tags} {
 		for _, scope := range []string{"year", "all_time"} {

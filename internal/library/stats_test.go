@@ -263,10 +263,10 @@ func TestStatsLengthDistribution(t *testing.T) {
 		user, status, date string
 		pages              *int
 	}{
-		{user.ID, "finished", "2026-01-01", pages(199)},
-		{user.ID, "finished", "2026-02-01", pages(200)},
-		{user.ID, "finished", "2026-03-01", pages(349)},
-		{user.ID, "finished", "2026-04-01", pages(350)},
+		{user.ID, "finished", "2026-01-01", pages(299)},
+		{user.ID, "finished", "2026-02-01", pages(300)},
+		{user.ID, "finished", "2026-03-01", pages(499)},
+		{user.ID, "finished", "2026-04-01", pages(300)},
 		{user.ID, "finished", "2026-05-01", pages(500)},
 		{user.ID, "finished", "2026-06-01", pages(0)},
 		{user.ID, "finished", "2026-07-01", nil},
@@ -285,7 +285,7 @@ func TestStatsLengthDistribution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	labels := []string{"under_200", "200_349", "350_499", "500_plus", "unknown"}
+	labels := []string{"short", "medium", "long", "unknown"}
 	check := func(name string, got []LabelCount, want []int) {
 		t.Helper()
 		if len(got) != len(labels) {
@@ -298,9 +298,67 @@ func TestStatsLengthDistribution(t *testing.T) {
 		}
 	}
 	// Selected year uses dated finished runs only; unknown covers 0 pages and missing pages.
-	check("year", stats.LengthDistribution.Year, []int{1, 2, 1, 1, 2})
+	check("year", stats.LengthDistribution.Year, []int{1, 3, 1, 2})
 	// All-time adds the 2025 run, undated and year-only runs; other users and unfinished runs never count.
-	check("all_time", stats.LengthDistribution.AllTime, []int{3, 2, 1, 2, 2})
+	check("all_time", stats.LengthDistribution.AllTime, []int{3, 3, 2, 2})
+}
+
+func TestStatsLengthEditionFallback(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "stats.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	users := auth.NewStore(conn)
+	user, err := users.SetupAdmin(ctx, "length@example.test", "Length", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(conn, filepath.Join(dir, "covers"))
+	work, err := store.CreateWork(ctx, user.ID, CreateWorkInput{Title: "Edition"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := store.CreateWork(ctx, user.ID, CreateWorkInput{Title: "Other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []struct {
+		id, work string
+		pages    any
+	}{{"a", work.ID, 300}, {"b", work.ID, 500}, {"c", work.ID, 0}, {"d", work.ID, -1}, {"x", other.ID, 500}} {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO editions(id,work_id,page_count,created_at) VALUES (?,?,?,0)`, e.id, e.work, e.pages); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, r := range []struct {
+		edition any
+		pages   any
+	}{{"b", 299}, {"c", 299}, {"d", 0}, {nil, -1}, {"x", 299}, {nil, nil}} {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO read_runs(id,user_id,work_id,edition_id,status,finished_at,pages_read,created_at) VALUES (?,?,?,?,'finished','2026-01-01',?,0)`, fmt.Sprint(i), user.ID, work.ID, r.edition, r.pages); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stats, err := store.Stats(ctx, user.ID, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []LabelCount{{Label: "short", Count: 2}, {Label: "medium", Count: 3}, {Label: "long", Count: 1}, {Label: "unknown", Count: 0}}
+	if !reflect.DeepEqual(stats.LengthDistribution.Year, want) || !reflect.DeepEqual(stats.LengthDistribution.AllTime, want) {
+		t.Fatalf("lengths: %+v", stats.LengthDistribution)
+	}
+	empty, err := store.Stats(ctx, user.ID, "2024")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bucket := range empty.LengthDistribution.Year {
+		if bucket.Count != 0 {
+			t.Fatalf("empty year: %+v", empty.LengthDistribution.Year)
+		}
+	}
 }
 
 func TestStatsGenreTagBreakdown(t *testing.T) {
