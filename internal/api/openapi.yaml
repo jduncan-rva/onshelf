@@ -49,6 +49,24 @@ components:
           type: string
           minLength: 1
           description: Audiobookshelf personal API token (encrypted at rest, never echoed)
+    BackupDocument:
+      type: object
+      required: [format, version, exported_at, user, works]
+      properties:
+        format: { type: string, const: onshelf-backup }
+        version: { type: integer, const: 1 }
+        exported_at: { type: string, format: date-time }
+        user:
+          type: object
+          required: [id, email, display_name]
+          properties:
+            id: { type: string }
+            email: { type: string }
+            display_name: { type: string }
+        works:
+          type: array
+          description: Full work details visible to the caller, including their private_notes and read runs
+          items: { type: object }
     ErrorResponse:
       type: object
       required: [error]
@@ -318,6 +336,34 @@ paths:
       summary: Idempotent StoryGraph CSV import (multipart file field "file" or raw text/csv body)
       responses:
         "200": { description: Import summary }
+  /export/storygraph:
+    get:
+      summary: Download the caller's library as a StoryGraph-shaped CSV (lossy; never includes private notes)
+      responses:
+        "200":
+          description: UTF-8 CSV with BOM, served as an attachment named onshelf-storygraph-YYYY-MM-DD.csv
+          content:
+            text/csv:
+              schema: { type: string }
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+  /export/json:
+    get:
+      summary: Download the caller's lossless versioned JSON backup (includes private notes, no credentials)
+      responses:
+        "200":
+          description: Backup attachment named onshelf-backup-YYYY-MM-DD.json
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupDocument" }
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /audiobookshelf:
     get:
       summary: Get caller Audiobookshelf connector status and allowed server URLs

@@ -1,0 +1,144 @@
+// Package export renders a caller's visible library as a StoryGraph-shaped CSV
+// or a lossless versioned JSON backup.
+package export
+
+import (
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jduncan-rva/onshelf/internal/auth"
+	"github.com/jduncan-rva/onshelf/internal/library"
+)
+
+var csvHeaders = []string{
+	"Title", "Authors", "Contributors", "ISBN/UID", "Format", "Read Status", "Date Added",
+	"Last Date Read", "Dates Read", "Read Count", "Moods", "Pace",
+	"Character- or Plot-Driven?", "Strong Character Development?", "Loveable Characters?",
+	"Diverse Characters?", "Flawed Characters?", "Star Rating", "Review", "Content Warnings",
+	"Content Warning Description", "Tags", "Owned?",
+}
+
+var statusNames = map[string]string{
+	"tbr": "to-read", "reading": "currently-reading", "read": "read", "dnf": "did-not-finish",
+}
+
+// StoryGraphCSV writes the caller's library as a UTF-8 (BOM) StoryGraph CSV.
+// Private notes are never included.
+func StoryGraphCSV(ctx context.Context, store *library.Store, userID string, w io.Writer) error {
+	works, err := store.ExportWorks(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("export works: %w", err)
+	}
+	if _, err := io.WriteString(w, "\xEF\xBB\xBF"); err != nil {
+		return err
+	}
+	cw := csv.NewWriter(w)
+	if err := cw.Write(csvHeaders); err != nil {
+		return err
+	}
+	for _, d := range works {
+		if err := cw.Write(csvRow(d)); err != nil {
+			return err
+		}
+	}
+	cw.Flush()
+	return cw.Error()
+}
+
+func csvRow(d library.WorkDetail) []string {
+	var authors, contributors []string
+	for _, a := range d.Authors {
+		if a.Role == "" || a.Role == "author" {
+			authors = append(authors, a.Name)
+		} else {
+			contributors = append(contributors, a.Name)
+		}
+	}
+	format := ""
+	if len(d.ReadRuns) > 0 { // newest first
+		format = d.ReadRuns[0].Format
+	} else if len(d.Editions) > 0 {
+		format = d.Editions[0].Format
+	}
+	if format == "unknown" {
+		format = ""
+	}
+
+	// Runs are newest first; Dates Read reads oldest first.
+	var dates []string
+	lastRead, finished := "", 0
+	for i := len(d.ReadRuns) - 1; i >= 0; i-- {
+		r := d.ReadRuns[i]
+		switch {
+		case r.StartedAt != "" && r.FinishedAt != "":
+			dates = append(dates, csvDate(r.StartedAt)+"-"+csvDate(r.FinishedAt))
+		case r.StartedAt != "":
+			dates = append(dates, csvDate(r.StartedAt))
+		case r.FinishedAt != "":
+			dates = append(dates, csvDate(r.FinishedAt))
+		}
+		if r.Status == "finished" {
+			finished++
+		}
+		if r.FinishedAt > lastRead {
+			lastRead = r.FinishedAt
+		}
+	}
+
+	rating := ""
+	if d.UserBook.Rating != nil {
+		rating = strconv.FormatFloat(*d.UserBook.Rating, 'f', -1, 64)
+	}
+	owned := "No"
+	if d.Owned {
+		owned = "Yes"
+	}
+	return []string{
+		d.Title, strings.Join(authors, ", "), strings.Join(contributors, ", "), d.PrimaryISBN,
+		format, statusNames[d.UserBook.Status], csvDate(d.UserBook.DateAdded),
+		csvDate(lastRead), strings.Join(dates, ", "), strconv.Itoa(finished),
+		strings.Join(d.UserBook.Moods, ", "), d.UserBook.Pace, "", "", "", "", "",
+		rating, d.UserBook.Review, "", "", strings.Join(d.UserBook.Tags, ", "), owned,
+	}
+}
+
+func csvDate(s string) string { return strings.ReplaceAll(s, "-", "/") }
+
+type backupUser struct {
+	ID          string `json:"id"`
+	Email       string `json:"email"`
+	DisplayName string `json:"display_name"`
+}
+
+// BackupDocument is the versioned JSON backup envelope.
+type BackupDocument struct {
+	Format     string               `json:"format"`
+	Version    int                  `json:"version"`
+	ExportedAt string               `json:"exported_at"`
+	User       backupUser           `json:"user"`
+	Works      []library.WorkDetail `json:"works"`
+}
+
+// JSONBackup writes the caller's visible library, including private notes, as
+// an indented JSON backup. No credentials or session data are included.
+func JSONBackup(ctx context.Context, store *library.Store, user auth.User, w io.Writer) error {
+	works, err := store.ExportWorks(ctx, user.ID)
+	if err != nil {
+		return fmt.Errorf("export works: %w", err)
+	}
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(BackupDocument{
+		Format:     "onshelf-backup",
+		Version:    1,
+		ExportedAt: time.Now().UTC().Format(time.RFC3339),
+		User:       backupUser{ID: user.ID, Email: user.Email, DisplayName: user.DisplayName},
+		Works:      works,
+	})
+}

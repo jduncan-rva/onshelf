@@ -28,7 +28,7 @@ func TestStoryGraphImportIdempotent(t *testing.T) {
 	store := library.NewStore(conn, filepath.Join(dir, "covers"))
 
 	// Includes UTF-8 BOM, multi-range Dates Read, quarter-star rating, blank ISBN, and Owned? = Yes.
-	csvData := "\xEF\xBB\xBFTitle,Author,Contributors,ISBN/UID,Format,Read Status,Date Added,Last Date Read,Dates Read,Read Count,Moods,Pace,Character- or Plot-Driven?,Strong Character Development?,Loveable Characters?,Diverse Characters?,Flawed Characters?,Star Rating,Review,Content Warnings,Content Warning Description,Tags,Owned?\n" +
+	csvData := "\xEF\xBB\xBFTitle,Authors,Contributors,ISBN/UID,Format,Read Status,Date Added,Last Date Read,Dates Read,Read Count,Moods,Pace,Character- or Plot-Driven?,Strong Character Development?,Loveable Characters?,Diverse Characters?,Flawed Characters?,Star Rating,Review,Content Warnings,Content Warning Description,Tags,Owned?\n" +
 		"Dune,Frank Herbert,,9780441172719,hardcover,read,2024/01/02,2025/02/10,\"2024/01/05-2024/01/28, 2025/01/15-2025/02/10\",2,\"adventurous, reflective\",medium,,,,,,4.75,Masterpiece,,,sci-fi,Yes\n" +
 		"Piranesi,Susanna Clarke,,,paperback,to-read,2026/03/01,,,,\"mysterious\",slow,,,,,,,,,,\"favorites, fantasy\",Yes\n"
 
@@ -64,5 +64,32 @@ func TestStoryGraphImportIdempotent(t *testing.T) {
 				t.Fatalf("unexpected Piranesi state: %+v", w)
 			}
 		}
+	}
+}
+
+func TestStoryGraphImportReadsAuthorsHeader(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	user, err := auth.NewStore(conn).SetupAdmin(context.Background(), "r@example.test", "R", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := library.NewStore(conn, filepath.Join(dir, "covers"))
+
+	csvData := "Title,Authors,Read Status\nDune,\"Frank Herbert, Brian Herbert\",to-read\nLegacy,Old Author,to-read\n"
+	if _, err := ImportStoryGraphCSV(context.Background(), store, user.ID, strings.NewReader(csvData)); err != nil {
+		t.Fatal(err)
+	}
+	works, _, err := store.ListWorks(context.Background(), user.ID, library.ListFilter{Sort: "title"})
+	if err != nil || len(works) != 2 {
+		t.Fatalf("works=%d err=%v", len(works), err)
+	}
+	if len(works[0].Authors) != 2 || works[0].Authors[0].Name != "Frank Herbert" {
+		t.Fatalf("Dune authors: %+v", works[0].Authors)
 	}
 }
