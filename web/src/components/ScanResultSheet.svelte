@@ -58,6 +58,7 @@
   let view = $derived(resolveSheetView({ cachedOnly, loading, result, local }));
   let meta = $derived(buildResultMetadata(result));
   let callerSummary = $derived(result?.work ? buildCallerReadSummary(result.work) : []);
+  let actionsDisabled = $derived(busy || loading);
   let canAddToLibrary = $derived(Boolean(!cachedOnly && result && !result.work?.owned));
   let canAddToTBR = $derived(Boolean(!cachedOnly && result && !result.work?.owned && result.work?.user_status !== 'tbr'));
 
@@ -359,8 +360,8 @@
                     <select
                       id="scan-copy-format"
                       bind:value={selectedFormat}
-                      disabled={busy}
-                      class="input-field mt-1 min-h-11 w-full px-3 py-2 text-sm"
+                      disabled={actionsDisabled}
+                      class="input-field mt-1 min-h-11 w-full px-3 py-2 text-sm disabled:opacity-55"
                     >
                       <option value="paperback">Paperback</option>
                       <option value="hardcover">Hardcover</option>
@@ -369,14 +370,14 @@
 
                   <label
                     for="scan-mark-read"
-                    class="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors hover:bg-[var(--panel-hover)]"
+                    class="flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors {actionsDisabled ? 'cursor-not-allowed opacity-55' : 'cursor-pointer hover:bg-[var(--panel-hover)]'}"
                     style="color: var(--ink);"
                   >
                     <input
                       id="scan-mark-read"
                       type="checkbox"
                       bind:checked={markRead}
-                      disabled={busy}
+                      disabled={actionsDisabled}
                       class="h-4 w-4 accent-[var(--pine)]"
                     />
                     <span>Read</span>
@@ -385,8 +386,10 @@
 
                 <button
                   type="button"
-                  disabled={busy}
-                  onclick={() => onAddToLibrary({ format: selectedFormat, markRead })}
+                  disabled={actionsDisabled}
+                  onclick={() => {
+                    if (!actionsDisabled) onAddToLibrary({ format: selectedFormat, markRead });
+                  }}
                   class="btn-primary min-h-11 w-full rounded-xl px-5 py-2.5 text-sm font-semibold sm:w-auto"
                 >
                   {busy ? 'Saving…' : 'Add to library'}
@@ -413,8 +416,10 @@
           {#if canAddToTBR}
             <button
               type="button"
-              disabled={busy}
-              onclick={() => onAddToTBR({ format: selectedFormat })}
+              disabled={actionsDisabled}
+              onclick={() => {
+                if (!actionsDisabled) onAddToTBR({ format: selectedFormat });
+              }}
               class="btn-secondary min-h-11 rounded-lg px-4 py-2 text-sm font-medium"
             >
               Add to TBR
@@ -423,8 +428,10 @@
           {#if !cachedOnly && result?.work}
             <button
               type="button"
-              disabled={busy}
-              onclick={() => onSelectWork(result!.work!.id)}
+              disabled={actionsDisabled}
+              onclick={() => {
+                if (!actionsDisabled && result?.work) onSelectWork(result.work.id);
+              }}
               class="btn-secondary min-h-11 rounded-lg px-4 py-2 text-sm font-medium"
             >
               Open record

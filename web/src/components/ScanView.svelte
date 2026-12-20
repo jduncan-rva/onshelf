@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import ScanResultSheet from './ScanResultSheet.svelte';
   import { api } from '../lib/api';
   import { computeWorkVerdict } from '../lib/book_workflows.mjs';
@@ -9,12 +9,14 @@
     canDetect,
     classifyCameraError,
     createScanState,
+    executeWriteRequests,
     markStreamStarted,
     pauseDetection,
     planAddToLibrary,
     planAddToTBR,
     resumeDetection,
     setCameraStatus,
+    shouldContinueDetectLoop,
     stopStreamState,
     tryLockBarcode
   } from '../lib/scan.mjs';
@@ -23,6 +25,12 @@
   type DetectorInstance = { detect: (el: HTMLVideoElement) => Promise<{ rawValue: string }[]> };
   type DetectorCtor = new (opts: { formats: string[] }) => DetectorInstance;
   type ZxingControls = { stop: () => void };
+  type ZxingReader = {
+    decodeFromVideoElement: (
+      el: HTMLVideoElement,
+      cb: (res: { getText: () => string } | undefined) => void
+    ) => Promise<ZxingControls>;
+  };
 
   interface Props {
     onSelectWork: (id: string) => void;
@@ -31,8 +39,10 @@
     snapshot: OfflineSnapshot | null;
     /** Read-only cached mode: never call the server. */
     cachedOnly?: boolean;
+    /** External overlay pause (for example, BookDetailDrawer open over ScanView). */
+    paused?: boolean;
   }
-  let { onSelectWork, onLibraryChanged, snapshot, cachedOnly = false }: Props = $props();
+  let { onSelectWork, onLibraryChanged, snapshot, cachedOnly = false, paused = false }: Props = $props();
 
   let query = $state('');
   let scanState = $state(createScanState());
@@ -48,16 +58,36 @@
   let videoEl = $state<HTMLVideoElement | null>(null);
   let stream: MediaStream | null = null;
   let barcodeDetector: DetectorInstance | null = null;
+  let zxingReader: ZxingReader | null = null;
   let zxingControls: ZxingControls | null = null;
   let rafId = 0;
   let detectLoopToken = 0;
+  let zxingLoopToken = 0;
   let requestSeq = 0;
   let startingCamera = false;
   let destroyed = false;
   let permissionStatus: PermissionStatus | null = null;
+  let prevExternalPaused = false;
 
   $effect(() => {
     if (!snapshot) local = null;
+  });
+
+  // Pause actual decoding when an external overlay (BookDetailDrawer) covers ScanView,
+  // and resume on the warm stream once no overlay remains open.
+  $effect(() => {
+    const extPaused = paused;
+    if (extPaused === prevExternalPaused) return;
+    prevExternalPaused = extPaused;
+    untrack(() => {
+      if (!scanState.streamActive) return;
+      if (extPaused) {
+        scanState = pauseDetection(scanState);
+        pauseDecoding();
+      } else if (!sheetOpen) {
+        resumeStreamDetection();
+      }
+    });
   });
 
   function snapshotResult(q: string, reason: string) {
@@ -65,12 +95,13 @@
     return { match: searchSnapshot(snapshot, q), syncedAt: snapshot.synced_at, reason };
   }
 
-  function handleBarcodeDetected(rawValue: string) {
+  function handleBarcodeDetected(rawValue: string): boolean {
     const locked = tryLockBarcode(scanState, rawValue, Date.now());
-    if (!locked.accepted) return;
+    if (!locked.accepted) return false;
     scanState = locked.state;
-    cancelDetectLoop();
+    pauseDecoding();
     void runCheck(locked.code);
+    return true;
   }
 
   function cancelDetectLoop() {
@@ -81,6 +112,24 @@
     }
   }
 
+  function stopZxingLoop() {
+    zxingLoopToken++;
+    if (zxingControls) {
+      try {
+        zxingControls.stop();
+      } catch {
+        // ignore teardown errors
+      }
+      zxingControls = null;
+    }
+  }
+
+  // Stops frame decoding on both BarcodeDetector and ZXing without releasing the warm stream.
+  function pauseDecoding() {
+    cancelDetectLoop();
+    stopZxingLoop();
+  }
+
   function scheduleBarcodeDetector() {
     if (!barcodeDetector || !videoEl || !canDetect(scanState) || destroyed) return;
     cancelDetectLoop();
@@ -88,42 +137,44 @@
     const detector = barcodeDetector;
     const tick = async () => {
       if (destroyed || token !== detectLoopToken || !canDetect(scanState) || !videoEl) return;
+      let lockAccepted = false;
       try {
         const codes = await detector.detect(videoEl);
         if (destroyed || token !== detectLoopToken || !canDetect(scanState)) return;
         const first = codes[0]?.rawValue;
         if (first) {
-          handleBarcodeDetected(first);
-          return;
+          lockAccepted = handleBarcodeDetected(first);
         }
       } catch {
         // ignore transient frame decode errors
       }
-      if (!destroyed && token === detectLoopToken && canDetect(scanState)) {
+      if (
+        shouldContinueDetectLoop({
+          destroyed,
+          tokenMatches: token === detectLoopToken,
+          detectEnabled: canDetect(scanState),
+          lockAccepted
+        })
+      ) {
         rafId = requestAnimationFrame(tick);
       }
     };
     rafId = requestAnimationFrame(tick);
   }
 
-  async function initDetector(activeStream: MediaStream) {
-    if (!videoEl || destroyed || stream !== activeStream) return;
-    const Detector = (window as unknown as { BarcodeDetector?: DetectorCtor }).BarcodeDetector;
-    if (Detector) {
-      try {
-        barcodeDetector = new Detector({ formats: ['ean_13', 'ean_8', 'upc_a'] });
-        scheduleBarcodeDetector();
-        return;
-      } catch {
-        barcodeDetector = null;
-      }
-    }
+  async function startZxingLoop(activeStream: MediaStream) {
+    if (destroyed || stream !== activeStream || !videoEl || !canDetect(scanState) || zxingControls) return;
+    const token = ++zxingLoopToken;
     try {
-      const { BrowserMultiFormatReader } = await import('@zxing/browser');
-      if (destroyed || stream !== activeStream || !videoEl) return;
-      const reader = new BrowserMultiFormatReader();
-      const controls = await reader.decodeFromVideoElement(videoEl, (res) => {
-        if (destroyed || stream !== activeStream) {
+      if (!zxingReader) {
+        const { BrowserMultiFormatReader } = await import('@zxing/browser');
+        if (destroyed || stream !== activeStream || !videoEl || token !== zxingLoopToken || !canDetect(scanState)) {
+          return;
+        }
+        zxingReader = new BrowserMultiFormatReader();
+      }
+      const controls = await zxingReader.decodeFromVideoElement(videoEl, (res) => {
+        if (destroyed || stream !== activeStream || token !== zxingLoopToken) {
           try {
             controls.stop();
           } catch {
@@ -131,11 +182,14 @@
           }
           return;
         }
-        if (!canDetect(scanState)) return;
+        if (!canDetect(scanState)) {
+          stopZxingLoop();
+          return;
+        }
         const txt = res?.getText();
         if (txt) handleBarcodeDetected(txt);
       });
-      if (destroyed || stream !== activeStream) {
+      if (destroyed || stream !== activeStream || token !== zxingLoopToken || !canDetect(scanState)) {
         try {
           controls.stop();
         } catch {
@@ -145,11 +199,30 @@
       }
       zxingControls = controls;
     } catch (err) {
-      if (destroyed || stream !== activeStream) return;
+      if (destroyed || stream !== activeStream || token !== zxingLoopToken) return;
       cameraMessage = err instanceof Error ? err.message : 'Barcode reader could not start.';
       stopCamera();
       scanState = setCameraStatus(scanState, 'error');
     }
+  }
+
+  async function startDecoding(activeStream: MediaStream) {
+    if (!videoEl || destroyed || stream !== activeStream || !canDetect(scanState)) return;
+    if (barcodeDetector) {
+      scheduleBarcodeDetector();
+      return;
+    }
+    const Detector = (window as unknown as { BarcodeDetector?: DetectorCtor }).BarcodeDetector;
+    if (Detector && !zxingReader) {
+      try {
+        barcodeDetector = new Detector({ formats: ['ean_13', 'ean_8', 'upc_a'] });
+        scheduleBarcodeDetector();
+        return;
+      } catch {
+        barcodeDetector = null;
+      }
+    }
+    await startZxingLoop(activeStream);
   }
 
   async function startCamera() {
@@ -185,7 +258,11 @@
         return;
       }
       scanState = markStreamStarted(scanState);
-      await initDetector(acquired);
+      if (sheetOpen || paused) {
+        scanState = pauseDetection(scanState);
+        return;
+      }
+      await startDecoding(acquired);
     } catch (err) {
       if (destroyed) return;
       const classified = classifyCameraError(err);
@@ -198,22 +275,15 @@
   }
 
   function resumeStreamDetection() {
-    if (!scanState.streamActive || !stream) return;
+    if (!scanState.streamActive || !stream || sheetOpen || paused) return;
     scanState = resumeDetection(scanState, Date.now());
-    scheduleBarcodeDetector();
+    void startDecoding(stream);
   }
 
   function stopCamera() {
-    cancelDetectLoop();
+    pauseDecoding();
     barcodeDetector = null;
-    if (zxingControls) {
-      try {
-        zxingControls.stop();
-      } catch {
-        // ignore teardown errors
-      }
-      zxingControls = null;
-    }
+    zxingReader = null;
     if (stream) {
       for (const t of stream.getTracks()) t.stop();
       stream = null;
@@ -313,7 +383,7 @@
 
     if (scanState.streamActive) {
       scanState = pauseDetection(scanState);
-      cancelDetectLoop();
+      pauseDecoding();
     }
 
     const snap = snapshotResult(q, '');
@@ -387,29 +457,40 @@
   async function executeWritePlan(
     plan: { kind: string; requests: { method: string; path: string; body: unknown }[]; toast: string } | null
   ) {
-    if (!plan || !result || cachedOnly) return;
+    if (!plan || !result || cachedOnly || checking || busy) return;
     const seq = ++requestSeq;
     const prevQuery = result.query;
-    const existingWorkId = result.work?.id ?? '';
     const existingMatches = result.matches;
     busy = true;
     sheetError = '';
     try {
-      let createdWork: WorkDetail | null = null;
-      for (const req of plan.requests) {
-        const res = await api<WorkDetail | void>(req.path, {
-          method: req.method,
-          body: JSON.stringify(req.body)
-        });
-        if (req.method === 'POST' && req.path === '/api/v1/works' && res) {
-          createdWork = res;
-        }
+      const outcome = await executeWriteRequests(plan, {
+        result,
+        callApi: (req: { method: string; path: string; body: unknown }) =>
+          api<WorkDetail | void>(req.path, {
+            method: req.method,
+            body: JSON.stringify(req.body)
+          })
+      });
+
+      if (outcome.committedCount > 0) {
+        onLibraryChanged();
       }
-      feedback.success(plan.toast);
-      onLibraryChanged();
 
       if (seq !== requestSeq) return;
-      const targetId = createdWork?.id || existingWorkId;
+
+      // Immediately reflect all committed mutations so partial success or refresh failure
+      // cannot leave a stale unowned verdict or allow duplicate Add to library retries.
+      result = outcome.result;
+      if (outcome.ok) {
+        feedback.success(outcome.toast);
+      } else {
+        sheetError = outcome.error;
+      }
+
+      if (outcome.committedCount === 0) return;
+
+      const targetId = outcome.targetWorkId;
       try {
         const refreshed = await api<CheckResult>(`/api/v1/check?q=${encodeURIComponent(prevQuery)}`, {
           signal: AbortSignal.timeout(CHECK_TIMEOUT_MS)
@@ -420,13 +501,11 @@
           return;
         }
       } catch {
-        // Fall through to direct work fetch below so the saved record still refreshes.
+        // Keep reconciled committed state and try direct work fetch below.
       }
-      if (seq !== requestSeq) return;
-      if (targetId) {
-        const work = createdWork && createdWork.id === targetId
-          ? createdWork
-          : await api<WorkDetail>(`/api/v1/works/${targetId}`);
+      if (seq !== requestSeq || !targetId) return;
+      try {
+        const work = await api<WorkDetail>(`/api/v1/works/${targetId}`);
         if (seq !== requestSeq) return;
         result = {
           query: prevQuery,
@@ -435,10 +514,8 @@
           matches: existingMatches,
           ...computeWorkVerdict(work)
         };
-      }
-    } catch (err) {
-      if (seq === requestSeq) {
-        sheetError = err instanceof Error ? err.message : 'Could not save changes';
+      } catch {
+        // Keep reconciled outcome.result already displayed above.
       }
     } finally {
       if (seq === requestSeq) busy = false;
@@ -453,19 +530,23 @@
     void executeWritePlan(planAddToTBR(result, opts));
   }
 
-  function dismissSheet() {
+  function dismissSheet(allowResume = true) {
     requestSeq++;
     sheetOpen = false;
     checking = false;
     busy = false;
     sheetError = '';
-    if (scanState.streamActive) {
+    if (allowResume && !paused && scanState.streamActive) {
       resumeStreamDetection();
+    } else if (scanState.streamActive) {
+      scanState = pauseDetection(scanState);
+      pauseDecoding();
     }
   }
 
   function handleOpenRecord(workId: string) {
-    dismissSheet();
+    if (checking || busy) return;
+    dismissSheet(false);
     onSelectWork(workId);
   }
 </script>
@@ -506,9 +587,9 @@
             style="background-color: var(--surface); border-color: var(--brass); color: var(--ink);"
           >
             <span class="h-2 w-2 rounded-full" style="background-color: var(--brass);" aria-hidden="true"></span>
-            {scanState.lockedCode ? 'Paused · Barcode locked' : 'Paused · Viewing result'}
+            {scanState.lockedCode ? 'Paused · Barcode locked' : paused ? 'Paused · Viewing record' : 'Paused · Viewing result'}
           </div>
-          {#if !sheetOpen}
+          {#if !sheetOpen && !paused}
             <button
               type="button"
               onclick={resumeStreamDetection}

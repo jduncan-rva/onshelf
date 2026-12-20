@@ -541,6 +541,7 @@
         {:else if route.view === 'scan'}
           <ScanView
             {snapshot}
+            paused={Boolean(route.book)}
             onSelectWork={openBook}
             onLibraryChanged={bump}
           />

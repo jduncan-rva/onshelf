@@ -2,7 +2,7 @@
  * Pure state transitions, format defaulting, request planning, and metadata
  * formatting for the camera-first Scan & Check workflow.
  */
-import { buildCreateWorkPayload } from './book_workflows.mjs';
+import { buildCreateWorkPayload, computeWorkVerdict } from './book_workflows.mjs';
 import { formatISBN, formatRating, statusLabel } from './format.mjs';
 
 export const DEFAULT_LOCK_COOLDOWN_MS = 2000;
@@ -48,6 +48,14 @@ export function markStreamStarted(state) {
 
 export function canDetect(state) {
   return Boolean(state && state.streamActive && !state.paused);
+}
+
+/**
+ * Determines whether the BarcodeDetector frame loop should schedule another tick.
+ * Rejected locks (for example, the same barcode during cooldown) keep scheduling.
+ */
+export function shouldContinueDetectLoop({ destroyed = false, tokenMatches = false, detectEnabled = false, lockAccepted = false } = {}) {
+  return Boolean(!destroyed && tokenMatches && detectEnabled && !lockAccepted);
 }
 
 /**
@@ -388,6 +396,118 @@ export function buildCallerReadSummary(work) {
   }
 
   return items;
+}
+
+/**
+ * Reconciles a CheckResult with a single committed REST write response so partial
+ * successes and refresh failures never leave a stale unowned verdict on screen.
+ */
+export function applyCommittedMutation(result, { method, path, response } = {}) {
+  if (!result || !response || typeof response !== 'object') return result;
+
+  if (method === 'POST' && path === '/api/v1/works') {
+    const work = response;
+    return {
+      ...result,
+      matched_by: 'selection',
+      work,
+      ...computeWorkVerdict(work)
+    };
+  }
+
+  if (!result.work) return result;
+
+  if (method === 'POST' && /^\/api\/v1\/works\/[^/]+\/copies$/.test(String(path ?? ''))) {
+    const copy = response;
+    const prevCopies = Array.isArray(result.work.copies) ? result.work.copies : [];
+    const exists = copy.id && prevCopies.some((c) => c.id === copy.id);
+    const copies = exists ? prevCopies : [...prevCopies, copy];
+    const addedQty = Number(copy.quantity ?? 1);
+    const prevTotal = Number(result.work.owned_copies ?? 0);
+    const ownedCopies = exists
+      ? prevTotal
+      : prevTotal > 0
+        ? prevTotal + (Number.isFinite(addedQty) && addedQty > 0 ? addedQty : 1)
+        : copies.reduce((sum, c) => sum + (Number(c.quantity) > 0 ? Number(c.quantity) : 1), 0);
+    const work = {
+      ...result.work,
+      copies,
+      owned_copies: ownedCopies,
+      owned: ownedCopies > 0
+    };
+    return {
+      ...result,
+      work,
+      ...computeWorkVerdict(work)
+    };
+  }
+
+  if (method === 'PUT' && /^\/api\/v1\/works\/[^/]+\/user-state$/.test(String(path ?? ''))) {
+    const userBook = response;
+    const status = userBook.status ?? result.work.user_status ?? 'none';
+    const work = {
+      ...result.work,
+      user_book: userBook,
+      user_status: status
+    };
+    return {
+      ...result,
+      work,
+      ...computeWorkVerdict(work)
+    };
+  }
+
+  return result;
+}
+
+/**
+ * Executes a write plan sequentially and reconciles every committed mutation,
+ * reporting partial success distinctly when a later step fails.
+ */
+export async function executeWriteRequests(plan, { result, callApi }) {
+  let latestResult = result;
+  let committedCount = 0;
+  let copySaved = false;
+  let targetWorkId = result?.work?.id ?? '';
+
+  for (const req of plan?.requests ?? []) {
+    try {
+      const response = await callApi(req);
+      committedCount += 1;
+      latestResult = applyCommittedMutation(latestResult, { ...req, response });
+      if (req.method === 'POST' && req.path === '/api/v1/works' && response?.id) {
+        targetWorkId = response.id;
+      }
+      if (req.method === 'POST' && /^\/api\/v1\/works\/[^/]+\/copies$/.test(String(req.path ?? ''))) {
+        copySaved = true;
+      }
+    } catch (err) {
+      const detail = err instanceof Error && err.message ? err.message : 'Could not save changes';
+      const error =
+        committedCount > 0 && copySaved
+          ? `Copy was saved to your library, but marking it read failed: ${detail}. Open the record to update your reading status.`
+          : detail;
+      return {
+        ok: false,
+        committedCount,
+        copySaved,
+        targetWorkId,
+        result: latestResult,
+        toast: '',
+        error
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    committedCount,
+    copySaved,
+    targetWorkId,
+    result: latestResult,
+    toast: plan?.toast ?? '',
+    error: ''
+  };
 }
 
 /**

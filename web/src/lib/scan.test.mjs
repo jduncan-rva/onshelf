@@ -5,6 +5,7 @@ import {
   setCameraStatus,
   markStreamStarted,
   canDetect,
+  shouldContinueDetectLoop,
   tryLockBarcode,
   pauseDetection,
   resumeDetection,
@@ -14,6 +15,8 @@ import {
   defaultCopyFormat,
   planAddToLibrary,
   planAddToTBR,
+  applyCommittedMutation,
+  executeWriteRequests,
   buildResultMetadata,
   formatCopySummary,
   buildCallerReadSummary,
@@ -272,4 +275,100 @@ test('formatCopySummary, buildCallerReadSummary, and resolveSheetView behave acc
   assert.equal(resolveSheetView({ loading: false, result: { query: 'x' }, local: null }), 'result');
   assert.equal(resolveSheetView({ loading: false, result: null, local: { match: { matches: [] } } }), 'offline');
   assert.equal(resolveSheetView({ loading: false, result: null, local: null }), 'error');
+});
+
+test('shouldContinueDetectLoop keeps scheduling on rejected locks and stops on lock, pause, stale token, or destroy', () => {
+  // Rejected lock (e.g., same barcode during cooldown) must keep scheduling frames
+  assert.equal(shouldContinueDetectLoop({ destroyed: false, tokenMatches: true, detectEnabled: true, lockAccepted: false }), true);
+  // Accepted lock pauses and stops scheduling
+  assert.equal(shouldContinueDetectLoop({ destroyed: false, tokenMatches: true, detectEnabled: true, lockAccepted: true }), false);
+  // Paused / stale token / destroyed stop scheduling
+  assert.equal(shouldContinueDetectLoop({ destroyed: false, tokenMatches: true, detectEnabled: false, lockAccepted: false }), false);
+  assert.equal(shouldContinueDetectLoop({ destroyed: false, tokenMatches: false, detectEnabled: true, lockAccepted: false }), false);
+  assert.equal(shouldContinueDetectLoop({ destroyed: true, tokenMatches: true, detectEnabled: true, lockAccepted: false }), false);
+});
+
+test('executeWriteRequests reconciles partial failure, refresh-safe state, and copy dedupe', async () => {
+  // Partial failure: POST copy succeeds, PUT read fails -> result becomes owned with saved copy, actionable error, no full success toast
+  const initial = {
+    query: '9780441172719',
+    verdict: 'not_owned_tbr',
+    headline: 'Not owned · On your TBR',
+    matches: [{ id: 'w1', title: 'Dune' }],
+    work: { id: 'w1', title: 'Dune', owned: false, owned_copies: 0, copies: [], user_status: 'tbr', user_book: { status: 'tbr' } }
+  };
+  const plan = planAddToLibrary(initial, { format: 'hardcover', markRead: true });
+  const calls = [];
+  const partial = await executeWriteRequests(plan, {
+    result: initial,
+    callApi: async (req) => {
+      calls.push(req);
+      if (req.method === 'POST') return { id: 'c1', work_id: 'w1', format: 'hardcover', quantity: 1, lent_to: '', notes: '' };
+      throw new Error('server timeout');
+    }
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(partial.ok, false);
+  assert.equal(partial.committedCount, 1);
+  assert.equal(partial.copySaved, true);
+  assert.equal(partial.toast, '');
+  assert.match(partial.error, /Copy was saved/i);
+  assert.match(partial.error, /server timeout/);
+  assert.equal(partial.result.work.owned, true);
+  assert.equal(partial.result.work.owned_copies, 1);
+  assert.equal(partial.result.work.copies.length, 1);
+  assert.equal(partial.result.work.user_status, 'tbr');
+  assert.equal(partial.result.verdict, 'owned_unread');
+  // Original object is not mutated
+  assert.equal(initial.work.owned, false);
+  // Subsequent planAddToLibrary on reconciled result returns null (prevents duplicate POST)
+  assert.equal(planAddToLibrary(partial.result, { format: 'hardcover', markRead: true }), null);
+
+  // Full failure on first request leaves state unowned and retryable
+  const failFirst = await executeWriteRequests(plan, {
+    result: initial,
+    callApi: async () => {
+      throw new Error('offline');
+    }
+  });
+  assert.equal(failFirst.ok, false);
+  assert.equal(failFirst.committedCount, 0);
+  assert.equal(failFirst.copySaved, false);
+  assert.equal(failFirst.result.work.owned, false);
+  assert.equal(failFirst.error, 'offline');
+
+  // Create work returns committed WorkDetail even if a follow-up refresh fails
+  const candidateResult = {
+    query: '9780441172719',
+    verdict: 'not_in_library',
+    headline: 'Not in your library',
+    candidate: { title: 'Dune', authors: ['Frank Herbert'], isbn13: '9780441172719' }
+  };
+  const createPlan = planAddToLibrary(candidateResult, { format: 'paperback', markRead: true });
+  const created = await executeWriteRequests(createPlan, {
+    result: candidateResult,
+    callApi: async () => ({
+      id: 'w9',
+      title: 'Dune',
+      owned: true,
+      owned_copies: 1,
+      copies: [{ id: 'c9', format: 'paperback', quantity: 1 }],
+      user_status: 'read',
+      user_book: { status: 'read' }
+    })
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.targetWorkId, 'w9');
+  assert.equal(created.result.work.owned, true);
+  assert.equal(created.result.verdict, 'owned_read');
+  assert.equal(created.toast, 'Added to library and marked read');
+
+  // applyCommittedMutation dedupes copy by id if reapplied
+  const deduped = applyCommittedMutation(partial.result, {
+    method: 'POST',
+    path: '/api/v1/works/w1/copies',
+    response: { id: 'c1', work_id: 'w1', format: 'hardcover', quantity: 1 }
+  });
+  assert.equal(deduped.work.copies.length, 1);
+  assert.equal(deduped.work.owned_copies, 1);
 });
