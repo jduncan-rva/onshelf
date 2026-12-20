@@ -72,7 +72,7 @@ export function createConfirm() {
   return {
     subscribe: bus.subscribe,
     current: () => state,
-    // spec: { title, message, confirmLabel, run, trigger? }
+    // spec: { title, message, confirmLabel, run, trigger?, password? }
     ask(spec) {
       if (state) return false;
       set({ ...spec, busy: false, error: '' });
@@ -81,12 +81,12 @@ export function createConfirm() {
     cancel() {
       if (state && !state.busy) set(null);
     },
-    async confirm() {
+    async confirm(...args) {
       const s = state;
       if (!s || s.busy) return false;
       set({ ...s, busy: true, error: '' });
       try {
-        await s.run();
+        await s.run(...args);
       } catch (err) {
         if (state) set({ ...state, busy: false, error: messageOf(err, 'Could not complete the action') });
         return false;

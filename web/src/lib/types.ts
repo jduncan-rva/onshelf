@@ -4,6 +4,7 @@ export interface User {
   display_name: string;
   role: 'admin' | 'member';
   created_at: number;
+  has_password: boolean;
 }
 
 export interface APIKey {

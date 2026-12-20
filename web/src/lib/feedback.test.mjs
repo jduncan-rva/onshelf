@@ -103,3 +103,37 @@ test('cancel is ignored while the action is running; reset drops it', async () =
   await p;
   assert.equal(c.current(), null);
 });
+
+test('confirm forwards arguments to run without storing them in global state', async () => {
+  const c = createConfirm();
+  const seen = [];
+  let release;
+  c.ask({
+    title: 'T',
+    password: true,
+    run: (secret) => new Promise((resolve) => {
+      seen.push(secret);
+      release = resolve;
+    })
+  });
+  const first = c.confirm('secret-value');
+  const second = c.confirm('other-value');
+  assert.equal(await second, false);
+  assert.equal(JSON.stringify(c.current()).includes('secret-value'), false);
+  assert.equal(JSON.stringify(c.current()).includes('other-value'), false);
+  release();
+  assert.equal(await first, true);
+  assert.deepEqual(seen, ['secret-value']);
+  assert.equal(c.current(), null);
+});
+
+test('confirm with no arguments still invokes existing no-input actions with zero args', async () => {
+  const c = createConfirm();
+  let argCount = -1;
+  c.ask({
+    title: 'Delete',
+    run: (...args) => { argCount = args.length; }
+  });
+  assert.equal(await c.confirm(), true);
+  assert.equal(argCount, 0);
+});
