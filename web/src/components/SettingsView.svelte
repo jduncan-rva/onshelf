@@ -1,5 +1,6 @@
 <script lang="ts">
   import ImportView from './ImportView.svelte';
+  import PasswordSettings from './PasswordSettings.svelte';
   import Skeleton from './Skeleton.svelte';
   import { api } from '../lib/api';
   import { confirmer, feedback } from '../lib/feedback.mjs';
@@ -14,6 +15,7 @@
     tokenPlaceholder
   } from '../lib/audiobookshelf.mjs';
   import { mcpConfigSnippet, mcpEndpointURL } from '../lib/mcp.mjs';
+  import { canResetMemberPassword, createResetPasswordSpec } from '../lib/passwords.mjs';
   import { apiKeyCreatedLabel, apiKeyUsageLabel } from '../lib/settings.mjs';
   import type { APIKey, AudiobookshelfStatus, OfflineSnapshot, ShellStatus, User } from '../lib/types';
 
@@ -29,8 +31,9 @@
     onSync: () => void;
     onImported: () => void;
     onSelectSection: (section: SettingsSection) => void;
+    onPasswordSet: () => void;
   }
-  let { user, section, shellStatus, snapshot, syncBusy, syncError, onSync, onImported, onSelectSection }: Props = $props();
+  let { user, section, shellStatus, snapshot, syncBusy, syncError, onSync, onImported, onSelectSection, onPasswordSet }: Props = $props();
 
   const when = (ms: number) => new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   const shellLine = $derived(
@@ -238,6 +241,19 @@
       error = err instanceof Error ? err.message : 'Could not create user';
     }
   }
+
+  function resetMemberPassword(target: User) {
+    if (!canResetMemberPassword(target, user.id)) return;
+    confirmer.ask(
+      createResetPasswordSpec({
+        target,
+        request: api,
+        onSuccess: (member) => {
+          feedback.success(`Password reset for ${member.display_name}. Their active browser sessions were signed out.`);
+        }
+      })
+    );
+  }
 </script>
 
 <div class="mx-auto max-w-4xl space-y-6">
@@ -297,14 +313,26 @@
         {:else}
           <ul class="divide-y text-sm" style="border-color: var(--border);">
             {#each users as u (u.id)}
-              <li class="flex items-center justify-between py-2.5">
-                <span style="color: var(--ink);">
+              <li class="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                <span class="min-w-0" style="color: var(--ink);">
                   {u.display_name} <span class="text-xs" style="color: var(--ink-muted);">({u.email})</span>
                   {#if u.id === user.id}
                     <span class="ml-1 text-xs font-medium" style="color: var(--pine-ink);">(you)</span>
                   {/if}
                 </span>
-                <span class="font-mono-meta text-xs uppercase" style="color: var(--ink-faint);">{u.role}</span>
+                <div class="flex shrink-0 items-center gap-3">
+                  <span class="font-mono-meta text-xs uppercase" style="color: var(--ink-faint);">{u.role}</span>
+                  {#if canResetMemberPassword(u, user.id)}
+                    <button
+                      type="button"
+                      onclick={() => resetMemberPassword(u)}
+                      class="btn-secondary touch-target min-h-11 rounded-lg px-3 py-1.5 text-xs font-medium"
+                      aria-label="Reset password for {u.display_name}"
+                    >
+                      Reset password
+                    </button>
+                  {/if}
+                </div>
               </li>
             {/each}
           </ul>
@@ -368,6 +396,8 @@
         </p>
       </div>
     </section>
+
+    <PasswordSettings hasPassword={user.has_password} {onPasswordSet} />
 
     <!-- API keys & MCP -->
     <section class="grid grid-cols-1 gap-6 border-t pt-6 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10" style="border-color: var(--border);">

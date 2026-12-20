@@ -436,6 +436,11 @@
     enforceAccess(u);
     bump();
   }
+
+  function markPasswordSet() {
+    if (!user || user.has_password) return;
+    user = { ...user, has_password: true };
+  }
 </script>
 
 {#if mode === 'loading'}
@@ -566,6 +571,7 @@
             onSync={() => void syncSnapshot()}
             onImported={bump}
             onSelectSection={navigateSettings}
+            onPasswordSet={markPasswordSet}
           />
         {/if}
       </main>
