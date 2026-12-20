@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -22,6 +23,8 @@ const statsPages = `COALESCE(r.pages_read, (SELECT e.page_count FROM editions e 
 func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse, error) {
 	if strings.TrimSpace(year) == "" {
 		year = s.now().Format("2006")
+	} else if !validGoalYear(year) {
+		return nil, fmt.Errorf("%w: year must be four digits", ErrInvalidInput)
 	}
 	resp := &StatsResponse{Year: year, BooksByMonth: make([]MonthBucket, 12), BooksByYear: []YearBucket{}, FormatBreakdown: []LabelCount{}, RatingDistribution: []LabelCount{}, RecentRuns: []RecentRun{}}
 	for i := range resp.BooksByMonth {
@@ -33,6 +36,7 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 		func() error { return s.statsMonthlyFinished(ctx, userID, resp) },
 		func() error { return s.statsMonthlyAdded(ctx, userID, resp) },
 		func() error { return s.statsYearly(ctx, userID, resp) },
+		func() error { return s.statsAvailableYears(ctx, userID, resp) },
 		func() error { return s.statsFormats(ctx, userID, resp) },
 		func() error { return s.statsRatings(ctx, userID, resp) },
 		func() error { return s.statsRecent(ctx, userID, resp) },
@@ -107,6 +111,35 @@ func (s *Store) statsYearly(ctx context.Context, userID string, resp *StatsRespo
 		resp.BooksByYear = append(resp.BooksByYear, b)
 	}
 	return rows.Err()
+}
+
+// statsAvailableYears lists the caller's own history years plus the current and selected year, newest first.
+func (s *Store) statsAvailableYears(ctx context.Context, userID string, resp *StatsResponse) error {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT substr(r.finished_at, 1, 4) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' AND `+statsDated+`
+		UNION
+		SELECT substr(date_added, 1, 4) FROM user_books WHERE user_id = ? AND substr(date_added, 1, 4) GLOB '[0-9][0-9][0-9][0-9]'`, userID, userID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	seen := map[string]bool{s.now().Format("2006"): true, resp.Year: true}
+	for rows.Next() {
+		var year string
+		if err := rows.Scan(&year); err != nil {
+			return err
+		}
+		seen[year] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	resp.AvailableYears = make([]string, 0, len(seen))
+	for year := range seen {
+		resp.AvailableYears = append(resp.AvailableYears, year)
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(resp.AvailableYears)))
+	return nil
 }
 func (s *Store) statsFormats(ctx context.Context, userID string, resp *StatsResponse) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT CASE WHEN r.format != '' THEN r.format ELSE 'unknown' END AS fmt, COUNT(1) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' GROUP BY fmt ORDER BY COUNT(1) DESC`, userID)

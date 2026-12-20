@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
@@ -52,11 +53,22 @@ func TestStatsAPIListening(t *testing.T) {
 		Years []struct {
 			Seconds int `json:"listening_seconds"`
 		} `json:"books_by_year"`
+		AvailableYears []string `json:"available_years"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
 	if body.Summary.Year != 300 || body.Summary.Total != 300 || len(body.Years) != 1 || body.Years[0].Seconds != 300 {
 		t.Fatalf("stats: %s", rec.Body.String())
+	}
+	if len(body.AvailableYears) == 0 || !slices.Contains(body.AvailableYears, "2026") || body.AvailableYears[len(body.AvailableYears)-1] != "2026" {
+		t.Fatalf("available years: %s", rec.Body.String())
+	}
+	req = httptest.NewRequest("GET", "/api/v1/stats?year=20x6", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Fatalf("invalid year: %d %s", rec.Code, rec.Body.String())
 	}
 }
