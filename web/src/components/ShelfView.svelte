@@ -7,12 +7,18 @@
 
   interface Props {
     initialAuthorId?: string;
+    initialAuthorName?: string;
+    initialSeriesId?: string;
+    initialSeriesName?: string;
+    initialTag?: string;
+    onClearSeries?: () => void;
+    onClearTag?: () => void;
     refreshTick: number;
     onSelectWork: (id: string) => void;
     onOpenAdd: () => void;
     onClearAuthor?: () => void;
   }
-  let { initialAuthorId = '', refreshTick, onSelectWork, onOpenAdd, onClearAuthor }: Props = $props();
+  let { initialAuthorId = '', initialAuthorName = '', initialSeriesId = '', initialSeriesName = '', initialTag = '', onClearSeries, onClearTag, refreshTick, onSelectWork, onOpenAdd, onClearAuthor }: Props = $props();
 
   let works = $state<WorkSummary[]>([]);
   let total = $state(0);
@@ -38,6 +44,8 @@
       if (query.trim()) p.set('q', query.trim());
       if (filter !== 'all') p.set('filter', filter);
       if (authorId) p.set('author_id', authorId);
+      if (initialSeriesId) p.set('series_id', initialSeriesId);
+      if (initialTag) p.set('tag', initialTag);
       if (genre) p.set('genre', genre);
       if (sort) p.set('sort', sort);
       const wr = await api<{ works: WorkSummary[]; total: number }>(`/api/v1/works?${p.toString()}`);
@@ -71,6 +79,8 @@
     void sort;
     void genre;
     void authorId;
+    void initialSeriesId;
+    void initialTag;
     void fetchWorks();
   });
 
@@ -104,9 +114,11 @@
       <p class="mt-1 text-sm" style="color: var(--ink-muted);">
         <span class="font-mono-meta">{total}</span> {total === 1 ? 'book' : 'books'} matching this view
         {#if authorId && onClearAuthor}
-          · <button type="button" onclick={onClearAuthor} class="touch-target underline" style="color: var(--pine-ink);">Clear author filter</button>
+          · <button type="button" onclick={onClearAuthor} class="touch-target underline" style="color: var(--pine-ink);">Author: {initialAuthorName || authorId} ×</button>
         {/if}
       </p>
+      {#if initialSeriesId}<button type="button" class="touch-target px-2" onclick={onClearSeries}>Series: {initialSeriesName || initialSeriesId} ×</button>{/if}
+      {#if initialTag}<button type="button" class="touch-target px-2" onclick={onClearTag}>Tag: {initialTag} ×</button>{/if}
     </div>
     <button type="button" onclick={onOpenAdd} class="btn-primary touch-target rounded-xl px-4 py-2 text-sm font-semibold">
       + Add book
@@ -192,7 +204,7 @@
         <button
           type="button"
           onclick={() => onSelectWork(work.id)}
-          class="group flex flex-col text-left transition-transform duration-150 hover:-translate-y-0.5"
+          class="group flex flex-col text-left"
         >
           <div class="relative w-full">
             <BookCover title={work.title} author={work.authors[0]?.name ?? ''} coverUrl={work.cover_url} />
@@ -201,7 +213,7 @@
             <div class="font-serif-editorial text-sm font-semibold leading-snug line-clamp-2 group-hover:underline" style="color: var(--ink);">
               {work.title}
             </div>
-            <div class="text-xs line-clamp-1" style="color: var(--ink-muted);">
+            <div class="font-serif-editorial text-xs line-clamp-1" style="color: var(--ink-muted);">
               {work.authors.map((a) => a.name).join(', ') || 'Unknown author'}
             </div>
             <div class="flex flex-wrap items-center gap-1.5 pt-0.5">

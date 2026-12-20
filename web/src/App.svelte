@@ -60,6 +60,10 @@
   let tab = $state<Tab>('shelf');
   let selectedWorkId = $state<string | null>(null);
   let filterAuthorId = $state('');
+  let filterAuthorName = $state('');
+  let filterSeriesId = $state('');
+  let filterSeriesName = $state('');
+  let filterTag = $state('');
   let addOpen = $state(false);
   let mobileMenuOpen = $state(false);
   let refreshTick = $state(0);
@@ -411,6 +415,12 @@
         {#if tab === 'shelf'}
           <ShelfView
             initialAuthorId={filterAuthorId}
+            initialAuthorName={filterAuthorName}
+            initialSeriesId={filterSeriesId}
+            initialSeriesName={filterSeriesName}
+            initialTag={filterTag}
+            onClearSeries={() => { filterSeriesId = ''; filterSeriesName = ''; }}
+            onClearTag={() => { filterTag = ''; }}
             {refreshTick}
             onSelectWork={(id) => { selectedWorkId = id; }}
             onOpenAdd={() => { addOpen = true; }}
@@ -462,6 +472,9 @@
       workId={selectedWorkId}
       onClose={() => { selectedWorkId = null; }}
       onChanged={bump}
+      onFilterAuthor={(author) => { filterAuthorId = author.id; filterAuthorName = author.name; filterSeriesId = ''; filterTag = ''; selectedWorkId = null; tab = 'shelf'; }}
+      onFilterSeries={(series) => { filterSeriesId = series.id; filterSeriesName = series.name; filterAuthorId = ''; filterTag = ''; selectedWorkId = null; tab = 'shelf'; }}
+      onFilterTag={(tag) => { filterTag = tag; filterAuthorId = ''; filterSeriesId = ''; selectedWorkId = null; tab = 'shelf'; }}
     />
     <AddBookModal
       open={addOpen}
