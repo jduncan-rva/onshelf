@@ -1,0 +1,493 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jduncan-rva/onshelf/internal/auth"
+	"github.com/jduncan-rva/onshelf/internal/db"
+	"github.com/jduncan-rva/onshelf/internal/library"
+	"github.com/jduncan-rva/onshelf/internal/metadata"
+)
+
+type mcpFixture struct {
+	t           *testing.T
+	url         string
+	adminCookie *http.Cookie
+	adminKey    string
+	memberKey   string
+	workA       string // owned (Study), admin tbr
+	workB       string // not owned
+}
+
+func newMCPFixture(t *testing.T) *mcpFixture {
+	t.Helper()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	hs := httptest.NewServer(NewServer(Config{
+		Auth:     auth.NewStore(conn),
+		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
+		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
+	}))
+	t.Cleanup(hs.Close) // registered last, runs before db close
+	f := &mcpFixture{t: t, url: hs.URL}
+
+	res, body := f.rest("POST", "/api/v1/auth/setup", nil, map[string]string{
+		"email": "jamie@example.test", "display_name": "Jamie", "password": "password123",
+	})
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("setup = %d: %s", res.StatusCode, body)
+	}
+	f.adminCookie = res.Cookies()[0]
+	f.adminKey = f.createKey(f.adminCookie)
+
+	if res, body := f.rest("POST", "/api/v1/users", f.adminCookie, map[string]string{
+		"email": "sam@example.test", "display_name": "Sam", "password": "password123",
+	}); res.StatusCode != http.StatusCreated {
+		t.Fatalf("create member = %d: %s", res.StatusCode, body)
+	}
+	res, body = f.rest("POST", "/api/v1/auth/login", nil, map[string]string{"email": "sam@example.test", "password": "password123"})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("member login = %d: %s", res.StatusCode, body)
+	}
+	f.memberKey = f.createKey(res.Cookies()[0])
+
+	f.workA = f.createWork(map[string]any{
+		"title": "The Left Hand of Darkness", "authors": []string{"Ursula K. Le Guin"},
+		"isbn": "9780441478125", "format": "paperback", "owned": true, "shelf_location": "Study", "status": "tbr",
+	})
+	f.workB = f.createWork(map[string]any{"title": "Kindred", "authors": []string{"Octavia E. Butler"}})
+	return f
+}
+
+func (f *mcpFixture) rest(method, path string, cookie *http.Cookie, body any) (*http.Response, []byte) {
+	f.t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		_ = json.NewEncoder(&buf).Encode(body)
+	}
+	req, _ := http.NewRequest(method, f.url+path, &buf)
+	req.Header.Set("Content-Type", "application/json")
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	return f.do(req)
+}
+
+func (f *mcpFixture) do(req *http.Request) (*http.Response, []byte) {
+	f.t.Helper()
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		f.t.Fatalf("%s %s: %v", req.Method, req.URL, err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res, b
+}
+
+func (f *mcpFixture) createKey(cookie *http.Cookie) string {
+	f.t.Helper()
+	res, body := f.rest("POST", "/api/v1/api-keys", cookie, map[string]string{"name": "mcp"})
+	if res.StatusCode != http.StatusCreated {
+		f.t.Fatalf("create key = %d: %s", res.StatusCode, body)
+	}
+	var out struct{ Token string }
+	_ = json.Unmarshal(body, &out)
+	return out.Token
+}
+
+func (f *mcpFixture) createWork(in map[string]any) string {
+	f.t.Helper()
+	res, body := f.rest("POST", "/api/v1/works", f.adminCookie, in)
+	if res.StatusCode != http.StatusCreated {
+		f.t.Fatalf("create work = %d: %s", res.StatusCode, body)
+	}
+	var w library.WorkDetail
+	_ = json.Unmarshal(body, &w)
+	return w.ID
+}
+
+// restWork reads a work through the REST API as the key's owner.
+func (f *mcpFixture) restWork(key, id string) library.WorkDetail {
+	f.t.Helper()
+	req, _ := http.NewRequest("GET", f.url+"/api/v1/works/"+id, nil)
+	req.Header.Set("Authorization", "Bearer "+key)
+	res, body := f.do(req)
+	if res.StatusCode != http.StatusOK {
+		f.t.Fatalf("get work = %d: %s", res.StatusCode, body)
+	}
+	var w library.WorkDetail
+	_ = json.Unmarshal(body, &w)
+	return w
+}
+
+func (f *mcpFixture) post(headers map[string]string, payload any) (*http.Response, []byte) {
+	f.t.Helper()
+	b, _ := json.Marshal(payload)
+	req, _ := http.NewRequest("POST", f.url+"/api/v1/mcp", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	return f.do(req)
+}
+
+type rpcResponse struct {
+	Result json.RawMessage `json:"result"`
+	Error  *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func (f *mcpFixture) rpc(key, method string, params any) rpcResponse {
+	f.t.Helper()
+	res, body := f.post(map[string]string{"Authorization": "Bearer " + key},
+		map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	if res.StatusCode != http.StatusOK {
+		f.t.Fatalf("%s: HTTP %d: %s", method, res.StatusCode, body)
+	}
+	var out rpcResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		f.t.Fatalf("%s: decode %q: %v", method, body, err)
+	}
+	return out
+}
+
+type toolResult struct {
+	IsError           bool `json:"isError"`
+	Content           []struct{ Text string }
+	StructuredContent json.RawMessage `json:"structuredContent"`
+}
+
+func (f *mcpFixture) call(key, tool string, args map[string]any) toolResult {
+	f.t.Helper()
+	r := f.rpc(key, "tools/call", map[string]any{"name": tool, "arguments": args})
+	if r.Error != nil {
+		f.t.Fatalf("%s: protocol error %+v", tool, r.Error)
+	}
+	var tr toolResult
+	_ = json.Unmarshal(r.Result, &tr)
+	return tr
+}
+
+// ok calls a tool, requires success, and decodes structured output into dst.
+func (f *mcpFixture) ok(key, tool string, args map[string]any, dst any) {
+	f.t.Helper()
+	tr := f.call(key, tool, args)
+	if tr.IsError {
+		f.t.Fatalf("%s(%v) failed: %+v", tool, args, tr.Content)
+	}
+	if err := json.Unmarshal(tr.StructuredContent, dst); err != nil {
+		f.t.Fatalf("%s: decode structured content: %v", tool, err)
+	}
+}
+
+func (f *mcpFixture) fails(key, tool string, args map[string]any, want string) {
+	f.t.Helper()
+	tr := f.call(key, tool, args)
+	if !tr.IsError || len(tr.Content) == 0 || !strings.Contains(tr.Content[0].Text, want) {
+		f.t.Fatalf("%s(%v): want tool error containing %q, got %+v", tool, args, want, tr)
+	}
+}
+
+type searchOut struct {
+	Works []library.WorkSummary `json:"works"`
+	Total int                   `json:"total"`
+}
+
+func TestMCPToolsEndToEnd(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	key := f.adminKey
+
+	var init struct {
+		ServerInfo   struct{ Name string } `json:"serverInfo"`
+		Capabilities struct {
+			Tools *struct{} `json:"tools"`
+		} `json:"capabilities"`
+	}
+	r := f.rpc(key, "initialize", map[string]any{
+		"protocolVersion": "2025-06-18", "capabilities": map[string]any{},
+		"clientInfo": map[string]string{"name": "test", "version": "1"},
+	})
+	if r.Error != nil || json.Unmarshal(r.Result, &init) != nil || init.ServerInfo.Name != "onshelf" || init.Capabilities.Tools == nil {
+		t.Fatalf("initialize: %+v %s", r.Error, r.Result)
+	}
+
+	var list struct {
+		Tools []struct {
+			Name        string
+			Description string
+			InputSchema struct {
+				Type       string
+				Properties map[string]json.RawMessage
+			} `json:"inputSchema"`
+		}
+	}
+	r = f.rpc(key, "tools/list", map[string]any{})
+	if r.Error != nil || json.Unmarshal(r.Result, &list) != nil {
+		t.Fatalf("tools/list: %+v", r.Error)
+	}
+	var names []string
+	for _, tl := range list.Tools {
+		if tl.InputSchema.Type != "object" || tl.Description == "" {
+			t.Fatalf("tool %s: schema type %q, description %q", tl.Name, tl.InputSchema.Type, tl.Description)
+		}
+		names = append(names, tl.Name)
+	}
+	slices.Sort(names)
+	want := []string{"check_book", "get_work", "log_read_run", "mark_copy_owned", "search_library", "set_reading_status"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("tools = %v, want %v", names, want)
+	}
+
+	var chk library.CheckResult
+	f.ok(key, "check_book", map[string]any{"q": "978-0-441-47812-5"}, &chk)
+	if chk.Verdict != "owned_unread" || chk.MatchedBy != "isbn13" || chk.Work == nil || chk.Work.ID != f.workA {
+		t.Fatalf("check by isbn = %+v", chk)
+	}
+	chk = library.CheckResult{}
+	f.ok(key, "check_book", map[string]any{"q": "octavia butler kindred"}, &chk)
+	if chk.MatchedBy != "search" || chk.Work == nil || chk.Work.ID != f.workB || chk.Verdict != "not_in_library" {
+		t.Fatalf("check by title/author = %+v", chk)
+	}
+
+	// All four work statuses round-trip through REST; omitted fields are preserved.
+	var ub library.UserBook
+	f.ok(key, "set_reading_status", map[string]any{"work_id": f.workB, "status": "tbr", "rating": 4.5, "review": "Gripping", "private_notes": "gift from mom"}, &ub)
+	for _, st := range []string{"reading", "read", "dnf"} {
+		f.ok(key, "set_reading_status", map[string]any{"work_id": f.workB, "status": st}, &ub)
+		got := f.restWork(key, f.workB).UserBook
+		if got.Status != st || got.Review != "Gripping" || got.PrivateNotes != "gift from mom" || got.Rating == nil || *got.Rating != 4.5 {
+			t.Fatalf("after status %s: REST user_book = %+v", st, got)
+		}
+	}
+
+	var s searchOut
+	f.ok(key, "search_library", map[string]any{"filter": "dnf"}, &s)
+	if s.Total != 1 || len(s.Works) != 1 || s.Works[0].ID != f.workB || s.Works[0].UserStatus != "dnf" {
+		t.Fatalf("search dnf = %+v", s)
+	}
+	f.ok(key, "search_library", map[string]any{"q": "darkness", "filter": "owned_unread", "shelf": "Study"}, &s)
+	if s.Total != 1 || s.Works[0].ID != f.workA {
+		t.Fatalf("search owned_unread = %+v", s)
+	}
+	f.ok(key, "search_library", map[string]any{"sort": "title", "limit": 1, "offset": 1}, &s)
+	if s.Total != 2 || len(s.Works) != 1 || s.Works[0].ID != f.workA {
+		t.Fatalf("search paged = %+v", s)
+	}
+
+	var c library.Copy
+	f.ok(key, "mark_copy_owned", map[string]any{"work_id": f.workB, "format": "hardcover", "shelf_location": "Hall", "quantity": 2}, &c)
+	if c.WorkID != f.workB || c.Format != "hardcover" || c.Quantity != 2 {
+		t.Fatalf("copy = %+v", c)
+	}
+	if w := f.restWork(key, f.workB); !w.Owned || len(w.Copies) != 1 || w.Copies[0].ShelfLocation != "Hall" {
+		t.Fatalf("REST work after copy = %+v", w.Copies)
+	}
+
+	var run library.ReadRun
+	f.ok(key, "log_read_run", map[string]any{"work_id": f.workA, "status": "finished", "finished_at": "2026-12-01", "pages_read": 304}, &run)
+	if w := f.restWork(key, f.workA); len(w.ReadRuns) != 1 || w.ReadRuns[0].ID != run.ID || w.ReadRuns[0].FinishedAt != "2026-12-01" || w.UserBook.Status != "read" {
+		t.Fatalf("REST work after run: runs=%+v status=%s", w.ReadRuns, w.UserBook.Status)
+	}
+
+	var d library.WorkDetail
+	f.ok(key, "get_work", map[string]any{"work_id": f.workA}, &d)
+	if d.ID != f.workA || len(d.ReadRuns) != 1 || len(d.Copies) != 1 || d.UserBook.Status != "read" {
+		t.Fatalf("get_work = %+v", d)
+	}
+}
+
+func TestMCPHouseholdPrivacy(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	var ub library.UserBook
+	var run library.ReadRun
+	f.ok(f.adminKey, "set_reading_status", map[string]any{"work_id": f.workA, "status": "read", "review": "admin review", "private_notes": "admin secret", "rating": 5}, &ub)
+	f.ok(f.adminKey, "log_read_run", map[string]any{"work_id": f.workA, "finished_at": "2025-01-01"}, &run)
+	f.ok(f.memberKey, "set_reading_status", map[string]any{"work_id": f.workA, "status": "reading", "review": "sam review", "private_notes": "sam secret"}, &ub)
+	f.ok(f.memberKey, "log_read_run", map[string]any{"work_id": f.workA, "status": "reading", "started_at": "2026-12-01"}, &run)
+
+	noAdminData := func(name string, tr toolResult) {
+		t.Helper()
+		raw := string(tr.StructuredContent) + tr.Content[0].Text
+		for _, secret := range []string{"admin review", "admin secret", "2025-01-01"} {
+			if strings.Contains(raw, secret) {
+				t.Fatalf("%s leaked %q to member: %s", name, secret, raw)
+			}
+		}
+	}
+
+	tr := f.call(f.memberKey, "check_book", map[string]any{"q": "9780441478125"})
+	noAdminData("check_book", tr)
+	var chk library.CheckResult
+	_ = json.Unmarshal(tr.StructuredContent, &chk)
+	w := chk.Work
+	if chk.Verdict != "owned_reading" || w.UserBook.PrivateNotes != "sam secret" || len(w.ReadRuns) != 1 || w.ReadRuns[0].ID != run.ID {
+		t.Fatalf("member check = %+v", chk)
+	}
+	if len(w.HouseholdActivity) != 1 || w.HouseholdActivity[0].DisplayName != "Jamie" || w.HouseholdActivity[0].Status != "read" {
+		t.Fatalf("household summary = %+v", w.HouseholdActivity)
+	}
+
+	tr = f.call(f.memberKey, "get_work", map[string]any{"work_id": f.workA})
+	noAdminData("get_work", tr)
+	var d map[string]json.RawMessage
+	_ = json.Unmarshal(tr.StructuredContent, &d)
+	if _, ok := d["household_activity"]; ok {
+		t.Fatalf("get_work exposes household_activity: %s", d["household_activity"])
+	}
+	var detail library.WorkDetail
+	_ = json.Unmarshal(tr.StructuredContent, &detail)
+	if len(detail.Copies) != 1 || detail.Copies[0].ShelfLocation != "Study" || detail.UserBook.Review != "sam review" {
+		t.Fatalf("member get_work copies=%+v user_book=%+v", detail.Copies, detail.UserBook)
+	}
+
+	tr = f.call(f.memberKey, "search_library", map[string]any{"q": "darkness"})
+	noAdminData("search_library", tr)
+	var s searchOut
+	_ = json.Unmarshal(tr.StructuredContent, &s)
+	if s.Total != 1 || s.Works[0].UserStatus != "reading" || s.Works[0].UserRating != nil || !s.Works[0].Owned {
+		t.Fatalf("member search = %+v", s)
+	}
+
+	// A caller cannot target another user: there is no user argument to set.
+	f.fails(f.memberKey, "set_reading_status", map[string]any{"work_id": f.workA, "status": "dnf", "user_id": ub.UserID}, "user_id")
+	f.fails(f.memberKey, "log_read_run", map[string]any{"work_id": f.workA, "user_id": "x"}, "user_id")
+	admin := f.restWork(f.adminKey, f.workA)
+	if admin.UserBook.Status != "read" || admin.UserBook.PrivateNotes != "admin secret" || len(admin.ReadRuns) != 1 || admin.ReadRuns[0].FinishedAt != "2025-01-01" {
+		t.Fatalf("admin state altered: %+v runs=%+v", admin.UserBook, admin.ReadRuns)
+	}
+}
+
+func TestMCPAuthAndOrigin(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	mutate := map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "set_reading_status", "arguments": map[string]any{"work_id": f.workA, "status": "dnf"}}}
+	expect401 := func(name string, req *http.Request) {
+		t.Helper()
+		res, body := f.do(req)
+		if res.StatusCode != http.StatusUnauthorized || !strings.HasPrefix(res.Header.Get("WWW-Authenticate"), "Bearer") {
+			t.Fatalf("%s: got %d (%q): %s", name, res.StatusCode, res.Header.Get("WWW-Authenticate"), body)
+		}
+		if st := f.restWork(f.adminKey, f.workA).UserBook.Status; st != "tbr" {
+			t.Fatalf("%s: mutation executed, status = %s", name, st)
+		}
+	}
+	newReq := func(method string, auth ...string) *http.Request {
+		b, _ := json.Marshal(mutate)
+		req, _ := http.NewRequest(method, f.url+"/api/v1/mcp", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		for _, a := range auth {
+			req.Header.Add("Authorization", a)
+		}
+		return req
+	}
+
+	expect401("missing header", newReq("POST"))
+	expect401("missing header GET", newReq("GET"))
+	expect401("missing header DELETE", newReq("DELETE"))
+	expect401("basic scheme", newReq("POST", "Basic "+f.adminKey))
+	expect401("no token", newReq("POST", "Bearer"))
+	expect401("bad token shape", newReq("POST", "Bearer "+f.adminKey+" extra"))
+	expect401("duplicate headers", newReq("POST", "Bearer "+f.adminKey, "Bearer "+f.adminKey))
+	expect401("invalid key", newReq("POST", "Bearer onshelf_not-a-real-key"))
+	cookieReq := newReq("POST")
+	cookieReq.AddCookie(f.adminCookie)
+	expect401("session cookie only", cookieReq)
+
+	// Lowercase scheme is accepted.
+	if res, body := f.do(newReq("POST", "bearer "+f.memberKey)); res.StatusCode != http.StatusOK {
+		t.Fatalf("lowercase bearer = %d: %s", res.StatusCode, body)
+	}
+
+	// Stateless transport: authenticated GET has no stream to resume.
+	if res, body := f.do(newReq("GET", "Bearer "+f.memberKey)); res.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("authenticated GET = %d: %s", res.StatusCode, body)
+	}
+
+	// Browser requests from untrusted origins are denied even with a valid key.
+	evil := newReq("POST", "Bearer "+f.adminKey)
+	evil.Header.Set("Origin", "https://evil.example")
+	if res, body := f.do(evil); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("evil origin = %d: %s", res.StatusCode, body)
+	}
+	if st := f.restWork(f.adminKey, f.workA).UserBook.Status; st != "tbr" {
+		t.Fatalf("evil origin mutated: %s", st)
+	}
+
+	// Revoked key: works once, then 401 after deletion via REST.
+	key := f.createKey(f.adminCookie)
+	if r := f.rpc(key, "tools/list", map[string]any{}); r.Error != nil {
+		t.Fatalf("fresh key tools/list: %+v", r.Error)
+	}
+	res, body := f.rest("GET", "/api/v1/api-keys", f.adminCookie, nil)
+	var keys struct {
+		APIKeys []auth.APIKey `json:"api_keys"`
+	}
+	if res.StatusCode != http.StatusOK || json.Unmarshal(body, &keys) != nil {
+		t.Fatalf("list keys = %d: %s", res.StatusCode, body)
+	}
+	for _, k := range keys.APIKeys {
+		if strings.HasPrefix(key, k.Prefix) && k.LastUsedAt != nil {
+			if res, body := f.rest("DELETE", "/api/v1/api-keys/"+k.ID, f.adminCookie, nil); res.StatusCode != http.StatusNoContent {
+				t.Fatalf("revoke = %d: %s", res.StatusCode, body)
+			}
+		}
+	}
+	expect401("revoked key", newReq("POST", "Bearer "+key))
+}
+
+func TestMCPInvalidCalls(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	key := f.adminKey
+
+	r := f.rpc(key, "tools/call", map[string]any{"name": "delete_everything", "arguments": map[string]any{}})
+	if r.Error == nil {
+		t.Fatalf("unknown tool: want protocol error, got %s", r.Result)
+	}
+
+	f.fails(key, "check_book", map[string]any{}, "q")
+	f.fails(key, "check_book", map[string]any{"q": "  "}, "q is required")
+	f.fails(key, "get_work", map[string]any{}, "work_id")
+	f.fails(key, "get_work", map[string]any{"work_id": 42}, "work_id")
+	f.fails(key, "get_work", map[string]any{"work_id": " "}, "work_id is required")
+	f.fails(key, "search_library", map[string]any{"filter": "everything"}, "filter")
+	f.fails(key, "search_library", map[string]any{"limit": "ten"}, "limit")
+	f.fails(key, "set_reading_status", map[string]any{"work_id": f.workA}, "status")
+	f.fails(key, "set_reading_status", map[string]any{"work_id": f.workA, "status": "finished"}, "status")
+	f.fails(key, "set_reading_status", map[string]any{"work_id": f.workA, "status": "read", "rating": 7}, "rating")
+	f.fails(key, "log_read_run", map[string]any{"work_id": f.workA, "status": "read"}, "status")
+	f.fails(key, "mark_copy_owned", map[string]any{"work_id": f.workA, "quantity": "two"}, "quantity")
+
+	for tool, args := range map[string]map[string]any{
+		"get_work":           {"work_id": "missing"},
+		"set_reading_status": {"work_id": "missing", "status": "read"},
+		"mark_copy_owned":    {"work_id": "missing"},
+		"log_read_run":       {"work_id": "missing"},
+	} {
+		f.fails(key, tool, args, "work not found")
+	}
+
+	w := f.restWork(key, f.workA)
+	if w.UserBook.Status != "tbr" || len(w.Copies) != 1 || len(w.ReadRuns) != 0 {
+		t.Fatalf("failed calls mutated state: status=%s copies=%d runs=%d", w.UserBook.Status, len(w.Copies), len(w.ReadRuns))
+	}
+}
