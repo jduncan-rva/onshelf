@@ -2,7 +2,7 @@
   import BookCover from './BookCover.svelte';
   import { api } from '../lib/api';
   import { formatRating, statusLabel } from '../lib/format.mjs';
-  import type { WorkSummary } from '../lib/types';
+  import type { GenreCount, WorkSummary } from '../lib/types';
 
   interface Props {
     initialAuthorId?: string;
@@ -19,6 +19,9 @@
   let query = $state('');
   let filter = $state<'all' | 'owned' | 'owned_unread' | 'tbr' | 'reading' | 'read' | 'dnf'>('all');
   let sort = $state<'updated' | 'title' | 'author' | 'rating' | 'finished'>('updated');
+  let genre = $state('');
+  let genres = $state<GenreCount[]>([]);
+  let genreError = $state('');
   let authorId = $state('');
 
   $effect(() => {
@@ -32,6 +35,7 @@
       if (query.trim()) p.set('q', query.trim());
       if (filter !== 'all') p.set('filter', filter);
       if (authorId) p.set('author_id', authorId);
+      if (genre) p.set('genre', genre);
       if (sort) p.set('sort', sort);
       const wr = await api<{ works: WorkSummary[]; total: number }>(`/api/v1/works?${p.toString()}`);
       works = wr.works;
@@ -41,10 +45,26 @@
     }
   }
 
+  async function fetchGenres() {
+    try {
+      const gr = await api<{ genres: GenreCount[] }>('/api/v1/genres');
+      genres = gr.genres;
+      genreError = '';
+    } catch (err) {
+      genreError = err instanceof Error ? err.message : 'Could not load genres';
+    }
+  }
+
+  $effect(() => {
+    void refreshTick;
+    void fetchGenres();
+  });
+
   $effect(() => {
     void refreshTick;
     void filter;
     void sort;
+    void genre;
     void authorId;
     void fetchWorks();
   });
@@ -90,6 +110,9 @@
 
   <!-- Filter bar -->
   <div class="space-y-3">
+    {#if genreError}
+      <div role="alert" class="rounded-lg px-3 py-2 text-xs" style="background-color: var(--danger-soft); color: var(--danger);">{genreError}</div>
+    {/if}
     <div class="flex flex-wrap items-center gap-2">
       <form onsubmit={(e) => { e.preventDefault(); void fetchWorks(); }} class="relative min-w-[220px] flex-1 max-w-md">
         <svg class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2" style="color: var(--ink-faint);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="m21 21-4.35-4.35m0 0A7.5 7.5 0 1 0 6.05 6.05a7.5 7.5 0 0 0 10.6 10.6Z" /></svg>
@@ -103,6 +126,15 @@
           class="input-field w-full py-2 pl-9 pr-3 text-sm"
         />
       </form>
+
+      {#if genres.length > 0 || genre}
+        <select id="shelf-genre" name="genre" aria-label="Filter by genre" bind:value={genre} class="input-field pl-3 pr-7 py-2 text-xs">
+          <option value="">All genres</option>
+          {#each genres as g (g.label)}
+            <option value={g.label}>{g.label} ({g.count})</option>
+          {/each}
+        </select>
+      {/if}
 
       <select id="shelf-sort" name="sort" aria-label="Sort books" bind:value={sort} class="input-field pl-3 pr-7 py-2 text-xs">
         <option value="updated">Recently updated</option>
