@@ -575,3 +575,221 @@ func TestAudiobookshelfWriteErrDeadlineExceeded(t *testing.T) {
 		}
 	}
 }
+
+type mockPreemptAPIABS struct {
+	srv         *httptest.Server
+	blockOld    atomic.Bool
+	blockNew    atomic.Bool
+	oldEntered  chan struct{}
+	newEntered  chan struct{}
+	oldCanceled chan struct{}
+	newCanceled chan struct{}
+}
+
+func startMockPreemptAPIABS(t *testing.T) *mockPreemptAPIABS {
+	t.Helper()
+	m := &mockPreemptAPIABS{
+		oldEntered:  make(chan struct{}, 8),
+		newEntered:  make(chan struct{}, 8),
+		oldCanceled: make(chan struct{}, 8),
+		newCanceled: make(chan struct{}, 8),
+	}
+	m.srv = httptest.NewServer(http.HandlerFunc(m.handle))
+	t.Cleanup(m.srv.Close)
+	return m
+}
+
+func signalAPIGate(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (m *mockPreemptAPIABS) handle(w http.ResponseWriter, r *http.Request) {
+	switch r.Header.Get("Authorization") {
+	case "Bearer " + testAliceSecret:
+		if m.blockOld.Load() {
+			signalAPIGate(m.oldEntered)
+			<-r.Context().Done()
+			signalAPIGate(m.oldCanceled)
+			return
+		}
+		m.serveItem(w, r.URL.Path, "li_1", "Earthsea")
+	case "Bearer " + testAliceReplacementToken:
+		if m.blockNew.Load() {
+			signalAPIGate(m.newEntered)
+			<-r.Context().Done()
+			signalAPIGate(m.newCanceled)
+			return
+		}
+		m.serveItem(w, r.URL.Path, "li_2", "The Left Hand of Darkness")
+	default:
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(testRawUpstreamLeak))
+	}
+}
+
+func (m *mockPreemptAPIABS) serveItem(w http.ResponseWriter, path, itemID, title string) {
+	switch path {
+	case "/api/me":
+		_, _ = fmt.Fprintf(w, `{"id":"abs_u_alice","mediaProgress":[{"id":"mp_%s","libraryItemId":"%s","progress":1,"currentTime":32000,"isFinished":true,"startedAt":1735689600000,"finishedAt":1735776000000}]}`, itemID, itemID)
+	case "/api/items/" + itemID:
+		_, _ = fmt.Fprintf(w, `{"id":"%s","mediaType":"book","media":{"metadata":{"title":"%s","authors":[{"name":"Ursula K. Le Guin"}]},"duration":32000.4,"audioFiles":[{"ino":"1"}]}}`, itemID, title)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func TestAudiobookshelfAPIPreemptBackgroundPollOnPutAndDelete(t *testing.T) {
+	t.Parallel()
+	h, mock, svc, aliceKey := setupPreemptAPIHarness(t)
+
+	if r := h.doJSON("PUT", "/api/v1/audiobookshelf", map[string]string{
+		"server_url": mock.srv.URL, "token": testAliceSecret,
+	}, aliceKey); r.Code != http.StatusOK {
+		t.Fatalf("initial PUT = %d: %s", r.Code, r.Body.String())
+	}
+	oldBlob := h.connRow(h.aliceID).Blob
+	leaks := []string{hex.EncodeToString(oldBlob), base64.StdEncoding.EncodeToString(oldBlob)}
+
+	svc.Start()
+	waitForAPISynced(t, h, aliceKey)
+	if n := h.countAudiobookRuns(h.aliceID); n != 1 {
+		t.Fatalf("initial audiobook runs = %d, want 1", n)
+	}
+
+	assertAPIPutPreemptsPoll(t, h, mock, aliceKey, oldBlob, leaks)
+	assertAPIDeletePreemptsPoll(t, h, mock, aliceKey, leaks)
+}
+
+func setupPreemptAPIHarness(t *testing.T) (*apiTestHarness, *mockPreemptAPIABS, *audiobookshelf.Service, string) {
+	t.Helper()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	authStore := auth.NewStore(conn)
+	libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
+	alice, aliceKey := createUserAndToken(t, authStore, "alice@example.test", "Alice", "admin", true)
+
+	mock := startMockPreemptAPIABS(t)
+	svc, err := audiobookshelf.NewService(audiobookshelf.Config{
+		DB: conn, Library: libStore, DataDir: dir, AllowedURLsEnv: mock.srv.URL,
+		PollInterval: 30 * time.Millisecond, SyncTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	t.Cleanup(svc.Stop)
+
+	h := &apiTestHarness{t: t, db: conn, aliceID: alice.ID, srv: NewServer(Config{
+		Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: svc,
+	})}
+	return h, mock, svc, aliceKey
+}
+
+func waitForAPIGate(t *testing.T, ch <-chan struct{}, desc string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+}
+
+func assertAPIPutPreemptsPoll(t *testing.T, h *apiTestHarness, mock *mockPreemptAPIABS, aliceKey string, oldBlob []byte, leaks []string) {
+	t.Helper()
+	mock.blockOld.Store(true)
+	mock.blockNew.Store(true)
+	waitForAPIGate(t, mock.oldEntered, "blocked old-token poll request")
+
+	putRec := doJSONPromptly(t, h, "PUT", "/api/v1/audiobookshelf", map[string]string{
+		"server_url": mock.srv.URL, "token": testAliceReplacementToken,
+	}, aliceKey)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("rotate PUT = %d: %s", putRec.Code, putRec.Body.String())
+	}
+	h.assertNoLeak(putRec, leaks...)
+	var putSt audiobookshelf.Status
+	_ = json.Unmarshal(putRec.Body.Bytes(), &putSt)
+	if !putSt.Linked || putSt.LastSyncAt != nil || putSt.LastError != "" {
+		t.Fatalf("rotate PUT status = %+v, want clean reset linked status", putSt)
+	}
+	waitForAPIGate(t, mock.oldCanceled, "blocked old-token poll request cancellation")
+	row := h.connRow(h.aliceID)
+	if row.LastSyncAt.Valid || row.LastError != "" || string(row.Blob) == string(oldBlob) {
+		t.Fatalf("unexpected DB row after rotate PUT: %+v", row)
+	}
+}
+
+func assertAPIDeletePreemptsPoll(t *testing.T, h *apiTestHarness, mock *mockPreemptAPIABS, aliceKey string, leaks []string) {
+	t.Helper()
+	waitForAPIGate(t, mock.newEntered, "blocked new-token poll request")
+
+	delRec := doJSONPromptly(t, h, "DELETE", "/api/v1/audiobookshelf", nil, aliceKey)
+	if delRec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE during poll = %d: %s", delRec.Code, delRec.Body.String())
+	}
+	h.assertNoLeak(delRec, leaks...)
+	waitForAPIGate(t, mock.newCanceled, "blocked new-token poll request cancellation")
+	time.Sleep(100 * time.Millisecond)
+
+	getRec := h.doJSON("GET", "/api/v1/audiobookshelf", nil, aliceKey)
+	h.assertNoLeak(getRec, leaks...)
+	var stAfter audiobookshelf.Status
+	_ = json.Unmarshal(getRec.Body.Bytes(), &stAfter)
+	if getRec.Code != http.StatusOK || stAfter.Linked || stAfter.ServerURL != "" || stAfter.LastSyncAt != nil || stAfter.LastError != "" {
+		t.Fatalf("GET after DELETE = %d %+v, want clean unlinked state", getRec.Code, stAfter)
+	}
+	assertRetainedAfterAPIDelete(t, h, aliceKey)
+}
+
+func assertRetainedAfterAPIDelete(t *testing.T, h *apiTestHarness, aliceKey string) {
+	t.Helper()
+	var connCount int
+	if err := h.db.QueryRow(`SELECT COUNT(1) FROM audiobookshelf_connections WHERE user_id = ?`, h.aliceID).Scan(&connCount); err != nil || connCount != 0 {
+		t.Fatalf("connection row count after DELETE = %d (err=%v), want 0", connCount, err)
+	}
+	if n := h.countAudiobookRuns(h.aliceID); n != 1 {
+		t.Fatalf("audiobook runs after DELETE = %d, want 1 retained run", n)
+	}
+	if r := h.doJSON("GET", "/api/v1/works?filter=read", nil, aliceKey); !strings.Contains(r.Body.String(), `"total":1`) {
+		t.Fatalf("expected retained imported work after DELETE, got %s", r.Body.String())
+	}
+}
+
+func waitForAPISynced(t *testing.T, h *apiTestHarness, bearer string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		r := h.doJSON("GET", "/api/v1/audiobookshelf", nil, bearer)
+		var st audiobookshelf.Status
+		_ = json.Unmarshal(r.Body.Bytes(), &st)
+		if r.Code == http.StatusOK && st.LastSyncAt != nil && st.LastError == "" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for API background sync: %d %+v", r.Code, st)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+}
+
+func doJSONPromptly(t *testing.T, h *apiTestHarness, method, path string, body any, bearer string) *httptest.ResponseRecorder {
+	t.Helper()
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- h.doJSON(method, path, body, bearer)
+	}()
+	select {
+	case rec := <-done:
+		return rec
+	case <-time.After(2 * time.Second):
+		t.Fatalf("%s %s did not preempt blocked background poll promptly", method, path)
+		return nil
+	}
+}

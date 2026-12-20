@@ -5,14 +5,97 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/db"
-	"strings"
 )
 
 type AudiobookRunInput struct {
 	Title, Author, ISBN, ASIN, SourceKey, StartedAt, FinishedAt, Status string
 	DurationSeconds                                                     *int
+}
+
+type AudiobookRunSnapshot struct {
+	Status          string
+	StartedAt       string
+	FinishedAt      string
+	DurationSeconds *int
+}
+
+func (s *Store) ListAudiobookRunSnapshots(ctx context.Context, userID string) (map[string]AudiobookRunSnapshot, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT source_key, status, started_at, finished_at, duration_seconds
+		FROM read_runs
+		WHERE user_id = ? AND source = 'audiobookshelf' AND source_key != ''
+	`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list audiobook run snapshots: %w", err)
+	}
+	out := make(map[string]AudiobookRunSnapshot)
+	for rows.Next() {
+		var key string
+		var snap AudiobookRunSnapshot
+		var dur sql.NullInt64
+		if err := rows.Scan(&key, &snap.Status, &snap.StartedAt, &snap.FinishedAt, &dur); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan audiobook run snapshot: %w", err)
+		}
+		if dur.Valid {
+			v := int(dur.Int64)
+			snap.DurationSeconds = &v
+		}
+		out[key] = snap
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("iterate audiobook run snapshots: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close audiobook run snapshots: %w", err)
+	}
+	return out, nil
+}
+
+func (s *Store) UpdateAudiobookRunProgress(ctx context.Context, userID string, in AudiobookRunInput) (bool, error) {
+	if strings.TrimSpace(in.SourceKey) == "" {
+		return false, fmt.Errorf("%w: source key is required", ErrInvalidInput)
+	}
+	if in.Status != "reading" && in.Status != "finished" {
+		return false, fmt.Errorf("%w: invalid audiobook status", ErrInvalidInput)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	var workID, runID, previousStatus string
+	err = tx.QueryRowContext(ctx, `
+		SELECT work_id, id, status FROM read_runs
+		WHERE user_id = ? AND source = 'audiobookshelf' AND source_key = ?
+	`, userID, in.SourceKey).Scan(&workID, &runID, &previousStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lookup audiobook run: %w", err)
+	}
+	_, err = tx.ExecContext(ctx, `
+		UPDATE read_runs
+		SET status = ?, started_at = ?, finished_at = ?, duration_seconds = ?
+		WHERE id = ? AND user_id = ?
+	`, in.Status, in.StartedAt, in.FinishedAt, in.DurationSeconds, runID, userID)
+	if err != nil {
+		return false, fmt.Errorf("update audiobook run: %w", err)
+	}
+	if err := syncAudiobookReaderStateTx(ctx, tx, userID, workID, previousStatus, in.Status, s.now().UTC()); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *Store) UpsertAudiobookRun(ctx context.Context, userID string, in AudiobookRunInput) error {
@@ -55,11 +138,18 @@ func (s *Store) UpsertAudiobookRun(ctx context.Context, userID string, in Audiob
 	if err != nil {
 		return fmt.Errorf("upsert audiobook run: %w", err)
 	}
+	if err := syncAudiobookReaderStateTx(ctx, tx, userID, workID, previousStatus, in.Status, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func syncAudiobookReaderStateTx(ctx context.Context, tx *sql.Tx, userID, workID, previousStatus, nextStatus string, now time.Time) error {
 	status := "reading"
-	if in.Status == "finished" {
+	if nextStatus == "finished" {
 		status = "read"
 	}
-	_, err = tx.ExecContext(ctx, `
+	_, err := tx.ExecContext(ctx, `
 		INSERT INTO user_books (user_id, work_id, status, date_added, updated_at)
 		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(user_id, work_id) DO UPDATE SET
@@ -69,10 +159,10 @@ func (s *Store) UpsertAudiobookRun(ctx context.Context, userID string, in Audiob
 	if err != nil {
 		return fmt.Errorf("upsert audiobook reader status: %w", err)
 	}
-	if previousStatus != in.Status {
-		if err := syncUpNext(ctx, tx, userID, workID, in.Status); err != nil {
+	if previousStatus != nextStatus {
+		if err := syncUpNext(ctx, tx, userID, workID, nextStatus); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }

@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"sync"
@@ -222,5 +223,146 @@ func TestCatalogIndexFailureRollsBack(t *testing.T) {
 	var count int
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM works WHERE title = ?`, "Must rollback").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("works=%d err=%v", count, err)
+	}
+}
+
+func TestAudiobookRunSnapshotsAndProgressUpdate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, alice, bob := audiobookFixture(t)
+
+	durDone := 3600
+	if err := s.UpsertAudiobookRun(ctx, alice, AudiobookRunInput{
+		Title: "Reading Book", Author: "A. One", SourceKey: "k_reading",
+		Status: "reading", StartedAt: "2026-01-01T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("upsert reading: %v", err)
+	}
+	if err := s.UpsertAudiobookRun(ctx, alice, AudiobookRunInput{
+		Title: "Finished Book", Author: "A. Two", SourceKey: "k_finished",
+		Status: "finished", StartedAt: "2026-01-02T00:00:00Z", FinishedAt: "2026-01-03T00:00:00Z",
+		DurationSeconds: &durDone,
+	}); err != nil {
+		t.Fatalf("upsert finished: %v", err)
+	}
+	if err := s.UpsertAudiobookRun(ctx, bob, AudiobookRunInput{
+		Title: "Bob Book", Author: "B. Author", SourceKey: "k_bob",
+		Status: "reading", StartedAt: "2026-01-04T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("upsert bob: %v", err)
+	}
+	manualWork, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Manual Book"})
+	if err != nil {
+		t.Fatalf("create manual work: %v", err)
+	}
+	if _, err := s.AddReadRun(ctx, alice, manualWork.ID, ReadRunInput{Status: "finished", Format: "paperback"}); err != nil {
+		t.Fatalf("add manual run: %v", err)
+	}
+
+	snaps, err := s.ListAudiobookRunSnapshots(ctx, alice)
+	if err != nil {
+		t.Fatalf("list snapshots: %v", err)
+	}
+	wantSnaps := map[string]AudiobookRunSnapshot{
+		"k_reading":  {Status: "reading", StartedAt: "2026-01-01T00:00:00Z"},
+		"k_finished": {Status: "finished", StartedAt: "2026-01-02T00:00:00Z", FinishedAt: "2026-01-03T00:00:00Z", DurationSeconds: &durDone},
+	}
+	if !reflect.DeepEqual(snaps, wantSnaps) {
+		t.Fatalf("snapshots = %+v, want %+v", snaps, wantSnaps)
+	}
+
+	assertUpdateAudiobookProgress(t, s, alice)
+	assertUpdateAudiobookProgressErrorsAndFallback(t, s, alice)
+}
+
+func assertUpdateAudiobookProgress(t *testing.T, s *Store, alice string) {
+	t.Helper()
+	ctx := context.Background()
+	workID, origRunID := mustFindSingleRunWork(t, s, alice, "Reading Book")
+
+	// Re-queue work in Up Next; same-status progress update must not evict it.
+	if err := s.AddToUpNext(ctx, alice, workID, nil); err != nil {
+		t.Fatalf("add up next: %v", err)
+	}
+	durUpdated := 4200
+	ok, err := s.UpdateAudiobookRunProgress(ctx, alice, AudiobookRunInput{
+		SourceKey:       "k_reading",
+		Status:          "reading",
+		StartedAt:       "2026-01-01T00:00:00Z",
+		DurationSeconds: &durUpdated,
+	})
+	if err != nil || !ok {
+		t.Fatalf("same-status update: ok=%v err=%v", ok, err)
+	}
+	assertUpNextIDs(t, s, alice, workID)
+
+	// Transition reading -> finished without Title: updates run in place, marks work read, evicts Up Next.
+	ok, err = s.UpdateAudiobookRunProgress(ctx, alice, AudiobookRunInput{
+		SourceKey:       "k_reading",
+		Status:          "finished",
+		StartedAt:       "2026-01-01T00:00:00Z",
+		FinishedAt:      "2026-01-05T00:00:00Z",
+		DurationSeconds: &durUpdated,
+	})
+	if err != nil || !ok {
+		t.Fatalf("finished transition: ok=%v err=%v", ok, err)
+	}
+	assertUpNextIDs(t, s, alice)
+	assertFinishedRunInPlace(t, s, alice, workID, origRunID, "2026-01-05T00:00:00Z", durUpdated)
+}
+
+func mustFindSingleRunWork(t *testing.T, s *Store, userID, query string) (string, string) {
+	t.Helper()
+	ctx := context.Background()
+	works, _, err := s.ListWorks(ctx, userID, ListFilter{Query: query})
+	if err != nil || len(works) != 1 {
+		t.Fatalf("find %q: %+v (%v)", query, works, err)
+	}
+	before, err := s.GetWork(ctx, userID, works[0].ID)
+	if err != nil || len(before.ReadRuns) != 1 {
+		t.Fatalf("get %q: %+v (%v)", query, before, err)
+	}
+	return works[0].ID, before.ReadRuns[0].ID
+}
+
+func assertUpNextIDs(t *testing.T, s *Store, userID string, wantIDs ...string) {
+	t.Helper()
+	q, _, err := s.GetUpNext(context.Background(), userID)
+	if err != nil || len(q) != len(wantIDs) {
+		t.Fatalf("up next = %+v (err=%v), want %v", q, err, wantIDs)
+	}
+	for i, want := range wantIDs {
+		if q[i].ID != want {
+			t.Fatalf("up next[%d] = %s, want %s", i, q[i].ID, want)
+		}
+	}
+}
+
+func assertFinishedRunInPlace(t *testing.T, s *Store, userID, workID, origRunID, wantFinished string, wantDur int) {
+	t.Helper()
+	after, err := s.GetWork(context.Background(), userID, workID)
+	if err != nil || after.UserStatus != "read" || len(after.ReadRuns) != 1 {
+		t.Fatalf("after update work: %+v (%v)", after, err)
+	}
+	r := after.ReadRuns[0]
+	if r.ID != origRunID || r.Status != "finished" || r.FinishedAt != wantFinished || r.DurationSeconds == nil || *r.DurationSeconds != wantDur {
+		t.Fatalf("unexpected updated run: %+v", r)
+	}
+}
+
+func assertUpdateAudiobookProgressErrorsAndFallback(t *testing.T, s *Store, alice string) {
+	t.Helper()
+	ctx := context.Background()
+	for _, key := range []string{"missing_key", "k_bob"} {
+		ok, err := s.UpdateAudiobookRunProgress(ctx, alice, AudiobookRunInput{SourceKey: key, Status: "reading"})
+		if err != nil || ok {
+			t.Fatalf("UpdateAudiobookRunProgress(%q) = (%v, %v), want (false, nil)", key, ok, err)
+		}
+	}
+	if _, err := s.UpdateAudiobookRunProgress(ctx, alice, AudiobookRunInput{SourceKey: "", Status: "reading"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("empty source key err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := s.UpdateAudiobookRunProgress(ctx, alice, AudiobookRunInput{SourceKey: "k_reading", Status: "dnf"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("invalid status err = %v, want ErrInvalidInput", err)
 	}
 }
