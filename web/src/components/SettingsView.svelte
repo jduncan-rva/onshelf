@@ -1,5 +1,7 @@
 <script lang="ts">
+  import Skeleton from './Skeleton.svelte';
   import { api } from '../lib/api';
+  import { confirmer, feedback } from '../lib/feedback.mjs';
   import {
     buildSavePayload,
     canRunAction,
@@ -35,7 +37,8 @@
         : shellStatus.detail
   );
 
-  let keys = $state<APIKey[]>([]);
+  let keys = $state<APIKey[] | null>(null);
+  let loadError = $state('');
   let users = $state<User[]>([]);
   let keyName = $state('');
   let createdToken = $state('');
@@ -43,40 +46,36 @@
   let newName = $state('');
   let newPass = $state('');
   let error = $state('');
-  let notice = $state('');
-  let copied = $state('');
-  let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
   let abStatus = $state<AudiobookshelfStatus | null>(null);
   let abServerURL = $state('');
   let abToken = $state('');
   let abBusy = $state(false);
   let abError = $state('');
-  let abNotice = $state('');
 
   const mcpURL = $derived(mcpEndpointURL(window.location.origin));
   const mcpSnippet = $derived(mcpConfigSnippet(window.location.origin, createdToken));
 
-  async function copy(label: 'url' | 'snippet', text: string) {
+  async function copy(what: string, text: string) {
     try {
       await navigator.clipboard.writeText(text);
-      error = '';
-      copied = label;
-      clearTimeout(copyTimer);
-      copyTimer = setTimeout(() => {
-        copied = '';
-      }, 2000);
+      feedback.success(`Copied ${what}`);
     } catch {
-      error = 'Could not copy to the clipboard. Select the text and copy it by hand.';
+      feedback.error(null, 'Could not copy to the clipboard. Select the text and copy it by hand.');
     }
   }
 
   async function load() {
-    const kr = await api<{ api_keys: APIKey[] }>('/api/v1/api-keys');
-    keys = kr.api_keys;
-    if (user.role === 'admin') {
-      const ur = await api<{ users: User[] }>('/api/v1/users');
-      users = ur.users;
+    try {
+      const kr = await api<{ api_keys: APIKey[] }>('/api/v1/api-keys');
+      keys = kr.api_keys;
+      if (user.role === 'admin') {
+        const ur = await api<{ users: User[] }>('/api/v1/users');
+        users = ur.users;
+      }
+      loadError = '';
+    } catch (err) {
+      loadError = err instanceof Error ? err.message : 'Could not load settings';
     }
   }
 
@@ -85,6 +84,7 @@
   });
 
   async function loadAudiobookshelf() {
+    abError = '';
     try {
       const st = await api<AudiobookshelfStatus>('/api/v1/audiobookshelf');
       abStatus = st;
@@ -101,7 +101,6 @@
   async function runAudiobookshelf(action: () => Promise<void>) {
     abBusy = true;
     abError = '';
-    abNotice = '';
     try {
       await action();
     } catch (err) {
@@ -120,14 +119,14 @@
         body: JSON.stringify(body)
       });
       abToken = '';
-      abNotice = 'Saved. Your token is stored and will not be shown again.';
+      feedback.success('Audiobookshelf saved. Your token is stored and will not be shown again.');
     });
   }
 
   function testAudiobookshelf() {
     return runAudiobookshelf(async () => {
       await api('/api/v1/audiobookshelf/test', { method: 'POST' });
-      abNotice = 'Connection works.';
+      feedback.success('Audiobookshelf connection works');
     });
   }
 
@@ -135,7 +134,7 @@
     return runAudiobookshelf(async () => {
       try {
         abStatus = await api<AudiobookshelfStatus>('/api/v1/audiobookshelf/sync', { method: 'POST' });
-        abNotice = 'Sync finished.';
+        feedback.success('Audiobookshelf sync finished');
       } catch (err) {
         // A failed sync records last_error server-side; refresh so the section shows it.
         await loadAudiobookshelf();
@@ -145,11 +144,16 @@
   }
 
   function disconnectAudiobookshelf() {
-    return runAudiobookshelf(async () => {
-      await api('/api/v1/audiobookshelf', { method: 'DELETE' });
-      abToken = '';
-      await loadAudiobookshelf();
-      abNotice = 'Disconnected. Reading history already synced from Audiobookshelf is kept.';
+    confirmer.ask({
+      title: 'Disconnect Audiobookshelf?',
+      message: 'This removes your saved token and stops syncing. Reading history already synced from Audiobookshelf is kept.',
+      confirmLabel: 'Disconnect',
+      run: async () => {
+        await api('/api/v1/audiobookshelf', { method: 'DELETE' });
+        abToken = '';
+        feedback.success('Audiobookshelf disconnected. Synced reading history is kept.');
+        await loadAudiobookshelf();
+      }
     });
   }
 
@@ -164,21 +168,29 @@
       });
       createdToken = res.token;
       keyName = '';
+      feedback.success('API key created');
       await load();
     } catch (err) {
       error = err instanceof Error ? err.message : 'Could not create API key';
     }
   }
 
-  async function revokeKey(id: string) {
-    await api(`/api/v1/api-keys/${id}`, { method: 'DELETE' });
-    await load();
+  function revokeKey(key: APIKey) {
+    confirmer.ask({
+      title: `Revoke “${key.name}”?`,
+      message: `Anything using the key starting ${key.prefix}… will stop working immediately. This cannot be undone.`,
+      confirmLabel: 'Revoke key',
+      run: async () => {
+        await api(`/api/v1/api-keys/${key.id}`, { method: 'DELETE' });
+        feedback.success(`Revoked “${key.name}”`);
+        await load();
+      }
+    });
   }
 
   async function createUser(e: SubmitEvent) {
     e.preventDefault();
     error = '';
-    notice = '';
     try {
       await api('/api/v1/users', {
         method: 'POST',
@@ -187,7 +199,7 @@
       newEmail = '';
       newName = '';
       newPass = '';
-      notice = 'Household member added';
+      feedback.success('Household member added');
       await load();
     } catch (err) {
       error = err instanceof Error ? err.message : 'Could not create user';
@@ -202,28 +214,28 @@
   </header>
 
   {#if error}
-    <div class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{error}</div>
+    <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{error}</div>
   {/if}
-  {#if notice}
-    <div class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--pine-soft); color: var(--pine-ink);">{notice}</div>
+  {#if loadError}
+    <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{loadError}</div>
   {/if}
 
-  <section class="rounded-2xl border p-5 flex items-center justify-between" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+  <section class="border-t pt-5 flex items-center justify-between" style="border-color: var(--border);">
     <div>
       <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Appearance</h2>
       <p class="text-xs" style="color: var(--ink-muted);">Switch between Rag Paper (light) and Midnight Cloth (dark).</p>
     </div>
     <div class="flex gap-2">
-      <button type="button" onclick={onToggleTheme} class="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium">
+      <button type="button" onclick={onToggleTheme} class="btn-secondary touch-target rounded-lg px-3.5 py-2 text-xs font-medium">
         {theme === 'light' ? 'Switch to Dark' : 'Switch to Light'}
       </button>
-      <button type="button" onclick={onLogout} class="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium" style="color: var(--danger);">
+      <button type="button" onclick={onLogout} class="btn-secondary touch-target rounded-lg px-3.5 py-2 text-xs font-medium" style="color: var(--danger);">
         Sign out
       </button>
     </div>
   </section>
 
-  <section class="rounded-2xl border p-5 space-y-3" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+  <section class="border-t pt-5 space-y-3" style="border-color: var(--border);">
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div>
         <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Offline bookstore check</h2>
@@ -231,7 +243,7 @@
           Keeps a read-only copy of your library on this device for Scan & Check without a connection.
         </p>
       </div>
-      <button type="button" onclick={onSync} disabled={syncBusy} class="btn-secondary min-h-11 rounded-lg px-3.5 text-xs font-semibold">
+      <button type="button" onclick={onSync} disabled={syncBusy} class="btn-secondary touch-target min-h-11 rounded-lg px-3.5 text-xs font-semibold">
         {syncBusy ? 'Syncing…' : 'Sync now'}
       </button>
     </div>
@@ -254,7 +266,7 @@
   </section>
 
   <!-- API keys -->
-  <section class="rounded-2xl border p-5 space-y-4" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+  <section class="border-t pt-5 space-y-4" style="border-color: var(--border);">
     <div>
       <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">API Keys</h2>
       <p class="text-xs" style="color: var(--ink-muted);">
@@ -264,7 +276,7 @@
 
     <form onsubmit={createKey} class="flex gap-2">
       <input type="text" required bind:value={keyName} placeholder="Key label (e.g. Sadie)" class="input-field flex-1 px-3 py-2 text-sm" />
-      <button type="submit" class="btn-primary rounded-lg px-4 py-2 text-sm font-semibold">Create key</button>
+      <button type="submit" class="btn-primary touch-target rounded-lg px-4 py-2 text-sm font-semibold">Create key</button>
     </form>
 
     {#if createdToken}
@@ -274,8 +286,16 @@
       </div>
     {/if}
 
-    {#if keys.length === 0}
-      <p class="text-xs" style="color: var(--ink-faint);">No active API keys.</p>
+    {#if keys === null}
+      {#if !loadError}
+        <div class="space-y-2" aria-busy="true">
+          <span class="sr-only" role="status">Loading API keys…</span>
+          <Skeleton class="h-5 w-1/2" />
+          <Skeleton class="h-5 w-2/5" />
+        </div>
+      {/if}
+    {:else if keys.length === 0}
+      <p class="text-xs" style="color: var(--ink-muted);">No active API keys.</p>
     {:else}
       <ul class="divide-y" style="border-color: var(--border);">
         {#each keys as k (k.id)}
@@ -284,7 +304,7 @@
               <span class="font-medium" style="color: var(--ink);">{k.name}</span>
               <span class="font-mono-meta ml-2 text-xs" style="color: var(--ink-faint);">{k.prefix}…</span>
             </div>
-            <button type="button" onclick={() => revokeKey(k.id)} class="text-xs font-medium hover:underline" style="color: var(--danger);">Revoke</button>
+            <button type="button" onclick={() => revokeKey(k)} class="touch-target px-2 text-xs font-medium hover:underline" style="color: var(--danger);" aria-label="Revoke {k.name}">Revoke</button>
           </li>
         {/each}
       </ul>
@@ -300,8 +320,8 @@
 
       <div class="flex items-center justify-between gap-2">
         <code class="font-mono-meta min-w-0 break-all text-xs" style="color: var(--ink);">{mcpURL}</code>
-        <button type="button" onclick={() => copy('url', mcpURL)} class="btn-secondary shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium">
-          {copied === 'url' ? 'Copied' : 'Copy URL'}
+        <button type="button" onclick={() => copy('MCP URL', mcpURL)} class="btn-secondary touch-target shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium">
+          Copy URL
         </button>
       </div>
 
@@ -313,8 +333,8 @@
               Replace <span class="font-mono-meta">onshelf_your_key_here</span> with a key you create above.
             </p>
           {/if}
-          <button type="button" onclick={() => copy('snippet', mcpSnippet)} class="btn-secondary shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium">
-            {copied === 'snippet' ? 'Copied' : 'Copy snippet'}
+          <button type="button" onclick={() => copy('MCP config snippet', mcpSnippet)} class="btn-secondary touch-target shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium">
+            Copy snippet
           </button>
         </div>
       </div>
@@ -322,22 +342,24 @@
   </section>
 
   <!-- Audiobookshelf -->
-  <section class="rounded-2xl border p-5 space-y-4" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+  <section class="border-t pt-5 space-y-4" style="border-color: var(--border);">
     <div>
       <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Audiobookshelf</h2>
       <p class="text-xs" style="color: var(--ink-muted);">Import finished listens from your Audiobookshelf server into your read history.</p>
     </div>
 
     {#if abError}
-      <div class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{abError}</div>
-    {/if}
-    {#if abNotice}
-      <div class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--pine-soft); color: var(--pine-ink);">{abNotice}</div>
+      <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{abError}</div>
     {/if}
 
     {#if abStatus === null}
       {#if !abError}
-        <p class="text-xs" style="color: var(--ink-faint);">Loading…</p>
+        <div class="space-y-2" aria-busy="true">
+          <span class="sr-only" role="status">Loading Audiobookshelf status…</span>
+          <Skeleton class="h-4 w-2/3" />
+          <Skeleton class="h-3 w-1/3" />
+          <Skeleton class="h-11 w-full" />
+        </div>
       {/if}
     {:else if !connectorEnabled(abStatus)}
       <p class="text-sm" style="color: var(--ink-muted);">
@@ -368,13 +390,13 @@
             <span class="shrink-0 text-xs font-medium" style="color: var(--pine-ink);">Token saved</span>
           {/if}
         </div>
-        <button type="submit" disabled={!canSaveCredentials(abServerURL, abToken, abBusy)} class="btn-primary rounded-lg px-3 py-2 text-sm font-semibold">Save</button>
+        <button type="submit" disabled={!canSaveCredentials(abServerURL, abToken, abBusy)} class="btn-primary touch-target rounded-lg px-3 py-2 text-sm font-semibold">Save</button>
       </form>
 
       <div class="flex flex-wrap items-center gap-2">
-        <button type="button" onclick={testAudiobookshelf} disabled={!canRunAction(abStatus, abBusy)} class="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium">Test connection</button>
-        <button type="button" onclick={syncAudiobookshelf} disabled={!canRunAction(abStatus, abBusy)} class="btn-primary rounded-lg px-3.5 py-2 text-xs font-semibold">Sync now</button>
-        <button type="button" onclick={disconnectAudiobookshelf} disabled={!canRunAction(abStatus, abBusy)} class="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium" style="color: var(--danger);">Disconnect</button>
+        <button type="button" onclick={testAudiobookshelf} disabled={!canRunAction(abStatus, abBusy)} class="btn-secondary touch-target rounded-lg px-3.5 py-2 text-xs font-medium">Test connection</button>
+        <button type="button" onclick={syncAudiobookshelf} disabled={!canRunAction(abStatus, abBusy)} class="btn-primary touch-target rounded-lg px-3.5 py-2 text-xs font-semibold">Sync now</button>
+        <button type="button" onclick={disconnectAudiobookshelf} disabled={!canRunAction(abStatus, abBusy)} class="btn-secondary touch-target rounded-lg px-3.5 py-2 text-xs font-medium" style="color: var(--danger);">Disconnect</button>
       </div>
       {#if abStatus.linked}
         <p class="text-xs" style="color: var(--ink-faint);">Disconnecting removes the saved token. Reading history already synced from Audiobookshelf is kept.</p>
@@ -384,7 +406,7 @@
 
   <!-- Household users -->
   {#if user.role === 'admin'}
-    <section class="rounded-2xl border p-5 space-y-4" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+    <section class="border-t pt-5 space-y-4" style="border-color: var(--border);">
       <div>
         <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Household members</h2>
         <p class="text-xs" style="color: var(--ink-muted);">Everyone shares physical copies; each member has their own TBR, ratings, and read history.</p>
@@ -401,7 +423,7 @@
         <input type="text" required bind:value={newName} placeholder="Name" class="input-field px-3 py-2 text-sm" />
         <input type="email" required bind:value={newEmail} placeholder="Email" class="input-field px-3 py-2 text-sm" />
         <input type="password" required minlength="8" bind:value={newPass} placeholder="Password" class="input-field px-3 py-2 text-sm" />
-        <button type="submit" class="btn-primary rounded-lg px-3 py-2 text-sm font-semibold">Add member</button>
+        <button type="submit" class="btn-primary touch-target rounded-lg px-3 py-2 text-sm font-semibold">Add member</button>
       </form>
     </section>
   {/if}

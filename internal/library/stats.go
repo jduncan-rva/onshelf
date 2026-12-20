@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -33,10 +32,10 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 	for _, load := range []func() error{
 		func() error { return s.statsSummary(ctx, userID, &resp.Summary) },
 		func() error { return s.statsListeningTotal(ctx, userID, &resp.Summary) },
+		func() error { return s.statsUnownedTBR(ctx, userID, &resp.Summary) },
 		func() error { return s.statsMonthlyFinished(ctx, userID, resp) },
 		func() error { return s.statsMonthlyAdded(ctx, userID, resp) },
 		func() error { return s.statsYearly(ctx, userID, resp) },
-		func() error { return s.statsAvailableYears(ctx, userID, resp) },
 		func() error { return s.statsFormats(ctx, userID, resp) },
 		func() error { return s.statsRatings(ctx, userID, resp) },
 		func() error { return s.statsLengths(ctx, userID, resp) },
@@ -48,6 +47,7 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 		},
 		func() error { return s.statsFormatRatings(ctx, userID, resp) },
 		func() error { return s.statsRecent(ctx, userID, resp) },
+		func() (err error) { resp.AvailableYears, err = s.statsAvailableYears(ctx, userID, resp.Year); return },
 		func() error { return s.statsDNF(ctx, userID, resp) },
 	} {
 		if err := load(); err != nil {
@@ -64,6 +64,11 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 
 func (s *Store) statsListeningTotal(ctx context.Context, userID string, summary *StatsSummary) error {
 	return s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(`+statsListening+`), 0) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished'`, userID).Scan(&summary.ListeningSecondsTotal)
+}
+
+// statsUnownedTBR counts the caller's tbr works that have no household copy; a current snapshot independent of year.
+func (s *Store) statsUnownedTBR(ctx context.Context, userID string, summary *StatsSummary) error {
+	return s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_books ub WHERE ub.user_id = ? AND ub.status = 'tbr' AND NOT EXISTS (SELECT 1 FROM copies c WHERE c.work_id = ub.work_id)`, userID).Scan(&summary.UnownedTBR)
 }
 
 func (s *Store) statsMonthlyFinished(ctx context.Context, userID string, resp *StatsResponse) error {
@@ -120,35 +125,6 @@ func (s *Store) statsYearly(ctx context.Context, userID string, resp *StatsRespo
 		resp.BooksByYear = append(resp.BooksByYear, b)
 	}
 	return rows.Err()
-}
-
-// statsAvailableYears lists the caller's own history years plus the current and selected year, newest first.
-func (s *Store) statsAvailableYears(ctx context.Context, userID string, resp *StatsResponse) error {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT substr(r.finished_at, 1, 4) FROM read_runs r WHERE r.user_id = ? AND r.status IN ('finished', 'dnf') AND `+statsDated+`
-		UNION
-		SELECT substr(date_added, 1, 4) FROM user_books WHERE user_id = ? AND substr(date_added, 1, 4) GLOB '[0-9][0-9][0-9][0-9]'`, userID, userID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	seen := map[string]bool{s.now().Format("2006"): true, resp.Year: true}
-	for rows.Next() {
-		var year string
-		if err := rows.Scan(&year); err != nil {
-			return err
-		}
-		seen[year] = true
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	resp.AvailableYears = make([]string, 0, len(seen))
-	for year := range seen {
-		resp.AvailableYears = append(resp.AvailableYears, year)
-	}
-	sort.Sort(sort.Reverse(sort.StringSlice(resp.AvailableYears)))
-	return nil
 }
 func (s *Store) statsFormats(ctx context.Context, userID string, resp *StatsResponse) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT CASE WHEN r.format != '' THEN r.format ELSE 'unknown' END AS fmt, COUNT(1) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' GROUP BY fmt ORDER BY COUNT(1) DESC`, userID)

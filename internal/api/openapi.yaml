@@ -606,9 +606,9 @@ paths:
   /stats:
     get:
       summary: Time-series reading statistics and visible catalog totals for the caller
-      description: The caller’s private goal for the selected year is included as goal when set. Listening totals are completed audiobook media durations, not measured playback time. available_years lists the caller's own history years (finished or DNF dated runs and date-added years) plus the current and selected year, newest first; other members' history never contributes. books_by_year is the caller's all-years comparison series, ascending.
+      description: The caller’s private goal for the selected year is included as goal when set. Listening totals are completed audiobook media durations, not measured playback time.
       parameters:
-        - { name: year, in: query, description: Four-digit calendar year; defaults to the current year when omitted., schema: { type: string, pattern: '^[0-9]{4}$' } }
+        - { name: year, in: query, schema: { type: string, pattern: '^[0-9]{4}$' }, description: Four-digit year; defaults to the current year when blank. }
       responses:
         "200":
           description: Stats payload
@@ -618,7 +618,10 @@ paths:
                 type: object
                 properties:
                   year: { type: string }
-                  available_years: { type: array, items: { type: string, pattern: '^[0-9]{4}$' }, description: Distinct caller-scoped years sorted descending; never null. }
+                  available_years:
+                    type: array
+                    items: { type: string, pattern: '^[0-9]{4}$' }
+                    description: Unique four-digit years, newest first, from the caller’s read run start/finish dates, book added dates and reading goals, plus the server’s current year and the selected year. Dates count when they are exact years or have a valid month prefix; blank and unrecognizable dates are skipped. Year-only history makes a year discoverable but is not counted in books_by_year, which requires a valid month.
                   dnf_summary:
                     type: object
                     description: The caller's private did-not-finish summary; all fields always present. year and all_time count logged read runs with status dnf, one per attempt (repeats count). year uses the finish month of dated runs in the selected calendar year; all_time includes undated and year-only runs. current_works is a snapshot of works whose current status is dnf, regardless of logged runs, and is not added to the run counts. Status changes alone do not log runs.
@@ -632,9 +635,14 @@ paths:
                     properties:
                       listening_seconds_this_year: { type: integer, description: Completed audiobook seconds in the selected calendar year with a valid month. }
                       listening_seconds_total: { type: integer, description: All-time completed audiobook seconds including undated and year-only runs. }
+                      owned_unread:
+                        type: integer
+                        description: Present-day caller-scoped snapshot, independent of year. Distinct works with a household copy whose caller status is none or tbr. Owned tbr works count here, not in unowned_tbr.
+                      unowned_tbr:
+                        type: integer
+                        description: Present-day caller-scoped snapshot, independent of year. The caller's tbr works with no household copy. Disjoint from owned_unread.
                   books_by_year:
                     type: array
-                    description: The caller's all-years comparison series (dated finished runs only), ascending by year. Use it to compare totals across years.
                     items:
                       type: object
                       properties:
@@ -681,7 +689,7 @@ paths:
                       all_time: { type: array, description: All finished runs including undated ones., items: { type: object, properties: { label: { type: string }, average: { type: number }, count: { type: integer } } } }
                   recent_runs: { type: array, items: { type: object } }
                   goal: { $ref: "#/components/schemas/ReadingGoal" }
-        "400": { description: Invalid year (must match ^[0-9]{4}$) }
+        "400": { description: Invalid year }
         "401": { description: Authentication required }
   /goals/{year}:
     parameters:

@@ -1,56 +1,83 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { yearComparisonRows, lengthDistributionRows, labelCountRows, formatRatingRows } from './stats.mjs';
+import { backlogComparison, yearOptions, yearComparisonRows, createLatestRequest, runLatest, lengthDistributionRows, labelCountRows, formatRatingRows } from './stats.mjs';
 
-const byYear = [
-  { year: '2023', books: 4, pages: 1200, listening_seconds: 36000 },
-  { year: '2025', books: 8, pages: 2400, listening_seconds: 108000 },
-  { year: '2024', books: 2, pages: 600, listening_seconds: 0 }
-];
-
-test('yearComparisonRows sorts newest year first without mutating input', () => {
-  const rows = yearComparisonRows(byYear, 'books', '2025');
-  assert.deepEqual(rows.map((r) => r.year), ['2025', '2024', '2023']);
-  assert.deepEqual(byYear.map((y) => y.year), ['2023', '2025', '2024']);
+test('yearOptions merges discovered, selected and current years newest first', () => {
+  assert.deepEqual(yearOptions(['2019', '2026'], '2031', '2026'), ['2031', '2026', '2019']);
+  assert.deepEqual(yearOptions(undefined, '2026', ''), ['2026']);
 });
 
-test('yearComparisonRows scales pct to the largest value with a floor for non-zero', () => {
-  const rows = yearComparisonRows(byYear, 'books', '2025');
-  assert.deepEqual(rows.map((r) => r.pct), [100, 25, 50]);
-  const skewed = yearComparisonRows(
-    [
-      { year: '2020', books: 1, pages: 0, listening_seconds: 0 },
-      { year: '2021', books: 1000, pages: 0, listening_seconds: 0 }
-    ],
-    'books',
-    '2021'
-  );
-  assert.equal(skewed[1].pct, 8);
-  assert.equal(skewed[0].pct, 100);
+test('yearComparisonRows joins zero/missing buckets and keeps real values', () => {
+  const rows = yearComparisonRows(['2026', '2025', '2010'], [
+    { year: '2025', books: 3, pages: 900, listening_seconds: 7200 }
+  ]);
+  assert.deepEqual(rows, [
+    { year: '2026', books: 0, pages: 0, listening_seconds: 0 },
+    { year: '2025', books: 3, pages: 900, listening_seconds: 7200 },
+    { year: '2010', books: 0, pages: 0, listening_seconds: 0 }
+  ]);
+  assert.deepEqual(yearComparisonRows([], []), []);
 });
 
-test('yearComparisonRows gives zero values zero width and handles an all-zero metric', () => {
-  const rows = yearComparisonRows(byYear, 'hours', '2025');
-  assert.deepEqual(rows.map((r) => r.pct), [100, 0, 33]);
-  const zero = yearComparisonRows([{ year: '2024', books: 0, pages: 0, listening_seconds: 0 }], 'pages', '2024');
-  assert.deepEqual(zero, [{ year: '2024', value: 0, pct: 0, selected: true }]);
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+function harness() {
+  const state = { data: null, error: null, loading: false };
+  const latest = createLatestRequest();
+  const run = (d) =>
+    runLatest(latest, () => d.promise, {
+      onStart: () => { state.loading = true; state.error = null; },
+      onSuccess: (x) => { state.data = x; },
+      onError: (e) => { state.error = e.message; },
+      onSettled: () => { state.loading = false; }
+    });
+  return { state, latest, run };
+}
+
+test('stale success cannot overwrite latest or dismiss loading', async () => {
+  const { state, run } = harness();
+  const a = deferred(), b = deferred();
+  const pa = run(a), pb = run(b);
+  a.resolve('old');
+  await pa;
+  assert.equal(state.data, null);
+  assert.equal(state.loading, true);
+  b.resolve('new');
+  await pb;
+  assert.equal(state.data, 'new');
+  assert.equal(state.loading, false);
 });
 
-test('yearComparisonRows marks only the selected year', () => {
-  const rows = yearComparisonRows(byYear, 'pages', '2024');
-  assert.deepEqual(rows.map((r) => r.selected), [false, true, false]);
-  assert.deepEqual(rows.map((r) => r.value), [2400, 600, 1200]);
+test('stale error is ignored; latest failure surfaces and retry recovers', async () => {
+  const { state, run } = harness();
+  const a = deferred(), b = deferred(), c = deferred();
+  const pa = run(a), pb = run(b);
+  b.reject(new Error('latest failed'));
+  await pb;
+  a.reject(new Error('stale failed'));
+  await pa;
+  assert.equal(state.error, 'latest failed');
+  assert.equal(state.loading, false);
+  const pc = run(c);
+  assert.equal(state.error, null);
+  c.resolve('ok');
+  await pc;
+  assert.equal(state.data, 'ok');
+  assert.equal(state.error, null);
 });
 
-test('yearComparisonRows reads listening seconds for the hours metric', () => {
-  const rows = yearComparisonRows(byYear, 'hours', '2023');
-  assert.deepEqual(rows.map((r) => r.value), [108000, 0, 36000]);
-});
-
-test('yearComparisonRows returns [] for empty or missing input', () => {
-  assert.deepEqual(yearComparisonRows([], 'books', '2026'), []);
-  assert.deepEqual(yearComparisonRows(undefined, 'books', '2026'), []);
-  assert.deepEqual(yearComparisonRows(null, 'pages', '2026'), []);
+test('cancel invalidates in-flight requests', async () => {
+  const { state, latest, run } = harness();
+  const a = deferred();
+  const p = run(a);
+  latest.cancel();
+  a.resolve('late');
+  await p;
+  assert.equal(state.data, null);
 });
 
 test('lengthDistributionRows maps API keys to labels and preserves order', () => {
@@ -141,4 +168,57 @@ test('formatRatingRows returns [] for empty or missing input', () => {
   assert.deepEqual(formatRatingRows([]), []);
   assert.deepEqual(formatRatingRows(undefined), []);
   assert.deepEqual(formatRatingRows(null), []);
+});
+
+test('backlogComparison computes counts, total, and integer percentage shares summing to 100', () => {
+  assert.deepEqual(backlogComparison(3, 1), {
+    ownedUnread: 3,
+    unownedTbr: 1,
+    total: 4,
+    ownedPct: 75,
+    unownedPct: 25
+  });
+  const third = backlogComparison(1, 2);
+  assert.deepEqual(third, {
+    ownedUnread: 1,
+    unownedTbr: 2,
+    total: 3,
+    ownedPct: 33,
+    unownedPct: 67
+  });
+  assert.equal(third.ownedPct + third.unownedPct, 100);
+});
+
+test('backlogComparison handles single-sided totals', () => {
+  assert.deepEqual(backlogComparison(4, 0), {
+    ownedUnread: 4,
+    unownedTbr: 0,
+    total: 4,
+    ownedPct: 100,
+    unownedPct: 0
+  });
+  assert.deepEqual(backlogComparison(0, 5), {
+    ownedUnread: 0,
+    unownedTbr: 5,
+    total: 5,
+    ownedPct: 0,
+    unownedPct: 100
+  });
+});
+
+test('backlogComparison returns 0/0 shares with no NaN for zero or invalid totals', () => {
+  assert.deepEqual(backlogComparison(0, 0), {
+    ownedUnread: 0,
+    unownedTbr: 0,
+    total: 0,
+    ownedPct: 0,
+    unownedPct: 0
+  });
+  assert.deepEqual(backlogComparison(-2, Number.NaN), {
+    ownedUnread: 0,
+    unownedTbr: 0,
+    total: 0,
+    ownedPct: 0,
+    unownedPct: 0
+  });
 });
