@@ -4,7 +4,7 @@ OnShelf is built for **households and avid readers** tracking physical books the
 
 ## Core Laws
 
-1. **Bookstore Verdict in `<100ms`:** Searching or scanning an ISBN immediately answers *"Do we own a copy, where is it, and have I read it?"* before showing secondary metadata. Edition mismatches (paperback scan vs. owned hardcover) are resolved at the Work level.
+1. **Bookstore Verdict in `<100ms`:** Searching or scanning an ISBN immediately answers *"Do we own a copy, where is it, and have I read it?"* before showing secondary metadata. Edition mismatches (paperback scan vs. owned hardcover) are resolved at the Work level. A scan adds a copy with one clear action; personal reading status changes only when explicitly selected.
 2. **Covers Lead, Chrome Recedes:** Book covers carry the visual richness. Navigation, rails, and panels stay on flat canvas or recessed tiers (see BRAND.md §3) so covers and ownership verdicts stand out.
 3. **Zero Gamification, Full Reading History:** No streaks, badges, XP, leaderboards, or social feeds. Keep the essentials avid readers value: quarter-star ratings (`0.25–5.0`), reviews, personal notes, tags, series gap detection, and honest time-series reading charts.
 4. **Shared Shelf, Personal Reading State:** Physical `copies` (format, quantity, lent-to) and catalog `works`/`editions`/`series`/`genres` belong to the household. Status (`tbr`/`reading`/`read`/`dnf`), ratings, private notes, personal `tags`, and `read_runs` belong to each individual user.
@@ -38,7 +38,7 @@ OnShelf is built for **households and avid readers** tracking physical books the
 
 ## Signature View Patterns
 
-- **Scan & Check:** the verdict headline (tier 2 hero, *"Owned · Reading"*, etc.) appears first, followed by location and read history, then secondary metadata. Edition mismatches show the Work-level verdict with the edition noted beneath it.
+- **Scan & Check:** A camera-first viewfinder leads, with a labeled manual ISBN/title entry bar and an inline one-tap camera-start state when permission is not granted. Keep the stream warm; pause detection on barcode lock. The result opens in a Tier 2 verdict sheet; Escape, backdrop, and close restore focus, while **Scan next** resumes scanning. Show local-snapshot-first feedback and shape-matched skeletons while lookup resolves. Lead with the verdict headline (*"Owned · Reading"*, etc.), then quick metadata (cover, title, authors, year, pages, publisher, series); edition mismatches show the Work-level verdict with the edition noted beneath it. **Add to library** is a single-click action with an optional **Read** checkbox (unchecked leaves personal status untouched; checked marks read) and Paperback/Hardcover selector defaulting to detected format. Keep **Add to TBR** and **Open record** secondary. Offline, show a read-only cached sheet.
 - **Series strips:** each series is a horizontal strip of covers in position order (tier 0), with gap markers for missing positions. Strips scroll horizontally with edge fade masks (the only functional gradient on this view).
 - **Authors:** a hairline directory table (one row per author, hairline row dividers, no boxed tiles). Sorting and filters sit above the table.
 - **Stats:** one hairline-divided metric strip at the top; canvas charts with no card wrappers; a hairline-divided reading log below. Charts follow the dataviz palette and use `tabular-nums` axes.
