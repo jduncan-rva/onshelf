@@ -745,3 +745,34 @@ func TestGoodreadsReconcileFailureAtomicity(t *testing.T) {
 		t.Fatalf("run ID changed on retry: %+v", w.ReadRuns[0])
 	}
 }
+
+func TestGoodreadsInvalidReadCountKeepsExistingRuns(t *testing.T) {
+	t.Parallel()
+	_, store, userID := importFixture(t)
+	ctx := context.Background()
+	row := func(dateRead, readCount string) map[string]string {
+		return map[string]string{
+			"Title": "Dune", "Author": "Frank Herbert", "ISBN13": `="9780441172719"`,
+			"Binding": "Hardcover", "Exclusive Shelf": "read", "Date Read": dateRead, "Read Count": readCount,
+		}
+	}
+	importGoodreadsOK(t, store, userID, 1, row("2024/01/10", "1"))
+	w := assertGoodreadsDates(t, store, userID, "Dune", "2024-01-10")
+	orig := w.ReadRuns[0]
+	wantKey := runSourceKey(w.ID, parsedRun{finished: "2024-01-10", status: "finished"})
+	if orig.SourceKey != wantKey {
+		t.Fatalf("initial source key = %q, want %q", orig.SourceKey, wantKey)
+	}
+
+	sum, err := ImportGoodreadsCSV(ctx, store, userID, strings.NewReader(goodreadsCSV(t, row("2024/02/01", "101"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sum.Errors) != 1 || !strings.Contains(sum.Errors[0], "read run") {
+		t.Fatalf("summary errors = %v, want one read run error", sum.Errors)
+	}
+	w = assertGoodreadsDates(t, store, userID, "Dune", "2024-01-10")
+	if len(w.ReadRuns) != 1 || w.ReadRuns[0].ID != orig.ID || w.ReadRuns[0].SourceKey != wantKey {
+		t.Fatalf("runs after invalid read count = %+v, want original run %+v", w.ReadRuns, orig)
+	}
+}
