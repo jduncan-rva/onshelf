@@ -9,7 +9,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -243,69 +242,22 @@ func (s *Store) upsertSeriesTx(ctx context.Context, tx *sql.Tx, name string) (st
 // rebuildFTSTx refreshes the shared catalog index for a work. Personal tags are
 // indexed per user in user_tags_fts by user_books triggers (migration 004).
 func (s *Store) rebuildFTSTx(ctx context.Context, tx *sql.Tx, workID string) error {
-	var title string
-	if err := tx.QueryRowContext(ctx, `SELECT title FROM works WHERE id = ?`, workID).Scan(&title); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			_, _ = tx.ExecContext(ctx, `DELETE FROM works_fts WHERE work_id = ?`, workID)
-			return nil
-		}
-		return err
-	}
-
-	var authors []string
-	if rows, err := tx.QueryContext(ctx, `
-		SELECT a.name FROM work_authors wa JOIN authors a ON a.id = wa.author_id
-		WHERE wa.work_id = ? ORDER BY wa.position ASC
-	`, workID); err == nil {
-		for rows.Next() {
-			var n string
-			if rows.Scan(&n) == nil {
-				authors = append(authors, n)
-			}
-		}
-		rows.Close()
-	}
-
-	var seriesNames []string
-	if rows, err := tx.QueryContext(ctx, `
-		SELECT se.name FROM work_series ws JOIN series se ON se.id = ws.series_id
-		WHERE ws.work_id = ?
-	`, workID); err == nil {
-		for rows.Next() {
-			var n string
-			if rows.Scan(&n) == nil {
-				seriesNames = append(seriesNames, n)
-			}
-		}
-		rows.Close()
-	}
-
-	var isbns []string
-	if rows, err := tx.QueryContext(ctx, `SELECT isbn10, isbn13, asin FROM editions WHERE work_id = ?`, workID); err == nil {
-		for rows.Next() {
-			var i10, i13, asin string
-			if rows.Scan(&i10, &i13, &asin) == nil {
-				if i10 != "" {
-					isbns = append(isbns, i10)
-				}
-				if i13 != "" {
-					isbns = append(isbns, i13)
-				}
-				if asin != "" {
-					isbns = append(isbns, asin)
-				}
-			}
-		}
-		rows.Close()
-	}
-
 	if _, err := tx.ExecContext(ctx, `DELETE FROM works_fts WHERE work_id = ?`, workID); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO works_fts (work_id, title, authors, series, isbns)
-		VALUES (?, ?, ?, ?, ?)
-	`, workID, title, strings.Join(authors, " "), strings.Join(seriesNames, " "), strings.Join(isbns, " "))
+		SELECT w.id, w.title,
+			COALESCE((SELECT group_concat(name, ' ') FROM (
+				SELECT a.name FROM work_authors wa JOIN authors a ON a.id = wa.author_id
+				WHERE wa.work_id = w.id ORDER BY wa.position
+			)), ''),
+			COALESCE((SELECT group_concat(se.name, ' ') FROM work_series ws
+				JOIN series se ON se.id = ws.series_id WHERE ws.work_id = w.id), ''),
+			COALESCE((SELECT group_concat(trim(isbn10 || ' ' || isbn13 || ' ' || asin), ' ')
+				FROM editions WHERE work_id = w.id), '')
+		FROM works w WHERE w.id = ?
+	`, workID)
 	return err
 }
 
@@ -395,146 +347,25 @@ func (s *Store) UpdateWork(ctx context.Context, userID, workID string, in Update
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer tx.Rollback()
 
-	var curTitle, curOverridesJSON string
-	if err := tx.QueryRowContext(ctx, `SELECT title, metadata_overrides_json FROM works WHERE id = ?`, workID).Scan(&curTitle, &curOverridesJSON); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrNotFound
-		}
+	work, err := loadCatalogTx(ctx, tx, workID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
 		return nil, err
 	}
-	overrides := make(map[string]bool)
-	for _, k := range decodeStringSlice(curOverridesJSON) {
-		overrides[k] = true
+	if err := s.editWorkFieldsTx(ctx, tx, workID, &work, in); err != nil {
+		return nil, err
 	}
-
-	if in.Title != nil {
-		t := strings.TrimSpace(*in.Title)
-		if t == "" {
-			return nil, fmt.Errorf("%w: title cannot be empty", ErrInvalidInput)
-		}
-		curTitle = t
-		overrides["title"] = true
-		if _, err := tx.ExecContext(ctx, `UPDATE works SET title = ?, sort_title = ?, updated_at = ? WHERE id = ?`, t, SortTitle(t), s.now().UnixMilli(), workID); err != nil {
-			return nil, err
-		}
+	if err := s.editRelationshipsTx(ctx, tx, workID, work.overrides, in); err != nil {
+		return nil, err
 	}
-	if in.Description != nil {
-		overrides["description"] = true
-		if _, err := tx.ExecContext(ctx, `UPDATE works SET description = ?, updated_at = ? WHERE id = ?`, strings.TrimSpace(*in.Description), s.now().UnixMilli(), workID); err != nil {
-			return nil, err
-		}
+	if err := s.editEditionTx(ctx, tx, workID, work, in); err != nil {
+		return nil, err
 	}
-	if in.FirstPublishedYear != nil {
-		overrides["first_published_year"] = true
-		if _, err := tx.ExecContext(ctx, `UPDATE works SET first_published_year = ?, updated_at = ? WHERE id = ?`, *in.FirstPublishedYear, s.now().UnixMilli(), workID); err != nil {
-			return nil, err
-		}
-	}
-	if in.SetAuthors {
-		overrides["authors"] = true
-		if _, err := tx.ExecContext(ctx, `DELETE FROM work_authors WHERE work_id = ?`, workID); err != nil {
-			return nil, err
-		}
-		for idx, name := range in.Authors {
-			aid, err := s.upsertAuthorTx(ctx, tx, name)
-			if err != nil {
-				return nil, err
-			}
-			if aid != "" {
-				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO work_authors (work_id, author_id, role, position) VALUES (?, ?, 'author', ?)`, workID, aid, idx); err != nil {
-					return nil, err
-				}
-			}
-		}
-	}
-	primaryAuthor := ""
-	_ = tx.QueryRowContext(ctx, `
-		SELECT a.name FROM work_authors wa JOIN authors a ON a.id = wa.author_id
-		WHERE wa.work_id = ? ORDER BY wa.position ASC LIMIT 1
-	`, workID).Scan(&primaryAuthor)
-	if in.Title != nil || in.SetAuthors {
-		if _, err := tx.ExecContext(ctx, `UPDATE works SET normalized_key = ? WHERE id = ?`, WorkNormalizedKey(curTitle, primaryAuthor), workID); err != nil {
-			return nil, err
-		}
-	}
-
-	if in.ClearSeries {
-		overrides["series"] = true
-		if _, err := tx.ExecContext(ctx, `DELETE FROM work_series WHERE work_id = ?`, workID); err != nil {
-			return nil, err
-		}
-	} else if in.SeriesName != nil {
-		name := strings.TrimSpace(*in.SeriesName)
-		overrides["series"] = true
-		if _, err := tx.ExecContext(ctx, `DELETE FROM work_series WHERE work_id = ?`, workID); err != nil {
-			return nil, err
-		}
-		if name != "" {
-			sid, err := s.upsertSeriesTx(ctx, tx, name)
-			if err != nil {
-				return nil, err
-			}
-			var pos sql.NullFloat64
-			if in.SeriesPosition != nil {
-				pos = sql.NullFloat64{Float64: *in.SeriesPosition, Valid: true}
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO work_series (work_id, series_id, position, position_label) VALUES (?, ?, ?, ?)`, workID, sid, pos, formatPositionLabel(in.SeriesPosition)); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	if in.PageCount != nil || in.ISBN != nil || in.Format != nil {
-		var edID string
-		_ = tx.QueryRowContext(ctx, `SELECT id FROM editions WHERE work_id = ? ORDER BY created_at ASC LIMIT 1`, workID).Scan(&edID)
-		var i10, i13 string
-		if in.ISBN != nil {
-			i10, i13, _ = NormalizeISBN(*in.ISBN)
-		}
-		if edID == "" {
-			edID = db.NewID()
-			fmtVal := "unknown"
-			if in.Format != nil {
-				fmtVal = NormalizeFormat(*in.Format)
-			}
-			var pages sql.NullInt64
-			if in.PageCount != nil {
-				pages = sql.NullInt64{Int64: int64(*in.PageCount), Valid: true}
-			}
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO editions (id, work_id, isbn10, isbn13, format, title, page_count, created_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-			`, edID, workID, i10, i13, fmtVal, curTitle, pages, s.now().UnixMilli()); err != nil {
-				return nil, err
-			}
-		} else {
-			if in.PageCount != nil {
-				overrides["page_count"] = true
-				if _, err := tx.ExecContext(ctx, `UPDATE editions SET page_count = ? WHERE id = ?`, *in.PageCount, edID); err != nil {
-					return nil, err
-				}
-			}
-			if in.ISBN != nil {
-				if _, err := tx.ExecContext(ctx, `UPDATE editions SET isbn10 = ?, isbn13 = ? WHERE id = ?`, i10, i13, edID); err != nil {
-					return nil, err
-				}
-			}
-			if in.Format != nil {
-				if _, err := tx.ExecContext(ctx, `UPDATE editions SET format = ? WHERE id = ?`, NormalizeFormat(*in.Format), edID); err != nil {
-					return nil, err
-				}
-			}
-		}
-	}
-
-	keys := make([]string, 0, len(overrides))
-	for k := range overrides {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	if _, err := tx.ExecContext(ctx, `UPDATE works SET metadata_overrides_json = ?, updated_at = ? WHERE id = ?`, encodeStringSlice(keys), s.now().UnixMilli(), workID); err != nil {
+	if err := s.saveOverridesTx(ctx, tx, workID, work.overrides); err != nil {
 		return nil, err
 	}
 	if err := s.rebuildFTSTx(ctx, tx, workID); err != nil {
@@ -984,82 +815,29 @@ func (s *Store) ApplyEnrichment(ctx context.Context, workID string, cand *Candid
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer tx.Rollback()
 
-	var curDesc, curOLKey, curCover, curOverrides string
-	var curYear sql.NullInt64
-	var curHC sql.NullInt64
-	err = tx.QueryRowContext(ctx, `
-		SELECT description, first_published_year, openlibrary_work_key, hardcover_book_id, cover_path, metadata_overrides_json
-		FROM works WHERE id = ?
-	`, workID).Scan(&curDesc, &curYear, &curOLKey, &curHC, &curCover, &curOverrides)
+	work, err := loadCatalogTx(ctx, tx, workID)
 	if err != nil {
 		return err
 	}
-	overrides := make(map[string]bool)
-	for _, k := range decodeStringSlice(curOverrides) {
-		overrides[k] = true
-	}
-
 	if cand != nil {
-		if !overrides["description"] && curDesc == "" && cand.Description != "" {
-			curDesc = cand.Description
+		work.fillFields(cand)
+		if err := s.fillRelationshipsTx(ctx, tx, workID, work.overrides, cand); err != nil {
+			return err
 		}
-		if !overrides["first_published_year"] && !curYear.Valid && cand.FirstPublishedYear != nil {
-			curYear = sql.NullInt64{Int64: int64(*cand.FirstPublishedYear), Valid: true}
-		}
-		if curOLKey == "" && cand.OpenLibraryWorkKey != "" {
-			curOLKey = cand.OpenLibraryWorkKey
-		}
-		if !curHC.Valid && cand.HardcoverBookID != nil {
-			curHC = sql.NullInt64{Int64: int64(*cand.HardcoverBookID), Valid: true}
-		}
-		if !overrides["authors"] && len(cand.Authors) > 0 {
-			var count int
-			_ = tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM work_authors WHERE work_id = ?`, workID).Scan(&count)
-			if count == 0 {
-				for idx, a := range cand.Authors {
-					aid, err := s.upsertAuthorTx(ctx, tx, a)
-					if err != nil {
-						return err
-					}
-					if aid != "" {
-						_, _ = tx.ExecContext(ctx, `INSERT OR IGNORE INTO work_authors (work_id, author_id, role, position) VALUES (?, ?, 'author', ?)`, workID, aid, idx)
-					}
-				}
-			}
-		}
-		if !overrides["series"] && cand.SeriesName != "" {
-			var count int
-			_ = tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM work_series WHERE work_id = ?`, workID).Scan(&count)
-			if count == 0 {
-				sid, err := s.upsertSeriesTx(ctx, tx, cand.SeriesName)
-				if err == nil && sid != "" {
-					var pos sql.NullFloat64
-					if cand.SeriesPosition != nil {
-						pos = sql.NullFloat64{Float64: *cand.SeriesPosition, Valid: true}
-					}
-					_, _ = tx.ExecContext(ctx, `INSERT OR IGNORE INTO work_series (work_id, series_id, position, position_label) VALUES (?, ?, ?, ?)`, workID, sid, pos, formatPositionLabel(cand.SeriesPosition))
-				}
-			}
-		}
-		if !overrides["page_count"] && cand.PageCount != nil {
-			var edID string
-			var curPages sql.NullInt64
-			err := tx.QueryRowContext(ctx, `SELECT id, page_count FROM editions WHERE work_id = ? ORDER BY created_at ASC LIMIT 1`, workID).Scan(&edID, &curPages)
-			if err == nil && !curPages.Valid {
-				_, _ = tx.ExecContext(ctx, `UPDATE editions SET page_count = ? WHERE id = ?`, *cand.PageCount, edID)
-			}
+		if err := fillEditionTx(ctx, tx, workID, work.overrides, cand); err != nil {
+			return err
 		}
 	}
 	if coverFile != "" {
-		curCover = filepath.Base(coverFile)
+		work.cover = filepath.Base(coverFile)
 	}
 	_, err = tx.ExecContext(ctx, `
 		UPDATE works SET description = ?, first_published_year = ?, openlibrary_work_key = ?, hardcover_book_id = ?,
 			cover_path = ?, enrichment_status = 'complete', enrichment_error = '', updated_at = ?
 		WHERE id = ?
-	`, curDesc, curYear, curOLKey, curHC, curCover, s.now().UnixMilli(), workID)
+	`, work.description, work.year, work.olKey, work.hcID, work.cover, s.now().UnixMilli(), workID)
 	if err != nil {
 		return err
 	}
