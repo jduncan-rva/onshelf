@@ -285,18 +285,18 @@ type workMatch struct {
 }
 
 func findWorkByMatch(ctx context.Context, q rowQuerier, isbn10, isbn13, asin, olWorkKey, title, primaryAuthor string) (workMatch, error) {
+	titleAuthorKey := ""
+	if SortTitle(NormalizeText(title)) != "" {
+		titleAuthorKey = WorkNormalizedKey(title, primaryAuthor)
+	}
 	for _, match := range []struct{ query, value, by string }{
 		{"SELECT work_id, id FROM editions WHERE isbn13 = ?", isbn13, "isbn13"},
 		{"SELECT work_id, id FROM editions WHERE isbn10 = ?", isbn10, "isbn10"},
 		{"SELECT work_id, id FROM editions WHERE asin = ?", asin, "asin"},
 		{"SELECT id, '' FROM works WHERE openlibrary_work_key = ? LIMIT 1", olWorkKey, "openlibrary_work_key"},
-		{"SELECT id, '' FROM works WHERE normalized_key = ? LIMIT 1", WorkNormalizedKey(title, primaryAuthor), "title_author"},
+		{"SELECT id, '' FROM works WHERE normalized_key = ? LIMIT 1", titleAuthorKey, "title_author"},
 	} {
-		if match.by == "title_author" {
-			if strings.TrimSpace(title) == "" {
-				continue
-			}
-		} else if match.value == "" {
+		if match.value == "" {
 			continue
 		}
 		var result workMatch
