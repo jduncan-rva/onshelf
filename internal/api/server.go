@@ -104,6 +104,7 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/v1/goals/{year}", s.requireAuth(s.handleDeleteGoal))
 	m.HandleFunc("GET /api/v1/stats", s.requireAuth(s.handleStats))
 	m.HandleFunc("POST /api/v1/import/storygraph", s.requireAuth(s.handleImportStoryGraph))
+	m.HandleFunc("POST /api/v1/import/goodreads", s.requireAuth(s.handleImportGoodreads))
 
 	s.registerAudiobookshelfRoutes(m)
 	s.registerUpNextRoutes(m)

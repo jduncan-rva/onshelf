@@ -19,6 +19,20 @@ components:
       in: cookie
       name: onshelf_session
   schemas:
+    ImportSummary:
+      type: object
+      required: [rows_processed, works_created, works_updated, copies_added, read_runs_added, skipped]
+      properties:
+        rows_processed: { type: integer }
+        works_created: { type: integer }
+        works_updated: { type: integer }
+        copies_added: { type: integer }
+        read_runs_added: { type: integer }
+        skipped: { type: integer }
+        errors:
+          type: array
+          items: { type: string }
+
     WorkSummary:
       type: object
       required: [id, title, sort_title, description, has_cover, enrichment_status, authors, series, owned_copies, owned, user_status, tags, genres, read_count, updated_at]
@@ -718,11 +732,51 @@ paths:
         "401": { description: Authentication required }
   /import/storygraph:
     post:
-      summary: Idempotent StoryGraph CSV import (multipart file field "file" or raw text/csv body)
-      description: Maximum request body is 25 MiB, including multipart framing.
+      summary: Idempotent StoryGraph CSV import
+      description: Maximum total request body is 25 MiB, including multipart framing and epilogue. Completed imports can include row errors.
+      requestBody:
+        required: true
+        content:
+          text/csv:
+            schema: { type: string }
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
       responses:
-        "200": { description: Import summary }
+        "200":
+          description: Import summary
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ImportSummary" }
         "400": { description: Malformed upload or CSV }
+        "401": { description: Authentication required }
+        "413": { description: Request exceeds 25 MiB }
+  /import/goodreads:
+    post:
+      summary: Idempotent Goodreads CSV import
+      description: Maximum total request body is 25 MiB, including multipart framing and epilogue. Completed imports can include row errors.
+      requestBody:
+        required: true
+        content:
+          text/csv:
+            schema: { type: string }
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        "200":
+          description: Import summary
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ImportSummary" }
+        "400": { description: Malformed upload or CSV }
+        "401": { description: Authentication required }
         "413": { description: Request exceeds 25 MiB }
   /export/storygraph:
     get:

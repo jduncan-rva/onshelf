@@ -6,7 +6,7 @@ Homepage: [onshelf.cc](https://onshelf.cc) · License: [MIT](LICENSE)
 
 OnShelf answers the bookstore question in under a second: **"Do we already own a copy of this at home, and have I read it?"**
 
-One static zero-CGO Go binary serves the JSON REST API, embedded Svelte 5 PWA, SQLite (WAL + FTS5) database, local cover cache, StoryGraph CSV importer, and CLI.
+One static zero-CGO Go binary serves the JSON REST API, embedded Svelte 5 PWA, SQLite (WAL + FTS5) database, local cover cache, StoryGraph and Goodreads CSV importers, and CLI.
 
 ## Phase 1 Features (Implemented)
 
@@ -17,8 +17,9 @@ One static zero-CGO Go binary serves the JSON REST API, embedded Svelte 5 PWA, S
 - **Idempotent StoryGraph CSV Import:** Exact StoryGraph export headers, multi-range `Dates Read` split into separate `read_runs`, quarter-star ratings preserved, safe re-imports without duplicate copies or runs.
 - **Metadata & Cover Cache:** Open Library → Google Books → optional Hardcover (`read:catalog`) enrichment queue, local cover image caching, and manual field overrides.
 - **Quiet, Attractive Visual Views:** Cover Wall (including **Owned & Unread** physical TBR), Series gap strips (with decimal positions like `0.5` / `2.5`), Author directory, and Time-Series charts (zero gamification, zero social noise).
+- **Goodreads CSV Import:** Import via `POST /api/v1/import/goodreads` or `onshelf import goodreads --user <email> <file.csv>`. Undated reading history remains undated; reported owned copies are a non-destructive household minimum. Re-imports do not duplicate runs or copies.
 - **Library Export:** Download a StoryGraph-shaped CSV (lossy, re-importable, no private notes) or a lossless versioned JSON backup (includes your private notes; no credentials) from the Import view, the REST API, or the CLI. Only works visible to you are exported.
-- **REST + OpenAPI 3.1, MCP & CLI:** Full API under `/api/v1/` with revocable Bearer API keys (`onshelf_...`), embedded spec at `/api/v1/openapi.yaml`, a built-in MCP server at `/api/v1/mcp` for AI agents (ten user-scoped tools), and `onshelf` CLI subcommands (`serve`, `check`, `import storygraph`, `export storygraph|json`, `user create`, `version`).
+- **REST + OpenAPI 3.1, MCP & CLI:** Full API under `/api/v1/` with revocable Bearer API keys (`onshelf_...`), embedded spec at `/api/v1/openapi.yaml`, a built-in MCP server at `/api/v1/mcp` for AI agents (ten user-scoped tools), and `onshelf` CLI subcommands (`serve`, `check`, `import storygraph|goodreads`, `export storygraph|json`, `user create`, `version`).
 - **Dual-theme Editorial Brand:** **Bookcloth Pine** & **Gilded Brass** on **Rag Paper** (Light) / **Midnight Cloth** (Dark), bundled variable fonts (`Figtree`, `Literata`, `JetBrains Mono`) — zero external font CDNs.
 
 ## Quickstart
