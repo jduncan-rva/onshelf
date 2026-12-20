@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api';
-  import { monthShortLabel } from '../lib/format.mjs';
+  import { formatBookCount, monthShortLabel } from '../lib/format.mjs';
   import type { StatsResponse } from '../lib/types';
 
   interface Props {
@@ -151,7 +151,7 @@
               {#each stats.books_by_year as yb}
                 <div class="font-mono-meta flex items-center justify-between text-xs">
                   <span style="color: var(--ink);">{yb.year}</span>
-                  <span style="color: var(--ink-muted);">{yb.books} books · {yb.pages.toLocaleString()} pp.</span>
+                  <span style="color: var(--ink-muted);">{formatBookCount(yb.books)} · {yb.pages.toLocaleString()} pp.</span>
                 </div>
               {/each}
             </div>
@@ -174,9 +174,9 @@
     {#if stats.recent_runs.length > 0}
       <section class="rounded-2xl border p-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
         <h2 class="font-serif-editorial mb-3 text-lg font-semibold" style="color: var(--ink);">Recent reading log</h2>
-        <ul class="divide-y" style="border-color: var(--border);">
+        <ul>
           {#each stats.recent_runs as rr}
-            <li class="flex items-center justify-between py-2.5 text-sm">
+            <li class="flex items-center justify-between border-t py-2.5 text-sm first:border-t-0" style="border-color: var(--border);">
               <button type="button" onclick={() => onSelectWork(rr.work_id)} class="text-left hover:underline">
                 <span class="font-serif-editorial font-medium" style="color: var(--ink);">{rr.title}</span>
                 <span class="ml-2 text-xs" style="color: var(--ink-muted);">{rr.authors}</span>
