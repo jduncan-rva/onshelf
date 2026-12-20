@@ -3,7 +3,6 @@ package importer
 import (
 	"context"
 	"io"
-	"strconv"
 	"strings"
 
 	"github.com/jduncan-rva/onshelf/internal/library"
@@ -47,7 +46,7 @@ func interpretStoryGraphRow(get func(string) string) importRow {
 	if parseBool(get("Owned?")) {
 		in.ownedMin = 1
 	}
-	in.runs = addUndatedRuns(in.runs, get("Read Count"), status)
+	in.runs, in.runsErr = addUndatedRuns(in.runs, get("Read Count"), status)
 	if review := get("Review"); review != "" {
 		in.state.Review = &review
 	}
@@ -72,19 +71,27 @@ func mergeAuthors(primary, contributors string) []string {
 	return unique
 }
 
-func addUndatedRuns(runs []parsedRun, raw, status string) []parsedRun {
-	if count, err := strconv.Atoi(raw); err == nil && count > 0 && status == "read" {
-		finished := 0
-		for _, run := range runs {
-			if run.status == "finished" && run.finished != "" {
-				finished++
-			}
-		}
-		for i := 0; i < count-finished; i++ {
-			runs = append(runs, parsedRun{status: "finished", ordinal: i + 1})
+func addUndatedRuns(runs []parsedRun, raw, status string) ([]parsedRun, error) {
+	if status != "read" {
+		return runs, nil
+	}
+	count, err := parseReadCount(raw)
+	if err != nil {
+		return runs, err
+	}
+	if count == 0 {
+		return runs, nil
+	}
+	finished := 0
+	for _, run := range runs {
+		if run.status == "finished" && run.finished != "" {
+			finished++
 		}
 	}
-	return runs
+	for i := 0; i < count-finished; i++ {
+		runs = append(runs, parsedRun{status: "finished", ordinal: i + 1})
+	}
+	return runs, nil
 }
 
 // canonicalHeader lowercases a header and maps the legacy "Author" column

@@ -26,6 +26,30 @@ type Summary struct {
 	Errors        []string `json:"errors,omitempty"`
 }
 
+// maxReadCount bounds undated run expansion from a single row.
+const maxReadCount = 100
+
+func parseReadCount(raw string) (int, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(s, "-") {
+			return 0, fmt.Errorf("read count %s exceeds limit of %d", s, maxReadCount)
+		}
+		return 0, nil
+	}
+	if n <= 0 {
+		return 0, nil
+	}
+	if n > maxReadCount {
+		return 0, fmt.Errorf("read count %d exceeds limit of %d", n, maxReadCount)
+	}
+	return n, nil
+}
+
 const MaxCSVBytes = 25 << 20
 
 var ErrCSVTooLarge = errors.New("CSV exceeds 25 MiB limit")
