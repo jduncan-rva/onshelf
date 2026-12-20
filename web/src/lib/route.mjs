@@ -41,7 +41,7 @@ export const PRIMARY_NAV_ITEMS = Object.freeze([
   }
 ]);
 
-export const SHELF_FILTERS = Object.freeze(['all', 'owned', 'owned_unread', 'tbr', 'reading', 'read', 'dnf']);
+export const SHELF_FILTERS = Object.freeze(['all', 'owned', 'owned_unread', 'up_next', 'tbr', 'reading', 'read', 'dnf']);
 export const SHELF_SORTS = Object.freeze(['updated', 'title', 'author', 'rating', 'finished']);
 export const SETTINGS_SECTIONS = Object.freeze(['personal', 'data', 'household']);
 

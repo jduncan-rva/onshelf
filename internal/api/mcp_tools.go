@@ -72,8 +72,8 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 		Name:        "search_library",
 		Description: "Search household-owned works and works you personally track with optional filters and pagination. Returns {works, total}; status and rating fields are yours only.",
 		InputSchema: mcpSchema[searchLibraryArgs](map[string][]any{
-			"filter": {"all", "owned", "owned_unread", "tbr", "reading", "read", "dnf"},
-			"sort":   {"updated", "title", "year", "author", "rating", "finished"},
+			"filter": {"all", "owned", "owned_unread", "tbr", "reading", "read", "dnf", "up_next"},
+			"sort":   {"updated", "title", "year", "author", "rating", "finished", "up_next"},
 		}),
 	}, s.mcpSearchLibrary)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -96,6 +96,11 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 		Description: "Log one of your read-throughs of an existing work.",
 		InputSchema: mcpSchema[readRunArgs](map[string][]any{"status": {"reading", "finished", "dnf"}}),
 	}, s.mcpLogReadRun)
+	mcp.AddTool(srv, &mcp.Tool{Name: "get_up_next", Description: "Get your ordered reading queue.", InputSchema: mcpSchema[struct{}](nil)}, s.mcpGetUpNext)
+	mcp.AddTool(srv, &mcp.Tool{Name: "add_to_up_next", Description: "Append or move a visible work to a one-based queue position.", InputSchema: mcpSchema[addUpNextArgs](nil)}, s.mcpAddUpNext)
+	mcp.AddTool(srv, &mcp.Tool{Name: "remove_from_up_next", Description: "Remove a work from your reading queue.", InputSchema: mcpSchema[workIDArgs](nil)}, s.mcpRemoveUpNext)
+	mcp.AddTool(srv, &mcp.Tool{Name: "reorder_up_next", Description: "Replace your queue order with every currently queued work ID exactly once.", InputSchema: mcpSchema[reorderUpNextArgs](nil)}, s.mcpReorderUpNext)
+
 }
 
 // mcpSchema infers the input schema for T and restricts the named properties to enums.
@@ -241,4 +246,43 @@ func (s *Server) mcpLogReadRun(ctx context.Context, _ *mcp.CallToolRequest, in r
 		return nil, nil, toolErr("log_read_run", err)
 	}
 	return nil, run, nil
+}
+
+func (s *Server) mcpGetUpNext(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+	uid, err := mcpUserID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	out, err := s.getUpNext(ctx, uid)
+	return nil, out, err
+}
+func (s *Server) mcpAddUpNext(ctx context.Context, _ *mcp.CallToolRequest, in addUpNextArgs) (*mcp.CallToolResult, any, error) {
+	uid, err := mcpUserID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := s.cfg.Library.AddToUpNext(ctx, uid, in.WorkID, in.Position); err != nil {
+		return nil, nil, toolErr("add_to_up_next", err)
+	}
+	return s.mcpGetUpNext(ctx, nil, struct{}{})
+}
+func (s *Server) mcpRemoveUpNext(ctx context.Context, _ *mcp.CallToolRequest, in workIDArgs) (*mcp.CallToolResult, any, error) {
+	uid, err := mcpUserID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := s.cfg.Library.RemoveFromUpNext(ctx, uid, in.WorkID); err != nil {
+		return nil, nil, toolErr("remove_from_up_next", err)
+	}
+	return s.mcpGetUpNext(ctx, nil, struct{}{})
+}
+func (s *Server) mcpReorderUpNext(ctx context.Context, _ *mcp.CallToolRequest, in reorderUpNextArgs) (*mcp.CallToolResult, any, error) {
+	uid, err := mcpUserID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := s.cfg.Library.ReorderUpNext(ctx, uid, in.WorkIDs); err != nil {
+		return nil, nil, toolErr("reorder_up_next", err)
+	}
+	return s.mcpGetUpNext(ctx, nil, struct{}{})
 }

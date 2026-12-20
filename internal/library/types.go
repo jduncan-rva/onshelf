@@ -23,6 +23,7 @@ type WorkSummary struct {
 	PrimaryISBN        string      `json:"primary_isbn,omitempty"`
 	PageCount          *int        `json:"page_count,omitempty"`
 	LastFinishedAt     string      `json:"last_finished_at,omitempty"`
+	UpNextPosition     *int        `json:"up_next_position,omitempty"`
 	ReadCount          int         `json:"read_count"`
 	UpdatedAt          int64       `json:"updated_at"`
 }

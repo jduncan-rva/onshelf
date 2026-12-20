@@ -46,7 +46,7 @@
 
   type PrimaryView = 'shelf' | 'scan' | 'series' | 'authors' | 'stats';
   type SettingsSection = 'personal' | 'data' | 'household';
-  type ShelfFilter = 'all' | 'owned' | 'owned_unread' | 'tbr' | 'reading' | 'read' | 'dnf';
+  type ShelfFilter = 'all' | 'owned' | 'owned_unread' | 'up_next' | 'tbr' | 'reading' | 'read' | 'dnf';
   type ShelfSort = 'updated' | 'title' | 'author' | 'rating' | 'finished';
 
   interface ShelfFilters {

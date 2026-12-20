@@ -25,7 +25,7 @@ func (s *Store) OfflineWorks(ctx context.Context, userID string) ([]OfflineWork,
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT w.id FROM works w WHERE `+visibleWork+`
 		ORDER BY w.sort_title ASC, w.id ASC
-	`, userID, userID)
+	`, userID, userID, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list offline works: %w", err)
 	}

@@ -118,6 +118,10 @@ test('shelf filters parse, normalize, omit defaults, and round-trip', () => {
     formatRoute({ view: 'shelf', filters: { ...DEFAULT_SHELF_FILTERS, filter: 'tbr', sort: 'title' }, book: null }),
     '/shelf?filter=tbr&sort=title'
   );
+  assert.equal(
+    formatRoute(parseRoute({ pathname: '/shelf', search: '?filter=up_next' })),
+    '/shelf?filter=up_next'
+  );
 });
 
 test('?book works on top of any view and round-trips cleanly', () => {

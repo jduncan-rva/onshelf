@@ -1,11 +1,13 @@
 <script lang="ts">
   import Skeleton from './Skeleton.svelte';
   import BookCover from './BookCover.svelte';
+  import UpNextQueue from './UpNextQueue.svelte';
   import { api } from '../lib/api';
   import { formatRating, statusLabel } from '../lib/format.mjs';
-  import type { GenreCount, WorkSummary } from '../lib/types';
+  import { canReorderUpNext, formatUpNextBadge } from '../lib/upNext.mjs';
+  import type { GenreCount, UpNextResponse, WorkSummary } from '../lib/types';
 
-  type ShelfFilter = 'all' | 'owned' | 'owned_unread' | 'tbr' | 'reading' | 'read' | 'dnf';
+  type ShelfFilter = 'all' | 'owned' | 'owned_unread' | 'up_next' | 'tbr' | 'reading' | 'read' | 'dnf';
   type ShelfSort = 'updated' | 'title' | 'author' | 'rating' | 'finished';
 
   interface ShelfFilters {
@@ -37,6 +39,9 @@
   let genres = $state<GenreCount[]>([]);
   let genreError = $state('');
   let fetchSeq = 0;
+
+  let queueMode = $derived(canReorderUpNext({ filter, query: q, authorId, genre }));
+  let queueFiltered = $derived(filter === 'up_next' && !queueMode);
 
   $effect(() => {
     searchDraft = q;
@@ -76,12 +81,20 @@
     loading = true;
     loadError = '';
     try {
+      if (canReorderUpNext({ filter, query: q, authorId, genre })) {
+        const ur = await api<UpNextResponse>('/api/v1/up-next');
+        if (seq !== fetchSeq) return;
+        works = ur.works;
+        total = ur.total;
+        return;
+      }
       const p = new URLSearchParams();
       if (q.trim()) p.set('q', q.trim());
       if (filter !== 'all') p.set('filter', filter);
       if (authorId) p.set('author_id', authorId);
       if (genre) p.set('genre', genre);
-      if (sort) p.set('sort', sort);
+      if (filter === 'up_next') p.set('sort', 'up_next');
+      else if (sort) p.set('sort', sort);
       const wr = await api<{ works: WorkSummary[]; total: number }>(`/api/v1/works?${p.toString()}`);
       if (seq !== fetchSeq) return;
       works = wr.works;
@@ -116,6 +129,7 @@
     void sort;
     void genre;
     void authorId;
+    void queueMode;
     void fetchWorks();
   });
 
@@ -133,6 +147,7 @@
     { value: 'all', label: 'All' },
     { value: 'owned', label: 'Owned' },
     { value: 'owned_unread', label: 'Owned & Unread' },
+    { value: 'up_next', label: 'Up Next' },
     { value: 'tbr', label: 'TBR' },
     { value: 'reading', label: 'Reading' },
     { value: 'read', label: 'Read' },
@@ -199,6 +214,8 @@
 
       <select
         id="shelf-sort"
+        disabled={filter === 'up_next'}
+        hidden={filter === 'up_next'}
         name="sort"
         aria-label="Sort books"
         value={sort}
@@ -219,7 +236,7 @@
           type="button"
           onclick={() => updateFilters({ filter: opt.value }, 'push')}
           aria-pressed={filter === opt.value}
-          class="rounded-full border px-3 py-1 text-xs font-medium transition-colors"
+          class="min-h-[44px] rounded-full border px-4 py-1 text-xs font-medium transition-colors"
           style={filter === opt.value
             ? 'background-color: var(--pine); color: var(--pine-on); border-color: var(--pine);'
             : 'background-color: var(--surface); color: var(--ink-body); border-color: var(--border);'}
@@ -229,6 +246,10 @@
       {/each}
     </div>
   </div>
+
+  {#if queueFiltered}
+    <p class="text-xs" style="color: var(--ink-muted);">Clear the search, author, or genre filter to reorder your Up Next queue.</p>
+  {/if}
 
   <!-- Cover wall -->
   {#if loadError}
@@ -244,6 +265,17 @@
         </div>
       {/each}
     </div>
+  {:else if queueMode && works.length === 0}
+    <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong);">
+      <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">Your Up Next queue is empty</p>
+      <p class="mt-1 text-sm" style="color: var(--ink-muted);">Browse TBR or All books and add a title to Up Next from its details.</p>
+      <div class="mt-4 flex justify-center gap-2">
+        <button type="button" onclick={() => updateFilters({ filter: 'tbr' }, 'push')} class="btn-secondary min-h-[44px] rounded-xl px-4 py-2 text-sm font-medium">Browse TBR</button>
+        <button type="button" onclick={() => updateFilters({ filter: 'all' }, 'push')} class="btn-secondary min-h-[44px] rounded-xl px-4 py-2 text-sm font-medium">Browse all books</button>
+      </div>
+    </div>
+  {:else if queueMode}
+    <UpNextQueue {works} {onSelectWork} onChanged={(w) => { works = w; total = w.length; }} />
   {:else if works.length === 0}
     <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong);">
       <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">Nothing on this shelf yet</p>
@@ -269,6 +301,11 @@
               {work.authors.map((a) => a.name).join(', ') || 'Unknown author'}
             </div>
             <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+              {#if work.up_next_position}
+                <span class="font-mono-meta rounded-full px-2 py-0.5 text-[10px] font-semibold" style="background-color: var(--brass-soft); color: var(--brass-ink);">
+                  {formatUpNextBadge(work.up_next_position)}
+                </span>
+              {/if}
               {#if work.owned}
                 <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold" style="background-color: var(--pine-soft); color: var(--pine-ink);">Owned</span>
               {/if}

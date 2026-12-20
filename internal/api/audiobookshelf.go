@@ -153,3 +153,11 @@ func orDefault(s, fallback string) string {
 	}
 	return fallback
 }
+
+func (s *Server) registerAudiobookshelfRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/v1/audiobookshelf", s.requireAuth(s.handleGetAudiobookshelf))
+	m.HandleFunc("PUT /api/v1/audiobookshelf", s.requireAuth(s.handlePutAudiobookshelf))
+	m.HandleFunc("DELETE /api/v1/audiobookshelf", s.requireAuth(s.handleDeleteAudiobookshelf))
+	m.HandleFunc("POST /api/v1/audiobookshelf/test", s.requireAuth(s.handleTestAudiobookshelf))
+	m.HandleFunc("POST /api/v1/audiobookshelf/sync", s.requireAuth(s.handleSyncAudiobookshelf))
+}
