@@ -433,57 +433,78 @@ func (s *Store) CheckBook(ctx context.Context, userID, query string, resolver Re
 		Verdict:   "not_in_library",
 		Headline:  "Not in your library",
 	}
-
+	var (
+		detail *WorkDetail
+		by     string
+		err    error
+	)
 	if i10, i13, ok := ParseISBNInput(q); ok {
-		workID, by, err := s.FindWorkByMatch(ctx, i10, i13, "", "", "")
-		if err != nil {
-			return nil, err
-		}
-		if err := s.attachCheckMatch(ctx, userID, workID, by, res); err != nil {
-			return nil, err
-		}
-		if res.Work != nil {
-			return res, nil
-		}
-
-		// Not matched by ISBN locally — ask upstream metadata resolver so a paperback scan matches an owned hardcover.
-		if resolver != nil {
-			isbn := i13
-			if isbn == "" {
-				isbn = i10
-			}
-			cand, err := resolver.LookupISBN(ctx, isbn)
-			if err != nil {
-				res.LookupError = err.Error()
-			} else if cand != nil {
-				res.Candidate = cand
-				primaryAuthor := ""
-				if len(cand.Authors) > 0 {
-					primaryAuthor = cand.Authors[0]
-				}
-				workID, by, err := s.FindWorkByMatch(ctx, cand.ISBN10, cand.ISBN13, cand.OpenLibraryWorkKey, cand.Title, primaryAuthor)
-				if err != nil {
-					return nil, err
-				}
-				if err := s.attachCheckMatch(ctx, userID, workID, "work_"+by, res); err != nil {
-					return nil, err
-				}
-			}
-		}
-		return res, nil
+		detail, by, err = s.resolveISBNCheck(ctx, userID, i10, i13, resolver, res)
+	} else {
+		detail, by, err = s.resolveTextCheck(ctx, userID, q, res)
 	}
-
-	matches, _, err := s.ListWorks(ctx, userID, ListFilter{Query: q, Limit: 8})
 	if err != nil {
 		return nil, err
 	}
-	res.Matches = matches
-	if len(matches) > 0 {
-		if err := s.attachCheckMatch(ctx, userID, matches[0].ID, "search", res); err != nil {
-			return nil, err
-		}
+	if err := s.attachCheckMatch(ctx, userID, detail, by, res); err != nil {
+		return nil, err
 	}
 	return res, nil
+}
+
+// resolveISBNCheck tries the caller's visible local catalog first, then falls
+// back to the upstream resolver so a paperback scan matches an owned hardcover.
+func (s *Store) resolveISBNCheck(ctx context.Context, userID, i10, i13 string, resolver Resolver, res *CheckResult) (*WorkDetail, string, error) {
+	workID, by, err := s.FindWorkByMatch(ctx, i10, i13, "", "", "")
+	if err != nil {
+		return nil, "", err
+	}
+	detail, err := s.visibleCheckWork(ctx, userID, workID)
+	if err != nil || detail != nil || resolver == nil {
+		return detail, by, err
+	}
+	isbn := i13
+	if isbn == "" {
+		isbn = i10
+	}
+	cand, err := resolver.LookupISBN(ctx, isbn)
+	if err != nil {
+		res.LookupError = err.Error()
+		return nil, "", nil
+	}
+	if cand == nil {
+		return nil, "", nil
+	}
+	res.Candidate = cand
+	return s.matchCandidate(ctx, userID, cand)
+}
+
+func (s *Store) matchCandidate(ctx context.Context, userID string, cand *CandidateBook) (*WorkDetail, string, error) {
+	primaryAuthor := ""
+	if len(cand.Authors) > 0 {
+		primaryAuthor = cand.Authors[0]
+	}
+	workID, by, err := s.FindWorkByMatch(ctx, cand.ISBN10, cand.ISBN13, cand.OpenLibraryWorkKey, cand.Title, primaryAuthor)
+	if err != nil {
+		return nil, "", err
+	}
+	detail, err := s.visibleCheckWork(ctx, userID, workID)
+	return detail, "work_" + by, err
+}
+
+// resolveTextCheck runs the visibility-filtered title/author search and
+// selects the top match.
+func (s *Store) resolveTextCheck(ctx context.Context, userID, q string, res *CheckResult) (*WorkDetail, string, error) {
+	matches, _, err := s.ListWorks(ctx, userID, ListFilter{Query: q, Limit: 8})
+	if err != nil {
+		return nil, "", err
+	}
+	res.Matches = matches
+	if len(matches) == 0 {
+		return nil, "", nil
+	}
+	detail, err := s.visibleCheckWork(ctx, userID, matches[0].ID)
+	return detail, "search", err
 }
 
 func (s *Store) ListAuthors(ctx context.Context, userID string) ([]AuthorListItem, error) {
