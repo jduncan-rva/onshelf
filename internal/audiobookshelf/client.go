@@ -385,6 +385,7 @@ type ProgressEntry struct {
 	EbookProgress             float64    `json:"ebookProgress"`
 	StartedAt                 *unixMilli `json:"startedAt"`
 	FinishedAt                *unixMilli `json:"finishedAt"`
+	LastUpdate                *unixMilli `json:"lastUpdate"`
 }
 
 type unixMilli int64

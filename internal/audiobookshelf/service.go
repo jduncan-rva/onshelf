@@ -10,6 +10,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -37,9 +38,10 @@ type Config struct {
 }
 
 type userLock struct {
-	ch       chan struct{}
-	bgMu     sync.Mutex
-	bgCancel context.CancelFunc
+	ch             chan struct{}
+	bgMu           sync.Mutex
+	bgCancel       context.CancelFunc
+	preemptWaiters int
 }
 
 func newUserLock() *userLock {
@@ -57,8 +59,14 @@ func (l *userLock) tryLock() bool {
 
 func (l *userLock) lockPreemptBackground(ctx context.Context) error {
 	l.bgMu.Lock()
+	l.preemptWaiters++
 	cancel := l.bgCancel
 	l.bgMu.Unlock()
+	defer func() {
+		l.bgMu.Lock()
+		l.preemptWaiters--
+		l.bgMu.Unlock()
+	}()
 	if cancel != nil {
 		cancel()
 	}
@@ -73,7 +81,11 @@ func (l *userLock) lockPreemptBackground(ctx context.Context) error {
 func (l *userLock) setBackgroundCancel(cancel context.CancelFunc) {
 	l.bgMu.Lock()
 	l.bgCancel = cancel
+	shouldCancel := cancel != nil && l.preemptWaiters > 0
 	l.bgMu.Unlock()
+	if shouldCancel {
+		cancel()
+	}
 }
 
 func (l *userLock) unlock() {
@@ -344,44 +356,59 @@ func (s *Service) syncUser(ctx context.Context, userID string, isBackground bool
 		ul.setBackgroundCancel(cancel)
 		defer ul.setBackgroundCancel(nil)
 	}
+	if errors.Is(syncCtx.Err(), context.Canceled) {
+		return Status{}, context.Canceled
+	}
 
-	c, err := s.creds.load(syncCtx, userID)
+	canonicalURL, token, err := s.loadSyncTarget(ctx, syncCtx, userID)
 	if err != nil {
-		if errors.Is(err, ErrDecrypt) {
-			msg := "stored credentials could not be decrypted; save a new token"
-			s.persistError(ctx, userID, msg)
-			return Status{}, newSafeError(ErrDecrypt, msg)
-		}
 		return Status{}, err
 	}
 
-	canonicalURL, err := s.client.ValidateBaseURL(c.ServerURL)
+	persisted, err := s.syncSnapshot(syncCtx, userID, canonicalURL, token)
+	s.notifyWorksSynced(syncCtx, persisted)
 	if err != nil {
-		s.persistError(ctx, userID, "configured server URL is not permitted by ONSHELF_AUDIOBOOKSHELF_URLS")
-		return Status{}, err
-	}
-
-	runs, err := s.collectAudiobookRuns(ctx, syncCtx, canonicalURL, c.Token)
-	if err != nil {
+		err = classifySyncErr(syncCtx, err)
 		if !errors.Is(err, context.Canceled) {
-			s.persistError(ctx, userID, sanitizeSyncError(err))
+			s.persistError(ctx, syncCtx, userID, sanitizeSyncError(err))
 		}
-		return Status{}, err
-	}
-
-	if err := s.applyAudiobookRuns(ctx, syncCtx, userID, runs); err != nil {
 		return Status{}, err
 	}
 
 	syncedAt := s.now().UTC().Format(time.RFC3339)
 	if err := s.creds.RecordSyncSuccess(syncCtx, userID, syncedAt); err != nil {
-		return Status{}, err
+		return Status{}, classifySyncErr(syncCtx, err)
 	}
-	return s.creds.GetStatus(syncCtx, userID, s.client.AllowedURLs())
+	st, err := s.creds.GetStatus(syncCtx, userID, s.client.AllowedURLs())
+	if err != nil {
+		return Status{}, classifySyncErr(syncCtx, err)
+	}
+	return st, nil
 }
 
-func (s *Service) persistError(parentCtx context.Context, userID, safeMsg string) {
-	if s.isStopping() || errors.Is(parentCtx.Err(), context.Canceled) {
+func (s *Service) loadSyncTarget(parentCtx, syncCtx context.Context, userID string) (string, string, error) {
+	c, err := s.creds.load(syncCtx, userID)
+	if err != nil {
+		if isSyncCanceled(syncCtx, err) {
+			return "", "", context.Canceled
+		}
+		if errors.Is(err, ErrDecrypt) {
+			msg := "stored credentials could not be decrypted; save a new token"
+			s.persistError(parentCtx, syncCtx, userID, msg)
+			return "", "", newSafeError(ErrDecrypt, msg)
+		}
+		return "", "", err
+	}
+	canonicalURL, err := s.client.ValidateBaseURL(c.ServerURL)
+	if err != nil {
+		s.persistError(parentCtx, syncCtx, userID, "configured server URL is not permitted by ONSHELF_AUDIOBOOKSHELF_URLS")
+		return "", "", err
+	}
+	return canonicalURL, c.Token, nil
+}
+
+func (s *Service) persistError(parentCtx, syncCtx context.Context, userID, safeMsg string) {
+	if s.isStopping() || errors.Is(parentCtx.Err(), context.Canceled) || errors.Is(syncCtx.Err(), context.Canceled) {
 		return
 	}
 	dbCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -389,65 +416,204 @@ func (s *Service) persistError(parentCtx context.Context, userID, safeMsg string
 	_ = s.creds.RecordSyncError(dbCtx, userID, safeMsg)
 }
 
-func (s *Service) collectAudiobookRuns(parentCtx, syncCtx context.Context, canonicalURL, token string) ([]library.AudiobookRunInput, error) {
+func (s *Service) notifyWorksSynced(syncCtx context.Context, persisted bool) {
+	if !persisted || s.onWorksSynced == nil || s.isStopping() || errors.Is(syncCtx.Err(), context.Canceled) {
+		return
+	}
+	s.onWorksSynced()
+}
+
+func (s *Service) syncSnapshot(syncCtx context.Context, userID, canonicalURL, token string) (bool, error) {
 	me, err := s.client.FetchMe(syncCtx, canonicalURL, token)
 	if err != nil {
-		return nil, err
+		return false, err
+	}
+	snapshots, err := s.library.ListAudiobookRunSnapshots(syncCtx, userID)
+	if err != nil {
+		return false, err
 	}
 	upstreamUserID := strings.TrimSpace(me.ID)
-	inputs := make([]library.AudiobookRunInput, 0, len(me.MediaProgress))
-	for _, p := range me.MediaProgress {
+	pending, persisted, err := s.syncExistingRuns(syncCtx, userID, canonicalURL, upstreamUserID, me.MediaProgress, snapshots)
+	if err != nil {
+		return persisted, err
+	}
+	newPersisted, err := s.syncUnimportedRuns(syncCtx, userID, canonicalURL, token, upstreamUserID, pending, snapshots)
+	return persisted || newPersisted, err
+}
+
+func (s *Service) syncExistingRuns(
+	syncCtx context.Context,
+	userID, canonicalURL, upstreamUserID string,
+	entries []ProgressEntry,
+	snapshots map[string]library.AudiobookRunSnapshot,
+) ([]ProgressEntry, bool, error) {
+	pending := make([]ProgressEntry, 0, len(entries))
+	persisted := false
+	for _, p := range entries {
 		if !isEligibleProgress(p) {
 			continue
 		}
 		if err := syncCtx.Err(); err != nil {
-			return nil, classifyLoopContextErr(parentCtx, err)
+			return nil, persisted, err
 		}
+		sourceKey := DeriveSourceKey(canonicalURL, upstreamUserID, strings.TrimSpace(p.LibraryItemID))
+		existing, ok := snapshots[sourceKey]
+		if !ok {
+			pending = append(pending, p)
+			continue
+		}
+		updated, found, err := s.updateExistingRun(syncCtx, userID, sourceKey, p, existing, snapshots)
+		if err != nil {
+			return nil, persisted, err
+		}
+		if !found {
+			delete(snapshots, sourceKey)
+			pending = append(pending, p)
+			continue
+		}
+		persisted = persisted || updated
+	}
+	return pending, persisted, nil
+}
+
+func (s *Service) updateExistingRun(
+	syncCtx context.Context,
+	userID, sourceKey string,
+	p ProgressEntry,
+	existing library.AudiobookRunSnapshot,
+	snapshots map[string]library.AudiobookRunSnapshot,
+) (bool, bool, error) {
+	status, startedAt, finishedAt := progressStatusAndDates(p)
+	dur := nextDurationSeconds(existing.DurationSeconds, p.Duration)
+	if snapshotMatches(existing, status, startedAt, finishedAt, dur) {
+		return false, true, nil
+	}
+	found, err := s.library.UpdateAudiobookRunProgress(syncCtx, userID, library.AudiobookRunInput{
+		SourceKey:       sourceKey,
+		Status:          status,
+		StartedAt:       startedAt,
+		FinishedAt:      finishedAt,
+		DurationSeconds: dur,
+	})
+	if err != nil || !found {
+		return false, found, err
+	}
+	snapshots[sourceKey] = library.AudiobookRunSnapshot{
+		Status:          status,
+		StartedAt:       startedAt,
+		FinishedAt:      finishedAt,
+		DurationSeconds: dur,
+	}
+	return true, true, nil
+}
+
+func (s *Service) syncUnimportedRuns(
+	syncCtx context.Context,
+	userID, canonicalURL, token, upstreamUserID string,
+	pending []ProgressEntry,
+	snapshots map[string]library.AudiobookRunSnapshot,
+) (bool, error) {
+	sort.SliceStable(pending, func(i, j int) bool {
+		return progressSortTimestamp(pending[i]) > progressSortTimestamp(pending[j])
+	})
+	persisted := false
+	for _, p := range pending {
 		itemID := strings.TrimSpace(p.LibraryItemID)
-		item, err := s.client.FetchItem(syncCtx, canonicalURL, token, itemID)
+		sourceKey := DeriveSourceKey(canonicalURL, upstreamUserID, itemID)
+		if _, exists := snapshots[sourceKey]; exists {
+			continue
+		}
+		if err := syncCtx.Err(); err != nil {
+			return persisted, err
+		}
+		added, err := s.fetchAndUpsertRun(syncCtx, userID, canonicalURL, token, upstreamUserID, itemID, sourceKey, p, snapshots)
 		if err != nil {
-			return nil, err
+			return persisted, err
 		}
-		in, ok, err := buildAudiobookRunInput(canonicalURL, upstreamUserID, p, item)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			inputs = append(inputs, in)
-		}
+		persisted = persisted || added
 	}
-	return inputs, nil
+	return persisted, nil
 }
 
-func (s *Service) applyAudiobookRuns(parentCtx, syncCtx context.Context, userID string, runs []library.AudiobookRunInput) error {
-	for _, run := range runs {
-		if err := s.library.UpsertAudiobookRun(syncCtx, userID, run); err != nil {
-			if errors.Is(err, context.Canceled) && errors.Is(parentCtx.Err(), context.Canceled) {
-				return context.Canceled
-			}
-			if errors.Is(err, context.DeadlineExceeded) {
-				upErr := &UpstreamError{Message: "audiobookshelf sync timed out"}
-				s.persistError(parentCtx, userID, upErr.Message)
-				return upErr
-			}
-			s.persistError(parentCtx, userID, "failed to save synced audiobook progress")
-			return err
-		}
+func (s *Service) fetchAndUpsertRun(
+	syncCtx context.Context,
+	userID, canonicalURL, token, upstreamUserID, itemID, sourceKey string,
+	p ProgressEntry,
+	snapshots map[string]library.AudiobookRunSnapshot,
+) (bool, error) {
+	item, err := s.client.FetchItem(syncCtx, canonicalURL, token, itemID)
+	if err != nil {
+		return false, err
 	}
-	if len(runs) > 0 && s.onWorksSynced != nil {
-		s.onWorksSynced()
+	in, ok, err := buildAudiobookRunInput(canonicalURL, upstreamUserID, p, item)
+	if err != nil || !ok {
+		return false, err
 	}
-	return nil
+	if err := s.library.UpsertAudiobookRun(syncCtx, userID, in); err != nil {
+		return false, err
+	}
+	snapshots[sourceKey] = library.AudiobookRunSnapshot{
+		Status:          in.Status,
+		StartedAt:       in.StartedAt,
+		FinishedAt:      in.FinishedAt,
+		DurationSeconds: in.DurationSeconds,
+	}
+	return true, nil
 }
 
-func classifyLoopContextErr(parentCtx context.Context, err error) error {
-	if errors.Is(parentCtx.Err(), context.Canceled) {
+func isSyncCanceled(syncCtx context.Context, err error) bool {
+	return errors.Is(syncCtx.Err(), context.Canceled) || errors.Is(err, context.Canceled)
+}
+
+func classifySyncErr(syncCtx context.Context, err error) error {
+	if isSyncCanceled(syncCtx, err) {
 		return context.Canceled
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(syncCtx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
 		return &UpstreamError{Message: "audiobookshelf sync timed out"}
 	}
-	return context.Canceled
+	return err
+}
+
+func progressStatusAndDates(p ProgressEntry) (status, startedAt, finishedAt string) {
+	status = "reading"
+	startedAt = formatUnixMilliUTC(p.StartedAt)
+	if p.IsFinished {
+		status = "finished"
+		finishedAt = formatUnixMilliUTC(p.FinishedAt)
+	}
+	return status, startedAt, finishedAt
+}
+
+func progressSortTimestamp(p ProgressEntry) int64 {
+	var ts int64
+	for _, m := range []*unixMilli{p.LastUpdate, p.FinishedAt, p.StartedAt} {
+		if m != nil && int64(*m) > ts {
+			ts = int64(*m)
+		}
+	}
+	return ts
+}
+
+func nextDurationSeconds(existing *int, progressDuration float64) *int {
+	if existing != nil {
+		return existing
+	}
+	return roundDurationSeconds(0, progressDuration)
+}
+
+func sameDurationSeconds(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func snapshotMatches(existing library.AudiobookRunSnapshot, status, startedAt, finishedAt string, dur *int) bool {
+	return existing.Status == status &&
+		existing.StartedAt == startedAt &&
+		existing.FinishedAt == finishedAt &&
+		sameDurationSeconds(existing.DurationSeconds, dur)
 }
 
 func isEligibleProgress(p ProgressEntry) bool {
@@ -474,19 +640,14 @@ func buildAudiobookRunInput(canonicalURL, upstreamUserID string, p ProgressEntry
 	if title == "" {
 		return library.AudiobookRunInput{}, false, &UpstreamError{Message: "audiobookshelf item response missing title"}
 	}
-	status := "reading"
-	finishedAt := ""
-	if p.IsFinished {
-		status = "finished"
-		finishedAt = formatUnixMilliUTC(p.FinishedAt)
-	}
+	status, startedAt, finishedAt := progressStatusAndDates(p)
 	return library.AudiobookRunInput{
 		Title:           title,
 		Author:          item.PrimaryAuthor(),
 		ISBN:            strings.TrimSpace(item.Media.Metadata.ISBN),
 		ASIN:            strings.TrimSpace(item.Media.Metadata.ASIN),
 		SourceKey:       DeriveSourceKey(canonicalURL, upstreamUserID, strings.TrimSpace(p.LibraryItemID)),
-		StartedAt:       formatUnixMilliUTC(p.StartedAt),
+		StartedAt:       startedAt,
 		FinishedAt:      finishedAt,
 		Status:          status,
 		DurationSeconds: roundDurationSeconds(item.Media.Duration, p.Duration),
