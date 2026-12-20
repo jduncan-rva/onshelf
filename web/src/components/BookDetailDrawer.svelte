@@ -265,11 +265,6 @@
                 </span>
               {/if}
             </div>
-            {#if detail.household_activity.length > 0}
-              <p class="mt-2 text-xs" style="color: var(--ink-faint);">
-                Household: {detail.household_activity.map((m) => `${m.display_name} (${statusLabel(m.status)})`).join(' · ')}
-              </p>
-            {/if}
           </div>
         </div>
 
