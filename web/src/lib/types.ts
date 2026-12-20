@@ -220,3 +220,11 @@ export interface ImportSummary {
   skipped: number;
   errors?: string[];
 }
+
+export interface AudiobookshelfStatus {
+  linked: boolean;
+  server_url: string;
+  allowed_server_urls: string[];
+  last_sync_at: string | null;
+  last_error: string;
+}
