@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,7 +74,6 @@ func TestWorkLevelCheckSeriesGapsAndStats(t *testing.T) {
 		Format:             "hardcover",
 		PageCount:          &pages,
 		Owned:              true,
-		ShelfLocation:      "Living Room",
 		Status:             "tbr",
 		Rating:             &rating,
 	})
@@ -126,6 +126,12 @@ func TestWorkLevelCheckSeriesGapsAndStats(t *testing.T) {
 	}
 	if chk.Verdict != "owned_unread" || chk.Work == nil || chk.Work.ID != w1.ID {
 		t.Fatalf("expected owned_unread match for Dune, got %+v", chk)
+	}
+	if chk.Headline != "Owned · Unread (on your TBR)" || strings.Contains(chk.Headline, " · ·") {
+		t.Fatalf("unexpected headline %q", chk.Headline)
+	}
+	if len(chk.Work.Copies) != 1 || chk.Work.Copies[0].Format != "hardcover" || chk.Work.Copies[0].Quantity != 1 {
+		t.Fatalf("unexpected copies: %+v", chk.Work.Copies)
 	}
 	if chk.MatchedBy != "work_openlibrary_work_key" {
 		t.Fatalf("expected work_openlibrary_work_key match, got %q", chk.MatchedBy)

@@ -10,7 +10,7 @@ Companion to [UX.md](UX.md). Defines how **OnShelf** looks, reads, and sounds ac
 - **The Mark (Option C — Circular Shelf Seal):** A bold circular **Bookcloth Pine** `O` ring crossed across the lower interior by a crisp horizontal shelf bar, holding two upright book spines and one gently leaning spine seated flush on the shelf, accented below the shelf with a notched **Gilded Brass** bookmark ribbon tab.
 - **Personality:**
   1. **Quiet & archival** — lets book covers provide the color; chrome stays recessed and calm.
-  2. **Practical & direct** — leads with the ownership/read verdict (*"Owned · Living Room · On your TBR"*).
+  2. **Practical & direct** — leads with the ownership/read verdict (*"Owned · On your TBR"*).
   3. **Physical & tactile** — evokes clothbound hardcovers, rag paper, and stamped ownership plates.
 
 ---

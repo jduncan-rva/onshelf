@@ -12,7 +12,7 @@ Single static zero-CGO Go binary (`cmd/onshelf`) backed by embedded SQLite (`mod
 
 1. **`works`** — Logical book (`title`, `sort_title`, `normalized_key`, `description`, `first_published_year`, `openlibrary_work_key`, `hardcover_book_id`, `cover_path`, `metadata_overrides_json`, `enrichment_status`), linked to `authors` (`work_authors`) and many-to-many `series` (`work_series` with decimal `position REAL` and `position_label TEXT`).
 2. **`editions`** — Specific manifestation (`isbn10`, `isbn13`, `asin`, `format`, `title`, `publisher`, `published_year`, `page_count`, `duration_seconds`, `language`, `cover_path`) with partial unique indexes on non-empty identifiers.
-3. **`copies`** — Household physical inventory (`work_id`, `edition_id`, `format`, `quantity`, `shelf_location`, `owner_user_id`, `lent_to`, `notes`, `acquired_at`).
+3. **`copies`** — Household physical inventory (`work_id`, `edition_id`, `format`, `quantity`, `owner_user_id`, `lent_to`, `notes`, `acquired_at`).
 4. **`user_books` + `read_runs`** — Per-user reading state (`status`: `tbr` | `reading` | `read` | `dnf` | `none`, quarter-star `rating` `0.25–5.0`, `review`, `private_notes`, `tags_json`, `date_added`) and separate timestamped `read_runs` (`status`: `reading` | `finished` | `dnf`, `started_at`, `finished_at`, `pages_read`, `duration_seconds`, `source`: `manual` | `storygraph` | `audiobookshelf`, unique `source_key` per user when non-empty).
 
 ## 3. Bookstore Verdict (`CheckBook`)

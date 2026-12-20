@@ -22,7 +22,6 @@ type searchLibraryArgs struct {
 	Filter   string `json:"filter,omitempty" jsonschema:"restrict by household ownership or your reading status"`
 	AuthorID string `json:"author_id,omitempty" jsonschema:"only works by this author ID"`
 	SeriesID string `json:"series_id,omitempty" jsonschema:"only works in this series ID"`
-	Shelf    string `json:"shelf,omitempty" jsonschema:"only works with a copy on this shelf location"`
 	Tag      string `json:"tag,omitempty" jsonschema:"only works carrying this tag of yours"`
 	Sort     string `json:"sort,omitempty" jsonschema:"result order (default updated)"`
 	Limit    int    `json:"limit,omitempty" jsonschema:"page size (default 200, max 500)"`
@@ -42,14 +41,13 @@ type readingStatusArgs struct {
 }
 
 type copyArgs struct {
-	WorkID        string `json:"work_id" jsonschema:"existing OnShelf work ID"`
-	EditionID     string `json:"edition_id,omitempty" jsonschema:"edition ID from get_work editions"`
-	Format        string `json:"format,omitempty" jsonschema:"hardcover, paperback, ebook, audiobook, ... (default paperback)"`
-	Quantity      int    `json:"quantity,omitempty" jsonschema:"number of copies (default 1)"`
-	ShelfLocation string `json:"shelf_location,omitempty" jsonschema:"where the copy lives, e.g. Study"`
-	LentTo        string `json:"lent_to,omitempty" jsonschema:"who currently borrows it"`
-	Notes         string `json:"notes,omitempty" jsonschema:"household-visible copy notes"`
-	AcquiredAt    string `json:"acquired_at,omitempty" jsonschema:"acquisition date YYYY-MM-DD"`
+	WorkID     string `json:"work_id" jsonschema:"existing OnShelf work ID"`
+	EditionID  string `json:"edition_id,omitempty" jsonschema:"edition ID from get_work editions"`
+	Format     string `json:"format,omitempty" jsonschema:"hardcover, paperback, ebook, audiobook, ... (default paperback)"`
+	Quantity   int    `json:"quantity,omitempty" jsonschema:"number of copies (default 1)"`
+	LentTo     string `json:"lent_to,omitempty" jsonschema:"who currently borrows it"`
+	Notes      string `json:"notes,omitempty" jsonschema:"household-visible copy notes"`
+	AcquiredAt string `json:"acquired_at,omitempty" jsonschema:"acquisition date YYYY-MM-DD"`
 }
 
 type readRunArgs struct {
@@ -73,7 +71,7 @@ type mcpWorkDetail struct {
 func (s *Server) registerMCPTools(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "check_book",
-		Description: "Bookstore verdict for an ISBN or title/author: whether the household owns it (and where) and whether you have read it. Includes compact household read/unread summaries.",
+		Description: "Bookstore verdict for an ISBN or title/author: whether the household owns it and whether you have read it. Includes compact household read/unread summaries.",
 		InputSchema: mcpSchema[checkBookArgs](nil),
 	}, s.mcpCheckBook)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -167,7 +165,7 @@ func (s *Server) mcpSearchLibrary(ctx context.Context, _ *mcp.CallToolRequest, i
 	}
 	works, total, err := s.cfg.Library.ListWorks(ctx, uid, library.ListFilter{
 		Query: in.Q, Filter: in.Filter, AuthorID: in.AuthorID, SeriesID: in.SeriesID,
-		ShelfLocation: in.Shelf, Tag: in.Tag, Sort: in.Sort, Limit: in.Limit, Offset: in.Offset,
+		Tag: in.Tag, Sort: in.Sort, Limit: in.Limit, Offset: in.Offset,
 	})
 	if err != nil {
 		return nil, nil, toolErr("search_library", err)
@@ -219,7 +217,7 @@ func (s *Server) mcpMarkCopyOwned(ctx context.Context, _ *mcp.CallToolRequest, i
 		return nil, nil, err
 	}
 	c, err := s.cfg.Library.AddCopy(ctx, uid, id, library.CopyInput{
-		EditionID: in.EditionID, Format: in.Format, Quantity: in.Quantity, ShelfLocation: in.ShelfLocation,
+		EditionID: in.EditionID, Format: in.Format, Quantity: in.Quantity,
 		LentTo: in.LentTo, Notes: in.Notes, AcquiredAt: in.AcquiredAt,
 	})
 	if err != nil {

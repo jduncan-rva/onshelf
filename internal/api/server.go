@@ -98,7 +98,6 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/series", s.requireAuth(s.handleListSeries))
 	m.HandleFunc("GET /api/v1/series/{id}", s.requireAuth(s.handleGetSeries))
 	m.HandleFunc("GET /api/v1/stats", s.requireAuth(s.handleStats))
-	m.HandleFunc("GET /api/v1/shelves", s.requireAuth(s.handleListShelves))
 	m.HandleFunc("POST /api/v1/import/storygraph", s.requireAuth(s.handleImportStoryGraph))
 
 	m.HandleFunc("GET /api/v1/audiobookshelf", s.requireAuth(s.handleGetAudiobookshelf))
@@ -416,15 +415,14 @@ func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	items, total, err := s.cfg.Library.ListWorks(r.Context(), currentUser(r).ID, library.ListFilter{
-		Query:         q.Get("q"),
-		Filter:        q.Get("filter"),
-		AuthorID:      q.Get("author_id"),
-		SeriesID:      q.Get("series_id"),
-		ShelfLocation: q.Get("shelf"),
-		Tag:           q.Get("tag"),
-		Sort:          q.Get("sort"),
-		Limit:         limit,
-		Offset:        offset,
+		Query:    q.Get("q"),
+		Filter:   q.Get("filter"),
+		AuthorID: q.Get("author_id"),
+		SeriesID: q.Get("series_id"),
+		Tag:      q.Get("tag"),
+		Sort:     q.Get("sort"),
+		Limit:    limit,
+		Offset:   offset,
 	})
 	if err != nil {
 		mapErr(w, err)
@@ -603,15 +601,6 @@ func (s *Server) handleGetSeries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, item)
-}
-
-func (s *Server) handleListShelves(w http.ResponseWriter, r *http.Request) {
-	shelves, err := s.cfg.Library.ListShelfLocations(r.Context())
-	if err != nil {
-		mapErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"shelves": shelves})
 }
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
