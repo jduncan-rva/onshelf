@@ -12,6 +12,11 @@ import (
 // Dated aggregates include only runs with a recognizable year and month.
 const statsDated = `substr(r.finished_at, 1, 7) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]' AND substr(r.finished_at, 6, 2) BETWEEN '01' AND '12'`
 
+// Explicit zero remains zero; invalid negative values never contribute.
+const statsListening = `CASE WHEN r.format = 'audiobook' THEN MAX(0, COALESCE(r.duration_seconds,
+ (SELECT e.duration_seconds FROM editions e WHERE e.id = r.edition_id AND e.work_id = r.work_id AND e.duration_seconds > 0),
+ (SELECT e.duration_seconds FROM editions e WHERE e.work_id = r.work_id AND e.format = 'audiobook' AND e.duration_seconds > 0 ORDER BY e.id LIMIT 1), 0)) ELSE 0 END`
+
 const statsPages = `COALESCE(r.pages_read, (SELECT e.page_count FROM editions e WHERE e.work_id = r.work_id AND e.page_count IS NOT NULL LIMIT 1), 0)`
 
 func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse, error) {
@@ -24,6 +29,7 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 	}
 	for _, load := range []func() error{
 		func() error { return s.statsSummary(ctx, userID, &resp.Summary) },
+		func() error { return s.statsListeningTotal(ctx, userID, &resp.Summary) },
 		func() error { return s.statsMonthlyFinished(ctx, userID, resp) },
 		func() error { return s.statsMonthlyAdded(ctx, userID, resp) },
 		func() error { return s.statsYearly(ctx, userID, resp) },
@@ -35,19 +41,28 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 			return nil, err
 		}
 	}
+	var err error
+	resp.Goal, err = s.readingGoal(ctx, userID, resp.Year)
+	if err != nil {
+		return nil, err
+	}
 	return resp, nil
 }
 
+func (s *Store) statsListeningTotal(ctx context.Context, userID string, summary *StatsSummary) error {
+	return s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(`+statsListening+`), 0) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished'`, userID).Scan(&summary.ListeningSecondsTotal)
+}
+
 func (s *Store) statsMonthlyFinished(ctx context.Context, userID string, resp *StatsResponse) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT substr(r.finished_at, 1, 7), COUNT(1), SUM(`+statsPages+`) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' AND substr(r.finished_at, 1, 4) = ? AND `+statsDated+` GROUP BY 1`, userID, resp.Year)
+	rows, err := s.db.QueryContext(ctx, `SELECT substr(r.finished_at, 1, 7), COUNT(1), SUM(`+statsPages+`), SUM(`+statsListening+`) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' AND substr(r.finished_at, 1, 4) = ? AND `+statsDated+` GROUP BY 1`, userID, resp.Year)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var month string
-		var books, pages int
-		if err := rows.Scan(&month, &books, &pages); err != nil {
+		var books, pages, seconds int
+		if err := rows.Scan(&month, &books, &pages, &seconds); err != nil {
 			return err
 		}
 		if n, err := strconv.Atoi(strings.TrimPrefix(month, resp.Year+"-")); err == nil && n >= 1 && n <= 12 && len(month) == 7 {
@@ -55,6 +70,7 @@ func (s *Store) statsMonthlyFinished(ctx context.Context, userID string, resp *S
 			resp.BooksByMonth[n-1].Pages = pages
 			resp.Summary.ReadThisYear += books
 			resp.Summary.PagesThisYear += pages
+			resp.Summary.ListeningSecondsThisYear += seconds
 		}
 	}
 	return rows.Err()
@@ -78,14 +94,14 @@ func (s *Store) statsMonthlyAdded(ctx context.Context, userID string, resp *Stat
 	return rows.Err()
 }
 func (s *Store) statsYearly(ctx context.Context, userID string, resp *StatsResponse) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT substr(r.finished_at, 1, 4), COUNT(1), SUM(`+statsPages+`) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' AND `+statsDated+` GROUP BY 1 ORDER BY 1`, userID)
+	rows, err := s.db.QueryContext(ctx, `SELECT substr(r.finished_at, 1, 4), COUNT(1), SUM(`+statsPages+`), SUM(`+statsListening+`) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' AND `+statsDated+` GROUP BY 1 ORDER BY 1`, userID)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var b YearBucket
-		if err := rows.Scan(&b.Year, &b.Books, &b.Pages); err != nil {
+		if err := rows.Scan(&b.Year, &b.Books, &b.Pages, &b.ListeningSeconds); err != nil {
 			return err
 		}
 		resp.BooksByYear = append(resp.BooksByYear, b)

@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -71,5 +73,71 @@ func TestOpenLibraryLookupAndCoverCache(t *testing.T) {
 	}
 	if _, err := res.DownloadCover(context.Background(), "workbad", srv.URL+"/bad.html"); err == nil {
 		t.Fatal("expected non-image cover to be rejected")
+	}
+}
+
+func TestGenreExtractionSourcesAndHardcoverPrecedence(t *testing.T) {
+	t.Parallel()
+	var hcGenres string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/isbn/9780441172719.json":
+			_, _ = w.Write([]byte(`{"title":"Dune","works":[{"key":"/works/OL893415W"}]}`))
+		case "/works/OL893415W.json":
+			_, _ = w.Write([]byte(`{"title":"Dune","subjects":["Accessible book","Protected DAISY","In library","Lending library","Large type books","OverDrive","Open Library Staff Picks","Fiction: science fiction","Award=Hugo","Desert -- Ecology","813.54","PS3558.E63","a very long subject with five words","science fiction","sci-fi","Space Opera"]}`))
+		case "/books/v1/volumes":
+			if strings.Contains(r.URL.RawQuery, "9780553293357") {
+				_, _ = w.Write([]byte(`{"items":[{"volumeInfo":{"title":"Foundation","categories":["Fiction / Science Fiction / General","Fiction / Space Opera"]}}]}`))
+				return
+			}
+			http.NotFound(w, r)
+		case "/graphql":
+			_, _ = w.Write([]byte(`{"data":{"editions":[{"book":{"id":42,"title":"Dune","cached_tags":` + hcGenres + `}}]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	res := NewResolver(Config{
+		OpenLibraryBase: srv.URL,
+		GoogleBooksBase: srv.URL,
+		HardcoverURL:    srv.URL + "/graphql",
+		HardcoverToken:  "hc-test",
+		HTTPClient:      srv.Client(),
+	})
+
+	// Hardcover Genre tags empty -> keep cleaned OL subjects.
+	hcGenres = `{"Mood":[{"tag":"Tense"}]}`
+	cand, err := res.LookupISBN(context.Background(), "9780441172719")
+	if err != nil || cand == nil {
+		t.Fatalf("OL lookup: cand=%+v err=%v", cand, err)
+	}
+	wantOL := []string{"Science Fiction", "Sci-Fi", "Space Opera"}
+	if !slices.Equal(cand.Genres, wantOL) {
+		t.Fatalf("OL genres = %#v, want %#v", cand.Genres, wantOL)
+	}
+
+	// Hardcover Genre tags present -> prefer Hardcover top 5 in order.
+	hcGenres = `{"Genre":[{"tag":"Science Fiction"},{"tag":"Fantasy"},{"tag":"Classic"},{"tag":"Space Opera"},{"tag":"Adventure"},{"tag":"Sixth Ignored"}]}`
+	cand, err = res.LookupISBN(context.Background(), "9780441172719")
+	if err != nil || cand == nil {
+		t.Fatalf("HC lookup: cand=%+v err=%v", cand, err)
+	}
+	wantHC := []string{"Science Fiction", "Fantasy", "Classic", "Space Opera", "Adventure"}
+	if !slices.Equal(cand.Genres, wantHC) {
+		t.Fatalf("HC genres = %#v, want %#v", cand.Genres, wantHC)
+	}
+
+	// Google Books fallback splits on " / " and drops "General".
+	hcGenres = `null`
+	cand, err = res.LookupISBN(context.Background(), "9780553293357")
+	if err != nil || cand == nil {
+		t.Fatalf("Google lookup: cand=%+v err=%v", cand, err)
+	}
+	wantGoogle := []string{"Fiction", "Science Fiction", "Space Opera"}
+	if !slices.Equal(cand.Genres, wantGoogle) {
+		t.Fatalf("Google genres = %#v, want %#v", cand.Genres, wantGoogle)
 	}
 }

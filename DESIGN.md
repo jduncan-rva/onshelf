@@ -4,13 +4,13 @@
 
 Single static zero-CGO Go binary (`cmd/onshelf`) backed by embedded SQLite (`modernc.org/sqlite`, WAL + FTS5), local cover image storage (`<data_dir>/covers/`), and an embedded Svelte 5 + TypeScript + Tailwind CSS v4 PWA (`web/embed.go`).
 
-- **Phase 1 (Current):** Local accounts (`bcrypt` + HTTP-only sessions), optional OAuth2/OIDC SSO (Sadie's OAuth server via `/oauth/userinfo`, PocketID, Authentik; see §8), Bearer API keys (`onshelf_...`), 4-layer book model, Open Library / Google Books / optional Hardcover catalog enrichment, local cover cache, idempotent StoryGraph CSV import, Bookstore Check & browser barcode scanner, Series gaps, Author directory, Time-Series stats, REST + OpenAPI 3.1, built-in MCP server (`/api/v1/mcp`, see §7), CLI.
+- **Phase 1 (Current):** Local accounts (`bcrypt` + HTTP-only sessions), optional OAuth2/OIDC SSO (Sadie's OAuth server via `/oauth/userinfo`, PocketID, Authentik; see §8), Bearer API keys (`onshelf_...`), 4-layer book model, Open Library / Google Books / optional Hardcover catalog enrichment, local cover cache, idempotent StoryGraph CSV import, Bookstore Check & browser barcode scanner, Series gaps, Author directory, Time-Series stats with quiet personal annual reading goals, REST + OpenAPI 3.1, built-in MCP server (`/api/v1/mcp`, see §7), CLI.
 - **Phase 2:** Periodic Audiobookshelf sync polling finished/in-progress audiobooks into `read_runs`.
 - **Phase 3:** Thin Android companion app (CameraX + ML Kit Barcode Scanning + offline Room/SQLite mirror of owned works and TBR).
 
 ## 2. 4-Layer Data Model
 
-1. **`works`** — Logical book (`title`, `sort_title`, `normalized_key`, `description`, `first_published_year`, `openlibrary_work_key`, `hardcover_book_id`, `cover_path`, `metadata_overrides_json`, `enrichment_status`), linked to `authors` (`work_authors`) and many-to-many `series` (`work_series` with decimal `position REAL` and `position_label TEXT`).
+1. **`works`** — Logical book (`title`, `sort_title`, `normalized_key`, `description`, `first_published_year`, `openlibrary_work_key`, `hardcover_book_id`, `cover_path`, `genres_json`, `metadata_overrides_json`, `enrichment_status`), linked to `authors` (`work_authors`) and many-to-many `series` (`work_series` with decimal `position REAL` and `position_label TEXT`). Catalog `genres_json` is shared across the household and distinct from personal `user_books.tags_json`.
 2. **`editions`** — Specific manifestation (`isbn10`, `isbn13`, `asin`, `format`, `title`, `publisher`, `published_year`, `page_count`, `duration_seconds`, `language`, `cover_path`) with partial unique indexes on non-empty identifiers.
 3. **`copies`** — Household physical inventory (`work_id`, `edition_id`, `format`, `quantity`, `owner_user_id`, `lent_to`, `notes`, `acquired_at`).
 4. **`user_books` + `read_runs`** — Per-user reading state (`status`: `tbr` | `reading` | `read` | `dnf` | `none`, quarter-star `rating` `0.25–5.0`, `review`, `private_notes`, `tags_json`, `date_added`) and separate timestamped `read_runs` (`status`: `reading` | `finished` | `dnf`, `started_at`, `finished_at`, `pages_read`, `duration_seconds`, `source`: `manual` | `storygraph` | `audiobookshelf`, unique `source_key` per user when non-empty).
@@ -36,11 +36,15 @@ Lookup order:
 2. **Google Books** fallback (uses `ONSHELF_GOOGLE_BOOKS_KEY` if set).
 3. **Hardcover catalog** (optional, uses `ONSHELF_HARDCOVER_TOKEN` GraphQL `read:catalog` for series/position/covers when configured).
 
-Cover images download asynchronously into `<data_dir>/covers/<work_id>.<ext>`, validating MIME type (`jpeg`, `png`, `webp`) and capping size at 5 MB. Fields listed in `metadata_overrides_json` are never overwritten by background enrichment.
+Cover images download asynchronously into `<data_dir>/covers/<work_id>.<ext>`, validating MIME type (`jpeg`, `png`, `webp`) and capping size at 5 MB. Fields listed in `metadata_overrides_json` are never overwritten by background enrichment. Enrichment also populates cleaned catalog `genres_json` (Open Library `subjects`, Google Books `categories`, or Hardcover `cached_tags` `Genre`, preferring Hardcover when non-empty) unless `genres` is locked in `metadata_overrides_json`. Existing works are not automatically backfilled; refresh per work via `POST /api/v1/works/{id}/enrich`.
 
 ## 5. Idempotent StoryGraph CSV Import
 
-Matches exact StoryGraph headers (`Title`, `Author`, `Contributors`, `ISBN/UID`, `Format`, `Read Status`, `Date Added`, `Last Date Read`, `Dates Read`, `Read Count`, `Moods`, `Pace`, `Star Rating`, `Review`, `Tags`, `Owned?`), strips UTF-8 BOM, splits multi-range `Dates Read` into deterministic `read_runs` (`source='storygraph'`, `source_key`), creates a household `copy` when `Owned?` is truthy only if no imported copy already exists for that work, preserves quarter-star ratings (`0.25`), and queues new works for enrichment.
+Matches exact StoryGraph headers (`Title`, `Authors` (legacy `Author` accepted), `Contributors`, `ISBN/UID`, `Format`, `Read Status`, `Date Added`, `Last Date Read`, `Dates Read`, `Read Count`, `Moods`, `Pace`, `Star Rating`, `Review`, `Tags`, `Owned?`), strips UTF-8 BOM, splits multi-range `Dates Read` into deterministic `read_runs` (`source='storygraph'`, `source_key`), creates a household `copy` when `Owned?` is truthy only if no imported copy already exists for that work, preserves quarter-star ratings (`0.25`), and queues new works for enrichment.
+
+### Export
+
+`GET /api/v1/export/storygraph` (CLI `onshelf export storygraph`) writes a UTF-8 BOM StoryGraph CSV with the real export headers (`Authors`, `Contributors`, ... `Owned?`) so it round-trips through the importer. It is lossy by design: a DNF run with both dates re-imports as finished, and series and copy details are dropped. `GET /api/v1/export/json` (CLI `onshelf export json`) is the lossless format: `{format:"onshelf-backup", version:1, exported_at, user:{id,email,display_name}, works:[WorkDetail]}` including series positions, editions, copies, the caller's `user_book` (with `private_notes`) and all caller runs. Both export only works visible to the caller (household copy, caller `user_books`, or caller `read_runs`) and never other users' personal state, credentials, sessions, or API keys; the CSV never includes `private_notes`. JSON restore is not implemented.
 
 ## 6. REST API & OpenAPI 3.1
 
@@ -48,7 +52,7 @@ Served under `/api/v1/` with session cookie or `Authorization: Bearer onshelf_..
 
 - Auth: `GET /auth/status`, `POST /auth/setup`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/sso/start`, `GET /auth/sso/callback`, `GET /auth/me`, `GET/POST /api-keys`, `DELETE /api-keys/{id}`, `GET/POST /users` (admin).
 - Books: `GET /check`, `GET /lookup`, `GET/POST /works`, `GET/PATCH/DELETE /works/{id}`, `POST /works/{id}/enrich`, `POST /works/{id}/copies`, `PATCH/DELETE /copies/{id}`, `PUT /works/{id}/user-state`, `POST /works/{id}/read-runs`, `PATCH/DELETE /read-runs/{id}`.
-- Browse & Data: `GET /authors`, `GET /series`, `GET /series/{id}`, `GET /stats`, `POST /import/storygraph`, `GET /covers/{work_id}`, `GET /health`, `GET /openapi.yaml`.
+- Browse & Data: `GET /authors`, `GET /genres`, `GET /series`, `GET /series/{id}`, `GET /stats`, `PUT /goals/{year}`, `DELETE /goals/{year}`, `POST /import/storygraph`, `GET /export/storygraph`, `GET /export/json`, `GET /covers/{work_id}`, `GET /health`, `GET /openapi.yaml`. (`GET /works` supports `?genre=` for shared catalog genres alongside `?tag=` for private tags.)
 
 ## 7. MCP Server (Streamable HTTP)
 
@@ -71,3 +75,4 @@ Served under `/api/v1/` with session cookie or `Authorization: Bearer onshelf_..
 - **Operator label:** `ONSHELF_SSO_LABEL` (trimmed, up to 64 characters, no control characters; defaults to `"SSO"`) is returned by `GET /api/v1/auth/status` as `sso_label` when `sso_enabled` is `true` (and `""` otherwise) for the auth screen's SSO button.
 - **Browser error redirects (`sso_error`):** Failures on `/auth/sso/start` and `/auth/sso/callback` never render JSON or expose provider payloads, codes, or tokens; they log details server-side, set `Cache-Control: no-store`, clear `onshelf_sso` on callback, create no session, and redirect (`303`) to `/?sso_error=<code>` with one of: `cancelled`, `expired`, `provider`, `rejected`, `not_permitted`, `setup_required`, `disabled`, `busy`, or `failed`.
 - **Linking & provisioning policy:** Linked identities match on `(provider_namespace, sub)` alone. By default (`ALLOW_EMAIL_LINKING=0`, `ALLOW_PROVISIONING=0`), only pre-linked identities can sign in. `ALLOW_EMAIL_LINKING=1` links a first-time identity to an existing account by verified email without altering its password, role, or data; `ALLOW_PROVISIONING=1` creates a passwordless `member` account (or `admin` only when `TRUST_ADMIN_ROLE=1` and the provider claims `role: admin`).
+Completed audiobook listening statistics sum media durations, not measured elapsed playback time; undated completions contribute only to the all-time total.

@@ -1,7 +1,8 @@
 <script lang="ts">
   import { api } from '../lib/api';
-  import { formatBookCount, monthShortLabel } from '../lib/format.mjs';
+  import { formatBookCount, formatHours, monthShortLabel } from '../lib/format.mjs';
   import type { StatsResponse } from '../lib/types';
+  import GoalsPanel from './GoalsPanel.svelte';
 
   interface Props {
     refreshTick: number;
@@ -71,6 +72,8 @@
   </header>
 
   {#if stats}
+    <GoalsPanel {stats} {year} onChanged={load} />
+
     <!-- Summary cards -->
     <div class="grid grid-cols-2 gap-4 lg:grid-cols-5">
       {#each [
@@ -87,6 +90,28 @@
         </div>
       {/each}
     </div>
+
+    <!-- Completed audiobook durations (media length, not measured playback) -->
+    <section class="rounded-2xl border p-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+      <div class="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
+        <div class="max-w-prose">
+          <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Completed audiobooks</h2>
+          <p class="mt-1 text-xs" style="color: var(--ink-muted);">
+            Total length of audiobooks you finished. This is not measured listening time: unfinished or abandoned listens are not counted, and runs without a known length add nothing.
+          </p>
+        </div>
+        <dl class="flex gap-8">
+          <div>
+            <dt class="text-xs" style="color: var(--ink-muted);">Finished in {stats.year}</dt>
+            <dd class="font-mono-meta mt-1 text-2xl font-semibold tabular-nums" style="color: var(--ink);">{formatHours(stats.summary.listening_seconds_this_year)}</dd>
+          </div>
+          <div>
+            <dt class="text-xs" style="color: var(--ink-muted);">All time</dt>
+            <dd class="font-mono-meta mt-1 text-2xl font-semibold tabular-nums" style="color: var(--ink);">{formatHours(stats.summary.listening_seconds_total)}</dd>
+          </div>
+        </dl>
+      </div>
+    </section>
 
     <!-- Monthly chart -->
     <section class="rounded-2xl border p-6" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
@@ -151,7 +176,7 @@
               {#each stats.books_by_year as yb}
                 <div class="font-mono-meta flex items-center justify-between text-xs">
                   <span style="color: var(--ink);">{yb.year}</span>
-                  <span style="color: var(--ink-muted);">{formatBookCount(yb.books)} · {yb.pages.toLocaleString()} pp.</span>
+                  <span style="color: var(--ink-muted);">{formatBookCount(yb.books)} · {yb.pages.toLocaleString()} pp. · <span class="tabular-nums">{formatHours(yb.listening_seconds)}</span></span>
                 </div>
               {/each}
             </div>
