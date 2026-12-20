@@ -528,20 +528,20 @@ paths:
                   rating_distribution: { type: array, items: { type: object } }
                   length_distribution:
                     type: object
-                    description: The caller's finished read runs bucketed by page count (run pages_read, else the work edition page_count; zero or missing counts as unknown). Each array always has these five entries in this order, with zero counts kept. Buckets are under_200 (<200 pages), 200_349, 350_499, 500_plus (>=500), and unknown. Rereads count per run. Other members' runs and unfinished runs never contribute.
+                    description: The caller's finished runs by book length, including rereads. Use a positive page_count from the linked edition of the same work, otherwise positive pages_read, otherwise the positive page_count of the work's first edition ordered by ID, otherwise unknown. Four entries are always returned in order with zeros retained: short (<300 pages), medium (300–499), long (500+), unknown. Other users and unfinished runs are excluded.
                     properties:
                       year:
                         type: array
                         description: Finished runs with a valid finish month in the selected year only.
-                        minItems: 5
-                        maxItems: 5
-                        items: { type: object, properties: { label: { type: string, enum: ["under_200", "200_349", "350_499", "500_plus", "unknown"] }, count: { type: integer } } }
+                        minItems: 4
+                        maxItems: 4
+                        items: { type: object, properties: { label: { type: string, enum: ["short", "medium", "long", "unknown"] }, count: { type: integer } } }
                       all_time:
                         type: array
                         description: All finished runs including undated and year-only runs.
-                        minItems: 5
-                        maxItems: 5
-                        items: { type: object, properties: { label: { type: string, enum: ["under_200", "200_349", "350_499", "500_plus", "unknown"] }, count: { type: integer } } }
+                        minItems: 4
+                        maxItems: 4
+                        items: { type: object, properties: { label: { type: string, enum: ["short", "medium", "long", "unknown"] }, count: { type: integer } } }
                   genre_breakdown:
                     type: object
                     description: The caller's finished read runs counted per catalog genre (shared works.genres_json). A run with several genres counts once toward each distinct genre; runs without genres are not counted. Rereads count per run. Labels group case-insensitively on trimmed text; the shown label is the alphabetically smallest variant. Each array is sorted by count descending then label ascending, capped at the top 10, never null, possibly empty. Other members' runs and unfinished runs never contribute.
