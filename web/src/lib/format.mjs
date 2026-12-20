@@ -112,6 +112,20 @@ export function changedGenres(draft, initialDraft, currentGenres) {
   return same ? undefined : next;
 }
 
+/**
+ * Whole seconds as decimal hours rounded to one decimal place (e.g. 45000 -> 12.5).
+ */
+export function roundHours(seconds) {
+  return Math.round(seconds / 360) / 10;
+}
+
+/**
+ * Listening total label with one decimal place and a unit, e.g. "12.5 h" or "0.0 h".
+ */
+export function formatHours(seconds) {
+  return `${roundHours(seconds).toFixed(1)} h`;
+}
+
 export function formatBookCount(count) {
   return count === 1 ? '1 book' : `${count} books`;
 }

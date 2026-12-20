@@ -2,6 +2,8 @@
  * Annual reading goal helpers shared by the Stats view and node unit tests.
  */
 
+import { roundHours } from './format.mjs';
+
 function progressRow(label, current, target, unit) {
   return {
     label,
@@ -27,8 +29,7 @@ export function goalProgressRows(stats) {
     rows.push(progressRow('pages', stats.summary.pages_this_year, goal.pages, 'pages'));
   }
   if (goal.listening_hours != null) {
-    const hours = Math.round(stats.summary.listening_seconds_this_year / 360) / 10;
-    rows.push(progressRow('hours', hours, goal.listening_hours, 'hours'));
+    rows.push(progressRow('hours', roundHours(stats.summary.listening_seconds_this_year), goal.listening_hours, 'hours'));
   }
   return rows;
 }
