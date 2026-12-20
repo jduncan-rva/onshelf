@@ -758,7 +758,7 @@ paths:
   /import/goodreads:
     post:
       summary: Idempotent Goodreads CSV import
-      description: Maximum total request body is 25 MiB, including multipart framing and epilogue. Completed imports can include row errors.
+      description: Maximum total request body is 25 MiB, including multipart framing and epilogue. Completed imports can include row errors. Missing reading dates stay unknown; re-importing reconciles Goodreads finished runs non-destructively (enriching an undated run or correcting the most recent dated run in place when read count is unchanged, adding only genuine deficits on count growth, and never removing known dates or pruning existing history).
       requestBody:
         required: true
         content:

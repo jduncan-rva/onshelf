@@ -478,3 +478,270 @@ func TestGoodreadsImportCopyEditionAttachment(t *testing.T) {
 		t.Fatalf("foundation copy EditionID=%q, want new edition %+v (oldest=%q)", foundation.Copies[0].EditionID, newEd, oldOnlyRes.EditionID)
 	}
 }
+
+func goodreadsFinishedDates(runs []library.ReadRun) []string {
+	var out []string
+	for _, r := range runs {
+		if r.Source == "goodreads" && r.Status == "finished" {
+			out = append(out, r.FinishedAt)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func importGoodreadsOK(t *testing.T, store *library.Store, userID string, wantAdded int, rows ...map[string]string) {
+	t.Helper()
+	sum, err := ImportGoodreadsCSV(context.Background(), store, userID, strings.NewReader(goodreadsCSV(t, rows...)))
+	if err != nil || len(sum.Errors) != 0 || sum.ReadRunsAdded != wantAdded {
+		t.Fatalf("import = %+v, err=%v (want ReadRunsAdded=%d, no errors)", sum, err, wantAdded)
+	}
+}
+
+func assertGoodreadsDates(t *testing.T, store *library.Store, userID, title string, want ...string) *library.WorkDetail {
+	t.Helper()
+	w := findWork(t, store, userID, title)
+	if got := goodreadsFinishedDates(w.ReadRuns); !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s goodreads dates = %v, want %v", title, got, want)
+	}
+	return w
+}
+
+func TestGoodreadsReconcileSingleReadLifecycle(t *testing.T) {
+	t.Parallel()
+	_, store, userID := importFixture(t)
+	row := func(dateRead, readCount string) map[string]string {
+		return map[string]string{
+			"Title": "Dune", "Author": "Frank Herbert", "ISBN13": `="9780441172719"`,
+			"Binding": "Hardcover", "Exclusive Shelf": "read", "Date Read": dateRead, "Read Count": readCount,
+		}
+	}
+
+	// 1. Blank date, count 1 -> creates 1 undated run.
+	importGoodreadsOK(t, store, userID, 1, row("", "1"))
+	w := assertGoodreadsDates(t, store, userID, "Dune", "")
+	orig := w.ReadRuns[0]
+	if orig.Format != "hardcover" {
+		t.Fatalf("initial run = %+v", orig)
+	}
+
+	// 2. Newly known date, count 1 -> enriches existing run in place, ReadRunsAdded=0, ID retained.
+	importGoodreadsOK(t, store, userID, 0, row("2024/03/01", "1"))
+	w = assertGoodreadsDates(t, store, userID, "Dune", "2024-03-01")
+	wantKey := runSourceKey(w.ID, parsedRun{finished: "2024-03-01", status: "finished"})
+	if got := w.ReadRuns[0]; got.ID != orig.ID || got.CreatedAt != orig.CreatedAt || got.SourceKey != wantKey || got.Format != "hardcover" {
+		t.Fatalf("enriched run = %+v, want id=%s key=%s", got, orig.ID, wantKey)
+	}
+
+	// 3. Corrected date, count 1 -> updates existing run in place, ReadRunsAdded=0, ID retained.
+	importGoodreadsOK(t, store, userID, 0, row("2024/03/05", "1"))
+	w = assertGoodreadsDates(t, store, userID, "Dune", "2024-03-05")
+	wantKey = runSourceKey(w.ID, parsedRun{finished: "2024-03-05", status: "finished"})
+	if got := w.ReadRuns[0]; got.ID != orig.ID || got.SourceKey != wantKey {
+		t.Fatalf("corrected run = %+v, want id=%s key=%s", got, orig.ID, wantKey)
+	}
+
+	// 4. Exact repeat and 5. blank-date repeat -> idempotent, known date & ID preserved.
+	importGoodreadsOK(t, store, userID, 0, row("2024/03/05", "1"))
+	importGoodreadsOK(t, store, userID, 0, row("", "1"))
+	w = assertGoodreadsDates(t, store, userID, "Dune", "2024-03-05")
+	if w.ReadRuns[0].ID != orig.ID {
+		t.Fatalf("run ID changed after repeats: %+v", w.ReadRuns[0])
+	}
+}
+
+func TestGoodreadsReconcileMultiReadSnapshots(t *testing.T) {
+	t.Parallel()
+	_, store, userID := importFixture(t)
+	row := func(title, isbn, dateRead, readCount string) map[string]string {
+		return map[string]string{
+			"Title": title, "Author": "Frank Herbert", "ISBN13": `="` + isbn + `"`,
+			"Exclusive Shelf": "read", "Date Read": dateRead, "Read Count": readCount,
+		}
+	}
+
+	// Path A: dated count 1 -> count 2 new date -> count 2 corrected date -> count 4 same date -> blank -> smaller count.
+	importGoodreadsOK(t, store, userID, 1, row("Dune", "9780441172719", "2023/05/01", "1"))
+	firstID := findWork(t, store, userID, "Dune").ReadRuns[0].ID
+
+	importGoodreadsOK(t, store, userID, 1, row("Dune", "9780441172719", "2024/03/01", "2"))
+	w := assertGoodreadsDates(t, store, userID, "Dune", "2023-05-01", "2024-03-01")
+	idByDate := map[string]string{}
+	for _, r := range w.ReadRuns {
+		idByDate[r.FinishedAt] = r.ID
+	}
+
+	// Correcting the most recent date with unchanged count updates only the 2024 run in place.
+	importGoodreadsOK(t, store, userID, 0, row("Dune", "9780441172719", "2024/03/08", "2"))
+	w = assertGoodreadsDates(t, store, userID, "Dune", "2023-05-01", "2024-03-08")
+	afterIDByDate := map[string]string{}
+	for _, r := range w.ReadRuns {
+		afterIDByDate[r.FinishedAt] = r.ID
+	}
+	if afterIDByDate["2023-05-01"] != firstID || afterIDByDate["2024-03-08"] != idByDate["2024-03-01"] {
+		t.Fatalf("run IDs after correction = %v, want 2023=%s 2024=%s", afterIDByDate, firstID, idByDate["2024-03-01"])
+	}
+
+	// Count growth with the SAME Date Read keeps known dates and fills only the deficit (2 undated runs).
+	importGoodreadsOK(t, store, userID, 2, row("Dune", "9780441172719", "2024/03/08", "4"))
+	assertGoodreadsDates(t, store, userID, "Dune", "", "", "2023-05-01", "2024-03-08")
+
+	// Blank Date Read at count 4 and smaller-count snapshot with a different date are both non-destructive no-ops.
+	importGoodreadsOK(t, store, userID, 0, row("Dune", "9780441172719", "", "4"))
+	importGoodreadsOK(t, store, userID, 0, row("Dune", "9780441172719", "2022/01/01", "2"))
+	assertGoodreadsDates(t, store, userID, "Dune", "", "", "2023-05-01", "2024-03-08")
+
+	// Path B: multi-read starting undated -> dated enrichment -> corrected date -> count growth with same date.
+	importGoodreadsOK(t, store, userID, 2, row("Dune Messiah", "9780441172696", "", "2"))
+	importGoodreadsOK(t, store, userID, 0, row("Dune Messiah", "9780441172696", "2024/06/01", "2"))
+	importGoodreadsOK(t, store, userID, 0, row("Dune Messiah", "9780441172696", "2024/06/02", "2"))
+	assertGoodreadsDates(t, store, userID, "Dune Messiah", "", "2024-06-02")
+	importGoodreadsOK(t, store, userID, 1, row("Dune Messiah", "9780441172696", "2024/06/02", "3"))
+	assertGoodreadsDates(t, store, userID, "Dune Messiah", "", "", "2024-06-02")
+}
+
+func TestGoodreadsReconcilePreexistingKeysAndIsolation(t *testing.T) {
+	t.Parallel()
+	conn, store, alice := importFixture(t)
+	ctx := context.Background()
+	bob, err := auth.NewStore(conn).CreateUser(ctx, "bob@example.test", "Bob", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	work, err := store.CreateWork(ctx, alice, library.CreateWorkInput{
+		Title: "Dune", Authors: []string{"Frank Herbert"}, ISBN: "9780441172719", Format: "hardcover",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := 896
+	legacyOrdKey := runSourceKey(work.ID, parsedRun{status: "finished", ordinal: 1})
+	mustAddRun := func(uid, wid string, in library.ReadRunInput) *library.ReadRun {
+		t.Helper()
+		r, err := store.AddReadRun(ctx, uid, wid, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	preexistingGR := mustAddRun(alice, work.ID, library.ReadRunInput{
+		Format: "hardcover", Status: "finished", PagesRead: &pages, Source: "goodreads", SourceKey: legacyOrdKey,
+	})
+	manualRun := mustAddRun(alice, work.ID, library.ReadRunInput{
+		Format: "paperback", Status: "finished", FinishedAt: "2021-01-01", Source: "manual",
+	})
+	sgRun := mustAddRun(alice, work.ID, library.ReadRunInput{
+		Format: "hardcover", Status: "finished", FinishedAt: "2022-02-02", Source: "storygraph", SourceKey: "sg-existing",
+	})
+	bobRun := mustAddRun(bob.ID, work.ID, library.ReadRunInput{
+		Format: "hardcover", Status: "finished", Source: "goodreads", SourceKey: legacyOrdKey,
+	})
+
+	// Second work simulating pre-existing inflation (undated + dated despite count=1).
+	inflated, err := store.CreateWork(ctx, alice, library.CreateWorkInput{
+		Title: "Foundation", Authors: []string{"Isaac Asimov"}, ISBN: "9780306406157",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rr := range []parsedRun{{status: "finished", ordinal: 1}, {finished: "2024-03-01", status: "finished"}} {
+		mustAddRun(alice, inflated.ID, library.ReadRunInput{
+			Status: "finished", FinishedAt: rr.finished, Source: "goodreads", SourceKey: runSourceKey(inflated.ID, rr),
+		})
+	}
+
+	importGoodreadsOK(t, store, alice, 0,
+		map[string]string{
+			"Title": "Dune", "Author": "Frank Herbert", "ISBN13": `="9780441172719"`,
+			"Binding": "Hardcover", "Exclusive Shelf": "read", "Date Read": "2024/07/01", "Read Count": "1",
+		},
+		map[string]string{
+			"Title": "Foundation", "Author": "Isaac Asimov", "ISBN13": `="9780306406157"`,
+			"Exclusive Shelf": "read", "Date Read": "2024/03/02", "Read Count": "1",
+		},
+	)
+
+	duneDetail := findWork(t, store, alice, "Dune")
+	byID := make(map[string]library.ReadRun, len(duneDetail.ReadRuns))
+	for _, r := range duneDetail.ReadRuns {
+		byID[r.ID] = r
+	}
+	wantDatedKey := runSourceKey(work.ID, parsedRun{finished: "2024-07-01", status: "finished"})
+	if gr := byID[preexistingGR.ID]; len(duneDetail.ReadRuns) != 3 || gr.FinishedAt != "2024-07-01" ||
+		gr.SourceKey != wantDatedKey || gr.PagesRead == nil || *gr.PagesRead != 896 {
+		t.Fatalf("alice dune runs = %+v (gr=%+v, want key=%s)", duneDetail.ReadRuns, gr, wantDatedKey)
+	}
+	if m, sg := byID[manualRun.ID], byID[sgRun.ID]; m.FinishedAt != "2021-01-01" || m.Source != "manual" ||
+		sg.FinishedAt != "2022-02-02" || sg.SourceKey != "sg-existing" {
+		t.Fatalf("manual/storygraph runs modified: manual=%+v sg=%+v", m, sg)
+	}
+	if bobRuns := findWork(t, store, bob.ID, "Dune").ReadRuns; len(bobRuns) != 1 || bobRuns[0].ID != bobRun.ID ||
+		bobRuns[0].FinishedAt != "" || bobRuns[0].SourceKey != legacyOrdKey {
+		t.Fatalf("bob run modified: %+v", bobRuns)
+	}
+	// Pre-existing inflated work is neither pruned nor further inflated.
+	assertGoodreadsDates(t, store, alice, "Foundation", "", "2024-03-01")
+}
+
+func TestGoodreadsReconcileFailureAtomicity(t *testing.T) {
+	t.Parallel()
+	conn, store, userID := importFixture(t)
+	ctx := context.Background()
+	mustExec := func(q string) {
+		t.Helper()
+		if _, err := conn.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Abort the second insert (undated) after the first (dated) insert executes inside the tx.
+	mustExec(`CREATE TRIGGER fail_gr_undated BEFORE INSERT ON read_runs
+		WHEN NEW.source = 'goodreads' AND NEW.finished_at = ''
+		BEGIN SELECT RAISE(ABORT, 'undated blocked'); END`)
+	multiCSV := goodreadsCSV(t, map[string]string{
+		"Title": "Dune", "Author": "Frank Herbert", "ISBN13": `="9780441172719"`,
+		"Exclusive Shelf": "read", "Date Read": "2024/03/01", "Read Count": "3",
+	})
+	sum, err := ImportGoodreadsCSV(ctx, store, userID, strings.NewReader(multiCSV))
+	if err != nil || sum.ReadRunsAdded != 0 || len(sum.Errors) != 1 ||
+		!strings.HasPrefix(sum.Errors[0], "row 2 (Dune) read run: ") {
+		t.Fatalf("failed multi-insert = %+v, err=%v", sum, err)
+	}
+	if w := findWork(t, store, userID, "Dune"); len(w.ReadRuns) != 0 {
+		t.Fatalf("partial runs committed on insert failure: %+v", w.ReadRuns)
+	}
+	mustExec(`DROP TRIGGER fail_gr_undated`)
+
+	// Seed 1 undated run, then fail the in-place UPDATE on date enrichment.
+	importGoodreadsOK(t, store, userID, 1, map[string]string{
+		"Title": "Dune", "Author": "Frank Herbert", "ISBN13": `="9780441172719"`,
+		"Exclusive Shelf": "read", "Read Count": "1",
+	})
+	orig := findWork(t, store, userID, "Dune").ReadRuns[0]
+
+	mustExec(`CREATE TRIGGER fail_gr_update BEFORE UPDATE ON read_runs
+		WHEN NEW.source = 'goodreads'
+		BEGIN SELECT RAISE(ABORT, 'update blocked'); END`)
+	datedRow := map[string]string{
+		"Title": "Dune", "Author": "Frank Herbert", "ISBN13": `="9780441172719"`,
+		"Exclusive Shelf": "read", "Date Read": "2024/03/01", "Read Count": "1",
+	}
+	sum, err = ImportGoodreadsCSV(ctx, store, userID, strings.NewReader(goodreadsCSV(t, datedRow)))
+	if err != nil || sum.ReadRunsAdded != 0 || len(sum.Errors) != 1 ||
+		!strings.HasPrefix(sum.Errors[0], "row 2 (Dune) read run: ") {
+		t.Fatalf("failed update = %+v, err=%v", sum, err)
+	}
+	if after := findWork(t, store, userID, "Dune").ReadRuns; len(after) != 1 || after[0].ID != orig.ID ||
+		after[0].FinishedAt != "" || after[0].SourceKey != orig.SourceKey {
+		t.Fatalf("run changed on failed update: %+v (orig=%+v)", after, orig)
+	}
+
+	// Retry after clearing obstruction succeeds cleanly.
+	mustExec(`DROP TRIGGER fail_gr_update`)
+	importGoodreadsOK(t, store, userID, 0, datedRow)
+	w := assertGoodreadsDates(t, store, userID, "Dune", "2024-03-01")
+	if w.ReadRuns[0].ID != orig.ID {
+		t.Fatalf("run ID changed on retry: %+v", w.ReadRuns[0])
+	}
+}

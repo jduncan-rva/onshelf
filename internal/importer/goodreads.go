@@ -13,6 +13,7 @@ import (
 var goodreads = csvSource{
 	name: "goodreads", label: "Goodreads", required: []string{"Title", "Author", "Exclusive Shelf"},
 	header: func(h string) string { return strings.ToLower(strings.TrimSpace(h)) }, interpret: interpretGoodreadsRow,
+	persistRuns: reconcileGoodreadsRuns,
 }
 
 var (
@@ -85,6 +86,28 @@ func goodreadsRuns(dateRead, rawCount string) ([]parsedRun, error) {
 		runs = append(runs, parsedRun{status: "finished", ordinal: ordinal})
 	}
 	return runs, nil
+}
+
+func reconcileGoodreadsRuns(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, source string, in importRow, sum *Summary, report func(string, error)) {
+	if len(in.runs) == 0 {
+		return
+	}
+	requested := make([]library.ReadRunInput, 0, len(in.runs))
+	for _, rr := range in.runs {
+		requested = append(requested, library.ReadRunInput{
+			Format:     in.work.Format,
+			Status:     rr.status,
+			FinishedAt: rr.finished,
+			Source:     source,
+			SourceKey:  runSourceKey(detail.ID, rr),
+		})
+	}
+	added, err := store.ReconcileGoodreadsRuns(ctx, userID, detail.ID, requested)
+	if err != nil {
+		report("read run", err)
+		return
+	}
+	sum.ReadRunsAdded += added
 }
 
 func goodreadsStatus(exclusive string, shelves []string) string {
