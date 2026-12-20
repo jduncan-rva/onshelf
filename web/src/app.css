@@ -44,6 +44,8 @@
   --danger-soft: oklch(0.940 0.030 20);
 
   --shadow-card: 0 1px 2px oklch(0.20 0.015 155 / 0.06), 0 6px 20px oklch(0.20 0.015 155 / 0.05);
+  --shadow-cover: 0 1px 2px oklch(0.18 0.015 155 / 0.14), 0 6px 14px -4px oklch(0.18 0.015 155 / 0.16);
+  --shadow-cover-hover: 0 3px 6px oklch(0.18 0.015 155 / 0.16), 0 12px 24px -6px oklch(0.18 0.015 155 / 0.22);
   --shadow-drawer: -12px 0 40px oklch(0.18 0.015 155 / 0.14);
   --mobile-header-h: 3.8125rem;
 }
@@ -83,6 +85,8 @@
   --danger-soft: oklch(0.265 0.055 20);
 
   --shadow-card: 0 2px 4px oklch(0.08 0.01 175 / 0.45), 0 8px 24px oklch(0.08 0.01 175 / 0.35);
+  --shadow-cover: 0 2px 4px oklch(0.06 0.01 175 / 0.55), 0 10px 20px -4px oklch(0.06 0.01 175 / 0.48);
+  --shadow-cover-hover: 0 4px 8px oklch(0.06 0.01 175 / 0.6), 0 16px 28px -6px oklch(0.06 0.01 175 / 0.56);
   --shadow-drawer: -12px 0 40px oklch(0.06 0.01 175 / 0.65);
 }
 
@@ -314,9 +318,15 @@ textarea {
   }
 }
 
-/* Physical cover depth: soft shadow, plus a 1px inner edge in dark mode. */
+/* Physical cover depth: grounded shadow, gentle hover lift, plus a 1px inner edge in dark mode. */
 .cover-edge {
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--shadow-cover);
+  transition: transform 150ms ease, box-shadow 150ms ease;
+}
+button:hover .cover-edge,
+a:hover .cover-edge {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-cover-hover);
 }
 :root[data-theme="dark"] .cover-edge::after {
   content: "";

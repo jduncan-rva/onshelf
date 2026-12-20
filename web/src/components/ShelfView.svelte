@@ -30,6 +30,7 @@
     genre: string;
     author: string;
     tag: string;
+    series: string;
   }
 
   interface Props {
@@ -39,12 +40,14 @@
     genre: string;
     authorId: string;
     tag: string;
+    seriesId: string;
+    seriesName: string;
     refreshTick: number;
     onFiltersChange: (next: ShelfFilters, mode?: 'push' | 'replace') => void;
     onSelectWork: (id: string) => void;
     onOpenAdd: () => void;
   }
-  let { q, filter, sort, genre, authorId, tag, refreshTick, onFiltersChange, onSelectWork, onOpenAdd }: Props = $props();
+  let { q, filter, sort, genre, authorId, tag, seriesId, seriesName, refreshTick, onFiltersChange, onSelectWork, onOpenAdd }: Props = $props();
 
   let works = $state<WorkSummary[]>([]);
   let total = $state(0);
@@ -75,12 +78,12 @@
     }
   }, SEARCH_DEBOUNCE_MS);
 
-  let queueMode = $derived(canReorderUpNext({ filter, query: q, authorId, genre, tag }));
+  let queueMode = $derived(canReorderUpNext({ filter, query: q, authorId, genre, tag, seriesId }));
   let queueFiltered = $derived(filter === 'up_next' && !queueMode);
-  let hasActiveFilters = $derived(hasActiveShelfFilters({ q, filter, genre, author: authorId, tag }));
-  let hasChipFilters = $derived(Boolean(q || genre || authorId || tag));
+  let hasActiveFilters = $derived(hasActiveShelfFilters({ q, filter, genre, author: authorId, tag, series: seriesId }));
+  let hasChipFilters = $derived(Boolean(q || genre || authorId || tag || seriesId));
   let activeChipCount = $derived(
-    (q ? 1 : 0) + (genre ? 1 : 0) + (authorId ? 1 : 0) + (tag ? 1 : 0) + (filter !== 'all' ? 1 : 0)
+    (q ? 1 : 0) + (genre ? 1 : 0) + (authorId ? 1 : 0) + (tag ? 1 : 0) + (seriesId ? 1 : 0) + (filter !== 'all' ? 1 : 0)
   );
   let secondaryActiveCount = $derived(
     (genre ? 1 : 0) + (tag ? 1 : 0) + (filter !== 'up_next' && sort !== 'updated' ? 1 : 0)
@@ -101,7 +104,8 @@
         sort: patch.sort !== undefined ? patch.sort : sort,
         genre: patch.genre !== undefined ? patch.genre : genre,
         author: patch.author !== undefined ? patch.author : authorId,
-        tag: patch.tag !== undefined ? patch.tag : tag
+        tag: patch.tag !== undefined ? patch.tag : tag,
+        series: patch.series !== undefined ? patch.series : seriesId
       },
       mode
     );
@@ -172,19 +176,19 @@
     searchDebouncer.cancel();
     searchDraft = '';
     tagDraft = '';
-    commitFilters({ q: '', filter: 'all', genre: '', author: '', tag: '' }, 'push');
+    commitFilters({ q: '', filter: 'all', genre: '', author: '', tag: '', series: '' }, 'push');
   }
 
   function clearQueueFilters() {
     searchDebouncer.cancel();
     searchDraft = '';
     tagDraft = '';
-    commitFilters({ q: '', filter: 'up_next', genre: '', author: '', tag: '' }, 'push');
+    commitFilters({ q: '', filter: 'up_next', genre: '', author: '', tag: '', series: '' }, 'push');
   }
 
   function loadWorks(offset: number) {
     const isReset = offset <= 0;
-    const isQueue = canReorderUpNext({ filter, query: q, authorId, genre, tag });
+    const isQueue = canReorderUpNext({ filter, query: q, authorId, genre, tag, seriesId });
 
     return runLatest(
       worksLatest,
@@ -199,6 +203,7 @@
           genre,
           authorId,
           tag,
+          seriesId,
           limit: SHELF_PAGE_SIZE,
           offset
         });
@@ -324,6 +329,7 @@
     void genre;
     void authorId;
     void tag;
+    void seriesId;
     void queueMode;
     untrack(() => {
       void loadWorks(0);
@@ -361,6 +367,7 @@
       <p class="mt-1 text-sm tabular-nums" style="color: var(--ink-muted);" aria-live="polite">
         <span class={loading || loadError ? '' : 'font-mono-meta'}>{countLabel}</span>
       </p>
+      {#if seriesId}<button type="button" class="touch-target px-2" onclick={() => updateFilters({ series: '' })}>Series: {seriesName || seriesId} ×</button>{/if}
     </div>
     <button type="button" onclick={onOpenAdd} class="btn-primary touch-target min-h-11 rounded-xl px-4 py-2 text-sm font-semibold">
       + Add book
@@ -694,7 +701,7 @@
         <button
           type="button"
           onclick={() => onSelectWork(work.id)}
-          class="group flex flex-col text-left transition-transform duration-150 hover:-translate-y-0.5"
+          class="group flex flex-col text-left"
         >
           <div class="relative w-full">
             <BookCover title={work.title} author={work.authors[0]?.name ?? ''} coverUrl={work.cover_url} />

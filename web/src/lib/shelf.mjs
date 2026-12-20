@@ -23,6 +23,7 @@ export function buildWorksUrl({
   sort = 'updated',
   genre = '',
   authorId = '',
+  seriesId = '',
   tag = '',
   limit = SHELF_PAGE_SIZE,
   offset = 0
@@ -36,6 +37,7 @@ export function buildWorksUrl({
   if (trimmedQ) p.set('q', trimmedQ);
   if (filter && filter !== 'all') p.set('filter', filter);
   if (trimmedAuthor) p.set('author_id', trimmedAuthor);
+  if (seriesId) p.set('series_id', seriesId);
   if (trimmedGenre) p.set('genre', trimmedGenre);
   if (trimmedTag) p.set('tag', trimmedTag);
   if (filter === 'up_next') p.set('sort', 'up_next');
@@ -97,12 +99,13 @@ export function resolveAuthorName(authors, authorId) {
   return typeof match?.name === 'string' ? match.name : '';
 }
 
-export function hasActiveShelfFilters({ q = '', filter = 'all', genre = '', author = '', tag = '' } = {}) {
+export function hasActiveShelfFilters({ q = '', filter = 'all', genre = '', author = '', tag = '', series = '' } = {}) {
   return Boolean(
     String(q ?? '').trim() ||
     (filter && filter !== 'all') ||
     String(genre ?? '').trim() ||
     String(author ?? '').trim() ||
+    String(series ?? '').trim() ||
     String(tag ?? '').trim()
   );
 }
