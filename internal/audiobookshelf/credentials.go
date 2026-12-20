@@ -53,11 +53,8 @@ type Status struct {
 }
 
 type credentials struct {
-	UserID     string
-	ServerURL  string
-	Token      string
-	LastSyncAt *string
-	LastError  string
+	ServerURL string
+	Token     string
 }
 
 // CredentialStore manages encrypted-at-rest per-user Audiobookshelf tokens.
@@ -297,23 +294,17 @@ func (s *CredentialStore) Save(ctx context.Context, userID, canonicalServerURL, 
 
 func (s *CredentialStore) load(ctx context.Context, userID string) (*credentials, error) {
 	var c credentials
-	c.UserID = userID
 	var blob []byte
-	var lastSync sql.NullString
 	err := s.db.QueryRowContext(ctx, `
-		SELECT server_url, encrypted_token, last_sync_at, last_error
+		SELECT server_url, encrypted_token
 		FROM audiobookshelf_connections
 		WHERE user_id = ?
-	`, userID).Scan(&c.ServerURL, &blob, &lastSync, &c.LastError)
+	`, userID).Scan(&c.ServerURL, &blob)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotLinked
 	}
 	if err != nil {
 		return nil, fmt.Errorf("load audiobookshelf credentials: %w", err)
-	}
-	if lastSync.Valid && lastSync.String != "" {
-		v := lastSync.String
-		c.LastSyncAt = &v
 	}
 	tok, err := s.decryptToken(userID, blob)
 	if err != nil {
