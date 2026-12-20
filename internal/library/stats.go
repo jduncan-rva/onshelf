@@ -199,7 +199,12 @@ func (s *Store) statsLabelCounts(ctx context.Context, userID, join, column, filt
 }
 
 // statsLengthLabels is the fixed order of page-length buckets; every bucket is always returned.
-var statsLengthLabels = []string{"under_200", "200_349", "350_499", "500_plus", "unknown"}
+var statsLengthLabels = []string{"short", "medium", "long", "unknown"}
+
+const statsLengthPages = `COALESCE(
+ (SELECT e.page_count FROM editions e WHERE e.id = r.edition_id AND e.work_id = r.work_id AND e.page_count > 0),
+ CASE WHEN r.pages_read > 0 THEN r.pages_read END,
+ (SELECT e.page_count FROM editions e WHERE e.work_id = r.work_id AND e.page_count > 0 ORDER BY e.id LIMIT 1), 0)`
 
 // statsLengths fills the caller's finished-run page-length distribution for the selected year and all time.
 func (s *Store) statsLengths(ctx context.Context, userID string, resp *StatsResponse) error {
@@ -213,8 +218,8 @@ func (s *Store) statsLengths(ctx context.Context, userID string, resp *StatsResp
 
 // statsLengthCounts groups finished runs by page length; extra filters are appended after the user_id predicate.
 func (s *Store) statsLengthCounts(ctx context.Context, userID, filter string, args ...any) ([]LabelCount, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT CASE WHEN pages <= 0 THEN 'unknown' WHEN pages < 200 THEN 'under_200' WHEN pages < 350 THEN '200_349' WHEN pages < 500 THEN '350_499' ELSE '500_plus' END AS bucket, COUNT(1)
- FROM (SELECT `+statsPages+` AS pages FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished'`+filter+`) GROUP BY bucket`, append([]any{userID}, args...)...)
+	rows, err := s.db.QueryContext(ctx, `SELECT CASE WHEN pages <= 0 THEN 'unknown' WHEN pages < 300 THEN 'short' WHEN pages < 500 THEN 'medium' ELSE 'long' END AS bucket, COUNT(1)
+ FROM (SELECT `+statsLengthPages+` AS pages FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished'`+filter+`) GROUP BY bucket`, append([]any{userID}, args...)...)
 	if err != nil {
 		return nil, err
 	}

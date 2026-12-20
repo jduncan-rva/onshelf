@@ -124,11 +124,11 @@ func (s *Store) UpsertAudiobookRun(ctx context.Context, userID string, in Audiob
 	defer tx.Rollback()
 
 	now := s.now().UTC()
-	var workID, runID string
+	var workID, runID, previousStatus string
 	var editionID sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT work_id, id, edition_id FROM read_runs
+	err = tx.QueryRowContext(ctx, `SELECT work_id, id, edition_id, status FROM read_runs
 		WHERE user_id = ? AND source = 'audiobookshelf' AND source_key = ?`,
-		userID, in.SourceKey).Scan(&workID, &runID, &editionID)
+		userID, in.SourceKey).Scan(&workID, &runID, &editionID, &previousStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		var ed string
 		workID, ed, _, err = s.matchOrCreateWorkTx(ctx, tx, CreateWorkInput{
@@ -166,6 +166,11 @@ func (s *Store) UpsertAudiobookRun(ctx context.Context, userID string, in Audiob
 	}
 	if err := s.rebuildFTSTx(ctx, tx, workID); err != nil {
 		return fmt.Errorf("rebuild audiobook fts: %w", err)
+	}
+	if previousStatus != in.Status {
+		if err := syncUpNext(ctx, tx, userID, workID, in.Status); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

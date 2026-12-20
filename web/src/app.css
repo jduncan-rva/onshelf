@@ -47,6 +47,7 @@
   --shadow-cover: 0 1px 2px oklch(0.18 0.015 155 / 0.14), 0 6px 14px -4px oklch(0.18 0.015 155 / 0.16);
   --shadow-cover-hover: 0 3px 6px oklch(0.18 0.015 155 / 0.16), 0 12px 24px -6px oklch(0.18 0.015 155 / 0.22);
   --shadow-drawer: -12px 0 40px oklch(0.18 0.015 155 / 0.14);
+  --mobile-header-h: 3.8125rem;
 }
 
 :root[data-theme="dark"] {
@@ -121,12 +122,90 @@ body {
   box-shadow: var(--shadow-drawer), inset 0 1px 0 color-mix(in oklch, var(--ink) 14%, transparent);
 }
 
-/* Translucent sticky chrome: top headers now, bottom tabs later. */
+/* Translucent sticky chrome: mobile top header and bottom tab bar. */
 .chrome {
   background-color: color-mix(in oklch, var(--panel) 82%, transparent);
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   border-color: var(--border);
+}
+
+/* Sticky translucent Shelf toolbar: sits below mobile header, at top on desktop. */
+.shelf-toolbar {
+  top: var(--mobile-header-h);
+  z-index: 20;
+  background-color: color-mix(in oklch, var(--bg) 90%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border-color: var(--border);
+}
+@media (min-width: 768px) {
+  .shelf-toolbar {
+    top: 0;
+  }
+}
+
+.search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+/* Collapsible desktop rail & navigation items (tier 1). */
+.rail-shell {
+  background-color: var(--panel);
+  border-color: var(--border);
+  transition: width 160ms ease;
+}
+
+.nav-item {
+  color: var(--ink-body);
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.nav-item:hover {
+  background-color: var(--panel-hover);
+  color: var(--ink);
+}
+.nav-item[aria-current="page"] {
+  background-color: var(--pine-soft);
+  color: var(--pine-ink);
+  font-weight: 600;
+}
+.nav-item[aria-current="page"]:hover {
+  background-color: var(--pine-soft);
+  color: var(--pine-ink);
+}
+
+/* Compact rail tooltips: visible on hover and keyboard focus. */
+.rail-tip-host {
+  position: relative;
+}
+.rail-tip {
+  position: absolute;
+  left: calc(100% + 0.625rem);
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 40;
+  pointer-events: none;
+  white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 140ms ease, visibility 140ms ease;
+}
+.rail-tip-host:hover > .rail-tip,
+.rail-tip-host:focus-visible > .rail-tip,
+.rail-tip-host:focus-within > .rail-tip {
+  opacity: 1;
+  visibility: visible;
+}
+
+/* Mobile bottom tab bar safe-area clearance. */
+.mobile-tab-bar {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+@media (max-width: 767px) {
+  .mobile-main-pad {
+    padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+  }
 }
 
 /* Quiet shape-matched loading placeholder. Never contains values. */

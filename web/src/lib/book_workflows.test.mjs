@@ -89,6 +89,11 @@ test('buildReadRunPayload validates status, pages, and duration', () => {
   assert.ok(buildReadRunPayload({ status: 'invalid' }).error);
   assert.ok(buildReadRunPayload({ status: 'finished', pages_read: '0' }).error);
   assert.ok(buildReadRunPayload({ status: 'finished', duration_hours: '-2' }).error);
+  const existing = { duration_seconds: 3601 };
+  assert.equal(buildReadRunPayload({ status: 'reading', duration_hours: '1', duration_minutes: '' }, existing).payload.duration_seconds, 3601);
+  assert.equal(buildReadRunPayload({ status: 'reading', duration_hours: '1', duration_minutes: '2' }, existing).payload.duration_seconds, 3720);
+  assert.equal(buildReadRunPayload({ status: 'reading', duration_hours: '', duration_minutes: '' }, existing).payload.duration_seconds, null);
+  assert.ok(buildReadRunPayload({ status: 'reading', duration_hours: '-1', duration_minutes: '' }, existing).error);
 
   const res = buildReadRunPayload({
     status: 'finished',
@@ -112,6 +117,7 @@ test('buildReadRunPayload validates status, pages, and duration', () => {
 });
 
 test('enrichmentStatusInfo and overrideFieldLabel map statuses and keys', () => {
+  assert.deepEqual(enrichmentStatusInfo('complete'), { label: 'Enriched', tone: 'pine', detail: '' });
   assert.deepEqual(enrichmentStatusInfo('enriched'), { label: 'Enriched', tone: 'pine', detail: '' });
   assert.deepEqual(enrichmentStatusInfo('pending'), { label: 'Pending enrichment', tone: 'brass', detail: '' });
   assert.deepEqual(enrichmentStatusInfo('failed', 'timeout'), { label: 'Enrichment failed', tone: 'danger', detail: 'timeout' });

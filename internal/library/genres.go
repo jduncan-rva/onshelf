@@ -81,7 +81,7 @@ func (s *Store) ListGenres(ctx context.Context, userID string) ([]LabelCount, er
 		WHERE `+visibleWork+` AND trim(g.value) != ''
 		GROUP BY lower(trim(g.value))
 		ORDER BY count DESC, lower(MIN(trim(g.value))) ASC
-	`, userID, userID)
+	`, userID, userID, userID)
 	if err != nil {
 		return nil, err
 	}

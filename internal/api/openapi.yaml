@@ -19,6 +19,62 @@ components:
       in: cookie
       name: onshelf_session
   schemas:
+    WorkSummary:
+      type: object
+      required: [id, title, sort_title, description, has_cover, enrichment_status, authors, series, owned_copies, owned, user_status, tags, genres, read_count, updated_at]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        sort_title: { type: string }
+        description: { type: string }
+        first_published_year: { type: integer }
+        openlibrary_work_key: { type: string }
+        hardcover_book_id: { type: integer }
+        has_cover: { type: boolean }
+        cover_url: { type: string }
+        enrichment_status: { type: string }
+        authors:
+          type: array
+          items:
+            type: object
+            required: [id, name, role]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              role: { type: string }
+        series:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              position: { type: number }
+              position_label: { type: string }
+        owned_copies: { type: integer }
+        owned: { type: boolean }
+        user_status: { type: string }
+        user_rating: { type: number }
+        tags: { type: array, items: { type: string } }
+        genres: { type: array, items: { type: string } }
+        primary_isbn: { type: string }
+        page_count: { type: integer }
+        last_finished_at: { type: string }
+        read_count: { type: integer }
+        updated_at: { type: integer, format: int64 }
+        up_next_position:
+          type: integer
+          minimum: 1
+          description: Present only for a work queued by the caller (also included in work detail).
+    WorkListResult:
+      type: object
+      required: [works, total]
+      properties:
+        works:
+          type: array
+          items: { $ref: "#/components/schemas/WorkSummary" }
+        total: { type: integer, minimum: 0 }
     ReadingGoalInput:
       type: object
       additionalProperties: false
@@ -328,29 +384,100 @@ paths:
           schema: { type: string }
       responses:
         "200": { description: Candidate books }
+  /up-next:
+    get:
+      summary: List the caller's complete ordered Up Next queue
+      responses:
+        "200":
+          description: Ordered work summaries
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkListResult" }
+        "401": { description: Authentication required }
+    post:
+      summary: Append or move a visible work to a one-based queue position
+      description: Omit position to append (or leave an existing entry unchanged). Positions beyond the end are clamped.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [work_id]
+              properties:
+                work_id: { type: string, minLength: 1 }
+                position: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Updated ordered queue
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkListResult" }
+        "400": { description: Invalid request }
+        "401": { description: Authentication required }
+        "404": { description: Work missing or not visible to caller }
+  /up-next/order:
+    put:
+      summary: Replace the caller's queue order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [work_ids]
+              properties:
+                work_ids:
+                  type: array
+                  uniqueItems: true
+                  items: { type: string }
+                  description: Every currently queued work ID exactly once.
+      responses:
+        "200":
+          description: Updated ordered queue
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkListResult" }
+        "400": { description: Invalid or mismatched queue membership }
+        "401": { description: Authentication required }
+  /up-next/{work_id}:
+    delete:
+      summary: Remove a work from the caller's queue and compact positions
+      parameters:
+        - { name: work_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Removed }
+        "401": { description: Authentication required }
+        "404": { description: Work not queued by caller }
   /works:
     get:
       summary: List and filter visible works in the library
       description: >-
         All results and totals are scoped to household-owned works and works
-        with a personal user_books row (including status none) or read run for
+        with a personal user_books row (including status none) or read run or Up Next entry for
         the caller, including ISBN and text searches. Tag filters match only
         the caller's private tags, ignoring case and surrounding spaces. Genre
         filters match shared catalog genres on the work, ignoring case and
         surrounding spaces. The total counts all matching works before
-        pagination; sorting applies to the full result.
+        pagination; sorting applies to the full result. The up_next filter defaults to queue order.
       parameters:
         - { name: q, in: query, schema: { type: string } }
-        - { name: filter, in: query, schema: { type: string, enum: [all, owned, owned_unread, tbr, reading, read, dnf] } }
+        - { name: filter, in: query, schema: { type: string, enum: [all, owned, owned_unread, tbr, reading, read, dnf, up_next] } }
         - { name: author_id, in: query, schema: { type: string } }
         - { name: series_id, in: query, schema: { type: string } }
         - { name: tag, in: query, schema: { type: string } }
         - { name: genre, in: query, schema: { type: string }, description: Shared catalog genre (distinct from private tags) }
-        - { name: sort, in: query, schema: { type: string, enum: [updated, title, author, rating, finished, year] } }
+        - { name: sort, in: query, schema: { type: string, enum: [updated, title, author, rating, finished, year, up_next] } }
         - { name: limit, in: query, schema: { type: integer, default: 200, maximum: 500 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
       responses:
-        "200": { description: Paginated work summaries }
+        "200":
+          description: Paginated work summaries
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkListResult" }
     post:
       summary: Create or reuse a shared catalog work and attach caller state (with optional edition and copy)
       responses:
@@ -397,7 +524,7 @@ paths:
       summary: Delete a work and its cached cover
       responses:
         "204": { description: Deleted }
-        "409": { description: Another household member has reading state or read runs on this work; nothing deleted }
+        "409": { description: Another household member has reading state, read runs, or an Up Next entry on this work; nothing deleted }
   /works/{id}/enrich:
     post:
       summary: Queue a work for upstream metadata and cover enrichment
@@ -528,32 +655,32 @@ paths:
                   rating_distribution: { type: array, items: { type: object } }
                   length_distribution:
                     type: object
-                    description: The caller's finished read runs bucketed by page count (run pages_read, else the work edition page_count; zero or missing counts as unknown). Each array always has these five entries in this order, with zero counts kept. Buckets are under_200 (<200 pages), 200_349, 350_499, 500_plus (>=500), and unknown. Rereads count per run. Other members' runs and unfinished runs never contribute.
+                    description: The caller's finished runs by book length, including rereads. Use a positive page_count from the linked edition of the same work, otherwise positive pages_read, otherwise the positive page_count of the work's first edition ordered by ID, otherwise unknown. Four entries are always returned in order with zeros retained: short (<300 pages), medium (300–499), long (500+), unknown. Other users and unfinished runs are excluded.
                     properties:
                       year:
                         type: array
                         description: Finished runs with a valid finish month in the selected year only.
-                        minItems: 5
-                        maxItems: 5
-                        items: { type: object, properties: { label: { type: string, enum: ["under_200", "200_349", "350_499", "500_plus", "unknown"] }, count: { type: integer } } }
+                        minItems: 4
+                        maxItems: 4
+                        items: { type: object, properties: { label: { type: string, enum: ["short", "medium", "long", "unknown"] }, count: { type: integer } } }
                       all_time:
                         type: array
                         description: All finished runs including undated and year-only runs.
-                        minItems: 5
-                        maxItems: 5
-                        items: { type: object, properties: { label: { type: string, enum: ["under_200", "200_349", "350_499", "500_plus", "unknown"] }, count: { type: integer } } }
+                        minItems: 4
+                        maxItems: 4
+                        items: { type: object, properties: { label: { type: string, enum: ["short", "medium", "long", "unknown"] }, count: { type: integer } } }
                   genre_breakdown:
                     type: object
-                    description: The caller's finished read runs counted per catalog genre (shared works.genres_json). A run with several genres counts once toward each distinct genre; runs without genres are not counted. Rereads count per run. Labels group case-insensitively on trimmed text; the shown label is the alphabetically smallest variant. Each array is sorted by count descending then label ascending, capped at the top 10, never null, possibly empty. Other members' runs and unfinished runs never contribute.
+                    description: The caller's finished read runs counted per catalog genre (shared works.genres_json), attributed using the work's current genres, so editing a work's genres changes historical attribution. A run with several genres counts once toward each distinct genre; runs without genres are not counted. Rereads count per run. Labels are trimmed and grouped with SQLite lower(), which folds ASCII letters only, so non-ASCII case variants stay separate; the shown label is the byte-order smallest trimmed spelling in its group. Each array is sorted by count descending then label ascending, capped at the top 10, never null, possibly empty. Other members' runs and unfinished runs never contribute.
                     properties:
-                      year: { type: array, description: Runs with a valid finish month in the selected year only., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
-                      all_time: { type: array, description: All finished runs including undated ones., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
+                      year: { type: array, description: Finished runs whose finish date has a valid YYYY-MM month in the selected year; year-only finish dates are excluded., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
+                      all_time: { type: array, description: All finished runs including undated and year-only ones., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
                   tag_breakdown:
                     type: object
-                    description: Same counting, ordering, and scoping rules as genre_breakdown, but labels are the caller's own private tags (user_books.tags_json). Runs are attributed using the caller's current tags, so editing tags changes historical attribution. Other members' tags never contribute or appear.
+                    description: Same counting, grouping, ordering, and scoping rules as genre_breakdown, but labels are the caller's own private tags (user_books.tags_json). Runs are attributed using the caller's current tags, so editing tags changes historical attribution. Other members' tags never contribute or appear.
                     properties:
-                      year: { type: array, description: Runs with a valid finish month in the selected year only., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
-                      all_time: { type: array, description: All finished runs including undated ones., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
+                      year: { type: array, description: Finished runs whose finish date has a valid YYYY-MM month in the selected year; year-only finish dates are excluded., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
+                      all_time: { type: array, description: All finished runs including undated and year-only ones., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
                   rating_by_format:
                     type: object
                     description: Average rating per run format over the caller's finished runs. Each run is attributed using the caller's current rating of its work (editing a rating changes history); unrated works are excluded. Count is the number of distinct rated works with a finished run in that format, so rereads do not double-weight; average is the mean of those ratings rounded to 2 decimals. Empty formats are labelled unknown. Each array is sorted by count descending then label ascending, never null, possibly empty. Other members' runs and ratings never contribute.
