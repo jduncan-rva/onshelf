@@ -112,6 +112,7 @@ test('buildReadRunPayload validates status, pages, and duration', () => {
 });
 
 test('enrichmentStatusInfo and overrideFieldLabel map statuses and keys', () => {
+  assert.deepEqual(enrichmentStatusInfo('complete'), { label: 'Enriched', tone: 'pine', detail: '' });
   assert.deepEqual(enrichmentStatusInfo('enriched'), { label: 'Enriched', tone: 'pine', detail: '' });
   assert.deepEqual(enrichmentStatusInfo('pending'), { label: 'Pending enrichment', tone: 'brass', detail: '' });
   assert.deepEqual(enrichmentStatusInfo('failed', 'timeout'), { label: 'Enrichment failed', tone: 'danger', detail: 'timeout' });

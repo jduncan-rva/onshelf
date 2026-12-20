@@ -177,6 +177,7 @@ export function buildReadRunPayload(draft) {
 export function enrichmentStatusInfo(status, error = '') {
   const detail = String(error ?? '').trim();
   switch (status) {
+    case 'complete':
     case 'enriched':
       return { label: 'Enriched', tone: 'pine', detail };
     case 'pending':
