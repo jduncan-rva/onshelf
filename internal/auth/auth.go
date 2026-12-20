@@ -25,7 +25,6 @@ const (
 
 var (
 	ErrUnauthorized = errors.New("unauthorized")
-	ErrForbidden    = errors.New("forbidden")
 	ErrNotFound     = errors.New("not found")
 	ErrAlreadySetUp = errors.New("initial admin account already exists")
 	ErrEmailTaken   = errors.New("email already in use")
@@ -79,6 +78,35 @@ func (s *Store) UserCount(ctx context.Context) (int, error) {
 	return n, nil
 }
 
+func prepareNewUser(email, displayName, password, role string, now int64) (*User, string, error) {
+	email = strings.TrimSpace(strings.ToLower(email))
+	displayName = strings.TrimSpace(displayName)
+	if email == "" || !strings.Contains(email, "@") {
+		return nil, "", fmt.Errorf("%w: valid email is required", ErrInvalidInput)
+	}
+	if displayName == "" {
+		return nil, "", fmt.Errorf("%w: display name is required", ErrInvalidInput)
+	}
+	if len(password) < 8 {
+		return nil, "", fmt.Errorf("%w: password must be at least 8 characters", ErrInvalidInput)
+	}
+	if role != "admin" && role != "member" {
+		return nil, "", fmt.Errorf("%w: role must be admin or member", ErrInvalidInput)
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return nil, "", fmt.Errorf("hash password: %w", err)
+	}
+	u := &User{
+		ID:          db.NewID(),
+		Email:       email,
+		DisplayName: displayName,
+		Role:        role,
+		CreatedAt:   now,
+	}
+	return u, string(hash), nil
+}
+
 func (s *Store) SetupAdmin(ctx context.Context, email, displayName, password string) (*User, error) {
 	count, err := s.UserCount(ctx)
 	if err != nil {
@@ -87,40 +115,37 @@ func (s *Store) SetupAdmin(ctx context.Context, email, displayName, password str
 	if count > 0 {
 		return nil, ErrAlreadySetUp
 	}
-	return s.CreateUser(ctx, email, displayName, password, "admin")
+	u, hash, err := prepareNewUser(email, displayName, password, "admin", s.now().UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO users (id, email, display_name, password_hash, role, created_at, updated_at)
+		SELECT ?, ?, ?, ?, ?, ?, ?
+		WHERE NOT EXISTS (SELECT 1 FROM users)
+	`, u.ID, u.Email, u.DisplayName, hash, u.Role, u.CreatedAt, u.CreatedAt)
+	if err != nil {
+		return nil, fmt.Errorf("setup admin: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("setup admin rows affected: %w", err)
+	}
+	if n == 0 {
+		return nil, ErrAlreadySetUp
+	}
+	return u, nil
 }
 
 func (s *Store) CreateUser(ctx context.Context, email, displayName, password, role string) (*User, error) {
-	email = strings.TrimSpace(strings.ToLower(email))
-	displayName = strings.TrimSpace(displayName)
-	if email == "" || !strings.Contains(email, "@") {
-		return nil, fmt.Errorf("%w: valid email is required", ErrInvalidInput)
-	}
-	if displayName == "" {
-		return nil, fmt.Errorf("%w: display name is required", ErrInvalidInput)
-	}
-	if len(password) < 8 {
-		return nil, fmt.Errorf("%w: password must be at least 8 characters", ErrInvalidInput)
-	}
-	if role != "admin" && role != "member" {
-		return nil, fmt.Errorf("%w: role must be admin or member", ErrInvalidInput)
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	u, hash, err := prepareNewUser(email, displayName, password, role, s.now().UnixMilli())
 	if err != nil {
-		return nil, fmt.Errorf("hash password: %w", err)
-	}
-	now := s.now().UnixMilli()
-	u := &User{
-		ID:          db.NewID(),
-		Email:       email,
-		DisplayName: displayName,
-		Role:        role,
-		CreatedAt:   now,
+		return nil, err
 	}
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO users (id, email, display_name, password_hash, role, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, u.ID, u.Email, u.DisplayName, string(hash), u.Role, now, now)
+	`, u.ID, u.Email, u.DisplayName, hash, u.Role, u.CreatedAt, u.CreatedAt)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
 			return nil, ErrEmailTaken

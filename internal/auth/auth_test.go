@@ -3,7 +3,11 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,5 +85,149 @@ func TestSetupAuthSessionsAndAPIKeys(t *testing.T) {
 	}
 	if _, err := store.AuthenticateAPIKey(ctx, raw); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("expected revoked key ErrUnauthorized, got %v", err)
+	}
+}
+
+func runConcurrentSetupAdmin(t *testing.T, sameEmail bool) {
+	t.Helper()
+	conn, err := db.Open(filepath.Join(t.TempDir(), "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	store := NewStore(conn)
+
+	const workers = 8
+	type result struct {
+		user *User
+		err  error
+	}
+	results := make([]result, workers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range workers {
+		email := fmt.Sprintf("admin%d@example.test", i)
+		if sameEmail {
+			email = "admin@example.test"
+		}
+		wg.Add(1)
+		go func(idx int, addr string) {
+			defer wg.Done()
+			<-start
+			u, err := store.SetupAdmin(context.Background(), addr, "Admin", "password123")
+			results[idx] = result{user: u, err: err}
+		}(i, email)
+	}
+	close(start)
+	wg.Wait()
+
+	var winner *User
+	var conflicts int
+	for _, res := range results {
+		switch {
+		case res.err == nil:
+			if winner != nil {
+				t.Fatalf("multiple admins created: %+v and %+v", winner, res.user)
+			}
+			winner = res.user
+		case errors.Is(res.err, ErrAlreadySetUp):
+			conflicts++
+		default:
+			t.Fatalf("unexpected error: %v", res.err)
+		}
+	}
+	if winner == nil || winner.Role != "admin" || conflicts != workers-1 {
+		t.Fatalf("winner=%+v conflicts=%d, want 1 admin and %d ErrAlreadySetUp", winner, conflicts, workers-1)
+	}
+	users, err := store.ListUsers(context.Background())
+	if err != nil || len(users) != 1 || users[0].ID != winner.ID {
+		t.Fatalf("stored users=%+v err=%v, want only %s", users, err, winner.ID)
+	}
+}
+
+func TestSetupAdminConcurrent(t *testing.T) {
+	t.Parallel()
+	t.Run("distinct_emails", func(t *testing.T) {
+		t.Parallel()
+		runConcurrentSetupAdmin(t, false)
+	})
+	t.Run("identical_emails", func(t *testing.T) {
+		t.Parallel()
+		runConcurrentSetupAdmin(t, true)
+	})
+}
+
+func TestResolveRequestUserPrecedence(t *testing.T) {
+	t.Parallel()
+	conn, err := db.Open(filepath.Join(t.TempDir(), "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	store := NewStore(conn)
+	ctx := context.Background()
+
+	admin, err := store.SetupAdmin(ctx, "admin@example.test", "Admin", "password123")
+	if err != nil {
+		t.Fatalf("setup admin: %v", err)
+	}
+	member, err := store.CreateUser(ctx, "member@example.test", "Member", "password123", "member")
+	if err != nil {
+		t.Fatalf("create member: %v", err)
+	}
+	adminTok, _, err := store.CreateSession(ctx, admin.ID)
+	if err != nil {
+		t.Fatalf("create admin session: %v", err)
+	}
+	_, memberKey, err := store.CreateAPIKey(ctx, member.ID, "member-key")
+	if err != nil {
+		t.Fatalf("create member key: %v", err)
+	}
+	revokedMeta, revokedKey, err := store.CreateAPIKey(ctx, member.ID, "revoked")
+	if err != nil {
+		t.Fatalf("create revoked key: %v", err)
+	}
+	if err := store.DeleteAPIKey(ctx, member.ID, revokedMeta.ID); err != nil {
+		t.Fatalf("revoke key: %v", err)
+	}
+
+	tests := []struct {
+		name      string
+		authHdr   string
+		cookieVal string
+		wantID    string
+		wantErr   error
+	}{
+		{name: "bearer_overrides_cookie", authHdr: "Bearer " + memberKey, cookieVal: adminTok, wantID: member.ID},
+		{name: "lowercase_bearer_overrides_cookie", authHdr: "bearer " + memberKey, cookieVal: adminTok, wantID: member.ID},
+		{name: "invalid_bearer_fails_closed", authHdr: "Bearer onshelf_invalid", cookieVal: adminTok, wantErr: ErrUnauthorized},
+		{name: "revoked_bearer_fails_closed", authHdr: "Bearer " + revokedKey, cookieVal: adminTok, wantErr: ErrUnauthorized},
+		{name: "empty_bearer_fails_closed", authHdr: "Bearer   ", cookieVal: adminTok, wantErr: ErrUnauthorized},
+		{name: "basic_scheme_fails_closed", authHdr: "Basic dXNlcjpwYXNz", cookieVal: adminTok, wantErr: ErrUnauthorized},
+		{name: "bare_key_fails_closed", authHdr: memberKey, cookieVal: adminTok, wantErr: ErrUnauthorized},
+		{name: "whitespace_auth_falls_back_to_cookie", authHdr: "   \t  ", cookieVal: adminTok, wantID: admin.ID},
+		{name: "missing_credentials", wantErr: ErrUnauthorized},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+			if tc.authHdr != "" {
+				req.Header.Set("Authorization", tc.authHdr)
+			}
+			if tc.cookieVal != "" {
+				req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: tc.cookieVal})
+			}
+			u, err := store.ResolveRequestUser(req)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("err=%v user=%+v, want %v", err, u, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || u.ID != tc.wantID {
+				t.Fatalf("user=%+v err=%v, want id %s", u, err, tc.wantID)
+			}
+		})
 	}
 }
