@@ -5,110 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/jduncan-rva/onshelf/internal/db"
+	"strings"
 )
 
-type rowQuerier interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
-
-type workMatch struct {
-	workID, editionID, by string
-}
-
-func findWorkByMatch(ctx context.Context, q rowQuerier, isbn10, isbn13, asin, olWorkKey, title, primaryAuthor string) (workMatch, error) {
-	for _, match := range []struct{ query, value, by string }{
-		{"SELECT work_id, id FROM editions WHERE isbn13 = ?", isbn13, "isbn13"},
-		{"SELECT work_id, id FROM editions WHERE isbn10 = ?", isbn10, "isbn10"},
-		{"SELECT work_id, id FROM editions WHERE asin = ?", asin, "asin"},
-		{"SELECT id, '' FROM works WHERE openlibrary_work_key = ? LIMIT 1", olWorkKey, "openlibrary_work_key"},
-		{"SELECT id, '' FROM works WHERE normalized_key = ? LIMIT 1", WorkNormalizedKey(title, primaryAuthor), "title_author"},
-	} {
-		if match.by == "title_author" {
-			if strings.TrimSpace(title) == "" {
-				continue
-			}
-		} else if match.value == "" {
-			continue
-		}
-		var result workMatch
-		err := q.QueryRowContext(ctx, match.query, match.value).Scan(&result.workID, &result.editionID)
-		if err == nil {
-			result.by = match.by
-			return result, nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return workMatch{}, err
-		}
-	}
-	return workMatch{}, nil
-}
-
-// matchOrCreateWorkTx serializes catalog matching and insertion with other writers.
-func (s *Store) matchOrCreateWorkTx(ctx context.Context, tx *sql.Tx, in CreateWorkInput, enrichStatus string, now int64) (string, string, bool, error) {
-	title := strings.TrimSpace(in.Title)
-	i10, i13, _ := NormalizeISBN(in.ISBN)
-	primaryAuthor := ""
-	if len(in.Authors) > 0 {
-		primaryAuthor = in.Authors[0]
-	}
-	asin := strings.ToUpper(strings.TrimSpace(in.ASIN))
-	match, err := findWorkByMatch(ctx, tx, i10, i13, asin, in.OpenLibraryWorkKey, title, primaryAuthor)
-	if err != nil {
-		return "", "", false, err
-	}
-	workID := match.workID
-	catalogChanged := workID == ""
-	if workID == "" {
-		workID = db.NewID()
-		if err := s.insertWorkTx(ctx, tx, workID, title, primaryAuthor, in, enrichStatus, now); err != nil {
-			return "", "", false, err
-		}
-	}
-
-	if err := s.attachSeriesTx(ctx, tx, workID, in.SeriesName, in.SeriesPosition); err != nil {
-		return "", "", false, err
-	}
-
-	if strings.TrimSpace(in.SeriesName) != "" {
-		catalogChanged = true
-	}
-
-	editionID, editionAdded, err := s.resolveEditionTx(ctx, tx, workID, match, in, editionIdentity{i10, i13, asin}, title, now)
-	if err != nil {
-		return "", "", false, err
-	}
-	catalogChanged = catalogChanged || editionAdded
-
-	if catalogChanged {
-		if err := s.rebuildFTSTx(ctx, tx, workID); err != nil {
-			return "", "", false, fmt.Errorf("rebuild catalog fts: %w", err)
-		}
-	}
-	return workID, editionID, match.workID == "", nil
-}
-
-func (s *Store) insertWorkTx(ctx context.Context, tx *sql.Tx, workID, title, primaryAuthor string, in CreateWorkInput, enrichStatus string, now int64) error {
-	_, err := tx.ExecContext(ctx, `
-		INSERT INTO works (
-			id, title, sort_title, normalized_key, description, first_published_year,
-			openlibrary_work_key, hardcover_book_id, cover_source_url, enrichment_status, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, workID, title, SortTitle(title), WorkNormalizedKey(title, primaryAuthor),
-		strings.TrimSpace(in.Description), in.FirstPublishedYear,
-		strings.TrimSpace(in.OpenLibraryWorkKey), in.HardcoverBookID, strings.TrimSpace(in.CoverSourceURL),
-		enrichStatus, now, now)
-	if err != nil {
-		return fmt.Errorf("insert work: %w", err)
-	}
-
-	return s.replaceAuthorsTx(ctx, tx, workID, in.Authors)
-}
-
-// AudiobookRunInput represents the current listening snapshot for a stable source key.
-// Dates are UTC ISO dates or timestamps, or empty when unknown.
 type AudiobookRunInput struct {
 	Title, Author, ISBN, ASIN, SourceKey, StartedAt, FinishedAt, Status string
 	DurationSeconds                                                     *int

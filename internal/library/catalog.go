@@ -1,0 +1,368 @@
+package library
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/jduncan-rva/onshelf/internal/db"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type CreateWorkInput struct {
+	Title              string   `json:"title"`
+	Authors            []string `json:"authors"`
+	Description        string   `json:"description"`
+	FirstPublishedYear *int     `json:"first_published_year"`
+	OpenLibraryWorkKey string   `json:"openlibrary_work_key"`
+	HardcoverBookID    *int     `json:"hardcover_book_id"`
+	SeriesName         string   `json:"series_name"`
+	SeriesPosition     *float64 `json:"series_position"`
+	ISBN               string   `json:"isbn"`
+	ASIN               string   `json:"asin"`
+	Format             string   `json:"format"`
+	Publisher          string   `json:"publisher"`
+	PageCount          *int     `json:"page_count"`
+	Language           string   `json:"language"`
+	CoverSourceURL     string   `json:"cover_source_url"`
+	Owned              bool     `json:"owned"`
+	Status             string   `json:"status"`
+	Rating             *float64 `json:"rating"`
+	Tags               []string `json:"tags"`
+	EnrichmentStatus   string   `json:"enrichment_status"`
+	// Importer-only knobs, not part of the REST create contract.
+	EditionPublishedYear *int `json:"-"` // edition year when distinct from the work's first year
+	FillMissing          bool `json:"-"` // seed empty, unlocked catalog fields on a matched work
+}
+
+type UpdateWorkInput struct {
+	Title              *string   `json:"title"`
+	Authors            []string  `json:"authors"`
+	SetAuthors         bool      `json:"set_authors"`
+	Description        *string   `json:"description"`
+	FirstPublishedYear *int      `json:"first_published_year"`
+	SeriesName         *string   `json:"series_name"`
+	SeriesPosition     *float64  `json:"series_position"`
+	ClearSeries        bool      `json:"clear_series"`
+	PageCount          *int      `json:"page_count"`
+	ISBN               *string   `json:"isbn"`
+	Format             *string   `json:"format"`
+	Genres             *[]string `json:"genres"`
+}
+
+func (s *Store) FindWorkByMatch(ctx context.Context, isbn10, isbn13, olWorkKey, title, primaryAuthor string) (workID string, matchedBy string, err error) {
+	match, err := findWorkByMatch(ctx, s.db, isbn10, isbn13, "", olWorkKey, title, primaryAuthor)
+	return match.workID, match.by, err
+}
+
+func (s *Store) upsertAuthorTx(ctx context.Context, tx *sql.Tx, name string) (string, error) {
+	name = strings.TrimSpace(name)
+	norm := NormalizeText(name)
+	if norm == "" {
+		return "", nil
+	}
+	var id string
+	err := tx.QueryRowContext(ctx, `SELECT id FROM authors WHERE normalized_name = ?`, norm).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	id = db.NewID()
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO authors (id, name, normalized_name, created_at)
+		VALUES (?, ?, ?, ?)
+	`, id, name, norm, s.now().UnixMilli())
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func (s *Store) upsertSeriesTx(ctx context.Context, tx *sql.Tx, name string) (string, error) {
+	name = strings.TrimSpace(name)
+	norm := NormalizeText(name)
+	if norm == "" {
+		return "", nil
+	}
+	var id string
+	err := tx.QueryRowContext(ctx, `SELECT id FROM series WHERE normalized_name = ?`, norm).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	id = db.NewID()
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO series (id, name, normalized_name, created_at)
+		VALUES (?, ?, ?, ?)
+	`, id, name, norm, s.now().UnixMilli())
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// rebuildFTSTx refreshes the shared catalog index for a work. Personal tags are
+// indexed per user in user_tags_fts by user_books triggers (migration 004).
+func (s *Store) rebuildFTSTx(ctx context.Context, tx *sql.Tx, workID string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM works_fts WHERE work_id = ?`, workID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO works_fts (work_id, title, authors, series, isbns)
+		SELECT w.id, w.title,
+			COALESCE((SELECT group_concat(name, ' ') FROM (
+				SELECT a.name FROM work_authors wa JOIN authors a ON a.id = wa.author_id
+				WHERE wa.work_id = w.id ORDER BY wa.position
+			)), ''),
+			COALESCE((SELECT group_concat(se.name, ' ') FROM work_series ws
+				JOIN series se ON se.id = ws.series_id WHERE ws.work_id = w.id), ''),
+			COALESCE((SELECT group_concat(trim(isbn10 || ' ' || isbn13 || ' ' || asin), ' ')
+				FROM editions WHERE work_id = w.id), '')
+		FROM works w WHERE w.id = ?
+	`, workID)
+	return err
+}
+
+func (s *Store) CreateWork(ctx context.Context, userID string, in CreateWorkInput) (*WorkDetail, error) {
+	workID, _, err := s.CommitWork(ctx, userID, in)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetWork(ctx, userID, workID)
+}
+
+// CommitWork returns the matched work ID and whether it was created, only after
+// the transaction commits. Callers needing details can load them separately.
+func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInput) (string, bool, error) {
+	status, enrichStatus, err := validateCreateWork(in)
+	if err != nil {
+		return "", false, err
+	}
+
+	now := s.now().UnixMilli()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	workID, editionID, created, err := s.matchOrCreateWorkTx(ctx, tx, in, enrichStatus, now)
+	if err != nil {
+		return "", false, err
+	}
+	if in.Owned {
+		if err := insertManualCopyTx(ctx, tx, userID, workID, editionID, in, now); err != nil {
+			return "", false, err
+		}
+	}
+	if userID != "" {
+		if err := s.upsertInitialUserBookTx(ctx, tx, userID, workID, status, in, now); err != nil {
+			return "", false, err
+		}
+	}
+
+	if err := syncUserStateQueue(ctx, tx, userID, workID, &status); err != nil {
+		return "", false, fmt.Errorf("sync work state: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", false, err
+	}
+	return workID, created, nil
+}
+
+func validateCreateWork(in CreateWorkInput) (string, string, error) {
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		return "", "", fmt.Errorf("%w: title is required", ErrInvalidInput)
+	}
+	if err := validateRating(in.Rating); err != nil {
+		return "", "", err
+	}
+	status := strings.TrimSpace(in.Status)
+	if status == "" {
+		status = "none"
+	}
+	if !validateStatus(status) {
+		return "", "", fmt.Errorf("%w: invalid status %q", ErrInvalidInput, status)
+	}
+	enrichStatus := strings.TrimSpace(in.EnrichmentStatus)
+	if enrichStatus == "" {
+		enrichStatus = "pending"
+	}
+	if enrichStatus != "pending" && enrichStatus != "complete" && enrichStatus != "failed" && enrichStatus != "manual" {
+		enrichStatus = "pending"
+	}
+
+	return status, enrichStatus, nil
+}
+
+func (s *Store) UpdateWork(ctx context.Context, userID, workID string, in UpdateWorkInput) (*WorkDetail, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	work, err := loadCatalogTx(ctx, tx, workID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := s.editWorkFieldsTx(ctx, tx, workID, &work, in); err != nil {
+		return nil, err
+	}
+	if err := s.editRelationshipsTx(ctx, tx, workID, work.overrides, in); err != nil {
+		return nil, err
+	}
+	if err := s.editEditionTx(ctx, tx, workID, work, in); err != nil {
+		return nil, err
+	}
+	if err := s.saveOverridesTx(ctx, tx, workID, work.overrides); err != nil {
+		return nil, err
+	}
+	if err := s.rebuildFTSTx(ctx, tx, workID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.GetWork(ctx, userID, workID)
+}
+
+func (s *Store) DeleteWork(ctx context.Context, userID, workID string) error {
+	var coverPath string
+	_ = s.db.QueryRowContext(ctx, `SELECT cover_path FROM works WHERE id = ?`, workID).Scan(&coverPath)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := checkOtherWorkRefs(ctx, tx, userID, workID); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM works WHERE id = ?`, workID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM works_fts WHERE work_id = ?`, workID); err != nil {
+		return err
+	}
+	if err := compactQueue(ctx, tx, userID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if coverPath != "" && s.coversDir != "" {
+		_ = os.Remove(filepath.Join(s.coversDir, filepath.Base(coverPath)))
+	}
+	return nil
+}
+
+type workMatch struct {
+	workID, editionID, by string
+}
+
+func findWorkByMatch(ctx context.Context, q rowQuerier, isbn10, isbn13, asin, olWorkKey, title, primaryAuthor string) (workMatch, error) {
+	for _, match := range []struct{ query, value, by string }{
+		{"SELECT work_id, id FROM editions WHERE isbn13 = ?", isbn13, "isbn13"},
+		{"SELECT work_id, id FROM editions WHERE isbn10 = ?", isbn10, "isbn10"},
+		{"SELECT work_id, id FROM editions WHERE asin = ?", asin, "asin"},
+		{"SELECT id, '' FROM works WHERE openlibrary_work_key = ? LIMIT 1", olWorkKey, "openlibrary_work_key"},
+		{"SELECT id, '' FROM works WHERE normalized_key = ? LIMIT 1", WorkNormalizedKey(title, primaryAuthor), "title_author"},
+	} {
+		if match.by == "title_author" {
+			if strings.TrimSpace(title) == "" {
+				continue
+			}
+		} else if match.value == "" {
+			continue
+		}
+		var result workMatch
+		err := q.QueryRowContext(ctx, match.query, match.value).Scan(&result.workID, &result.editionID)
+		if err == nil {
+			result.by = match.by
+			return result, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return workMatch{}, err
+		}
+	}
+	return workMatch{}, nil
+}
+
+// matchOrCreateWorkTx serializes catalog matching and insertion with other writers.
+func (s *Store) matchOrCreateWorkTx(ctx context.Context, tx *sql.Tx, in CreateWorkInput, enrichStatus string, now int64) (string, string, bool, error) {
+	title := strings.TrimSpace(in.Title)
+	i10, i13, _ := NormalizeISBN(in.ISBN)
+	primaryAuthor := ""
+	if len(in.Authors) > 0 {
+		primaryAuthor = in.Authors[0]
+	}
+	asin := strings.ToUpper(strings.TrimSpace(in.ASIN))
+	match, err := findWorkByMatch(ctx, tx, i10, i13, asin, in.OpenLibraryWorkKey, title, primaryAuthor)
+	if err != nil {
+		return "", "", false, err
+	}
+	workID := match.workID
+	catalogChanged := workID == ""
+	if workID == "" {
+		workID = db.NewID()
+		if err := s.insertWorkTx(ctx, tx, workID, title, primaryAuthor, in, enrichStatus, now); err != nil {
+			return "", "", false, err
+		}
+	}
+
+	if err := s.attachSeriesTx(ctx, tx, workID, in.SeriesName, in.SeriesPosition); err != nil {
+		return "", "", false, err
+	}
+
+	if strings.TrimSpace(in.SeriesName) != "" {
+		catalogChanged = true
+	}
+
+	editionID, editionAdded, err := s.resolveEditionTx(ctx, tx, workID, match, in, editionIdentity{i10, i13, asin}, title, now)
+	if err != nil {
+		return "", "", false, err
+	}
+	catalogChanged = catalogChanged || editionAdded
+
+	if catalogChanged {
+		if err := s.rebuildFTSTx(ctx, tx, workID); err != nil {
+			return "", "", false, fmt.Errorf("rebuild catalog fts: %w", err)
+		}
+	}
+	return workID, editionID, match.workID == "", nil
+}
+
+func (s *Store) insertWorkTx(ctx context.Context, tx *sql.Tx, workID, title, primaryAuthor string, in CreateWorkInput, enrichStatus string, now int64) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO works (
+			id, title, sort_title, normalized_key, description, first_published_year,
+			openlibrary_work_key, hardcover_book_id, cover_source_url, enrichment_status, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, workID, title, SortTitle(title), WorkNormalizedKey(title, primaryAuthor),
+		strings.TrimSpace(in.Description), in.FirstPublishedYear,
+		strings.TrimSpace(in.OpenLibraryWorkKey), in.HardcoverBookID, strings.TrimSpace(in.CoverSourceURL),
+		enrichStatus, now, now)
+	if err != nil {
+		return fmt.Errorf("insert work: %w", err)
+	}
+
+	return s.replaceAuthorsTx(ctx, tx, workID, in.Authors)
+}
+
+// AudiobookRunInput represents the current listening snapshot for a stable source key.
+// Dates are UTC ISO dates or timestamps, or empty when unknown.

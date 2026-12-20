@@ -1,0 +1,349 @@
+package library
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/jduncan-rva/onshelf/internal/db"
+	"math"
+	"strings"
+)
+
+type UserStateInput struct {
+	Status       *string  `json:"status"`
+	Rating       *float64 `json:"rating"`
+	ClearRating  bool     `json:"clear_rating"`
+	Review       *string  `json:"review"`
+	PrivateNotes *string  `json:"private_notes"`
+	Tags         []string `json:"tags"`
+	Moods        []string `json:"moods"`
+	Pace         *string  `json:"pace"`
+	DateAdded    *string  `json:"date_added"`
+}
+
+type ReadRunInput struct {
+	EditionID       string `json:"edition_id"`
+	Format          string `json:"format"`
+	Status          string `json:"status"`
+	StartedAt       string `json:"started_at"`
+	FinishedAt      string `json:"finished_at"`
+	PagesRead       *int   `json:"pages_read"`
+	DurationSeconds *int   `json:"duration_seconds"`
+	Source          string `json:"source"`
+	SourceKey       string `json:"source_key"`
+}
+
+func validateStatus(s string) bool {
+	switch s {
+	case "none", "tbr", "reading", "read", "dnf":
+		return true
+	}
+	return false
+}
+
+func validateRunStatus(s string) bool {
+	switch s {
+	case "reading", "finished", "dnf":
+		return true
+	}
+	return false
+}
+
+// normalizeRunSource maps unknown sources to manual, which updates reader status.
+func normalizeRunSource(raw string) string {
+	switch source := strings.TrimSpace(raw); source {
+	case "storygraph", "goodreads", "audiobookshelf":
+		return source
+	}
+	return "manual"
+}
+
+func validateRating(r *float64) error {
+	if r == nil {
+		return nil
+	}
+	v := *r
+	if v < 0.25 || v > 5.0 {
+		return fmt.Errorf("%w: rating must be between 0.25 and 5.0", ErrInvalidInput)
+	}
+	// Round check for quarter-star steps
+	if math.Abs(v*4-math.Round(v*4)) > 1e-6 {
+		return fmt.Errorf("%w: rating must be in 0.25 increments", ErrInvalidInput)
+	}
+	return nil
+}
+
+func (s *Store) upsertInitialUserBookTx(ctx context.Context, tx *sql.Tx, userID, workID, status string, in CreateWorkInput, now int64) error {
+	var ratingNull sql.NullFloat64
+	if in.Rating != nil {
+		ratingNull = sql.NullFloat64{Float64: *in.Rating, Valid: true}
+	}
+	dateAdded := s.now().Format("2006-01-02")
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO user_books (user_id, work_id, status, rating, tags_json, date_added, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(user_id, work_id) DO UPDATE SET
+			status = CASE WHEN excluded.status != 'none' THEN excluded.status ELSE user_books.status END,
+			rating = COALESCE(excluded.rating, user_books.rating),
+			updated_at = excluded.updated_at
+	`, userID, workID, status, ratingNull, encodeStringSlice(in.Tags), dateAdded, now)
+	if err != nil {
+		return fmt.Errorf("upsert user_book: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) UpsertUserState(ctx context.Context, userID, workID string, in UserStateInput) (*UserBook, error) {
+	if err := validateRating(in.Rating); err != nil {
+		return nil, err
+	}
+	if in.Status != nil && !validateStatus(*in.Status) {
+		return nil, fmt.Errorf("%w: invalid status %q", ErrInvalidInput, *in.Status)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	cur, err := s.upsertUserStateTx(ctx, tx, userID, workID, in)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return cur, nil
+}
+
+func (s *Store) upsertUserStateTx(ctx context.Context, tx *sql.Tx, userID, workID string, in UserStateInput) (*UserBook, error) {
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM works WHERE id = ?`, workID).Scan(&exists); err != nil || exists == 0 {
+		return nil, ErrNotFound
+	}
+
+	cur := UserBook{
+		UserID:    userID,
+		WorkID:    workID,
+		Status:    "none",
+		Tags:      []string{},
+		Moods:     []string{},
+		DateAdded: s.now().Format("2006-01-02"),
+	}
+	var ratingNull sql.NullFloat64
+	var tagsJSON, moodsJSON string
+	err := tx.QueryRowContext(ctx, `
+		SELECT status, rating, review, private_notes, tags_json, moods_json, pace, date_added, updated_at
+		FROM user_books WHERE user_id = ? AND work_id = ?
+	`, userID, workID).Scan(&cur.Status, &ratingNull, &cur.Review, &cur.PrivateNotes, &tagsJSON, &moodsJSON, &cur.Pace, &cur.DateAdded, &cur.UpdatedAt)
+	if err == nil {
+		if ratingNull.Valid {
+			v := ratingNull.Float64
+			cur.Rating = &v
+		}
+		cur.Tags = decodeStringSlice(tagsJSON)
+		cur.Moods = decodeStringSlice(moodsJSON)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+
+	applyUserStateInput(&cur, in)
+	cur.UpdatedAt = s.now().UnixMilli()
+
+	var saveRating sql.NullFloat64
+	if cur.Rating != nil {
+		saveRating = sql.NullFloat64{Float64: *cur.Rating, Valid: true}
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO user_books (user_id, work_id, status, rating, review, private_notes, tags_json, moods_json, pace, date_added, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(user_id, work_id) DO UPDATE SET
+			status = excluded.status,
+			rating = excluded.rating,
+			review = excluded.review,
+			private_notes = excluded.private_notes,
+			tags_json = excluded.tags_json,
+			moods_json = excluded.moods_json,
+			pace = excluded.pace,
+			date_added = excluded.date_added,
+			updated_at = excluded.updated_at
+	`, cur.UserID, cur.WorkID, cur.Status, saveRating, cur.Review, cur.PrivateNotes, encodeStringSlice(cur.Tags), encodeStringSlice(cur.Moods), cur.Pace, cur.DateAdded, cur.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if err := syncUserStateQueue(ctx, tx, userID, workID, in.Status); err != nil {
+		return nil, err
+	}
+	return &cur, nil
+}
+
+func applyUserStateInput(cur *UserBook, in UserStateInput) {
+	if in.Status != nil {
+		cur.Status = *in.Status
+	}
+	if in.ClearRating {
+		cur.Rating = nil
+	} else if in.Rating != nil {
+		v := *in.Rating
+		cur.Rating = &v
+	}
+	if in.Review != nil {
+		cur.Review = *in.Review
+	}
+	if in.PrivateNotes != nil {
+		cur.PrivateNotes = *in.PrivateNotes
+	}
+	if in.Tags != nil {
+		cur.Tags = in.Tags
+	}
+	if in.Moods != nil {
+		cur.Moods = in.Moods
+	}
+	if in.Pace != nil {
+		cur.Pace = strings.TrimSpace(*in.Pace)
+	}
+	if in.DateAdded != nil {
+		cur.DateAdded = strings.TrimSpace(*in.DateAdded)
+	}
+}
+
+func (s *Store) AddReadRun(ctx context.Context, userID, workID string, in ReadRunInput) (*ReadRun, error) {
+	status := strings.TrimSpace(in.Status)
+	if status == "" {
+		status = "finished"
+	}
+	if !validateRunStatus(status) {
+		return nil, fmt.Errorf("%w: invalid run status %q", ErrInvalidInput, status)
+	}
+	source := normalizeRunSource(in.Source)
+	var edNull sql.NullString
+	if strings.TrimSpace(in.EditionID) != "" {
+		edNull = sql.NullString{String: strings.TrimSpace(in.EditionID), Valid: true}
+	}
+	r := &ReadRun{
+		ID:              db.NewID(),
+		UserID:          userID,
+		WorkID:          workID,
+		EditionID:       strings.TrimSpace(in.EditionID),
+		Format:          NormalizeFormat(in.Format),
+		Status:          status,
+		StartedAt:       strings.TrimSpace(in.StartedAt),
+		FinishedAt:      strings.TrimSpace(in.FinishedAt),
+		PagesRead:       in.PagesRead,
+		DurationSeconds: in.DurationSeconds,
+		Source:          source,
+		SourceKey:       strings.TrimSpace(in.SourceKey),
+		CreatedAt:       s.now().UnixMilli(),
+	}
+	if r.Format == "unknown" {
+		r.Format = ""
+	}
+	if err := s.insertReadRun(ctx, r, edNull); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func (s *Store) UpdateReadRun(ctx context.Context, userID, runID string, in ReadRunInput) (*ReadRun, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var r ReadRun
+	var edNull sql.NullString
+	var pagesNull, durNull sql.NullInt64
+	err = tx.QueryRowContext(ctx, `
+		SELECT id, user_id, work_id, edition_id, format, status, started_at, finished_at, pages_read, duration_seconds, source, source_key, created_at
+		FROM read_runs WHERE id = ? AND user_id = ?
+	`, runID, userID).Scan(&r.ID, &r.UserID, &r.WorkID, &edNull, &r.Format, &r.Status, &r.StartedAt, &r.FinishedAt, &pagesNull, &durNull, &r.Source, &r.SourceKey, &r.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	previousStatus := r.Status
+	if in.Status != "" {
+		if !validateRunStatus(in.Status) {
+			return nil, fmt.Errorf("%w: invalid run status %q", ErrInvalidInput, in.Status)
+		}
+		r.Status = in.Status
+	}
+	if in.Format != "" {
+		r.Format = NormalizeFormat(in.Format)
+	}
+	r.StartedAt = strings.TrimSpace(in.StartedAt)
+	r.FinishedAt = strings.TrimSpace(in.FinishedAt)
+	r.PagesRead = in.PagesRead
+	r.DurationSeconds = in.DurationSeconds
+	if err := saveReadRun(ctx, tx, &r, previousStatus); err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func (s *Store) DeleteReadRun(ctx context.Context, userID, runID string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM read_runs WHERE id = ? AND user_id = ?`, runID, userID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// GetCoverPath returns the local filesystem path for a work's cached cover image.
+func (s *Store) insertReadRun(ctx context.Context, r *ReadRun, edNull sql.NullString) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `
+ INSERT INTO read_runs (id, user_id, work_id, edition_id, format, status, started_at, finished_at, pages_read, duration_seconds, source, source_key, created_at)
+ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ `, r.ID, r.UserID, r.WorkID, edNull, r.Format, r.Status, r.StartedAt, r.FinishedAt, nullableInt(r.PagesRead), nullableInt(r.DurationSeconds), r.Source, r.SourceKey, r.CreatedAt)
+	if err != nil {
+		return err
+	}
+	if r.Source == "manual" && (r.Status == "finished" || r.Status == "reading") {
+		status := r.Status
+		if status == "finished" {
+			status = "read"
+		}
+		if _, err := s.upsertUserStateTx(ctx, tx, r.UserID, r.WorkID, UserStateInput{Status: &status}); err != nil {
+			return err
+		}
+	} else if err := syncUpNext(ctx, tx, r.UserID, r.WorkID, r.Status); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func saveReadRun(ctx context.Context, tx *sql.Tx, r *ReadRun, previousStatus string) error {
+	_, err := tx.ExecContext(ctx, `
+ UPDATE read_runs SET format = ?, status = ?, started_at = ?, finished_at = ?, pages_read = ?, duration_seconds = ?
+ WHERE id = ? AND user_id = ?
+ `, r.Format, r.Status, r.StartedAt, r.FinishedAt, nullableInt(r.PagesRead), nullableInt(r.DurationSeconds), r.ID, r.UserID)
+	if err != nil {
+		return err
+	}
+	if previousStatus != r.Status {
+		if err := syncUpNext(ctx, tx, r.UserID, r.WorkID, r.Status); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func nullableInt(value *int) sql.NullInt64 {
+	if value == nil {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: int64(*value), Valid: true}
+}
