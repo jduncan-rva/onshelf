@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api';
+  import { mcpConfigSnippet, mcpEndpointURL } from '../lib/mcp.mjs';
   import type { APIKey, User } from '../lib/types';
 
   interface Props {
@@ -19,6 +20,25 @@
   let newPass = $state('');
   let error = $state('');
   let notice = $state('');
+  let copied = $state('');
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const mcpURL = $derived(mcpEndpointURL(window.location.origin));
+  const mcpSnippet = $derived(mcpConfigSnippet(window.location.origin, createdToken));
+
+  async function copy(label: 'url' | 'snippet', text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      error = '';
+      copied = label;
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copied = '';
+      }, 2000);
+    } catch {
+      error = 'Could not copy to the clipboard. Select the text and copy it by hand.';
+    }
+  }
 
   async function load() {
     const kr = await api<{ api_keys: APIKey[] }>('/api/v1/api-keys');
@@ -139,6 +159,36 @@
         {/each}
       </ul>
     {/if}
+
+    <div class="space-y-3 border-t pt-4" style="border-color: var(--border);">
+      <div>
+        <h3 class="text-sm font-semibold" style="color: var(--ink);">MCP connection</h3>
+        <p class="text-xs" style="color: var(--ink-muted);">
+          MCP uses a Bearer API key, not your session cookie, and acts as your account.
+        </p>
+      </div>
+
+      <div class="flex items-center justify-between gap-2">
+        <code class="font-mono-meta min-w-0 break-all text-xs" style="color: var(--ink);">{mcpURL}</code>
+        <button type="button" onclick={() => copy('url', mcpURL)} class="btn-secondary shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium">
+          {copied === 'url' ? 'Copied' : 'Copy URL'}
+        </button>
+      </div>
+
+      <div class="space-y-2">
+        <pre class="font-mono-meta overflow-x-auto rounded-xl border p-3 text-xs leading-relaxed" style="background-color: var(--panel); border-color: var(--border); color: var(--ink);">{mcpSnippet}</pre>
+        <div class="flex items-center justify-between gap-2">
+          {#if !createdToken}
+            <p class="text-xs" style="color: var(--ink-faint);">
+              Replace <span class="font-mono-meta">onshelf_your_key_here</span> with a key you create above.
+            </p>
+          {/if}
+          <button type="button" onclick={() => copy('snippet', mcpSnippet)} class="btn-secondary shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium">
+            {copied === 'snippet' ? 'Copied' : 'Copy snippet'}
+          </button>
+        </div>
+      </div>
+    </div>
   </section>
 
   <!-- Household users -->
