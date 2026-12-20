@@ -22,6 +22,8 @@ const statsPages = `COALESCE(r.pages_read, (SELECT e.page_count FROM editions e 
 func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse, error) {
 	if strings.TrimSpace(year) == "" {
 		year = s.now().Format("2006")
+	} else if !validGoalYear(year) {
+		return nil, fmt.Errorf("%w: year must be four digits", ErrInvalidInput)
 	}
 	resp := &StatsResponse{Year: year, BooksByMonth: make([]MonthBucket, 12), BooksByYear: []YearBucket{}, FormatBreakdown: []LabelCount{}, RatingDistribution: []LabelCount{}, RecentRuns: []RecentRun{}}
 	for i := range resp.BooksByMonth {
@@ -36,6 +38,7 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 		func() error { return s.statsFormats(ctx, userID, resp) },
 		func() error { return s.statsRatings(ctx, userID, resp) },
 		func() error { return s.statsRecent(ctx, userID, resp) },
+		func() (err error) { resp.AvailableYears, err = s.statsAvailableYears(ctx, userID, resp.Year); return },
 	} {
 		if err := load(); err != nil {
 			return nil, err

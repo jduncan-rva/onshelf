@@ -46,7 +46,7 @@ Served under `/api/v1/` with session cookie or `Authorization: Bearer onshelf_..
 
 - Auth: `GET /auth/status`, `POST /auth/setup`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/sso/start`, `GET /auth/sso/callback`, `GET /auth/me`, `GET/POST /api-keys`, `DELETE /api-keys/{id}`, `GET/POST /users` (admin).
 - Books: `GET /check`, `GET /lookup`, `GET/POST /works`, `GET/PATCH/DELETE /works/{id}`, `POST /works/{id}/enrich`, `POST /works/{id}/copies`, `PATCH/DELETE /copies/{id}`, `PUT /works/{id}/user-state`, `POST /works/{id}/read-runs`, `PATCH/DELETE /read-runs/{id}`.
-- Browse & Data: `GET /authors`, `GET /genres`, `GET /series`, `GET /series/{id}`, `GET /stats`, `PUT /goals/{year}`, `DELETE /goals/{year}`, `POST /import/storygraph`, `GET /export/storygraph`, `GET /export/json`, `GET /covers/{work_id}`, `GET /health`, `GET /openapi.yaml`. (`GET /works` supports `?genre=` for shared catalog genres alongside `?tag=` for private tags.)
+- Browse & Data: `GET /authors`, `GET /genres`, `GET /series`, `GET /series/{id}`, `GET /stats` (`available_years`: the caller's newest-first years from run start/finish dates, `date_added` and goals plus current/selected year; exact-year and valid-month dates qualify, but year-only history is not counted in `books_by_year`; non-four-digit `year` is 400), `PUT /goals/{year}`, `DELETE /goals/{year}`, `POST /import/storygraph`, `GET /export/storygraph`, `GET /export/json`, `GET /covers/{work_id}`, `GET /health`, `GET /openapi.yaml`. (`GET /works` supports `?genre=` for shared catalog genres alongside `?tag=` for private tags.)
 
 ## 7. MCP Server (Streamable HTTP)
 
