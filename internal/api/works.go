@@ -1,0 +1,221 @@
+package api
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/jduncan-rva/onshelf/internal/library"
+)
+
+func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query().Get("q")
+	var res library.Resolver
+	if s.cfg.Resolver != nil && s.cfg.Resolver.Enabled() {
+		res = s.cfg.Resolver
+	}
+	out, err := s.cfg.Library.CheckBook(r.Context(), currentUser(r).ID, q, res)
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		writeErr(w, http.StatusBadRequest, "query parameter q is required")
+		return
+	}
+	if s.cfg.Resolver == nil || !s.cfg.Resolver.Enabled() {
+		writeJSON(w, http.StatusOK, map[string]any{"candidates": []any{}, "enrichment_enabled": false})
+		return
+	}
+	if _, _, ok := library.ParseISBNInput(q); ok {
+		cand, err := s.cfg.Resolver.LookupISBN(r.Context(), q)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"candidates": []any{}, "error": err.Error()})
+			return
+		}
+		if cand == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"candidates": []any{}})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"candidates": []any{cand}})
+		return
+	}
+	cands, err := s.cfg.Resolver.Search(r.Context(), q)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"candidates": []any{}, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"candidates": cands})
+}
+
+func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	items, total, err := s.cfg.Library.ListWorks(r.Context(), currentUser(r).ID, library.ListFilter{
+		Query:    q.Get("q"),
+		Filter:   q.Get("filter"),
+		AuthorID: q.Get("author_id"),
+		SeriesID: q.Get("series_id"),
+		Tag:      q.Get("tag"),
+		Genre:    q.Get("genre"),
+		Sort:     q.Get("sort"),
+		Limit:    limit,
+		Offset:   offset,
+	})
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"works": items, "total": total})
+}
+
+func (s *Server) handleCreateWork(w http.ResponseWriter, r *http.Request) {
+	var in library.CreateWorkInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	detail, err := s.cfg.Library.CreateWork(r.Context(), currentUser(r).ID, in)
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
+	if s.cfg.Enricher != nil && detail.EnrichmentStatus == "pending" {
+		s.cfg.Enricher.Notify()
+	}
+	writeJSON(w, http.StatusCreated, detail)
+}
+
+func (s *Server) handleGetWork(w http.ResponseWriter, r *http.Request) {
+	detail, err := s.cfg.Library.GetWork(r.Context(), currentUser(r).ID, r.PathValue("id"))
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, detail)
+}
+
+func (s *Server) handleUpdateWork(w http.ResponseWriter, r *http.Request) {
+	var in library.UpdateWorkInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	detail, err := s.cfg.Library.UpdateWork(r.Context(), currentUser(r).ID, r.PathValue("id"), in)
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, detail)
+}
+
+func (s *Server) handleDeleteWork(w http.ResponseWriter, r *http.Request) {
+	if err := s.cfg.Library.DeleteWork(r.Context(), currentUser(r).ID, r.PathValue("id")); err != nil {
+		mapErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleEnrichWork(w http.ResponseWriter, r *http.Request) {
+	if err := s.cfg.Library.QueueEnrichment(r.Context(), r.PathValue("id")); err != nil {
+		mapErr(w, err)
+		return
+	}
+	if s.cfg.Enricher != nil {
+		s.cfg.Enricher.Notify()
+	}
+	writeJSON(w, http.StatusAccepted, map[string]bool{"queued": true})
+}
+
+func (s *Server) handleAddCopy(w http.ResponseWriter, r *http.Request) {
+	var in library.CopyInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	c, err := s.cfg.Library.AddCopy(r.Context(), currentUser(r).ID, r.PathValue("id"), in)
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, c)
+}
+
+func (s *Server) handleUpdateCopy(w http.ResponseWriter, r *http.Request) {
+	var in library.CopyInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	c, err := s.cfg.Library.UpdateCopy(r.Context(), r.PathValue("id"), in)
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+func (s *Server) handleDeleteCopy(w http.ResponseWriter, r *http.Request) {
+	if err := s.cfg.Library.DeleteCopy(r.Context(), r.PathValue("id")); err != nil {
+		mapErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleUpsertUserState(w http.ResponseWriter, r *http.Request) {
+	var in library.UserStateInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	ub, err := s.cfg.Library.UpsertUserState(r.Context(), currentUser(r).ID, r.PathValue("id"), in)
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ub)
+}
+
+func (s *Server) handleAddReadRun(w http.ResponseWriter, r *http.Request) {
+	var in library.ReadRunInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	run, err := s.cfg.Library.AddReadRun(r.Context(), currentUser(r).ID, r.PathValue("id"), in)
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, run)
+}
+
+func (s *Server) handleUpdateReadRun(w http.ResponseWriter, r *http.Request) {
+	var in library.ReadRunInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	run, err := s.cfg.Library.UpdateReadRun(r.Context(), currentUser(r).ID, r.PathValue("id"), in)
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, run)
+}
+
+func (s *Server) handleDeleteReadRun(w http.ResponseWriter, r *http.Request) {
+	if err := s.cfg.Library.DeleteReadRun(r.Context(), currentUser(r).ID, r.PathValue("id")); err != nil {
+		mapErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
