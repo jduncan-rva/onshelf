@@ -1,7 +1,7 @@
 <script lang="ts">
   import BookCover from './BookCover.svelte';
   import { api } from '../lib/api';
-  import { formatISBN, formatRating, parseCommaList, statusLabel } from '../lib/format.mjs';
+  import { changedGenres, formatISBN, formatRating, parseCommaList, statusLabel } from '../lib/format.mjs';
   import type { WorkDetail } from '../lib/types';
 
   interface Props {
@@ -41,6 +41,7 @@
   let editSeriesPos = $state('');
   let editPages = $state('');
   let editGenres = $state('');
+  let initialGenresDraft = '';
 
   async function load(id: string) {
     loading = true;
@@ -57,7 +58,8 @@
       editSeriesName = d.series[0]?.name ?? '';
       editSeriesPos = d.series[0]?.position !== undefined ? String(d.series[0].position) : '';
       editPages = d.page_count ? String(d.page_count) : '';
-      editGenres = d.genres.join(', ');
+      initialGenresDraft = d.genres.join(', ');
+      editGenres = initialGenresDraft;
       runPages = d.page_count ? String(d.page_count) : '';
     } catch (err) {
       error = err instanceof Error ? err.message : 'Could not load book';
@@ -159,9 +161,7 @@
   async function saveMeta(e: SubmitEvent) {
     e.preventDefault();
     if (!detail) return;
-    const genresList = parseCommaList(editGenres);
-    const genresChanged =
-      genresList.length !== detail.genres.length || genresList.some((g, i) => g !== detail.genres[i]);
+    const genres = changedGenres(editGenres, initialGenresDraft, detail.genres);
     await api(`/api/v1/works/${detail.id}`, {
       method: 'PATCH',
       body: JSON.stringify({
@@ -172,7 +172,7 @@
         clear_series: !editSeriesName.trim(),
         page_count: editPages.trim() ? Number(editPages.trim()) : null,
         // Sending genres locks them against enrichment, so only send when the user changed them.
-        ...(genresChanged ? { genres: genresList } : {})
+        ...(genres ? { genres } : {})
       })
     });
     editingMeta = false;

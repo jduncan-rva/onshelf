@@ -21,6 +21,7 @@
   let sort = $state<'updated' | 'title' | 'author' | 'rating' | 'finished'>('updated');
   let genre = $state('');
   let genres = $state<GenreCount[]>([]);
+  let genreError = $state('');
   let authorId = $state('');
 
   $effect(() => {
@@ -45,8 +46,13 @@
   }
 
   async function fetchGenres() {
-    const gr = await api<{ genres: GenreCount[] }>('/api/v1/genres');
-    genres = gr.genres;
+    try {
+      const gr = await api<{ genres: GenreCount[] }>('/api/v1/genres');
+      genres = gr.genres;
+      genreError = '';
+    } catch (err) {
+      genreError = err instanceof Error ? err.message : 'Could not load genres';
+    }
   }
 
   $effect(() => {
@@ -104,6 +110,9 @@
 
   <!-- Filter bar -->
   <div class="space-y-3">
+    {#if genreError}
+      <div role="alert" class="rounded-lg px-3 py-2 text-xs" style="background-color: var(--danger-soft); color: var(--danger);">{genreError}</div>
+    {/if}
     <div class="flex flex-wrap items-center gap-2">
       <form onsubmit={(e) => { e.preventDefault(); void fetchWorks(); }} class="relative min-w-[220px] flex-1 max-w-md">
         <svg class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2" style="color: var(--ink-faint);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="m21 21-4.35-4.35m0 0A7.5 7.5 0 1 0 6.05 6.05a7.5 7.5 0 0 0 10.6 10.6Z" /></svg>

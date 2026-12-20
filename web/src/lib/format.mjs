@@ -100,6 +100,18 @@ export function parseCommaList(str) {
   return out;
 }
 
+/**
+ * Returns the genres to send in a PATCH, or undefined when the user left the genres draft untouched.
+ * Compares the raw draft with its initial joined value first, because a catalog label may itself contain
+ * a comma (e.g. "Science fiction, American") and re-parsing an untouched draft would split it.
+ */
+export function changedGenres(draft, initialDraft, currentGenres) {
+  if (draft === initialDraft) return undefined;
+  const next = parseCommaList(draft);
+  const same = next.length === currentGenres.length && next.every((g, i) => g === currentGenres[i]);
+  return same ? undefined : next;
+}
+
 export function formatBookCount(count) {
   return count === 1 ? '1 book' : `${count} books`;
 }
