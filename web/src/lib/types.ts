@@ -165,9 +165,18 @@ export interface SeriesDetail {
   entries: SeriesEntry[];
 }
 
+export interface ReadingGoal {
+  year: string;
+  books?: number;
+  pages?: number;
+  listening_hours?: number;
+}
+
 export interface StatsResponse {
   year: string;
+  goal?: ReadingGoal;
   summary: {
+    listening_seconds_this_year: number;
     total_works: number;
     owned_works: number;
     owned_copies: number;
