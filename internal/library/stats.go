@@ -1,0 +1,195 @@
+package library
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+)
+
+const statsPages = `COALESCE(r.pages_read, (SELECT e.page_count FROM editions e WHERE e.work_id = r.work_id AND e.page_count IS NOT NULL LIMIT 1), 0)`
+
+func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse, error) {
+	if strings.TrimSpace(year) == "" {
+		year = s.now().Format("2006")
+	}
+	resp := &StatsResponse{Year: year, BooksByMonth: make([]MonthBucket, 12), BooksByYear: []YearBucket{}, FormatBreakdown: []LabelCount{}, RatingDistribution: []LabelCount{}, RecentRuns: []RecentRun{}}
+	for i := range resp.BooksByMonth {
+		resp.BooksByMonth[i].Month = fmt.Sprintf("%s-%02d", year, i+1)
+	}
+	for _, load := range []func() error{
+		func() error { return s.statsSummary(ctx, userID, &resp.Summary) },
+		func() error { return s.statsMonthlyFinished(ctx, userID, resp) },
+		func() error { return s.statsMonthlyAdded(ctx, userID, resp) },
+		func() error { return s.statsYearly(ctx, userID, resp) },
+		func() error { return s.statsFormats(ctx, userID, resp) },
+		func() error { return s.statsRatings(ctx, userID, resp) },
+		func() error { return s.statsRecent(ctx, userID, resp) },
+	} {
+		if err := load(); err != nil {
+			return nil, err
+		}
+	}
+	return resp, nil
+}
+
+func (s *Store) statsMonthlyFinished(ctx context.Context, userID string, resp *StatsResponse) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT substr(r.finished_at, 1, 7), COUNT(1), SUM(`+statsPages+`) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' AND substr(r.finished_at, 1, 4) = ? GROUP BY 1`, userID, resp.Year)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var month string
+		var books, pages int
+		if err := rows.Scan(&month, &books, &pages); err != nil {
+			return err
+		}
+		if n, err := strconv.Atoi(strings.TrimPrefix(month, resp.Year+"-")); err == nil && n >= 1 && n <= 12 && len(month) == 7 {
+			resp.BooksByMonth[n-1].Books = books
+			resp.BooksByMonth[n-1].Pages = pages
+			resp.Summary.ReadThisYear += books
+			resp.Summary.PagesThisYear += pages
+		}
+	}
+	return rows.Err()
+}
+func (s *Store) statsMonthlyAdded(ctx context.Context, userID string, resp *StatsResponse) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT substr(date_added, 1, 7), COUNT(1) FROM user_books WHERE user_id = ? AND substr(date_added, 1, 4) = ? GROUP BY 1`, userID, resp.Year)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var month string
+		var added int
+		if err := rows.Scan(&month, &added); err != nil {
+			return err
+		}
+		if n, err := strconv.Atoi(strings.TrimPrefix(month, resp.Year+"-")); err == nil && n >= 1 && n <= 12 && len(month) == 7 {
+			resp.BooksByMonth[n-1].Added = added
+		}
+	}
+	return rows.Err()
+}
+func (s *Store) statsYearly(ctx context.Context, userID string, resp *StatsResponse) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT substr(r.finished_at, 1, 4), COUNT(1), SUM(`+statsPages+`) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' AND length(r.finished_at) >= 4 GROUP BY 1 ORDER BY 1`, userID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var b YearBucket
+		if err := rows.Scan(&b.Year, &b.Books, &b.Pages); err != nil {
+			return err
+		}
+		resp.BooksByYear = append(resp.BooksByYear, b)
+	}
+	return rows.Err()
+}
+func (s *Store) statsFormats(ctx context.Context, userID string, resp *StatsResponse) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT CASE WHEN r.format != '' THEN r.format ELSE 'unknown' END AS fmt, COUNT(1) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' GROUP BY fmt ORDER BY COUNT(1) DESC`, userID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var b LabelCount
+		if err := rows.Scan(&b.Label, &b.Count); err != nil {
+			return err
+		}
+		resp.FormatBreakdown = append(resp.FormatBreakdown, b)
+	}
+	return rows.Err()
+}
+func (s *Store) statsRatings(ctx context.Context, userID string, resp *StatsResponse) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT rating FROM user_books WHERE user_id = ? AND rating IS NOT NULL`, userID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	buckets := make(map[string]int)
+	for rows.Next() {
+		var rating float64
+		if err := rows.Scan(&rating); err != nil {
+			return err
+		}
+		rounded := math.Max(1, math.Min(5, math.Round(rating*2)/2))
+		buckets[strconv.FormatFloat(rounded, 'f', -1, 64)]++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, k := range []string{"1", "1.5", "2", "2.5", "3", "3.5", "4", "4.5", "5"} {
+		resp.RatingDistribution = append(resp.RatingDistribution, LabelCount{Label: k, Count: buckets[k]})
+	}
+	return nil
+}
+func (s *Store) statsRecent(ctx context.Context, userID string, resp *StatsResponse) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT r.id, r.work_id, w.title, w.cover_path, r.format, r.status, r.started_at, r.finished_at, r.pages_read, r.source,
+ COALESCE((SELECT group_concat(name, ', ') FROM (SELECT a.name FROM work_authors wa JOIN authors a ON a.id = wa.author_id WHERE wa.work_id = r.work_id ORDER BY wa.position)), '')
+ FROM read_runs r JOIN works w ON w.id = r.work_id WHERE r.user_id = ? ORDER BY COALESCE(NULLIF(r.finished_at, ''), NULLIF(r.started_at, ''), '0000') DESC, r.created_at DESC LIMIT 15`, userID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rr RecentRun
+		var cover string
+		var pages sql.NullInt64
+		if err := rows.Scan(&rr.RunID, &rr.WorkID, &rr.Title, &cover, &rr.Format, &rr.Status, &rr.StartedAt, &rr.FinishedAt, &pages, &rr.Source, &rr.Authors); err != nil {
+			return err
+		}
+		rr.HasCover = cover != ""
+		if rr.HasCover {
+			rr.CoverURL = "/api/v1/covers/" + rr.WorkID
+		}
+		if pages.Valid {
+			v := int(pages.Int64)
+			rr.PagesRead = &v
+		}
+		resp.RecentRuns = append(resp.RecentRuns, rr)
+	}
+	return rows.Err()
+}
+
+// statsSummary collects visible catalog totals and the caller's scalar metrics.
+func (s *Store) statsSummary(ctx context.Context, userID string, summary *StatsSummary) error {
+	if err := s.visibleCatalogTotals(ctx, userID, summary); err != nil {
+		return err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT work_id), COALESCE(SUM(quantity), 0) FROM copies`).Scan(&summary.OwnedWorks, &summary.OwnedCopies); err != nil {
+		return err
+	}
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(DISTINCT c.work_id) FROM copies c
+		WHERE COALESCE((SELECT ub.status FROM user_books ub WHERE ub.user_id = ? AND ub.work_id = c.work_id), 'none') IN ('none', 'tbr')
+	`, userID).Scan(&summary.OwnedUnread); err != nil {
+		return err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_books WHERE user_id = ? AND status = 'tbr'`, userID).Scan(&summary.TBRCount); err != nil {
+		return err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_books WHERE user_id = ? AND status = 'reading'`, userID).Scan(&summary.ReadingCount); err != nil {
+		return err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_books WHERE user_id = ? AND status = 'read'`, userID).Scan(&summary.ReadWorks); err != nil {
+		return err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM read_runs WHERE user_id = ? AND status = 'finished'`, userID).Scan(&summary.ReadRunsTotal); err != nil {
+		return err
+	}
+
+	var avg sql.NullFloat64
+	if err := s.db.QueryRowContext(ctx, `SELECT AVG(rating) FROM user_books WHERE user_id = ? AND rating IS NOT NULL`, userID).Scan(&avg); err != nil {
+		return err
+	}
+	if avg.Valid {
+		v := math.Round(avg.Float64*100) / 100
+		summary.AverageRating = &v
+	}
+
+	return nil
+}
