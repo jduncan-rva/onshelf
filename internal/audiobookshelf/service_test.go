@@ -482,3 +482,47 @@ func assertPromptWorkerStop(t *testing.T, svc *Service, release chan struct{}) {
 		t.Fatal("svc.Stop() did not cancel in-flight worker request promptly")
 	}
 }
+
+func TestServiceSaveCredentialsRejectsControlChars(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fx := newServiceFixture(t)
+	mock := startMockSnapshotServer(t)
+
+	svc, err := NewService(Config{
+		DB:             fx.conn,
+		Library:        fx.lib,
+		DataDir:        fx.dir,
+		AllowedURLsEnv: mock.srv.URL + "/abs",
+		Now:            fx.now,
+	})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	t.Cleanup(svc.Stop)
+
+	for _, tok := range []string{
+		"tok\rsecret_ctrl",
+		"tok\nsecret_ctrl",
+		"tok\x00secret_ctrl",
+		"tok\x7fsecret_ctrl",
+	} {
+		if _, err := svc.SaveCredentials(ctx, fx.alice.ID, mock.srv.URL+"/abs", tok); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("SaveCredentials(%q) err = %v; want ErrInvalidInput", tok, err)
+		} else if strings.Contains(err.Error(), "secret_ctrl") || strings.Contains(err.Error(), tok) {
+			t.Fatalf("SaveCredentials(%q) leaked token in err: %v", tok, err)
+		}
+	}
+
+	var count int
+	if err := fx.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM audiobookshelf_connections WHERE user_id = ?`, fx.alice.ID).Scan(&count); err != nil {
+		t.Fatalf("count connections: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("expected 0 persisted credentials, got %d", count)
+	}
+	st, err := svc.Status(ctx, fx.alice.ID)
+	if err != nil || st.Linked {
+		t.Fatalf("expected unlinked status, got %+v (err=%v)", st, err)
+	}
+}

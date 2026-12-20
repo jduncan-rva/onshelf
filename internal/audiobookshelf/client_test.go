@@ -188,3 +188,206 @@ func assertSanitizedClientFailures(t *testing.T, client *Client, mode *atomic.In
 		}
 	}
 }
+
+func TestCanonicalizeBasePathEscapingAndIdempotency(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ in, want string }{
+		{"https://abs.example.com/my abs/", "https://abs.example.com/my%20abs"},
+		{"https://abs.example.com/my%20abs", "https://abs.example.com/my%20abs"},
+		{"https://abs.example.com/bücher", "https://abs.example.com/b%C3%BCcher"},
+		{"https://abs.example.com/b%c3%bccher/", "https://abs.example.com/b%C3%BCcher"},
+		{"https://abs.example.com/a%3Fb", "https://abs.example.com/a%3Fb"},
+		{"https://abs.example.com/a%3fb", "https://abs.example.com/a%3Fb"},
+		{"https://abs.example.com/a%23b", "https://abs.example.com/a%23b"},
+		{"https://abs.example.com/a%25b", "https://abs.example.com/a%25b"},
+		{"https://abs.example.com/my abs/caf%C3%A9/a%3Fb%23c%25d/", "https://abs.example.com/my%20abs/caf%C3%A9/a%3Fb%23c%25d"},
+	} {
+		got, err := CanonicalizeBaseURL(tc.in)
+		if err != nil || got != tc.want {
+			t.Fatalf("CanonicalizeBaseURL(%q) = %q, %v; want %q", tc.in, got, err, tc.want)
+		}
+		again, err := CanonicalizeBaseURL(got)
+		if err != nil || again != got {
+			t.Fatalf("CanonicalizeBaseURL not idempotent: %q -> %q (%v)", got, again, err)
+		}
+	}
+
+	for _, raw := range []string{
+		"https://abs.example.com/a%0Ab/secret_path",
+		"https://abs.example.com/a%0Db/secret_path",
+		"https://abs.example.com/a%00b/secret_path",
+		"https://abs.example.com/a%7Fb/secret_path",
+		"https://abs.example.com/a%2Gb/secret_path",
+		"https://abs.example.com/a%/secret_path",
+		"https://abs.example.com/a%2Fb/secret_path",
+		"https://abs.example.com/a%5Cb/secret_path",
+	} {
+		_, err := CanonicalizeBaseURL(raw)
+		if !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("CanonicalizeBaseURL(%q) err = %v; want ErrInvalidInput", raw, err)
+		}
+		if strings.Contains(err.Error(), "secret_path") || strings.Contains(err.Error(), raw) {
+			t.Fatalf("CanonicalizeBaseURL(%q) leaked input in err: %v", raw, err)
+		}
+	}
+}
+
+func TestCanonicalizeRejectionsAndAllowlistPartialError(t *testing.T) {
+	t.Parallel()
+
+	for _, raw := range []string{
+		`https://abs.example.com\secret_val`,
+		`https://abs.example.com/a\b/secret_val`,
+		"https://abs.example.com/a\rb/secret_val",
+		"https://abs.example.com/a\nb/secret_val",
+		"https://abs.example.com/a\x00b/secret_val",
+		"https://abs.example.com/a\x7fb/secret_val",
+		"https://abs.example.com:0",
+		"https://abs.example.com:65536",
+		"https://abs.example.com:abc",
+	} {
+		_, err := CanonicalizeBaseURL(raw)
+		if !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("CanonicalizeBaseURL(%q) err = %v; want ErrInvalidInput", raw, err)
+		}
+		if strings.Contains(err.Error(), raw) || strings.Contains(err.Error(), "secret_val") {
+			t.Fatalf("CanonicalizeBaseURL(%q) leaked input in err: %v", raw, err)
+		}
+	}
+
+	got, err := ParseAllowedURLs("https://abs.example.com/, https://bad.example.com:65536")
+	if err == nil || len(got) != 0 {
+		t.Fatalf("ParseAllowedURLs partial invalid = %v, %v; want empty slice and error", got, err)
+	}
+}
+
+func TestClientEncodedSubpathWirePreservation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const token = "abs_bearer_wire_token"
+
+	var lastReq atomic.Value
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastReq.Store(r.RequestURI + "|" + r.URL.RawQuery)
+		switch r.RequestURI {
+		case "/my%20abs/api/me", "/a%3Fb/api/me":
+			_, _ = w.Write([]byte(`{"id":"usr_1","username":"reader"}`))
+		case "/my%20abs/api/items/..%2Fother":
+			_, _ = w.Write([]byte(`{"id":"../other","mediaType":"book","media":{"metadata":{"title":"Other"}}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	spaceBase := upstream.URL + "/my abs"
+	queryCharBase := upstream.URL + "/a%3Fb"
+	client, err := NewClient([]string{spaceBase, queryCharBase}, nil)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	if _, err := client.FetchMe(ctx, spaceBase, token); err != nil {
+		t.Fatalf("FetchMe space base: %v", err)
+	}
+	if got, _ := lastReq.Load().(string); got != "/my%20abs/api/me|" {
+		t.Fatalf("FetchMe space RequestURI|RawQuery = %q; want %q", got, "/my%20abs/api/me|")
+	}
+
+	if _, err := client.FetchItem(ctx, spaceBase, token, "../other"); err != nil {
+		t.Fatalf("FetchItem space base: %v", err)
+	}
+	if got, _ := lastReq.Load().(string); got != "/my%20abs/api/items/..%2Fother|" {
+		t.Fatalf("FetchItem space RequestURI|RawQuery = %q; want %q", got, "/my%20abs/api/items/..%2Fother|")
+	}
+
+	if _, err := client.FetchMe(ctx, queryCharBase, token); err != nil {
+		t.Fatalf("FetchMe %%3F base: %v", err)
+	}
+	if got, _ := lastReq.Load().(string); got != "/a%3Fb/api/me|" {
+		t.Fatalf("FetchMe %%3F RequestURI|RawQuery = %q; want %q", got, "/a%3Fb/api/me|")
+	}
+}
+
+func TestClientMaxBodyBytesLimit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const token = "abs_secret_cap_token_555"
+	const upstreamSecret = "SECRET99"
+	const validJSON = `{"id":"usr_ok","username":"reader"}`
+	limit := int64(len(validJSON) + len(upstreamSecret) - 1)
+
+	var body atomic.Value
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(body.Load().(string)))
+	}))
+	t.Cleanup(upstream.Close)
+
+	client, err := NewClient([]string{upstream.URL}, nil)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	client.maxBodyBytes = limit
+
+	body.Store(validJSON + upstreamSecret)
+
+	dst := MeResponse{ID: "sentinel_id", Username: "sentinel_user"}
+	err = client.getJSON(ctx, upstream.URL, "/api/me", token, &dst)
+	var upErr *UpstreamError
+	if !errors.As(err, &upErr) || !strings.Contains(upErr.Message, "size limit") {
+		t.Fatalf("expected *UpstreamError with size limit message, got %T %v", err, err)
+	}
+	if dst.ID != "sentinel_id" || dst.Username != "sentinel_user" {
+		t.Fatalf("dst mutated on oversized response: %+v", dst)
+	}
+	if strings.Contains(err.Error(), upstreamSecret) || strings.Contains(err.Error(), token) {
+		t.Fatalf("oversized error leaked upstream body or token: %v", err)
+	}
+
+	atLimit := validJSON + strings.Repeat(" ", int(limit)-len(validJSON))
+	body.Store(atLimit)
+	var okResp MeResponse
+	if err := client.getJSON(ctx, upstream.URL, "/api/me", token, &okResp); err != nil {
+		t.Fatalf("exact-limit JSON failed: %v", err)
+	}
+	if okResp.ID != "usr_ok" || okResp.Username != "reader" {
+		t.Fatalf("exact-limit decoded = %+v", okResp)
+	}
+}
+
+func TestClientTokenControlCharsRejected(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(upstream.Close)
+
+	client, err := NewClient([]string{upstream.URL}, nil)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	for _, tok := range []string{
+		"tok\rsecret_ctrl",
+		"tok\nsecret_ctrl",
+		"tok\x00secret_ctrl",
+		"tok\x7fsecret_ctrl",
+	} {
+		_, err := client.FetchMe(ctx, upstream.URL, tok)
+		if !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("FetchMe(%q) err = %v; want ErrInvalidInput", tok, err)
+		}
+		if strings.Contains(err.Error(), "secret_ctrl") || strings.Contains(err.Error(), tok) {
+			t.Fatalf("FetchMe(%q) leaked token in err: %v", tok, err)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("expected 0 requests reaching upstream, got %d", hits.Load())
+	}
+}

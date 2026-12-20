@@ -90,27 +90,45 @@ func validateHostPort(u *url.URL) error {
 }
 
 func canonicalBasePath(u *url.URL) (string, error) {
-	lowerRaw := strings.ToLower(u.EscapedPath())
+	escaped := u.EscapedPath()
+	lowerRaw := strings.ToLower(escaped)
 	if strings.Contains(lowerRaw, "%2f") || strings.Contains(lowerRaw, "%5c") || strings.Contains(lowerRaw, "%2e") {
 		return "", newSafeError(ErrInvalidInput, "server_url contains invalid encoded path segments")
 	}
-	if u.Path == "" || u.Path == "/" {
+	if escaped == "" || escaped == "/" {
 		return "", nil
 	}
-	if !strings.HasPrefix(u.Path, "/") {
+	if !strings.HasPrefix(escaped, "/") {
 		return "", newSafeError(ErrInvalidInput, "server_url path is invalid")
 	}
-	trimmed := strings.TrimSuffix(strings.TrimPrefix(u.Path, "/"), "/")
+	trimmed := strings.TrimSuffix(strings.TrimPrefix(escaped, "/"), "/")
 	if trimmed == "" {
 		return "", nil
 	}
 	parts := strings.Split(trimmed, "/")
-	for _, part := range parts {
-		if part == "" || part == "." || part == ".." {
-			return "", newSafeError(ErrInvalidInput, "server_url contains invalid path segments")
+	out := make([]string, len(parts))
+	for i, part := range parts {
+		clean, err := canonicalBaseSegment(part)
+		if err != nil {
+			return "", err
 		}
+		out[i] = clean
 	}
-	return "/" + strings.Join(parts, "/"), nil
+	return "/" + strings.Join(out, "/"), nil
+}
+
+func canonicalBaseSegment(part string) (string, error) {
+	decoded, err := url.PathUnescape(part)
+	if err != nil {
+		return "", newSafeError(ErrInvalidInput, "server_url contains invalid encoded path segments")
+	}
+	if decoded == "" || decoded == "." || decoded == ".." {
+		return "", newSafeError(ErrInvalidInput, "server_url contains invalid path segments")
+	}
+	if hasControlOrBackslash(decoded) {
+		return "", newSafeError(ErrInvalidInput, "server_url contains invalid characters")
+	}
+	return url.PathEscape(decoded), nil
 }
 
 // ParseAllowedURLs parses ONSHELF_AUDIOBOOKSHELF_URLS into canonical deduplicated base URLs.
