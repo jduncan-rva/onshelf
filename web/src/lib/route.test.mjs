@@ -82,7 +82,7 @@ test('parseRoute and formatRoute round-trip all settings sections and enforce ad
 test('shelf filters parse, normalize, omit defaults, and round-trip', () => {
   const parsed = parseRoute({
     pathname: '/shelf',
-    search: '?q=Dune&filter=tbr&sort=title&genre=Sci-Fi&author=auth_7'
+    search: '?q=Dune&filter=tbr&sort=title&genre=Sci-Fi&author=auth_7&tag=comfort+read'
   });
   assert.deepEqual(parsed, {
     view: 'shelf',
@@ -91,12 +91,13 @@ test('shelf filters parse, normalize, omit defaults, and round-trip', () => {
       filter: 'tbr',
       sort: 'title',
       genre: 'Sci-Fi',
-      author: 'auth_7'
+      author: 'auth_7',
+      tag: 'comfort read'
     },
     book: null
   });
   const href = formatRoute(parsed);
-  assert.equal(href, '/shelf?q=Dune&filter=tbr&sort=title&genre=Sci-Fi&author=auth_7');
+  assert.equal(href, '/shelf?q=Dune&filter=tbr&sort=title&genre=Sci-Fi&author=auth_7&tag=comfort+read');
   assert.deepEqual(fromHref(href), parsed);
 
   // Every valid filter and sort enum survives round-trip.
@@ -111,7 +112,7 @@ test('shelf filters parse, normalize, omit defaults, and round-trip', () => {
 
   // Default values are omitted from formatted URLs.
   assert.equal(
-    formatRoute({ view: 'shelf', filters: { q: '  ', filter: 'all', sort: 'updated', genre: '', author: '' }, book: null }),
+    formatRoute({ view: 'shelf', filters: { q: '  ', filter: 'all', sort: 'updated', genre: '', author: '', tag: '   ' }, book: null }),
     '/shelf'
   );
   assert.equal(
@@ -121,6 +122,10 @@ test('shelf filters parse, normalize, omit defaults, and round-trip', () => {
   assert.equal(
     formatRoute(parseRoute({ pathname: '/shelf', search: '?filter=up_next' })),
     '/shelf?filter=up_next'
+  );
+  assert.equal(
+    formatRoute(parseRoute({ pathname: '/shelf', search: '?tag=+re-read+' })),
+    '/shelf?tag=re-read'
   );
 });
 
@@ -166,7 +171,7 @@ test('invalid and unknown paths, enum values, trailing slashes, and stray params
   assert.equal(formatRoute(messy), '/shelf');
 
   // Shelf filters on non-shelf views are ignored and not formatted.
-  const onStats = parseRoute({ pathname: '/stats', search: '?filter=tbr&sort=title&author=a1&book=wrk_9' });
+  const onStats = parseRoute({ pathname: '/stats', search: '?filter=tbr&sort=title&author=a1&tag=favorites&book=wrk_9' });
   assert.equal(onStats.view, 'stats');
   assert.deepEqual(onStats.filters, DEFAULT_SHELF_FILTERS);
   assert.equal(onStats.book, 'wrk_9');

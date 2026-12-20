@@ -45,6 +45,7 @@
 
   --shadow-card: 0 1px 2px oklch(0.20 0.015 155 / 0.06), 0 6px 20px oklch(0.20 0.015 155 / 0.05);
   --shadow-drawer: -12px 0 40px oklch(0.18 0.015 155 / 0.14);
+  --mobile-header-h: 3.8125rem;
 }
 
 :root[data-theme="dark"] {
@@ -123,6 +124,26 @@ body {
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   border-color: var(--border);
+}
+
+/* Sticky translucent Shelf toolbar: sits below mobile header, at top on desktop. */
+.shelf-toolbar {
+  top: var(--mobile-header-h);
+  z-index: 20;
+  background-color: color-mix(in oklch, var(--bg) 90%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border-color: var(--border);
+}
+@media (min-width: 768px) {
+  .shelf-toolbar {
+    top: 0;
+  }
+}
+
+.search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
 }
 
 /* Collapsible desktop rail & navigation items (tier 1). */
