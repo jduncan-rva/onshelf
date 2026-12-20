@@ -1,7 +1,7 @@
 <script lang="ts">
   import BookCover from './BookCover.svelte';
   import { api } from '../lib/api';
-  import { statusLabel } from '../lib/format.mjs';
+  import { formatRating, statusLabel } from '../lib/format.mjs';
   import {
     formatReorderAnnouncement,
     moveItem,
@@ -140,14 +140,14 @@
   </p>
   <div class="sr-only" aria-live="polite" role="status">{announcement}</div>
 
-  <ol class="space-y-2" aria-label="Up Next reading queue">
+  <ol class="divide-y border-y" style="border-color: var(--border);" aria-label="Up Next reading queue">
     {#each items as work, i (work.id)}
       <li
         bind:this={rowEls[work.id]}
-        class="flex items-center gap-3 rounded-xl border p-2"
-        style={`background-color: var(--surface); border-color: ${dragId === work.id ? 'var(--pine)' : 'var(--border)'};`}
+        class="flex items-center gap-3 py-2.5 px-1 transition-colors"
+        style={`border-color: var(--border); ${dragId === work.id ? 'background-color: var(--panel-hover); outline: 2px solid var(--pine); outline-offset: -2px; border-radius: 0.5rem;' : ''}`}
       >
-        <span class="font-mono-meta w-8 shrink-0 text-right text-xs font-semibold" style="color: var(--brass-ink);">#{i + 1}</span>
+        <span class="font-mono-meta w-8 shrink-0 text-right text-xs font-semibold tabular-nums" style="color: var(--brass-ink);">#{i + 1}</span>
         <button
           type="button"
           class="flex min-h-[44px] min-w-[44px] shrink-0 cursor-grab items-center justify-center rounded-lg"
@@ -171,13 +171,19 @@
           aria-label={`Open details for ${work.title}`}
         >
           <div class="font-serif-editorial truncate text-sm font-semibold" style="color: var(--ink);">{work.title}</div>
-          <div class="truncate text-xs" style="color: var(--ink-muted);">{work.authors.map((a) => a.name).join(', ') || 'Unknown author'}</div>
-          <div class="mt-0.5 flex flex-wrap gap-1.5">
+          <div class="font-serif-editorial truncate text-xs" style="color: var(--ink-muted);">{work.authors.map((a) => a.name).join(', ') || 'Unknown author'}</div>
+          <div class="mt-0.5 flex flex-wrap items-center gap-1.5">
             {#if work.owned}
               <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold" style="background-color: var(--pine-soft); color: var(--pine-ink);">Owned</span>
             {/if}
             {#if work.user_status !== 'none'}
               <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold" style={statusStyle(work.user_status)}>{statusLabel(work.user_status)}</span>
+            {/if}
+            {#if work.user_rating}
+              <span class="font-mono-meta inline-flex items-center gap-0.5 text-[11px] font-semibold tabular-nums" style="color: var(--brass-ink);" aria-label={`Rated ${formatRating(work.user_rating)} out of 5`}>
+                <svg class="h-3 w-3 shrink-0" style="color: var(--brass);" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M11.48 3.499a.562.562 0 0 1 1.04 0l2.125 5.111a.563.563 0 0 0 .475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 0 0-.182.557l1.285 5.385a.562.562 0 0 1-.84.61l-4.725-2.885a.562.562 0 0 0-.586 0L6.982 20.54a.562.562 0 0 1-.84-.61l1.285-5.386a.562.562 0 0 0-.182-.557l-4.204-3.602a.562.562 0 0 1 .321-.988l5.518-.442a.563.563 0 0 0 .475-.345L11.48 3.5Z" /></svg>
+                {formatRating(work.user_rating)}
+              </span>
             {/if}
           </div>
         </button>

@@ -45,9 +45,11 @@ test('formatReorderAnnouncement', () => {
 
 test('canReorderUpNext requires unfiltered up_next', () => {
   assert.equal(canReorderUpNext({ filter: 'up_next' }), true);
-  assert.equal(canReorderUpNext({ filter: 'up_next', query: '  ' }), true);
+  assert.equal(canReorderUpNext({ filter: 'up_next', query: '  ', tag: '  ' }), true);
   assert.equal(canReorderUpNext({ filter: 'up_next', query: 'x' }), false);
   assert.equal(canReorderUpNext({ filter: 'up_next', authorId: 'a1' }), false);
   assert.equal(canReorderUpNext({ filter: 'up_next', genre: 'Sci-Fi' }), false);
+  assert.equal(canReorderUpNext({ filter: 'up_next', tag: 'favorites' }), false);
+  assert.equal(canReorderUpNext({ filter: 'up_next', tag: '  comfort  ' }), false);
   assert.equal(canReorderUpNext({ filter: 'all' }), false);
 });
