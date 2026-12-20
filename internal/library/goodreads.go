@@ -133,35 +133,43 @@ func planGoodreadsReconciliation(existing []goodreadsExistingRun, snap goodreads
 
 	var plan goodreadsPlan
 	deficit := snap.count - len(existing)
-
 	if snap.dated != nil && !existingKeys[snap.dated.SourceKey] {
-		switch {
-		case deficit > 0:
-			plan.inserts = append(plan.inserts, *snap.dated)
-			existingKeys[snap.dated.SourceKey] = true
-			deficit--
-		case deficit == 0:
-			if target, ok := selectGoodreadsUpdateTarget(existing); ok {
-				plan.updateID = target.id
-				plan.updateTo = snap.dated
-			}
-		}
+		deficit = planGoodreadsDatedRun(&plan, existing, existingKeys, *snap.dated, deficit)
 	}
-
 	if deficit > 0 {
-		for _, u := range snap.undated {
-			if deficit == 0 {
-				break
-			}
-			if existingKeys[u.SourceKey] {
-				continue
-			}
-			plan.inserts = append(plan.inserts, u)
-			existingKeys[u.SourceKey] = true
-			deficit--
-		}
+		plan.inserts = appendUnusedUndatedRuns(plan.inserts, snap.undated, existingKeys, deficit)
 	}
 	return plan
+}
+
+func planGoodreadsDatedRun(plan *goodreadsPlan, existing []goodreadsExistingRun, existingKeys map[string]bool, dated ReadRunInput, deficit int) int {
+	if deficit > 0 {
+		plan.inserts = append(plan.inserts, dated)
+		existingKeys[dated.SourceKey] = true
+		return deficit - 1
+	}
+	if deficit == 0 {
+		if target, ok := selectGoodreadsUpdateTarget(existing); ok {
+			plan.updateID = target.id
+			plan.updateTo = &dated
+		}
+	}
+	return deficit
+}
+
+func appendUnusedUndatedRuns(dst, undated []ReadRunInput, existingKeys map[string]bool, deficit int) []ReadRunInput {
+	for _, u := range undated {
+		if deficit == 0 {
+			break
+		}
+		if existingKeys[u.SourceKey] {
+			continue
+		}
+		dst = append(dst, u)
+		existingKeys[u.SourceKey] = true
+		deficit--
+	}
+	return dst
 }
 
 // selectGoodreadsUpdateTarget picks the run to update in place when count is unchanged
