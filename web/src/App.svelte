@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import BrandMark from './components/BrandMark.svelte';
   import AuthScreen from './components/AuthScreen.svelte';
   import ShelfView from './components/ShelfView.svelte';
@@ -10,24 +11,59 @@
   import SettingsView from './components/SettingsView.svelte';
   import BookDetailDrawer from './components/BookDetailDrawer.svelte';
   import AddBookModal from './components/AddBookModal.svelte';
-  import { api } from './lib/api';
+  import { api, onUnauthorized } from './lib/api';
+  import {
+    BOOTSTRAP_TIMEOUT_MS,
+    FOCUS_REFRESH_MS,
+    ONLINE_REFRESH_MS,
+    adoptUser,
+    bootstrap,
+    createSnapshotStore,
+    offlineStorageChanged,
+    refreshSnapshot,
+    settleLogout,
+    signOut,
+    snapshotStale
+  } from './lib/offline.mjs';
   import { ssoErrorFromSearch } from './lib/sso.mjs';
-  import type { User } from './lib/types';
+  import type { OfflineSnapshot, ShellStatus, User } from './lib/types';
 
   type Tab = 'shelf' | 'scan' | 'series' | 'authors' | 'stats' | 'import' | 'settings';
+  type AuthStatus = { needs_setup: boolean; authenticated: boolean; user: User | null; sso_enabled: boolean; sso_label: string };
 
-  let ready = $state(false);
+  interface Props {
+    shell: Promise<ShellStatus>;
+  }
+  let { shell }: Props = $props();
+
+  const PENDING_NOTICE = 'Signed out on this device. The server sign-out is pending and will finish once OnShelf is reachable.';
+  const store = createSnapshotStore({ storage: localStorage });
+
+  // loading → online (fresh server session) | offline (read-only cached check) | signed_out
+  let mode = $state<'loading' | 'online' | 'offline' | 'signed_out'>('loading');
+  let authNotice = $state('');
+  let retryable = $state(false);
+  let initializing = false;
   let needsSetup = $state(false);
   let ssoEnabled = $state(false);
   let ssoLabel = $state('');
   let ssoError = $state('');
   let user = $state<User | null>(null);
+  let snapshot = $state.raw<OfflineSnapshot | null>(null);
+  let syncBusy = $state(false);
+  let syncError = $state('');
+  let syncAgain = false;
+  let shellStatus = $state<ShellStatus>({ state: 'pending', detail: '' });
   let tab = $state<Tab>('shelf');
   let selectedWorkId = $state<string | null>(null);
   let filterAuthorId = $state('');
   let addOpen = $state(false);
   let mobileMenuOpen = $state(false);
   let refreshTick = $state(0);
+
+  $effect(() => {
+    void shell.then((s) => { shellStatus = s; });
+  });
 
   function initialTheme(): 'light' | 'dark' {
     if (typeof localStorage !== 'undefined') {
@@ -57,41 +93,162 @@
 
   function bump() {
     refreshTick += 1;
+    void syncSnapshot();
+  }
+
+  const timeout = () => AbortSignal.timeout(BOOTSTRAP_TIMEOUT_MS);
+  const postLogout = () => api('/api/v1/auth/logout', { method: 'POST', signal: timeout() });
+
+  function signedOut(notice: string, canRetry: boolean) {
+    user = null;
+    snapshot = store.current();
+    mode = 'signed_out';
+    tab = 'shelf';
+    authNotice = notice;
+    retryable = canRetry;
   }
 
   async function init() {
+    if (initializing) return;
+    initializing = true;
     const code = ssoErrorFromSearch(window.location.search);
     if (code) {
       const url = new URL(window.location.href);
       url.searchParams.delete('sso_error');
       window.history.replaceState(window.history.state, '', url);
+      ssoError = code;
     }
-    ssoError = code;
     try {
-      const st = await api<{
-        needs_setup: boolean;
-        authenticated: boolean;
-        user: User | null;
-        sso_enabled: boolean;
-        sso_label: string;
-      }>('/api/v1/auth/status');
-      needsSetup = st.needs_setup;
-      ssoEnabled = st.sso_enabled;
-      ssoLabel = st.sso_label;
-      user = st.authenticated ? st.user : null;
+      const r = await bootstrap({
+        store,
+        storage: localStorage,
+        postLogout,
+        fetchStatus: () => api<AuthStatus>('/api/v1/auth/status', { signal: timeout() })
+      });
+      if (r.status) {
+        needsSetup = r.status.needs_setup;
+        ssoEnabled = r.status.sso_enabled;
+        ssoLabel = r.status.sso_label;
+      }
+      if (r.mode === 'online') {
+        user = r.status.user;
+        snapshot = store.current();
+        mode = 'online';
+        authNotice = '';
+        retryable = false;
+        void syncSnapshot();
+      } else if (r.mode === 'offline') {
+        user = null;
+        snapshot = r.snapshot;
+        mode = 'offline';
+      } else if (r.mode === 'unavailable') {
+        signedOut("Can't reach OnShelf, and no offline library is saved on this device. Sign in online first to enable offline checks.", true);
+      } else {
+        const ended = mode === 'online' || mode === 'offline';
+        signedOut(r.pending ? PENDING_NOTICE : ended ? 'Your session has ended. Sign in again.' : '', Boolean(r.pending));
+      }
+    } catch (err) {
+      signedOut(err instanceof Error ? err.message : 'Could not check your session.', true);
     } finally {
-      ready = true;
+      initializing = false;
     }
   }
 
+  async function syncSnapshot() {
+    if (mode !== 'online' || !user) return;
+    if (syncBusy) {
+      syncAgain = true;
+      return;
+    }
+    syncBusy = true;
+    try {
+      const r = await refreshSnapshot(store, () => api<OfflineSnapshot>('/api/v1/offline-snapshot'), user.id);
+      if (r === 'saved') syncError = '';
+    } catch (err) {
+      syncError = err instanceof Error ? err.message : 'Offline sync failed';
+    } finally {
+      snapshot = store.current();
+      syncBusy = false;
+      if (syncAgain) {
+        syncAgain = false;
+        void syncSnapshot();
+      }
+    }
+  }
+
+  function wake() {
+    if (document.visibilityState !== 'visible') return;
+    if (mode === 'online' && snapshotStale(snapshot, Date.now(), FOCUS_REFRESH_MS)) void syncSnapshot();
+    else if (mode === 'offline' || retryable) void init();
+  }
+
+  function onStorage(e: StorageEvent) {
+    if (!offlineStorageChanged(e)) return;
+    store.forget();
+    const mine = mode === 'online' ? user?.id : mode === 'offline' ? snapshot?.user_id : undefined;
+    snapshot = store.current();
+    if (mine && snapshot?.user_id !== mine) void init();
+  }
+
   $effect(() => {
-    void init();
+    onUnauthorized(() => {
+      store.clear();
+      if (mode === 'online') signedOut('Your session has ended. Sign in again.', false);
+    });
+    const tick = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (mode === 'online' && snapshotStale(snapshot, Date.now(), ONLINE_REFRESH_MS)) void syncSnapshot();
+      else if (mode === 'offline' || retryable) void init();
+    }, 60_000);
+    window.addEventListener('online', wake);
+    window.addEventListener('focus', wake);
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('storage', onStorage);
+    untrack(() => void init());
+    return () => {
+      onUnauthorized(null);
+      clearInterval(tick);
+      window.removeEventListener('online', wake);
+      window.removeEventListener('focus', wake);
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('storage', onStorage);
+    };
+  });
+
+  // Purge exactly at session expiry; offline access ends with it.
+  $effect(() => {
+    if (!snapshot) return;
+    const t = setTimeout(() => {
+      snapshot = store.current();
+      if (mode === 'offline' && !snapshot) {
+        signedOut('Offline access ended because your saved session expired. Sign in once you are online.', true);
+      }
+    }, Math.min(Math.max(0, snapshot.session_expires_at - Date.now()), 2 ** 31 - 1));
+    return () => clearTimeout(t);
   });
 
   async function logout() {
-    await api('/api/v1/auth/logout', { method: 'POST' });
-    user = null;
-    tab = 'shelf';
+    const done = signOut({ store, storage: localStorage, postLogout });
+    signedOut('Signing out…', false);
+    const r = await done;
+    signedOut(r.pending ? PENDING_NOTICE : '', r.pending);
+  }
+
+  async function settlePendingLogout() {
+    const r = await settleLogout({ storage: localStorage, postLogout });
+    if (!r.pending && authNotice === PENDING_NOTICE) signedOut('', false);
+    return !r.pending;
+  }
+
+  function signedIn(u: User) {
+    adoptUser(store, u.id);
+    user = u;
+    needsSetup = false;
+    mode = 'online';
+    authNotice = '';
+    retryable = false;
+    snapshot = store.current();
+    bump();
   }
 
   function navigate(next: Tab) {
@@ -110,9 +267,34 @@
   ];
 </script>
 
-{#if !ready}
+{#if mode === 'loading'}
   <div class="canvas-bg flex min-h-screen items-center justify-center">
     <BrandMark size={48} />
+  </div>
+{:else if mode === 'offline' && snapshot}
+  <div class="canvas-bg min-h-screen">
+    <header class="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:px-8" style="background-color: var(--panel); border-color: var(--border);">
+      <div class="flex items-center gap-2.5">
+        <BrandMark size={30} />
+        <div role="status">
+          <div class="text-sm font-semibold" style="color: var(--ink);">Offline · read-only</div>
+          <div class="font-mono-meta text-[11px] tabular-nums" style="color: var(--ink-muted);">
+            Library saved {new Date(snapshot.synced_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })} · not a live session
+          </div>
+        </div>
+      </div>
+      <div class="flex gap-2">
+        <button type="button" onclick={() => void init()} class="btn-secondary min-h-11 rounded-lg px-3.5 text-xs font-semibold">
+          Retry connection
+        </button>
+        <button type="button" onclick={logout} class="btn-secondary min-h-11 rounded-lg px-3.5 text-xs font-medium" style="color: var(--danger);">
+          Sign out
+        </button>
+      </div>
+    </header>
+    <main class="mx-auto w-full max-w-7xl p-5 sm:p-8">
+      <ScanView {snapshot} cachedOnly onSelectWork={() => {}} onLibraryChanged={() => {}} />
+    </main>
   </div>
 {:else if !user}
   <AuthScreen
@@ -120,11 +302,10 @@
     {ssoEnabled}
     {ssoLabel}
     {ssoError}
-    onSuccess={(u) => {
-      user = u;
-      needsSetup = false;
-      bump();
-    }}
+    notice={authNotice}
+    onRetry={retryable ? () => void init() : null}
+    beforeSignIn={settlePendingLogout}
+    onSuccess={signedIn}
   />
 {:else}
   <div class="canvas-bg flex min-h-screen">
@@ -225,6 +406,7 @@
           />
         {:else if tab === 'scan'}
           <ScanView
+            {snapshot}
             onSelectWork={(id) => { selectedWorkId = id; }}
             onLibraryChanged={bump}
           />
@@ -249,7 +431,17 @@
         {:else if tab === 'import'}
           <ImportView onImported={bump} />
         {:else if tab === 'settings'}
-          <SettingsView {user} {theme} onToggleTheme={toggleTheme} onLogout={logout} />
+          <SettingsView
+            {user}
+            {theme}
+            {shellStatus}
+            {snapshot}
+            {syncBusy}
+            {syncError}
+            onSync={() => void syncSnapshot()}
+            onToggleTheme={toggleTheme}
+            onLogout={logout}
+          />
         {/if}
       </main>
     </div>

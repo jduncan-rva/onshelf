@@ -219,3 +219,35 @@ export interface AudiobookshelfStatus {
   last_sync_at: string | null;
   last_error: string;
 }
+
+export interface OfflineWork {
+  id: string;
+  title: string;
+  authors: AuthorRef[];
+  series: SeriesRef[];
+  owned_copies: number;
+  user_status: 'none' | 'tbr' | 'reading' | 'read' | 'dnf';
+  isbn10s: string[];
+  isbn13s: string[];
+  verdict: CheckResult['verdict'];
+  headline: string;
+}
+
+/** GET /api/v1/offline-snapshot; times are Unix milliseconds. */
+export interface OfflineSnapshot {
+  user_id: string;
+  session_expires_at: number;
+  synced_at: number;
+  works: OfflineWork[];
+}
+
+export interface OfflineMatch {
+  query: string;
+  kind: 'isbn' | 'text';
+  matches: OfflineWork[];
+}
+
+export interface ShellStatus {
+  state: 'pending' | 'ready' | 'disabled' | 'unsupported' | 'failed';
+  detail: string;
+}
