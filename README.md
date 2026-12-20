@@ -15,7 +15,7 @@ One static zero-CGO Go binary serves the JSON REST API, embedded Svelte 5 PWA, S
 - **Idempotent StoryGraph CSV Import:** Exact StoryGraph export headers, multi-range `Dates Read` split into separate `read_runs`, quarter-star ratings preserved, safe re-imports without duplicate copies or runs.
 - **Metadata & Cover Cache:** Open Library → Google Books → optional Hardcover (`read:catalog`) enrichment queue, local cover image caching, and manual field overrides.
 - **Quiet, Attractive Visual Views:** Cover Wall (including **Owned & Unread** physical TBR), Series gap strips (with decimal positions like `0.5` / `2.5`), Author directory, and Time-Series charts (zero gamification, zero social noise).
-- **REST + OpenAPI 3.1, MCP & CLI:** Full API under `/api/v1/` with revocable Bearer API keys (`onshelf_...`), embedded spec at `/api/v1/openapi.yaml`, a built-in MCP server at `/api/v1/mcp` for AI agents (six user-scoped tools), and `onshelf` CLI subcommands (`serve`, `check`, `import storygraph`, `user create`, `version`).
+- **REST + OpenAPI 3.1, MCP & CLI:** Full API under `/api/v1/` with revocable Bearer API keys (`onshelf_...`), embedded spec at `/api/v1/openapi.yaml`, a built-in MCP server at `/api/v1/mcp` for AI agents (ten user-scoped tools), and `onshelf` CLI subcommands (`serve`, `check`, `import storygraph`, `user create`, `version`).
 - **Dual-theme Editorial Brand:** **Bookcloth Pine** & **Gilded Brass** on **Rag Paper** (Light) / **Midnight Cloth** (Dark), bundled variable fonts (`Figtree`, `Literata`, `JetBrains Mono`) — zero external font CDNs.
 
 ## Quickstart
@@ -162,7 +162,7 @@ Gemini CLI (`~/.gemini/settings.json`; Gemini uses `httpUrl` for Streamable HTTP
 
 Or add it from the command line with `gemini mcp add --transport http onshelf https://onshelf.example.com/api/v1/mcp --header "Authorization: Bearer onshelf_your_key_here"`.
 
-Smoke test with `curl` (lists the six tools; a `200` JSON-RPC response confirms the key and endpoint work):
+Smoke test with `curl` (lists the ten tools; a `200` JSON-RPC response confirms the key and endpoint work):
 
 ```bash
 curl -sS -X POST https://onshelf.example.com/api/v1/mcp \
@@ -177,11 +177,17 @@ The server is stateless: only `POST` is served (`GET`/`DELETE` return `405` afte
 | Tool | Arguments | Behavior |
 | --- | --- | --- |
 | `check_book` | `q` (required): ISBN-10/13 or title/author text | Bookstore verdict (owned / read / TBR) with matched work, your reading state, and compact household read/unread summaries — same lookup as `GET /api/v1/check`. |
-| `search_library` | optional `q`, `filter` (`all`, `owned`, `owned_unread`, `tbr`, `reading`, `read`, `dnf`), `author_id`, `series_id`, `tag`, `sort` (`updated`, `title`, `year`, `author`, `rating`, `finished`), `limit` (default 200, max 500), `offset` | Returns `{works, total}` like `GET /api/v1/works`. |
+| `search_library` | optional `q`, `filter` (`all`, `owned`, `owned_unread`, `tbr`, `reading`, `read`, `dnf`, `up_next`), `author_id`, `series_id`, `tag`, `sort` (`updated`, `title`, `year`, `author`, `rating`, `finished`, `up_next`), `limit` (default 200, max 500), `offset` | Returns `{works, total}` like `GET /api/v1/works`. |
 | `get_work` | `work_id` (required) | Editions, household copies, and **your** reading state and read runs. Other members' activity is omitted. |
 | `set_reading_status` | `work_id`, `status` (`tbr`, `reading`, `read`, `dnf`) required; optional `rating` (0.25–5 in quarter steps), `review`, `private_notes` | Creates or updates your personal entry for an existing work; omitted optional fields keep their current values. |
 | `mark_copy_owned` | `work_id` (required); optional `edition_id`, `format` (default `paperback`), `quantity` (default 1), `lent_to`, `notes`, `acquired_at` | Adds a household copy owned by you. Additive: each call adds another copy record. |
 | `log_read_run` | `work_id` (required); optional `status` (`reading`, `finished`, `dnf`; default `finished`), `edition_id`, `format`, `started_at`, `finished_at`, `pages_read`, `duration_seconds` | Logs one of your read-throughs; `finished` also sets your status to `read`, `reading` sets it to `reading`. |
+| `get_up_next` | none | Returns your complete ordered queue. |
+| `add_to_up_next` | `work_id`, optional one-based `position` | Append or move a visible work. |
+| `remove_from_up_next` | `work_id` | Remove a queued work. |
+| `reorder_up_next` | `work_ids` (every queued ID exactly once) | Replace queue order. |
+
+Up Next is personal, supports both owned and unowned visible works, and automatically removes a work when you start, finish, or abandon it. Queue tools return `{works, total}`. REST equivalents are GET and POST `/api/v1/up-next`, PUT `/api/v1/up-next/order`, and DELETE `/api/v1/up-next/{work_id}` (204). The `up_next` library filter defaults to queue order; summaries and details expose only the caller's `up_next_position`.
 
 Status, copy, and run tools only act on existing work IDs (from `check_book` or `search_library`); they never import new catalog works. Invalid arguments, unknown work IDs, and library failures come back as MCP tool errors (`isError: true`); unknown tools are JSON-RPC errors. No tool accepts a user ID, so a key can never read or change another member's notes, reviews, ratings, or runs.
 
