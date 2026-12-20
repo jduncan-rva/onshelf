@@ -67,7 +67,7 @@ func (s *Store) matchOrCreateWorkTx(ctx context.Context, tx *sql.Tx, in CreateWo
 		}
 	}
 
-	if err := s.attachSeriesTx(ctx, tx, workID, in); err != nil {
+	if err := s.attachSeriesTx(ctx, tx, workID, in.SeriesName, in.SeriesPosition); err != nil {
 		return "", "", false, err
 	}
 
@@ -86,32 +86,6 @@ func (s *Store) matchOrCreateWorkTx(ctx context.Context, tx *sql.Tx, in CreateWo
 	return workID, editionID, match.workID == "", nil
 }
 
-func (s *Store) attachSeriesTx(ctx context.Context, tx *sql.Tx, workID string, in CreateWorkInput) error {
-	if strings.TrimSpace(in.SeriesName) != "" {
-		sid, err := s.upsertSeriesTx(ctx, tx, in.SeriesName)
-		if err != nil {
-			return err
-		}
-		if sid != "" {
-			var pos sql.NullFloat64
-			if in.SeriesPosition != nil {
-				pos = sql.NullFloat64{Float64: *in.SeriesPosition, Valid: true}
-			}
-			_, err = tx.ExecContext(ctx, `
-				INSERT INTO work_series (work_id, series_id, position, position_label)
-				VALUES (?, ?, ?, ?)
-				ON CONFLICT(work_id, series_id) DO UPDATE SET
-					position = COALESCE(excluded.position, work_series.position),
-					position_label = CASE WHEN excluded.position_label != '' THEN excluded.position_label ELSE work_series.position_label END
-			`, workID, sid, pos, formatPositionLabel(in.SeriesPosition))
-			if err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 func (s *Store) insertWorkTx(ctx context.Context, tx *sql.Tx, workID, title, primaryAuthor string, in CreateWorkInput, enrichStatus string, now int64) error {
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO works (
@@ -126,23 +100,7 @@ func (s *Store) insertWorkTx(ctx context.Context, tx *sql.Tx, workID, title, pri
 		return fmt.Errorf("insert work: %w", err)
 	}
 
-	for idx, aName := range in.Authors {
-		aid, err := s.upsertAuthorTx(ctx, tx, aName)
-		if err != nil {
-			return err
-		}
-		if aid == "" {
-			continue
-		}
-		_, err = tx.ExecContext(ctx, `
-			INSERT OR IGNORE INTO work_authors (work_id, author_id, role, position)
-			VALUES (?, ?, 'author', ?)
-		`, workID, aid, idx)
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.replaceAuthorsTx(ctx, tx, workID, in.Authors)
 }
 
 // AudiobookRunInput represents the current listening snapshot for a stable source key.
