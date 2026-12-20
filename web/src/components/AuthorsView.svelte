@@ -45,7 +45,7 @@
       <h1 class="font-serif-editorial text-3xl font-semibold tracking-tight" style="color: var(--ink);">Authors</h1>
       <p class="mt-1 text-sm" style="color: var(--ink-muted);"><span class="font-mono-meta">{authors.length}</span> authors across your library</p>
     </div>
-    <input type="search" bind:value={q} placeholder="Filter authors…" class="input-field w-64 px-3 py-2 text-sm" />
+    <input type="search" aria-label="Filter authors" bind:value={q} placeholder="Filter authors…" class="input-field w-64 px-3 py-2 text-sm" />
   </header>
 
   {#if loadError}

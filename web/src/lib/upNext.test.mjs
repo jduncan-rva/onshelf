@@ -1,0 +1,55 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  moveItem, moveWorkByDelta, removeWorkFromQueue, reorderWorkIds,
+  formatUpNextBadge, formatReorderAnnouncement, canReorderUpNext
+} from './upNext.mjs';
+
+const q = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+
+test('moveItem moves forward and backward without mutating', () => {
+  assert.deepEqual(moveItem([1, 2, 3], 0, 2), [2, 3, 1]);
+  assert.deepEqual(moveItem([1, 2, 3], 2, 0), [3, 1, 2]);
+  const src = [1, 2, 3];
+  moveItem(src, 0, 1);
+  assert.deepEqual(src, [1, 2, 3]);
+});
+
+test('moveItem ignores out-of-range indexes', () => {
+  assert.deepEqual(moveItem([1, 2], 0, 5), [1, 2]);
+  assert.deepEqual(moveItem([1, 2], -1, 0), [1, 2]);
+});
+
+test('moveWorkByDelta moves and clamps at bounds', () => {
+  assert.deepEqual(reorderWorkIds(moveWorkByDelta(q, 'b', 1)), ['a', 'c', 'b']);
+  assert.deepEqual(reorderWorkIds(moveWorkByDelta(q, 'b', -1)), ['b', 'a', 'c']);
+  assert.deepEqual(reorderWorkIds(moveWorkByDelta(q, 'a', -1)), ['a', 'b', 'c']);
+  assert.deepEqual(reorderWorkIds(moveWorkByDelta(q, 'c', 1)), ['a', 'b', 'c']);
+  assert.deepEqual(reorderWorkIds(moveWorkByDelta(q, 'zzz', 1)), ['a', 'b', 'c']);
+});
+
+test('removeWorkFromQueue drops only the target', () => {
+  assert.deepEqual(reorderWorkIds(removeWorkFromQueue(q, 'b')), ['a', 'c']);
+  assert.deepEqual(reorderWorkIds(removeWorkFromQueue(q, 'x')), ['a', 'b', 'c']);
+});
+
+test('formatUpNextBadge', () => {
+  assert.equal(formatUpNextBadge(3), 'Up Next #3');
+  assert.equal(formatUpNextBadge(undefined), '');
+  assert.equal(formatUpNextBadge(0), '');
+});
+
+test('formatReorderAnnouncement', () => {
+  assert.equal(formatReorderAnnouncement('Dune', 2, 5), 'Dune moved to position 2 of 5');
+});
+
+test('canReorderUpNext requires unfiltered up_next', () => {
+  assert.equal(canReorderUpNext({ filter: 'up_next' }), true);
+  assert.equal(canReorderUpNext({ filter: 'up_next', query: '  ', tag: '  ' }), true);
+  assert.equal(canReorderUpNext({ filter: 'up_next', query: 'x' }), false);
+  assert.equal(canReorderUpNext({ filter: 'up_next', authorId: 'a1' }), false);
+  assert.equal(canReorderUpNext({ filter: 'up_next', genre: 'Sci-Fi' }), false);
+  assert.equal(canReorderUpNext({ filter: 'up_next', tag: 'favorites' }), false);
+  assert.equal(canReorderUpNext({ filter: 'up_next', tag: '  comfort  ' }), false);
+  assert.equal(canReorderUpNext({ filter: 'all' }), false);
+});

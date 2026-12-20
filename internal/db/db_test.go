@@ -219,3 +219,80 @@ func TestMigration004MovesTagsOutOfSharedFTS(t *testing.T) {
 		t.Fatalf("tag rows after user cascade = %d, want 0", n)
 	}
 }
+
+func TestMigration005UpNext(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "pre005.db")
+	raw, err := sql.Open("sqlite", sqliteDSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = raw.Close() })
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations(name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := migrationsFS.ReadDir("migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "005_up_next.sql" {
+			continue
+		}
+		script, err := migrationsFS.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := applyMigration(ctx, raw, name, script); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := raw.Exec(`
+ INSERT INTO users(id,email,display_name,password_hash,role,created_at,updated_at) VALUES ('u','u@example.test','U','hash','admin',1,1);
+ INSERT INTO works(id,title,sort_title,normalized_key,created_at,updated_at) VALUES ('a','A','a','a',1,1),('b','B','b','b',1,1);
+ `); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if _, err := conn.Exec(`INSERT INTO user_up_next VALUES ('u','a',1,1),('u','b',2,1)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		`UPDATE user_up_next SET position=0 WHERE work_id='a'`,
+		`UPDATE user_up_next SET position=2 WHERE work_id='a'`,
+		`INSERT INTO user_up_next VALUES ('u','a',3,1)`,
+		`INSERT INTO user_up_next VALUES ('missing','a',1,1)`,
+	} {
+		if _, err := conn.Exec(query); err == nil {
+			t.Fatalf("constraint accepted %s", query)
+		}
+	}
+
+	for i, query := range []string{`DELETE FROM works WHERE id='a'`, `DELETE FROM users WHERE id='u'`} {
+		if _, err := conn.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		if err := conn.QueryRow(`SELECT COUNT(*) FROM user_up_next`).Scan(&count); err != nil || count != 1-i {
+			t.Fatalf("cascade after %s: count=%d err=%v", query, count, err)
+		}
+	}
+	rows, err := conn.Query(`PRAGMA foreign_key_check`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if rows.Next() || rows.Err() != nil {
+		t.Fatalf("foreign key violation: %v", rows.Err())
+	}
+}

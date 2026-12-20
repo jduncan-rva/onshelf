@@ -69,14 +69,14 @@
       : []
   );
   let lengthRows = $derived(
-    stats ? lengthDistributionRows(stats.length_distribution[lengthScope]) : []
+    current ? lengthDistributionRows(current.length_distribution[lengthScope]) : []
   );
   let lengthEmpty = $derived(lengthRows.every((r) => r.count === 0));
   let labelLists = $derived(
-    stats
+    current
       ? [
-          { title: 'Genres', noun: 'genres', rows: labelCountRows(stats.genre_breakdown[labelScope]) },
-          { title: 'Your tags', noun: 'tags', rows: labelCountRows(stats.tag_breakdown[labelScope]) }
+          { id: 'genres-list-heading', title: 'Genres', noun: 'genres', rows: labelCountRows(current.genre_breakdown[labelScope]) },
+          { id: 'tags-list-heading', title: 'Your tags', noun: 'tags', rows: labelCountRows(current.tag_breakdown[labelScope]) }
         ]
       : []
   );
@@ -299,87 +299,99 @@
       </div>
     </section>
 
-    <!-- Book lengths (finished reads with a known page count) -->
-    <section class="border-t pt-5" style="border-color: var(--border);">
+    <!-- Book lengths (completed runs by page count; flat tier 0 canvas) -->
+    <section aria-labelledby="book-lengths-heading" class="border-t pt-5" style="border-color: var(--border);">
       <div class="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div class="max-w-prose">
-          <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Book lengths</h2>
+          <h2 id="book-lengths-heading" class="text-lg font-semibold tracking-tight" style="color: var(--ink);">Book lengths</h2>
           <p class="mt-1 text-xs" style="color: var(--ink-muted);">
-            Finished reads by page count. "Unknown length" means no page count is recorded.
+            Completed runs (including rereads) grouped by page count. Uses the linked edition, then recorded run pages, then another edition of the same book; otherwise shown as unknown length.
           </p>
         </div>
-        <div class="flex rounded-lg border p-0.5" style="border-color: var(--border); background-color: var(--panel);">
+        <div
+          role="group"
+          aria-label="Book lengths time range"
+          class="inline-flex rounded-lg border p-0.5"
+          style="border-color: var(--border); background-color: var(--panel);"
+        >
           {#each [['year', stats.year], ['all_time', 'All time']] as [key, label]}
             <button
               type="button"
+              aria-pressed={lengthScope === key}
               onclick={() => { lengthScope = key as 'year' | 'all_time'; }}
-              class="touch-target rounded-md px-2.5 py-1 text-xs font-medium"
+              class="touch-target min-h-11 min-w-11 rounded-md px-3 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pine)]"
               style={lengthScope === key ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
             >{label}</button>
           {/each}
         </div>
       </div>
       {#if lengthEmpty}
-        <p class="text-xs" style="color: var(--ink-faint);">No finished reads {lengthScope === 'year' ? `in ${stats.year}` : 'yet'} to measure.</p>
+        <p class="text-sm" style="color: var(--ink-muted);">No finished reads {lengthScope === 'year' ? `in ${stats.year}` : 'yet'}.</p>
       {:else}
-        <div class="space-y-2">
+        <ul class="space-y-3" aria-label="Completed runs by book length">
           {#each lengthRows as row}
-            <div class="font-mono-meta grid grid-cols-[7.5rem_1fr_auto] items-center gap-3 text-xs">
-              <span style="color: var(--ink-muted);">{row.label}</span>
-              <div class="h-2.5 rounded-full" style="background-color: var(--panel);">
+            <li class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 sm:grid-cols-[12.5rem_1fr_auto]">
+              <span class="text-xs font-medium" style="color: var(--ink-body);">{row.label}</span>
+              <span class="font-mono-meta text-right text-xs tabular-nums sm:order-3" style="color: var(--ink);">{formatBookCount(row.count)}</span>
+              <div class="col-span-2 h-2.5 overflow-hidden rounded-full sm:col-span-1 sm:order-2" style="background-color: var(--panel);" aria-hidden="true">
                 <div
-                  class="h-full rounded-full transition-all duration-200"
+                  class="h-full rounded-full transition-[width] duration-150 motion-reduce:transition-none"
                   style="width: {row.pct}%; background-color: var(--pine);"
                 ></div>
               </div>
-              <span class="text-right tabular-nums" style="color: var(--ink);">{formatBookCount(row.count)}</span>
-            </div>
+            </li>
           {/each}
-        </div>
+        </ul>
       {/if}
     </section>
 
-    <!-- Genres & tags (finished reads; tags are private to the caller) -->
-    <section class="border-t pt-5" style="border-color: var(--border);">
+    <!-- Genres & tags (finished runs; tags are private to the caller; flat tier 0 canvas) -->
+    <section aria-labelledby="genres-tags-heading" class="border-t pt-5" style="border-color: var(--border);">
       <div class="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div class="max-w-prose">
-          <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Genres &amp; tags</h2>
+          <h2 id="genres-tags-heading" class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Genres &amp; tags</h2>
           <p class="mt-1 text-xs" style="color: var(--ink-muted);">
-            Counts finished reads. Tags are private to you and use each book's current tags.
+            Counts finished runs (including rereads) using each book's current catalog genres and your own current private tags. Unlabeled runs do not appear.
           </p>
         </div>
-        <div class="flex rounded-lg border p-0.5" style="border-color: var(--border); background-color: var(--panel);">
+        <div
+          role="group"
+          aria-label="Genres and tags time range"
+          class="inline-flex rounded-lg border p-0.5"
+          style="border-color: var(--border); background-color: var(--panel);"
+        >
           {#each [['year', stats.year], ['all_time', 'All time']] as [key, label]}
             <button
               type="button"
+              aria-pressed={labelScope === key}
               onclick={() => { labelScope = key as 'year' | 'all_time'; }}
-              class="touch-target rounded-md px-2.5 py-1 text-xs font-medium"
+              class="touch-target min-h-11 min-w-11 rounded-md px-3 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pine)]"
               style={labelScope === key ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
             >{label}</button>
           {/each}
         </div>
       </div>
       <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
-        {#each labelLists as list}
+        {#each labelLists as list (list.id)}
           <div>
-            <h3 class="mb-2.5 text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">{list.title}</h3>
+            <h3 id={list.id} class="mb-2.5 text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">{list.title}</h3>
             {#if list.rows.length === 0}
-              <p class="text-xs" style="color: var(--ink-faint);">No {list.noun} on finished reads {labelScope === 'year' ? `in ${stats.year}` : 'yet'}.</p>
+              <p class="text-sm" style="color: var(--ink-muted);">No {list.noun} on finished runs {labelScope === 'year' ? `in ${stats.year}` : 'yet'}.</p>
             {:else}
-              <div class="space-y-2">
-                {#each list.rows as row}
-                  <div class="font-mono-meta grid grid-cols-[7.5rem_1fr_auto] items-center gap-3 text-xs">
-                    <span class="truncate" title={row.label} style="color: var(--ink-muted);">{row.label}</span>
-                    <div class="h-2.5 rounded-full" style="background-color: var(--panel);">
+              <ul class="space-y-3" aria-labelledby={list.id}>
+                {#each list.rows as row (row.label)}
+                  <li class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 sm:grid-cols-[minmax(7.5rem,11rem)_1fr_auto]">
+                    <span class="break-words text-xs font-medium" style="color: var(--ink-body);">{row.label}</span>
+                    <span class="font-mono-meta text-right text-xs tabular-nums sm:order-3" style="color: var(--ink);">{row.count === 1 ? '1 run' : `${row.count} runs`}</span>
+                    <div class="col-span-2 h-2.5 overflow-hidden rounded-full sm:col-span-1 sm:order-2" style="background-color: var(--panel);" aria-hidden="true">
                       <div
-                        class="h-full rounded-full transition-all duration-200"
+                        class="h-full rounded-full transition-[width] duration-150 motion-reduce:transition-none"
                         style="width: {row.pct}%; background-color: var(--pine);"
                       ></div>
                     </div>
-                    <span class="text-right tabular-nums" style="color: var(--ink);">{formatBookCount(row.count)}</span>
-                  </div>
+                  </li>
                 {/each}
-              </div>
+              </ul>
             {/if}
           </div>
         {/each}

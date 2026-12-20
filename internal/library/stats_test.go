@@ -263,10 +263,10 @@ func TestStatsLengthDistribution(t *testing.T) {
 		user, status, date string
 		pages              *int
 	}{
-		{user.ID, "finished", "2026-01-01", pages(199)},
-		{user.ID, "finished", "2026-02-01", pages(200)},
-		{user.ID, "finished", "2026-03-01", pages(349)},
-		{user.ID, "finished", "2026-04-01", pages(350)},
+		{user.ID, "finished", "2026-01-01", pages(299)},
+		{user.ID, "finished", "2026-02-01", pages(300)},
+		{user.ID, "finished", "2026-03-01", pages(499)},
+		{user.ID, "finished", "2026-04-01", pages(300)},
 		{user.ID, "finished", "2026-05-01", pages(500)},
 		{user.ID, "finished", "2026-06-01", pages(0)},
 		{user.ID, "finished", "2026-07-01", nil},
@@ -285,7 +285,7 @@ func TestStatsLengthDistribution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	labels := []string{"under_200", "200_349", "350_499", "500_plus", "unknown"}
+	labels := []string{"short", "medium", "long", "unknown"}
 	check := func(name string, got []LabelCount, want []int) {
 		t.Helper()
 		if len(got) != len(labels) {
@@ -298,9 +298,67 @@ func TestStatsLengthDistribution(t *testing.T) {
 		}
 	}
 	// Selected year uses dated finished runs only; unknown covers 0 pages and missing pages.
-	check("year", stats.LengthDistribution.Year, []int{1, 2, 1, 1, 2})
+	check("year", stats.LengthDistribution.Year, []int{1, 3, 1, 2})
 	// All-time adds the 2025 run, undated and year-only runs; other users and unfinished runs never count.
-	check("all_time", stats.LengthDistribution.AllTime, []int{3, 2, 1, 2, 2})
+	check("all_time", stats.LengthDistribution.AllTime, []int{3, 3, 2, 2})
+}
+
+func TestStatsLengthEditionFallback(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "stats.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	users := auth.NewStore(conn)
+	user, err := users.SetupAdmin(ctx, "length@example.test", "Length", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(conn, filepath.Join(dir, "covers"))
+	work, err := store.CreateWork(ctx, user.ID, CreateWorkInput{Title: "Edition"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := store.CreateWork(ctx, user.ID, CreateWorkInput{Title: "Other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []struct {
+		id, work string
+		pages    any
+	}{{"a", work.ID, 300}, {"b", work.ID, 500}, {"c", work.ID, 0}, {"d", work.ID, -1}, {"x", other.ID, 500}} {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO editions(id,work_id,page_count,created_at) VALUES (?,?,?,0)`, e.id, e.work, e.pages); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, r := range []struct {
+		edition any
+		pages   any
+	}{{"b", 299}, {"c", 299}, {"d", 0}, {nil, -1}, {"x", 299}, {nil, nil}} {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO read_runs(id,user_id,work_id,edition_id,status,finished_at,pages_read,created_at) VALUES (?,?,?,?,'finished','2026-01-01',?,0)`, fmt.Sprint(i), user.ID, work.ID, r.edition, r.pages); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stats, err := store.Stats(ctx, user.ID, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []LabelCount{{Label: "short", Count: 2}, {Label: "medium", Count: 3}, {Label: "long", Count: 1}, {Label: "unknown", Count: 0}}
+	if !reflect.DeepEqual(stats.LengthDistribution.Year, want) || !reflect.DeepEqual(stats.LengthDistribution.AllTime, want) {
+		t.Fatalf("lengths: %+v", stats.LengthDistribution)
+	}
+	empty, err := store.Stats(ctx, user.ID, "2024")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bucket := range empty.LengthDistribution.Year {
+		if bucket.Count != 0 {
+			t.Fatalf("empty year: %+v", empty.LengthDistribution.Year)
+		}
+	}
 }
 
 func TestStatsGenreTagBreakdown(t *testing.T) {
@@ -344,6 +402,19 @@ func TestStatsGenreTagBreakdown(t *testing.T) {
 	a := mk("A", []string{"Fantasy", "Adventure"}, []string{"Comfort", "Favorite"}, []string{"other-secret"})
 	b := mk("B", []string{"fantasy"}, []string{"comfort"}, []string{"other-secret"})
 	c := mk("C", []string{"Mystery"}, nil, []string{"other-secret"})
+	// Write normalization already dedupes, so seed duplicate stored arrays directly.
+	for _, stmt := range []struct {
+		query string
+		args  []any
+	}{
+		{`UPDATE works SET genres_json = ? WHERE id = ?`, []any{`["Fantasy","Fantasy"," fantasy ","Adventure"]`, a}},
+		{`UPDATE user_books SET tags_json = ? WHERE user_id = ? AND work_id = ?`, []any{`["Comfort","comfort ","Favorite","Favorite"]`, user.ID, a}},
+		{`UPDATE user_books SET tags_json = ? WHERE user_id = ? AND work_id = ?`, []any{`["comfort","Comfort"]`, user.ID, b}},
+	} {
+		if _, err := conn.ExecContext(ctx, stmt.query, stmt.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
 	run := func(uid, work, status, date string) {
 		t.Helper()
 		if _, err := store.AddReadRun(ctx, uid, work, ReadRunInput{Status: status, FinishedAt: date}); err != nil {
@@ -355,7 +426,9 @@ func TestStatsGenreTagBreakdown(t *testing.T) {
 	run(user.ID, b, "finished", "2025-05-01")
 	run(user.ID, b, "finished", "") // undated: all-time only
 	run(user.ID, c, "finished", "2026-03-01")
+	run(user.ID, c, "finished", "2026") // year-only: all-time only
 	run(user.ID, a, "reading", "")
+	run(user.ID, b, "dnf", "2026-04-01") // unfinished runs never count
 	run(other.ID, a, "finished", "2026-01-01")
 	run(other.ID, c, "finished", "2026-01-01")
 
@@ -373,7 +446,7 @@ func TestStatsGenreTagBreakdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertCounts("genre year", stats.GenreBreakdown.Year, LabelCount{"Adventure", 2}, LabelCount{"Fantasy", 2}, LabelCount{"Mystery", 1})
-	assertCounts("genre all", stats.GenreBreakdown.AllTime, LabelCount{"Fantasy", 4}, LabelCount{"Adventure", 2}, LabelCount{"Mystery", 1})
+	assertCounts("genre all", stats.GenreBreakdown.AllTime, LabelCount{"Fantasy", 4}, LabelCount{"Adventure", 2}, LabelCount{"Mystery", 2})
 	assertCounts("tag year", stats.TagBreakdown.Year, LabelCount{"Comfort", 2}, LabelCount{"Favorite", 2})
 	assertCounts("tag all", stats.TagBreakdown.AllTime, LabelCount{"Comfort", 4}, LabelCount{"Favorite", 2})
 
@@ -386,6 +459,18 @@ func TestStatsGenreTagBreakdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertCounts("tag year after", stats.TagBreakdown.Year, LabelCount{"Comfort", 2}, LabelCount{"Favorite", 2}, LabelCount{"Late", 1})
+
+	// Genres are likewise attributed from the work's current catalog genres.
+	editedGenres := []string{"Fantasy"}
+	if _, err := store.UpdateWork(ctx, user.ID, a, UpdateWorkInput{Genres: &editedGenres}); err != nil {
+		t.Fatal(err)
+	}
+	stats, err = store.Stats(ctx, user.ID, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCounts("genre year after", stats.GenreBreakdown.Year, LabelCount{"Fantasy", 2}, LabelCount{"Mystery", 1})
+	assertCounts("genre all after", stats.GenreBreakdown.AllTime, LabelCount{"Fantasy", 4}, LabelCount{"Mystery", 2})
 
 	otherStats, err := store.Stats(ctx, other.ID, "2026")
 	if err != nil {
@@ -459,6 +544,8 @@ func TestStatsRatingByFormat(t *testing.T) {
 	run(user.ID, d, "paperback", "finished", "2026-01-01") // unrated
 	run(user.ID, e, "ebook", "dnf", "2026-01-01")          // dnf excluded
 	run(user.ID, e, "ebook", "reading", "")                // reading excluded
+	run(user.ID, e, "hardcover", "finished", "2026-04-01") // year and all-time
+	run(user.ID, e, "ebook", "finished", "2025-06-01")     // all-time only
 	run(other.ID, a, "ebook", "finished", "2026-01-01")
 	run(other.ID, d, "paperback", "finished", "2026-01-01")
 
@@ -475,8 +562,8 @@ func TestStatsRatingByFormat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check("year", stats.RatingByFormat.Year, FormatRating{"audiobook", 3.5, 1}, FormatRating{"paperback", 5, 1})
-	check("all", stats.RatingByFormat.AllTime, FormatRating{"paperback", 4.5, 2}, FormatRating{"audiobook", 3.5, 1}, FormatRating{"unknown", 3.5, 1})
+	check("year", stats.RatingByFormat.Year, FormatRating{"audiobook", 3.5, 1}, FormatRating{"hardcover", 2, 1}, FormatRating{"paperback", 5, 1})
+	check("all", stats.RatingByFormat.AllTime, FormatRating{"paperback", 4.5, 2}, FormatRating{"audiobook", 3.5, 1}, FormatRating{"ebook", 2, 1}, FormatRating{"hardcover", 2, 1}, FormatRating{"unknown", 3.5, 1})
 
 	otherStats, err := store.Stats(ctx, other.ID, "2026")
 	if err != nil {

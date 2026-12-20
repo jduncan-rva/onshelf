@@ -7,7 +7,7 @@ import "context"
 // state is loaded for the caller only.
 func (s *Store) ExportWorks(ctx context.Context, userID string) ([]WorkDetail, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT w.id FROM works w WHERE `+visibleWork+` ORDER BY w.sort_title, w.id`, userID, userID)
+		`SELECT w.id FROM works w WHERE `+visibleWork+` ORDER BY w.sort_title, w.id`, userID, userID, userID)
 	if err != nil {
 		return nil, err
 	}
