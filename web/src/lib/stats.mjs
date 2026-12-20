@@ -62,8 +62,19 @@ export async function runLatest(latest, fetcher, { onStart, onSuccess, onError, 
   }
 }
 
-/** Minimum bar width (percent) for a non-zero value, so small counts stay visible. */
-const MIN_BAR_PCT = 8;
+/**
+ * Exact 0..100 share of max, with no floor or rounding so bars stay proportional.
+ * Zero, negative, non-finite values and a non-positive max all yield 0.
+ */
+export function proportionalPct(value, max) {
+  if (!Number.isFinite(value) || !Number.isFinite(max) || value <= 0 || max <= 0) return 0;
+  return Math.min(100, (value / max) * 100);
+}
+
+/** Largest count in a list (0 when empty), the common maximum for a set of bars. */
+export function maxCount(counts) {
+  return Math.max(0, ...(counts ?? []).filter(Number.isFinite));
+}
 
 const LENGTH_LABELS = {
   short: 'Short (<300 pages)',
@@ -74,7 +85,7 @@ const LENGTH_LABELS = {
 
 /**
  * Bar rows for label counts, in the input order. Labels pass through verbatim.
- * items: [{ label, count }]. pct is 0..100 relative to the largest count; non-zero counts never drop below MIN_BAR_PCT.
+ * items: [{ label, count }]. pct is the exact 0..100 share of the largest count.
  */
 export function labelCountRows(items) {
   if (!Array.isArray(items) || items.length === 0) return [];
@@ -82,7 +93,7 @@ export function labelCountRows(items) {
   return items.map((i) => ({
     label: i.label,
     count: i.count,
-    pct: i.count > 0 && max > 0 ? Math.max(MIN_BAR_PCT, Math.round((i.count / max) * 100)) : 0
+    pct: proportionalPct(i.count, max)
   }));
 }
 

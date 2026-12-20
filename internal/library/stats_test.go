@@ -682,10 +682,14 @@ func TestStatsUnownedTBR(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	empty, err := users.CreateUser(ctx, "three@example.test", "Three", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
 	store := NewStore(conn, filepath.Join(dir, "covers"))
-	newWork := func(title string) string {
+	newWork := func(creatorID, title string) string {
 		t.Helper()
-		w, err := store.CreateWork(ctx, user.ID, CreateWorkInput{Title: title})
+		w, err := store.CreateWork(ctx, creatorID, CreateWorkInput{Title: title})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -697,42 +701,60 @@ func TestStatsUnownedTBR(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ownedTBR, ownedNone := newWork("Owned TBR"), newWork("Owned none")
-	unownedTBR, unownedReading := newWork("Unowned TBR"), newWork("Unowned reading")
-	unownedRead, unownedDNF := newWork("Unowned read"), newWork("Unowned DNF")
-	otherTBR := newWork("Other TBR")
-	for _, w := range []string{ownedTBR, ownedNone} {
-		if _, err := store.AddCopy(ctx, user.ID, w, CopyInput{Quantity: 1}); err != nil {
+	addCopy := func(ownerID, workID, format string, qty int) {
+		t.Helper()
+		if _, err := store.AddCopy(ctx, ownerID, workID, CopyInput{Format: format, Quantity: qty}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	setStatus(user.ID, ownedTBR, "tbr")
+
+	// Distinct owned works: multiple rows and quantity > 1 on one work, plus a copy created by other.
+	ownedMulti := newWork(user.ID, "Owned multi-copy TBR")
+	ownedOtherCopy := newWork(other.ID, "Owned by other, no user_books row for caller")
+	ownedReadByUser := newWork(user.ID, "Owned read by caller")
+	addCopy(user.ID, ownedMulti, "hardcover", 2)
+	addCopy(user.ID, ownedMulti, "ebook", 3)
+	addCopy(other.ID, ownedOtherCopy, "audiobook", 1)
+	addCopy(user.ID, ownedReadByUser, "paperback", 1)
+
+	setStatus(user.ID, ownedMulti, "tbr")
+	setStatus(other.ID, ownedMulti, "read")
+	setStatus(other.ID, ownedOtherCopy, "tbr")
+	setStatus(user.ID, ownedReadByUser, "read")
+
+	// Unowned works with distinct TBR sets and excluded statuses.
+	unownedTBR := newWork(user.ID, "Unowned TBR")
+	unownedReading := newWork(user.ID, "Unowned reading")
+	unownedRead := newWork(user.ID, "Unowned read")
+	unownedDNF := newWork(user.ID, "Unowned DNF")
+	otherTBR := newWork(other.ID, "Other TBR 1")
+	otherTBR2 := newWork(other.ID, "Other TBR 2")
 	setStatus(user.ID, unownedTBR, "tbr")
 	setStatus(user.ID, unownedReading, "reading")
 	setStatus(user.ID, unownedRead, "read")
 	setStatus(user.ID, unownedDNF, "dnf")
 	setStatus(other.ID, otherTBR, "tbr")
+	setStatus(other.ID, otherTBR2, "tbr")
 
-	current, err := store.Stats(ctx, user.ID, "2026")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if current.Summary.UnownedTBR != 1 || current.Summary.OwnedUnread != 2 {
-		t.Fatalf("caller 2026: unowned_tbr=%d owned_unread=%d", current.Summary.UnownedTBR, current.Summary.OwnedUnread)
-	}
-	// Snapshot values ignore the selected year.
-	past, err := store.Stats(ctx, user.ID, "2019")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if past.Summary.UnownedTBR != current.Summary.UnownedTBR || past.Summary.OwnedUnread != current.Summary.OwnedUnread {
-		t.Fatalf("year-independent: 2019 %+v vs 2026 %+v", past.Summary, current.Summary)
-	}
-	otherStats, err := store.Stats(ctx, other.ID, "2026")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if otherStats.Summary.UnownedTBR != 1 {
-		t.Fatalf("other user unowned_tbr=%d", otherStats.Summary.UnownedTBR)
+	for _, tc := range []struct {
+		name                           string
+		userID, year                   string
+		wantOwnedUnread, wantUnownedTB int
+	}{
+		{"caller 2026", user.ID, "2026", 2, 1},
+		{"caller 2019", user.ID, "2019", 2, 1},
+		{"other 2026", other.ID, "2026", 2, 2},
+		{"other 2019", other.ID, "2019", 2, 2},
+		{"empty user 2026", empty.ID, "2026", 3, 0},
+		{"empty user 2019", empty.ID, "2019", 3, 0},
+	} {
+		stats, err := store.Stats(ctx, tc.userID, tc.year)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if stats.Summary.OwnedUnread != tc.wantOwnedUnread || stats.Summary.UnownedTBR != tc.wantUnownedTB {
+			t.Fatalf("%s: owned_unread=%d unowned_tbr=%d, want %d and %d",
+				tc.name, stats.Summary.OwnedUnread, stats.Summary.UnownedTBR, tc.wantOwnedUnread, tc.wantUnownedTB)
+		}
 	}
 }

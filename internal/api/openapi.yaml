@@ -632,15 +632,16 @@ paths:
                       current_works: { type: integer }
                   summary:
                     type: object
+                    required: [owned_unread, unowned_tbr]
                     properties:
                       listening_seconds_this_year: { type: integer, description: Completed audiobook seconds in the selected calendar year with a valid month. }
                       listening_seconds_total: { type: integer, description: All-time completed audiobook seconds including undated and year-only runs. }
                       owned_unread:
                         type: integer
-                        description: Present-day caller-scoped snapshot, independent of year. Distinct works with a household copy whose caller status is none or tbr. Owned tbr works count here, not in unowned_tbr.
+                        description: Present-day caller-scoped snapshot, independent of year; always present (including 0). Counts distinct works with at least one household copy (irrespective of owner, format, row count, or quantity) whose caller status is none or tbr (no user_books row counts as none). Owned tbr works count here, not in unowned_tbr; other household members' statuses do not determine the caller's count.
                       unowned_tbr:
                         type: integer
-                        description: Present-day caller-scoped snapshot, independent of year. The caller's tbr works with no household copy. Disjoint from owned_unread.
+                        description: Present-day caller-scoped snapshot, independent of year; always present (including 0). Counts distinct works whose caller status is tbr and that have no household copy (irrespective of owner or format). Disjoint from owned_unread.
                   books_by_year:
                     type: array
                     items:
