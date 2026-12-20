@@ -39,6 +39,7 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 		func() error { return s.statsAvailableYears(ctx, userID, resp) },
 		func() error { return s.statsFormats(ctx, userID, resp) },
 		func() error { return s.statsRatings(ctx, userID, resp) },
+		func() error { return s.statsLengths(ctx, userID, resp) },
 		func() error { return s.statsRecent(ctx, userID, resp) },
 	} {
 		if err := load(); err != nil {
@@ -179,6 +180,47 @@ func (s *Store) statsRatings(ctx context.Context, userID string, resp *StatsResp
 	}
 	return nil
 }
+
+// statsLengthLabels is the fixed order of page-length buckets; every bucket is always returned.
+var statsLengthLabels = []string{"under_200", "200_349", "350_499", "500_plus", "unknown"}
+
+// statsLengths fills the caller's finished-run page-length distribution for the selected year and all time.
+func (s *Store) statsLengths(ctx context.Context, userID string, resp *StatsResponse) error {
+	var err error
+	if resp.LengthDistribution.Year, err = s.statsLengthCounts(ctx, userID, ` AND `+statsDated+` AND substr(r.finished_at, 1, 4) = ?`, resp.Year); err != nil {
+		return err
+	}
+	resp.LengthDistribution.AllTime, err = s.statsLengthCounts(ctx, userID, "")
+	return err
+}
+
+// statsLengthCounts groups finished runs by page length; extra filters are appended after the user_id predicate.
+func (s *Store) statsLengthCounts(ctx context.Context, userID, filter string, args ...any) ([]LabelCount, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT CASE WHEN pages <= 0 THEN 'unknown' WHEN pages < 200 THEN 'under_200' WHEN pages < 350 THEN '200_349' WHEN pages < 500 THEN '350_499' ELSE '500_plus' END AS bucket, COUNT(1)
+ FROM (SELECT `+statsPages+` AS pages FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished'`+filter+`) GROUP BY bucket`, append([]any{userID}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := make(map[string]int, len(statsLengthLabels))
+	for rows.Next() {
+		var label string
+		var count int
+		if err := rows.Scan(&label, &count); err != nil {
+			return nil, err
+		}
+		counts[label] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]LabelCount, 0, len(statsLengthLabels))
+	for _, label := range statsLengthLabels {
+		out = append(out, LabelCount{Label: label, Count: counts[label]})
+	}
+	return out, nil
+}
+
 func (s *Store) statsRecent(ctx context.Context, userID string, resp *StatsResponse) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT r.id, r.work_id, w.title, w.cover_path, r.format, r.status, r.started_at, r.finished_at, r.pages_read, r.source,
  COALESCE((SELECT group_concat(name, ', ') FROM (SELECT a.name FROM work_authors wa JOIN authors a ON a.id = wa.author_id WHERE wa.work_id = r.work_id ORDER BY wa.position)), '')
