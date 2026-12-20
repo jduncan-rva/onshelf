@@ -402,6 +402,19 @@ func TestStatsGenreTagBreakdown(t *testing.T) {
 	a := mk("A", []string{"Fantasy", "Adventure"}, []string{"Comfort", "Favorite"}, []string{"other-secret"})
 	b := mk("B", []string{"fantasy"}, []string{"comfort"}, []string{"other-secret"})
 	c := mk("C", []string{"Mystery"}, nil, []string{"other-secret"})
+	// Write normalization already dedupes, so seed duplicate stored arrays directly.
+	for _, stmt := range []struct {
+		query string
+		args  []any
+	}{
+		{`UPDATE works SET genres_json = ? WHERE id = ?`, []any{`["Fantasy","Fantasy"," fantasy ","Adventure"]`, a}},
+		{`UPDATE user_books SET tags_json = ? WHERE user_id = ? AND work_id = ?`, []any{`["Comfort","comfort ","Favorite","Favorite"]`, user.ID, a}},
+		{`UPDATE user_books SET tags_json = ? WHERE user_id = ? AND work_id = ?`, []any{`["comfort","Comfort"]`, user.ID, b}},
+	} {
+		if _, err := conn.ExecContext(ctx, stmt.query, stmt.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
 	run := func(uid, work, status, date string) {
 		t.Helper()
 		if _, err := store.AddReadRun(ctx, uid, work, ReadRunInput{Status: status, FinishedAt: date}); err != nil {
@@ -413,7 +426,9 @@ func TestStatsGenreTagBreakdown(t *testing.T) {
 	run(user.ID, b, "finished", "2025-05-01")
 	run(user.ID, b, "finished", "") // undated: all-time only
 	run(user.ID, c, "finished", "2026-03-01")
+	run(user.ID, c, "finished", "2026") // year-only: all-time only
 	run(user.ID, a, "reading", "")
+	run(user.ID, b, "dnf", "2026-04-01") // unfinished runs never count
 	run(other.ID, a, "finished", "2026-01-01")
 	run(other.ID, c, "finished", "2026-01-01")
 
@@ -431,7 +446,7 @@ func TestStatsGenreTagBreakdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertCounts("genre year", stats.GenreBreakdown.Year, LabelCount{"Adventure", 2}, LabelCount{"Fantasy", 2}, LabelCount{"Mystery", 1})
-	assertCounts("genre all", stats.GenreBreakdown.AllTime, LabelCount{"Fantasy", 4}, LabelCount{"Adventure", 2}, LabelCount{"Mystery", 1})
+	assertCounts("genre all", stats.GenreBreakdown.AllTime, LabelCount{"Fantasy", 4}, LabelCount{"Adventure", 2}, LabelCount{"Mystery", 2})
 	assertCounts("tag year", stats.TagBreakdown.Year, LabelCount{"Comfort", 2}, LabelCount{"Favorite", 2})
 	assertCounts("tag all", stats.TagBreakdown.AllTime, LabelCount{"Comfort", 4}, LabelCount{"Favorite", 2})
 
@@ -444,6 +459,18 @@ func TestStatsGenreTagBreakdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertCounts("tag year after", stats.TagBreakdown.Year, LabelCount{"Comfort", 2}, LabelCount{"Favorite", 2}, LabelCount{"Late", 1})
+
+	// Genres are likewise attributed from the work's current catalog genres.
+	editedGenres := []string{"Fantasy"}
+	if _, err := store.UpdateWork(ctx, user.ID, a, UpdateWorkInput{Genres: &editedGenres}); err != nil {
+		t.Fatal(err)
+	}
+	stats, err = store.Stats(ctx, user.ID, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCounts("genre year after", stats.GenreBreakdown.Year, LabelCount{"Fantasy", 2}, LabelCount{"Mystery", 1})
+	assertCounts("genre all after", stats.GenreBreakdown.AllTime, LabelCount{"Fantasy", 4}, LabelCount{"Mystery", 2})
 
 	otherStats, err := store.Stats(ctx, other.ID, "2026")
 	if err != nil {
