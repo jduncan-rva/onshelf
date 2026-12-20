@@ -169,7 +169,7 @@
   }
   async function addRun(e: SubmitEvent) {
     e.preventDefault();
-    const result = buildReadRunPayload({ status: runStatus, format: runFormat, started_at: runStart, finished_at: runFinish, pages_read: runPages, duration_hours: runHours, duration_minutes: runMinutes });
+    const result = buildReadRunPayload({ status: runStatus, format: runFormat, started_at: runStart, finished_at: runFinish, pages_read: runPages, duration_hours: runHours, duration_minutes: runMinutes }, editingRun);
     if (result.error) { error = result.error; return; }
     await mutate(async () => {
       await api(editingRun ? `/api/v1/read-runs/${editingRun.id}` : `/api/v1/works/${detail!.id}/read-runs`, { method: editingRun ? 'PATCH' : 'POST', body: JSON.stringify(result.payload) });
@@ -187,9 +187,9 @@
           title: editTitle,
           description: editDesc,
           series_name: editSeriesName,
-          series_position: editSeriesPos.trim() ? Number(editSeriesPos.trim()) : null,
+          series_position: String(editSeriesPos ?? '').trim() ? Number(editSeriesPos) : null,
           clear_series: !editSeriesName.trim(),
-          page_count: editPages.trim() ? Number(editPages.trim()) : null,
+          page_count: String(editPages ?? '').trim() ? Number(editPages) : null,
           // Sending genres locks them against enrichment, so only send when the user changed them.
           ...(genres ? { genres } : {})
         })

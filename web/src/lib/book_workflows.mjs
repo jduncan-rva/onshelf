@@ -141,7 +141,7 @@ export function buildCopyPayload(draft, existingCopy = null) {
 /**
  * Validates and builds a read-run create/update payload.
  */
-export function buildReadRunPayload(draft) {
+export function buildReadRunPayload(draft, existingRun = null) {
   const status = String(draft?.status ?? '').trim();
   if (!ALLOWED_RUN_STATUSES.has(status)) {
     return { error: 'Status must be reading, finished, or dnf.' };
@@ -159,6 +159,11 @@ export function buildReadRunPayload(draft) {
   const dur = parseDurationParts(draft?.duration_hours, draft?.duration_minutes);
   if (dur.error) return { error: dur.error };
 
+  const originalDuration = secondsToDurationParts(existingRun?.duration_seconds);
+  const durationUnchanged = existingRun &&
+    String(draft?.duration_hours ?? '') === originalDuration.hours &&
+    String(draft?.duration_minutes ?? '') === originalDuration.minutes;
+
   return {
     payload: {
       status,
@@ -166,7 +171,7 @@ export function buildReadRunPayload(draft) {
       started_at: String(draft?.started_at ?? '').trim(),
       finished_at: String(draft?.finished_at ?? '').trim(),
       pages_read: pagesRead,
-      duration_seconds: dur.seconds
+      duration_seconds: durationUnchanged ? (existingRun.duration_seconds ?? null) : dur.seconds
     }
   };
 }

@@ -424,7 +424,7 @@
             {refreshTick}
             onSelectWork={(id) => { selectedWorkId = id; }}
             onOpenAdd={() => { addOpen = true; }}
-            onClearAuthor={() => { filterAuthorId = ''; }}
+            onClearAuthor={() => { filterAuthorId = ''; filterAuthorName = ''; }}
           />
         {:else if tab === 'scan'}
           <ScanView
@@ -442,6 +442,10 @@
             {refreshTick}
             onSelectAuthor={(id) => {
               filterAuthorId = id;
+              filterAuthorName = '';
+              filterSeriesId = '';
+              filterSeriesName = '';
+              filterTag = '';
               tab = 'shelf';
             }}
           />
