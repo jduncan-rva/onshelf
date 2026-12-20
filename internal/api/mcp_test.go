@@ -620,3 +620,27 @@ func TestAPIDeleteWorkGuard(t *testing.T) {
 		t.Fatalf("delete after clear = %d: %s", res.StatusCode, body)
 	}
 }
+
+func TestMCPGenreFilter(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	if res, body := f.restAs(f.adminKey, "PATCH", "/api/v1/works/"+f.workA, map[string]any{"genres": []string{"Sci-Fi"}}); res.StatusCode != http.StatusOK {
+		t.Fatalf("patch workA = %d: %s", res.StatusCode, body)
+	}
+	if res, body := f.restAs(f.adminKey, "PATCH", "/api/v1/works/"+f.workB, map[string]any{"genres": []string{"Sci-Fi", "Historical"}}); res.StatusCode != http.StatusOK {
+		t.Fatalf("patch workB = %d: %s", res.StatusCode, body)
+	}
+	var out searchOut
+	f.ok(f.adminKey, "search_library", map[string]any{"genre": "  sci-fi "}, &out)
+	if out.Total != 2 || len(out.Works) != 2 {
+		t.Fatalf("admin genre search = %+v", out)
+	}
+	f.ok(f.memberKey, "search_library", map[string]any{"genre": "sci-fi"}, &out)
+	if out.Total != 1 || len(out.Works) != 1 || out.Works[0].ID != f.workA {
+		t.Fatalf("member genre search = %+v", out)
+	}
+	f.ok(f.memberKey, "search_library", map[string]any{"genre": "historical"}, &out)
+	if out.Total != 0 || len(out.Works) != 0 {
+		t.Fatalf("member hidden genre search = %+v", out)
+	}
+}

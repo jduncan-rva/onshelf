@@ -1,0 +1,265 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  LOGOUT_PENDING_KEY,
+  SNAPSHOT_KEY,
+  adoptUser,
+  bootstrap,
+  createSnapshotStore,
+  isConnectivityFailure,
+  isbnForms,
+  offlineStorageChanged,
+  refreshSnapshot,
+  registerShellWorker,
+  searchSnapshot,
+  signOut
+} from './offline.mjs';
+
+function memoryStorage() {
+  const m = new Map();
+  return {
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k),
+    keys: () => [...m.keys()]
+  };
+}
+
+const NOW = 1_700_000_000_000;
+
+function work(over) {
+  return {
+    id: 'w1',
+    title: 'Dune',
+    authors: [{ id: 'a1', name: 'Frank Herbert' }],
+    series: [],
+    owned_copies: 1,
+    user_status: 'read',
+    isbn10s: [],
+    isbn13s: [],
+    verdict: 'owned_read',
+    headline: 'You own this and have read it',
+    ...over
+  };
+}
+
+function snapshot(over = {}) {
+  return { user_id: 'u1', session_expires_at: NOW + 60_000, synced_at: NOW - 1000, works: [], ...over };
+}
+
+const offlineErr = Object.assign(new Error('offline'), { name: 'NetworkError' });
+const httpErr = (status) => Object.assign(new Error(`HTTP ${status}`), { status });
+
+test('isbnForms normalizes hyphens, spaces, lowercase x and both ISBN variants', () => {
+  assert.deepEqual(isbnForms('0-441-17271-7'), ['0441172717', '9780441172719']);
+  assert.deepEqual(isbnForms(' 978 0441172719 '), ['9780441172719', '0441172717']);
+  assert.deepEqual(isbnForms('080442957x'), ['080442957X', '9780804429573']);
+  assert.deepEqual(isbnForms('979-10-90636-07-1'), ['9791090636071'], '979 prefix has no ISBN-10');
+  assert.deepEqual(isbnForms('9780441172710'), ['9780441172710'], 'bad checksum: exact raw only');
+  assert.equal(isbnForms('Dune'), null);
+  assert.equal(isbnForms('12345'), null);
+});
+
+test('searchSnapshot matches any edition across ISBN variants, at work level', () => {
+  const snap = snapshot({
+    works: [
+      work({ id: 'w1', isbn13s: ['9780441172719', '9780340960196'], isbn10s: [] }),
+      work({ id: 'w2', title: 'Emma', authors: [{ id: 'a2', name: 'Jane Austen' }], isbn10s: ['0141439580'], isbn13s: [] })
+    ]
+  });
+  // Non-primary edition, ISBN-10 form of a stored ISBN-13.
+  assert.deepEqual(searchSnapshot(snap, '0-340-96019-1').matches.map((w) => w.id), ['w1']);
+  // ISBN-13 form when only the ISBN-10 is stored.
+  assert.deepEqual(searchSnapshot(snap, '978-0141439587').matches.map((w) => w.id), ['w2']);
+  const miss = searchSnapshot(snap, '9780000000002');
+  assert.equal(miss.kind, 'isbn');
+  assert.deepEqual(miss.matches, []);
+});
+
+test('searchSnapshot title/author search is case-insensitive, deterministic and keeps ambiguity', () => {
+  const snap = snapshot({
+    works: [
+      work({ id: 'w3', title: 'Dune Messiah', owned_copies: 0, user_status: 'tbr', verdict: 'not_owned_tbr' }),
+      work({ id: 'w1', title: 'Dune' }),
+      work({ id: 'w2', title: 'Children of Dune' }),
+      work({ id: 'w9', title: 'Les Misérables', authors: [{ id: 'a9', name: 'Victor Hugo' }] })
+    ]
+  });
+  const r = searchSnapshot(snap, '  DUNE ');
+  assert.equal(r.kind, 'text');
+  assert.deepEqual(r.matches.map((w) => w.id), ['w1', 'w3', 'w2']);
+  const tbr = searchSnapshot(snap, 'messiah herbert').matches;
+  assert.deepEqual(tbr.map((w) => [w.id, w.owned_copies, w.user_status]), [['w3', 0, 'tbr']]);
+  assert.deepEqual(searchSnapshot(snap, 'miserables hugo').matches.map((w) => w.id), ['w9']);
+  assert.deepEqual(searchSnapshot(snap, 'une').matches, [], 'word-prefix match only');
+  assert.deepEqual(searchSnapshot(snap, 'Neuromancer').matches, []);
+});
+
+test('snapshot store purges expired, corrupt and other-account snapshots', () => {
+  let now = NOW;
+  const storage = memoryStorage();
+  const store = createSnapshotStore({ storage, now: () => now });
+  assert.equal(store.current(), null);
+
+  assert.equal(store.commit(store.begin(), snapshot(), 'u1'), true);
+  assert.equal(createSnapshotStore({ storage, now: () => now }).current().user_id, 'u1');
+
+  adoptUser(store, 'u2');
+  assert.equal(store.current(), null, 'account switch clears');
+  assert.equal(storage.getItem(SNAPSHOT_KEY), null);
+
+  store.commit(store.begin(), snapshot(), 'u1');
+  now = NOW + 60_000;
+  assert.equal(store.current(), null, 'expiry clears memory');
+  assert.equal(storage.getItem(SNAPSHOT_KEY), null, 'expiry clears storage');
+
+  storage.setItem(SNAPSHOT_KEY, '{nope');
+  assert.equal(createSnapshotStore({ storage, now: () => NOW }).current(), null);
+  assert.equal(storage.getItem(SNAPSHOT_KEY), null);
+});
+
+test('refreshSnapshot replaces only on a complete matching-user response', async () => {
+  const storage = memoryStorage();
+  const store = createSnapshotStore({ storage, now: () => NOW });
+  const first = snapshot({ works: [work()] });
+  assert.equal(await refreshSnapshot(store, async () => first, 'u1'), 'saved');
+
+  await assert.rejects(refreshSnapshot(store, async () => snapshot({ user_id: 'u2' }), 'u1'), /not for this account/);
+  await assert.rejects(refreshSnapshot(store, async () => ({ ...first, works: [{ id: 'x' }] }), 'u1'), /incomplete/);
+  await assert.rejects(refreshSnapshot(store, async () => snapshot({ session_expires_at: NOW }), 'u1'), /incomplete/);
+  await assert.rejects(refreshSnapshot(store, async () => { throw offlineErr; }, 'u1'), /offline/);
+  assert.equal(store.current(), first, 'failed refreshes keep the previous snapshot');
+  assert.equal(JSON.parse(storage.getItem(SNAPSHOT_KEY)).works.length, 1);
+
+  assert.equal(await refreshSnapshot(store, async () => { throw httpErr(401); }, 'u1'), 'unauthorized');
+  assert.equal(store.current(), null);
+});
+
+test('a refresh that resolves after invalidation cannot repopulate', async () => {
+  const storage = memoryStorage();
+  const store = createSnapshotStore({ storage, now: () => NOW });
+  let resolve;
+  const pending = refreshSnapshot(store, () => new Promise((r) => { resolve = r; }), 'u1');
+  store.clear();
+  resolve(snapshot());
+  assert.equal(await pending, 'superseded');
+  assert.equal(storage.getItem(SNAPSHOT_KEY), null);
+
+  const again = refreshSnapshot(store, () => new Promise((r) => { resolve = r; }), 'u1');
+  storage.setItem(LOGOUT_PENDING_KEY, '1');
+  resolve(snapshot());
+  assert.equal(await again, 'superseded', 'pending logout blocks writes');
+  assert.equal(storage.getItem(SNAPSHOT_KEY), null);
+});
+
+test('offline sign-out clears immediately and keeps a pending marker until the server is reached', async () => {
+  const storage = memoryStorage();
+  const store = createSnapshotStore({ storage, now: () => NOW });
+  store.commit(store.begin(), snapshot(), 'u1');
+
+  const out = await signOut({ store, storage, postLogout: async () => { throw offlineErr; } });
+  assert.deepEqual(out, { pending: true });
+  assert.equal(store.current(), null);
+  assert.equal(storage.getItem(SNAPSHOT_KEY), null);
+  assert.notEqual(storage.getItem(LOGOUT_PENDING_KEY), null);
+
+  // Bootstrap retries the logout first and refuses to restore auth while it still fails.
+  let statusCalls = 0;
+  const fetchStatus = async () => {
+    statusCalls += 1;
+    return { authenticated: true, user: { id: 'u1' } };
+  };
+  const blocked = await bootstrap({ store, storage, fetchStatus, postLogout: async () => { throw offlineErr; } });
+  assert.deepEqual(blocked, { mode: 'signed_out', status: null, pending: true });
+  assert.equal(statusCalls, 0);
+
+  const posted = [];
+  const done = await bootstrap({ store, storage, fetchStatus: async () => ({ authenticated: false, user: null }), postLogout: async () => posted.push(1) });
+  assert.equal(done.mode, 'signed_out');
+  assert.equal(posted.length, 1);
+  assert.equal(storage.getItem(LOGOUT_PENDING_KEY), null);
+});
+
+test('online sign-out removes the marker after a server answer', async () => {
+  const storage = memoryStorage();
+  const store = createSnapshotStore({ storage, now: () => NOW });
+  assert.deepEqual(await signOut({ store, storage, postLogout: async () => {} }), { pending: false });
+  assert.equal(storage.getItem(LOGOUT_PENDING_KEY), null);
+});
+
+test('bootstrap restores the snapshot only when the server is unreachable', async () => {
+  const storage = memoryStorage();
+  const store = createSnapshotStore({ storage, now: () => NOW });
+  const postLogout = async () => assert.fail('no logout pending');
+  store.commit(store.begin(), snapshot(), 'u1');
+
+  for (const err of [offlineErr, Object.assign(new Error('t'), { name: 'TimeoutError' }), new TypeError('Failed to fetch'), httpErr(503)]) {
+    const r = await bootstrap({ store, storage, postLogout, fetchStatus: async () => { throw err; } });
+    assert.equal(r.mode, 'offline', err.message);
+    assert.equal(r.snapshot.user_id, 'u1');
+  }
+  await assert.rejects(bootstrap({ store, storage, postLogout, fetchStatus: async () => { throw httpErr(400); } }), /400/);
+
+  const online = await bootstrap({ store, storage, postLogout, fetchStatus: async () => ({ authenticated: true, user: { id: 'u1' } }) });
+  assert.equal(online.mode, 'online');
+  assert.notEqual(store.current(), null, 'same user keeps snapshot');
+
+  const switched = await bootstrap({ store, storage, postLogout, fetchStatus: async () => ({ authenticated: true, user: { id: 'u2' } }) });
+  assert.equal(switched.mode, 'online');
+  assert.equal(store.current(), null, 'account switch clears');
+
+  store.commit(store.begin(), snapshot(), 'u1');
+  const rejected = await bootstrap({ store, storage, postLogout, fetchStatus: async () => ({ authenticated: false, user: null }) });
+  assert.equal(rejected.mode, 'signed_out');
+  assert.equal(store.current(), null, 'authoritative unauthenticated status clears');
+
+  const none = await bootstrap({ store, storage, postLogout, fetchStatus: async () => { throw offlineErr; } });
+  assert.equal(none.mode, 'unavailable');
+});
+
+test('cross-tab storage changes are detected and forget() rereads storage', () => {
+  const storage = memoryStorage();
+  const store = createSnapshotStore({ storage, now: () => NOW });
+  store.commit(store.begin(), snapshot(), 'u1');
+  assert.equal(offlineStorageChanged({ key: SNAPSHOT_KEY }), true);
+  assert.equal(offlineStorageChanged({ key: LOGOUT_PENDING_KEY }), true);
+  assert.equal(offlineStorageChanged({ key: null }), true);
+  assert.equal(offlineStorageChanged({ key: 'onshelf_theme' }), false);
+  storage.removeItem(SNAPSHOT_KEY); // another tab signed out
+  const token = store.begin();
+  store.forget();
+  assert.equal(store.current(), null);
+  assert.equal(store.commit(token, snapshot(), 'u1'), false, 'in-flight refresh is superseded');
+});
+
+test('isConnectivityFailure separates transport/5xx from rejected requests', () => {
+  assert.equal(isConnectivityFailure(offlineErr), true);
+  assert.equal(isConnectivityFailure(httpErr(502)), true);
+  assert.equal(isConnectivityFailure(httpErr(401)), false);
+  assert.equal(isConnectivityFailure(httpErr(404)), false);
+  assert.equal(isConnectivityFailure(new Error('boom')), false);
+});
+
+test('registerShellWorker reports unsupported, failed and installed states honestly', async () => {
+  assert.equal((await registerShellWorker({ production: false, win: {} })).state, 'disabled');
+  assert.equal((await registerShellWorker({ production: true, win: { isSecureContext: false, navigator: {} } })).state, 'unsupported');
+  assert.equal((await registerShellWorker({ production: true, win: { isSecureContext: true, navigator: {} } })).state, 'unsupported');
+
+  const calls = [];
+  const fakeWorker = (final) => {
+    const w = { state: 'installing', listeners: [], addEventListener: (_e, fn) => w.listeners.push(fn) };
+    setTimeout(() => { w.state = final; w.listeners.forEach((fn) => fn()); }, 0);
+    return w;
+  };
+  const win = (reg) => ({
+    isSecureContext: true,
+    navigator: { serviceWorker: { register: async (url, opts) => { calls.push([url, opts.scope]); return reg(); } } }
+  });
+  assert.equal((await registerShellWorker({ production: true, win: win(() => ({ installing: fakeWorker('activated') })) })).state, 'ready');
+  const failed = await registerShellWorker({ production: true, win: win(() => ({ installing: fakeWorker('redundant') })) });
+  assert.equal(failed.state, 'failed');
+  assert.match(failed.detail, /could not all be downloaded/);
+  const threw = await registerShellWorker({ production: true, win: win(() => { throw new Error('SecurityError'); }) });
+  assert.match(threw.detail, /SecurityError/);
+  assert.deepEqual(calls[0], ['/sw.js', '/']);
+});

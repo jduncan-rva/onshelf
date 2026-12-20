@@ -44,6 +44,7 @@ export interface WorkSummary {
   user_status: 'none' | 'tbr' | 'reading' | 'read' | 'dnf';
   user_rating?: number;
   tags: string[];
+  genres: string[];
   primary_isbn?: string;
   page_count?: number;
   last_finished_at?: string;
@@ -127,7 +128,13 @@ export interface CandidateBook {
   cover_url?: string;
   series_name?: string;
   series_position?: number;
+  genres?: string[];
   source?: string;
+}
+
+export interface GenreCount {
+  label: string;
+  count: number;
 }
 
 export interface CheckResult {
@@ -165,9 +172,19 @@ export interface SeriesDetail {
   entries: SeriesEntry[];
 }
 
+export interface ReadingGoal {
+  year: string;
+  books?: number;
+  pages?: number;
+  listening_hours?: number;
+}
+
 export interface StatsResponse {
   year: string;
+  goal?: ReadingGoal;
   summary: {
+    listening_seconds_this_year: number;
+    listening_seconds_total: number;
     total_works: number;
     owned_works: number;
     owned_copies: number;
@@ -183,7 +200,7 @@ export interface StatsResponse {
     total_series: number;
   };
   books_by_month: { month: string; books: number; pages: number; added: number }[];
-  books_by_year: { year: string; books: number; pages: number }[];
+  books_by_year: { year: string; books: number; pages: number; listening_seconds: number }[];
   format_breakdown: { label: string; count: number }[];
   rating_distribution: { label: string; count: number }[];
   recent_runs: {
@@ -218,4 +235,36 @@ export interface AudiobookshelfStatus {
   allowed_server_urls: string[];
   last_sync_at: string | null;
   last_error: string;
+}
+
+export interface OfflineWork {
+  id: string;
+  title: string;
+  authors: AuthorRef[];
+  series: SeriesRef[];
+  owned_copies: number;
+  user_status: 'none' | 'tbr' | 'reading' | 'read' | 'dnf';
+  isbn10s: string[];
+  isbn13s: string[];
+  verdict: CheckResult['verdict'];
+  headline: string;
+}
+
+/** GET /api/v1/offline-snapshot; times are Unix milliseconds. */
+export interface OfflineSnapshot {
+  user_id: string;
+  session_expires_at: number;
+  synced_at: number;
+  works: OfflineWork[];
+}
+
+export interface OfflineMatch {
+  query: string;
+  kind: 'isbn' | 'text';
+  matches: OfflineWork[];
+}
+
+export interface ShellStatus {
+  state: 'pending' | 'ready' | 'disabled' | 'unsupported' | 'failed';
+  detail: string;
 }
