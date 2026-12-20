@@ -724,7 +724,9 @@ func TestServiceIncrementalSyncConvergesAcrossTimeouts(t *testing.T) {
 	var notifies atomic.Int32
 	svc, err := NewService(Config{
 		DB: fx.conn, Library: fx.lib, DataDir: fx.dir, AllowedURLsEnv: mock.srv.URL,
-		SyncTimeout: 120 * time.Millisecond, Now: fx.now,
+		// The mock controls how many items finish per pass and blocks the next
+		// until cancellation. Leave time for HTTP and SQLite under parallel CI.
+		SyncTimeout: 3 * time.Second, Now: fx.now,
 		OnWorksSynced: func() { notifies.Add(1) },
 	})
 	if err != nil {
