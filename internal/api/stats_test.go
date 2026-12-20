@@ -36,6 +36,10 @@ func TestStatsAPIListening(t *testing.T) {
 	if _, err := conn.ExecContext(t.Context(), `INSERT INTO read_runs(id,user_id,work_id,status,finished_at,pages_read,created_at) VALUES ('older',?,?,'finished','2025-01-01',500,0)`, user.ID, work.ID); err != nil {
 		t.Fatal(err)
 	}
+	rating := 4.5
+	if _, err := store.UpsertUserState(t.Context(), user.ID, work.ID, library.UserStateInput{Rating: &rating}); err != nil {
+		t.Fatal(err)
+	}
 	srv := NewServer(Config{Auth: authStore, Library: store})
 	req := httptest.NewRequest("GET", "/api/v1/stats?year=2026", nil)
 	rec := httptest.NewRecorder()
@@ -93,6 +97,7 @@ func TestStatsAPIListening(t *testing.T) {
 			Year    []library.LabelCount `json:"year"`
 			AllTime []library.LabelCount `json:"all_time"`
 		} `json:"length_distribution"`
+		Rating map[string][]library.FormatRating `json:"rating_by_format"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &other); err != nil {
 		t.Fatal(err)
@@ -100,6 +105,11 @@ func TestStatsAPIListening(t *testing.T) {
 	zero := []library.LabelCount{{Label: "short"}, {Label: "medium"}, {Label: "long"}, {Label: "unknown"}}
 	if !reflect.DeepEqual(other.Lengths.Year, zero) || !reflect.DeepEqual(other.Lengths.AllTime, zero) {
 		t.Fatalf("other lengths: %s", rec.Body.String())
+	}
+	for _, scope := range []string{"year", "all_time"} {
+		if !reflect.DeepEqual(other.Rating[scope], []library.FormatRating{}) {
+			t.Fatalf("other rating_by_format.%s: %s", scope, rec.Body.String())
+		}
 	}
 	for name, scoped := range map[string]map[string][]library.LabelCount{"genre_breakdown": body.Genres, "tag_breakdown": body.Tags} {
 		for _, scope := range []string{"year", "all_time"} {
@@ -112,6 +122,13 @@ func TestStatsAPIListening(t *testing.T) {
 		if body.Rating[scope] == nil {
 			t.Fatalf("rating_by_format.%s missing or null: %s", scope, rec.Body.String())
 		}
+	}
+	// The 2026 run is audiobook; the undated-format 2025 run is stored as unknown and only counts all time.
+	if want := []library.FormatRating{{Label: "audiobook", Average: 4.5, Count: 1}}; !reflect.DeepEqual(body.Rating["year"], want) {
+		t.Fatalf("rating_by_format.year: got %+v want %+v", body.Rating["year"], want)
+	}
+	if want := []library.FormatRating{{Label: "audiobook", Average: 4.5, Count: 1}, {Label: "unknown", Average: 4.5, Count: 1}}; !reflect.DeepEqual(body.Rating["all_time"], want) {
+		t.Fatalf("rating_by_format.all_time: got %+v want %+v", body.Rating["all_time"], want)
 	}
 }
 

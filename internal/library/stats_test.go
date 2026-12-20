@@ -544,6 +544,8 @@ func TestStatsRatingByFormat(t *testing.T) {
 	run(user.ID, d, "paperback", "finished", "2026-01-01") // unrated
 	run(user.ID, e, "ebook", "dnf", "2026-01-01")          // dnf excluded
 	run(user.ID, e, "ebook", "reading", "")                // reading excluded
+	run(user.ID, e, "hardcover", "finished", "2026-04-01") // year and all-time
+	run(user.ID, e, "ebook", "finished", "2025-06-01")     // all-time only
 	run(other.ID, a, "ebook", "finished", "2026-01-01")
 	run(other.ID, d, "paperback", "finished", "2026-01-01")
 
@@ -560,8 +562,8 @@ func TestStatsRatingByFormat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check("year", stats.RatingByFormat.Year, FormatRating{"audiobook", 3.5, 1}, FormatRating{"paperback", 5, 1})
-	check("all", stats.RatingByFormat.AllTime, FormatRating{"paperback", 4.5, 2}, FormatRating{"audiobook", 3.5, 1}, FormatRating{"unknown", 3.5, 1})
+	check("year", stats.RatingByFormat.Year, FormatRating{"audiobook", 3.5, 1}, FormatRating{"hardcover", 2, 1}, FormatRating{"paperback", 5, 1})
+	check("all", stats.RatingByFormat.AllTime, FormatRating{"paperback", 4.5, 2}, FormatRating{"audiobook", 3.5, 1}, FormatRating{"ebook", 2, 1}, FormatRating{"hardcover", 2, 1}, FormatRating{"unknown", 3.5, 1})
 
 	otherStats, err := store.Stats(ctx, other.ID, "2026")
 	if err != nil {
