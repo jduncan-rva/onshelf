@@ -183,3 +183,42 @@ func TestSSOIdentitiesMigrationConstraints(t *testing.T) {
 		t.Fatalf("identities after user delete = %d, want 1", got)
 	}
 }
+
+func TestResolveSSOIdentityRollsBackOnIdentityInsertFailure(t *testing.T) {
+	t.Parallel()
+	store, conn, _, _ := newSSOHousehold(t)
+	ctx := context.Background()
+
+	const trigger = `CREATE TRIGGER fail_sso_identity_insert
+		BEFORE INSERT ON sso_identities
+		BEGIN
+			SELECT RAISE(ABORT, 'sso identity insert failed');
+		END`
+	if _, err := conn.Exec(trigger); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	if _, err := store.ResolveSSOIdentity(ctx, ssoReader, SSOPolicy{AllowProvisioning: true}); err == nil {
+		t.Fatal("expected error when sso_identities insert fails, got nil")
+	} else if errors.Is(err, ErrSSONotPermitted) {
+		t.Fatalf("got ErrSSONotPermitted, want persistence error: %v", err)
+	}
+	if users, identities := countRows(t, conn, "users"), countRows(t, conn, "sso_identities"); users != 2 || identities != 0 {
+		t.Fatalf("after failed insert: users=%d identities=%d, want 2 and 0", users, identities)
+	}
+
+	if _, err := conn.Exec(`DROP TRIGGER fail_sso_identity_insert`); err != nil {
+		t.Fatalf("drop trigger: %v", err)
+	}
+
+	u, err := store.ResolveSSOIdentity(ctx, ssoReader, SSOPolicy{AllowProvisioning: true})
+	if err != nil {
+		t.Fatalf("resolve after dropping trigger: %v", err)
+	}
+	if u.Email != ssoReader.Email || u.DisplayName != ssoReader.DisplayName || u.Role != "member" {
+		t.Fatalf("provisioned user = %+v, want email=%q name=%q role=member", u, ssoReader.Email, ssoReader.DisplayName)
+	}
+	if users, identities := countRows(t, conn, "users"), countRows(t, conn, "sso_identities"); users != 3 || identities != 1 {
+		t.Fatalf("after retry: users=%d identities=%d, want 3 and 1", users, identities)
+	}
+}
