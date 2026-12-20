@@ -53,3 +53,17 @@ export function lengthDistributionRows(buckets) {
   if (!Array.isArray(buckets)) return [];
   return labelCountRows(buckets.map((b) => ({ label: LENGTH_LABELS[b.label] ?? b.label, count: b.count })));
 }
+
+/**
+ * Rows for the Ratings by format card, in the API's order (count desc, then label asc).
+ * items: [{ label, average, count }] with average on the 0..5 scale. pct is average/5 as 0..100, clamped.
+ */
+export function formatRatingRows(items) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  return items.map((i) => ({
+    label: i.label,
+    average: i.average,
+    count: i.count,
+    pct: Math.min(100, Math.max(0, Math.round((i.average / 5) * 100)))
+  }));
+}
