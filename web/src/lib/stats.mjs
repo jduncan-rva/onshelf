@@ -67,3 +67,19 @@ export function formatRatingRows(items) {
     pct: Math.min(100, Math.max(0, Math.round((i.average / 5) * 100)))
   }));
 }
+
+/**
+ * Present-day unread backlog comparison between owned-unread works and unowned TBR works.
+ * Returns both counts, their total, and integer percentage shares summing to 100 when total > 0 (0/0 when total is 0).
+ */
+export function backlogComparison(ownedUnread, unownedTbr) {
+  const owned = Math.max(0, Number.isFinite(ownedUnread) ? Math.trunc(ownedUnread) : 0);
+  const unowned = Math.max(0, Number.isFinite(unownedTbr) ? Math.trunc(unownedTbr) : 0);
+  const total = owned + unowned;
+  if (total === 0) {
+    return { ownedUnread: 0, unownedTbr: 0, total: 0, ownedPct: 0, unownedPct: 0 };
+  }
+  const ownedPct = Math.round((owned / total) * 100);
+  const unownedPct = 100 - ownedPct;
+  return { ownedUnread: owned, unownedTbr: unowned, total, ownedPct, unownedPct };
+}
