@@ -199,7 +199,7 @@
 
     <!-- Unread backlog (present-day snapshot) -->
     {#if backlog}
-      <section class="rounded-2xl border p-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+      <section class="border-t pt-5" style="border-color: var(--border);">
         <div class="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
           <div class="max-w-prose">
             <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Unread backlog</h2>
