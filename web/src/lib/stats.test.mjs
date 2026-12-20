@@ -1,0 +1,54 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { yearComparisonRows } from './stats.mjs';
+
+const byYear = [
+  { year: '2023', books: 4, pages: 1200, listening_seconds: 36000 },
+  { year: '2025', books: 8, pages: 2400, listening_seconds: 108000 },
+  { year: '2024', books: 2, pages: 600, listening_seconds: 0 }
+];
+
+test('yearComparisonRows sorts newest year first without mutating input', () => {
+  const rows = yearComparisonRows(byYear, 'books', '2025');
+  assert.deepEqual(rows.map((r) => r.year), ['2025', '2024', '2023']);
+  assert.deepEqual(byYear.map((y) => y.year), ['2023', '2025', '2024']);
+});
+
+test('yearComparisonRows scales pct to the largest value with a floor for non-zero', () => {
+  const rows = yearComparisonRows(byYear, 'books', '2025');
+  assert.deepEqual(rows.map((r) => r.pct), [100, 25, 50]);
+  const skewed = yearComparisonRows(
+    [
+      { year: '2020', books: 1, pages: 0, listening_seconds: 0 },
+      { year: '2021', books: 1000, pages: 0, listening_seconds: 0 }
+    ],
+    'books',
+    '2021'
+  );
+  assert.equal(skewed[1].pct, 8);
+  assert.equal(skewed[0].pct, 100);
+});
+
+test('yearComparisonRows gives zero values zero width and handles an all-zero metric', () => {
+  const rows = yearComparisonRows(byYear, 'hours', '2025');
+  assert.deepEqual(rows.map((r) => r.pct), [100, 0, 33]);
+  const zero = yearComparisonRows([{ year: '2024', books: 0, pages: 0, listening_seconds: 0 }], 'pages', '2024');
+  assert.deepEqual(zero, [{ year: '2024', value: 0, pct: 0, selected: true }]);
+});
+
+test('yearComparisonRows marks only the selected year', () => {
+  const rows = yearComparisonRows(byYear, 'pages', '2024');
+  assert.deepEqual(rows.map((r) => r.selected), [false, true, false]);
+  assert.deepEqual(rows.map((r) => r.value), [2400, 600, 1200]);
+});
+
+test('yearComparisonRows reads listening seconds for the hours metric', () => {
+  const rows = yearComparisonRows(byYear, 'hours', '2023');
+  assert.deepEqual(rows.map((r) => r.value), [108000, 0, 36000]);
+});
+
+test('yearComparisonRows returns [] for empty or missing input', () => {
+  assert.deepEqual(yearComparisonRows([], 'books', '2026'), []);
+  assert.deepEqual(yearComparisonRows(undefined, 'books', '2026'), []);
+  assert.deepEqual(yearComparisonRows(null, 'pages', '2026'), []);
+});
