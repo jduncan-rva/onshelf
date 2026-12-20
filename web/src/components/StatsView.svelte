@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api } from '../lib/api';
   import { formatBookCount, formatHours, monthShortLabel } from '../lib/format.mjs';
+  import { yearComparisonRows } from '../lib/stats.mjs';
   import type { StatsResponse } from '../lib/types';
   import GoalsPanel from './GoalsPanel.svelte';
 
@@ -13,6 +14,7 @@
   let year = $state(String(new Date().getFullYear()));
   let stats = $state<StatsResponse | null>(null);
   let metric = $state<'books' | 'pages'>('books');
+  let yearMetric = $state<'books' | 'pages' | 'hours'>('books');
 
   async function load() {
     stats = await api<StatsResponse>(`/api/v1/stats?year=${encodeURIComponent(year)}`);
@@ -42,6 +44,8 @@
         })
       : []
   );
+  let yearRows = $derived(stats ? yearComparisonRows(stats.books_by_year, yearMetric, year) : []);
+  let yearOptions = $derived(stats?.available_years ?? [year]);
   let maxRating = $derived(
     stats ? Math.max(1, ...stats.rating_distribution.map((r) => r.count)) : 1
   );
@@ -64,7 +68,7 @@
     </div>
     <div class="flex items-center gap-2">
       <select id="stats-year" name="year" aria-label="Stats year" bind:value={year} class="input-field font-mono-meta pl-3 pr-7 py-1.5 text-sm">
-        {#each ['2026', '2025', '2024', '2023', '2022'] as yr}
+        {#each yearOptions as yr}
           <option value={yr}>{yr}</option>
         {/each}
       </select>
@@ -168,15 +172,35 @@
       <!-- Yearly & Format summary -->
       <section class="rounded-2xl border p-5 space-y-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
         <div>
-          <h2 class="font-serif-editorial mb-2.5 text-lg font-semibold" style="color: var(--ink);">By year</h2>
-          {#if stats.books_by_year.length === 0}
+          <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Years compared</h2>
+            <div class="flex rounded-lg border p-0.5" style="border-color: var(--border); background-color: var(--panel);">
+              {#each [['books', 'Books'], ['pages', 'Pages'], ['hours', 'Hours']] as [key, label]}
+                <button
+                  type="button"
+                  onclick={() => { yearMetric = key as 'books' | 'pages' | 'hours'; }}
+                  class="rounded-md px-2.5 py-1 text-xs font-medium"
+                  style={yearMetric === key ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
+                >{label}</button>
+              {/each}
+            </div>
+          </div>
+          {#if yearRows.length === 0}
             <p class="text-xs" style="color: var(--ink-faint);">No dated reads yet.</p>
           {:else}
-            <div class="space-y-1.5">
-              {#each stats.books_by_year as yb}
-                <div class="font-mono-meta flex items-center justify-between text-xs">
-                  <span style="color: var(--ink);">{yb.year}</span>
-                  <span style="color: var(--ink-muted);">{formatBookCount(yb.books)} · {yb.pages.toLocaleString()} pp. · <span class="tabular-nums">{formatHours(yb.listening_seconds)}</span></span>
+            <div class="space-y-2">
+              {#each yearRows as row}
+                <div class="font-mono-meta grid grid-cols-[3.5rem_1fr_auto] items-center gap-3 text-xs">
+                  <span class={row.selected ? 'font-semibold' : ''} style="color: {row.selected ? 'var(--ink)' : 'var(--ink-muted)'};">{row.year}</span>
+                  <div class="h-2.5 rounded-full" style="background-color: var(--panel);">
+                    <div
+                      class="h-full rounded-full transition-all duration-200"
+                      style="width: {row.pct}%; background-color: var(--pine); opacity: {row.selected ? 1 : 0.45};"
+                    ></div>
+                  </div>
+                  <span class="text-right tabular-nums" style="color: {row.selected ? 'var(--ink)' : 'var(--ink-muted)'};">
+                    {#if yearMetric === 'books'}{formatBookCount(row.value)}{:else if yearMetric === 'pages'}{row.value.toLocaleString()} pp.{:else}{formatHours(row.value)}{/if}
+                  </span>
                 </div>
               {/each}
             </div>
