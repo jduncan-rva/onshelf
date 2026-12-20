@@ -1,0 +1,185 @@
+package auth
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"github.com/jduncan-rva/onshelf/internal/db"
+)
+
+func newSSOTestStore(t *testing.T) (*Store, *sql.DB) {
+	t.Helper()
+	conn, err := db.Open(filepath.Join(t.TempDir(), "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return NewStore(conn), conn
+}
+
+func countRows(t *testing.T, conn *sql.DB, table string) int {
+	t.Helper()
+	var n int
+	if err := conn.QueryRow(`SELECT COUNT(1) FROM ` + table).Scan(&n); err != nil {
+		t.Fatalf("count %s: %v", table, err)
+	}
+	return n
+}
+
+var (
+	ssoAllowAll = SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true, TrustAdminRole: true}
+	ssoReader   = SSOIdentity{Provider: "idp", Subject: "reader", Email: "reader@example.test", DisplayName: "Reader", Role: "admin"}
+	// ssoAsMember carries the verified email of the fixture's local member.
+	ssoAsMember = SSOIdentity{Provider: "idp", Subject: "member-sub", Email: "member@example.test", DisplayName: "Changed", Role: "admin"}
+)
+
+// newSSOHousehold returns a store with a local admin and a local member.
+func newSSOHousehold(t *testing.T) (store *Store, conn *sql.DB, admin, member *User) {
+	t.Helper()
+	store, conn = newSSOTestStore(t)
+	admin, err := store.SetupAdmin(context.Background(), "admin@example.test", "Admin", "password123")
+	if err != nil {
+		t.Fatalf("setup admin: %v", err)
+	}
+	member, err = store.CreateUser(context.Background(), "member@example.test", "Member", "password456", "member")
+	if err != nil {
+		t.Fatalf("create member: %v", err)
+	}
+	return store, conn, admin, member
+}
+
+func wantSSONotPermitted(t *testing.T, store *Store, name string, id SSOIdentity, policy SSOPolicy) {
+	t.Helper()
+	if _, err := store.ResolveSSOIdentity(context.Background(), id, policy); !errors.Is(err, ErrSSONotPermitted) {
+		t.Fatalf("%s: got %v, want ErrSSONotPermitted", name, err)
+	}
+}
+
+func TestResolveSSOIdentityRequiresSetupAndPolicy(t *testing.T) {
+	t.Parallel()
+	// Before the initial local admin exists nothing can be provisioned.
+	empty, emptyConn := newSSOTestStore(t)
+	wantSSONotPermitted(t, empty, "pre-setup", ssoReader, ssoAllowAll)
+	if countRows(t, emptyConn, "users") != 0 {
+		t.Fatal("pre-setup resolve created a user")
+	}
+
+	// Zero policy and single-permission policies reject what they do not cover.
+	store, conn, _, _ := newSSOHousehold(t)
+	wantSSONotPermitted(t, store, "provision with zero policy", ssoReader, SSOPolicy{})
+	wantSSONotPermitted(t, store, "link with zero policy", ssoAsMember, SSOPolicy{})
+	wantSSONotPermitted(t, store, "provision with linking only", ssoReader, SSOPolicy{AllowEmailLinking: true})
+	wantSSONotPermitted(t, store, "link with provisioning only", ssoAsMember, SSOPolicy{AllowProvisioning: true, TrustAdminRole: true})
+	wantSSONotPermitted(t, store, "admin trust alone", ssoReader, SSOPolicy{TrustAdminRole: true})
+	if countRows(t, conn, "users") != 2 || countRows(t, conn, "sso_identities") != 0 {
+		t.Fatal("rejected resolves changed users or identities")
+	}
+}
+
+func TestResolveSSOIdentityLinksExistingAccountOnce(t *testing.T) {
+	t.Parallel()
+	store, conn, _, member := newSSOHousehold(t)
+	ctx := context.Background()
+
+	// Linking keeps the local account exactly as it was; the provider role
+	// and name never overwrite it, and the password still works.
+	linked, err := store.ResolveSSOIdentity(ctx, ssoAsMember, SSOPolicy{AllowEmailLinking: true})
+	if err != nil || *linked != *member {
+		t.Fatalf("link = %+v (err=%v), want %+v", linked, err, member)
+	}
+	if u, err := store.AuthenticatePassword(ctx, "member@example.test", "password456"); err != nil || *u != *member {
+		t.Fatalf("password login after linking: %+v %v", u, err)
+	}
+
+	// A second identity cannot link to an account that is already linked.
+	rival := SSOIdentity{Provider: "idp", Subject: "rival", Email: "member@example.test", DisplayName: "Rival"}
+	wantSSONotPermitted(t, store, "conflicting link", rival, ssoAllowAll)
+	if countRows(t, conn, "users") != 2 || countRows(t, conn, "sso_identities") != 1 {
+		t.Fatal("conflicting link changed users or identities")
+	}
+}
+
+func TestResolveSSOIdentityProvisionsAndKeepsMapping(t *testing.T) {
+	t.Parallel()
+	store, _, admin, _ := newSSOHousehold(t)
+	ctx := context.Background()
+
+	// Omitted role is a member; a provider admin role needs the trust opt-in.
+	plain := SSOIdentity{Provider: "idp", Subject: "plain", Email: "plain@example.test", DisplayName: "Plain"}
+	if u, err := store.ResolveSSOIdentity(ctx, plain, ssoAllowAll); err != nil || u.Role != "member" {
+		t.Fatalf("provision without role: %+v %v", u, err)
+	}
+	untrusted := SSOIdentity{Provider: "idp", Subject: "untrusted", Email: "untrusted@example.test", DisplayName: "U", Role: "admin"}
+	if u, err := store.ResolveSSOIdentity(ctx, untrusted, SSOPolicy{AllowProvisioning: true}); err != nil || u.Role != "member" {
+		t.Fatalf("provision with untrusted admin role: %+v %v", u, err)
+	}
+	created, err := store.ResolveSSOIdentity(ctx, ssoReader, ssoAllowAll)
+	want := User{Email: "reader@example.test", DisplayName: "Reader", Role: "admin"}
+	if err != nil {
+		t.Fatalf("provision with trusted admin role: %v", err)
+	}
+	if want.ID, want.CreatedAt = created.ID, created.CreatedAt; *created != want {
+		t.Fatalf("provisioned %+v, want %+v", created, want)
+	}
+	if _, err := store.AuthenticatePassword(ctx, "reader@example.test", ""); !errors.Is(err, ErrInvalidCreds) {
+		t.Fatalf("sso-only user accepted an empty password: %v", err)
+	}
+
+	// A mapped subject resolves first under any policy. Changing its email
+	// to another account's address neither moves nor relinks it.
+	moved := ssoReader
+	moved.Email, moved.Role = "admin@example.test", "member"
+	again, err := store.ResolveSSOIdentity(ctx, moved, SSOPolicy{})
+	if err != nil || *again != *created {
+		t.Fatalf("repeat login = %+v (err=%v), want %+v", again, err, created)
+	}
+	// The same subject under another provider namespace is a different identity.
+	other := ssoReader
+	other.Provider = "other-idp"
+	wantSSONotPermitted(t, store, "cross-namespace subject", other, SSOPolicy{AllowEmailLinking: true})
+	if got, err := store.AuthenticatePassword(ctx, "admin@example.test", "password123"); err != nil || *got != *admin {
+		t.Fatalf("admin changed: %+v %v", got, err)
+	}
+}
+
+func TestSSOIdentitiesMigrationConstraints(t *testing.T) {
+	t.Parallel()
+	store, conn := newSSOTestStore(t)
+	ctx := context.Background()
+	a, err := store.SetupAdmin(ctx, "a@example.test", "A", "password123")
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	b, err := store.CreateUser(ctx, "b@example.test", "B", "password123", "member")
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	insert := func(provider, subject, userID string) error {
+		_, err := conn.Exec(`INSERT INTO sso_identities (provider, subject, user_id, created_at) VALUES (?, ?, ?, 1)`, provider, subject, userID)
+		return err
+	}
+	if err := insert("idp", "sub", a.ID); err != nil {
+		t.Fatalf("insert identity: %v", err)
+	}
+	if err := insert("idp", "sub", b.ID); err == nil {
+		t.Fatal("duplicate provider+subject accepted")
+	}
+	if err := insert("idp", "sub-2", a.ID); err == nil {
+		t.Fatal("second identity for one user accepted")
+	}
+	if err := insert("idp", "sub-3", "no-such-user"); err == nil {
+		t.Fatal("identity for a missing user accepted")
+	}
+	if err := insert("idp-2", "sub", b.ID); err != nil {
+		t.Fatalf("same subject in another namespace: %v", err)
+	}
+	if _, err := conn.Exec(`DELETE FROM users WHERE id = ?`, a.ID); err != nil {
+		t.Fatalf("delete user: %v", err)
+	}
+	if got := countRows(t, conn, "sso_identities"); got != 1 {
+		t.Fatalf("identities after user delete = %d, want 1", got)
+	}
+}

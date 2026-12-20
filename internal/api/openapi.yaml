@@ -18,6 +18,21 @@ components:
       type: apiKey
       in: cookie
       name: onshelf_session
+  responses:
+    SSOError:
+      description: >-
+        Generic SSO failure; no session is created. 400 invalid, expired or
+        replayed attempt; 403 consent denied, unacceptable identity or sign-in
+        not permitted by policy; 404 SSO disabled; 409 local setup not
+        completed; 500 internal error; 502 provider request failed; 503 too
+        many pending attempts.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: { type: string }
 paths:
   /health:
     get:
@@ -30,7 +45,20 @@ paths:
       summary: Auth bootstrap and current user status
       security: []
       responses:
-        "200": { description: Status payload }
+        "200":
+          description: >-
+            Status payload. `sso_enabled` is true only when an SSO provider is
+            configured and the initial local admin account exists.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  needs_setup: { type: boolean }
+                  authenticated: { type: boolean }
+                  user: { type: [object, "null"] }
+                  enrichment_enabled: { type: boolean }
+                  sso_enabled: { type: boolean }
   /auth/setup:
     post:
       summary: Create the initial admin account (only when 0 users exist)
@@ -43,6 +71,43 @@ paths:
       security: []
       responses:
         "200": { description: Session established }
+  /auth/sso/start:
+    get:
+      summary: Start browser sign-in with the configured SSO provider
+      description: >-
+        Browser navigation endpoint. Creates a short-lived, single-use sign-in
+        attempt (state, S256 PKCE verifier and, for OIDC discovery, a nonce)
+        bound to this browser by the HttpOnly `onshelf_sso` cookie, then
+        redirects to the provider's authorization endpoint.
+      security: []
+      responses:
+        "302": { description: Redirect to the provider authorization endpoint }
+        "404": { $ref: "#/components/responses/SSOError" }
+        "409": { $ref: "#/components/responses/SSOError" }
+        "502": { $ref: "#/components/responses/SSOError" }
+        "503": { $ref: "#/components/responses/SSOError" }
+  /auth/sso/callback:
+    get:
+      summary: Finish SSO sign-in (provider redirect URI)
+      description: >-
+        Redirect URI registered with the provider. Consumes the sign-in attempt
+        once, exchanges the code server-side, validates the provider identity
+        (stable `sub`, verified `email`, `name`, optional `role`) and maps it
+        to a local user per operator policy. Errors are generic, never include
+        provider payloads, codes or tokens, and never create a session.
+      security: []
+      parameters:
+        - { name: state, in: query, schema: { type: string } }
+        - { name: code, in: query, schema: { type: string } }
+        - { name: error, in: query, schema: { type: string } }
+      responses:
+        "303": { description: Signed in; session cookie set and redirected to / }
+        "400": { $ref: "#/components/responses/SSOError" }
+        "403": { $ref: "#/components/responses/SSOError" }
+        "404": { $ref: "#/components/responses/SSOError" }
+        "409": { $ref: "#/components/responses/SSOError" }
+        "500": { $ref: "#/components/responses/SSOError" }
+        "502": { $ref: "#/components/responses/SSOError" }
   /auth/logout:
     post:
       summary: Sign out and clear session cookie

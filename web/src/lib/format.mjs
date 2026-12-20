@@ -83,6 +83,10 @@ export function clothPaletteForTitle(title) {
   return palettes[hash % palettes.length];
 }
 
+export function formatBookCount(count) {
+  return count === 1 ? '1 book' : `${count} books`;
+}
+
 export function monthShortLabel(ym) {
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const parts = String(ym ?? '').split('-');
