@@ -851,3 +851,35 @@ func TestSSOStartFailuresAndLabel(t *testing.T) {
 	e.srv = e.serverWith(failingProvider)
 	e.expectRejected(e.do("GET", "/api/v1/auth/sso/start", "", nil), "provider", 0)
 }
+
+func TestSSORollsBackProvisioningOnIdentityInsertFailure(t *testing.T) {
+	t.Parallel()
+	e := newSSOEnv(t, true, auth.SSOPolicy{AllowProvisioning: true})
+	admin := e.setupAdmin()
+
+	const trigger = `CREATE TRIGGER fail_sso_identity_insert
+		BEFORE INSERT ON sso_identities
+		BEGIN
+			SELECT RAISE(ABORT, 'sso identity insert failed');
+		END`
+	if _, err := e.conn.Exec(trigger); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	e.expectRejected(e.signIn(), "failed", 0)
+	if users, identities := e.count("users"), e.count("sso_identities"); users != 1 || identities != 0 {
+		t.Fatalf("after failed insert: users=%d identities=%d, want 1 and 0", users, identities)
+	}
+
+	if _, err := e.conn.Exec(`DROP TRIGGER fail_sso_identity_insert`); err != nil {
+		t.Fatalf("drop trigger: %v", err)
+	}
+
+	u := e.signedInUser(e.signIn())
+	if u.ID == admin.ID || u.Email != "reader@example.test" || u.DisplayName != "Reader One" || u.Role != "member" {
+		t.Fatalf("unexpected provisioned user: %+v", u)
+	}
+	if users, identities, sessions := e.count("users"), e.count("sso_identities"), e.count("sessions"); users != 2 || identities != 1 || sessions != 1 {
+		t.Fatalf("after retry: users=%d identities=%d sessions=%d, want 2, 1, 1", users, identities, sessions)
+	}
+}
