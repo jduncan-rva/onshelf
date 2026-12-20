@@ -1,8 +1,10 @@
 <script lang="ts">
   import BookCover from './BookCover.svelte';
+  import UpNextQueue from './UpNextQueue.svelte';
   import { api } from '../lib/api';
   import { formatRating, statusLabel } from '../lib/format.mjs';
-  import type { WorkSummary } from '../lib/types';
+  import { canReorderUpNext, formatUpNextBadge } from '../lib/upNext.mjs';
+  import type { UpNextResponse, WorkSummary } from '../lib/types';
 
   interface Props {
     initialAuthorId?: string;
@@ -17,9 +19,12 @@
   let total = $state(0);
   let loading = $state(true);
   let query = $state('');
-  let filter = $state<'all' | 'owned' | 'owned_unread' | 'tbr' | 'reading' | 'read' | 'dnf'>('all');
+  let filter = $state<'all' | 'owned' | 'owned_unread' | 'up_next' | 'tbr' | 'reading' | 'read' | 'dnf'>('all');
   let sort = $state<'updated' | 'title' | 'author' | 'rating' | 'finished'>('updated');
   let authorId = $state('');
+  let error = $state('');
+  let queueMode = $derived(canReorderUpNext({ filter, query, authorId }));
+  let queueFiltered = $derived(filter === 'up_next' && !queueMode);
 
   $effect(() => {
     authorId = initialAuthorId;
@@ -27,7 +32,14 @@
 
   async function fetchWorks() {
     loading = true;
+    error = '';
     try {
+      if (canReorderUpNext({ filter, query, authorId })) {
+        const ur = await api<UpNextResponse>('/api/v1/up-next');
+        works = ur.works;
+        total = ur.total;
+        return;
+      }
       const p = new URLSearchParams();
       if (query.trim()) p.set('q', query.trim());
       if (filter !== 'all') p.set('filter', filter);
@@ -36,6 +48,8 @@
       const wr = await api<{ works: WorkSummary[]; total: number }>(`/api/v1/works?${p.toString()}`);
       works = wr.works;
       total = wr.total;
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Could not load your shelf';
     } finally {
       loading = false;
     }
@@ -46,6 +60,7 @@
     void filter;
     void sort;
     void authorId;
+    void queueMode;
     void fetchWorks();
   });
 
@@ -63,6 +78,7 @@
     { value: 'all', label: 'All' },
     { value: 'owned', label: 'Owned' },
     { value: 'owned_unread', label: 'Owned & Unread' },
+    { value: 'up_next', label: 'Up Next' },
     { value: 'tbr', label: 'TBR' },
     { value: 'reading', label: 'Reading' },
     { value: 'read', label: 'Read' },
@@ -104,7 +120,7 @@
         />
       </form>
 
-      <select id="shelf-sort" name="sort" aria-label="Sort books" bind:value={sort} class="input-field pl-3 pr-7 py-2 text-xs">
+      <select id="shelf-sort" disabled={filter === 'up_next'} hidden={filter === 'up_next'} name="sort" aria-label="Sort books" bind:value={sort} class="input-field pl-3 pr-7 py-2 text-xs">
         <option value="updated">Recently updated</option>
         <option value="title">Title (A–Z)</option>
         <option value="author">Author (A–Z)</option>
@@ -118,7 +134,8 @@
         <button
           type="button"
           onclick={() => { filter = opt.value; }}
-          class="rounded-full border px-3 py-1 text-xs font-medium transition-colors"
+          aria-pressed={filter === opt.value}
+          class="min-h-[44px] rounded-full border px-4 py-1 text-xs font-medium transition-colors"
           style={filter === opt.value
             ? 'background-color: var(--pine); color: var(--pine-on); border-color: var(--pine);'
             : 'background-color: var(--surface); color: var(--ink-body); border-color: var(--border);'}
@@ -129,9 +146,29 @@
     </div>
   </div>
 
+  {#if error}
+    <div role="alert" class="rounded-lg px-3 py-2 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{error}</div>
+  {/if}
+  {#if queueFiltered}
+    <p class="text-xs" style="color: var(--ink-muted);">Clear the search or author filter to reorder your Up Next queue.</p>
+  {/if}
+
   <!-- Cover wall -->
-  {#if loading && works.length === 0}
+  {#if error && works.length === 0}
+    <!-- error shown above -->
+  {:else if loading && works.length === 0}
     <div class="py-16 text-center text-sm" style="color: var(--ink-muted);">Loading your shelf…</div>
+  {:else if queueMode && works.length === 0}
+    <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong); background-color: var(--surface);">
+      <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">Your Up Next queue is empty</p>
+      <p class="mt-1 text-sm" style="color: var(--ink-muted);">Browse TBR or All books and add a title to Up Next from its details.</p>
+      <div class="mt-4 flex justify-center gap-2">
+        <button type="button" onclick={() => { filter = 'tbr'; }} class="btn-secondary min-h-[44px] rounded-xl px-4 py-2 text-sm font-medium">Browse TBR</button>
+        <button type="button" onclick={() => { filter = 'all'; }} class="btn-secondary min-h-[44px] rounded-xl px-4 py-2 text-sm font-medium">Browse all books</button>
+      </div>
+    </div>
+  {:else if queueMode}
+    <UpNextQueue {works} {onSelectWork} onChanged={(w) => { works = w; total = w.length; }} />
   {:else if works.length === 0}
     <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong); background-color: var(--surface);">
       <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">Nothing on this shelf yet</p>
@@ -148,6 +185,11 @@
         >
           <div class="relative w-full">
             <BookCover title={work.title} author={work.authors[0]?.name ?? ''} coverUrl={work.cover_url} />
+            {#if work.up_next_position}
+              <span class="font-mono-meta absolute left-2 top-2 rounded-full px-2 py-0.5 text-[10px] font-semibold shadow-sm" style="background-color: var(--brass-soft); color: var(--brass-ink);">
+                {formatUpNextBadge(work.up_next_position)}
+              </span>
+            {/if}
             {#if work.owned}
               <span
                 class="absolute right-2 top-2 rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide shadow-sm"
