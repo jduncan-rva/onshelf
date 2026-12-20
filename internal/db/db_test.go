@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -398,4 +399,128 @@ func TestMigration006GoodreadsReadRuns(t *testing.T) {
 	if rows.Next() || rows.Err() != nil {
 		t.Fatalf("foreign key violation: %v", rows.Err())
 	}
+}
+
+func TestApplyMigrationRollbackAndRetry(t *testing.T) {
+	t.Parallel()
+	const migrationName = "999_rollback_retry.sql"
+	migrationSQL := []byte(`
+		ALTER TABLE items ADD COLUMN note TEXT NOT NULL DEFAULT '';
+		CREATE TABLE item_tags (item_id TEXT NOT NULL, tag TEXT NOT NULL);
+		UPDATE items SET title = 'Updated' WHERE id = 'i1';
+	`)
+
+	cases := []struct {
+		name           string
+		createTrigger  string
+		dropTrigger    string
+		wantErrContext string
+		wantErrCause   string
+	}{
+		{
+			name:           "failing script",
+			createTrigger:  `CREATE TRIGGER block_item_update BEFORE UPDATE ON items WHEN NEW.title = 'Updated' BEGIN SELECT RAISE(ABORT, 'script blocked'); END`,
+			dropTrigger:    `DROP TRIGGER block_item_update`,
+			wantErrContext: "apply migration " + migrationName,
+			wantErrCause:   "script blocked",
+		},
+		{
+			name:           "failing schema_migrations insert",
+			createTrigger:  `CREATE TRIGGER block_migration_record BEFORE INSERT ON schema_migrations WHEN NEW.name = '` + migrationName + `' BEGIN SELECT RAISE(ABORT, 'record blocked'); END`,
+			dropTrigger:    `DROP TRIGGER block_migration_record`,
+			wantErrContext: "record migration " + migrationName,
+			wantErrCause:   "record blocked",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			dbPath := filepath.Join(t.TempDir(), "rollback.db")
+			conn, err := sql.Open("sqlite", sqliteDSN(dbPath))
+			if err != nil {
+				t.Fatalf("open sqlite: %v", err)
+			}
+			conn.SetMaxOpenConns(1)
+			t.Cleanup(func() { _ = conn.Close() })
+
+			if _, err := conn.ExecContext(ctx, `
+				CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);
+				CREATE TABLE items (id TEXT PRIMARY KEY, title TEXT NOT NULL);
+				INSERT INTO items (id, title) VALUES ('i1', 'Original');
+			`); err != nil {
+				t.Fatalf("seed fixture: %v", err)
+			}
+			if _, err := conn.ExecContext(ctx, tc.createTrigger); err != nil {
+				t.Fatalf("create obstruction trigger: %v", err)
+			}
+
+			err = applyMigration(ctx, conn, migrationName, migrationSQL)
+			if err == nil {
+				t.Fatalf("expected %s to fail", tc.name)
+			}
+			if !strings.Contains(err.Error(), tc.wantErrContext) || !strings.Contains(err.Error(), tc.wantErrCause) {
+				t.Fatalf("applyMigration err = %q, want context %q and cause %q", err.Error(), tc.wantErrContext, tc.wantErrCause)
+			}
+
+			assertForeignKeysEnabled(t, ctx, conn)
+			if got := queryScalarInt(t, ctx, conn, `SELECT COUNT(1) FROM schema_migrations WHERE name = ?`, migrationName); got != 0 {
+				t.Fatalf("schema_migrations count after rollback = %d, want 0", got)
+			}
+			if got := queryScalarInt(t, ctx, conn, `SELECT COUNT(1) FROM pragma_table_info('items') WHERE name = 'note'`); got != 0 {
+				t.Fatalf("items.note column survived rollback (count=%d)", got)
+			}
+			if got := queryScalarInt(t, ctx, conn, `SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = 'item_tags'`); got != 0 {
+				t.Fatalf("item_tags table survived rollback (count=%d)", got)
+			}
+			var title string
+			if err := conn.QueryRowContext(ctx, `SELECT title FROM items WHERE id = 'i1'`).Scan(&title); err != nil {
+				t.Fatalf("query item title after rollback: %v", err)
+			}
+			if title != "Original" {
+				t.Fatalf("item title after rollback = %q, want %q", title, "Original")
+			}
+
+			if _, err := conn.ExecContext(ctx, tc.dropTrigger); err != nil {
+				t.Fatalf("drop obstruction trigger: %v", err)
+			}
+			if err := applyMigration(ctx, conn, migrationName, migrationSQL); err != nil {
+				t.Fatalf("retry applyMigration after removing obstruction: %v", err)
+			}
+
+			assertForeignKeysEnabled(t, ctx, conn)
+			if got := queryScalarInt(t, ctx, conn, `SELECT COUNT(1) FROM schema_migrations WHERE name = ?`, migrationName); got != 1 {
+				t.Fatalf("schema_migrations count after retry = %d, want 1", got)
+			}
+			if got := queryScalarInt(t, ctx, conn, `SELECT COUNT(1) FROM pragma_table_info('items') WHERE name = 'note'`); got != 1 {
+				t.Fatalf("items.note column missing after retry (count=%d)", got)
+			}
+			if got := queryScalarInt(t, ctx, conn, `SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = 'item_tags'`); got != 1 {
+				t.Fatalf("item_tags table missing after retry (count=%d)", got)
+			}
+			if err := conn.QueryRowContext(ctx, `SELECT title FROM items WHERE id = 'i1'`).Scan(&title); err != nil {
+				t.Fatalf("query item title after retry: %v", err)
+			}
+			if title != "Updated" {
+				t.Fatalf("item title after retry = %q, want %q", title, "Updated")
+			}
+		})
+	}
+}
+
+func assertForeignKeysEnabled(t *testing.T, ctx context.Context, conn *sql.DB) {
+	t.Helper()
+	if got := queryScalarInt(t, ctx, conn, `PRAGMA foreign_keys`); got != 1 {
+		t.Fatalf("PRAGMA foreign_keys = %d, want 1", got)
+	}
+}
+
+func queryScalarInt(t *testing.T, ctx context.Context, conn *sql.DB, query string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := conn.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	return n
 }
