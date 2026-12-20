@@ -2,7 +2,9 @@ package importer
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -269,5 +271,13 @@ func TestInterpretReadCount(t *testing.T) {
 				t.Errorf("unexpected undated run: %+v", run)
 			}
 		}
+	}
+}
+
+func TestStoryGraphUndatedSourceKeyCompatibility(t *testing.T) {
+	t.Parallel()
+	sum := sha256.Sum256([]byte("work-123|||finished|1"))
+	if got, want := runSourceKey("work-123", parsedRun{status: "finished", ordinal: 1}), hex.EncodeToString(sum[:12]); got != want {
+		t.Fatalf("undated source key = %q, want %q", got, want)
 	}
 }
