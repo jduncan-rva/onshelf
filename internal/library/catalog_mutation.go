@@ -159,6 +159,18 @@ func (s *Store) editSeriesTx(ctx context.Context, tx *sql.Tx, workID string, ove
 	return s.attachSeriesTx(ctx, tx, workID, *in.SeriesName, in.SeriesPosition)
 }
 
+func normalizeEditedISBN(raw string) (isbn10, isbn13 string, err error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", nil
+	}
+	i10, i13, ok := NormalizeISBN(trimmed)
+	if !ok {
+		return "", "", fmt.Errorf("%w: invalid ISBN %q", ErrInvalidInput, trimmed)
+	}
+	return i10, i13, nil
+}
+
 func (s *Store) editEditionTx(ctx context.Context, tx *sql.Tx, workID string, work catalogWork, in UpdateWorkInput) error {
 	if in.PageCount == nil && in.ISBN == nil && in.Format == nil {
 		return nil
@@ -176,7 +188,10 @@ func (s *Store) editEditionTx(ctx context.Context, tx *sql.Tx, workID string, wo
 	}
 	var i10, i13, format *string
 	if in.ISBN != nil {
-		a, b, _ := NormalizeISBN(*in.ISBN)
+		a, b, err := normalizeEditedISBN(*in.ISBN)
+		if err != nil {
+			return err
+		}
 		i10, i13 = &a, &b
 	}
 	if in.Format != nil {
@@ -192,7 +207,11 @@ func (s *Store) editEditionTx(ctx context.Context, tx *sql.Tx, workID string, wo
 func (s *Store) insertEditedEditionTx(ctx context.Context, tx *sql.Tx, workID, title string, in UpdateWorkInput) error {
 	var i10, i13 string
 	if in.ISBN != nil {
-		i10, i13, _ = NormalizeISBN(*in.ISBN)
+		var err error
+		i10, i13, err = normalizeEditedISBN(*in.ISBN)
+		if err != nil {
+			return err
+		}
 	}
 	format := "unknown"
 	if in.Format != nil {

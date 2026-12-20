@@ -100,13 +100,15 @@ func (s *Store) summarizeSeries(ctx context.Context, userID string, sd *SeriesDe
 	return nil
 }
 
+const maxGapPosition = 1000
+
 func missingSeriesPositions(entries []SeriesEntry) []int {
 	present := make(map[int]bool)
 	maxPosition := 0
 	for _, entry := range entries {
 		if entry.Position != nil {
 			v := *entry.Position
-			if v >= 1 && math.Floor(v) == v {
+			if v >= 1 && v <= maxGapPosition && math.Floor(v) == v {
 				present[int(v)] = true
 				maxPosition = max(maxPosition, int(v))
 			}

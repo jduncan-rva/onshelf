@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -329,5 +330,68 @@ func TestCommitWorkReturnsEditionID(t *testing.T) {
 	detail, err := store.GetWork(ctx, user, first.WorkID)
 	if err != nil || len(detail.Editions) != 2 {
 		t.Fatalf("detail editions = %+v, err=%v", detail, err)
+	}
+}
+
+func TestUpdateWorkISBNValidation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user := catalogFixture(t)
+
+	strPtr := func(v string) *string { return &v }
+
+	work, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Dune", ISBN: "9780441172719"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Malformed ISBN returns ErrInvalidInput and rolls back prior edits in the tx.
+	if _, err := store.UpdateWork(ctx, user, work.ID, UpdateWorkInput{
+		Title: strPtr("Renamed"),
+		ISBN:  strPtr("not-an-isbn"),
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("malformed ISBN err = %v, want ErrInvalidInput", err)
+	}
+	got, err := store.GetWork(ctx, user, work.ID)
+	if err != nil || got.Title != "Dune" || got.Editions[0].ISBN10 != "0441172717" || got.Editions[0].ISBN13 != "9780441172719" {
+		t.Fatalf("after invalid ISBN: work=%+v editions=%+v err=%v", got, got.Editions, err)
+	}
+
+	// Empty/whitespace ISBN explicitly clears both isbn10 and isbn13.
+	if _, err := store.UpdateWork(ctx, user, work.ID, UpdateWorkInput{ISBN: strPtr("  ")}); err != nil {
+		t.Fatalf("clear ISBN err = %v", err)
+	}
+	got, err = store.GetWork(ctx, user, work.ID)
+	if err != nil || got.Editions[0].ISBN10 != "" || got.Editions[0].ISBN13 != "" {
+		t.Fatalf("after clear ISBN: editions=%+v err=%v", got.Editions, err)
+	}
+
+	// Valid ISBN sets both isbn10 and isbn13.
+	if _, err := store.UpdateWork(ctx, user, work.ID, UpdateWorkInput{ISBN: strPtr("0-441-17271-7")}); err != nil {
+		t.Fatalf("set valid ISBN err = %v", err)
+	}
+	got, err = store.GetWork(ctx, user, work.ID)
+	if err != nil || got.Editions[0].ISBN10 != "0441172717" || got.Editions[0].ISBN13 != "9780441172719" {
+		t.Fatalf("after valid ISBN: editions=%+v err=%v", got.Editions, err)
+	}
+
+	// Insert path (work with no edition) also rejects malformed ISBN without creating an edition.
+	bare, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Bare"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpdateWork(ctx, user, bare.ID, UpdateWorkInput{ISBN: strPtr("not-an-isbn")}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("insert malformed ISBN err = %v, want ErrInvalidInput", err)
+	}
+	gotBare, err := store.GetWork(ctx, user, bare.ID)
+	if err != nil || len(gotBare.Editions) != 0 {
+		t.Fatalf("after invalid insert ISBN: editions=%+v err=%v", gotBare.Editions, err)
+	}
+	if _, err := store.UpdateWork(ctx, user, bare.ID, UpdateWorkInput{ISBN: strPtr("9780441478125")}); err != nil {
+		t.Fatalf("insert valid ISBN err = %v", err)
+	}
+	gotBare, err = store.GetWork(ctx, user, bare.ID)
+	if err != nil || len(gotBare.Editions) != 1 || gotBare.Editions[0].ISBN10 != "0441478123" || gotBare.Editions[0].ISBN13 != "9780441478125" {
+		t.Fatalf("after valid insert ISBN: editions=%+v err=%v", gotBare.Editions, err)
 	}
 }

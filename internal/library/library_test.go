@@ -484,3 +484,53 @@ func TestEnsureHouseholdCopiesConcurrent(t *testing.T) {
 		})
 	}
 }
+
+func TestCopyEditionMustBelongToWork(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user := catalogFixture(t)
+
+	workA, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Work A", ISBN: "9780441172719"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workB, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Work B", ISBN: "9780441013593"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edA := workA.Editions[0].ID
+	edB := workB.Editions[0].ID
+
+	countCopies := func() int {
+		t.Helper()
+		var n int
+		if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM copies`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	for _, badEd := range []string{edB, "unknown-edition"} {
+		if c, err := store.AddCopy(ctx, user, workA.ID, CopyInput{EditionID: badEd, Format: "paperback"}); !errors.Is(err, ErrInvalidInput) || c != nil {
+			t.Fatalf("AddCopy(%q) = (%+v, %v), want ErrInvalidInput", badEd, c, err)
+		}
+		if c, added, err := store.EnsureHouseholdCopies(ctx, user, workA.ID, 1, CopyInput{EditionID: badEd, Format: "paperback"}); !errors.Is(err, ErrInvalidInput) || added || c != nil {
+			t.Fatalf("EnsureHouseholdCopies(%q) = (%+v, %v, %v), want ErrInvalidInput", badEd, c, added, err)
+		}
+	}
+	if n := countCopies(); n != 0 {
+		t.Fatalf("copies count after rejected inserts = %d, want 0", n)
+	}
+
+	c1, err := store.AddCopy(ctx, user, workA.ID, CopyInput{EditionID: edA, Format: "hardcover"})
+	if err != nil || c1.EditionID != edA {
+		t.Fatalf("AddCopy matching edition = (%+v, %v)", c1, err)
+	}
+	c2, added, err := store.EnsureHouseholdCopies(ctx, user, workA.ID, 2, CopyInput{EditionID: edA, Format: "paperback"})
+	if err != nil || !added || c2 == nil || c2.EditionID != edA || c2.Quantity != 1 {
+		t.Fatalf("EnsureHouseholdCopies matching edition = (%+v, %v, %v)", c2, added, err)
+	}
+	if n := countCopies(); n != 2 {
+		t.Fatalf("copies count after valid inserts = %d, want 2", n)
+	}
+}
