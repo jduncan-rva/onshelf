@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api';
+  import { feedback } from '../lib/feedback.mjs';
   import type { CandidateBook, WorkDetail } from '../lib/types';
 
   interface Props {
@@ -74,6 +75,7 @@
       seriesName = '';
       seriesPos = '';
       pageCount = '';
+      feedback.success(`Added “${created.title}”`);
       onCreated(created);
       onClose();
     } catch (err) {
@@ -87,18 +89,17 @@
 {#if open}
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]" role="dialog" aria-modal="true">
     <div
-      class="w-full max-w-lg rounded-2xl border p-6"
-      style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-drawer);"
+      class="elevated elevated-drawer w-full max-w-lg rounded-2xl p-6"
     >
       <div class="mb-4 flex items-center justify-between">
         <h2 class="font-serif-editorial text-xl font-semibold" style="color: var(--ink);">Add a book</h2>
-        <button type="button" onclick={onClose} class="rounded-lg p-1.5 text-sm hover:opacity-80" style="color: var(--ink-muted);" aria-label="Close">
+        <button type="button" onclick={onClose} class="touch-target rounded-lg p-1.5 text-sm hover:opacity-80" style="color: var(--ink-muted);" aria-label="Close">
           <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18L18 6M6 6l12 12" /></svg>
         </button>
       </div>
 
       {#if error}
-        <div class="mb-4 rounded-lg border px-3 py-2 text-sm" style="background-color: var(--danger-soft); color: var(--danger); border-color: color-mix(in oklch, var(--danger) 30%, transparent);">
+        <div role="alert" class="mb-4 rounded-lg border px-3 py-2 text-sm" style="background-color: var(--danger-soft); color: var(--danger); border-color: color-mix(in oklch, var(--danger) 30%, transparent);">
           {error}
         </div>
       {/if}
@@ -106,7 +107,7 @@
       <form onsubmit={submit} class="space-y-3.5">
         <div class="flex gap-2">
           <input type="text" bind:value={isbn} placeholder="ISBN-10 or ISBN-13 (optional)" class="input-field font-mono-meta flex-1 px-3 py-2 text-sm" />
-          <button type="button" onclick={lookup} disabled={looking} class="btn-secondary rounded-lg px-3 py-2 text-xs font-medium">
+          <button type="button" onclick={lookup} disabled={looking} class="btn-secondary touch-target rounded-lg px-3 py-2 text-xs font-medium">
             {looking ? 'Looking up…' : 'Lookup'}
           </button>
         </div>
@@ -144,8 +145,8 @@
         </div>
 
         <div class="flex justify-end gap-2 pt-3">
-          <button type="button" onclick={onClose} class="btn-secondary rounded-lg px-4 py-2 text-sm">Cancel</button>
-          <button type="submit" disabled={busy} class="btn-primary rounded-lg px-4 py-2 text-sm font-semibold">
+          <button type="button" onclick={onClose} class="btn-secondary touch-target rounded-lg px-4 py-2 text-sm">Cancel</button>
+          <button type="submit" disabled={busy} class="btn-primary touch-target rounded-lg px-4 py-2 text-sm font-semibold">
             {busy ? 'Saving…' : 'Save book'}
           </button>
         </div>

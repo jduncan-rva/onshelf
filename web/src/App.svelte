@@ -11,6 +11,9 @@
   import SettingsView from './components/SettingsView.svelte';
   import BookDetailDrawer from './components/BookDetailDrawer.svelte';
   import AddBookModal from './components/AddBookModal.svelte';
+  import ToastHost from './components/ToastHost.svelte';
+  import ConfirmDialog from './components/ConfirmDialog.svelte';
+  import { confirmer, feedback } from './lib/feedback.mjs';
   import { api, onUnauthorized } from './lib/api';
   import {
     BOOTSTRAP_TIMEOUT_MS,
@@ -100,12 +103,19 @@
   const postLogout = () => api('/api/v1/auth/logout', { method: 'POST', signal: timeout() });
 
   function signedOut(notice: string, canRetry: boolean) {
+    resetTransient();
     user = null;
     snapshot = store.current();
     mode = 'signed_out';
     tab = 'shelf';
     authNotice = notice;
     retryable = canRetry;
+  }
+
+  // Toasts and pending confirmations never outlive the signed-in identity.
+  function resetTransient() {
+    feedback.clear();
+    confirmer.reset();
   }
 
   async function init() {
@@ -241,6 +251,7 @@
   }
 
   function signedIn(u: User) {
+    resetTransient();
     adoptUser(store, u.id);
     user = u;
     needsSetup = false;
@@ -273,7 +284,7 @@
   </div>
 {:else if mode === 'offline' && snapshot}
   <div class="canvas-bg min-h-screen">
-    <header class="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:px-8" style="background-color: var(--panel); border-color: var(--border);">
+    <header class="chrome sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:px-8">
       <div class="flex items-center gap-2.5">
         <BrandMark size={30} />
         <div role="status">
@@ -284,10 +295,10 @@
         </div>
       </div>
       <div class="flex gap-2">
-        <button type="button" onclick={() => void init()} class="btn-secondary min-h-11 rounded-lg px-3.5 text-xs font-semibold">
+        <button type="button" onclick={() => void init()} class="btn-secondary touch-target min-h-11 rounded-lg px-3.5 text-xs font-semibold">
           Retry connection
         </button>
-        <button type="button" onclick={logout} class="btn-secondary min-h-11 rounded-lg px-3.5 text-xs font-medium" style="color: var(--danger);">
+        <button type="button" onclick={logout} class="btn-secondary touch-target min-h-11 rounded-lg px-3.5 text-xs font-medium" style="color: var(--danger);">
           Sign out
         </button>
       </div>
@@ -327,7 +338,8 @@
           <button
             type="button"
             onclick={() => navigate(item.id)}
-            class="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors"
+            class="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors duration-150"
+            aria-current={tab === item.id ? 'page' : undefined}
             style={tab === item.id
               ? 'background-color: var(--pine-soft); color: var(--pine-ink); font-weight: 600;'
               : 'color: var(--ink-body);'}
@@ -350,8 +362,7 @@
           onclick={toggleTheme}
           title={theme === 'light' ? 'Switch to Midnight Cloth (dark)' : 'Switch to Rag Paper (light)'}
           aria-label="Toggle theme"
-          class="rounded-lg border p-1.5"
-          style="border-color: var(--border-strong); background-color: var(--surface); color: var(--ink);"
+          class="btn-secondary touch-target rounded-lg p-1.5"
         >
           {#if theme === 'light'}
             <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M21.752 15.002A9.72 9.72 0 0 1 18 15.75c-5.385 0-9.75-4.365-9.75-9.75 0-1.33.266-2.597.748-3.752A9.753 9.753 0 0 0 3 11.25C3 16.635 7.365 21 12.75 21a9.753 9.753 0 0 0 9.002-5.998Z" /></svg>
@@ -365,28 +376,29 @@
     <!-- Main Content -->
     <div class="flex min-w-0 flex-1 flex-col">
       <!-- Mobile Header -->
-      <header class="sticky top-0 z-20 flex items-center justify-between border-b px-4 py-3 md:hidden" style="background-color: var(--panel); border-color: var(--border);">
+      <header class="chrome sticky top-0 z-20 flex items-center justify-between border-b px-4 py-3 md:hidden">
         <div class="flex items-center gap-2">
           <BrandMark size={28} />
           <span class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">OnShelf</span>
         </div>
         <div class="flex items-center gap-2">
-          <button type="button" onclick={toggleTheme} class="rounded-lg border p-1.5" style="border-color: var(--border-strong); color: var(--ink);" aria-label="Toggle theme">
+          <button type="button" onclick={toggleTheme} class="btn-secondary touch-target rounded-lg px-3 py-1.5 text-xs font-medium" aria-label="Toggle theme">
             {theme === 'light' ? 'Dark' : 'Light'}
           </button>
-          <button type="button" onclick={() => { mobileMenuOpen = !mobileMenuOpen; }} class="rounded-lg border px-2.5 py-1.5 text-xs font-medium" style="border-color: var(--border-strong); color: var(--ink);">
+          <button type="button" onclick={() => { mobileMenuOpen = !mobileMenuOpen; }} class="btn-secondary touch-target rounded-lg px-3 py-1.5 text-xs font-medium" aria-expanded={mobileMenuOpen}>
             Menu
           </button>
         </div>
       </header>
 
       {#if mobileMenuOpen}
-        <nav class="flex flex-wrap gap-1.5 border-b p-3 md:hidden" style="background-color: var(--surface); border-color: var(--border);">
+        <nav class="flex flex-wrap gap-1.5 border-b p-3 md:hidden" style="border-color: var(--border);">
           {#each navItems as item}
             <button
               type="button"
               onclick={() => navigate(item.id)}
-              class="rounded-lg px-3 py-1.5 text-xs font-medium"
+              class="touch-target rounded-lg px-3 py-1.5 text-xs font-medium"
+              aria-current={tab === item.id ? 'page' : undefined}
               style={tab === item.id ? 'background-color: var(--pine); color: var(--pine-on);' : 'background-color: var(--panel); color: var(--ink);'}
             >
               {item.label}
@@ -395,7 +407,7 @@
         </nav>
       {/if}
 
-      <main class="mx-auto w-full max-w-7xl flex-1 p-5 sm:p-8">
+      <main class="mx-auto w-full max-w-7xl flex-1 p-5 sm:p-8" data-focus-fallback>
         {#if tab === 'shelf'}
           <ShelfView
             initialAuthorId={filterAuthorId}
@@ -461,3 +473,6 @@
     />
   </div>
 {/if}
+
+<ToastHost />
+<ConfirmDialog />

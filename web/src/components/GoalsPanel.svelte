@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api';
+  import { confirmer, feedback } from '../lib/feedback.mjs';
   import { buildGoalPayload, goalProgressRows } from '../lib/goals.mjs';
   import type { StatsResponse } from '../lib/types';
 
@@ -48,6 +49,7 @@
         body: JSON.stringify(built.payload)
       });
       editing = false;
+      feedback.success(`Saved your ${year} reading goal`);
       onChanged();
     } catch (e) {
       formError = e instanceof Error ? e.message : String(e);
@@ -56,24 +58,27 @@
     }
   }
 
-  async function clearGoal() {
-    if (!confirm(`Clear your ${year} reading goal?`)) return;
-    formError = '';
-    try {
-      await api(`/api/v1/goals/${encodeURIComponent(year)}`, { method: 'DELETE' });
-      editing = false;
-      onChanged();
-    } catch (e) {
-      formError = e instanceof Error ? e.message : String(e);
-    }
+  function clearGoal() {
+    // Capture the year now: the stats year selector may change before confirming.
+    const goalYear = year;
+    confirmer.ask({
+      title: `Clear your ${goalYear} reading goal?`,
+      message: `This removes your ${goalYear} targets for books, pages and listening hours. Your reading history is not affected.`,
+      confirmLabel: 'Clear goal',
+      run: async () => {
+        await api(`/api/v1/goals/${encodeURIComponent(goalYear)}`, { method: 'DELETE' });
+        editing = false;
+        feedback.success(`Cleared your ${goalYear} reading goal`);
+        onChanged();
+      }
+    });
   }
 </script>
 
 {#if editing}
   <form
     onsubmit={save}
-    class="rounded-2xl border p-5"
-    style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);"
+    class="border-t pt-5" style="border-color: var(--border);"
   >
     <h2 class="font-serif-editorial mb-4 text-lg font-semibold" style="color: var(--ink);">{year} reading goal</h2>
     <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -94,21 +99,20 @@
       <p role="alert" class="mt-3 text-xs" style="color: var(--danger);">{formError}</p>
     {/if}
     <div class="mt-4 flex flex-wrap items-center gap-2">
-      <button type="submit" disabled={saving} class="btn-primary min-h-11 rounded-lg px-4 text-sm font-medium">Save</button>
+      <button type="submit" disabled={saving} class="btn-primary touch-target min-h-11 rounded-lg px-4 text-sm font-medium">Save</button>
       {#if goal}
-        <button type="button" onclick={clearGoal} class="btn-secondary min-h-11 rounded-lg px-4 text-sm font-medium">Clear goal</button>
+        <button type="button" onclick={clearGoal} class="btn-secondary touch-target min-h-11 rounded-lg px-4 text-sm font-medium">Clear goal</button>
       {/if}
-      <button type="button" onclick={cancel} class="min-h-11 px-3 text-sm hover:underline" style="color: var(--ink-muted);">Cancel</button>
+      <button type="button" onclick={cancel} class="touch-target min-h-11 px-3 text-sm hover:underline" style="color: var(--ink-muted);">Cancel</button>
     </div>
   </form>
 {:else if goal && rows.length > 0}
   <section
-    class="rounded-2xl border p-5"
-    style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);"
+    class="border-t pt-5" style="border-color: var(--border);"
   >
     <div class="mb-3 flex items-center justify-between">
       <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Your {year} goals</h2>
-      <button type="button" onclick={startEdit} class="min-h-11 px-3 text-xs hover:underline" style="color: var(--ink-muted);">Edit</button>
+      <button type="button" onclick={startEdit} class="touch-target min-h-11 px-3 text-xs hover:underline" style="color: var(--ink-muted);">Edit</button>
     </div>
     <div class="space-y-3">
       {#each rows as row}
@@ -123,6 +127,6 @@
   </section>
 {:else}
   <div>
-    <button type="button" onclick={startEdit} class="min-h-11 px-1 text-xs hover:underline" style="color: var(--ink-muted);">Set a reading goal</button>
+    <button type="button" onclick={startEdit} class="touch-target min-h-11 px-1 text-xs hover:underline" style="color: var(--ink-muted);">Set a reading goal</button>
   </div>
 {/if}

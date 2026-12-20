@@ -11,15 +11,15 @@
 
   /* Rag Paper (Light, OKLCH Hue 84) */
   --bg: oklch(0.982 0.006 84);
-  --surface: oklch(0.996 0.003 84);
+  --surface: oklch(0.992 0.004 84);
   --panel: oklch(0.955 0.008 84);
   --panel-hover: oklch(0.928 0.010 84);
   --border: oklch(0.900 0.010 84);
-  --border-strong: oklch(0.825 0.013 84);
+  --border-strong: oklch(0.620 0.014 84);
   --ink: oklch(0.215 0.018 155);
   --ink-body: oklch(0.305 0.016 140);
-  --ink-muted: oklch(0.495 0.014 84);
-  --ink-faint: oklch(0.630 0.013 84);
+  --ink-muted: oklch(0.470 0.014 84);
+  --ink-faint: oklch(0.520 0.013 84);
 
   /* Bookcloth Pine (Hue 160) */
   --pine: oklch(0.450 0.105 160);
@@ -52,15 +52,15 @@
 
   /* Midnight Cloth (Dark, OKLCH Hue 175) */
   --bg: oklch(0.155 0.010 175);
-  --surface: oklch(0.195 0.012 175);
-  --panel: oklch(0.215 0.012 175);
-  --panel-hover: oklch(0.265 0.013 175);
-  --border: oklch(0.305 0.014 175);
-  --border-strong: oklch(0.390 0.015 170);
+  --surface: oklch(0.250 0.013 175);
+  --panel: oklch(0.205 0.012 175);
+  --panel-hover: oklch(0.255 0.013 175);
+  --border: oklch(0.315 0.014 175);
+  --border-strong: oklch(0.560 0.014 170);
   --ink: oklch(0.920 0.010 86);
   --ink-body: oklch(0.840 0.010 88);
   --ink-muted: oklch(0.675 0.012 110);
-  --ink-faint: oklch(0.530 0.012 145);
+  --ink-faint: oklch(0.640 0.012 145);
 
   --pine: oklch(0.640 0.115 160);
   --pine-hover: oklch(0.710 0.105 160);
@@ -95,17 +95,58 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* Subtle archival linen texture on the main canvas */
+/* Tier 0: solid canvas. No texture, no gradient. */
 .canvas-bg {
   background-color: var(--bg);
-  background-image:
-    radial-gradient(circle at 15% 0%, color-mix(in oklch, var(--pine) 4%, transparent) 0%, transparent 45%),
-    repeating-linear-gradient(
-      0deg,
-      transparent,
-      transparent 23px,
-      color-mix(in oklch, var(--ink) 2.2%, transparent) 24px
-    );
+}
+
+/* Tier 2: elevated overlays and the verdict hero. Dark mode adds a 1px edge. */
+.elevated {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
+}
+:root[data-theme="dark"] .elevated {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-card), inset 0 1px 0 color-mix(in oklch, var(--ink) 14%, transparent);
+}
+.elevated-drawer {
+  box-shadow: var(--shadow-drawer);
+}
+:root[data-theme="dark"] .elevated-drawer {
+  box-shadow: var(--shadow-drawer), inset 0 1px 0 color-mix(in oklch, var(--ink) 14%, transparent);
+}
+
+/* Translucent sticky chrome: top headers now, bottom tabs later. */
+.chrome {
+  background-color: color-mix(in oklch, var(--panel) 82%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border-color: var(--border);
+}
+
+/* Quiet shape-matched loading placeholder. Never contains values. */
+.skeleton {
+  display: block;
+  border-radius: 0.5rem;
+  background-color: var(--panel-hover);
+  animation: skeleton-pulse 1.6s ease-in-out infinite;
+}
+@keyframes skeleton-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+dialog.confirm-dialog {
+  margin: auto;
+  padding: 0;
+  max-width: min(28rem, calc(100vw - 2rem));
+  color: var(--ink-body);
+  border-radius: 1rem;
+}
+dialog.confirm-dialog::backdrop {
+  background-color: oklch(0.12 0.01 175 / 0.5);
 }
 
 .font-serif-editorial {
@@ -128,10 +169,16 @@ textarea {
   font: inherit;
 }
 
+/* Universal keyboard focus: 2px pine ring, 2px offset. */
+:focus-visible {
+  outline: 2px solid var(--pine);
+  outline-offset: 2px;
+}
+
 .btn-primary {
   background-color: var(--pine);
   color: var(--pine-on);
-  transition: background-color 120ms ease, transform 80ms ease;
+  transition: background-color 150ms ease;
 }
 .btn-primary:hover:not(:disabled) {
   background-color: var(--pine-hover);
@@ -142,24 +189,61 @@ textarea {
 }
 
 .btn-secondary {
-  background-color: var(--surface);
+  background-color: var(--panel);
   color: var(--ink);
   border: 1px solid var(--border-strong);
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color 150ms ease, border-color 150ms ease;
 }
 .btn-secondary:hover:not(:disabled) {
   background-color: var(--panel-hover);
 }
+.btn-secondary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 
+/* Tier 1 recessed control. */
 .input-field {
-  background-color: var(--surface);
+  background-color: var(--panel);
   color: var(--ink);
   border: 1px solid var(--border-strong);
   border-radius: 0.625rem;
-  outline: none;
-  transition: border-color 120ms ease, box-shadow 120ms ease;
+  transition: border-color 150ms ease;
 }
 .input-field:focus {
   border-color: var(--pine);
-  box-shadow: 0 0 0 3px color-mix(in oklch, var(--pine) 18%, transparent);
+}
+
+/* Touch targets: primary/nav/action controls reach 44px on coarse pointers. */
+@media (pointer: coarse) {
+  .touch-target {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Physical cover depth: soft shadow, plus a 1px inner edge in dark mode. */
+.cover-edge {
+  box-shadow: var(--shadow-card);
+}
+:root[data-theme="dark"] .cover-edge::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--ink) 16%, transparent);
 }
