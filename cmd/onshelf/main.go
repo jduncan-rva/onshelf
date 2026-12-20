@@ -47,10 +47,12 @@ func main() {
 		runCheck(os.Args[2:])
 	case "import":
 		runImport(os.Args[2:])
+	case "export":
+		runExport(os.Args[2:])
 	case "user":
 		runUser(os.Args[2:])
 	default:
-		fmt.Fprintf(os.Stderr, "usage: onshelf <serve|check|import storygraph|user create|version>\n")
+		fmt.Fprintf(os.Stderr, "usage: onshelf <serve|check|import storygraph|export storygraph|export json|user create|version>\n")
 		os.Exit(1)
 	}
 }
@@ -154,11 +156,11 @@ func runCheck(args []string) {
 	ctx := context.Background()
 	userID := ""
 	if userFlagSet {
-		id, err := resolveUserID(ctx, authStore, *userEmail)
+		u, err := resolveUser(ctx, authStore, *userEmail)
 		if err != nil {
 			log.Fatal(err)
 		}
-		userID = id
+		userID = u.ID
 	} else {
 		users, err := authStore.ListUsers(ctx)
 		if err != nil {
@@ -191,10 +193,11 @@ func runImport(args []string) {
 	defer closeDB()
 
 	ctx := context.Background()
-	userID, err := resolveUserID(ctx, authStore, *userEmail)
+	user, err := resolveUser(ctx, authStore, *userEmail)
 	if err != nil {
 		log.Fatal(err)
 	}
+	userID := user.ID
 	f, err := os.Open(fs.Arg(0))
 	if err != nil {
 		log.Fatal(err)

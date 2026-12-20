@@ -43,14 +43,14 @@ func ImportStoryGraphCSV(ctx context.Context, store *library.Store, userID strin
 	}
 	col := make(map[string]int, len(headers))
 	for i, h := range headers {
-		col[strings.ToLower(strings.TrimSpace(h))] = i
+		col[canonicalHeader(h)] = i
 	}
 	if _, ok := col["title"]; !ok {
 		return nil, fmt.Errorf("missing required 'Title' column in StoryGraph CSV")
 	}
 
 	get := func(row []string, name string) string {
-		idx, ok := col[strings.ToLower(name)]
+		idx, ok := col[canonicalHeader(name)]
 		if !ok || idx >= len(row) {
 			return ""
 		}
@@ -75,7 +75,7 @@ func ImportStoryGraphCSV(ctx context.Context, store *library.Store, userID strin
 		}
 		sum.RowsProcessed++
 
-		authors := splitList(get(row, "Author"))
+		authors := splitList(get(row, "Authors"))
 		isbnRaw := get(row, "ISBN/UID")
 		i10, i13, validISBN := library.NormalizeISBN(isbnRaw)
 		isbnToStore := ""
@@ -212,6 +212,16 @@ func ImportStoryGraphCSV(ctx context.Context, store *library.Store, userID strin
 	}
 
 	return sum, nil
+}
+
+// canonicalHeader lowercases a header and maps the legacy "Author" column
+// onto "Authors", the name real StoryGraph exports use.
+func canonicalHeader(h string) string {
+	h = strings.ToLower(strings.TrimSpace(h))
+	if h == "author" {
+		return "authors"
+	}
+	return h
 }
 
 type parsedRun struct {
