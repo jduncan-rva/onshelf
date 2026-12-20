@@ -1,0 +1,59 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/jduncan-rva/onshelf/internal/auth"
+)
+
+const ssoEnvPrefix = "ONSHELF_SSO_"
+
+var ssoEnvNames = []string{
+	"CLIENT_ID", "CLIENT_SECRET", "REDIRECT_URL",
+	"ISSUER_URL",
+	"AUTH_URL", "TOKEN_URL", "USERINFO_URL", "NAMESPACE",
+	"SCOPES",
+	"ALLOW_EMAIL_LINKING", "ALLOW_PROVISIONING", "TRUST_ADMIN_ROLE",
+}
+
+// ssoProviderFromEnv builds the optional SSO provider from ONSHELF_SSO_*
+// settings. It returns nil when none are set (SSO disabled) and an error when
+// the configuration is partial, conflicting or invalid.
+func ssoProviderFromEnv(getenv func(string) string) (*auth.SSOProvider, error) {
+	env := make(map[string]string, len(ssoEnvNames))
+	configured := false
+	for _, name := range ssoEnvNames {
+		env[name] = strings.TrimSpace(getenv(ssoEnvPrefix + name))
+		configured = configured || env[name] != ""
+	}
+	if !configured {
+		return nil, nil
+	}
+
+	cfg := auth.SSOConfig{
+		ClientID:     env["CLIENT_ID"],
+		ClientSecret: env["CLIENT_SECRET"],
+		RedirectURL:  env["REDIRECT_URL"],
+		IssuerURL:    env["ISSUER_URL"],
+		AuthURL:      env["AUTH_URL"],
+		TokenURL:     env["TOKEN_URL"],
+		UserInfoURL:  env["USERINFO_URL"],
+		Namespace:    env["NAMESPACE"],
+		Scopes:       strings.Fields(env["SCOPES"]),
+	}
+	for name, dst := range map[string]*bool{
+		"ALLOW_EMAIL_LINKING": &cfg.Policy.AllowEmailLinking,
+		"ALLOW_PROVISIONING":  &cfg.Policy.AllowProvisioning,
+		"TRUST_ADMIN_ROLE":    &cfg.Policy.TrustAdminRole,
+	} {
+		switch env[name] {
+		case "", "0":
+		case "1":
+			*dst = true
+		default:
+			return nil, fmt.Errorf("%s%s must be 0 or 1", ssoEnvPrefix, name)
+		}
+	}
+	return auth.NewSSOProvider(cfg)
+}

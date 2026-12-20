@@ -29,15 +29,18 @@ type Config struct {
 	Resolver     *metadata.Resolver
 	Enricher     *metadata.Enricher
 	CookieSecure bool
+	// SSO is the optional single sign-on provider; nil disables SSO.
+	SSO *auth.SSOProvider
 }
 
 type Server struct {
-	cfg Config
-	mux *http.ServeMux
+	cfg         Config
+	mux         *http.ServeMux
+	ssoAttempts *ssoAttempts
 }
 
 func NewServer(cfg Config) *Server {
-	s := &Server{cfg: cfg, mux: http.NewServeMux()}
+	s := &Server{cfg: cfg, mux: http.NewServeMux(), ssoAttempts: newSSOAttempts()}
 	s.routes()
 	return s
 }
@@ -56,6 +59,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/auth/setup", s.handleSetup)
 	m.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	m.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
+	m.HandleFunc("GET /api/v1/auth/sso/start", s.handleSSOStart)
+	m.HandleFunc("GET /api/v1/auth/sso/callback", s.handleSSOCallback)
 	m.HandleFunc("GET /api/v1/covers/{work_id}", s.handleCover)
 
 	// Authenticated API endpoints
@@ -216,6 +221,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"needs_setup":        n == 0,
 		"authenticated":      u != nil,
 		"user":               u,
+		"sso_enabled":        s.cfg.SSO != nil && n > 0,
 		"enrichment_enabled": s.cfg.Resolver != nil && s.cfg.Resolver.Enabled(),
 	})
 }

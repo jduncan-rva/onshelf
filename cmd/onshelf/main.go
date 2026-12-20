@@ -74,6 +74,10 @@ func openStores() (dataDir string, authStore *auth.Store, libStore *library.Stor
 func runServe() {
 	addr := envOr("ONSHELF_ADDR", ":8085")
 	cookieSecure := os.Getenv("ONSHELF_COOKIE_SECURE") == "1"
+	sso, err := ssoProviderFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatalf("configure sso: %v", err)
+	}
 
 	dataDir, authStore, libStore, resolver, closeDB := openStores()
 	defer closeDB()
@@ -88,6 +92,7 @@ func runServe() {
 		Resolver:     resolver,
 		Enricher:     enricher,
 		CookieSecure: cookieSecure,
+		SSO:          sso,
 	})
 	httpSrv := &http.Server{
 		Addr:              addr,
@@ -99,7 +104,7 @@ func runServe() {
 	defer stop()
 
 	go func() {
-		log.Printf("onshelf %s listening on %s (data: %s, enrichment: %v)", version.Version, addr, dataDir, resolver.Enabled())
+		log.Printf("onshelf %s listening on %s (data: %s, enrichment: %v, sso: %v)", version.Version, addr, dataDir, resolver.Enabled(), sso != nil)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("listen: %v", err)
 		}
