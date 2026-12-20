@@ -31,15 +31,18 @@ type Config struct {
 	Enricher       *metadata.Enricher
 	Audiobookshelf *audiobookshelf.Service
 	CookieSecure   bool
+	// SSO is the optional single sign-on provider; nil disables SSO.
+	SSO *auth.SSOProvider
 }
 
 type Server struct {
-	cfg Config
-	mux *http.ServeMux
+	cfg         Config
+	mux         *http.ServeMux
+	ssoAttempts *ssoAttempts
 }
 
 func NewServer(cfg Config) *Server {
-	s := &Server{cfg: cfg, mux: http.NewServeMux()}
+	s := &Server{cfg: cfg, mux: http.NewServeMux(), ssoAttempts: newSSOAttempts()}
 	s.routes()
 	return s
 }
@@ -58,6 +61,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/auth/setup", s.handleSetup)
 	m.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	m.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
+	m.HandleFunc("GET /api/v1/auth/sso/start", s.handleSSOStart)
+	m.HandleFunc("GET /api/v1/auth/sso/callback", s.handleSSOCallback)
 	m.HandleFunc("GET /api/v1/covers/{work_id}", s.handleCover)
 
 	// Authenticated API endpoints
@@ -101,6 +106,9 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/v1/audiobookshelf", s.requireAuth(s.handleDeleteAudiobookshelf))
 	m.HandleFunc("POST /api/v1/audiobookshelf/test", s.requireAuth(s.handleTestAudiobookshelf))
 	m.HandleFunc("POST /api/v1/audiobookshelf/sync", s.requireAuth(s.handleSyncAudiobookshelf))
+
+	// MCP Streamable HTTP (Bearer API key only, all methods)
+	m.Handle("/api/v1/mcp", s.mcpHandler())
 
 	// Embedded SPA fallback
 	m.HandleFunc("/", s.handleSPA)
@@ -220,10 +228,17 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, _ := s.cfg.Auth.ResolveRequestUser(r)
+	ssoEnabled := s.cfg.SSO != nil && n > 0
+	ssoLabel := ""
+	if ssoEnabled {
+		ssoLabel = s.cfg.SSO.Label()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"needs_setup":        n == 0,
 		"authenticated":      u != nil,
 		"user":               u,
+		"sso_enabled":        ssoEnabled,
+		"sso_label":          ssoLabel,
 		"enrichment_enabled": s.cfg.Resolver != nil && s.cfg.Resolver.Enabled(),
 	})
 }

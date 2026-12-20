@@ -1,12 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatISBN, formatRating, verdictTone, monthShortLabel, clothPaletteForTitle } from './format.mjs';
+import { formatBookCount, formatISBN, formatRating, verdictTone, monthShortLabel, clothPaletteForTitle } from './format.mjs';
 
 test('formatRating preserves quarter-star precision', () => {
   assert.equal(formatRating(4.75), '4.75');
   assert.equal(formatRating(4.5), '4.5');
   assert.equal(formatRating(5), '5.0');
   assert.equal(formatRating(null), '');
+});
+
+test('formatBookCount pluralizes singular and plural counts', () => {
+  assert.equal(formatBookCount(1), '1 book');
+  assert.equal(formatBookCount(0), '0 books');
+  assert.equal(formatBookCount(2), '2 books');
+  assert.equal(formatBookCount(12), '12 books');
 });
 
 test('formatISBN formats ISBN-13 and ISBN-10', () => {

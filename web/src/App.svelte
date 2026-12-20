@@ -11,12 +11,16 @@
   import BookDetailDrawer from './components/BookDetailDrawer.svelte';
   import AddBookModal from './components/AddBookModal.svelte';
   import { api } from './lib/api';
+  import { ssoErrorFromSearch } from './lib/sso.mjs';
   import type { User } from './lib/types';
 
   type Tab = 'shelf' | 'scan' | 'series' | 'authors' | 'stats' | 'import' | 'settings';
 
   let ready = $state(false);
   let needsSetup = $state(false);
+  let ssoEnabled = $state(false);
+  let ssoLabel = $state('');
+  let ssoError = $state('');
   let user = $state<User | null>(null);
   let tab = $state<Tab>('shelf');
   let selectedWorkId = $state<string | null>(null);
@@ -56,9 +60,24 @@
   }
 
   async function init() {
+    const code = ssoErrorFromSearch(window.location.search);
+    if (code) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('sso_error');
+      window.history.replaceState(window.history.state, '', url);
+    }
+    ssoError = code;
     try {
-      const st = await api<{ needs_setup: boolean; authenticated: boolean; user: User | null }>('/api/v1/auth/status');
+      const st = await api<{
+        needs_setup: boolean;
+        authenticated: boolean;
+        user: User | null;
+        sso_enabled: boolean;
+        sso_label: string;
+      }>('/api/v1/auth/status');
       needsSetup = st.needs_setup;
+      ssoEnabled = st.sso_enabled;
+      ssoLabel = st.sso_label;
       user = st.authenticated ? st.user : null;
     } finally {
       ready = true;
@@ -98,6 +117,9 @@
 {:else if !user}
   <AuthScreen
     {needsSetup}
+    {ssoEnabled}
+    {ssoLabel}
+    {ssoError}
     onSuccess={(u) => {
       user = u;
       needsSetup = false;
