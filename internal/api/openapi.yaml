@@ -718,8 +718,11 @@ paths:
   /import/storygraph:
     post:
       summary: Idempotent StoryGraph CSV import (multipart file field "file" or raw text/csv body)
+      description: Maximum request body is 25 MiB, including multipart framing.
       responses:
         "200": { description: Import summary }
+        "400": { description: Malformed upload or CSV }
+        "413": { description: Request exceeds 25 MiB }
   /export/storygraph:
     get:
       summary: Download the caller's library as a StoryGraph-shaped CSV (lossy; never includes private notes)

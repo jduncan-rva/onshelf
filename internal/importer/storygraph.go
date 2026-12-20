@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/csv"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -25,38 +26,41 @@ type Summary struct {
 	Errors        []string `json:"errors,omitempty"`
 }
 
-func ImportStoryGraphCSV(ctx context.Context, store *library.Store, userID string, r io.Reader) (*Summary, error) {
-	raw, err := io.ReadAll(io.LimitReader(r, 25<<20))
-	if err != nil {
-		return nil, fmt.Errorf("read csv: %w", err)
-	}
-	// Strip UTF-8 BOM if present.
-	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+const MaxCSVBytes = 25 << 20
 
+var ErrCSVTooLarge = errors.New("StoryGraph CSV exceeds 25 MiB limit")
+
+func readCSV(r io.Reader) (*csv.Reader, map[string]int, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, MaxCSVBytes+1))
+	if err != nil {
+		return nil, nil, fmt.Errorf("read csv: %w", err)
+	}
+	if len(raw) > MaxCSVBytes {
+		return nil, nil, ErrCSVTooLarge
+	}
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	cr := csv.NewReader(bytes.NewReader(raw))
 	cr.FieldsPerRecord = -1
 	cr.LazyQuotes = true
-
 	headers, err := cr.Read()
 	if err != nil {
-		return nil, fmt.Errorf("read csv header: %w", err)
+		return nil, nil, fmt.Errorf("read csv header: %w", err)
 	}
 	col := make(map[string]int, len(headers))
 	for i, h := range headers {
 		col[canonicalHeader(h)] = i
 	}
 	if _, ok := col["title"]; !ok {
-		return nil, fmt.Errorf("missing required 'Title' column in StoryGraph CSV")
+		return nil, nil, fmt.Errorf("missing required 'Title' column in StoryGraph CSV")
 	}
+	return cr, col, nil
+}
 
-	get := func(row []string, name string) string {
-		idx, ok := col[canonicalHeader(name)]
-		if !ok || idx >= len(row) {
-			return ""
-		}
-		return strings.TrimSpace(row[idx])
+func ImportStoryGraphCSV(ctx context.Context, store *library.Store, userID string, r io.Reader) (*Summary, error) {
+	cr, col, err := readCSV(r)
+	if err != nil {
+		return nil, err
 	}
-
 	sum := &Summary{}
 	for rowNum := 2; ; rowNum++ {
 		row, err := cr.Read()
@@ -68,150 +72,139 @@ func ImportStoryGraphCSV(ctx context.Context, store *library.Store, userID strin
 			sum.Skipped++
 			continue
 		}
-		title := get(row, "Title")
-		if title == "" {
+		in := interpretRow(row, col)
+		if in.work.Title == "" {
 			sum.Skipped++
 			continue
 		}
 		sum.RowsProcessed++
+		persistRow(ctx, store, userID, rowNum, in, sum)
+	}
+	return sum, nil
+}
 
-		authors := splitList(get(row, "Authors"))
-		isbnRaw := get(row, "ISBN/UID")
-		i10, i13, validISBN := library.NormalizeISBN(isbnRaw)
-		isbnToStore := ""
-		if validISBN {
-			if i13 != "" {
-				isbnToStore = i13
-			} else {
-				isbnToStore = i10
-			}
-		}
-		format := library.NormalizeFormat(get(row, "Format"))
-		status := mapStoryGraphStatus(get(row, "Read Status"))
-		dateAdded := normalizeDate(get(row, "Date Added"))
-		lastDateRead := normalizeDate(get(row, "Last Date Read"))
-		datesReadRaw := get(row, "Dates Read")
-		rating := parseQuarterStar(get(row, "Star Rating"))
-		review := get(row, "Review")
-		tags := splitList(get(row, "Tags"))
-		moods := splitList(get(row, "Moods"))
-		pace := get(row, "Pace")
-		owned := parseBool(get(row, "Owned?"))
+type storyGraphRow struct {
+	work  library.CreateWorkInput
+	state library.UserStateInput
+	owned bool
+	runs  []parsedRun
+}
 
-		primaryAuthor := ""
-		if len(authors) > 0 {
-			primaryAuthor = authors[0]
+func interpretRow(row []string, col map[string]int) storyGraphRow {
+	get := func(name string) string {
+		idx, ok := col[canonicalHeader(name)]
+		if !ok || idx >= len(row) {
+			return ""
 		}
-		existingID, _, err := store.FindWorkByMatch(ctx, i10, i13, "", title, primaryAuthor)
-		if err != nil {
-			sum.Errors = append(sum.Errors, fmt.Sprintf("row %d (%s): %v", rowNum, title, err))
-			sum.Skipped++
-			continue
-		}
-
-		detail, err := store.CreateWork(ctx, userID, library.CreateWorkInput{
-			Title:            title,
-			Authors:          authors,
-			ISBN:             isbnToStore,
-			Format:           format,
-			Status:           status,
-			Rating:           rating,
-			Tags:             tags,
-			EnrichmentStatus: "pending",
-		})
-		if err != nil {
-			sum.Errors = append(sum.Errors, fmt.Sprintf("row %d (%s): %v", rowNum, title, err))
-			sum.Skipped++
-			continue
-		}
-		if existingID == "" {
-			sum.WorksCreated++
-		} else {
-			sum.WorksUpdated++
-		}
-
-		// Ensure personal user_book state has full StoryGraph metadata.
-		st := status
-		inState := library.UserStateInput{
-			Status: &st,
-			Rating: rating,
-			Tags:   tags,
-			Moods:  moods,
-			Pace:   &pace,
-		}
-		if review != "" {
-			inState.Review = &review
-		}
-		if dateAdded != "" {
-			inState.DateAdded = &dateAdded
-		}
-		if _, err := store.UpsertUserState(ctx, userID, detail.ID, inState); err != nil {
-			sum.Errors = append(sum.Errors, fmt.Sprintf("row %d (%s) user state: %v", rowNum, title, err))
-		}
-
-		// Idempotently add an imported copy when Owned? is true.
-		if owned {
-			hasImported := false
-			for _, c := range detail.Copies {
-				if c.Source == "storygraph" {
-					hasImported = true
-					break
-				}
-			}
-			if !hasImported && len(detail.Copies) == 0 {
-				copyFormat := format
-				if copyFormat == "unknown" || copyFormat == "ebook" || copyFormat == "audiobook" {
-					// Still respect explicit print format if present.
-					if format == "hardcover" || format == "paperback" {
-						copyFormat = format
-					} else {
-						copyFormat = "paperback"
-					}
-				}
-				edID := ""
-				if len(detail.Editions) > 0 {
-					edID = detail.Editions[0].ID
-				}
-				if _, err := store.AddCopy(ctx, userID, detail.ID, library.CopyInput{
-					EditionID: edID,
-					Format:    copyFormat,
-					Quantity:  1,
-					Source:    "storygraph",
-				}); err == nil {
-					sum.CopiesAdded++
-				}
-			}
-		}
-
-		// Parse multi-range Dates Read into deterministic idempotent read_runs.
-		runs := parseDatesRead(datesReadRaw, lastDateRead, status)
-		existingKeys := make(map[string]bool)
-		for _, er := range detail.ReadRuns {
-			if er.Source == "storygraph" && er.SourceKey != "" {
-				existingKeys[er.SourceKey] = true
-			}
-		}
-		for _, rr := range runs {
-			sk := makeSourceKey(detail.ID, rr.started, rr.finished, rr.status)
-			if existingKeys[sk] {
-				continue
-			}
-			_, err := store.AddReadRun(ctx, userID, detail.ID, library.ReadRunInput{
-				Format:     format,
-				Status:     rr.status,
-				StartedAt:  rr.started,
-				FinishedAt: rr.finished,
-				Source:     "storygraph",
-				SourceKey:  sk,
-			})
-			if err == nil {
-				existingKeys[sk] = true
-				sum.ReadRunsAdded++
-			}
+		return strings.TrimSpace(row[idx])
+	}
+	i10, i13, validISBN := library.NormalizeISBN(get("ISBN/UID"))
+	isbn := ""
+	if validISBN {
+		isbn = i13
+		if isbn == "" {
+			isbn = i10
 		}
 	}
+	status := mapStoryGraphStatus(get("Read Status"))
+	rating := parseQuarterStar(get("Star Rating"))
+	tags := splitList(get("Tags"))
+	pace := get("Pace")
+	in := storyGraphRow{
+		work: library.CreateWorkInput{
+			Title: get("Title"), Authors: splitList(get("Authors")), ISBN: isbn,
+			Format: library.NormalizeFormat(get("Format")), Status: status,
+			Rating: rating, Tags: tags, EnrichmentStatus: "pending",
+		},
+		state: library.UserStateInput{
+			Status: &status, Rating: rating, Tags: tags,
+			Moods: splitList(get("Moods")), Pace: &pace,
+		},
+		owned: parseBool(get("Owned?")),
+		runs:  parseDatesRead(get("Dates Read"), normalizeDate(get("Last Date Read")), status),
+	}
+	if review := get("Review"); review != "" {
+		in.state.Review = &review
+	}
+	if dateAdded := normalizeDate(get("Date Added")); dateAdded != "" {
+		in.state.DateAdded = &dateAdded
+	}
+	return in
+}
 
-	return sum, nil
+func persistRow(ctx context.Context, store *library.Store, userID string, rowNum int, in storyGraphRow, sum *Summary) {
+	report := func(effect string, err error) {
+		sum.Errors = append(sum.Errors, fmt.Sprintf("row %d (%s) %s: %v", rowNum, in.work.Title, effect, err))
+	}
+	workID, created, err := store.CommitWork(ctx, userID, in.work)
+	if err != nil {
+		report("create work", err)
+		sum.Skipped++
+		return
+	}
+	if created {
+		sum.WorksCreated++
+	} else {
+		sum.WorksUpdated++
+	}
+	if _, err := store.UpsertUserState(ctx, userID, workID, in.state); err != nil {
+		report("user state", err)
+	}
+	if !in.owned && len(in.runs) == 0 {
+		return
+	}
+	detail, err := store.GetWork(ctx, userID, workID)
+	if err != nil {
+		report("load work details", err)
+		return
+	}
+	if in.owned && len(detail.Copies) == 0 {
+		if err := addImportedCopy(ctx, store, userID, detail, in.work.Format); err != nil {
+			report("copy", err)
+		} else {
+			sum.CopiesAdded++
+		}
+	}
+	addImportedRuns(ctx, store, userID, detail, in, sum, report)
+}
+
+func addImportedCopy(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, format string) error {
+	if format == "unknown" || format == "ebook" || format == "audiobook" {
+		format = "paperback"
+	}
+	editionID := ""
+	if len(detail.Editions) > 0 {
+		editionID = detail.Editions[0].ID
+	}
+	_, err := store.AddCopy(ctx, userID, detail.ID, library.CopyInput{
+		EditionID: editionID, Format: format, Quantity: 1, Source: "storygraph",
+	})
+	return err
+}
+
+func addImportedRuns(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, in storyGraphRow, sum *Summary, report func(string, error)) {
+	existingKeys := make(map[string]bool)
+	for _, er := range detail.ReadRuns {
+		if er.Source == "storygraph" && er.SourceKey != "" {
+			existingKeys[er.SourceKey] = true
+		}
+	}
+	for _, rr := range in.runs {
+		sk := makeSourceKey(detail.ID, rr.started, rr.finished, rr.status)
+		if existingKeys[sk] {
+			continue
+		}
+		_, err := store.AddReadRun(ctx, userID, detail.ID, library.ReadRunInput{
+			Format: in.work.Format, Status: rr.status, StartedAt: rr.started,
+			FinishedAt: rr.finished, Source: "storygraph", SourceKey: sk,
+		})
+		if err != nil {
+			report("read run", err)
+			continue
+		}
+		existingKeys[sk] = true
+		sum.ReadRunsAdded++
+	}
 }
 
 // canonicalHeader lowercases a header and maps the legacy "Author" column
@@ -232,45 +225,38 @@ type parsedRun struct {
 
 func parseDatesRead(datesRead, lastDateRead, readStatus string) []parsedRun {
 	var out []parsedRun
-	if strings.TrimSpace(datesRead) != "" {
-		parts := strings.Split(datesRead, ",")
-		for _, p := range parts {
-			p = strings.TrimSpace(p)
-			if p == "" {
-				continue
-			}
-			if idx := strings.Index(p, "-"); idx > 0 && idx+1 < len(p) && strings.Count(p, "/") >= 2 {
-				left := strings.TrimSpace(p[:idx])
-				right := strings.TrimSpace(p[idx+1:])
-				s := normalizeDate(left)
-				f := normalizeDate(right)
-				if f != "" {
-					out = append(out, parsedRun{started: s, finished: f, status: "finished"})
-				} else if s != "" {
-					out = append(out, parsedRun{started: s, status: "reading"})
-				}
-				continue
-			}
-			d := normalizeDate(p)
-			if d != "" {
-				st := "finished"
-				if readStatus == "reading" {
-					st = "reading"
-				} else if readStatus == "dnf" {
-					st = "dnf"
-				}
-				if st == "reading" {
-					out = append(out, parsedRun{started: d, status: st})
-				} else {
-					out = append(out, parsedRun{finished: d, status: st})
-				}
-			}
+	for _, token := range strings.Split(datesRead, ",") {
+		if run, ok := parseDateToken(strings.TrimSpace(token), readStatus); ok {
+			out = append(out, run)
 		}
 	}
 	if len(out) == 0 && lastDateRead != "" && (readStatus == "read" || readStatus == "dnf") {
 		out = append(out, parsedRun{finished: lastDateRead, status: mapRunStatus(readStatus)})
 	}
 	return out
+}
+
+func parseDateToken(token, readStatus string) (parsedRun, bool) {
+	if idx := strings.Index(token, "-"); idx > 0 && idx+1 < len(token) && strings.Count(token, "/") >= 2 {
+		started := normalizeDate(token[:idx])
+		finished := normalizeDate(token[idx+1:])
+		if finished != "" {
+			return parsedRun{started: started, finished: finished, status: "finished"}, true
+		}
+		return parsedRun{started: started, status: "reading"}, started != ""
+	}
+	date := normalizeDate(token)
+	if date == "" {
+		return parsedRun{}, false
+	}
+	switch readStatus {
+	case "reading":
+		return parsedRun{started: date, status: "reading"}, true
+	case "dnf":
+		return parsedRun{finished: date, status: "dnf"}, true
+	default:
+		return parsedRun{finished: date, status: "finished"}, true
+	}
 }
 
 func mapRunStatus(readStatus string) string {

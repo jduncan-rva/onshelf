@@ -14,7 +14,6 @@ import (
 
 	"github.com/jduncan-rva/onshelf/internal/audiobookshelf"
 	"github.com/jduncan-rva/onshelf/internal/auth"
-	"github.com/jduncan-rva/onshelf/internal/importer"
 	"github.com/jduncan-rva/onshelf/internal/library"
 	"github.com/jduncan-rva/onshelf/internal/metadata"
 	"github.com/jduncan-rva/onshelf/internal/version"
@@ -616,34 +615,6 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, stats)
-}
-
-func (s *Server) handleImportStoryGraph(w http.ResponseWriter, r *http.Request) {
-	var reader io.Reader
-	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
-		if err := r.ParseMultipartForm(25 << 20); err != nil {
-			writeErr(w, http.StatusBadRequest, "failed to parse upload")
-			return
-		}
-		f, _, err := r.FormFile("file")
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, "missing 'file' form field")
-			return
-		}
-		defer f.Close()
-		reader = f
-	} else {
-		reader = io.LimitReader(r.Body, 25<<20)
-	}
-	sum, err := importer.ImportStoryGraphCSV(r.Context(), s.cfg.Library, currentUser(r).ID, reader)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if s.cfg.Enricher != nil && sum.WorksCreated > 0 {
-		s.cfg.Enricher.Notify()
-	}
-	writeJSON(w, http.StatusOK, sum)
 }
 
 func (s *Server) handleCover(w http.ResponseWriter, r *http.Request) {

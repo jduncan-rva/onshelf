@@ -2,7 +2,10 @@ package importer
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -45,7 +48,7 @@ func TestStoryGraphImportIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second import: %v", err)
 	}
-	if second.WorksCreated != 0 || second.CopiesAdded != 0 || second.ReadRunsAdded != 0 {
+	if second.WorksCreated != 0 || second.WorksUpdated != 2 || second.CopiesAdded != 0 || second.ReadRunsAdded != 0 {
 		t.Fatalf("re-import duplicated records: %+v", second)
 	}
 
@@ -91,5 +94,150 @@ func TestStoryGraphImportReadsAuthorsHeader(t *testing.T) {
 	}
 	if len(works[0].Authors) != 2 || works[0].Authors[0].Name != "Frank Herbert" {
 		t.Fatalf("Dune authors: %+v", works[0].Authors)
+	}
+}
+
+func importFixture(t *testing.T) (*sql.DB, *library.Store, string) {
+	t.Helper()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	user, err := auth.NewStore(conn).SetupAdmin(context.Background(), "reader@example.test", "Reader", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conn, library.NewStore(conn, dir), user.ID
+}
+
+func TestStoryGraphImportEffects(t *testing.T) {
+	t.Parallel()
+	conn, store, userID := importFixture(t)
+	ctx := context.Background()
+	exec := func(query string) {
+		t.Helper()
+		if _, err := conn.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`CREATE TRIGGER fail_state BEFORE UPDATE ON user_books WHEN NEW.review = 'blocked'
+	BEGIN SELECT RAISE(ABORT, 'state blocked'); END`)
+	exec(`CREATE TRIGGER fail_copy BEFORE INSERT ON copies WHEN NEW.format = 'hardcover'
+	BEGIN SELECT RAISE(ABORT, 'copy blocked'); END`)
+	exec(`CREATE TRIGGER fail_run BEFORE INSERT ON read_runs WHEN NEW.finished_at = '2024-01-01'
+	BEGIN SELECT RAISE(ABORT, 'run blocked'); END`)
+	exec(`CREATE TRIGGER fail_work BEFORE INSERT ON works WHEN NEW.title = 'Rejected'
+	BEGIN SELECT RAISE(ABORT, 'work blocked'); END`)
+	exec(`CREATE TRIGGER fail_detail AFTER INSERT ON works WHEN NEW.title = 'Unreadable'
+	BEGIN UPDATE works SET first_published_year = 'invalid' WHERE id = NEW.id; END`)
+
+	data := "Title,Author,Format,Read Status,Dates Read,Review,Owned?\n" +
+		"Blocked,Writer,hardcover,read,\"2024/1/1,2024/2/2,2024/2/2\",blocked,Yes\n" +
+		"Rejected,Writer,paperback,read,2024/3/3,,Yes\n" +
+		"Unreadable,Writer,ebook,read,2024/4/4,,Yes\n" +
+		"Later,Writer,audiobook,read,2024/5/5,,Yes\n"
+	sum, err := ImportStoryGraphCSV(ctx, store, userID, strings.NewReader(data))
+	if err != nil || sum.WorksCreated != 3 || sum.WorksUpdated != 0 || sum.CopiesAdded != 1 ||
+		sum.ReadRunsAdded != 2 || sum.Skipped != 1 || sum.RowsProcessed != 4 || len(sum.Errors) != 5 {
+		t.Fatalf("import = %+v, err=%v", sum, err)
+	}
+	for i, want := range []string{"row 2 (Blocked) user state: ", "row 2 (Blocked) copy: ", "row 2 (Blocked) read run: ", "row 3 (Rejected) create work: ", "row 4 (Unreadable) load work details: "} {
+		if !strings.HasPrefix(sum.Errors[i], want) {
+			t.Errorf("error %d = %q, want prefix %q", i, sum.Errors[i], want)
+		}
+	}
+	for _, trigger := range []string{"fail_state", "fail_copy", "fail_run", "fail_work", "fail_detail"} {
+		exec("DROP TRIGGER " + trigger)
+	}
+	exec("UPDATE works SET first_published_year = NULL WHERE title = 'Unreadable'")
+	sum, err = ImportStoryGraphCSV(ctx, store, userID, strings.NewReader(data))
+	if err != nil || sum.WorksCreated != 1 || sum.WorksUpdated != 3 || sum.CopiesAdded != 3 ||
+		sum.ReadRunsAdded != 3 || sum.Skipped != 0 || len(sum.Errors) != 0 {
+		t.Fatalf("retry = %+v, err=%v", sum, err)
+	}
+	works, _, err := store.ListWorks(ctx, userID, library.ListFilter{})
+	if err != nil || len(works) != 4 {
+		t.Fatalf("works = %v, err=%v", works, err)
+	}
+	for _, work := range works {
+		detail, err := store.GetWork(ctx, userID, work.ID)
+		if err != nil || len(detail.Copies) != 1 {
+			t.Fatalf("detail = %+v, err=%v", detail, err)
+		}
+		want := "paperback"
+		if work.Title == "Blocked" {
+			want = "hardcover"
+			if len(detail.ReadRuns) != 2 || detail.UserBook.Review != "blocked" {
+				t.Fatalf("retry didn't restore effects: %+v", detail)
+			}
+		}
+		if detail.Copies[0].Format != want {
+			t.Errorf("%s copy format = %q, want %q", work.Title, detail.Copies[0].Format, want)
+		}
+	}
+}
+
+func TestStoryGraphImportMatchingAndManualCopy(t *testing.T) {
+	t.Parallel()
+	_, store, userID := importFixture(t)
+	ctx := context.Background()
+	manual, err := store.CreateWork(ctx, userID, library.CreateWorkInput{
+		Title: "Manual", Authors: []string{"Writer"}, ISBN: "9780441172719", Owned: true, Format: "hardcover",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := "Title,Authors,ISBN/UID,Owned?,Format\nDifferent title,Other,9780441172719,Yes,ebook\nManual,Writer,,Yes,paperback\nNew,Writer,,Yes,\n"
+	sum, err := ImportStoryGraphCSV(ctx, store, userID, strings.NewReader(data))
+	if err != nil || sum.WorksCreated != 1 || sum.WorksUpdated != 2 || sum.CopiesAdded != 1 || len(sum.Errors) != 0 {
+		t.Fatalf("import = %+v, err=%v", sum, err)
+	}
+	detail, err := store.GetWork(ctx, userID, manual.ID)
+	if err != nil || len(detail.Copies) != 1 || detail.Copies[0].Source != "manual" || detail.Copies[0].Format != "hardcover" {
+		t.Fatalf("manual copy changed: %+v, err=%v", detail, err)
+	}
+}
+
+func TestStoryGraphCSVLimit(t *testing.T) {
+	t.Parallel()
+	conn, store, userID := importFixture(t)
+	leading := "Title,Author\nBook,Writer\n"
+	data := leading + strings.Repeat("\n", MaxCSVBytes-len(leading))
+	sum, err := ImportStoryGraphCSV(context.Background(), store, userID, strings.NewReader(data+"\n"))
+	if !errors.Is(err, ErrCSVTooLarge) || sum != nil {
+		t.Fatalf("oversized CSV = %+v, err=%v", sum, err)
+	}
+	var count int
+	if err := conn.QueryRow("SELECT COUNT(*) FROM works").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("oversized CSV wrote %d works: %v", count, err)
+	}
+	sum, err = ImportStoryGraphCSV(context.Background(), store, userID, strings.NewReader(data))
+	if err != nil || sum.WorksCreated != 1 {
+		t.Fatalf("exact-limit CSV = %+v, err=%v", sum, err)
+	}
+}
+
+func TestParseDatesRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		dates, last, status string
+		want                []parsedRun
+	}{
+		{"2024/1/2-2024/1/3,2024/2/4-invalid,invalid-2024/3/5", "", "dnf", []parsedRun{
+			{started: "2024-01-02", finished: "2024-01-03", status: "finished"},
+			{started: "2024-02-04", status: "reading"},
+			{finished: "2024-03-05", status: "finished"},
+		}},
+		{"2024-01-02", "", "reading", []parsedRun{{started: "2024-01-02", status: "reading"}}},
+		{"2024/1/2", "", "dnf", []parsedRun{{finished: "2024-01-02", status: "dnf"}}},
+		{"invalid", "2024-02-03", "read", []parsedRun{{finished: "2024-02-03", status: "finished"}}},
+		{"invalid", "2024-02-03", "dnf", []parsedRun{{finished: "2024-02-03", status: "dnf"}}},
+		{"", "2024-02-03", "reading", nil},
+	} {
+		if got := parseDatesRead(tc.dates, tc.last, tc.status); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("parse %q, %q, %q = %+v, want %+v", tc.dates, tc.last, tc.status, got, tc.want)
+		}
 	}
 }
