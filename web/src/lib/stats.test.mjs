@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { yearComparisonRows } from './stats.mjs';
+import { yearComparisonRows, lengthDistributionRows } from './stats.mjs';
 
 const byYear = [
   { year: '2023', books: 4, pages: 1200, listening_seconds: 36000 },
@@ -51,4 +51,41 @@ test('yearComparisonRows returns [] for empty or missing input', () => {
   assert.deepEqual(yearComparisonRows([], 'books', '2026'), []);
   assert.deepEqual(yearComparisonRows(undefined, 'books', '2026'), []);
   assert.deepEqual(yearComparisonRows(null, 'pages', '2026'), []);
+});
+
+test('lengthDistributionRows maps API keys to labels and preserves order', () => {
+  const rows = lengthDistributionRows([
+    { label: 'under_200', count: 3 },
+    { label: '200_349', count: 6 },
+    { label: '350_499', count: 0 },
+    { label: '500_plus', count: 1 },
+    { label: 'unknown', count: 2 }
+  ]);
+  assert.deepEqual(rows.map((r) => r.label), ['Under 200', '200–349', '350–499', '500+', 'Unknown length']);
+  assert.deepEqual(rows.map((r) => r.count), [3, 6, 0, 1, 2]);
+});
+
+test('lengthDistributionRows scales pct to the largest count with a non-zero floor', () => {
+  const rows = lengthDistributionRows([
+    { label: 'under_200', count: 1 },
+    { label: '200_349', count: 100 },
+    { label: '350_499', count: 0 },
+    { label: '500_plus', count: 50 },
+    { label: 'unknown', count: 0 }
+  ]);
+  assert.deepEqual(rows.map((r) => r.pct), [8, 100, 0, 50, 0]);
+});
+
+test('lengthDistributionRows returns zero pct for an all-zero distribution', () => {
+  const rows = lengthDistributionRows([
+    { label: 'under_200', count: 0 },
+    { label: 'unknown', count: 0 }
+  ]);
+  assert.deepEqual(rows.map((r) => r.pct), [0, 0]);
+});
+
+test('lengthDistributionRows returns [] for empty or missing input', () => {
+  assert.deepEqual(lengthDistributionRows([]), []);
+  assert.deepEqual(lengthDistributionRows(undefined), []);
+  assert.deepEqual(lengthDistributionRows(null), []);
 });
