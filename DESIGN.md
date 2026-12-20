@@ -4,8 +4,8 @@
 
 Single static zero-CGO Go binary (`cmd/onshelf`) backed by embedded SQLite (`modernc.org/sqlite`, WAL + FTS5), local cover image storage (`<data_dir>/covers/`), and an embedded Svelte 5 + TypeScript + Tailwind CSS v4 PWA (`web/embed.go`).
 
-- **Phase 1 (Current):** Local accounts (`bcrypt` + HTTP-only sessions) + Bearer API keys (`onshelf_...`), 4-layer book model, Open Library / Google Books / optional Hardcover catalog enrichment, local cover cache, idempotent StoryGraph CSV import, Bookstore Check & browser barcode scanner, Series gaps, Author directory, Time-Series stats, REST + OpenAPI 3.1, CLI.
-- **Phase 2:** Generic OAuth2/OIDC client (connecting to Sadie's OAuth server via `/oauth/userinfo`, or PocketID/Authentik/Authelia), built-in MCP server, and periodic Audiobookshelf sync polling finished/in-progress audiobooks into `read_runs`.
+- **Phase 1 (Current):** Local accounts (`bcrypt` + HTTP-only sessions) + Bearer API keys (`onshelf_...`), 4-layer book model, Open Library / Google Books / optional Hardcover catalog enrichment, local cover cache, idempotent StoryGraph CSV import, Bookstore Check & browser barcode scanner, Series gaps, Author directory, Time-Series stats, REST + OpenAPI 3.1, built-in MCP server (`/api/v1/mcp`, see §7), CLI.
+- **Phase 2:** Generic OAuth2/OIDC client (connecting to Sadie's OAuth server via `/oauth/userinfo`, or PocketID/Authentik/Authelia) and periodic Audiobookshelf sync polling finished/in-progress audiobooks into `read_runs`.
 - **Phase 3:** Thin Android companion app (CameraX + ML Kit Barcode Scanning + offline Room/SQLite mirror of owned works and TBR).
 
 ## 2. 4-Layer Data Model
@@ -43,3 +43,16 @@ Served under `/api/v1/` with session cookie or `Authorization: Bearer onshelf_..
 - Auth: `GET /auth/status`, `POST /auth/setup`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`, `GET/POST /api-keys`, `DELETE /api-keys/{id}`, `GET/POST /users` (admin).
 - Books: `GET /check`, `GET /lookup`, `GET/POST /works`, `GET/PATCH/DELETE /works/{id}`, `POST /works/{id}/enrich`, `POST /works/{id}/copies`, `PATCH/DELETE /copies/{id}`, `PUT /works/{id}/user-state`, `POST /works/{id}/read-runs`, `PATCH/DELETE /read-runs/{id}`.
 - Browse & Data: `GET /authors`, `GET /series`, `GET /series/{id}`, `GET /stats`, `POST /import/storygraph`, `GET /covers/{work_id}`, `GET /health`, `GET /openapi.yaml`.
+
+## 7. MCP Server (Streamable HTTP)
+
+`POST /api/v1/mcp` serves the Model Context Protocol on the same listener and in the same binary as the REST API.
+
+- **Transport:** Stateless Streamable HTTP with JSON responses (no SSE streams, no `Mcp-Session-Id`). `GET` and `DELETE` return `405` after authentication. Request bodies are capped at 2 MiB.
+- **Cross-origin protection:** Requests carrying a cross-origin `Origin` / `Sec-Fetch-Site` are rejected with `403`. Native MCP clients omit `Origin` and are unaffected.
+- **Auth:** Bearer API key only (`Authorization: Bearer onshelf_...`). Session cookies are rejected, there is no OAuth flow, and missing, invalid, or revoked keys get `401` with `WWW-Authenticate: Bearer`. Revoking a key in Settings takes effect on the next request.
+- **Tools (6):** `check_book`, `search_library`, `get_work`, `set_reading_status`, `mark_copy_owned`, `log_read_run`. Each mirrors an existing REST operation and is documented in README.md.
+- **Privacy & household boundaries:** Tools run as the key's owner, and no tool accepts a user ID. Personal state (`user_books`, `read_runs`, ratings, reviews, private notes) is read and written only for the caller. `check_book` and `get_work` expose other members' activity only as minimal read/unread summaries, and `get_work` omits it entirely. `mark_copy_owned` adds household `copies` attributed to the caller and never edits other members' copies. Status, copy, and run tools only act on existing `works` (they never create catalog works).
+- **Errors:** Invalid arguments, unknown work IDs, and library failures are tool results with `isError: true`. Unknown tools are JSON-RPC errors.
+- **Parity with REST:** The MCP tools call the same library layer as the REST handlers, so verdicts, validation, and privacy rules match `GET /api/v1/check`, `GET /api/v1/works`, and the `/works/{id}` user-state and read-run routes.
+- **Discovery:** Settings → API Keys shows the endpoint URL and a copyable MCP connection snippet alongside key management and the OpenAPI 3.1 link (`GET /api/v1/openapi.yaml`).
