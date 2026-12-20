@@ -97,3 +97,58 @@ func TestStatsAPIListening(t *testing.T) {
 		t.Fatalf("invalid year: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestStatsAPIDNFSummary(t *testing.T) {
+	dnf := "dnf"
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "api.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	authStore := auth.NewStore(conn)
+	user, token := createUserAndToken(t, authStore, "dnf@example.test", "Dnf", "admin", true)
+	_, otherToken := createUserAndToken(t, authStore, "dnf2@example.test", "Dnf2", "member", false)
+	store := library.NewStore(conn, filepath.Join(dir, "covers"))
+	work, err := store.CreateWork(t.Context(), user.ID, library.CreateWorkInput{Title: "Quit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"2026-02-01", "2026-03-01", "2020-01-01", ""} {
+		if _, err := store.AddReadRun(t.Context(), user.ID, work.ID, library.ReadRunInput{Status: "dnf", FinishedAt: d}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.UpsertUserState(t.Context(), user.ID, work.ID, library.UserStateInput{Status: &dnf}); err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(Config{Auth: authStore, Library: store})
+	get := func(token string) (int, string) {
+		req := httptest.NewRequest("GET", "/api/v1/stats?year=2026", nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	if code, _ := get(""); code != 401 {
+		t.Fatalf("unauthenticated: %d", code)
+	}
+	for tok, want := range map[string]string{token: `{"year":2,"all_time":4,"current_works":1}`, otherToken: `{"year":0,"all_time":0,"current_works":0}`} {
+		code, body := get(tok)
+		if code != 200 {
+			t.Fatalf("stats: %d %s", code, body)
+		}
+		var got struct {
+			DNF json.RawMessage `json:"dnf_summary"`
+		}
+		if err := json.Unmarshal([]byte(body), &got); err != nil {
+			t.Fatal(err)
+		}
+		if string(got.DNF) != want {
+			t.Fatalf("dnf_summary: got %s want %s", got.DNF, want)
+		}
+	}
+}

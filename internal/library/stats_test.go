@@ -470,3 +470,85 @@ func TestStatsRatingByFormat(t *testing.T) {
 		t.Fatal("want non-nil arrays")
 	}
 }
+
+func TestStatsDNFSummary(t *testing.T) {
+	dnf, tbr := "dnf", "tbr"
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "stats.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	users := auth.NewStore(conn)
+	user, err := users.SetupAdmin(ctx, "one@example.test", "One", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := users.CreateUser(ctx, "two@example.test", "Two", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := users.CreateUser(ctx, "three@example.test", "Three", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(conn, filepath.Join(dir, "covers"))
+	mk := func(title string) string {
+		w, err := store.CreateWork(ctx, user.ID, CreateWorkInput{Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w.ID
+	}
+	shared, statusOnly, historic := mk("Shared"), mk("StatusOnly"), mk("Historic")
+	run := func(uid, work, status, date string) {
+		if _, err := store.AddReadRun(ctx, uid, work, ReadRunInput{Status: status, FinishedAt: date}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(user.ID, shared, "dnf", "2024-03-10")
+	run(user.ID, shared, "dnf", "2024-09-01") // repeated attempt
+	run(user.ID, shared, "dnf", "2022-01-01") // older year
+	run(user.ID, shared, "dnf", "")           // undated
+	run(user.ID, shared, "dnf", "2024")       // year-only
+	run(user.ID, shared, "dnf", "2024-13-01") // invalid month
+	run(user.ID, shared, "finished", "2024-05-01")
+	run(user.ID, historic, "dnf", "2018-06-01")
+	run(other.ID, shared, "dnf", "2024-04-01")
+	run(other.ID, shared, "dnf", "2011-04-01")
+	for uid, ws := range map[string][]string{user.ID: {shared, statusOnly}, other.ID: {shared, statusOnly, historic}} {
+		for _, w := range ws {
+			if _, err := store.UpsertUserState(ctx, uid, w, UserStateInput{Status: &dnf}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := store.UpsertUserState(ctx, user.ID, historic, UserStateInput{Status: &tbr}); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := store.Stats(ctx, user.ID, "2024")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (DNFSummary{Year: 2, AllTime: 7, CurrentWorks: 2}); stats.DNFSummary != want {
+		t.Fatalf("dnf: got %+v want %+v", stats.DNFSummary, want)
+	}
+	if stats.Summary.ReadRunsTotal != 1 || stats.Summary.ReadThisYear != 1 {
+		t.Fatalf("finished metrics changed: %+v", stats.Summary)
+	}
+	for _, y := range []string{"2018", "2022", "2024"} {
+		if !slices.Contains(stats.AvailableYears, y) {
+			t.Fatalf("missing %s: %v", y, stats.AvailableYears)
+		}
+	}
+	if slices.Contains(stats.AvailableYears, "2011") {
+		t.Fatalf("other user's year leaked: %v", stats.AvailableYears)
+	}
+	if stats, err = store.Stats(ctx, empty.ID, "2024"); err != nil {
+		t.Fatal(err)
+	} else if stats.DNFSummary != (DNFSummary{}) {
+		t.Fatalf("empty user: %+v", stats.DNFSummary)
+	}
+}
