@@ -148,15 +148,16 @@ func runCheck(args []string) {
 	ctx := context.Background()
 	userID := ""
 	if *userEmail != "" {
-		users, _ := authStore.ListUsers(ctx)
-		for _, u := range users {
-			if u.Email == *userEmail {
-				userID = u.ID
-				break
-			}
+		id, err := resolveUserID(ctx, authStore, *userEmail)
+		if err != nil {
+			log.Fatal(err)
 		}
+		userID = id
 	} else {
-		users, _ := authStore.ListUsers(ctx)
+		users, err := authStore.ListUsers(ctx)
+		if err != nil {
+			log.Fatal(err)
+		}
 		if len(users) > 0 {
 			userID = users[0].ID
 		}
@@ -184,19 +185,9 @@ func runImport(args []string) {
 	defer closeDB()
 
 	ctx := context.Background()
-	users, err := authStore.ListUsers(ctx)
+	userID, err := resolveUserID(ctx, authStore, *userEmail)
 	if err != nil {
 		log.Fatal(err)
-	}
-	var userID string
-	for _, u := range users {
-		if u.Email == *userEmail {
-			userID = u.ID
-			break
-		}
-	}
-	if userID == "" {
-		log.Fatalf("user %q not found", *userEmail)
 	}
 	f, err := os.Open(fs.Arg(0))
 	if err != nil {
