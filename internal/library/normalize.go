@@ -1,12 +1,9 @@
 package library
 
 import (
-	"regexp"
 	"strings"
 	"unicode"
 )
-
-var nonAlnumRe = regexp.MustCompile(`[^a-z0-9]+`)
 
 // NormalizeISBN cleans and computes both ISBN-10 and ISBN-13 when valid.
 func NormalizeISBN(raw string) (isbn10, isbn13 string, ok bool) {
@@ -107,17 +104,33 @@ func SortTitle(title string) string {
 	return t
 }
 
-// NormalizeText lowercases and collapses punctuation to single spaces.
+func isNormalizedRune(r rune) bool {
+	if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+		return true
+	}
+	if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r) {
+		return false
+	}
+	return !unicode.In(r, unicode.Latin, unicode.Common, unicode.Inherited)
+}
+
+// NormalizeText lowercases and collapses separators to single spaces.
+// Non-ASCII Latin letters are stripped so existing Latin keys remain unchanged.
 func NormalizeText(s string) string {
 	var b strings.Builder
+	needSpace := false
 	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsSpace(r) {
+		if isNormalizedRune(r) {
+			if needSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+			}
 			b.WriteRune(r)
+			needSpace = false
 		} else {
-			b.WriteByte(' ')
+			needSpace = true
 		}
 	}
-	return strings.Trim(nonAlnumRe.ReplaceAllString(b.String(), " "), " ")
+	return b.String()
 }
 
 // WorkNormalizedKey produces a stable matching key across editions of the same book.
