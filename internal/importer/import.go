@@ -54,14 +54,25 @@ const MaxCSVBytes = 25 << 20
 
 var ErrCSVTooLarge = errors.New("CSV exceeds 25 MiB limit")
 
+type runPersister func(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, source string, in importRow, sum *Summary, report func(string, error))
+
 // csvSource holds the format-specific parts of an import; everything after
 // interpret is shared, normalized persistence.
 type csvSource struct {
-	name      string   // read run and copy source
-	label     string   // human name for errors
-	required  []string // canonical header names
-	header    func(string) string
-	interpret func(get func(string) string) importRow
+	name        string   // read run and copy source
+	label       string   // human name for errors
+	required    []string // canonical header names
+	header      func(string) string
+	interpret   func(get func(string) string) importRow
+	persistRuns runPersister // optional override; defaults to addImportedRuns
+}
+
+func (s csvSource) saveRuns(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, in importRow, sum *Summary, report func(string, error)) {
+	if s.persistRuns != nil {
+		s.persistRuns(ctx, store, userID, detail, s.name, in, sum, report)
+		return
+	}
+	addImportedRuns(ctx, store, userID, detail, s.name, in, sum, report)
 }
 
 // importRow is one normalized CSV row.
@@ -109,7 +120,7 @@ func importCSV(ctx context.Context, store *library.Store, userID string, r io.Re
 			continue
 		}
 		sum.RowsProcessed++
-		persistRow(ctx, store, userID, rowNum, src.name, in, sum)
+		persistRow(ctx, store, userID, rowNum, src, in, sum)
 	}
 	return sum, nil
 }
@@ -142,7 +153,7 @@ func readCSV(r io.Reader, src csvSource) (*csv.Reader, map[string]int, error) {
 	return cr, col, nil
 }
 
-func persistRow(ctx context.Context, store *library.Store, userID string, rowNum int, source string, in importRow, sum *Summary) {
+func persistRow(ctx context.Context, store *library.Store, userID string, rowNum int, src csvSource, in importRow, sum *Summary) {
 	report := func(effect string, err error) {
 		sum.Errors = append(sum.Errors, fmt.Sprintf("row %d (%s) %s: %v", rowNum, in.work.Title, effect, err))
 	}
@@ -169,7 +180,7 @@ func persistRow(ctx context.Context, store *library.Store, userID string, rowNum
 		return
 	}
 	if in.ownedMin > 0 {
-		added, err := addImportedCopy(ctx, store, userID, detail, res.EditionID, source, in)
+		added, err := addImportedCopy(ctx, store, userID, detail, res.EditionID, src.name, in)
 		if err != nil {
 			report("copy", err)
 		} else if added {
@@ -179,7 +190,7 @@ func persistRow(ctx context.Context, store *library.Store, userID string, rowNum
 	if in.runsErr != nil {
 		report("read run", in.runsErr)
 	}
-	addImportedRuns(ctx, store, userID, detail, source, in, sum, report)
+	src.saveRuns(ctx, store, userID, detail, in, sum, report)
 }
 
 // addImportedCopy tops household ownership up to the reported minimum with a

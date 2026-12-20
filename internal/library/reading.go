@@ -210,17 +210,23 @@ func applyUserStateInput(cur *UserBook, in UserStateInput) {
 }
 
 func (s *Store) AddReadRun(ctx context.Context, userID, workID string, in ReadRunInput) (*ReadRun, error) {
+	r, err := s.newReadRun(userID, workID, in)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.insertReadRun(ctx, r); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func (s *Store) newReadRun(userID, workID string, in ReadRunInput) (*ReadRun, error) {
 	status := strings.TrimSpace(in.Status)
 	if status == "" {
 		status = "finished"
 	}
 	if !validateRunStatus(status) {
 		return nil, fmt.Errorf("%w: invalid run status %q", ErrInvalidInput, status)
-	}
-	source := normalizeRunSource(in.Source)
-	var edNull sql.NullString
-	if strings.TrimSpace(in.EditionID) != "" {
-		edNull = sql.NullString{String: strings.TrimSpace(in.EditionID), Valid: true}
 	}
 	r := &ReadRun{
 		ID:              db.NewID(),
@@ -233,15 +239,12 @@ func (s *Store) AddReadRun(ctx context.Context, userID, workID string, in ReadRu
 		FinishedAt:      strings.TrimSpace(in.FinishedAt),
 		PagesRead:       in.PagesRead,
 		DurationSeconds: in.DurationSeconds,
-		Source:          source,
+		Source:          normalizeRunSource(in.Source),
 		SourceKey:       strings.TrimSpace(in.SourceKey),
 		CreatedAt:       s.now().UnixMilli(),
 	}
 	if r.Format == "unknown" {
 		r.Format = ""
-	}
-	if err := s.insertReadRun(ctx, r, edNull); err != nil {
-		return nil, err
 	}
 	return r, nil
 }
@@ -297,18 +300,13 @@ func (s *Store) DeleteReadRun(ctx context.Context, userID, runID string) error {
 	return nil
 }
 
-// GetCoverPath returns the local filesystem path for a work's cached cover image.
-func (s *Store) insertReadRun(ctx context.Context, r *ReadRun, edNull sql.NullString) error {
+func (s *Store) insertReadRun(ctx context.Context, r *ReadRun) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `
- INSERT INTO read_runs (id, user_id, work_id, edition_id, format, status, started_at, finished_at, pages_read, duration_seconds, source, source_key, created_at)
- VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
- `, r.ID, r.UserID, r.WorkID, edNull, r.Format, r.Status, r.StartedAt, r.FinishedAt, nullableInt(r.PagesRead), nullableInt(r.DurationSeconds), r.Source, r.SourceKey, r.CreatedAt)
-	if err != nil {
+	if err := insertReadRunTx(ctx, tx, r); err != nil {
 		return err
 	}
 	if r.Source == "manual" {
@@ -325,6 +323,18 @@ func (s *Store) insertReadRun(ctx context.Context, r *ReadRun, edNull sql.NullSt
 		}
 	}
 	return tx.Commit()
+}
+
+func insertReadRunTx(ctx context.Context, tx *sql.Tx, r *ReadRun) error {
+	var edNull sql.NullString
+	if r.EditionID != "" {
+		edNull = sql.NullString{String: r.EditionID, Valid: true}
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO read_runs (id, user_id, work_id, edition_id, format, status, started_at, finished_at, pages_read, duration_seconds, source, source_key, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, r.ID, r.UserID, r.WorkID, edNull, r.Format, r.Status, r.StartedAt, r.FinishedAt, nullableInt(r.PagesRead), nullableInt(r.DurationSeconds), r.Source, r.SourceKey, r.CreatedAt)
+	return err
 }
 
 func saveReadRun(ctx context.Context, tx *sql.Tx, r *ReadRun, previousStatus string) error {
