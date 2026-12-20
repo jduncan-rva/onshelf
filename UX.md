@@ -1,14 +1,60 @@
 # OnShelf — UX Laws & Design Standards
 
-OnShelf is built for **households and avid readers** tracking physical books they own and the books they read.
+OnShelf is built for **households and avid readers** tracking physical books they own and the books they read. This file owns behavior, navigation, and interaction. Visual tokens, surfaces, and typography live in [BRAND.md](BRAND.md).
 
 ## Core Laws
 
 1. **Bookstore Verdict in `<100ms`:** Searching or scanning an ISBN immediately answers *"Do we own a copy, where is it, and have I read it?"* before showing secondary metadata. Edition mismatches (paperback scan vs. owned hardcover) are resolved at the Work level.
-2. **Covers Lead, Chrome Recedes:** Book covers carry the visual richness. Navigation, sidebars, and cards use quiet Rag Paper / Midnight Cloth neutrals so covers and ownership verdicts stand out cleanly.
+2. **Covers Lead, Chrome Recedes:** Book covers carry the visual richness. Navigation, rails, and panels stay on flat canvas or recessed tiers (see BRAND.md §3) so covers and ownership verdicts stand out.
 3. **Zero Gamification, Full Reading History:** No streaks, badges, XP, leaderboards, or social feeds. Keep the essentials avid readers value: quarter-star ratings (`0.25–5.0`), reviews, personal notes, tags, series gap detection, and honest time-series reading charts.
 4. **Shared Shelf, Personal Reading State:** Physical `copies` (format, quantity, lent-to) and catalog `works`/`editions`/`series`/`genres` belong to the household. Status (`tbr`/`reading`/`read`/`dnf`), ratings, private notes, personal `tags`, and `read_runs` belong to each individual user.
-5. **Single-Step Capture & Safe Reversibility:** Adding a book, marking a copy owned, changing reading status, or logging a read run takes one clear action with immediate feedback. Destructive deletes confirm cleanly.
+5. **Single-Step Capture & Safe Reversibility:** Adding a book, marking a copy owned, changing reading status, or logging a read run takes one clear action with immediate feedback. Destructive actions (deleting a book, copy, read run, or connector) confirm through an in-app dialog that names the object and the consequence. Nothing is deleted silently or without confirmation.
 6. **Idempotent Imports & Manual Overrides:** Re-importing a StoryGraph CSV never duplicates books, physical copies, or read runs. Every auto-enriched metadata field can be manually edited and locked against future overwrites.
 7. **Agent & API Parity:** Core workflows are exposed cleanly via JSON REST + OpenAPI 3.1 and the `onshelf` CLI so AI agents (Sadie, Claude, Gemini CLI) are first-class citizens alongside the Web UI.
-8. **Accessible Dual-Theme Design:** Support both **Rag Paper (Light)** and **Midnight Cloth (Dark)** with WCAG AA contrast, full keyboard navigation, and comfortable touch targets (`>=44px`).
+8. **Accessible Dual-Theme Design:** Support both **Rag Paper (Light)** and **Midnight Cloth (Dark)** with WCAG AA contrast, visible focus (BRAND.md §7), full keyboard operation, and touch targets of at least 44px. Every behavior in this file works in both themes and with reduced motion.
+
+---
+
+## Shell & Navigation
+
+### Desktop
+- **Left rail:** a collapsible recessed rail (tier 1) that toggles between an expanded state (icon + label) and a compact icon-only state. Icon-only items show a tooltip on hover and focus. The chosen state persists per browser.
+- **Primary views (exactly five):** Shelf, Scan & Check, Series, Authors, Stats. Plus a quick-search cue at the top of the rail that focuses global search.
+- **Account trigger** is pinned to the bottom of the rail and opens an account popover (tier 2) containing:
+  - **Settings**, grouped as *Personal*, *Data / Import-Export*, and *Admin / Household* (admin group shown to admins only);
+  - a single **Theme** toggle (Rag Paper / Midnight Cloth);
+  - **Sign out**.
+
+### Mobile
+- **Top bar:** sticky, translucent, showing the current view title and a compact account trigger that opens the same popover.
+- **Bottom tab bar:** fixed, translucent, with the five primary views. Each target is at least 44px.
+- The rail is not rendered on mobile; Settings is reached through the account popover only.
+
+### URL & History
+- The active view, active filters, and the open book detail are reflected in the URL. Reload restores them, and browser back and forward move through them without losing filter state.
+- Closing the book detail returns the URL to the underlying view.
+
+---
+
+## Signature View Patterns
+
+- **Scan & Check:** the verdict headline (tier 2 hero, *"Owned · Reading"*, etc.) appears first, followed by location and read history, then secondary metadata. Edition mismatches show the Work-level verdict with the edition noted beneath it.
+- **Series strips:** each series is a horizontal strip of covers in position order (tier 0), with gap markers for missing positions. Strips scroll horizontally with edge fade masks (the only functional gradient on this view).
+- **Authors:** a hairline directory table (one row per author, hairline row dividers, no boxed tiles). Sorting and filters sit above the table.
+- **Stats:** one hairline-divided metric strip at the top; canvas charts with no card wrappers; a hairline-divided reading log below. Charts follow the dataviz palette and use `tabular-nums` axes.
+- **Book Detail:** opens as a slide-over inspector (tier 2, drawer shadow) from the right on desktop and as a full-height sheet on mobile. The underlying view stays visible and scrollable behind it. Escape closes it.
+- **Settings and Data:** two-column layout with hairline-separated sections. The left column holds the section name and a one-line description; the right column holds the controls. Stacks to one column on mobile.
+
+---
+
+## Motion, Feedback & Accessibility
+
+- **Motion:** transitions run 120–200ms. Under `prefers-reduced-motion: reduce`, transitions and transforms are removed and state changes apply instantly. Nothing animates continuously.
+- **Loading:** shape-matched quiet skeletons that mirror the real layout (book cover tiles, table rows, metric cells). Skeletons never show fake content values.
+- **Empty and error states:** explicit, never blank and never defaulted. Errors name what failed and the next step (BRAND.md §8).
+- **Toasts:** success and informational toasts auto-dismiss. Errors that need action stay inline until resolved.
+- **Confirmations:** destructive confirmations are in-app dialogs (tier 2) that name the object and the consequence. Never use `window.confirm()`, and never delete silently without confirmation.
+- **Overlays:** Escape closes the topmost overlay (popover, slide-over, dialog) and restores focus to the element that opened it.
+- **Forms:** every input has a visible, explicit label. Placeholder text is never the only label.
+- **Targets:** all interactive targets are at least 44px on touch layouts.
+- **Keyboard:** every view, rail item, tab, and overlay is reachable and operable by keyboard alone, with the focus ring from BRAND.md §7.
