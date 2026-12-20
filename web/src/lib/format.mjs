@@ -83,6 +83,35 @@ export function clothPaletteForTitle(title) {
   return palettes[hash % palettes.length];
 }
 
+/**
+ * Splits a comma-separated input into trimmed, non-empty values, deduplicated case-insensitively (first spelling wins).
+ */
+export function parseCommaList(str) {
+  const seen = new Set();
+  const out = [];
+  for (const part of String(str ?? '').split(',')) {
+    const value = part.trim();
+    if (!value) continue;
+    const key = value.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(value);
+  }
+  return out;
+}
+
+/**
+ * Returns the genres to send in a PATCH, or undefined when the user left the genres draft untouched.
+ * Compares the raw draft with its initial joined value first, because a catalog label may itself contain
+ * a comma (e.g. "Science fiction, American") and re-parsing an untouched draft would split it.
+ */
+export function changedGenres(draft, initialDraft, currentGenres) {
+  if (draft === initialDraft) return undefined;
+  const next = parseCommaList(draft);
+  const same = next.length === currentGenres.length && next.every((g, i) => g === currentGenres[i]);
+  return same ? undefined : next;
+}
+
 export function formatBookCount(count) {
   return count === 1 ? '1 book' : `${count} books`;
 }
