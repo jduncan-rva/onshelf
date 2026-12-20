@@ -185,6 +185,7 @@ type ListFilter struct {
 }
 
 type StatsSummary struct {
+	ListeningSecondsTotal    int      `json:"listening_seconds_total"`
 	ListeningSecondsThisYear int      `json:"listening_seconds_this_year"`
 	TotalWorks               int      `json:"total_works"`
 	OwnedWorks               int      `json:"owned_works"`
@@ -209,9 +210,10 @@ type MonthBucket struct {
 }
 
 type YearBucket struct {
-	Year  string `json:"year"`
-	Books int    `json:"books"`
-	Pages int    `json:"pages"`
+	ListeningSeconds int    `json:"listening_seconds"`
+	Year             string `json:"year"`
+	Books            int    `json:"books"`
+	Pages            int    `json:"pages"`
 }
 
 type LabelCount struct {

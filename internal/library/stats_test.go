@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -68,5 +69,83 @@ func TestStatsMetricsAndIsolation(t *testing.T) {
 	}
 	if response, err := store.Stats(ctx, user.ID, "2026"); err == nil || response != nil {
 		t.Fatalf("closed database: response=%+v err=%v", response, err)
+	}
+}
+
+func TestStatsListeningDurations(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "stats.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	users := auth.NewStore(conn)
+	u, err := users.SetupAdmin(ctx, "one@example.test", "One", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := users.CreateUser(ctx, "two@example.test", "Two", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(conn, filepath.Join(dir, "covers"))
+	empty, err := store.Stats(ctx, u.ID, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty.Summary.ListeningSecondsTotal != 0 || empty.Summary.ListeningSecondsThisYear != 0 || empty.BooksByMonth == nil || empty.BooksByYear == nil || empty.FormatBreakdown == nil || empty.RatingDistribution == nil || empty.RecentRuns == nil {
+		t.Fatalf("empty: %+v", empty)
+	}
+	work, err := store.CreateWork(ctx, u.ID, CreateWorkInput{Title: "Audio"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing, err := store.CreateWork(ctx, u.ID, CreateWorkInput{Title: "No duration"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO editions(id, work_id, format, duration_seconds, created_at) VALUES ('a', ?, 'audiobook', 100, 0)`,
+		`INSERT INTO editions(id, work_id, format, duration_seconds, created_at) VALUES ('b', ?, 'audiobook', 200, 0)`,
+	} {
+		if _, err := conn.ExecContext(ctx, q, work.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, tc := range []struct {
+		user, work, edition, format, status, date string
+		duration                                  any
+	}{
+		{u.ID, work.ID, "b", "audiobook", "finished", "2026-01-01", 50},
+		{u.ID, work.ID, "b", "audiobook", "finished", "2026-02-01", nil},
+		{u.ID, work.ID, "", "audiobook", "finished", "2026-03-01", nil},
+		{u.ID, work.ID, "b", "audiobook", "finished", "2026-04-01", 0},
+		{u.ID, missing.ID, "", "audiobook", "finished", "2026-05-01", nil},
+		{u.ID, work.ID, "", "audiobook", "finished", "2026-06-01", -5},
+		{u.ID, work.ID, "", "audiobook", "finished", "2025-01-01", 10},
+		{u.ID, work.ID, "", "audiobook", "finished", "", 20},
+		{u.ID, work.ID, "", "audiobook", "finished", "2026", 30},
+		{u.ID, work.ID, "", "audiobook", "reading", "2026-01-01", 1000},
+		{u.ID, work.ID, "", "audiobook", "dnf", "2026-01-01", 1000},
+		{u.ID, work.ID, "", "print", "finished", "2026-01-01", 1000},
+		{other.ID, work.ID, "", "audiobook", "finished", "2026-01-01", 1000},
+	} {
+		var edition any
+		if tc.edition != "" {
+			edition = tc.edition
+		}
+		_, err := conn.ExecContext(ctx, `INSERT INTO read_runs(id,user_id,work_id,edition_id,format,status,finished_at,duration_seconds,created_at) VALUES (?,?,?,?,?,?,?,?,0)`, fmt.Sprint(i), tc.user, tc.work, edition, tc.format, tc.status, tc.date, tc.duration)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	stats, err := store.Stats(ctx, u.ID, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Summary.ListeningSecondsThisYear != 350 || stats.Summary.ListeningSecondsTotal != 410 || len(stats.BooksByYear) != 2 || stats.BooksByYear[0].ListeningSeconds != 10 || stats.BooksByYear[1].ListeningSeconds != 350 {
+		t.Fatalf("listening: %+v years=%+v", stats.Summary, stats.BooksByYear)
 	}
 }

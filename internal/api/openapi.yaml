@@ -379,11 +379,38 @@ paths:
   /stats:
     get:
       summary: Time-series reading statistics and visible catalog totals for the caller
-      description: The summary includes listening_seconds_this_year. The caller’s private goal for the selected year is included as goal when set.
+      description: The caller’s private goal for the selected year is included as goal when set. Listening totals are completed audiobook media durations, not measured playback time.
       parameters:
         - { name: year, in: query, schema: { type: string } }
       responses:
-        "200": { description: Stats payload }
+        "200":
+          description: Stats payload
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  year: { type: string }
+                  summary:
+                    type: object
+                    properties:
+                      listening_seconds_this_year: { type: integer, description: Completed audiobook seconds in the selected calendar year with a valid month. }
+                      listening_seconds_total: { type: integer, description: All-time completed audiobook seconds including undated and year-only runs. }
+                  books_by_year:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        year: { type: string }
+                        books: { type: integer }
+                        pages: { type: integer }
+                        listening_seconds: { type: integer, description: Completed audiobook seconds in this calendar year with a valid month. }
+                  books_by_month: { type: array, items: { type: object } }
+                  format_breakdown: { type: array, items: { type: object } }
+                  rating_distribution: { type: array, items: { type: object } }
+                  recent_runs: { type: array, items: { type: object } }
+                  goal: { $ref: "#/components/schemas/ReadingGoal" }
+        "401": { description: Authentication required }
   /goals/{year}:
     parameters:
       - { name: year, in: path, required: true, schema: { type: string, pattern: '^[0-9]{4}$' } }
