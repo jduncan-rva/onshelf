@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/api"
+	"github.com/jduncan-rva/onshelf/internal/audiobookshelf"
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
 	"github.com/jduncan-rva/onshelf/internal/importer"
@@ -53,10 +55,11 @@ func main() {
 	}
 }
 
-func openStores() (dataDir string, authStore *auth.Store, libStore *library.Store, resolver *metadata.Resolver, closeFn func()) {
+func openStores() (dataDir string, conn *sql.DB, authStore *auth.Store, libStore *library.Store, resolver *metadata.Resolver, closeFn func()) {
 	dataDir = envOr("ONSHELF_DATA_DIR", "./data")
 	coversDir := filepath.Join(dataDir, "covers")
-	conn, err := db.Open(filepath.Join(dataDir, "onshelf.db"))
+	var err error
+	conn, err = db.Open(filepath.Join(dataDir, "onshelf.db"))
 	if err != nil {
 		log.Fatalf("open database: %v", err)
 	}
@@ -68,26 +71,42 @@ func openStores() (dataDir string, authStore *auth.Store, libStore *library.Stor
 		CoversDir:      coversDir,
 		Disabled:       os.Getenv("ONSHELF_DISABLE_ENRICHMENT") == "1",
 	})
-	return dataDir, authStore, libStore, resolver, func() { _ = conn.Close() }
+	return dataDir, conn, authStore, libStore, resolver, func() { _ = conn.Close() }
 }
 
 func runServe() {
 	addr := envOr("ONSHELF_ADDR", ":8085")
 	cookieSecure := os.Getenv("ONSHELF_COOKIE_SECURE") == "1"
 
-	dataDir, authStore, libStore, resolver, closeDB := openStores()
+	dataDir, conn, authStore, libStore, resolver, closeDB := openStores()
 	defer closeDB()
 
 	enricher := metadata.NewEnricher(libStore, resolver)
+	absSvc, err := audiobookshelf.NewService(audiobookshelf.Config{
+		DB:             conn,
+		Library:        libStore,
+		DataDir:        dataDir,
+		AllowedURLsEnv: os.Getenv("ONSHELF_AUDIOBOOKSHELF_URLS"),
+		OnWorksSynced:  enricher.Notify,
+	})
+	if err != nil {
+		closeDB()
+		log.Fatalf("init audiobookshelf connector: %v", err)
+	}
+
 	enricher.Start()
 	defer enricher.Stop()
 
+	absSvc.Start()
+	defer absSvc.Stop()
+
 	handler := api.NewServer(api.Config{
-		Auth:         authStore,
-		Library:      libStore,
-		Resolver:     resolver,
-		Enricher:     enricher,
-		CookieSecure: cookieSecure,
+		Auth:           authStore,
+		Library:        libStore,
+		Resolver:       resolver,
+		Enricher:       enricher,
+		Audiobookshelf: absSvc,
+		CookieSecure:   cookieSecure,
 	})
 	httpSrv := &http.Server{
 		Addr:              addr,
@@ -118,7 +137,7 @@ func runCheck(args []string) {
 	if fs.NArg() == 0 {
 		log.Fatal("usage: onshelf check [--user email] <isbn-or-title>")
 	}
-	_, authStore, libStore, resolver, closeDB := openStores()
+	_, _, authStore, libStore, resolver, closeDB := openStores()
 	defer closeDB()
 
 	ctx := context.Background()
@@ -156,7 +175,7 @@ func runImport(args []string) {
 	if *userEmail == "" || fs.NArg() < 1 {
 		log.Fatal("usage: onshelf import storygraph --user <email> <file.csv>")
 	}
-	_, authStore, libStore, _, closeDB := openStores()
+	_, _, authStore, libStore, _, closeDB := openStores()
 	defer closeDB()
 
 	ctx := context.Background()
@@ -199,7 +218,7 @@ func runUser(args []string) {
 	password := fs.String("password", "", "password (min 8 chars)")
 	role := fs.String("role", "member", "admin or member")
 	_ = fs.Parse(args[1:])
-	_, authStore, _, _, closeDB := openStores()
+	_, _, authStore, _, _, closeDB := openStores()
 	defer closeDB()
 
 	u, err := authStore.CreateUser(context.Background(), *email, *name, *password, *role)

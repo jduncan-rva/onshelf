@@ -1,0 +1,415 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jduncan-rva/onshelf/internal/audiobookshelf"
+	"github.com/jduncan-rva/onshelf/internal/auth"
+	"github.com/jduncan-rva/onshelf/internal/db"
+	"github.com/jduncan-rva/onshelf/internal/library"
+	"github.com/jduncan-rva/onshelf/internal/metadata"
+)
+
+const (
+	testAliceSecret     = "abs_secret_alice_token_never_echo"
+	testRawUpstreamLeak = "UPSTREAM_RAW_ERROR_SECRET_PAYLOAD"
+)
+
+type apiTestHarness struct {
+	t   *testing.T
+	srv *Server
+}
+
+func (h *apiTestHarness) doRaw(method, path, rawBody, bearer string) *httptest.ResponseRecorder {
+	var buf bytes.Buffer
+	if rawBody != "" {
+		buf.WriteString(rawBody)
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	if rawBody != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	rec := httptest.NewRecorder()
+	h.srv.ServeHTTP(rec, req)
+	return rec
+}
+
+func (h *apiTestHarness) doJSON(method, path string, body any, bearer string) *httptest.ResponseRecorder {
+	if body == nil {
+		return h.doRaw(method, path, "", bearer)
+	}
+	raw, _ := json.Marshal(body)
+	return h.doRaw(method, path, string(raw), bearer)
+}
+
+func (h *apiTestHarness) assertNoLeak(rec *httptest.ResponseRecorder) {
+	h.t.Helper()
+	body := rec.Body.String()
+	if strings.Contains(body, testAliceSecret) || strings.Contains(body, testRawUpstreamLeak) {
+		h.t.Fatalf("response leaked secret content (status=%d): %s", rec.Code, body)
+	}
+}
+
+func createUserAndToken(t *testing.T, authStore *auth.Store, email, name, role string, first bool) (*auth.User, string) {
+	t.Helper()
+	var u *auth.User
+	var err error
+	if first {
+		u, err = authStore.SetupAdmin(t.Context(), email, name, "password123")
+	} else {
+		u, err = authStore.CreateUser(t.Context(), email, name, "password123", role)
+	}
+	if err != nil {
+		t.Fatalf("create user %s: %v", email, err)
+	}
+	_, tok, err := authStore.CreateAPIKey(t.Context(), u.ID, "test")
+	if err != nil {
+		t.Fatalf("create api key %s: %v", email, err)
+	}
+	return u, tok
+}
+
+func TestAudiobookshelfNilService(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	authStore := auth.NewStore(conn)
+	libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
+	_, token := createUserAndToken(t, authStore, "alice@example.test", "Alice", "admin", true)
+
+	h := &apiTestHarness{t: t, srv: NewServer(Config{
+		Auth:     authStore,
+		Library:  libStore,
+		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
+	})}
+
+	if r := h.doJSON("GET", "/api/v1/audiobookshelf", nil, ""); r.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth GET = %d, want 401", r.Code)
+	}
+	getRec := h.doJSON("GET", "/api/v1/audiobookshelf", nil, token)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("nil service GET = %d: %s", getRec.Code, getRec.Body.String())
+	}
+	var st audiobookshelf.Status
+	if err := json.Unmarshal(getRec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if st.Linked || st.ServerURL != "" || st.AllowedServerURLs == nil || len(st.AllowedServerURLs) != 0 || st.LastSyncAt != nil || st.LastError != "" {
+		t.Fatalf("unexpected nil-service status: %+v", st)
+	}
+	for _, act := range []struct {
+		method, path string
+		body         any
+	}{
+		{"PUT", "/api/v1/audiobookshelf", map[string]string{"server_url": "https://abs.example.test", "token": "tok"}},
+		{"POST", "/api/v1/audiobookshelf/test", nil},
+		{"POST", "/api/v1/audiobookshelf/sync", nil},
+		{"DELETE", "/api/v1/audiobookshelf", nil},
+	} {
+		if r := h.doJSON(act.method, act.path, act.body, token); r.Code != http.StatusServiceUnavailable {
+			t.Fatalf("nil service %s %s = %d, want 503", act.method, act.path, r.Code)
+		}
+	}
+}
+
+func TestAudiobookshelfDisabledAllowlist(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	authStore := auth.NewStore(conn)
+	libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
+	_, token := createUserAndToken(t, authStore, "alice@example.test", "Alice", "admin", true)
+
+	svc, err := audiobookshelf.NewService(audiobookshelf.Config{
+		DB: conn, Library: libStore, DataDir: dir, AllowedURLsEnv: "",
+	})
+	if err != nil {
+		t.Fatalf("new disabled service: %v", err)
+	}
+	t.Cleanup(svc.Stop)
+
+	h := &apiTestHarness{t: t, srv: NewServer(Config{
+		Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: svc,
+	})}
+
+	if r := h.doJSON("GET", "/api/v1/audiobookshelf", nil, token); r.Code != http.StatusOK {
+		t.Fatalf("disabled GET = %d", r.Code)
+	}
+	if r := h.doJSON("PUT", "/api/v1/audiobookshelf", map[string]string{"server_url": "https://abs.example.test", "token": ""}, token); r.Code != http.StatusBadRequest {
+		t.Fatalf("empty token PUT = %d, want 400", r.Code)
+	}
+	if r := h.doJSON("PUT", "/api/v1/audiobookshelf", map[string]string{"server_url": "https://abs.example.test", "token": "tok"}, token); r.Code != http.StatusServiceUnavailable {
+		t.Fatalf("disabled PUT = %d, want 503", r.Code)
+	}
+}
+
+type mockAPIABS struct {
+	srv         *httptest.Server
+	mode        atomic.Int32 // 0=ok, 1=401, 2=500, 3=block
+	syncEntered chan struct{}
+	releaseSync chan struct{}
+}
+
+func startMockAPIABS(t *testing.T) *mockAPIABS {
+	t.Helper()
+	m := &mockAPIABS{
+		syncEntered: make(chan struct{}, 2),
+		releaseSync: make(chan struct{}),
+	}
+	m.srv = httptest.NewServer(http.HandlerFunc(m.handle))
+	t.Cleanup(m.srv.Close)
+	return m
+}
+
+func (m *mockAPIABS) handle(w http.ResponseWriter, r *http.Request) {
+	switch m.mode.Load() {
+	case 1:
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(testRawUpstreamLeak))
+		return
+	case 2:
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(testRawUpstreamLeak))
+		return
+	case 3:
+		select {
+		case m.syncEntered <- struct{}{}:
+		default:
+		}
+		<-m.releaseSync
+	}
+	if r.Header.Get("Authorization") != "Bearer "+testAliceSecret {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(testRawUpstreamLeak))
+		return
+	}
+	m.serveOK(w, r.URL.Path)
+}
+
+func (m *mockAPIABS) serveOK(w http.ResponseWriter, path string) {
+	switch path {
+	case "/api/me":
+		_, _ = w.Write([]byte(`{"id":"abs_u_alice","mediaProgress":[{"id":"mp1","libraryItemId":"li_1","progress":1,"currentTime":32000,"isFinished":true,"startedAt":1735689600000,"finishedAt":1735776000000}]}`))
+	case "/api/items/li_1":
+		_, _ = w.Write([]byte(`{"id":"li_1","mediaType":"book","media":{"metadata":{"title":"Earthsea","authors":[{"name":"Ursula K. Le Guin"}],"isbn":"9780547773742"},"duration":32000.4,"audioFiles":[{"ino":"1"}]}}`))
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func setupEnabledAPIHarness(t *testing.T) (*apiTestHarness, *mockAPIABS, string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	authStore := auth.NewStore(conn)
+	libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
+	_, aliceKey := createUserAndToken(t, authStore, "alice@example.test", "Alice", "member", true)
+	_, bobKey := createUserAndToken(t, authStore, "bob@example.test", "Bob", "member", false)
+
+	mock := startMockAPIABS(t)
+	svc, err := audiobookshelf.NewService(audiobookshelf.Config{
+		DB: conn, Library: libStore, DataDir: dir, AllowedURLsEnv: mock.srv.URL + "/",
+	})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	t.Cleanup(svc.Stop)
+
+	h := &apiTestHarness{t: t, srv: NewServer(Config{
+		Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: svc,
+	})}
+	return h, mock, aliceKey, bobKey
+}
+
+func TestAudiobookshelfAPIAuthValidationAndMemberIsolation(t *testing.T) {
+	t.Parallel()
+	h, mock, aliceKey, bobKey := setupEnabledAPIHarness(t)
+
+	for _, ep := range []struct{ m, p string }{
+		{"GET", "/api/v1/audiobookshelf"},
+		{"PUT", "/api/v1/audiobookshelf"},
+		{"DELETE", "/api/v1/audiobookshelf"},
+		{"POST", "/api/v1/audiobookshelf/test"},
+		{"POST", "/api/v1/audiobookshelf/sync"},
+	} {
+		if r := h.doJSON(ep.m, ep.p, nil, ""); r.Code != http.StatusUnauthorized {
+			t.Fatalf("%s %s unauth = %d, want 401", ep.m, ep.p, r.Code)
+		}
+	}
+
+	if r := h.doJSON("POST", "/api/v1/audiobookshelf/test", nil, aliceKey); r.Code != http.StatusNotFound {
+		t.Fatalf("unlinked test = %d, want 404", r.Code)
+	}
+	if r := h.doJSON("POST", "/api/v1/audiobookshelf/sync", nil, aliceKey); r.Code != http.StatusNotFound {
+		t.Fatalf("unlinked sync = %d, want 404", r.Code)
+	}
+
+	for _, payload := range []string{
+		`{"server_url":"` + mock.srv.URL + `","token":""}`,
+		`{"server_url":"https://evil.example.test","token":"` + testAliceSecret + `"}`,
+		`{"server_url":"https://` + testAliceSecret + `@evil.example.test","token":"` + testAliceSecret + `"}`,
+		`{"server_url":"` + mock.srv.URL + `?leak=` + testAliceSecret + `","token":"` + testAliceSecret + `"}`,
+		`{"server_url":"` + mock.srv.URL + `","token":"` + testAliceSecret + `","extra":true}`,
+		`{"server_url":"` + mock.srv.URL + `","token":"` + testAliceSecret + `"`,
+	} {
+		r := h.doRaw("PUT", "/api/v1/audiobookshelf", payload, aliceKey)
+		if r.Code != http.StatusBadRequest {
+			t.Fatalf("bad PUT = %d, want 400", r.Code)
+		}
+		h.assertNoLeak(r)
+	}
+
+	putRec := h.doJSON("PUT", "/api/v1/audiobookshelf", map[string]string{
+		"server_url": mock.srv.URL + "/",
+		"token":      testAliceSecret,
+	}, aliceKey)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT = %d: %s", putRec.Code, putRec.Body.String())
+	}
+	h.assertNoLeak(putRec)
+
+	assertBobIsolatedFromAlice(t, h, aliceKey, bobKey)
+}
+
+func assertBobIsolatedFromAlice(t *testing.T, h *apiTestHarness, aliceKey, bobKey string) {
+	t.Helper()
+	bobGet := h.doJSON("GET", "/api/v1/audiobookshelf", nil, bobKey)
+	var bobSt audiobookshelf.Status
+	_ = json.Unmarshal(bobGet.Body.Bytes(), &bobSt)
+	if bobGet.Code != http.StatusOK || bobSt.Linked || bobSt.ServerURL != "" {
+		t.Fatalf("bob saw alice's connector: %+v", bobSt)
+	}
+	if r := h.doJSON("POST", "/api/v1/audiobookshelf/test", nil, bobKey); r.Code != http.StatusNotFound {
+		t.Fatalf("bob test = %d, want 404", r.Code)
+	}
+	if r := h.doJSON("DELETE", "/api/v1/audiobookshelf", nil, bobKey); r.Code != http.StatusNoContent {
+		t.Fatalf("bob delete = %d, want 204", r.Code)
+	}
+	aliceGet := h.doJSON("GET", "/api/v1/audiobookshelf", nil, aliceKey)
+	var aliceSt audiobookshelf.Status
+	_ = json.Unmarshal(aliceGet.Body.Bytes(), &aliceSt)
+	if !aliceSt.Linked {
+		t.Fatal("bob's DELETE unlinked alice")
+	}
+}
+
+func TestAudiobookshelfAPITestSyncFailureAndDelete(t *testing.T) {
+	t.Parallel()
+	h, mock, aliceKey, bobKey := setupEnabledAPIHarness(t)
+
+	if r := h.doJSON("PUT", "/api/v1/audiobookshelf", map[string]string{
+		"server_url": mock.srv.URL, "token": testAliceSecret,
+	}, aliceKey); r.Code != http.StatusOK {
+		t.Fatalf("PUT = %d", r.Code)
+	}
+
+	if r := h.doRaw("POST", "/api/v1/audiobookshelf/test", `{"token":"`+testAliceSecret+`"}`, aliceKey); r.Code != http.StatusBadRequest {
+		t.Fatalf("test with body = %d, want 400", r.Code)
+	} else {
+		h.assertNoLeak(r)
+	}
+
+	// Probe succeeds with 204 and imports nothing.
+	if r := h.doJSON("POST", "/api/v1/audiobookshelf/test", nil, aliceKey); r.Code != http.StatusNoContent || r.Body.Len() != 0 {
+		t.Fatalf("POST /test = %d, want 204", r.Code)
+	}
+	if w := h.doJSON("GET", "/api/v1/works", nil, aliceKey); !strings.Contains(w.Body.String(), `"total":0`) {
+		t.Fatalf("expected 0 works after /test, got %s", w.Body.String())
+	}
+
+	// Upstream 401 on /test returns 502 with redacted error.
+	mock.mode.Store(1)
+	failTest := h.doJSON("POST", "/api/v1/audiobookshelf/test", nil, aliceKey)
+	if failTest.Code != http.StatusBadGateway {
+		t.Fatalf("failing /test = %d, want 502", failTest.Code)
+	}
+	h.assertNoLeak(failTest)
+
+	// Sync succeeds with 200 redacted status.
+	mock.mode.Store(0)
+	syncRec := h.doJSON("POST", "/api/v1/audiobookshelf/sync", nil, aliceKey)
+	if syncRec.Code != http.StatusOK {
+		t.Fatalf("POST /sync = %d: %s", syncRec.Code, syncRec.Body.String())
+	}
+	h.assertNoLeak(syncRec)
+	var st audiobookshelf.Status
+	_ = json.Unmarshal(syncRec.Body.Bytes(), &st)
+	if st.LastSyncAt == nil || st.LastError != "" {
+		t.Fatalf("unexpected sync status: %+v", st)
+	}
+	if _, err := time.Parse(time.RFC3339, *st.LastSyncAt); err != nil {
+		t.Fatalf("last_sync_at not RFC3339: %v", err)
+	}
+	if bobRead := h.doJSON("GET", "/api/v1/works?filter=read", nil, bobKey); !strings.Contains(bobRead.Body.String(), `"total":0`) {
+		t.Fatalf("bob saw alice's read status: %s", bobRead.Body.String())
+	}
+
+	assertBusyAndUpstream502(t, h, mock, aliceKey)
+
+	// DELETE unlinks credentials while retaining imported work and read run.
+	if r := h.doJSON("DELETE", "/api/v1/audiobookshelf", nil, aliceKey); r.Code != http.StatusNoContent {
+		t.Fatalf("DELETE = %d, want 204", r.Code)
+	}
+	if r := h.doJSON("GET", "/api/v1/works?filter=read", nil, aliceKey); !strings.Contains(r.Body.String(), `"total":1`) {
+		t.Fatalf("expected imported audiobook retained after DELETE, got %s", r.Body.String())
+	}
+}
+
+func assertBusyAndUpstream502(t *testing.T, h *apiTestHarness, mock *mockAPIABS, aliceKey string) {
+	t.Helper()
+	mock.mode.Store(3)
+	firstDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		firstDone <- h.doJSON("POST", "/api/v1/audiobookshelf/sync", nil, aliceKey)
+	}()
+	<-mock.syncEntered
+	if r := h.doJSON("POST", "/api/v1/audiobookshelf/sync", nil, aliceKey); r.Code != http.StatusConflict {
+		close(mock.releaseSync)
+		t.Fatalf("overlapping POST /sync = %d, want 409", r.Code)
+	}
+	close(mock.releaseSync)
+	if r := <-firstDone; r.Code != http.StatusOK {
+		t.Fatalf("first sync = %d, want 200", r.Code)
+	}
+
+	mock.mode.Store(2)
+	failSync := h.doJSON("POST", "/api/v1/audiobookshelf/sync", nil, aliceKey)
+	if failSync.Code != http.StatusBadGateway {
+		t.Fatalf("failing /sync = %d, want 502", failSync.Code)
+	}
+	h.assertNoLeak(failSync)
+
+	stRec := h.doJSON("GET", "/api/v1/audiobookshelf", nil, aliceKey)
+	h.assertNoLeak(stRec)
+	var st audiobookshelf.Status
+	_ = json.Unmarshal(stRec.Body.Bytes(), &st)
+	if st.LastSyncAt == nil || !strings.Contains(st.LastError, "HTTP 500") {
+		t.Fatalf("expected retained last_sync_at and HTTP 500 last_error, got %+v", st)
+	}
+}

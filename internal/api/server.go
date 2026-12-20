@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jduncan-rva/onshelf/internal/audiobookshelf"
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/importer"
 	"github.com/jduncan-rva/onshelf/internal/library"
@@ -24,11 +25,12 @@ import (
 var openAPIFS embed.FS
 
 type Config struct {
-	Auth         *auth.Store
-	Library      *library.Store
-	Resolver     *metadata.Resolver
-	Enricher     *metadata.Enricher
-	CookieSecure bool
+	Auth           *auth.Store
+	Library        *library.Store
+	Resolver       *metadata.Resolver
+	Enricher       *metadata.Enricher
+	Audiobookshelf *audiobookshelf.Service
+	CookieSecure   bool
 }
 
 type Server struct {
@@ -93,6 +95,12 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/stats", s.requireAuth(s.handleStats))
 	m.HandleFunc("GET /api/v1/shelves", s.requireAuth(s.handleListShelves))
 	m.HandleFunc("POST /api/v1/import/storygraph", s.requireAuth(s.handleImportStoryGraph))
+
+	m.HandleFunc("GET /api/v1/audiobookshelf", s.requireAuth(s.handleGetAudiobookshelf))
+	m.HandleFunc("PUT /api/v1/audiobookshelf", s.requireAuth(s.handlePutAudiobookshelf))
+	m.HandleFunc("DELETE /api/v1/audiobookshelf", s.requireAuth(s.handleDeleteAudiobookshelf))
+	m.HandleFunc("POST /api/v1/audiobookshelf/test", s.requireAuth(s.handleTestAudiobookshelf))
+	m.HandleFunc("POST /api/v1/audiobookshelf/sync", s.requireAuth(s.handleSyncAudiobookshelf))
 
 	// Embedded SPA fallback
 	m.HandleFunc("/", s.handleSPA)

@@ -18,6 +18,43 @@ components:
       type: apiKey
       in: cookie
       name: onshelf_session
+  schemas:
+    AudiobookshelfStatus:
+      type: object
+      required: [linked, server_url, allowed_server_urls, last_sync_at, last_error]
+      properties:
+        linked:
+          type: boolean
+        server_url:
+          type: string
+        allowed_server_urls:
+          type: array
+          items: { type: string }
+        last_sync_at:
+          type: [string, "null"]
+          format: date-time
+          description: RFC3339 UTC timestamp of last full sync pass, or null
+        last_error:
+          type: string
+          description: Redacted actionable error from the last failed sync, or empty string
+    AudiobookshelfCredentialsInput:
+      type: object
+      required: [server_url, token]
+      additionalProperties: false
+      properties:
+        server_url:
+          type: string
+          description: Operator-approved Audiobookshelf HTTP(S) base URL
+        token:
+          type: string
+          minLength: 1
+          description: Audiobookshelf personal API token (encrypted at rest, never echoed)
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
 paths:
   /health:
     get:
@@ -190,6 +227,131 @@ paths:
       summary: Idempotent StoryGraph CSV import (multipart file field "file" or raw text/csv body)
       responses:
         "200": { description: Import summary }
+  /audiobookshelf:
+    get:
+      summary: Get caller Audiobookshelf connector status and allowed server URLs
+      responses:
+        "200":
+          description: Redacted per-user connector status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AudiobookshelfStatus" }
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+    put:
+      summary: Save caller Audiobookshelf server URL and API token (encrypted at rest, resets sync status on change)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AudiobookshelfCredentialsInput" }
+      responses:
+        "200":
+          description: Redacted per-user connector status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AudiobookshelfStatus" }
+        "400":
+          description: Invalid or disallowed server_url or empty token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "503":
+          description: Audiobookshelf connector disabled or unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+    delete:
+      summary: Remove caller Audiobookshelf credentials (retains imported works and audiobook read runs)
+      responses:
+        "204": { description: Credentials removed }
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "503":
+          description: Audiobookshelf connector unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+  /audiobookshelf/test:
+    post:
+      summary: Verify saved Audiobookshelf credentials against GET /api/me without importing (no request body)
+      responses:
+        "204": { description: Upstream probe succeeded }
+        "400":
+          description: Unexpected request body or disallowed saved server_url
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "404":
+          description: Caller has not linked Audiobookshelf
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "502":
+          description: Upstream Audiobookshelf probe failed (redacted error)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "503":
+          description: Audiobookshelf connector disabled or unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+  /audiobookshelf/sync:
+    post:
+      summary: Trigger an immediate Audiobookshelf snapshot sync for the caller (no request body)
+      responses:
+        "200":
+          description: Sync succeeded; returns updated redacted connector status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AudiobookshelfStatus" }
+        "400":
+          description: Unexpected request body or disallowed saved server_url
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "404":
+          description: Caller has not linked Audiobookshelf
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "409":
+          description: Sync already in progress for caller
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "502":
+          description: Upstream Audiobookshelf sync failed (redacted error)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "503":
+          description: Audiobookshelf connector disabled or unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /covers/{work_id}:
     get:
       summary: Serve cached cover image for a work
