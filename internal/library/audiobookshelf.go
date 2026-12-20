@@ -76,24 +76,11 @@ func (s *Store) matchOrCreateWorkTx(ctx context.Context, tx *sql.Tx, in CreateWo
 		catalogChanged = true
 	}
 
-	identified := i10 != "" || i13 != "" || asin != ""
-	editionID := match.editionID
-	if match.workID != "" && in.FillMissing {
-		if editionID, err = s.seedMatchedCatalogTx(ctx, tx, match, in, identified); err != nil {
-			return "", "", false, err
-		}
+	editionID, editionAdded, err := s.resolveEditionTx(ctx, tx, workID, match, in, editionIdentity{i10, i13, asin}, title, now)
+	if err != nil {
+		return "", "", false, err
 	}
-	if editionID == "" && wantsNewEdition(in, identified) {
-		catalogChanged = true
-		editionID = db.NewID()
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO editions (id, work_id, isbn10, isbn13, asin, format, title, publisher, published_year, page_count, language, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, editionID, workID, i10, i13, asin, NormalizeFormat(in.Format), title, strings.TrimSpace(in.Publisher), editionYear(in), in.PageCount, strings.TrimSpace(in.Language), now)
-		if err != nil {
-			return "", "", false, fmt.Errorf("insert edition: %w", err)
-		}
-	}
+	catalogChanged = catalogChanged || editionAdded
 
 	if catalogChanged {
 		if err := s.rebuildFTSTx(ctx, tx, workID); err != nil {

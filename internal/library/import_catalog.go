@@ -6,7 +6,36 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/jduncan-rva/onshelf/internal/db"
 )
+
+type editionIdentity struct{ isbn10, isbn13, asin string }
+
+// resolveEditionTx returns the edition for a matched or created work, inserting
+// one when the input carries edition data; added reports a new edition row.
+func (s *Store) resolveEditionTx(ctx context.Context, tx *sql.Tx, workID string, match workMatch, in CreateWorkInput, id editionIdentity, title string, now int64) (string, bool, error) {
+	identified := id.isbn10 != "" || id.isbn13 != "" || id.asin != ""
+	editionID := match.editionID
+	if match.workID != "" && in.FillMissing {
+		var err error
+		if editionID, err = s.seedMatchedCatalogTx(ctx, tx, match, in, identified); err != nil {
+			return "", false, err
+		}
+	}
+	if editionID != "" || !wantsNewEdition(in, identified) {
+		return editionID, false, nil
+	}
+	editionID = db.NewID()
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO editions (id, work_id, isbn10, isbn13, asin, format, title, publisher, published_year, page_count, language, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, editionID, workID, id.isbn10, id.isbn13, id.asin, NormalizeFormat(in.Format), title, strings.TrimSpace(in.Publisher), editionYear(in), in.PageCount, strings.TrimSpace(in.Language), now)
+	if err != nil {
+		return "", false, fmt.Errorf("insert edition: %w", err)
+	}
+	return editionID, true, nil
+}
 
 // wantsNewEdition reports whether creation input carries edition data. Importers
 // (FillMissing) also create identifierless editions for format/year-only rows.
