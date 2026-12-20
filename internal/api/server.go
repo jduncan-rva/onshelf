@@ -220,11 +220,17 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, _ := s.cfg.Auth.ResolveRequestUser(r)
+	ssoEnabled := s.cfg.SSO != nil && n > 0
+	ssoLabel := ""
+	if ssoEnabled {
+		ssoLabel = s.cfg.SSO.Label()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"needs_setup":        n == 0,
 		"authenticated":      u != nil,
 		"user":               u,
-		"sso_enabled":        s.cfg.SSO != nil && n > 0,
+		"sso_enabled":        ssoEnabled,
+		"sso_label":          ssoLabel,
 		"enrichment_enabled": s.cfg.Resolver != nil && s.cfg.Resolver.Enabled(),
 	})
 }

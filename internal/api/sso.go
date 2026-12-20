@@ -97,17 +97,16 @@ func (s *Server) setSSOAttemptCookie(w http.ResponseWriter, value string, maxAge
 // local admin account exists.
 func (s *Server) ssoReady(w http.ResponseWriter, r *http.Request) bool {
 	if s.cfg.SSO == nil {
-		writeErr(w, http.StatusNotFound, "sso is not enabled")
+		redirectSSOError(w, r, "disabled", "sso is not enabled")
 		return false
 	}
 	n, err := s.cfg.Auth.UserCount(r.Context())
 	if err != nil {
-		log.Printf("sso: count users: %v", err)
-		writeErr(w, http.StatusInternalServerError, "sso sign-in failed")
+		redirectSSOError(w, r, "failed", "count users: %v", err)
 		return false
 	}
 	if n == 0 {
-		writeErr(w, http.StatusConflict, "initial local setup must be completed before sso sign-in")
+		redirectSSOError(w, r, "setup_required", "initial local setup must be completed before sso sign-in")
 		return false
 	}
 	return true
@@ -121,8 +120,7 @@ func (s *Server) handleSSOStart(w http.ResponseWriter, r *http.Request) {
 	for i := range tokens {
 		tok, err := randomURLToken()
 		if err != nil {
-			log.Printf("sso: generate attempt token: %v", err)
-			writeErr(w, http.StatusInternalServerError, "sso sign-in failed")
+			redirectSSOError(w, r, "failed", "generate attempt token: %v", err)
 			return
 		}
 		tokens[i] = tok
@@ -131,12 +129,12 @@ func (s *Server) handleSSOStart(w http.ResponseWriter, r *http.Request) {
 
 	target, err := s.cfg.SSO.AuthCodeURL(state, pkceVerifier, nonce)
 	if err != nil {
-		writeSSOError(w, err)
+		redirectSSOError(w, r, ssoErrorCode(err), "build authorization url: %v", err)
 		return
 	}
 	attempt := ssoAttempt{browserHash: sha256.Sum256([]byte(binding)), pkceVerifier: pkceVerifier, nonce: nonce}
 	if !s.ssoAttempts.add(state, attempt) {
-		writeErr(w, http.StatusServiceUnavailable, "too many pending sso sign-in attempts; try again shortly")
+		redirectSSOError(w, r, "busy", "too many pending sso sign-in attempts")
 		return
 	}
 	s.setSSOAttemptCookie(w, binding, int(ssoAttemptTTL/time.Second))
@@ -145,41 +143,41 @@ func (s *Server) handleSSOStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	s.setSSOAttemptCookie(w, "", -1)
 	if !s.ssoReady(w, r) {
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	s.setSSOAttemptCookie(w, "", -1)
 
 	q := r.URL.Query()
 	attempt, ok := s.consumeSSOAttempt(r, q.Get("state"))
 	if !ok {
-		writeErr(w, http.StatusBadRequest, "invalid or expired sso sign-in attempt")
+		redirectSSOError(w, r, "expired", "invalid or expired sso sign-in attempt")
 		return
 	}
 	if q.Get("error") != "" {
-		writeErr(w, http.StatusForbidden, "sso sign-in was not completed at the provider")
+		redirectSSOError(w, r, "cancelled", "provider did not complete sign-in")
 		return
 	}
 	code := q.Get("code")
 	if code == "" {
-		writeErr(w, http.StatusBadRequest, "invalid sso callback")
+		redirectSSOError(w, r, "expired", "callback missing authorization code")
 		return
 	}
 
 	identity, err := s.cfg.SSO.Exchange(r.Context(), code, attempt.pkceVerifier, attempt.nonce)
 	if err != nil {
-		writeSSOError(w, err)
+		redirectSSOError(w, r, ssoErrorCode(err), "exchange failed: %v", err)
 		return
 	}
 	u, err := s.cfg.Auth.ResolveSSOIdentity(r.Context(), identity, s.cfg.SSO.Policy())
 	if err != nil {
-		writeSSOError(w, err)
+		redirectSSOError(w, r, ssoErrorCode(err), "resolve identity failed: %v", err)
 		return
 	}
 	tok, exp, err := s.cfg.Auth.CreateSession(r.Context(), u.ID)
 	if err != nil {
-		writeSSOError(w, err)
+		redirectSSOError(w, r, ssoErrorCode(err), "create session failed: %v", err)
 		return
 	}
 	s.setSessionCookie(w, tok, exp)
@@ -207,18 +205,24 @@ func (s *Server) consumeSSOAttempt(r *http.Request, state string) (ssoAttempt, b
 	return attempt, true
 }
 
-// writeSSOError logs the detailed cause server-side and answers with a generic
-// message that never carries provider payloads, codes or tokens.
-func writeSSOError(w http.ResponseWriter, err error) {
-	log.Printf("sso: sign-in failed: %v", err)
+func ssoErrorCode(err error) string {
 	switch {
 	case errors.Is(err, auth.ErrSSOUpstream):
-		writeErr(w, http.StatusBadGateway, "sso provider request failed")
+		return "provider"
 	case errors.Is(err, auth.ErrSSOInvalidIdentity):
-		writeErr(w, http.StatusForbidden, "sso provider did not return an acceptable verified identity")
+		return "rejected"
 	case errors.Is(err, auth.ErrSSONotPermitted):
-		writeErr(w, http.StatusForbidden, "sso sign-in is not permitted for this account")
+		return "not_permitted"
 	default:
-		writeErr(w, http.StatusInternalServerError, "sso sign-in failed")
+		return "failed"
 	}
+}
+
+// redirectSSOError logs the detailed cause server-side and redirects the browser
+// to the SPA with a stable contract error code, never carrying provider
+// payloads, codes or tokens.
+func redirectSSOError(w http.ResponseWriter, r *http.Request, code, format string, args ...any) {
+	log.Printf("sso: "+format+" (code=%s)", append(args, code)...)
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, "/?sso_error="+code, http.StatusSeeOther)
 }

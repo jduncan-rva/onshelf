@@ -27,6 +27,7 @@ var ssoExplicitEnv = map[string]string{
 	"ONSHELF_SSO_USERINFO_URL":        "https://idp.example.test/oauth/userinfo",
 	"ONSHELF_SSO_NAMESPACE":           "idp",
 	"ONSHELF_SSO_SCOPES":              "profile email",
+	"ONSHELF_SSO_LABEL":               "  Sadie  ",
 	"ONSHELF_SSO_ALLOW_EMAIL_LINKING": "1",
 	"ONSHELF_SSO_ALLOW_PROVISIONING":  "0",
 	"ONSHELF_SSO_TRUST_ADMIN_ROLE":    "1",
@@ -53,12 +54,22 @@ func TestSSOProviderFromEnv(t *testing.T) {
 	if err != nil || p == nil {
 		t.Fatalf("discovery config: provider=%v err=%v", p, err)
 	}
+	if p.Label() != "SSO" {
+		t.Fatalf("default label = %q, want SSO", p.Label())
+	}
 	if pol := p.Policy(); pol != (auth.SSOPolicy{}) {
 		t.Fatalf("unset policy must default to false: %+v", pol)
+	}
+	p, err = ssoProviderFromEnv(envFrom(withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_LABEL", "   ")))
+	if err != nil || p == nil || p.Label() != "SSO" {
+		t.Fatalf("blank label config: provider=%v err=%v", p, err)
 	}
 	p, err = ssoProviderFromEnv(envFrom(ssoExplicitEnv))
 	if err != nil || p == nil {
 		t.Fatalf("explicit config: provider=%v err=%v", p, err)
+	}
+	if p.Label() != "Sadie" {
+		t.Fatalf("trimmed label = %q, want Sadie", p.Label())
 	}
 	if pol := p.Policy(); pol != (auth.SSOPolicy{AllowEmailLinking: true, TrustAdminRole: true}) {
 		t.Fatalf("explicit policy: %+v", pol)
@@ -69,6 +80,7 @@ func TestSSOProviderFromEnvRejectsPartialOrInvalid(t *testing.T) {
 	t.Parallel()
 	for name, env := range map[string]map[string]string{
 		"policy only":           {"ONSHELF_SSO_ALLOW_PROVISIONING": "1"},
+		"label only":            {"ONSHELF_SSO_LABEL": "Sadie"},
 		"client only":           {"ONSHELF_SSO_CLIENT_ID": "client", "ONSHELF_SSO_CLIENT_SECRET": "secret"},
 		"missing secret":        withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_CLIENT_SECRET", ""),
 		"missing redirect":      withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_REDIRECT_URL", " "),
@@ -78,6 +90,8 @@ func TestSSOProviderFromEnvRejectsPartialOrInvalid(t *testing.T) {
 		"partial explicit":      withEnv(ssoExplicitEnv, "ONSHELF_SSO_TOKEN_URL", ""),
 		"explicit no namespace": withEnv(ssoExplicitEnv, "ONSHELF_SSO_NAMESPACE", ""),
 		"non-boolean policy":    withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_ALLOW_PROVISIONING", "true"),
+		"oversized label":       withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_LABEL", strings.Repeat("a", 65)),
+		"control char label":    withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_LABEL", "Sadie\x00Auth"),
 	} {
 		p, err := ssoProviderFromEnv(envFrom(env))
 		if err == nil || p != nil {
