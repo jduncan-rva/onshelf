@@ -202,6 +202,7 @@ export interface StatsResponse {
   };
   books_by_month: { month: string; books: number; pages: number; added: number }[];
   books_by_year: { year: string; books: number; pages: number; listening_seconds: number }[];
+  length_distribution: { year: { label: string; count: number }[]; all_time: { label: string; count: number }[] };
   format_breakdown: { label: string; count: number }[];
   rating_distribution: { label: string; count: number }[];
   recent_runs: {
