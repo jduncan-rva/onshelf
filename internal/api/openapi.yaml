@@ -218,13 +218,18 @@ paths:
       description: >-
         All results and totals are scoped to household-owned works and works
         with a personal user_books row (including status none) or read run for
-        the caller, including ISBN and text searches.
+        the caller, including ISBN and text searches. Tag filters match only
+        the caller's tags, ignoring case and surrounding spaces. The total counts
+        all matching works before pagination; sorting applies to the full result.
       parameters:
         - { name: q, in: query, schema: { type: string } }
         - { name: filter, in: query, schema: { type: string, enum: [all, owned, owned_unread, tbr, reading, read, dnf] } }
         - { name: author_id, in: query, schema: { type: string } }
         - { name: series_id, in: query, schema: { type: string } }
+        - { name: tag, in: query, schema: { type: string } }
         - { name: sort, in: query, schema: { type: string, enum: [updated, title, author, rating, finished, year] } }
+        - { name: limit, in: query, schema: { type: integer, default: 200, maximum: 500 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
       responses:
         "200": { description: Paginated work summaries }
     post:
