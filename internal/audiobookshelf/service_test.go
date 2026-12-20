@@ -1046,3 +1046,217 @@ func waitForWorkCount(t *testing.T, lib *library.Store, userID string, want int)
 		time.Sleep(15 * time.Millisecond)
 	}
 }
+
+func TestDedupeEligibleProgress(t *testing.T) {
+	t.Parallel()
+	ts := func(v int64) *unixMilli { m := unixMilli(v); return &m }
+	entries := []ProgressEntry{
+		{ID: "ineligible", LibraryItemID: "li_a", Progress: 0, LastUpdate: ts(999)},
+		{ID: "first_tie", LibraryItemID: "li_a", Progress: 0.3, LastUpdate: ts(200)},
+		{ID: "second_tie", LibraryItemID: "li_a", Progress: 0.8, IsFinished: true, LastUpdate: ts(200)},
+		{ID: "older_b", LibraryItemID: "li_b", Progress: 0.2, LastUpdate: ts(100)},
+		{ID: "newer_b", LibraryItemID: "li_b", Progress: 1, IsFinished: true, LastUpdate: ts(300)},
+		{ID: "episode", LibraryItemID: "li_ep", EpisodeID: "ep_1", Progress: 1, IsFinished: true, LastUpdate: ts(500)},
+	}
+	got := dedupeEligibleProgress("https://abs.example", "u1", entries)
+	if len(got) != 2 {
+		t.Fatalf("dedupe len = %d, want 2: %+v", len(got), got)
+	}
+	wantKeyA := DeriveSourceKey("https://abs.example", "u1", "li_a")
+	wantKeyB := DeriveSourceKey("https://abs.example", "u1", "li_b")
+	if got[0].sourceKey != wantKeyA || got[0].entry.ID != "first_tie" {
+		t.Fatalf("got[0] = (%s, %s), want (%s, first_tie)", got[0].sourceKey, got[0].entry.ID, wantKeyA)
+	}
+	if got[1].sourceKey != wantKeyB || got[1].entry.ID != "newer_b" {
+		t.Fatalf("got[1] = (%s, %s), want (%s, newer_b)", got[1].sourceKey, got[1].entry.ID, wantKeyB)
+	}
+}
+
+func TestServiceDuplicateProgressExistingRunUsesNewest(t *testing.T) {
+	t.Parallel()
+	oldEntry := map[string]any{
+		"id": "mp_old", "libraryItemId": "li_dup", "duration": 7200,
+		"progress": 0.4, "currentTime": 2880, "isFinished": false,
+		"startedAt": 1735689600000, "lastUpdate": 1735700000000,
+	}
+	newEntry := map[string]any{
+		"id": "mp_new", "libraryItemId": "li_dup", "duration": 7200,
+		"progress": 1, "currentTime": 7200, "isFinished": true,
+		"startedAt": 1735689600000, "finishedAt": 1735862400000, "lastUpdate": 1735862400000,
+	}
+
+	for _, tc := range []struct {
+		name    string
+		entries []map[string]any
+	}{
+		{name: "new_then_old", entries: []map[string]any{newEntry, oldEntry}},
+		{name: "old_then_new", entries: []map[string]any{oldEntry, newEntry}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			fx := newServiceFixture(t)
+			mock := startIncrementalMockServer(t)
+			mock.addBook("li_dup", "Duplicate Order Book", 7200.4)
+			mock.setSnapshot([]map[string]any{newEntry}, 0)
+
+			var notifies atomic.Int32
+			svc, err := NewService(Config{
+				DB: fx.conn, Library: fx.lib, DataDir: fx.dir, AllowedURLsEnv: mock.srv.URL,
+				Now: fx.now, OnWorksSynced: func() { notifies.Add(1) },
+			})
+			if err != nil {
+				t.Fatalf("new service: %v", err)
+			}
+			t.Cleanup(svc.Stop)
+			if _, err := svc.SaveCredentials(ctx, fx.alice.ID, mock.srv.URL, "tok_dup"); err != nil {
+				t.Fatalf("save creds: %v", err)
+			}
+			if _, err := svc.SyncUser(ctx, fx.alice.ID); err != nil {
+				t.Fatalf("seed sync: %v", err)
+			}
+			mock.resetFetches()
+			if notifies.Load() != 1 {
+				t.Fatalf("seed notifies = %d, want 1", notifies.Load())
+			}
+
+			if _, err := fx.conn.ExecContext(ctx, `
+				CREATE TABLE read_run_updates (id INTEGER PRIMARY KEY AUTOINCREMENT);
+				CREATE TRIGGER count_read_run_updates
+				AFTER UPDATE ON read_runs
+				BEGIN
+					INSERT INTO read_run_updates (id) VALUES (NULL);
+				END;
+			`); err != nil {
+				t.Fatalf("install update counter trigger: %v", err)
+			}
+
+			mock.setSnapshot(tc.entries, 0)
+			fx.advance(5 * time.Minute)
+			if _, err := svc.SyncUser(ctx, fx.alice.ID); err != nil {
+				t.Fatalf("duplicate sync: %v", err)
+			}
+			if n, _ := mock.resetFetches(); n != 0 {
+				t.Fatalf("duplicate sync fetches = %d, want 0", n)
+			}
+			if notifies.Load() != 1 {
+				t.Fatalf("duplicate sync fired spurious OnWorksSynced: notifies = %d, want 1", notifies.Load())
+			}
+			var updates int
+			if err := fx.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM read_run_updates`).Scan(&updates); err != nil {
+				t.Fatalf("count read_run_updates: %v", err)
+			}
+			if updates != 0 {
+				t.Fatalf("duplicate sync triggered %d read_runs updates, want 0", updates)
+			}
+			assertWorkRunState(t, fx.lib, fx.alice.ID, "Duplicate Order Book", "read", "finished", "2025-01-03T00:00:00Z", 7200)
+		})
+	}
+}
+
+func TestServicePartialLocalPersistenceFailureAndRetry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fx := newServiceFixture(t)
+	mock := startIncrementalMockServer(t)
+
+	mock.addBook("li_prior", "Prior Synced Book", 3600)
+	mock.addBook("li_first", "First New Book", 4800)
+	mock.addBook("li_second", "Second New Book", 5400)
+
+	priorEntry := makeIncrementalEntry(0, 1735000000000)
+	priorEntry["id"], priorEntry["libraryItemId"] = "mp_prior", "li_prior"
+	firstNew := makeIncrementalEntry(1, 1735862400000) // newest: processed first and commits
+	firstNew["id"], firstNew["libraryItemId"] = "mp_first", "li_first"
+	secondNew := makeIncrementalEntry(2, 1735776000000) // older: processed second and fails trigger
+	secondNew["id"], secondNew["libraryItemId"] = "mp_second", "li_second"
+
+	const secretToken = "tok_secret_partial_fail"
+	var notifies atomic.Int32
+	svc, err := NewService(Config{
+		DB: fx.conn, Library: fx.lib, DataDir: fx.dir, AllowedURLsEnv: mock.srv.URL,
+		Now: fx.now, OnWorksSynced: func() { notifies.Add(1) },
+	})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	t.Cleanup(svc.Stop)
+	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, mock.srv.URL, secretToken); err != nil {
+		t.Fatalf("save creds: %v", err)
+	}
+
+	mock.setSnapshot([]map[string]any{priorEntry}, 0)
+	st0, err := svc.SyncUser(ctx, fx.alice.ID)
+	if err != nil || st0.LastSyncAt == nil {
+		t.Fatalf("prior sync: %+v (%v)", st0, err)
+	}
+	priorSyncAt := *st0.LastSyncAt
+	mock.resetFetches()
+
+	if _, err := fx.conn.ExecContext(ctx, `
+		CREATE TRIGGER fail_second_new_run
+		BEFORE INSERT ON read_runs
+		WHEN (SELECT COUNT(*) FROM read_runs WHERE user_id = NEW.user_id AND source = 'audiobookshelf') >= 2
+		BEGIN
+			SELECT RAISE(ABORT, 'INTERNAL_SQLITE_WRITE_FAILURE_DO_NOT_LEAK');
+		END;
+	`); err != nil {
+		t.Fatalf("install failure trigger: %v", err)
+	}
+
+	mock.setSnapshot([]map[string]any{priorEntry, firstNew, secondNew}, 0)
+	fx.advance(15 * time.Minute)
+	if _, err := svc.SyncUser(ctx, fx.alice.ID); err == nil {
+		t.Fatal("expected SyncUser error on mid-snapshot read_runs write failure")
+	}
+	if _, order := mock.resetFetches(); !reflect.DeepEqual(order, []string{"li_first", "li_second"}) {
+		t.Fatalf("failing sync fetch order = %v, want [li_first li_second]", order)
+	}
+	stFail, err := svc.Status(ctx, fx.alice.ID)
+	if err != nil {
+		t.Fatalf("status after failure: %v", err)
+	}
+	if stFail.LastSyncAt == nil || *stFail.LastSyncAt != priorSyncAt {
+		t.Fatalf("expected prior LastSyncAt %q retained, got %+v", priorSyncAt, stFail)
+	}
+	if stFail.LastError == "" || strings.Contains(stFail.LastError, "INTERNAL_SQLITE_WRITE_FAILURE") || strings.Contains(stFail.LastError, secretToken) {
+		t.Fatalf("unsafe or empty LastError: %q", stFail.LastError)
+	}
+	if notifies.Load() != 2 {
+		t.Fatalf("expected notification for committed first new item, notifies = %d, want 2", notifies.Load())
+	}
+
+	assertWorkCount(t, fx.lib, fx.alice.ID, 2)
+	assertWorkRunState(t, fx.lib, fx.alice.ID, "Prior Synced Book", "read", "finished", "2024-12-24T00:26:40Z", 3600)
+	assertWorkRunState(t, fx.lib, fx.alice.ID, "First New Book", "read", "finished", "2025-01-03T00:00:00Z", 4800)
+
+	if _, err := fx.conn.ExecContext(ctx, `DROP TRIGGER fail_second_new_run`); err != nil {
+		t.Fatalf("drop failure trigger: %v", err)
+	}
+	fx.advance(15 * time.Minute)
+	stRetry, err := svc.SyncUser(ctx, fx.alice.ID)
+	if err != nil {
+		t.Fatalf("retry sync: %v", err)
+	}
+	if stRetry.LastError != "" || stRetry.LastSyncAt == nil || *stRetry.LastSyncAt == priorSyncAt {
+		t.Fatalf("retry status did not clear error and advance LastSyncAt: %+v", stRetry)
+	}
+	if _, order := mock.resetFetches(); !reflect.DeepEqual(order, []string{"li_second"}) {
+		t.Fatalf("retry fetch order = %v, want [li_second]", order)
+	}
+
+	assertWorkCount(t, fx.lib, fx.alice.ID, 3)
+	assertWorkRunState(t, fx.lib, fx.alice.ID, "Prior Synced Book", "read", "finished", "2024-12-24T00:26:40Z", 3600)
+	assertWorkRunState(t, fx.lib, fx.alice.ID, "First New Book", "read", "finished", "2025-01-03T00:00:00Z", 4800)
+	assertWorkRunState(t, fx.lib, fx.alice.ID, "Second New Book", "read", "finished", "2025-01-02T00:00:00Z", 5400)
+
+	var runCount, readBooks int
+	if err := fx.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM read_runs WHERE user_id = ? AND source = 'audiobookshelf'`, fx.alice.ID).Scan(&runCount); err != nil {
+		t.Fatalf("count read_runs: %v", err)
+	}
+	if err := fx.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_books WHERE user_id = ? AND status = 'read'`, fx.alice.ID).Scan(&readBooks); err != nil {
+		t.Fatalf("count user_books: %v", err)
+	}
+	if runCount != 3 || readBooks != 3 {
+		t.Fatalf("converged counts: read_runs=%d read user_books=%d, want 3 and 3", runCount, readBooks)
+	}
+}
