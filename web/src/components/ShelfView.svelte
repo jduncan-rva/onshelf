@@ -692,7 +692,7 @@
   {:else if works.length === 0}
     <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong);">
       <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">Nothing on this shelf yet</p>
-      <p class="mt-1 text-sm" style="color: var(--ink-muted);">Add a book manually or import a StoryGraph CSV export to populate your cover wall.</p>
+      <p class="mt-1 text-sm" style="color: var(--ink-muted);">Add a book manually or import a StoryGraph or Goodreads CSV export to populate your cover wall.</p>
       <button type="button" onclick={onOpenAdd} class="btn-primary touch-target mt-4 min-h-11 rounded-xl px-4 py-2 text-sm font-semibold">+ Add your first book</button>
     </div>
   {:else}

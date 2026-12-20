@@ -1,23 +1,61 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { csvFileError, formatFileSize, importResultHeading } from './importer.mjs';
+import {
+  IMPORT_SOURCES,
+  csvFileError,
+  formatFileSize,
+  importEndpoint,
+  importResultHeading,
+  importSourceConfig
+} from './importer.mjs';
+
+test('IMPORT_SOURCES defines StoryGraph and Goodreads with distinct endpoints and guidance', () => {
+  assert.deepEqual(IMPORT_SOURCES.map((s) => s.id), ['storygraph', 'goodreads']);
+  assert.equal(importEndpoint('storygraph'), '/api/v1/import/storygraph');
+  assert.equal(importEndpoint('goodreads'), '/api/v1/import/goodreads');
+  assert.match(importSourceConfig('storygraph').guidance, /StoryGraph/);
+  assert.match(importSourceConfig('goodreads').guidance, /Goodreads/);
+  assert.throws(() => importEndpoint('unknown'), /Unknown import source/);
+  assert.throws(() => importSourceConfig('calibre'), /Unknown import source/);
+});
 
 test('csvFileError accepts CSV by extension regardless of case', () => {
   assert.equal(csvFileError({ name: 'storygraph.csv', type: '', size: 10 }), null);
-  assert.equal(csvFileError({ name: 'LIBRARY.CSV', type: '', size: 10 }), null);
+  assert.equal(csvFileError({ name: 'LIBRARY.CSV', type: '', size: 10 }, 'goodreads'), null);
 });
 
 test('csvFileError accepts CSV by MIME type when the extension is missing', () => {
   assert.equal(csvFileError({ name: 'export', type: 'text/csv', size: 10 }), null);
 });
 
-test('csvFileError rejects non-CSV files by name and MIME type', () => {
-  assert.match(csvFileError({ name: 'backup.json', type: 'application/json', size: 10 }), /not a CSV file/);
-  assert.match(csvFileError({ name: 'photo.png', type: 'image/png', size: 10 }), /"photo.png" is not a CSV file/);
+test('csvFileError rejects non-CSV files with generic or source-aware wording', () => {
+  assert.equal(
+    csvFileError({ name: 'backup.json', type: 'application/json', size: 10 }),
+    '"backup.json" is not a CSV file. Choose a .csv export.'
+  );
+  assert.equal(
+    csvFileError({ name: 'photo.png', type: 'image/png', size: 10 }, 'storygraph'),
+    '"photo.png" is not a CSV file. Choose a StoryGraph .csv export.'
+  );
+  assert.equal(
+    csvFileError({ name: 'notes.txt', type: 'text/plain', size: 10 }, 'goodreads'),
+    '"notes.txt" is not a CSV file. Choose a Goodreads .csv export.'
+  );
+  assert.throws(
+    () => csvFileError({ name: 'notes.txt', type: 'text/plain', size: 10 }, 'unknown'),
+    /Unknown import source/
+  );
 });
 
-test('csvFileError rejects empty CSV files', () => {
-  assert.match(csvFileError({ name: 'empty.csv', type: 'text/csv', size: 0 }), /is empty/);
+test('csvFileError rejects empty CSV files with generic or source-aware wording', () => {
+  assert.equal(
+    csvFileError({ name: 'empty.csv', type: 'text/csv', size: 0 }),
+    '"empty.csv" is empty. Choose a .csv export with rows.'
+  );
+  assert.equal(
+    csvFileError({ name: 'empty.csv', type: 'text/csv', size: 0 }, 'goodreads'),
+    '"empty.csv" is empty. Choose a Goodreads .csv export with rows.'
+  );
 });
 
 test('formatFileSize uses bytes, KB and MB', () => {

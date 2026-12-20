@@ -1,7 +1,16 @@
 <script lang="ts">
   import { api } from '../lib/api';
   import type { ImportSummary } from '../lib/types';
-  import { csvFileError, formatFileSize, importResultHeading } from '../lib/importer.mjs';
+  import {
+    IMPORT_SOURCES,
+    csvFileError,
+    formatFileSize,
+    importEndpoint,
+    importResultHeading,
+    importSourceConfig
+  } from '../lib/importer.mjs';
+
+  type ImportSource = 'storygraph' | 'goodreads';
 
   interface Props {
     onImported: () => void;
@@ -9,6 +18,8 @@
   }
   let { onImported, embedded = false }: Props = $props();
 
+  let source = $state<ImportSource>('storygraph');
+  let activeSource = $derived(importSourceConfig(source));
   let file = $state<File | null>(null);
   let busy = $state(false);
   let dragging = $state(false);
@@ -27,7 +38,7 @@
   function selectFile(next: File | null) {
     error = '';
     summary = null;
-    const rejection = next ? csvFileError(next) : null;
+    const rejection = next ? csvFileError(next, source) : null;
     if (next && !rejection) {
       file = next;
       syncInput(next);
@@ -36,6 +47,13 @@
     file = null;
     error = rejection ?? '';
     syncInput(null);
+  }
+
+  function selectSource(next: ImportSource) {
+    if (busy || next === source) return;
+    source = next;
+    dragging = false;
+    selectFile(null);
   }
 
   function clearFile() {
@@ -62,7 +80,7 @@
     const dropped = e.dataTransfer?.files ?? [];
     if (dropped.length > 1) {
       selectFile(null);
-      error = 'Drop one StoryGraph CSV at a time.';
+      error = `Drop one ${activeSource.label} CSV at a time.`;
       return;
     }
     selectFile(dropped[0] ?? null);
@@ -77,7 +95,7 @@
     try {
       const fd = new FormData();
       fd.append('file', file);
-      summary = await api<ImportSummary>('/api/v1/import/storygraph', {
+      summary = await api<ImportSummary>(importEndpoint(source), {
         method: 'POST',
         body: fd
       });
@@ -95,7 +113,7 @@
     <header>
       <h1 class="text-2xl font-semibold tracking-tight" style="color: var(--ink);">Import &amp; Export</h1>
       <p class="mt-1 text-sm" style="color: var(--ink-muted);">
-        Bring your reading history in from StoryGraph, or take it out again.
+        Bring your reading history in from StoryGraph or Goodreads, or take it out again.
       </p>
     </header>
   {/if}
@@ -124,14 +142,34 @@
 
   <section class="grid grid-cols-1 gap-6 border-t pt-6 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10" style="border-color: var(--border);">
     <div>
-      <h2 class="text-base font-semibold" style="color: var(--ink);">Import StoryGraph</h2>
+      <h2 class="text-base font-semibold" style="color: var(--ink);">Import {activeSource.label}</h2>
       <p class="mt-1 text-xs leading-relaxed" style="color: var(--ink-muted);">
-        Upload your official StoryGraph CSV export. Re-imports are idempotent and will not duplicate books, copies, or read runs.
+        {activeSource.description}
       </p>
     </div>
 
     <div class="space-y-4">
       <form onsubmit={upload} class="space-y-4">
+        <fieldset disabled={busy} class="space-y-2">
+          <legend class="text-xs font-semibold" style="color: var(--ink);">Import source</legend>
+          <div class="flex flex-wrap gap-2">
+            {#each IMPORT_SOURCES as option (option.id)}
+              <button
+                type="button"
+                onclick={() => selectSource(option.id as ImportSource)}
+                aria-pressed={source === option.id}
+                disabled={busy}
+                class="touch-target min-h-11 rounded-full border px-4 py-1 text-xs font-semibold transition-colors"
+                style={source === option.id
+                  ? 'background-color: var(--pine); color: var(--pine-on); border-color: var(--pine);'
+                  : 'background-color: transparent; color: var(--ink-body); border-color: var(--border);'}
+              >
+                {option.label}
+              </button>
+            {/each}
+          </div>
+        </fieldset>
+
         <div
           role="presentation"
           ondragenter={onDragOver}
@@ -141,14 +179,14 @@
           class="rounded-xl border border-dashed p-6 transition-colors"
           style="border-color: {dragging ? 'var(--pine)' : 'var(--border-strong)'}; background-color: var(--panel); {dragging ? 'box-shadow: inset 0 0 0 1px var(--pine);' : ''}"
         >
-          <label for="storygraph-csv" class="block text-xs font-semibold" style="color: var(--ink);">
-            StoryGraph CSV file
+          <label for="import-csv-file" class="block text-xs font-semibold" style="color: var(--ink);">
+            {activeSource.label} CSV file
           </label>
           <p class="mt-1 text-xs" style="color: var(--ink-muted);">
             {dragging ? 'Drop the CSV to select it.' : 'Drag a .csv here, or choose a file below.'}
           </p>
           <input
-            id="storygraph-csv"
+            id="import-csv-file"
             bind:this={fileInput}
             type="file"
             accept=".csv,text/csv"
@@ -171,7 +209,7 @@
           {/if}
 
           <p class="mt-3 text-xs" style="color: var(--ink-muted);">
-            In StoryGraph: Manage Account → Manage Your Data → Export StoryGraph Library.
+            {activeSource.guidance}
           </p>
         </div>
 
@@ -180,7 +218,7 @@
         {/if}
 
         <button type="submit" disabled={!file || busy} class="btn-primary touch-target min-h-11 rounded-xl px-5 py-2.5 text-sm font-semibold">
-          {busy ? 'Importing…' : 'Import CSV'}
+          {busy ? 'Importing…' : `Import ${activeSource.label} CSV`}
         </button>
       </form>
 
