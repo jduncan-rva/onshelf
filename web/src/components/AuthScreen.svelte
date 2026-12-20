@@ -9,9 +9,17 @@
     ssoEnabled: boolean;
     ssoLabel: string;
     ssoError: string;
+    /** Session/offline state to explain, e.g. a pending server sign-out. */
+    notice: string;
+    /** Shown when the server could not be reached or a sign-out is pending. */
+    onRetry: (() => void) | null;
+    /** Finishes a pending server sign-out; false while it still cannot reach OnShelf. */
+    beforeSignIn: () => Promise<boolean>;
     onSuccess: (user: User) => void;
   }
-  let { needsSetup, ssoEnabled, ssoLabel, ssoError, onSuccess }: Props = $props();
+  let { needsSetup, ssoEnabled, ssoLabel, ssoError, notice, onRetry, beforeSignIn, onSuccess }: Props = $props();
+
+  const PENDING_ERROR = "Can't reach OnShelf to finish the earlier sign-out. Try again once you are online.";
 
   let email = $state('');
   let displayName = $state('');
@@ -24,6 +32,10 @@
     error = '';
     busy = true;
     try {
+      if (!(await beforeSignIn())) {
+        error = PENDING_ERROR;
+        return;
+      }
       if (needsSetup) {
         const res = await api<{ user: User }>('/api/v1/auth/setup', {
           method: 'POST',
@@ -39,6 +51,19 @@
       }
     } catch (err) {
       error = err instanceof Error ? err.message : 'Authentication failed';
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function startSSO(e: MouseEvent) {
+    e.preventDefault();
+    const href = (e.currentTarget as HTMLAnchorElement).href;
+    error = '';
+    busy = true;
+    try {
+      if (await beforeSignIn()) window.location.assign(href);
+      else error = PENDING_ERROR;
     } finally {
       busy = false;
     }
@@ -62,6 +87,19 @@
       </p>
     </div>
 
+    {#if notice}
+      <div
+        role="status"
+        class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-sm"
+        style="background-color: var(--panel); border-color: var(--border-strong); color: var(--ink-body);"
+      >
+        <span>{notice}</span>
+        {#if onRetry}
+          <button type="button" onclick={onRetry} class="btn-secondary min-h-11 rounded-lg px-3 text-xs font-semibold">Try again</button>
+        {/if}
+      </div>
+    {/if}
+
     {#if error}
       <div
         role="alert"
@@ -75,6 +113,7 @@
     {#if !needsSetup && ssoEnabled}
       <a
         href="/api/v1/auth/sso/start"
+        onclick={startSSO}
         class="btn-secondary flex min-h-11 w-full items-center justify-center rounded-xl px-4 py-2.5 text-sm font-semibold"
         style="background-color: var(--surface); border-color: var(--border-strong); color: var(--ink);"
       >

@@ -1,15 +1,21 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import BookCover from './BookCover.svelte';
+  import OfflineVerdict from './OfflineVerdict.svelte';
   import { api } from '../lib/api';
   import { formatISBN, formatRating, statusLabel, verdictActionHint, verdictTone } from '../lib/format.mjs';
-  import type { CheckResult, WorkDetail } from '../lib/types';
+  import { CHECK_TIMEOUT_MS, isConnectivityFailure, searchSnapshot } from '../lib/offline.mjs';
+  import type { CheckResult, OfflineMatch, OfflineSnapshot, WorkDetail } from '../lib/types';
 
   interface Props {
     onSelectWork: (id: string) => void;
     onLibraryChanged: () => void;
+    /** The current user's unexpired offline snapshot, or null. */
+    snapshot: OfflineSnapshot | null;
+    /** Read-only cached mode: never call the server. */
+    cachedOnly?: boolean;
   }
-  let { onSelectWork, onLibraryChanged }: Props = $props();
+  let { onSelectWork, onLibraryChanged, snapshot, cachedOnly = false }: Props = $props();
 
   let mode = $state<'check' | 'ingest'>('check');
   let query = $state('');
@@ -17,6 +23,18 @@
   let result = $state<CheckResult | null>(null);
   let error = $state('');
   let notice = $state('');
+  let local = $state.raw<{ match: OfflineMatch; syncedAt: number; reason: string } | null>(null);
+
+  $effect(() => {
+    if (!snapshot) local = null;
+  });
+
+  function checkLocally(q: string, reason: string) {
+    if (!snapshot) return false;
+    result = null;
+    local = { match: searchSnapshot(snapshot, q), syncedAt: snapshot.synced_at, reason };
+    return true;
+  }
 
   let scanning = $state(false);
   let videoEl = $state<HTMLVideoElement | null>(null);
@@ -32,13 +50,21 @@
     error = '';
     notice = '';
     try {
-      const res = await api<CheckResult>(`/api/v1/check?q=${encodeURIComponent(q)}`);
+      if (cachedOnly) {
+        if (!checkLocally(q, '')) error = 'No offline library is available on this device.';
+        return;
+      }
+      const res = await api<CheckResult>(`/api/v1/check?q=${encodeURIComponent(q)}`, {
+        signal: AbortSignal.timeout(CHECK_TIMEOUT_MS)
+      });
       result = res;
+      local = null;
       if (mode === 'ingest' && res.verdict === 'not_in_library') {
         await addFromResult(true, 'none');
       }
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Check failed';
+      if (!(isConnectivityFailure(err) && checkLocally(q, "Couldn't reach OnShelf.")))
+        error = err instanceof Error ? err.message : 'Check failed';
     } finally {
       checking = false;
     }
@@ -173,9 +199,12 @@
         Scan & Check
       </h1>
       <p class="mt-1 text-sm" style="color: var(--ink-muted);">
-        Instant bookstore verdict — matches ISBNs and different editions of the same work.
+        {cachedOnly
+          ? 'Offline — checks the library saved on this device at your last sync. Read-only.'
+          : 'Instant bookstore verdict — matches ISBNs and different editions of the same work.'}
       </p>
     </div>
+    {#if !cachedOnly}
     <div class="flex rounded-xl border p-1" style="background-color: var(--panel); border-color: var(--border);">
       <button
         type="button"
@@ -194,6 +223,7 @@
         Shelf ingest
       </button>
     </div>
+    {/if}
   </header>
 
   <div class="rounded-2xl border p-5 space-y-4" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
@@ -235,6 +265,10 @@
       <div class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--pine-soft); color: var(--pine-ink);">{notice}</div>
     {/if}
   </div>
+
+  {#if local}
+    <OfflineVerdict match={local.match} syncedAt={local.syncedAt} reason={local.reason} />
+  {/if}
 
   <!-- Verdict Card -->
   {#if result}
