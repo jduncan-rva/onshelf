@@ -5,10 +5,11 @@
 
   interface Props {
     open: boolean;
+    prefill?: { seriesName: string; seriesPosition: number } | null;
     onClose: () => void;
     onCreated: (work: WorkDetail) => void;
   }
-  let { open, onClose, onCreated }: Props = $props();
+  let { open, prefill = null, onClose, onCreated }: Props = $props();
 
   let title = $state('');
   let authors = $state('');
@@ -22,6 +23,22 @@
   let busy = $state(false);
   let looking = $state(false);
   let error = $state('');
+
+  let wasOpen = false;
+  let previousPrefilled = false;
+  $effect(() => {
+    if (open && !wasOpen) {
+      if (prefill) {
+        seriesName = prefill.seriesName;
+        seriesPos = String(prefill.seriesPosition);
+      } else if (previousPrefilled) {
+        seriesName = '';
+        seriesPos = '';
+      }
+      previousPrefilled = prefill !== null;
+    }
+    wasOpen = open;
+  });
 
   async function lookup() {
     const q = isbn.trim() || title.trim();
