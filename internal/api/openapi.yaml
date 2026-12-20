@@ -18,21 +18,6 @@ components:
       type: apiKey
       in: cookie
       name: onshelf_session
-  responses:
-    SSOError:
-      description: >-
-        Generic SSO failure; no session is created. 400 invalid, expired or
-        replayed attempt; 403 consent denied, unacceptable identity or sign-in
-        not permitted by policy; 404 SSO disabled; 409 local setup not
-        completed; 500 internal error; 502 provider request failed; 503 too
-        many pending attempts.
-      content:
-        application/json:
-          schema:
-            type: object
-            required: [error]
-            properties:
-              error: { type: string }
 paths:
   /health:
     get:
@@ -48,7 +33,9 @@ paths:
         "200":
           description: >-
             Status payload. `sso_enabled` is true only when an SSO provider is
-            configured and the initial local admin account exists.
+            configured and the initial local admin account exists. `sso_label`
+            is the configured provider label (defaulting to `SSO`) when
+            `sso_enabled` is true, and empty string otherwise.
           content:
             application/json:
               schema:
@@ -59,6 +46,7 @@ paths:
                   user: { type: [object, "null"] }
                   enrichment_enabled: { type: boolean }
                   sso_enabled: { type: boolean }
+                  sso_label: { type: string }
   /auth/setup:
     post:
       summary: Create the initial admin account (only when 0 users exist)
@@ -78,14 +66,14 @@ paths:
         Browser navigation endpoint. Creates a short-lived, single-use sign-in
         attempt (state, S256 PKCE verifier and, for OIDC discovery, a nonce)
         bound to this browser by the HttpOnly `onshelf_sso` cookie, then
-        redirects to the provider's authorization endpoint.
+        redirects to the provider's authorization endpoint. Failures never
+        render JSON; they set `Cache-Control: no-store`, create no session, and
+        redirect (`303`) to `/?sso_error=<code>` (`disabled`, `setup_required`,
+        `provider`, `busy`, or `failed`).
       security: []
       responses:
         "302": { description: Redirect to the provider authorization endpoint }
-        "404": { $ref: "#/components/responses/SSOError" }
-        "409": { $ref: "#/components/responses/SSOError" }
-        "502": { $ref: "#/components/responses/SSOError" }
-        "503": { $ref: "#/components/responses/SSOError" }
+        "303": { description: Could not start SSO; redirected to /?sso_error=<code> with no session }
   /auth/sso/callback:
     get:
       summary: Finish SSO sign-in (provider redirect URI)
@@ -93,21 +81,19 @@ paths:
         Redirect URI registered with the provider. Consumes the sign-in attempt
         once, exchanges the code server-side, validates the provider identity
         (stable `sub`, verified `email`, `name`, optional `role`) and maps it
-        to a local user per operator policy. Errors are generic, never include
-        provider payloads, codes or tokens, and never create a session.
+        to a local user per operator policy. Failures never render JSON, never
+        include provider payloads, codes or tokens, clear the attempt cookie,
+        set `Cache-Control: no-store`, create no session, and redirect (`303`)
+        to `/?sso_error=<code>` (`cancelled`, `expired`, `provider`,
+        `rejected`, `not_permitted`, `setup_required`, `disabled`, or
+        `failed`).
       security: []
       parameters:
         - { name: state, in: query, schema: { type: string } }
         - { name: code, in: query, schema: { type: string } }
         - { name: error, in: query, schema: { type: string } }
       responses:
-        "303": { description: Signed in; session cookie set and redirected to / }
-        "400": { $ref: "#/components/responses/SSOError" }
-        "403": { $ref: "#/components/responses/SSOError" }
-        "404": { $ref: "#/components/responses/SSOError" }
-        "409": { $ref: "#/components/responses/SSOError" }
-        "500": { $ref: "#/components/responses/SSOError" }
-        "502": { $ref: "#/components/responses/SSOError" }
+        "303": { description: Signed in (redirected to / with session cookie) or failed (redirected to /?sso_error=<code> with no session) }
   /auth/logout:
     post:
       summary: Sign out and clear session cookie

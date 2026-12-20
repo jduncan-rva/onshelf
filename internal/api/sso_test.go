@@ -413,28 +413,33 @@ func (e *ssoEnv) signedInUser(rec *httptest.ResponseRecorder) auth.User {
 	return u
 }
 
-// expectRejected asserts a failed callback: the expected status, no session
-// cookie or row, and no provider payload, code or token in the response.
-func (e *ssoEnv) expectRejected(rec *httptest.ResponseRecorder, wantStatus, wantSessions int) {
+// expectRejected asserts a failed SSO start or callback: 303 See Other to
+// /?sso_error=<code>, Cache-Control: no-store, no session cookie or row, and no
+// provider payload, code or token in Location or body.
+func (e *ssoEnv) expectRejected(rec *httptest.ResponseRecorder, wantCode string, wantSessions int) {
 	e.t.Helper()
-	if rec.Code != wantStatus {
-		e.t.Fatalf("callback = %d, want %d: %s", rec.Code, wantStatus, rec.Body.String())
+	if rec.Code != http.StatusSeeOther {
+		e.t.Fatalf("sso failure = %d, want %d: %s", rec.Code, http.StatusSeeOther, rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		e.t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+	loc := rec.Header().Get("Location")
+	u, err := url.Parse(loc)
+	if err != nil || u.Path != "/" || u.Query().Get("sso_error") != wantCode || len(u.Query()) != 1 {
+		e.t.Fatalf("Location = %q, want /?sso_error=%s", loc, wantCode)
 	}
 	if c := findCookie(rec, auth.SessionCookieName); c != nil {
-		e.t.Fatalf("failed callback set a session cookie: %+v", c)
+		e.t.Fatalf("failed sso set a session cookie: %+v", c)
 	}
 	if got := e.count("sessions"); got != wantSessions {
 		e.t.Fatalf("sessions = %d, want %d", got, wantSessions)
 	}
 	body := rec.Body.String()
 	for _, secret := range []string{mockSecretPayload, "mock-code", "mock-access-token"} {
-		if strings.Contains(body, secret) {
-			e.t.Fatalf("failed callback leaked %q: %s", secret, body)
+		if strings.Contains(loc, secret) || strings.Contains(body, secret) {
+			e.t.Fatalf("failed sso leaked %q in location=%q body=%q", secret, loc, body)
 		}
-	}
-	var payload map[string]string
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil || payload["error"] == "" {
-		e.t.Fatalf("failed callback body is not a JSON error: %s", body)
 	}
 }
 
@@ -454,7 +459,7 @@ func TestSSODiscoveryProvisionsAndKeepsIdentityAcrossEmailChange(t *testing.T) {
 	}
 
 	// The consumed state cannot be replayed, even with the right cookie.
-	e.expectRejected(e.finish(s), http.StatusBadRequest, 1)
+	e.expectRejected(e.finish(s), "expired", 1)
 
 	// SSO-only accounts have no usable local password.
 	login := e.do("POST", "/api/v1/auth/login", `{"email":"reader@example.test","password":""}`, nil)
@@ -478,20 +483,18 @@ func TestSSODiscoveryProvisionsAndKeepsIdentityAcrossEmailChange(t *testing.T) {
 func TestSSOPreSetupCannotSignIn(t *testing.T) {
 	t.Parallel()
 	e := newSSOEnv(t, true, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true})
-	if e.status()["sso_enabled"] != false {
-		t.Fatalf("sso_enabled before setup: %v", e.status())
+	if st := e.status(); st["sso_enabled"] != false || st["sso_label"] != "" {
+		t.Fatalf("status before setup: %v", st)
 	}
-	if rec := e.do("GET", "/api/v1/auth/sso/start", "", nil); rec.Code != http.StatusConflict {
-		t.Fatalf("pre-setup start = %d", rec.Code)
-	}
-	e.expectRejected(e.callback(url.Values{"state": {"x"}, "code": {"y"}}, nil), http.StatusConflict, 0)
+	e.expectRejected(e.do("GET", "/api/v1/auth/sso/start", "", nil), "setup_required", 0)
+	e.expectRejected(e.callback(url.Values{"state": {"x"}, "code": {"y"}}, nil), "setup_required", 0)
 	if e.count("users") != 0 {
 		t.Fatal("pre-setup sso created a user")
 	}
 
 	e.setupAdmin()
-	if e.status()["sso_enabled"] != true {
-		t.Fatalf("sso_enabled after setup: %v", e.status())
+	if st := e.status(); st["sso_enabled"] != true || st["sso_label"] != "SSO" {
+		t.Fatalf("status after setup: %v", st)
 	}
 }
 
@@ -549,11 +552,11 @@ func TestSSOExplicitEndpointsLinkExistingAccount(t *testing.T) {
 
 	// A different subject claiming the already-linked email is a conflict.
 	e.idp.set(func(m *mockIDP) { m.claims["sub"] = "someone-else" })
-	e.expectRejected(e.signIn(), http.StatusForbidden, sessions)
+	e.expectRejected(e.signIn(), "not_permitted", sessions)
 
 	// Unknown email: provisioning was never permitted.
 	e.idp.set(func(m *mockIDP) { m.claims["email"] = "stranger@example.test" })
-	e.expectRejected(e.signIn(), http.StatusForbidden, sessions)
+	e.expectRejected(e.signIn(), "not_permitted", sessions)
 	if e.count("users") != 1 || e.count("sso_identities") != 1 {
 		t.Fatalf("users=%d identities=%d", e.count("users"), e.count("sso_identities"))
 	}
@@ -584,21 +587,21 @@ func TestSSOStateAndBrowserBinding(t *testing.T) {
 	}
 
 	s := e.start()
-	e.expectRejected(e.callback(url.Values{"code": {s.code}}, s.cookie), http.StatusBadRequest, 0)
-	e.expectRejected(e.callback(withCode(s, "not-a-real-state"), s.cookie), http.StatusBadRequest, 0)
+	e.expectRejected(e.callback(url.Values{"code": {s.code}}, s.cookie), "expired", 0)
+	e.expectRejected(e.callback(withCode(s, "not-a-real-state"), s.cookie), "expired", 0)
 
 	// No binding cookie: rejected, and the state is consumed by the attempt.
-	e.expectRejected(e.callback(withCode(s, s.state), nil), http.StatusBadRequest, 0)
-	e.expectRejected(e.finish(s), http.StatusBadRequest, 0)
+	e.expectRejected(e.callback(withCode(s, s.state), nil), "expired", 0)
+	e.expectRejected(e.finish(s), "expired", 0)
 
 	// A state started by one browser cannot be finished by another.
 	victim, attacker := e.start(), e.start()
-	e.expectRejected(e.callback(withCode(attacker, attacker.state), victim.cookie), http.StatusBadRequest, 0)
+	e.expectRejected(e.callback(withCode(attacker, attacker.state), victim.cookie), "expired", 0)
 
 	// Expired attempts are rejected.
 	expired := e.start()
 	now = now.Add(ssoAttemptTTL + time.Second)
-	e.expectRejected(e.finish(expired), http.StatusBadRequest, 0)
+	e.expectRejected(e.finish(expired), "expired", 0)
 
 	if e.idp.tokenCallCount() != 0 {
 		t.Fatalf("rejected attempts reached the token endpoint %d times", e.idp.tokenCallCount())
@@ -610,7 +613,7 @@ func TestSSOStateAndBrowserBinding(t *testing.T) {
 	// A fresh attempt still succeeds, once.
 	fresh := e.start()
 	e.signedInUser(e.finish(fresh))
-	e.expectRejected(e.finish(fresh), http.StatusBadRequest, 1)
+	e.expectRejected(e.finish(fresh), "expired", 1)
 }
 
 func TestSSOPendingAttemptsAreBounded(t *testing.T) {
@@ -655,48 +658,48 @@ func TestSSOCallbackFailuresCreateNoSession(t *testing.T) {
 		discovery bool
 		mock      func(*mockIDP)
 		query     func(ssoStart) url.Values // nil: normal state + code
-		want      int
+		want      string
 		wantToken bool // token endpoint must have been reached
 	}{
-		{name: "consent denied", discovery: true, want: http.StatusForbidden,
+		{name: "consent denied", discovery: true, want: "cancelled",
 			query: func(s ssoStart) url.Values {
 				return url.Values{"state": {s.state}, "error": {"access_denied"}, "error_description": {mockSecretPayload}}
 			}},
-		{name: "missing code", want: http.StatusBadRequest,
+		{name: "missing code", want: "expired",
 			query: func(s ssoStart) url.Values { return url.Values{"state": {s.state}} }},
-		{name: "unknown code", want: http.StatusBadGateway, wantToken: true,
+		{name: "unknown code", want: "provider", wantToken: true,
 			query: func(s ssoStart) url.Values { return url.Values{"state": {s.state}, "code": {"forged"}} }},
-		{name: "token endpoint error", discovery: true, want: http.StatusBadGateway, wantToken: true,
+		{name: "token endpoint error", discovery: true, want: "provider", wantToken: true,
 			mock: func(m *mockIDP) { m.tokenStatus = http.StatusInternalServerError }},
-		{name: "userinfo error", discovery: true, want: http.StatusBadGateway, wantToken: true,
+		{name: "userinfo error", discovery: true, want: "provider", wantToken: true,
 			mock: func(m *mockIDP) { m.userInfoStatus = http.StatusInternalServerError }},
-		{name: "userinfo not json", want: http.StatusBadGateway, wantToken: true,
+		{name: "userinfo not json", want: "provider", wantToken: true,
 			mock: func(m *mockIDP) { m.userInfoBody = "<html>" + mockSecretPayload }},
-		{name: "missing id token", discovery: true, want: http.StatusForbidden, wantToken: true,
+		{name: "missing id token", discovery: true, want: "rejected", wantToken: true,
 			mock: func(m *mockIDP) { m.issueIDToken = false }},
-		{name: "id token bad signature", discovery: true, want: http.StatusForbidden, wantToken: true,
+		{name: "id token bad signature", discovery: true, want: "rejected", wantToken: true,
 			mock: func(m *mockIDP) { m.signKey = otherKey }},
-		{name: "id token wrong audience", discovery: true, want: http.StatusForbidden, wantToken: true,
+		{name: "id token wrong audience", discovery: true, want: "rejected", wantToken: true,
 			mock: idToken(func(c map[string]any) { c["aud"] = "another-client" })},
-		{name: "id token wrong issuer", discovery: true, want: http.StatusForbidden, wantToken: true,
+		{name: "id token wrong issuer", discovery: true, want: "rejected", wantToken: true,
 			mock: idToken(func(c map[string]any) { c["iss"] = "https://evil.example.test" })},
-		{name: "id token expired", discovery: true, want: http.StatusForbidden, wantToken: true,
+		{name: "id token expired", discovery: true, want: "rejected", wantToken: true,
 			mock: idToken(func(c map[string]any) { c["exp"] = time.Now().Add(-time.Hour).Unix() })},
-		{name: "id token wrong nonce", discovery: true, want: http.StatusForbidden, wantToken: true,
+		{name: "id token wrong nonce", discovery: true, want: "rejected", wantToken: true,
 			mock: idToken(func(c map[string]any) { c["nonce"] = "replayed-nonce" })},
-		{name: "id token missing nonce", discovery: true, want: http.StatusForbidden, wantToken: true,
+		{name: "id token missing nonce", discovery: true, want: "rejected", wantToken: true,
 			mock: idToken(func(c map[string]any) { delete(c, "nonce") })},
-		{name: "userinfo subject mismatch", discovery: true, want: http.StatusForbidden, wantToken: true,
+		{name: "userinfo subject mismatch", discovery: true, want: "rejected", wantToken: true,
 			mock: idToken(func(c map[string]any) { c["sub"] = "a-different-subject" })},
-		{name: "missing sub", want: http.StatusForbidden, wantToken: true, mock: claim("sub", nil)},
-		{name: "blank sub", want: http.StatusForbidden, wantToken: true, mock: claim("sub", "  ")},
-		{name: "missing email", want: http.StatusForbidden, wantToken: true, mock: claim("email", nil)},
-		{name: "invalid email", want: http.StatusForbidden, wantToken: true, mock: claim("email", "not-an-email")},
-		{name: "email not verified", want: http.StatusForbidden, wantToken: true, mock: claim("email_verified", false)},
-		{name: "email_verified absent", want: http.StatusForbidden, wantToken: true, mock: claim("email_verified", nil)},
-		{name: "missing name", want: http.StatusForbidden, wantToken: true, mock: claim("name", nil)},
-		{name: "blank name", want: http.StatusForbidden, wantToken: true, mock: claim("name", " ")},
-		{name: "unrecognized role", want: http.StatusForbidden, wantToken: true, mock: claim("role", "superuser")},
+		{name: "missing sub", want: "rejected", wantToken: true, mock: claim("sub", nil)},
+		{name: "blank sub", want: "rejected", wantToken: true, mock: claim("sub", "  ")},
+		{name: "missing email", want: "rejected", wantToken: true, mock: claim("email", nil)},
+		{name: "invalid email", want: "rejected", wantToken: true, mock: claim("email", "not-an-email")},
+		{name: "email not verified", want: "rejected", wantToken: true, mock: claim("email_verified", false)},
+		{name: "email_verified absent", want: "rejected", wantToken: true, mock: claim("email_verified", nil)},
+		{name: "missing name", want: "rejected", wantToken: true, mock: claim("name", nil)},
+		{name: "blank name", want: "rejected", wantToken: true, mock: claim("name", " ")},
+		{name: "unrecognized role", want: "rejected", wantToken: true, mock: claim("role", "superuser")},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -729,9 +732,9 @@ func TestSSOPolicyDefaultsAndRoleTrust(t *testing.T) {
 	e.setupAdmin()
 
 	// Unset policy: neither provisioning nor email linking happens.
-	e.expectRejected(e.signIn(), http.StatusForbidden, 0)
+	e.expectRejected(e.signIn(), "not_permitted", 0)
 	e.idp.set(func(m *mockIDP) { m.claims["email"] = adminEmail })
-	e.expectRejected(e.signIn(), http.StatusForbidden, 0)
+	e.expectRejected(e.signIn(), "not_permitted", 0)
 	if e.count("users") != 1 || e.count("sso_identities") != 0 {
 		t.Fatalf("users=%d identities=%d", e.count("users"), e.count("sso_identities"))
 	}
@@ -769,13 +772,11 @@ func TestSSODisabledRejectsAndKeepsLocalAuth(t *testing.T) {
 
 	check := func() {
 		t.Helper()
-		if e.status()["sso_enabled"] != false {
-			t.Fatalf("sso_enabled with sso disabled: %v", e.status())
+		if st := e.status(); st["sso_enabled"] != false || st["sso_label"] != "" {
+			t.Fatalf("status with sso disabled: %v", st)
 		}
-		if rec := e.do("GET", "/api/v1/auth/sso/start", "", nil); rec.Code != http.StatusNotFound {
-			t.Fatalf("disabled start = %d", rec.Code)
-		}
-		e.expectRejected(e.callback(url.Values{"state": {"x"}, "code": {"y"}}, nil), http.StatusNotFound, e.count("sessions"))
+		e.expectRejected(e.do("GET", "/api/v1/auth/sso/start", "", nil), "disabled", e.count("sessions"))
+		e.expectRejected(e.callback(url.Values{"state": {"x"}, "code": {"y"}}, nil), "disabled", e.count("sessions"))
 	}
 	check()
 
@@ -798,4 +799,55 @@ func TestSSODisabledRejectsAndKeepsLocalAuth(t *testing.T) {
 		t.Fatalf("api key auth/me = %d", me.Code)
 	}
 	check()
+}
+
+func TestSSOStartFailuresAndLabel(t *testing.T) {
+	t.Parallel()
+	e := newSSOEnv(t, true, auth.SSOPolicy{})
+	provider, err := auth.NewSSOProvider(auth.SSOConfig{
+		ClientID:     mockClientID,
+		ClientSecret: mockClientSecret,
+		RedirectURL:  mockRedirectURL,
+		IssuerURL:    e.idp.srv.URL,
+		Label:        "  Sadie  ",
+		Transport:    e.idp.srv.Client().Transport,
+	})
+	if err != nil {
+		t.Fatalf("new sso provider: %v", err)
+	}
+	e.srv = e.serverWith(provider)
+
+	if st := e.status(); st["sso_enabled"] != false || st["sso_label"] != "" {
+		t.Fatalf("status before setup: %v", st)
+	}
+	e.setupAdmin()
+	if st := e.status(); st["sso_enabled"] != true || st["sso_label"] != "Sadie" {
+		t.Fatalf("status after setup: %v", st)
+	}
+
+	// Full attempt store redirects with busy.
+	now := time.Now()
+	e.srv.ssoAttempts.now = func() time.Time { return now }
+	for i := range ssoMaxAttempts {
+		if !e.srv.ssoAttempts.add(fmt.Sprintf("full-%d", i), ssoAttempt{}) {
+			t.Fatalf("attempt %d rejected below bound", i)
+		}
+	}
+	e.expectRejected(e.do("GET", "/api/v1/auth/sso/start", "", nil), "busy", 0)
+
+	// Discovery failure during start redirects with provider.
+	closedIDP := newMockIDP(t)
+	closedIDP.srv.Close()
+	failingProvider, err := auth.NewSSOProvider(auth.SSOConfig{
+		ClientID:     mockClientID,
+		ClientSecret: mockClientSecret,
+		RedirectURL:  mockRedirectURL,
+		IssuerURL:    closedIDP.srv.URL,
+		Transport:    closedIDP.srv.Client().Transport,
+	})
+	if err != nil {
+		t.Fatalf("new failing provider: %v", err)
+	}
+	e.srv = e.serverWith(failingProvider)
+	e.expectRejected(e.do("GET", "/api/v1/auth/sso/start", "", nil), "provider", 0)
 }

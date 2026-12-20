@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -26,6 +28,8 @@ const (
 	ssoHTTPTimeout     = 15 * time.Second
 	ssoMaxResponseSize = 1 << 20
 	ssoMaxClaimLength  = 255
+	ssoMaxLabelLength  = 64
+	defaultSSOLabel    = "SSO"
 )
 
 var (
@@ -58,6 +62,8 @@ type SSOConfig struct {
 
 	// Scopes defaults to "openid profile email".
 	Scopes []string
+	// Label is the operator-configured provider display label (defaults to "SSO").
+	Label  string
 	Policy SSOPolicy
 
 	// Transport overrides the base HTTP transport (tests trust a mock CA with
@@ -74,10 +80,23 @@ func (c SSOConfig) validate() error {
 	if err := validateSSORedirectURL(c.RedirectURL); err != nil {
 		return err
 	}
+	if err := validateSSOLabel(c.Label); err != nil {
+		return err
+	}
 	if c.discovery() {
 		return c.validateDiscovery()
 	}
 	return c.validateExplicit()
+}
+
+func validateSSOLabel(raw string) error {
+	if strings.ContainsFunc(raw, unicode.IsControl) {
+		return errors.New("sso: label must not contain control characters")
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(raw)) > ssoMaxLabelLength {
+		return fmt.Errorf("sso: label must be at most %d characters", ssoMaxLabelLength)
+	}
+	return nil
 }
 
 func (c SSOConfig) validateDiscovery() error {
@@ -174,6 +193,10 @@ func NewSSOProvider(cfg SSOConfig) (*SSOProvider, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
+	cfg.Label = strings.TrimSpace(cfg.Label)
+	if cfg.Label == "" {
+		cfg.Label = defaultSSOLabel
+	}
 	base := cfg.Transport
 	if base == nil {
 		base = http.DefaultTransport
@@ -198,6 +221,9 @@ func NewSSOProvider(cfg SSOConfig) (*SSOProvider, error) {
 	}
 	return p, nil
 }
+
+// Label returns the operator-configured provider display label.
+func (p *SSOProvider) Label() string { return p.cfg.Label }
 
 // Policy returns the operator's linking and provisioning permissions.
 func (p *SSOProvider) Policy() SSOPolicy { return p.cfg.Policy }

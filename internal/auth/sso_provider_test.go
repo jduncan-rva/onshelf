@@ -35,8 +35,31 @@ func validExplicitConfig() SSOConfig {
 func TestSSOConfigValidation(t *testing.T) {
 	t.Parallel()
 	for name, cfg := range map[string]SSOConfig{"discovery": validDiscoveryConfig(), "explicit": validExplicitConfig()} {
-		if _, err := NewSSOProvider(cfg); err != nil {
+		p, err := NewSSOProvider(cfg)
+		if err != nil {
 			t.Fatalf("valid %s config rejected: %v", name, err)
+		}
+		if p.Label() != defaultSSOLabel {
+			t.Fatalf("%s default label = %q, want %q", name, p.Label(), defaultSSOLabel)
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		raw  string
+		want string
+	}{
+		"blank":     {raw: "   ", want: defaultSSOLabel},
+		"trimmed":   {raw: "  PocketID  ", want: "PocketID"},
+		"max runes": {raw: " " + strings.Repeat("é", ssoMaxLabelLength) + " ", want: strings.Repeat("é", ssoMaxLabelLength)},
+	} {
+		cfg := validDiscoveryConfig()
+		cfg.Label = tc.raw
+		p, err := NewSSOProvider(cfg)
+		if err != nil {
+			t.Fatalf("label %s rejected: %v", name, err)
+		}
+		if p.Label() != tc.want {
+			t.Fatalf("label %s = %q, want %q", name, p.Label(), tc.want)
 		}
 	}
 
@@ -57,6 +80,10 @@ func TestSSOConfigValidation(t *testing.T) {
 		"explicit http token url":    func(c *SSOConfig) { *c = validExplicitConfig(); c.TokenURL = "http://idp.example.test/token" },
 		"explicit http userinfo url": func(c *SSOConfig) { *c = validExplicitConfig(); c.UserInfoURL = "http://idp.example.test/u" },
 		"explicit http auth url":     func(c *SSOConfig) { *c = validExplicitConfig(); c.AuthURL = "http://idp.example.test/a" },
+		"oversized label":            func(c *SSOConfig) { c.Label = strings.Repeat("a", ssoMaxLabelLength+1) },
+		"label newline":              func(c *SSOConfig) { c.Label = "Sadie\nAuth" },
+		"label tab":                  func(c *SSOConfig) { c.Label = "\t" },
+		"label del":                  func(c *SSOConfig) { c.Label = "Sadie\x7f" },
 	}
 	for name, mutate := range invalid {
 		cfg := validDiscoveryConfig()
