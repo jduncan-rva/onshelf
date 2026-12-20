@@ -335,3 +335,132 @@ func hasClearedSessionCookie(rec *httptest.ResponseRecorder) bool {
 	}
 	return false
 }
+
+// actor authenticates a request either with a session cookie or a Bearer key.
+type actor struct {
+	cookie *http.Cookie
+	key    string
+}
+
+func (f *mcpFixture) send(method, path string, a actor, body any) (*http.Response, []byte) {
+	f.t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		_ = json.NewEncoder(&buf).Encode(body)
+	}
+	req, _ := http.NewRequest(method, f.url+path, &buf)
+	req.Header.Set("Content-Type", "application/json")
+	if a.cookie != nil {
+		req.AddCookie(a.cookie)
+	}
+	if a.key != "" {
+		req.Header.Set("Authorization", "Bearer "+a.key)
+	}
+	return f.do(req)
+}
+
+func (f *mcpFixture) memberCookie() *http.Cookie {
+	f.t.Helper()
+	res, body := f.rest("POST", "/api/v1/auth/login", nil, map[string]string{"email": "sam@example.test", "password": "password123"})
+	if res.StatusCode != http.StatusOK {
+		f.t.Fatalf("member login = %d: %s", res.StatusCode, body)
+	}
+	return res.Cookies()[0]
+}
+
+func TestAPIRequireAdminRejectsMembers(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	member := actor{cookie: f.memberCookie()}
+	memberKey := actor{key: f.memberKey}
+
+	for name, a := range map[string]actor{"session": member, "bearer": memberKey} {
+		res, body := f.send("GET", "/api/v1/users", a, nil)
+		if res.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "admin access required") {
+			t.Fatalf("%s GET /users = %d: %s", name, res.StatusCode, body)
+		}
+		res, body = f.send("POST", "/api/v1/users", a, map[string]string{
+			"email": "evil@example.test", "display_name": "Evil", "password": "password123", "role": "admin",
+		})
+		if res.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "admin access required") {
+			t.Fatalf("%s POST /users = %d: %s", name, res.StatusCode, body)
+		}
+	}
+
+	res, body := f.send("GET", "/api/v1/users", actor{cookie: f.adminCookie}, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("admin GET /users = %d: %s", res.StatusCode, body)
+	}
+	if strings.Contains(string(body), "evil@example.test") {
+		t.Fatalf("non-admin create left a user row: %s", body)
+	}
+	var list struct {
+		Users []struct{ Email string } `json:"users"`
+	}
+	_ = json.Unmarshal(body, &list)
+	if len(list.Users) != 2 {
+		t.Fatalf("expected 2 users (admin + member), got %d: %s", len(list.Users), body)
+	}
+}
+
+func TestAPIPersonalResourceOwnership(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	admin := actor{cookie: f.adminCookie}
+	member := actor{key: f.memberKey}
+
+	// Read run owned by admin on a shared work.
+	res, body := f.send("POST", "/api/v1/works/"+f.workA+"/read-runs", admin, map[string]any{
+		"status": "finished", "finished_at": "2026-02-01", "pages_read": 300,
+	})
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("admin add read run = %d: %s", res.StatusCode, body)
+	}
+	var run library.ReadRun
+	_ = json.Unmarshal(body, &run)
+
+	res, body = f.send("PATCH", "/api/v1/read-runs/"+run.ID, member, map[string]any{"status": "dnf"})
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("member PATCH admin run = %d: %s", res.StatusCode, body)
+	}
+	res, body = f.send("DELETE", "/api/v1/read-runs/"+run.ID, member, nil)
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("member DELETE admin run = %d: %s", res.StatusCode, body)
+	}
+
+	work := f.restWork(f.adminKey, f.workA)
+	if len(work.ReadRuns) != 1 {
+		t.Fatalf("expected admin read run to survive, got %+v", work.ReadRuns)
+	}
+	got := work.ReadRuns[0]
+	if got.ID != run.ID || got.Status != "finished" || got.FinishedAt != "2026-02-01" || got.PagesRead == nil || *got.PagesRead != 300 {
+		t.Fatalf("admin read run changed: %+v", got)
+	}
+
+	// API key owned by admin.
+	res, body = f.send("POST", "/api/v1/api-keys", admin, map[string]string{"name": "laptop"})
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("admin create key = %d: %s", res.StatusCode, body)
+	}
+	var created struct {
+		APIKey struct {
+			ID string `json:"id"`
+		} `json:"api_key"`
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(body, &created)
+
+	res, body = f.send("DELETE", "/api/v1/api-keys/"+created.APIKey.ID, member, nil)
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("member DELETE admin key = %d: %s", res.StatusCode, body)
+	}
+
+	res, body = f.send("GET", "/api/v1/api-keys", admin, nil)
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), created.APIKey.ID) {
+		t.Fatalf("admin key missing from list = %d: %s", res.StatusCode, body)
+	}
+	res, body = f.send("GET", "/api/v1/auth/me", actor{key: created.Token}, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("admin key no longer authenticates = %d: %s", res.StatusCode, body)
+	}
+}
