@@ -2,16 +2,18 @@ package library
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"math"
 )
 
 // visibleWork is the caller's library boundary, for queries using the works
-// alias w. Bind the caller's ID twice. Catalog matching deliberately does not
+// alias w. Bind the caller's ID three times. Catalog matching deliberately does not
 // use this predicate: an add or import may attach to any existing work.
 const visibleWork = `(EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id)
 	OR EXISTS (SELECT 1 FROM user_books ub WHERE ub.work_id = w.id AND ub.user_id = ?)
-	OR EXISTS (SELECT 1 FROM read_runs rr WHERE rr.work_id = w.id AND rr.user_id = ?))`
+	OR EXISTS (SELECT 1 FROM read_runs rr WHERE rr.work_id = w.id AND rr.user_id = ?)
+	OR EXISTS (SELECT 1 FROM user_up_next uun WHERE uun.work_id = w.id AND uun.user_id = ?))`
 
 func (s *Store) visibleCatalogTotals(ctx context.Context, userID string, summary *StatsSummary) error {
 	return s.db.QueryRowContext(ctx, `
@@ -19,7 +21,7 @@ func (s *Store) visibleCatalogTotals(ctx context.Context, userID string, summary
 		SELECT (SELECT COUNT(*) FROM visible),
 		       (SELECT COUNT(DISTINCT author_id) FROM work_authors WHERE work_id IN (SELECT id FROM visible)),
 		       (SELECT COUNT(DISTINCT series_id) FROM work_series WHERE work_id IN (SELECT id FROM visible))
-	`, userID, userID).Scan(&summary.TotalWorks, &summary.TotalAuthors, &summary.TotalSeries)
+	`, userID, userID, userID).Scan(&summary.TotalWorks, &summary.TotalAuthors, &summary.TotalSeries)
 }
 
 // attachCheckMatch leaves the default verdict untouched for an invisible
@@ -109,4 +111,27 @@ func missingSeriesPositions(entries []SeriesEntry) []int {
 		}
 	}
 	return missing
+}
+
+func requireVisibleWork(ctx context.Context, q rowQuerier, userID, workID string) error {
+	var id string
+	err := q.QueryRowContext(ctx, `SELECT w.id FROM works w WHERE w.id = ? AND `+visibleWork, workID, userID, userID, userID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
+func checkOtherWorkRefs(ctx context.Context, tx *sql.Tx, userID, workID string) error {
+	var others int
+	if err := tx.QueryRowContext(ctx, `SELECT
+  (SELECT COUNT(1) FROM user_books WHERE work_id = ? AND user_id <> ? AND (status <> 'none' OR rating IS NOT NULL OR review <> '' OR private_notes <> '' OR tags_json <> '[]' OR moods_json <> '[]' OR pace <> ''))
+  + (SELECT COUNT(1) FROM read_runs WHERE work_id = ? AND user_id <> ?)
+  + (SELECT COUNT(1) FROM user_up_next WHERE work_id = ? AND user_id <> ?)`, workID, userID, workID, userID, workID, userID).Scan(&others); err != nil {
+		return err
+	}
+	if others > 0 {
+		return ErrConflict
+	}
+	return nil
 }

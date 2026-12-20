@@ -66,10 +66,9 @@ export async function runLatest(latest, fetcher, { onStart, onSuccess, onError, 
 const MIN_BAR_PCT = 8;
 
 const LENGTH_LABELS = {
-  under_200: 'Under 200',
-  '200_349': '200–349',
-  '350_499': '350–499',
-  '500_plus': '500+',
+  short: 'Short (<300 pages)',
+  medium: 'Medium (300–499 pages)',
+  long: 'Long (500+ pages)',
   unknown: 'Unknown length'
 };
 

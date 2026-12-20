@@ -1,0 +1,216 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DEFAULT_SHELF_FILTERS,
+  PRIMARY_NAV_ITEMS,
+  SHELF_FILTERS,
+  SHELF_SORTS,
+  defaultRoute,
+  enforceRouteAccess,
+  formatRoute,
+  isEditableTarget,
+  parseRoute,
+  sameRoute,
+  viewLabel,
+  viewTitle
+} from './route.mjs';
+
+function fromHref(href, options) {
+  const url = new URL(href, 'https://onshelf.local');
+  return parseRoute({ pathname: url.pathname, search: url.search }, options);
+}
+
+test('PRIMARY_NAV_ITEMS defines exactly the five primary views without import or settings', () => {
+  assert.deepEqual(
+    PRIMARY_NAV_ITEMS.map((item) => item.id),
+    ['shelf', 'scan', 'series', 'authors', 'stats']
+  );
+});
+
+test('parseRoute and formatRoute round-trip every primary view', () => {
+  const cases = [
+    { pathname: '/', expectedView: 'shelf', canonical: '/shelf' },
+    { pathname: '/shelf', expectedView: 'shelf', canonical: '/shelf' },
+    { pathname: '/scan', expectedView: 'scan', canonical: '/scan' },
+    { pathname: '/series', expectedView: 'series', canonical: '/series' },
+    { pathname: '/authors', expectedView: 'authors', canonical: '/authors' },
+    { pathname: '/stats', expectedView: 'stats', canonical: '/stats' }
+  ];
+
+  for (const c of cases) {
+    const parsed = parseRoute({ pathname: c.pathname, search: '' });
+    assert.equal(parsed.view, c.expectedView);
+    assert.equal(parsed.book, null);
+    assert.deepEqual(parsed.filters, DEFAULT_SHELF_FILTERS);
+    assert.equal('settingsSection' in parsed, false);
+
+    const formatted = formatRoute(parsed);
+    assert.equal(formatted, c.canonical);
+    assert.deepEqual(fromHref(formatted), parsed);
+  }
+});
+
+test('parseRoute and formatRoute round-trip all settings sections and enforce admin fallback', () => {
+  const sections = [
+    { path: '/settings', section: 'personal' },
+    { path: '/settings/data', section: 'data' },
+    { path: '/settings/household', section: 'household' }
+  ];
+
+  for (const s of sections) {
+    const parsed = parseRoute({ pathname: s.path, search: '' });
+    assert.equal(parsed.view, 'settings');
+    assert.equal(parsed.settingsSection, s.section);
+    assert.equal(formatRoute(parsed), s.path);
+    assert.deepEqual(fromHref(formatRoute(parsed)), parsed);
+  }
+
+  // Non-admins fall back from /settings/household to /settings (preserving ?book).
+  const blocked = parseRoute({ pathname: '/settings/household', search: '?book=wrk_42' }, { isAdmin: false });
+  assert.equal(blocked.view, 'settings');
+  assert.equal(blocked.settingsSection, 'personal');
+  assert.equal(blocked.book, 'wrk_42');
+  assert.equal(formatRoute(blocked), '/settings?book=wrk_42');
+
+  const household = parseRoute({ pathname: '/settings/household', search: '?book=wrk_42' });
+  const enforced = enforceRouteAccess(household, false);
+  assert.equal(enforced.settingsSection, 'personal');
+  assert.equal(formatRoute(enforced), '/settings?book=wrk_42');
+  assert.equal(enforceRouteAccess(household, true), household);
+});
+
+test('shelf filters parse, normalize, omit defaults, and round-trip', () => {
+  const parsed = parseRoute({
+    pathname: '/shelf',
+    search: '?q=Dune&filter=tbr&sort=title&genre=Sci-Fi&author=auth_7'
+  });
+  assert.deepEqual(parsed, {
+    view: 'shelf',
+    filters: {
+      q: 'Dune',
+      filter: 'tbr',
+      sort: 'title',
+      genre: 'Sci-Fi',
+      author: 'auth_7'
+    },
+    book: null
+  });
+  const href = formatRoute(parsed);
+  assert.equal(href, '/shelf?q=Dune&filter=tbr&sort=title&genre=Sci-Fi&author=auth_7');
+  assert.deepEqual(fromHref(href), parsed);
+
+  // Every valid filter and sort enum survives round-trip.
+  for (const f of SHELF_FILTERS) {
+    const r = fromHref(formatRoute({ view: 'shelf', filters: { ...DEFAULT_SHELF_FILTERS, filter: f }, book: null }));
+    assert.equal(r.filters.filter, f);
+  }
+  for (const s of SHELF_SORTS) {
+    const r = fromHref(formatRoute({ view: 'shelf', filters: { ...DEFAULT_SHELF_FILTERS, sort: s }, book: null }));
+    assert.equal(r.filters.sort, s);
+  }
+
+  // Default values are omitted from formatted URLs.
+  assert.equal(
+    formatRoute({ view: 'shelf', filters: { q: '  ', filter: 'all', sort: 'updated', genre: '', author: '' }, book: null }),
+    '/shelf'
+  );
+  assert.equal(
+    formatRoute({ view: 'shelf', filters: { ...DEFAULT_SHELF_FILTERS, filter: 'tbr', sort: 'title' }, book: null }),
+    '/shelf?filter=tbr&sort=title'
+  );
+  assert.equal(
+    formatRoute(parseRoute({ pathname: '/shelf', search: '?filter=up_next' })),
+    '/shelf?filter=up_next'
+  );
+});
+
+test('?book works on top of any view and round-trips cleanly', () => {
+  const urls = [
+    '/shelf?book=wrk_1',
+    '/shelf?filter=owned_unread&sort=rating&book=wrk_2',
+    '/scan?book=wrk_3',
+    '/series?book=wrk_4',
+    '/authors?book=wrk_5',
+    '/stats?book=wrk_6',
+    '/settings?book=wrk_7',
+    '/settings/data?book=wrk_8',
+    '/settings/household?book=wrk_9'
+  ];
+
+  for (const href of urls) {
+    const parsed = fromHref(href);
+    assert.ok(parsed.book && parsed.book.startsWith('wrk_'));
+    assert.equal(formatRoute(parsed), href);
+    assert.deepEqual(fromHref(formatRoute(parsed)), parsed);
+  }
+});
+
+test('invalid and unknown paths, enum values, trailing slashes, and stray params are sanitized', () => {
+  // Unknown paths fall back to shelf.
+  for (const badPath of ['/unknown', '/import', '/settings/bogus', '/a/b/c', '']) {
+    const parsed = parseRoute({ pathname: badPath, search: '' });
+    assert.deepEqual(parsed, defaultRoute());
+    assert.equal(formatRoute(parsed), '/shelf');
+  }
+
+  // Trailing slashes normalize cleanly.
+  assert.equal(parseRoute({ pathname: '/series/', search: '' }).view, 'series');
+  assert.equal(parseRoute({ pathname: '/settings/data/', search: '' }).settingsSection, 'data');
+
+  // Invalid filter/sort values and unknown query params drop cleanly.
+  const messy = parseRoute({
+    pathname: '/shelf',
+    search: '?filter=not_a_status&sort=random&q=%20%20&book=%20&sso_error=cancelled&utm=1'
+  });
+  assert.deepEqual(messy, defaultRoute());
+  assert.equal(formatRoute(messy), '/shelf');
+
+  // Shelf filters on non-shelf views are ignored and not formatted.
+  const onStats = parseRoute({ pathname: '/stats', search: '?filter=tbr&sort=title&author=a1&book=wrk_9' });
+  assert.equal(onStats.view, 'stats');
+  assert.deepEqual(onStats.filters, DEFAULT_SHELF_FILTERS);
+  assert.equal(onStats.book, 'wrk_9');
+  assert.equal(formatRoute(onStats), '/stats?book=wrk_9');
+
+  // Missing/null inputs do not throw.
+  assert.deepEqual(parseRoute(null), defaultRoute());
+  assert.deepEqual(parseRoute({}), defaultRoute());
+  assert.equal(formatRoute(null), '/shelf');
+  assert.equal(formatRoute({ view: 'bogus' }), '/shelf');
+});
+
+test('sameRoute compares canonical routes regardless of raw representation', () => {
+  const a = parseRoute({ pathname: '/', search: '?filter=all&sort=updated' });
+  const b = parseRoute({ pathname: '/shelf', search: '' });
+  assert.equal(sameRoute(a, b), true);
+  assert.equal(sameRoute(a, parseRoute({ pathname: '/shelf', search: '?filter=tbr' })), false);
+});
+
+test('viewLabel and viewTitle produce consistent titles for every view and settings section', () => {
+  const cases = [
+    [{ view: 'shelf' }, 'Shelf', 'Shelf · OnShelf'],
+    [{ view: 'scan' }, 'Scan & Check', 'Scan & Check · OnShelf'],
+    [{ view: 'series' }, 'Series', 'Series · OnShelf'],
+    [{ view: 'authors' }, 'Authors', 'Authors · OnShelf'],
+    [{ view: 'stats' }, 'Stats', 'Stats · OnShelf'],
+    [{ view: 'settings', settingsSection: 'personal' }, 'Settings', 'Settings · OnShelf'],
+    [{ view: 'settings', settingsSection: 'data' }, 'Import & Export', 'Import & Export · OnShelf'],
+    [{ view: 'settings', settingsSection: 'household' }, 'Household', 'Household · OnShelf'],
+    [null, 'Shelf', 'Shelf · OnShelf']
+  ];
+
+  for (const [route, label, title] of cases) {
+    assert.equal(viewLabel(route), label);
+    assert.equal(viewTitle(route), title);
+  }
+});
+
+test('isEditableTarget detects form controls and contenteditable elements', () => {
+  assert.equal(isEditableTarget({ tagName: 'INPUT' }), true);
+  assert.equal(isEditableTarget({ tagName: 'textarea' }), true);
+  assert.equal(isEditableTarget({ tagName: 'SELECT' }), true);
+  assert.equal(isEditableTarget({ tagName: 'DIV', isContentEditable: true }), true);
+  assert.equal(isEditableTarget({ tagName: 'SPAN', closest: () => ({}) }), true);
+  assert.equal(isEditableTarget({ tagName: 'BUTTON', isContentEditable: false, closest: () => null }), false);
+  assert.equal(isEditableTarget(null), false);
+});

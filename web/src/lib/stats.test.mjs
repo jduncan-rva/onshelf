@@ -82,33 +82,63 @@ test('cancel invalidates in-flight requests', async () => {
 
 test('lengthDistributionRows maps API keys to labels and preserves order', () => {
   const rows = lengthDistributionRows([
-    { label: 'under_200', count: 3 },
-    { label: '200_349', count: 6 },
-    { label: '350_499', count: 0 },
-    { label: '500_plus', count: 1 },
+    { label: 'short', count: 3 },
+    { label: 'medium', count: 6 },
+    { label: 'long', count: 0 },
     { label: 'unknown', count: 2 }
   ]);
-  assert.deepEqual(rows.map((r) => r.label), ['Under 200', '200–349', '350–499', '500+', 'Unknown length']);
-  assert.deepEqual(rows.map((r) => r.count), [3, 6, 0, 1, 2]);
+  assert.deepEqual(rows.map((r) => r.label), [
+    'Short (<300 pages)',
+    'Medium (300–499 pages)',
+    'Long (500+ pages)',
+    'Unknown length'
+  ]);
+  assert.deepEqual(rows.map((r) => r.count), [3, 6, 0, 2]);
+});
+
+test('lengthDistributionRows preserves non-default order and passes unrecognized keys through', () => {
+  const rows = lengthDistributionRows([
+    { label: 'unknown', count: 1 },
+    { label: 'long', count: 4 },
+    { label: 'custom', count: 2 }
+  ]);
+  assert.deepEqual(rows.map((r) => r.label), ['Unknown length', 'Long (500+ pages)', 'custom']);
+  assert.deepEqual(rows.map((r) => r.count), [1, 4, 2]);
 });
 
 test('lengthDistributionRows scales pct to the largest count with a non-zero floor', () => {
   const rows = lengthDistributionRows([
-    { label: 'under_200', count: 1 },
-    { label: '200_349', count: 100 },
-    { label: '350_499', count: 0 },
-    { label: '500_plus', count: 50 },
+    { label: 'short', count: 1 },
+    { label: 'medium', count: 100 },
+    { label: 'long', count: 50 },
     { label: 'unknown', count: 0 }
   ]);
-  assert.deepEqual(rows.map((r) => r.pct), [8, 100, 0, 50, 0]);
+  assert.deepEqual(rows.map((r) => r.pct), [8, 100, 50, 0]);
+});
+
+test('lengthDistributionRows handles unknown-only history without treating it as empty', () => {
+  const rows = lengthDistributionRows([
+    { label: 'short', count: 0 },
+    { label: 'medium', count: 0 },
+    { label: 'long', count: 0 },
+    { label: 'unknown', count: 3 }
+  ]);
+  assert.deepEqual(rows, [
+    { label: 'Short (<300 pages)', count: 0, pct: 0 },
+    { label: 'Medium (300–499 pages)', count: 0, pct: 0 },
+    { label: 'Long (500+ pages)', count: 0, pct: 0 },
+    { label: 'Unknown length', count: 3, pct: 100 }
+  ]);
 });
 
 test('lengthDistributionRows returns zero pct for an all-zero distribution', () => {
   const rows = lengthDistributionRows([
-    { label: 'under_200', count: 0 },
+    { label: 'short', count: 0 },
+    { label: 'medium', count: 0 },
+    { label: 'long', count: 0 },
     { label: 'unknown', count: 0 }
   ]);
-  assert.deepEqual(rows.map((r) => r.pct), [0, 0]);
+  assert.deepEqual(rows.map((r) => r.pct), [0, 0, 0, 0]);
 });
 
 test('lengthDistributionRows returns [] for empty or missing input', () => {

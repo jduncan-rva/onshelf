@@ -1,13 +1,15 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import BrandMark from './components/BrandMark.svelte';
   import AuthScreen from './components/AuthScreen.svelte';
+  import NavRail from './components/NavRail.svelte';
+  import AccountMenu from './components/AccountMenu.svelte';
+  import MobileTabBar from './components/MobileTabBar.svelte';
   import ShelfView from './components/ShelfView.svelte';
   import ScanView from './components/ScanView.svelte';
   import SeriesView from './components/SeriesView.svelte';
   import AuthorsView from './components/AuthorsView.svelte';
   import StatsView from './components/StatsView.svelte';
-  import ImportView from './components/ImportView.svelte';
   import SettingsView from './components/SettingsView.svelte';
   import BookDetailDrawer from './components/BookDetailDrawer.svelte';
   import AddBookModal from './components/AddBookModal.svelte';
@@ -28,10 +30,40 @@
     signOut,
     snapshotStale
   } from './lib/offline.mjs';
+  import {
+    defaultRoute,
+    defaultShelfFilters,
+    enforceRouteAccess,
+    formatRoute,
+    isEditableTarget,
+    parseRoute,
+    sameRoute,
+    viewLabel,
+    viewTitle
+  } from './lib/route.mjs';
   import { ssoErrorFromSearch } from './lib/sso.mjs';
   import type { OfflineSnapshot, ShellStatus, User } from './lib/types';
 
-  type Tab = 'shelf' | 'scan' | 'series' | 'authors' | 'stats' | 'import' | 'settings';
+  type PrimaryView = 'shelf' | 'scan' | 'series' | 'authors' | 'stats';
+  type SettingsSection = 'personal' | 'data' | 'household';
+  type ShelfFilter = 'all' | 'owned' | 'owned_unread' | 'up_next' | 'tbr' | 'reading' | 'read' | 'dnf';
+  type ShelfSort = 'updated' | 'title' | 'author' | 'rating' | 'finished';
+
+  interface ShelfFilters {
+    q: string;
+    filter: ShelfFilter;
+    sort: ShelfSort;
+    genre: string;
+    author: string;
+  }
+
+  interface Route {
+    view: PrimaryView | 'settings';
+    settingsSection?: SettingsSection;
+    filters: ShelfFilters;
+    book: string | null;
+  }
+
   type AuthStatus = { needs_setup: boolean; authenticated: boolean; user: User | null; sso_enabled: boolean; sso_label: string };
 
   interface Props {
@@ -40,6 +72,8 @@
   let { shell }: Props = $props();
 
   const PENDING_NOTICE = 'Signed out on this device. The server sign-out is pending and will finish once OnShelf is reachable.';
+  const RAIL_STORAGE_KEY = 'onshelf_rail';
+  const drawerSession = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const store = createSnapshotStore({ storage: localStorage });
 
   // loading → online (fresh server session) | offline (read-only cached check) | signed_out
@@ -57,11 +91,8 @@
   let syncError = $state('');
   let syncAgain = false;
   let shellStatus = $state<ShellStatus>({ state: 'pending', detail: '' });
-  let tab = $state<Tab>('shelf');
-  let selectedWorkId = $state<string | null>(null);
-  let filterAuthorId = $state('');
+  let route = $state<Route>(parseRoute(window.location) as Route);
   let addOpen = $state(false);
-  let mobileMenuOpen = $state(false);
   let refreshTick = $state(0);
 
   $effect(() => {
@@ -81,7 +112,15 @@
     return 'light';
   }
 
+  function initialRailCollapsed(): boolean {
+    if (typeof localStorage !== 'undefined') {
+      return localStorage.getItem(RAIL_STORAGE_KEY) === 'compact';
+    }
+    return false;
+  }
+
   let theme = $state<'light' | 'dark'>(initialTheme());
+  let railCollapsed = $state(initialRailCollapsed());
 
   $effect(() => {
     if (typeof document !== 'undefined') {
@@ -90,8 +129,130 @@
     }
   });
 
+  $effect(() => {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(RAIL_STORAGE_KEY, railCollapsed ? 'compact' : 'expanded');
+    }
+  });
+
+  $effect(() => {
+    if (typeof document === 'undefined') return;
+    if (mode === 'online' && user) {
+      document.title = viewTitle(route);
+    } else if (mode === 'offline') {
+      document.title = 'Scan & Check · OnShelf';
+    } else {
+      document.title = 'OnShelf';
+    }
+  });
+
   function toggleTheme() {
     theme = theme === 'light' ? 'dark' : 'light';
+  }
+
+  function toggleRail() {
+    railCollapsed = !railCollapsed;
+  }
+
+  function enforceAccess(u: User | null) {
+    if (!u) return;
+    const allowed = enforceRouteAccess(route, u.role === 'admin') as Route;
+    if (allowed !== route) {
+      route = allowed;
+      window.history.replaceState(window.history.state, '', formatRoute(allowed));
+    }
+  }
+
+  function commitRoute(next: Route, historyMode: 'push' | 'replace' = 'push', historyState: unknown = null) {
+    const resolved = user ? (enforceRouteAccess(next, user.role === 'admin') as Route) : next;
+    const changed = !sameRoute(route, resolved);
+    route = resolved;
+    if (!changed) return;
+    const href = formatRoute(resolved);
+    if (historyMode === 'push') {
+      window.history.pushState(historyState, '', href);
+    } else {
+      window.history.replaceState(historyState, '', href);
+    }
+  }
+
+  function navigateView(view: PrimaryView) {
+    commitRoute({ view, filters: defaultShelfFilters() as ShelfFilters, book: null }, 'push');
+  }
+
+  function navigateSettings(section: SettingsSection) {
+    commitRoute({ view: 'settings', settingsSection: section, filters: defaultShelfFilters() as ShelfFilters, book: null }, 'push');
+  }
+
+  function updateShelfFilters(filters: ShelfFilters, historyMode: 'push' | 'replace' = 'push') {
+    commitRoute({ view: 'shelf', filters, book: route.book }, historyMode);
+  }
+
+  function selectAuthor(authorId: string) {
+    commitRoute(
+      {
+        view: 'shelf',
+        filters: { ...(defaultShelfFilters() as ShelfFilters), author: authorId },
+        book: null
+      },
+      'push'
+    );
+  }
+
+  function openBook(workId: string) {
+    if (route.book === workId) return;
+    const next: Route = { ...route, book: workId };
+    if (!route.book) {
+      commitRoute(next, 'push', { drawerSession });
+    } else {
+      commitRoute(next, 'replace', window.history.state);
+    }
+  }
+
+  function closeBook() {
+    if (!route.book) return;
+    if (window.history.state?.drawerSession === drawerSession) {
+      window.history.back();
+    } else {
+      commitRoute({ ...route, book: null }, 'replace', null);
+    }
+  }
+
+  async function focusGlobalSearch() {
+    if (mode !== 'online' || !user) return;
+    if (route.view === 'scan' && !route.book) {
+      document.getElementById('scan-query')?.focus();
+      return;
+    }
+    if (route.view !== 'shelf' || route.book) {
+      const filters = route.view === 'shelf' ? route.filters : (defaultShelfFilters() as ShelfFilters);
+      commitRoute({ view: 'shelf', filters, book: null }, 'push');
+    }
+    await tick();
+    const input = document.getElementById('shelf-search');
+    if (input instanceof HTMLInputElement) {
+      input.focus();
+      input.select();
+    }
+  }
+
+  function onPopState() {
+    if (mode === 'offline') return;
+    route = parseRoute(window.location) as Route;
+    enforceAccess(user);
+  }
+
+  function onGlobalKeydown(e: KeyboardEvent) {
+    if (mode !== 'online' || !user || addOpen || confirmer.current() || e.defaultPrevented) return;
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      void focusGlobalSearch();
+      return;
+    }
+    if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && !isEditableTarget(e.target)) {
+      e.preventDefault();
+      void focusGlobalSearch();
+    }
   }
 
   function bump() {
@@ -107,7 +268,10 @@
     user = null;
     snapshot = store.current();
     mode = 'signed_out';
-    tab = 'shelf';
+    route = defaultRoute() as Route;
+    if (window.location.pathname !== '/' && window.location.pathname !== '/shelf' || window.location.search !== '') {
+      window.history.replaceState(null, '', formatRoute(route));
+    }
     authNotice = notice;
     retryable = canRetry;
   }
@@ -146,6 +310,7 @@
         mode = 'online';
         authNotice = '';
         retryable = false;
+        enforceAccess(user);
         void syncSnapshot();
       } else if (r.mode === 'offline') {
         user = null;
@@ -205,7 +370,7 @@
       store.clear();
       if (mode === 'online') signedOut('Your session has ended. Sign in again.', false);
     });
-    const tick = setInterval(() => {
+    const tickTimer = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       if (mode === 'online' && snapshotStale(snapshot, Date.now(), ONLINE_REFRESH_MS)) void syncSnapshot();
       else if (mode === 'offline' || retryable) void init();
@@ -214,14 +379,18 @@
     window.addEventListener('focus', wake);
     document.addEventListener('visibilitychange', wake);
     window.addEventListener('storage', onStorage);
+    window.addEventListener('popstate', onPopState);
+    window.addEventListener('keydown', onGlobalKeydown);
     untrack(() => void init());
     return () => {
       onUnauthorized(null);
-      clearInterval(tick);
+      clearInterval(tickTimer);
       window.removeEventListener('online', wake);
       window.removeEventListener('focus', wake);
       document.removeEventListener('visibilitychange', wake);
       window.removeEventListener('storage', onStorage);
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('keydown', onGlobalKeydown);
     };
   });
 
@@ -259,23 +428,9 @@
     authNotice = '';
     retryable = false;
     snapshot = store.current();
+    enforceAccess(u);
     bump();
   }
-
-  function navigate(next: Tab) {
-    tab = next;
-    mobileMenuOpen = false;
-  }
-
-  const navItems: { id: Tab; label: string; icon: string }[] = [
-    { id: 'shelf', label: 'Shelf', icon: 'M4 6a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6Zm6 0a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2V6Zm6.5 1.2 1.9-.5a2 2 0 0 1 2.4 1.4l2.1 8a2 2 0 0 1-1.4 2.4l-1.9.5a2 2 0 0 1-2.4-1.4l-2.1-8a2 2 0 0 1 1.4-2.4Z' },
-    { id: 'scan', label: 'Scan & Check', icon: 'M3 7V5a2 2 0 0 1 2-2h2m10 0h2a2 2 0 0 1 2 2v2m0 10v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8m4-8v8m3-8v8m3-8v8' },
-    { id: 'series', label: 'Series', icon: 'M12 6.042A8.967 8.967 0 0 0 6 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 0 1 6 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 0 1 6-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0 0 18 18a8.967 8.967 0 0 0-6 2.292m0-14.25v14.25' },
-    { id: 'authors', label: 'Authors', icon: 'M15.75 6a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM4.501 20.118a7.5 7.5 0 0 1 14.998 0A17.933 17.933 0 0 1 12 21.75c-2.676 0-5.216-.584-7.499-1.632Z' },
-    { id: 'stats', label: 'Stats', icon: 'M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 0 1 3 19.875v-6.75ZM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 0 1-1.125-1.125V8.625ZM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 0 1-1.125-1.125V4.125Z' },
-    { id: 'import', label: 'Import & export', icon: 'M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5' },
-    { id: 'settings', label: 'Settings', icon: 'M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.325.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 0 1 1.37.49l1.296 2.247a1.125 1.125 0 0 1-.26 1.431l-1.003.827c-.293.241-.438.613-.43.992a7.723 7.723 0 0 1 0 .255c-.008.378.137.75.43.991l1.004.827c.424.35.534.955.26 1.43l-1.298 2.247a1.125 1.125 0 0 1-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.47 6.47 0 0 1-.22.128c-.331.183-.581.495-.644.869l-.213 1.281c-.09.543-.56.94-1.11.94h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 0 1-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 0 1-1.369-.49l-1.297-2.247a1.125 1.125 0 0 1 .26-1.431l1.004-.827c.292-.24.437-.613.43-.991a6.932 6.932 0 0 1 0-.255c.007-.38-.138-.751-.43-.992l-1.004-.827a1.125 1.125 0 0 1-.26-1.43l1.297-2.247a1.125 1.125 0 0 1 1.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.086.22-.128.332-.183.582-.495.644-.869l.214-1.28Z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z' }
-  ];
 </script>
 
 {#if mode === 'loading'}
@@ -320,147 +475,99 @@
   />
 {:else}
   <div class="canvas-bg flex min-h-screen">
-    <!-- Desktop Sidebar -->
-    <aside
-      class="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r p-4 md:flex"
-      style="background-color: var(--panel); border-color: var(--border);"
-    >
-      <div class="mb-6 flex items-center gap-2.5 px-2">
-        <BrandMark size={34} />
-        <div>
-          <div class="font-serif-editorial text-lg font-semibold leading-none" style="color: var(--ink);">OnShelf</div>
-          <div class="font-mono-meta mt-0.5 text-[10px]" style="color: var(--ink-faint);">home library</div>
-        </div>
-      </div>
-
-      <nav class="flex-1 space-y-1">
-        {#each navItems as item}
-          <button
-            type="button"
-            onclick={() => navigate(item.id)}
-            class="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors duration-150"
-            aria-current={tab === item.id ? 'page' : undefined}
-            style={tab === item.id
-              ? 'background-color: var(--pine-soft); color: var(--pine-ink); font-weight: 600;'
-              : 'color: var(--ink-body);'}
-          >
-            <svg class="h-[18px] w-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <path d={item.icon} />
-            </svg>
-            {item.label}
-          </button>
-        {/each}
-      </nav>
-
-      <div class="mt-auto border-t pt-3 flex items-center justify-between px-2" style="border-color: var(--border);">
-        <div class="min-w-0">
-          <div class="truncate text-xs font-semibold" style="color: var(--ink);">{user.display_name}</div>
-          <div class="font-mono-meta text-[10px]" style="color: var(--ink-faint);">{user.role}</div>
-        </div>
-        <button
-          type="button"
-          onclick={toggleTheme}
-          title={theme === 'light' ? 'Switch to Midnight Cloth (dark)' : 'Switch to Rag Paper (light)'}
-          aria-label="Toggle theme"
-          class="btn-secondary touch-target rounded-lg p-1.5"
-        >
-          {#if theme === 'light'}
-            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M21.752 15.002A9.72 9.72 0 0 1 18 15.75c-5.385 0-9.75-4.365-9.75-9.75 0-1.33.266-2.597.748-3.752A9.753 9.753 0 0 0 3 11.25C3 16.635 7.365 21 12.75 21a9.753 9.753 0 0 0 9.002-5.998Z" /></svg>
-          {:else}
-            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3v2.25m6.364.386-1.591 1.591M21 12h-2.25m-.386 6.364-1.591-1.591M12 18.75V21m-4.773-4.227-1.591 1.591M5.25 12H3m4.227-4.773L5.636 5.636M15.75 12a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0Z" /></svg>
-          {/if}
-        </button>
-      </div>
-    </aside>
+    <!-- Desktop Collapsible Left Rail -->
+    <NavRail
+      {user}
+      {theme}
+      activeView={route.view}
+      activeSettingsSection={route.settingsSection}
+      collapsed={railCollapsed}
+      onToggleCollapse={toggleRail}
+      onNavigate={navigateView}
+      onNavigateSettings={navigateSettings}
+      onQuickSearch={() => void focusGlobalSearch()}
+      onToggleTheme={toggleTheme}
+      onLogout={logout}
+    />
 
     <!-- Main Content -->
     <div class="flex min-w-0 flex-1 flex-col">
-      <!-- Mobile Header -->
-      <header class="chrome sticky top-0 z-20 flex items-center justify-between border-b px-4 py-3 md:hidden">
-        <div class="flex items-center gap-2">
-          <BrandMark size={28} />
-          <span class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">OnShelf</span>
+      <!-- Mobile Sticky Top Bar -->
+      <header class="chrome sticky top-0 z-30 flex items-center justify-between gap-3 border-b px-4 py-2 md:hidden">
+        <div class="flex min-w-0 items-center gap-2.5">
+          <BrandMark size={26} />
+          <span class="truncate text-base font-semibold tracking-tight" style="color: var(--ink);">
+            {viewLabel(route)}
+          </span>
         </div>
-        <div class="flex items-center gap-2">
-          <button type="button" onclick={toggleTheme} class="btn-secondary touch-target rounded-lg px-3 py-1.5 text-xs font-medium" aria-label="Toggle theme">
-            {theme === 'light' ? 'Dark' : 'Light'}
-          </button>
-          <button type="button" onclick={() => { mobileMenuOpen = !mobileMenuOpen; }} class="btn-secondary touch-target rounded-lg px-3 py-1.5 text-xs font-medium" aria-expanded={mobileMenuOpen}>
-            Menu
-          </button>
-        </div>
+        <AccountMenu
+          {user}
+          {theme}
+          activeView={route.view}
+          activeSettingsSection={route.settingsSection}
+          variant="header"
+          onNavigateSettings={navigateSettings}
+          onToggleTheme={toggleTheme}
+          onLogout={logout}
+        />
       </header>
 
-      {#if mobileMenuOpen}
-        <nav class="flex flex-wrap gap-1.5 border-b p-3 md:hidden" style="border-color: var(--border);">
-          {#each navItems as item}
-            <button
-              type="button"
-              onclick={() => navigate(item.id)}
-              class="touch-target rounded-lg px-3 py-1.5 text-xs font-medium"
-              aria-current={tab === item.id ? 'page' : undefined}
-              style={tab === item.id ? 'background-color: var(--pine); color: var(--pine-on);' : 'background-color: var(--panel); color: var(--ink);'}
-            >
-              {item.label}
-            </button>
-          {/each}
-        </nav>
-      {/if}
-
-      <main class="mx-auto w-full max-w-7xl flex-1 p-5 sm:p-8" data-focus-fallback>
-        {#if tab === 'shelf'}
+      <main class="mobile-main-pad mx-auto w-full max-w-7xl flex-1 p-5 sm:p-8" data-focus-fallback>
+        {#if route.view === 'shelf'}
           <ShelfView
-            initialAuthorId={filterAuthorId}
+            q={route.filters.q}
+            filter={route.filters.filter}
+            sort={route.filters.sort}
+            genre={route.filters.genre}
+            authorId={route.filters.author}
             {refreshTick}
-            onSelectWork={(id) => { selectedWorkId = id; }}
+            onFiltersChange={updateShelfFilters}
+            onSelectWork={openBook}
             onOpenAdd={() => { addOpen = true; }}
-            onClearAuthor={() => { filterAuthorId = ''; }}
           />
-        {:else if tab === 'scan'}
+        {:else if route.view === 'scan'}
           <ScanView
             {snapshot}
-            onSelectWork={(id) => { selectedWorkId = id; }}
+            onSelectWork={openBook}
             onLibraryChanged={bump}
           />
-        {:else if tab === 'series'}
+        {:else if route.view === 'series'}
           <SeriesView
             {refreshTick}
-            onSelectWork={(id) => { selectedWorkId = id; }}
+            onSelectWork={openBook}
           />
-        {:else if tab === 'authors'}
+        {:else if route.view === 'authors'}
           <AuthorsView
             {refreshTick}
-            onSelectAuthor={(id) => {
-              filterAuthorId = id;
-              tab = 'shelf';
-            }}
+            onSelectAuthor={selectAuthor}
           />
-        {:else if tab === 'stats'}
+        {:else if route.view === 'stats'}
           <StatsView
             {refreshTick}
-            onSelectWork={(id) => { selectedWorkId = id; }}
+            onSelectWork={openBook}
           />
-        {:else if tab === 'import'}
-          <ImportView onImported={bump} />
-        {:else if tab === 'settings'}
+        {:else if route.view === 'settings'}
           <SettingsView
             {user}
-            {theme}
+            section={route.settingsSection ?? 'personal'}
             {shellStatus}
             {snapshot}
             {syncBusy}
             {syncError}
             onSync={() => void syncSnapshot()}
-            onToggleTheme={toggleTheme}
-            onLogout={logout}
+            onImported={bump}
+            onSelectSection={navigateSettings}
           />
         {/if}
       </main>
+
+      <!-- Mobile Fixed Bottom Tab Bar -->
+      <MobileTabBar activeView={route.view} onNavigate={navigateView} />
     </div>
 
     <BookDetailDrawer
-      workId={selectedWorkId}
-      onClose={() => { selectedWorkId = null; }}
+      workId={route.book}
+      onClose={closeBook}
       onChanged={bump}
     />
     <AddBookModal
@@ -468,7 +575,7 @@
       onClose={() => { addOpen = false; }}
       onCreated={(w) => {
         bump();
-        selectedWorkId = w.id;
+        openBook(w.id);
       }}
     />
   </div>
