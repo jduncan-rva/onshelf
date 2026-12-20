@@ -266,6 +266,7 @@ paths:
       summary: Sign out and clear session cookie
       responses:
         "200": { description: Logged out }
+        "500": { description: Session could not be deleted; cookie is not cleared }
   /auth/me:
     get:
       summary: Current authenticated user
