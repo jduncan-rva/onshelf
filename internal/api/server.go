@@ -137,6 +137,8 @@ func mapErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusForbidden, "forbidden")
 	case errors.Is(err, auth.ErrNotFound), errors.Is(err, library.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not found")
+	case errors.Is(err, library.ErrConflict):
+		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, auth.ErrAlreadySetUp):
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, auth.ErrEmailTaken):
@@ -472,7 +474,7 @@ func (s *Server) handleUpdateWork(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteWork(w http.ResponseWriter, r *http.Request) {
-	if err := s.cfg.Library.DeleteWork(r.Context(), r.PathValue("id")); err != nil {
+	if err := s.cfg.Library.DeleteWork(r.Context(), currentUser(r).ID, r.PathValue("id")); err != nil {
 		mapErr(w, err)
 		return
 	}

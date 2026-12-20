@@ -19,6 +19,7 @@ import (
 var (
 	ErrNotFound     = errors.New("not found")
 	ErrInvalidInput = errors.New("invalid input")
+	ErrConflict     = errors.New("another household member has reading history on this book")
 )
 
 type Store struct {
@@ -377,7 +378,7 @@ func (s *Store) UpdateWork(ctx context.Context, userID, workID string, in Update
 	return s.GetWork(ctx, userID, workID)
 }
 
-func (s *Store) DeleteWork(ctx context.Context, workID string) error {
+func (s *Store) DeleteWork(ctx context.Context, userID, workID string) error {
 	var coverPath string
 	_ = s.db.QueryRowContext(ctx, `SELECT cover_path FROM works WHERE id = ?`, workID).Scan(&coverPath)
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -385,6 +386,15 @@ func (s *Store) DeleteWork(ctx context.Context, workID string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	var others int
+	if err := tx.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(1) FROM user_books WHERE work_id = ? AND user_id <> ? AND (status <> 'none' OR rating IS NOT NULL OR review <> '' OR private_notes <> '' OR tags_json <> '[]' OR moods_json <> '[]' OR pace <> ''))
+		+ (SELECT COUNT(1) FROM read_runs WHERE work_id = ? AND user_id <> ?)`, workID, userID, workID, userID).Scan(&others); err != nil {
+		return err
+	}
+	if others > 0 {
+		return ErrConflict
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM works WHERE id = ?`, workID)
 	if err != nil {
 		return err
