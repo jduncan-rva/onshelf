@@ -226,7 +226,7 @@
   async function focusGlobalSearch() {
     if (mode !== 'online' || !user) return;
     if (route.view === 'scan' && !route.book) {
-      document.getElementById('scan-query')?.focus();
+      document.getElementById('scan-manual-input')?.focus();
       return;
     }
     if (route.view !== 'shelf' || route.book) {
