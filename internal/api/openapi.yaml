@@ -444,6 +444,18 @@ paths:
                         minItems: 5
                         maxItems: 5
                         items: { type: object, properties: { label: { type: string, enum: ["under_200", "200_349", "350_499", "500_plus", "unknown"] }, count: { type: integer } } }
+                  genre_breakdown:
+                    type: object
+                    description: The caller's finished read runs counted per catalog genre (shared works.genres_json). A run with several genres counts once toward each distinct genre; runs without genres are not counted. Rereads count per run. Labels group case-insensitively on trimmed text; the shown label is the alphabetically smallest variant. Each array is sorted by count descending then label ascending, capped at the top 10, never null, possibly empty. Other members' runs and unfinished runs never contribute.
+                    properties:
+                      year: { type: array, description: Runs with a valid finish month in the selected year only., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
+                      all_time: { type: array, description: All finished runs including undated ones., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
+                  tag_breakdown:
+                    type: object
+                    description: Same counting, ordering, and scoping rules as genre_breakdown, but labels are the caller's own private tags (user_books.tags_json). Runs are attributed using the caller's current tags, so editing tags changes historical attribution. Other members' tags never contribute or appear.
+                    properties:
+                      year: { type: array, description: Runs with a valid finish month in the selected year only., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
+                      all_time: { type: array, description: All finished runs including undated ones., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
                   recent_runs: { type: array, items: { type: object } }
                   goal: { $ref: "#/components/schemas/ReadingGoal" }
         "400": { description: Invalid year (must match ^[0-9]{4}$) }
