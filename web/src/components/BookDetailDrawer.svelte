@@ -2,6 +2,7 @@
   import BookCover from './BookCover.svelte';
   import { api } from '../lib/api';
   import { formatISBN, formatRating, statusLabel } from '../lib/format.mjs';
+  import { formatUpNextBadge } from '../lib/upNext.mjs';
   import type { WorkDetail } from '../lib/types';
 
   interface Props {
@@ -83,6 +84,27 @@
     });
     await load(detail.id);
     onChanged();
+  }
+
+  let upNextBusy = $state(false);
+
+  async function toggleUpNext() {
+    if (!detail || upNextBusy) return;
+    upNextBusy = true;
+    error = '';
+    try {
+      if (detail.up_next_position) {
+        await api(`/api/v1/up-next/${detail.id}`, { method: 'DELETE' });
+      } else {
+        await api('/api/v1/up-next', { method: 'POST', body: JSON.stringify({ work_id: detail.id }) });
+      }
+      await load(detail.id);
+      onChanged();
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Could not update Up Next';
+    } finally {
+      upNextBusy = false;
+    }
   }
 
   async function savePersonalState() {
@@ -253,6 +275,11 @@
                   Not owned
                 </span>
               {/if}
+              {#if detail.up_next_position}
+                <span class="font-mono-meta rounded-full px-2.5 py-0.5 text-xs font-semibold" style="background-color: var(--brass-soft); color: var(--brass-ink);">
+                  {formatUpNextBadge(detail.up_next_position)}
+                </span>
+              {/if}
               {#if detail.user_rating}
                 <span class="font-mono-meta rounded-full px-2.5 py-0.5 text-xs font-semibold" style="background-color: var(--brass-soft); color: var(--brass-ink);">
                   ★ {formatRating(detail.user_rating)}
@@ -305,6 +332,20 @@
                 {statusLabel(st)}
               </button>
             {/each}
+          </div>
+
+          <div class="mt-3 flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onclick={toggleUpNext}
+              disabled={upNextBusy}
+              class="btn-secondary min-h-[44px] rounded-lg px-4 text-sm font-medium disabled:opacity-60"
+            >
+              {detail.up_next_position ? 'Remove from Up Next' : 'Add to Up Next'}
+            </button>
+            {#if detail.up_next_position}
+              <span class="font-mono-meta text-xs font-semibold" style="color: var(--brass-ink);">{formatUpNextBadge(detail.up_next_position)}</span>
+            {/if}
           </div>
 
           <div class="mt-3 grid grid-cols-3 gap-2">

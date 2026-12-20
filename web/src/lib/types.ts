@@ -48,7 +48,13 @@ export interface WorkSummary {
   page_count?: number;
   last_finished_at?: string;
   read_count: number;
+  up_next_position?: number;
   updated_at: number;
+}
+
+export interface UpNextResponse {
+  works: WorkSummary[];
+  total: number;
 }
 
 export interface Edition {
