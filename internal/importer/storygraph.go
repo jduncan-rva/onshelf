@@ -106,13 +106,14 @@ func interpretRow(row []string, col map[string]int) storyGraphRow {
 			isbn = i10
 		}
 	}
+	authors := mergeAuthors(get("Authors"), get("Contributors"))
 	status := mapStoryGraphStatus(get("Read Status"))
 	rating := parseQuarterStar(get("Star Rating"))
 	tags := splitList(get("Tags"))
 	pace := get("Pace")
 	in := storyGraphRow{
 		work: library.CreateWorkInput{
-			Title: get("Title"), Authors: splitList(get("Authors")), ISBN: isbn,
+			Title: get("Title"), Authors: authors, ISBN: isbn,
 			Format: library.NormalizeFormat(get("Format")), Status: status,
 			Rating: rating, Tags: tags, EnrichmentStatus: "pending",
 		},
@@ -123,6 +124,7 @@ func interpretRow(row []string, col map[string]int) storyGraphRow {
 		owned: parseBool(get("Owned?")),
 		runs:  parseDatesRead(get("Dates Read"), normalizeDate(get("Last Date Read")), status),
 	}
+	in.runs = addUndatedRuns(in.runs, get("Read Count"), status)
 	if review := get("Review"); review != "" {
 		in.state.Review = &review
 	}
@@ -130,6 +132,36 @@ func interpretRow(row []string, col map[string]int) storyGraphRow {
 		in.state.DateAdded = &dateAdded
 	}
 	return in
+}
+
+func mergeAuthors(primary, contributors string) []string {
+	authors := splitList(primary)
+	authors = append(authors, splitList(contributors)...)
+	seen := make(map[string]bool)
+	unique := authors[:0]
+	for _, author := range authors {
+		key := strings.ToLower(author)
+		if !seen[key] {
+			unique = append(unique, author)
+			seen[key] = true
+		}
+	}
+	return unique
+}
+
+func addUndatedRuns(runs []parsedRun, raw, status string) []parsedRun {
+	if count, err := strconv.Atoi(raw); err == nil && count > 0 && status == "read" {
+		finished := 0
+		for _, run := range runs {
+			if run.status == "finished" && run.finished != "" {
+				finished++
+			}
+		}
+		for i := 0; i < count-finished; i++ {
+			runs = append(runs, parsedRun{status: "finished", ordinal: i + 1})
+		}
+	}
+	return runs
 }
 
 func persistRow(ctx context.Context, store *library.Store, userID string, rowNum int, in storyGraphRow, sum *Summary) {
@@ -190,7 +222,7 @@ func addImportedRuns(ctx context.Context, store *library.Store, userID string, d
 		}
 	}
 	for _, rr := range in.runs {
-		sk := makeSourceKey(detail.ID, rr.started, rr.finished, rr.status)
+		sk := makeSourceKey(detail.ID, rr.started, rr.finished, rr.status, rr.ordinal)
 		if existingKeys[sk] {
 			continue
 		}
@@ -221,6 +253,7 @@ type parsedRun struct {
 	started  string
 	finished string
 	status   string
+	ordinal  int
 }
 
 func parseDatesRead(datesRead, lastDateRead, readStatus string) []parsedRun {
@@ -351,7 +384,11 @@ func splitList(raw string) []string {
 	return out
 }
 
-func makeSourceKey(workID, started, finished, status string) string {
-	sum := sha256.Sum256([]byte(workID + "|" + started + "|" + finished + "|" + status))
+func makeSourceKey(workID, started, finished, status string, ordinal int) string {
+	key := workID + "|" + started + "|" + finished + "|" + status
+	if started == "" && finished == "" {
+		key += "|" + strconv.Itoa(ordinal)
+	}
+	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:12])
 }
