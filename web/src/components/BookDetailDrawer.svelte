@@ -184,9 +184,13 @@
   async function deleteWork() {
     if (!detail) return;
     if (!confirm(`Remove "${detail.title}" from the library?`)) return;
-    await api(`/api/v1/works/${detail.id}`, { method: 'DELETE' });
-    onChanged();
-    onClose();
+    try {
+      await api(`/api/v1/works/${detail.id}`, { method: 'DELETE' });
+      onChanged();
+      onClose();
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Could not delete book';
+    }
   }
 </script>
 
