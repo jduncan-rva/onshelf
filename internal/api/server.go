@@ -99,6 +99,9 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/shelves", s.requireAuth(s.handleListShelves))
 	m.HandleFunc("POST /api/v1/import/storygraph", s.requireAuth(s.handleImportStoryGraph))
 
+	// MCP Streamable HTTP (Bearer API key only, all methods)
+	m.Handle("/api/v1/mcp", s.mcpHandler())
+
 	// Embedded SPA fallback
 	m.HandleFunc("/", s.handleSPA)
 }

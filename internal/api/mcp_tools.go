@@ -1,0 +1,252 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/jduncan-rva/onshelf/internal/auth"
+	"github.com/jduncan-rva/onshelf/internal/library"
+)
+
+type checkBookArgs struct {
+	Q string `json:"q" jsonschema:"ISBN-10/ISBN-13 (hyphens allowed) or free-text title/author"`
+}
+
+type searchLibraryArgs struct {
+	Q        string `json:"q,omitempty" jsonschema:"full-text title/author/series/tag query or an exact ISBN"`
+	Filter   string `json:"filter,omitempty" jsonschema:"restrict by household ownership or your reading status"`
+	AuthorID string `json:"author_id,omitempty" jsonschema:"only works by this author ID"`
+	SeriesID string `json:"series_id,omitempty" jsonschema:"only works in this series ID"`
+	Shelf    string `json:"shelf,omitempty" jsonschema:"only works with a copy on this shelf location"`
+	Tag      string `json:"tag,omitempty" jsonschema:"only works carrying this tag of yours"`
+	Sort     string `json:"sort,omitempty" jsonschema:"result order (default updated)"`
+	Limit    int    `json:"limit,omitempty" jsonschema:"page size (default 200, max 500)"`
+	Offset   int    `json:"offset,omitempty" jsonschema:"number of results to skip"`
+}
+
+type workIDArgs struct {
+	WorkID string `json:"work_id" jsonschema:"OnShelf work ID (from check_book or search_library)"`
+}
+
+type readingStatusArgs struct {
+	WorkID       string   `json:"work_id" jsonschema:"existing OnShelf work ID"`
+	Status       string   `json:"status" jsonschema:"your reading status for the work"`
+	Rating       *float64 `json:"rating,omitempty" jsonschema:"your rating, 0.25 to 5 in quarter steps; omit to keep current"`
+	Review       *string  `json:"review,omitempty" jsonschema:"your review text; omit to keep current"`
+	PrivateNotes *string  `json:"private_notes,omitempty" jsonschema:"your private notes; omit to keep current"`
+}
+
+type copyArgs struct {
+	WorkID        string `json:"work_id" jsonschema:"existing OnShelf work ID"`
+	EditionID     string `json:"edition_id,omitempty" jsonschema:"edition ID from get_work editions"`
+	Format        string `json:"format,omitempty" jsonschema:"hardcover, paperback, ebook, audiobook, ... (default paperback)"`
+	Quantity      int    `json:"quantity,omitempty" jsonschema:"number of copies (default 1)"`
+	ShelfLocation string `json:"shelf_location,omitempty" jsonschema:"where the copy lives, e.g. Study"`
+	LentTo        string `json:"lent_to,omitempty" jsonschema:"who currently borrows it"`
+	Notes         string `json:"notes,omitempty" jsonschema:"household-visible copy notes"`
+	AcquiredAt    string `json:"acquired_at,omitempty" jsonschema:"acquisition date YYYY-MM-DD"`
+}
+
+type readRunArgs struct {
+	WorkID          string `json:"work_id" jsonschema:"existing OnShelf work ID"`
+	Status          string `json:"status,omitempty" jsonschema:"run status (default finished); finished sets your work status to read, reading sets it to reading"`
+	EditionID       string `json:"edition_id,omitempty" jsonschema:"edition ID from get_work editions"`
+	Format          string `json:"format,omitempty" jsonschema:"format read, e.g. ebook or audiobook"`
+	StartedAt       string `json:"started_at,omitempty" jsonschema:"start date YYYY-MM-DD"`
+	FinishedAt      string `json:"finished_at,omitempty" jsonschema:"finish date YYYY-MM-DD"`
+	PagesRead       *int   `json:"pages_read,omitempty" jsonschema:"pages read"`
+	DurationSeconds *int   `json:"duration_seconds,omitempty" jsonschema:"listening time in seconds"`
+}
+
+// mcpWorkDetail hides other household members' activity: the shallower
+// household_activity field shadows the embedded one and is always omitted.
+type mcpWorkDetail struct {
+	*library.WorkDetail
+	HouseholdActivity []library.MemberSummary `json:"household_activity,omitempty"`
+}
+
+func (s *Server) registerMCPTools(srv *mcp.Server) {
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "check_book",
+		Description: "Bookstore verdict for an ISBN or title/author: whether the household owns it (and where) and whether you have read it. Includes compact household read/unread summaries.",
+		InputSchema: mcpSchema[checkBookArgs](nil),
+	}, s.mcpCheckBook)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "search_library",
+		Description: "Search the shared household catalog with optional filters and pagination. Returns {works, total}; status and rating fields are yours only.",
+		InputSchema: mcpSchema[searchLibraryArgs](map[string][]any{
+			"filter": {"all", "owned", "owned_unread", "tbr", "reading", "read", "dnf"},
+			"sort":   {"updated", "title", "year", "author", "rating", "finished"},
+		}),
+	}, s.mcpSearchLibrary)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "get_work",
+		Description: "Full details for one work: editions, household copies, and your own reading state and read runs.",
+		InputSchema: mcpSchema[workIDArgs](nil),
+	}, s.mcpGetWork)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "set_reading_status",
+		Description: "Set your reading status on an existing work (creates your personal entry if needed). Omitted rating/review/notes keep their current values.",
+		InputSchema: mcpSchema[readingStatusArgs](map[string][]any{"status": {"tbr", "reading", "read", "dnf"}}),
+	}, s.mcpSetReadingStatus)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "mark_copy_owned",
+		Description: "Add a household-owned copy of an existing work, owned by you. Additive: each call adds another copy record.",
+		InputSchema: mcpSchema[copyArgs](nil),
+	}, s.mcpMarkCopyOwned)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "log_read_run",
+		Description: "Log one of your read-throughs of an existing work.",
+		InputSchema: mcpSchema[readRunArgs](map[string][]any{"status": {"reading", "finished", "dnf"}}),
+	}, s.mcpLogReadRun)
+}
+
+// mcpSchema infers the input schema for T and restricts the named properties to enums.
+func mcpSchema[T any](enums map[string][]any) *jsonschema.Schema {
+	sch, err := jsonschema.For[T](nil)
+	if err != nil {
+		panic(fmt.Sprintf("mcp schema %T: %v", *new(T), err))
+	}
+	for name, vals := range enums {
+		sch.Properties[name].Enum = vals
+	}
+	return sch
+}
+
+func mcpUserID(ctx context.Context) (string, error) {
+	u, ok := auth.UserFromContext(ctx)
+	if !ok {
+		return "", auth.ErrUnauthorized
+	}
+	return u.ID, nil
+}
+
+func requireWorkID(id string) (string, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return "", errors.New("work_id is required")
+	}
+	return id, nil
+}
+
+func toolErr(op string, err error) error {
+	if errors.Is(err, library.ErrNotFound) {
+		return fmt.Errorf("%s: work not found", op)
+	}
+	return fmt.Errorf("%s: %w", op, err)
+}
+
+func (s *Server) mcpCheckBook(ctx context.Context, _ *mcp.CallToolRequest, in checkBookArgs) (*mcp.CallToolResult, any, error) {
+	uid, err := mcpUserID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var res library.Resolver
+	if s.cfg.Resolver != nil && s.cfg.Resolver.Enabled() {
+		res = s.cfg.Resolver
+	}
+	out, err := s.cfg.Library.CheckBook(ctx, uid, in.Q, res)
+	if err != nil {
+		return nil, nil, toolErr("check_book", err)
+	}
+	return nil, out, nil
+}
+
+func (s *Server) mcpSearchLibrary(ctx context.Context, _ *mcp.CallToolRequest, in searchLibraryArgs) (*mcp.CallToolResult, any, error) {
+	uid, err := mcpUserID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if in.Limit < 0 || in.Offset < 0 {
+		return nil, nil, errors.New("search_library: limit and offset must be non-negative")
+	}
+	works, total, err := s.cfg.Library.ListWorks(ctx, uid, library.ListFilter{
+		Query: in.Q, Filter: in.Filter, AuthorID: in.AuthorID, SeriesID: in.SeriesID,
+		ShelfLocation: in.Shelf, Tag: in.Tag, Sort: in.Sort, Limit: in.Limit, Offset: in.Offset,
+	})
+	if err != nil {
+		return nil, nil, toolErr("search_library", err)
+	}
+	return nil, map[string]any{"works": works, "total": total}, nil
+}
+
+func (s *Server) mcpGetWork(ctx context.Context, _ *mcp.CallToolRequest, in workIDArgs) (*mcp.CallToolResult, any, error) {
+	uid, err := mcpUserID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	id, err := requireWorkID(in.WorkID)
+	if err != nil {
+		return nil, nil, err
+	}
+	d, err := s.cfg.Library.GetWork(ctx, uid, id)
+	if err != nil {
+		return nil, nil, toolErr("get_work", err)
+	}
+	return nil, mcpWorkDetail{WorkDetail: d}, nil
+}
+
+func (s *Server) mcpSetReadingStatus(ctx context.Context, _ *mcp.CallToolRequest, in readingStatusArgs) (*mcp.CallToolResult, any, error) {
+	uid, err := mcpUserID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	id, err := requireWorkID(in.WorkID)
+	if err != nil {
+		return nil, nil, err
+	}
+	ub, err := s.cfg.Library.UpsertUserState(ctx, uid, id, library.UserStateInput{
+		Status: &in.Status, Rating: in.Rating, Review: in.Review, PrivateNotes: in.PrivateNotes,
+	})
+	if err != nil {
+		return nil, nil, toolErr("set_reading_status", err)
+	}
+	return nil, ub, nil
+}
+
+func (s *Server) mcpMarkCopyOwned(ctx context.Context, _ *mcp.CallToolRequest, in copyArgs) (*mcp.CallToolResult, any, error) {
+	uid, err := mcpUserID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	id, err := requireWorkID(in.WorkID)
+	if err != nil {
+		return nil, nil, err
+	}
+	c, err := s.cfg.Library.AddCopy(ctx, uid, id, library.CopyInput{
+		EditionID: in.EditionID, Format: in.Format, Quantity: in.Quantity, ShelfLocation: in.ShelfLocation,
+		LentTo: in.LentTo, Notes: in.Notes, AcquiredAt: in.AcquiredAt,
+	})
+	if err != nil {
+		return nil, nil, toolErr("mark_copy_owned", err)
+	}
+	return nil, c, nil
+}
+
+func (s *Server) mcpLogReadRun(ctx context.Context, _ *mcp.CallToolRequest, in readRunArgs) (*mcp.CallToolResult, any, error) {
+	uid, err := mcpUserID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	id, err := requireWorkID(in.WorkID)
+	if err != nil {
+		return nil, nil, err
+	}
+	// AddReadRun does not check the work itself; fail clearly instead of on a foreign key.
+	if _, err := s.cfg.Library.GetWork(ctx, uid, id); err != nil {
+		return nil, nil, toolErr("log_read_run", err)
+	}
+	run, err := s.cfg.Library.AddReadRun(ctx, uid, id, library.ReadRunInput{
+		EditionID: in.EditionID, Format: in.Format, Status: in.Status, StartedAt: in.StartedAt,
+		FinishedAt: in.FinishedAt, PagesRead: in.PagesRead, DurationSeconds: in.DurationSeconds,
+	})
+	if err != nil {
+		return nil, nil, toolErr("log_read_run", err)
+	}
+	return nil, run, nil
+}

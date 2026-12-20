@@ -60,9 +60,46 @@ Set either the issuer URL **or** the explicit endpoints plus namespace, never bo
 - **Policy defaults:** with both `ALLOW_*` settings unset, only identities that are already linked can sign in. A linked identity is recognised by provider namespace + `sub` alone, so a later email change at the provider never moves it to a different account. Linking never changes an existing account's password, role or data, and an account can be linked to one identity only. Accounts created through SSO have no local password.
 - **Endpoints and errors:** `GET /api/v1/auth/sso/start` redirects the browser to the provider; `GET /api/v1/auth/sso/callback` finishes sign-in, sets the normal session cookie and redirects (`303`) to `/`. Failures return a generic JSON `{"error": "..."}` and never create a session: `400` invalid, expired or replayed attempt, `403` consent denied, unacceptable identity or sign-in not permitted by policy, `404` SSO disabled, `409` local setup not completed, `502` provider request failed, `503` too many pending attempts. Details are written to the server log only.
 
+## MCP Server
+
+OnShelf exposes a [Model Context Protocol](https://modelcontextprotocol.io) server on the same listener as the REST API:
+
+```
+POST http://<host>:8085/api/v1/mcp      # Streamable HTTP, stateless, JSON responses
+```
+
+**Authentication is a Bearer API key only.** Create a key under **Settings → API Keys** (or `POST /api/v1/api-keys` while signed in) and send it on every request as `Authorization: Bearer onshelf_...`. Session cookies are never accepted on this endpoint and there is no OAuth flow; requests without a valid key (including revoked keys) get `401` with a `WWW-Authenticate: Bearer` challenge. Every tool acts as the key's owner. Revoking the key in Settings cuts off access immediately.
+
+Configure a native MCP client that supports the Streamable HTTP transport with custom headers, for example:
+
+```json
+{
+  "mcpServers": {
+    "onshelf": {
+      "type": "http",
+      "url": "https://onshelf.example.com/api/v1/mcp",
+      "headers": { "Authorization": "Bearer onshelf_your_key_here" }
+    }
+  }
+}
+```
+
+The server is stateless: only `POST` is served (`GET`/`DELETE` return `405` after authentication), no `Mcp-Session-Id` is issued, and no SSE stream is kept open. Request bodies are capped at 2 MiB. Browser requests carrying a cross-origin `Origin`/`Sec-Fetch-Site` are rejected with `403`; native clients omit `Origin` and are unaffected. When a reverse proxy connects to OnShelf over loopback (`127.0.0.1`), have it forward a loopback `Host` header or listen on a non-loopback address, because the MCP SDK's DNS-rebinding guard rejects loopback connections with a non-loopback `Host`.
+
+| Tool | Arguments | Behavior |
+| --- | --- | --- |
+| `check_book` | `q` (required): ISBN-10/13 or title/author text | Bookstore verdict (owned / read / TBR) with matched work, your reading state, and compact household read/unread summaries — same lookup as `GET /api/v1/check`. |
+| `search_library` | optional `q`, `filter` (`all`, `owned`, `owned_unread`, `tbr`, `reading`, `read`, `dnf`), `author_id`, `series_id`, `shelf`, `tag`, `sort` (`updated`, `title`, `year`, `author`, `rating`, `finished`), `limit` (default 200, max 500), `offset` | Returns `{works, total}` like `GET /api/v1/works`. |
+| `get_work` | `work_id` (required) | Editions, household copies, and **your** reading state and read runs. Other members' activity is omitted. |
+| `set_reading_status` | `work_id`, `status` (`tbr`, `reading`, `read`, `dnf`) required; optional `rating` (0.25–5 in quarter steps), `review`, `private_notes` | Creates or updates your personal entry for an existing work; omitted optional fields keep their current values. |
+| `mark_copy_owned` | `work_id` (required); optional `edition_id`, `format` (default `paperback`), `quantity` (default 1), `shelf_location`, `lent_to`, `notes`, `acquired_at` | Adds a household copy owned by you. Additive: each call adds another copy record. |
+| `log_read_run` | `work_id` (required); optional `status` (`reading`, `finished`, `dnf`; default `finished`), `edition_id`, `format`, `started_at`, `finished_at`, `pages_read`, `duration_seconds` | Logs one of your read-throughs; `finished` also sets your status to `read`, `reading` sets it to `reading`. |
+
+Status, copy, and run tools only act on existing work IDs (from `check_book` or `search_library`); they never import new catalog works. Invalid arguments, unknown work IDs, and library failures come back as MCP tool errors (`isError: true`); unknown tools are JSON-RPC errors. No tool accepts a user ID, so a key can never read or change another member's notes, reviews, ratings, or runs.
+
 ## Roadmap
 
-- **Phase 2:** OAuth2/OIDC sign-in UI and provider guides (backend flow implemented, see above), built-in MCP server, and periodic Audiobookshelf sync feeding audiobook `read_runs`.
+- **Phase 2:** OAuth2/OIDC sign-in UI and provider guides (backend flow implemented, see above) and periodic Audiobookshelf sync feeding audiobook `read_runs`.
 - **Phase 3:** Thin Android companion app (CameraX + ML Kit barcode scanner + offline Room/SQLite bookstore cache).
 
 ## Verification
