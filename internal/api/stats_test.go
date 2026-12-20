@@ -58,8 +58,9 @@ func TestStatsAPIListening(t *testing.T) {
 			Year    []library.LabelCount `json:"year"`
 			AllTime []library.LabelCount `json:"all_time"`
 		} `json:"length_distribution"`
-		Genres map[string][]library.LabelCount `json:"genre_breakdown"`
-		Tags   map[string][]library.LabelCount `json:"tag_breakdown"`
+		Genres map[string][]library.LabelCount   `json:"genre_breakdown"`
+		Tags   map[string][]library.LabelCount   `json:"tag_breakdown"`
+		Rating map[string][]library.FormatRating `json:"rating_by_format"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
@@ -78,6 +79,11 @@ func TestStatsAPIListening(t *testing.T) {
 			if scoped[scope] == nil {
 				t.Fatalf("%s.%s missing or null: %s", name, scope, rec.Body.String())
 			}
+		}
+	}
+	for _, scope := range []string{"year", "all_time"} {
+		if body.Rating[scope] == nil {
+			t.Fatalf("rating_by_format.%s missing or null: %s", scope, rec.Body.String())
 		}
 	}
 	if len(body.AvailableYears) == 0 || !slices.Contains(body.AvailableYears, "2026") || body.AvailableYears[len(body.AvailableYears)-1] != "2026" {
