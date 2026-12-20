@@ -41,7 +41,6 @@ export interface WorkSummary {
   series: SeriesRef[];
   owned_copies: number;
   owned: boolean;
-  shelf_locations: string[];
   user_status: 'none' | 'tbr' | 'reading' | 'read' | 'dnf';
   user_rating?: number;
   tags: string[];
@@ -72,7 +71,6 @@ export interface Copy {
   edition_id?: string;
   format: string;
   quantity: number;
-  shelf_location: string;
   owner_user_id?: string;
   lent_to: string;
   notes: string;

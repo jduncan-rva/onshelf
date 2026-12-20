@@ -15,7 +15,6 @@
   let format = $state('hardcover');
   let seriesName = $state('');
   let seriesPos = $state('');
-  let shelfLocation = $state('');
   let owned = $state(true);
   let status = $state<'tbr' | 'reading' | 'read' | 'dnf' | 'none'>('tbr');
   let pageCount = $state('');
@@ -61,7 +60,6 @@
         format,
         series_name: seriesName.trim(),
         series_position: seriesPos.trim() ? Number(seriesPos.trim()) : null,
-        shelf_location: shelfLocation.trim(),
         owned,
         status,
         page_count: pageCount.trim() ? Number(pageCount.trim()) : null
@@ -143,9 +141,6 @@
             <input type="checkbox" bind:checked={owned} class="h-4 w-4 accent-[var(--pine)]" />
             We own a physical copy
           </label>
-          {#if owned}
-            <input type="text" bind:value={shelfLocation} placeholder="Shelf (e.g. Living Room)" class="input-field flex-1 px-3 py-1.5 text-sm" />
-          {/if}
         </div>
 
         <div class="flex justify-end gap-2 pt-3">

@@ -24,7 +24,6 @@
   // Add copy form
   let showAddCopy = $state(false);
   let copyFormat = $state('hardcover');
-  let copyShelf = $state('');
   let copyLentTo = $state('');
 
   // Add read run form
@@ -114,9 +113,8 @@
     if (!detail) return;
     await api(`/api/v1/works/${detail.id}/copies`, {
       method: 'POST',
-      body: JSON.stringify({ format: copyFormat, quantity: 1, shelf_location: copyShelf, lent_to: copyLentTo })
+      body: JSON.stringify({ format: copyFormat, quantity: 1, lent_to: copyLentTo })
     });
-    copyShelf = '';
     copyLentTo = '';
     showAddCopy = false;
     await load(detail.id);
@@ -337,13 +335,10 @@
 
           {#if showAddCopy}
             <form onsubmit={addCopy} class="mb-3 space-y-2 rounded-xl border p-3" style="background-color: var(--panel); border-color: var(--border);">
-              <div class="grid grid-cols-2 gap-2">
-                <select bind:value={copyFormat} class="input-field px-2.5 py-1.5 text-xs">
-                  <option value="hardcover">Hardcover</option>
-                  <option value="paperback">Paperback</option>
-                </select>
-                <input type="text" bind:value={copyShelf} placeholder="Shelf (Living Room)" class="input-field px-2.5 py-1.5 text-xs" />
-              </div>
+              <select bind:value={copyFormat} class="input-field w-full px-2.5 py-1.5 text-xs">
+                <option value="hardcover">Hardcover</option>
+                <option value="paperback">Paperback</option>
+              </select>
               <div class="flex gap-2">
                 <input type="text" bind:value={copyLentTo} placeholder="Lent to (optional)" class="input-field flex-1 px-2.5 py-1.5 text-xs" />
                 <button type="submit" class="btn-primary rounded-lg px-3 py-1.5 text-xs font-semibold">Add</button>
@@ -360,7 +355,6 @@
                   <div>
                     <span class="font-semibold capitalize" style="color: var(--ink);">{copy.format}</span>
                     {#if copy.quantity > 1}<span class="font-mono-meta ml-1">×{copy.quantity}</span>{/if}
-                    {#if copy.shelf_location}<span style="color: var(--ink-muted);"> · {copy.shelf_location}</span>{/if}
                     {#if copy.lent_to}<span class="ml-1 rounded px-1.5 py-0.5" style="background-color: var(--brass-soft); color: var(--brass-ink);">Lent to {copy.lent_to}</span>{/if}
                   </div>
                   <button type="button" onclick={() => deleteCopy(copy.id)} class="text-xs hover:underline" style="color: var(--danger);">Remove</button>

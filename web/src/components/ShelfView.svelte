@@ -14,12 +14,10 @@
   let { initialAuthorId = '', refreshTick, onSelectWork, onOpenAdd, onClearAuthor }: Props = $props();
 
   let works = $state<WorkSummary[]>([]);
-  let shelves = $state<string[]>([]);
   let total = $state(0);
   let loading = $state(true);
   let query = $state('');
   let filter = $state<'all' | 'owned' | 'owned_unread' | 'tbr' | 'reading' | 'read' | 'dnf'>('all');
-  let shelfFilter = $state('');
   let sort = $state<'updated' | 'title' | 'author' | 'rating' | 'finished'>('updated');
   let authorId = $state('');
 
@@ -33,16 +31,11 @@
       const p = new URLSearchParams();
       if (query.trim()) p.set('q', query.trim());
       if (filter !== 'all') p.set('filter', filter);
-      if (shelfFilter) p.set('shelf', shelfFilter);
       if (authorId) p.set('author_id', authorId);
       if (sort) p.set('sort', sort);
-      const [wr, sr] = await Promise.all([
-        api<{ works: WorkSummary[]; total: number }>(`/api/v1/works?${p.toString()}`),
-        api<{ shelves: string[] }>('/api/v1/shelves')
-      ]);
+      const wr = await api<{ works: WorkSummary[]; total: number }>(`/api/v1/works?${p.toString()}`);
       works = wr.works;
       total = wr.total;
-      shelves = sr.shelves;
     } finally {
       loading = false;
     }
@@ -51,7 +44,6 @@
   $effect(() => {
     void refreshTick;
     void filter;
-    void shelfFilter;
     void sort;
     void authorId;
     void fetchWorks();
@@ -111,15 +103,6 @@
           class="input-field w-full py-2 pl-9 pr-3 text-sm"
         />
       </form>
-
-      {#if shelves.length > 0}
-        <select id="shelf-filter" name="shelf" aria-label="Filter by shelf location" bind:value={shelfFilter} class="input-field pl-3 pr-7 py-2 text-xs">
-          <option value="">All shelves</option>
-          {#each shelves as s}
-            <option value={s}>{s}</option>
-          {/each}
-        </select>
-      {/if}
 
       <select id="shelf-sort" name="sort" aria-label="Sort books" bind:value={sort} class="input-field pl-3 pr-7 py-2 text-xs">
         <option value="updated">Recently updated</option>
