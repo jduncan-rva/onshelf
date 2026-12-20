@@ -111,9 +111,6 @@
           </div>
         </dl>
       </div>
-      {#if stats.summary.listening_seconds_this_year === 0}
-        <p class="mt-3 text-xs" style="color: var(--ink-faint);">No finished audiobooks dated {stats.year} yet.</p>
-      {/if}
     </section>
 
     <!-- Monthly chart -->
