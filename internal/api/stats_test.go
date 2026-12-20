@@ -302,41 +302,99 @@ func TestStatsAPIUnownedTBR(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	authStore := auth.NewStore(conn)
 	user, token := createUserAndToken(t, authStore, "tbr@example.test", "Tbr", "admin", true)
-	_, otherToken := createUserAndToken(t, authStore, "tbr2@example.test", "Tbr2", "member", false)
+	other, otherToken := createUserAndToken(t, authStore, "tbr2@example.test", "Tbr2", "member", false)
+	_, emptyToken := createUserAndToken(t, authStore, "tbr-empty@example.test", "TbrEmpty", "member", false)
 	store := library.NewStore(conn, filepath.Join(dir, "covers"))
-	work, err := store.CreateWork(t.Context(), user.ID, library.CreateWorkInput{Title: "Wishlist"})
-	if err != nil {
-		t.Fatal(err)
+	ctx := t.Context()
+	newWork := func(creatorID, title string) string {
+		t.Helper()
+		w, err := store.CreateWork(ctx, creatorID, library.CreateWorkInput{Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w.ID
 	}
-	tbr := "tbr"
-	if _, err := store.UpsertUserState(t.Context(), user.ID, work.ID, library.UserStateInput{Status: &tbr}); err != nil {
-		t.Fatal(err)
+	setStatus := func(userID, workID, status string) {
+		t.Helper()
+		if _, err := store.UpsertUserState(ctx, userID, workID, library.UserStateInput{Status: &status}); err != nil {
+			t.Fatal(err)
+		}
 	}
+	addCopy := func(ownerID, workID, format string, qty int) {
+		t.Helper()
+		if _, err := store.AddCopy(ctx, ownerID, workID, library.CopyInput{Format: format, Quantity: qty}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Multiple copy rows and quantity > 1 on one work, plus a copy created by other.
+	ownedMulti := newWork(user.ID, "Owned multi-copy TBR")
+	ownedOtherCopy := newWork(other.ID, "Owned by other")
+	ownedReadByUser := newWork(user.ID, "Owned read by caller")
+	addCopy(user.ID, ownedMulti, "hardcover", 2)
+	addCopy(user.ID, ownedMulti, "ebook", 3)
+	addCopy(other.ID, ownedOtherCopy, "audiobook", 1)
+	addCopy(user.ID, ownedReadByUser, "paperback", 1)
+
+	setStatus(user.ID, ownedMulti, "tbr")
+	setStatus(other.ID, ownedMulti, "read")
+	setStatus(other.ID, ownedOtherCopy, "tbr")
+	setStatus(user.ID, ownedReadByUser, "read")
+
+	unownedTBR := newWork(user.ID, "Wishlist")
+	otherTBR := newWork(other.ID, "Other wishlist")
+	setStatus(user.ID, unownedTBR, "tbr")
+	setStatus(other.ID, otherTBR, "tbr")
+	// Add a second distinct unowned TBR for other.
+	otherTBR2 := newWork(other.ID, "Other wishlist 2")
+	setStatus(other.ID, otherTBR2, "tbr")
+
 	srv := NewServer(Config{Auth: authStore, Library: store})
-	get := func(token, year string) string {
+	getSummary := func(tok, year string) map[string]json.RawMessage {
 		t.Helper()
 		req := httptest.NewRequest("GET", "/api/v1/stats?year="+year, nil)
-		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Authorization", "Bearer "+tok)
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, req)
 		if rec.Code != 200 {
-			t.Fatalf("stats: %d %s", rec.Code, rec.Body.String())
+			t.Fatalf("stats year=%s: %d %s", year, rec.Code, rec.Body.String())
 		}
 		var got struct {
-			Summary struct {
-				UnownedTBR int `json:"unowned_tbr"`
-			} `json:"summary"`
+			Summary map[string]json.RawMessage `json:"summary"`
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
-		return strconv.Itoa(got.Summary.UnownedTBR)
+		return got.Summary
 	}
-	for _, tc := range []struct{ token, year, want string }{
-		{token, "2026", "1"}, {token, "2019", "1"}, {otherToken, "2026", "0"},
+	for _, tc := range []struct {
+		name                           string
+		token, year                    string
+		wantOwnedUnread, wantUnownedTB int
+	}{
+		{"caller 2026", token, "2026", 2, 1},
+		{"caller 2019", token, "2019", 2, 1},
+		{"other 2026", otherToken, "2026", 2, 2},
+		{"other 2019", otherToken, "2019", 2, 2},
+		{"empty user 2026", emptyToken, "2026", 3, 0},
+		{"empty user 2019", emptyToken, "2019", 3, 0},
 	} {
-		if got := get(tc.token, tc.year); got != tc.want {
-			t.Fatalf("unowned_tbr year=%s: got %s want %s", tc.year, got, tc.want)
+		summary := getSummary(tc.token, tc.year)
+		for key, want := range map[string]int{
+			"owned_unread": tc.wantOwnedUnread,
+			"unowned_tbr":  tc.wantUnownedTB,
+		} {
+			raw, ok := summary[key]
+			if !ok {
+				t.Fatalf("%s: summary missing %q: %v", tc.name, key, summary)
+			}
+			got, err := strconv.Atoi(string(raw))
+			if err != nil {
+				t.Fatalf("%s: summary.%s not an integer JSON number: %s (%v)", tc.name, key, raw, err)
+			}
+			if got != want {
+				t.Fatalf("%s: summary.%s=%d want %d", tc.name, key, got, want)
+			}
 		}
 	}
 }
