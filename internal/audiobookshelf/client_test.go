@@ -315,7 +315,7 @@ func TestClientMaxBodyBytesLimit(t *testing.T) {
 	ctx := context.Background()
 	const token = "abs_secret_cap_token_555"
 	const upstreamSecret = "SECRET99"
-	const validJSON = `{"id":"usr_ok","username":"reader"}`
+	const validJSON = `{"id":"usr_ok"}`
 	limit := int64(len(validJSON) + len(upstreamSecret) - 1)
 
 	var body atomic.Value
@@ -333,13 +333,13 @@ func TestClientMaxBodyBytesLimit(t *testing.T) {
 
 	body.Store(validJSON + upstreamSecret)
 
-	dst := MeResponse{ID: "sentinel_id", Username: "sentinel_user"}
+	dst := MeResponse{ID: "sentinel_id"}
 	err = client.getJSON(ctx, upstream.URL, "/api/me", token, &dst)
 	var upErr *UpstreamError
 	if !errors.As(err, &upErr) || !strings.Contains(upErr.Message, "size limit") {
 		t.Fatalf("expected *UpstreamError with size limit message, got %T %v", err, err)
 	}
-	if dst.ID != "sentinel_id" || dst.Username != "sentinel_user" {
+	if dst.ID != "sentinel_id" || len(dst.MediaProgress) != 0 {
 		t.Fatalf("dst mutated on oversized response: %+v", dst)
 	}
 	if strings.Contains(err.Error(), upstreamSecret) || strings.Contains(err.Error(), token) {
@@ -352,7 +352,7 @@ func TestClientMaxBodyBytesLimit(t *testing.T) {
 	if err := client.getJSON(ctx, upstream.URL, "/api/me", token, &okResp); err != nil {
 		t.Fatalf("exact-limit JSON failed: %v", err)
 	}
-	if okResp.ID != "usr_ok" || okResp.Username != "reader" {
+	if okResp.ID != "usr_ok" {
 		t.Fatalf("exact-limit decoded = %+v", okResp)
 	}
 }

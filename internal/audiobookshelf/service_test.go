@@ -1051,12 +1051,12 @@ func TestDedupeEligibleProgress(t *testing.T) {
 	t.Parallel()
 	ts := func(v int64) *unixMilli { m := unixMilli(v); return &m }
 	entries := []ProgressEntry{
-		{ID: "ineligible", LibraryItemID: "li_a", Progress: 0, LastUpdate: ts(999)},
-		{ID: "first_tie", LibraryItemID: "li_a", Progress: 0.3, LastUpdate: ts(200)},
-		{ID: "second_tie", LibraryItemID: "li_a", Progress: 0.8, IsFinished: true, LastUpdate: ts(200)},
-		{ID: "older_b", LibraryItemID: "li_b", Progress: 0.2, LastUpdate: ts(100)},
-		{ID: "newer_b", LibraryItemID: "li_b", Progress: 1, IsFinished: true, LastUpdate: ts(300)},
-		{ID: "episode", LibraryItemID: "li_ep", EpisodeID: "ep_1", Progress: 1, IsFinished: true, LastUpdate: ts(500)},
+		{LibraryItemID: "li_a", Progress: 0, LastUpdate: ts(999)},
+		{LibraryItemID: "li_a", Progress: 0.3, LastUpdate: ts(200)},
+		{LibraryItemID: "li_a", Progress: 0.8, IsFinished: true, LastUpdate: ts(200)},
+		{LibraryItemID: "li_b", Progress: 0.2, LastUpdate: ts(100)},
+		{LibraryItemID: "li_b", Progress: 1, IsFinished: true, LastUpdate: ts(300)},
+		{LibraryItemID: "li_ep", EpisodeID: "ep_1", Progress: 1, IsFinished: true, LastUpdate: ts(500)},
 	}
 	got := dedupeEligibleProgress("https://abs.example", "u1", entries)
 	if len(got) != 2 {
@@ -1064,11 +1064,13 @@ func TestDedupeEligibleProgress(t *testing.T) {
 	}
 	wantKeyA := DeriveSourceKey("https://abs.example", "u1", "li_a")
 	wantKeyB := DeriveSourceKey("https://abs.example", "u1", "li_b")
-	if got[0].sourceKey != wantKeyA || got[0].entry.ID != "first_tie" {
-		t.Fatalf("got[0] = (%s, %s), want (%s, first_tie)", got[0].sourceKey, got[0].entry.ID, wantKeyA)
+	// Equal-timestamp tie keeps the first-seen entry (progress 0.3, not finished).
+	if got[0].sourceKey != wantKeyA || got[0].entry.Progress != 0.3 || got[0].entry.IsFinished {
+		t.Fatalf("got[0] = (%s, progress %v, finished %v), want (%s, 0.3, false)", got[0].sourceKey, got[0].entry.Progress, got[0].entry.IsFinished, wantKeyA)
 	}
-	if got[1].sourceKey != wantKeyB || got[1].entry.ID != "newer_b" {
-		t.Fatalf("got[1] = (%s, %s), want (%s, newer_b)", got[1].sourceKey, got[1].entry.ID, wantKeyB)
+	// Strictly newer entry (progress 1, finished) wins for li_b.
+	if got[1].sourceKey != wantKeyB || got[1].entry.Progress != 1 || !got[1].entry.IsFinished {
+		t.Fatalf("got[1] = (%s, progress %v, finished %v), want (%s, 1, true)", got[1].sourceKey, got[1].entry.Progress, got[1].entry.IsFinished, wantKeyB)
 	}
 }
 

@@ -300,15 +300,11 @@ func (c *Client) getJSON(ctx context.Context, serverURL, endpointPath, token str
 		return classifyStatusError(resp.StatusCode)
 	}
 
-	limit := c.maxBodyBytes
-	if limit <= 0 {
-		limit = maxJSONBodyBytes
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, c.maxBodyBytes+1))
 	if err != nil {
 		return classifyTransportError(ctx, err)
 	}
-	if int64(len(body)) > limit {
+	if int64(len(body)) > c.maxBodyBytes {
 		return &UpstreamError{StatusCode: http.StatusOK, Message: "audiobookshelf response exceeded size limit"}
 	}
 	if err := json.Unmarshal(body, dst); err != nil {
@@ -366,26 +362,23 @@ func classifyStatusError(code int) error {
 // MeResponse models the verified fields of GET /api/me in Audiobookshelf.
 type MeResponse struct {
 	ID            string          `json:"id"`
-	Username      string          `json:"username"`
 	MediaProgress []ProgressEntry `json:"mediaProgress"`
 }
 
 // ProgressEntry models an entry in user.mediaProgress from GET /api/me.
 type ProgressEntry struct {
-	ID                        string     `json:"id"`
-	LibraryItemID             string     `json:"libraryItemId"`
-	EpisodeID                 string     `json:"episodeId"`
-	MediaItemType             string     `json:"mediaItemType"`
-	Duration                  float64    `json:"duration"`
-	Progress                  float64    `json:"progress"`
-	CurrentTime               float64    `json:"currentTime"`
-	IsFinished                bool       `json:"isFinished"`
-	HideFromContinueListening bool       `json:"hideFromContinueListening"`
-	EbookLocation             string     `json:"ebookLocation"`
-	EbookProgress             float64    `json:"ebookProgress"`
-	StartedAt                 *unixMilli `json:"startedAt"`
-	FinishedAt                *unixMilli `json:"finishedAt"`
-	LastUpdate                *unixMilli `json:"lastUpdate"`
+	LibraryItemID string     `json:"libraryItemId"`
+	EpisodeID     string     `json:"episodeId"`
+	MediaItemType string     `json:"mediaItemType"`
+	Duration      float64    `json:"duration"`
+	Progress      float64    `json:"progress"`
+	CurrentTime   float64    `json:"currentTime"`
+	IsFinished    bool       `json:"isFinished"`
+	EbookLocation string     `json:"ebookLocation"`
+	EbookProgress float64    `json:"ebookProgress"`
+	StartedAt     *unixMilli `json:"startedAt"`
+	FinishedAt    *unixMilli `json:"finishedAt"`
+	LastUpdate    *unixMilli `json:"lastUpdate"`
 }
 
 type unixMilli int64
@@ -416,7 +409,6 @@ func formatUnixMilliUTC(m *unixMilli) string {
 
 // ItemResponse models the verified fields of GET /api/items/{id} in Audiobookshelf.
 type ItemResponse struct {
-	ID        string    `json:"id"`
 	MediaType string    `json:"mediaType"`
 	Media     ItemMedia `json:"media"`
 }

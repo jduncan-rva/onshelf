@@ -26,7 +26,6 @@ type Config struct {
 	Library        *library.Store
 	DataDir        string
 	AllowedURLsEnv string
-	AllowedURLs    []string
 	HTTPClient     *http.Client
 	PollInterval   time.Duration
 	SyncTimeout    time.Duration
@@ -118,13 +117,9 @@ func NewService(cfg Config) (*Service, error) {
 	if cfg.Library == nil {
 		return nil, fmt.Errorf("audiobookshelf service: nil library store")
 	}
-	allowed := cfg.AllowedURLs
-	if cfg.AllowedURLsEnv != "" || len(allowed) == 0 {
-		parsed, err := ParseAllowedURLs(cfg.AllowedURLsEnv)
-		if err != nil {
-			return nil, err
-		}
-		allowed = parsed
+	allowed, err := ParseAllowedURLs(cfg.AllowedURLsEnv)
+	if err != nil {
+		return nil, err
 	}
 	client, err := NewClient(allowed, cfg.HTTPClient)
 	if err != nil {
@@ -165,11 +160,6 @@ func NewService(cfg Config) (*Service, error) {
 // Enabled reports whether at least one operator-approved Audiobookshelf base URL is configured.
 func (s *Service) Enabled() bool {
 	return len(s.client.AllowedURLs()) > 0
-}
-
-// AllowedServerURLs returns the canonical operator-approved Audiobookshelf base URLs.
-func (s *Service) AllowedServerURLs() []string {
-	return s.client.AllowedURLs()
 }
 
 // Start launches the background polling loop (initial pass + fixed interval) when enabled.
