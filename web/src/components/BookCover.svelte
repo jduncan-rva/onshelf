@@ -10,6 +10,11 @@
   let { title, author = '', coverUrl = '', size = 'md' }: Props = $props();
   let failedUrl = $state('');
 
+  $effect(() => {
+    void coverUrl;
+    failedUrl = '';
+  });
+
   let palette = $derived(clothPaletteForTitle(title));
   let showImage = $derived(Boolean(coverUrl) && failedUrl !== coverUrl);
   let titleClass = $derived(
