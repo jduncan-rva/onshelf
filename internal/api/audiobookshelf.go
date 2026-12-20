@@ -12,12 +12,6 @@ import (
 )
 
 func (s *Server) handleGetAudiobookshelf(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Audiobookshelf == nil {
-		writeJSON(w, http.StatusOK, audiobookshelf.Status{
-			AllowedServerURLs: []string{},
-		})
-		return
-	}
 	st, err := s.cfg.Audiobookshelf.Status(r.Context(), currentUser(r).ID)
 	if err != nil {
 		writeAudiobookshelfErr(w, err)
@@ -35,10 +29,6 @@ func (s *Server) handlePutAudiobookshelf(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	if s.cfg.Audiobookshelf == nil {
-		writeErr(w, http.StatusServiceUnavailable, "audiobookshelf connector is disabled")
-		return
-	}
 	st, err := s.cfg.Audiobookshelf.SaveCredentials(r.Context(), currentUser(r).ID, body.ServerURL, body.Token)
 	if err != nil {
 		writeAudiobookshelfErr(w, err)
@@ -48,10 +38,6 @@ func (s *Server) handlePutAudiobookshelf(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleDeleteAudiobookshelf(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Audiobookshelf == nil {
-		writeErr(w, http.StatusServiceUnavailable, "audiobookshelf connector is disabled")
-		return
-	}
 	if err := s.cfg.Audiobookshelf.DeleteCredentials(r.Context(), currentUser(r).ID); err != nil {
 		writeAudiobookshelfErr(w, err)
 		return
@@ -64,10 +50,6 @@ func (s *Server) handleTestAudiobookshelf(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, "request body is not accepted")
 		return
 	}
-	if s.cfg.Audiobookshelf == nil {
-		writeErr(w, http.StatusServiceUnavailable, "audiobookshelf connector is disabled")
-		return
-	}
 	if err := s.cfg.Audiobookshelf.TestConnection(r.Context(), currentUser(r).ID); err != nil {
 		writeAudiobookshelfErr(w, err)
 		return
@@ -78,10 +60,6 @@ func (s *Server) handleTestAudiobookshelf(w http.ResponseWriter, r *http.Request
 func (s *Server) handleSyncAudiobookshelf(w http.ResponseWriter, r *http.Request) {
 	if hasNonEmptyBody(r) {
 		writeErr(w, http.StatusBadRequest, "request body is not accepted")
-		return
-	}
-	if s.cfg.Audiobookshelf == nil {
-		writeErr(w, http.StatusServiceUnavailable, "audiobookshelf connector is disabled")
 		return
 	}
 	st, err := s.cfg.Audiobookshelf.SyncUser(r.Context(), currentUser(r).ID)
