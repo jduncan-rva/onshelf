@@ -110,3 +110,65 @@ func TestCallerCatalogVisibility(t *testing.T) {
 		t.Fatalf("import did not reuse hidden work: %+v %v", d, err)
 	}
 }
+
+type recordingResolver struct {
+	calls int
+	cand  *CandidateBook
+	err   error
+}
+
+func (r *recordingResolver) LookupISBN(context.Context, string) (*CandidateBook, error) {
+	r.calls++
+	return r.cand, r.err
+}
+
+func TestCheckBookPaths(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, alice, bob := audiobookFixture(t)
+	mine, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Dune", ISBN: "9780441172719", Owned: true, Authors: []string{"Frank Herbert"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden, err := s.CreateWork(ctx, bob, CreateWorkInput{Title: "Hidden", ISBN: "9780441478125", Status: "reading"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.CheckBook(ctx, alice, "   ", nil); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("empty query: %v", err)
+	}
+
+	r := &recordingResolver{}
+	c, err := s.CheckBook(ctx, alice, mine.PrimaryISBN, r)
+	if err != nil || r.calls != 0 || c.Work == nil || c.Work.ID != mine.ID || c.Verdict != "owned_unread" {
+		t.Fatalf("local visible: calls=%d %+v %v", r.calls, c, err)
+	}
+
+	r = &recordingResolver{}
+	c, err = s.CheckBook(ctx, alice, hidden.PrimaryISBN, r)
+	if err != nil || r.calls != 1 || c.Work != nil || c.MatchedBy != "none" {
+		t.Fatalf("invisible local: calls=%d %+v %v", r.calls, c, err)
+	}
+
+	r = &recordingResolver{err: errors.New("upstream down")}
+	c, err = s.CheckBook(ctx, alice, "9780441013593", r)
+	if err != nil || c.LookupError != "upstream down" || c.Work != nil || c.Candidate != nil {
+		t.Fatalf("resolver error: %+v %v", c, err)
+	}
+
+	// Candidate carries a different edition's ISBN; it matches via the work key.
+	if _, err := s.db.ExecContext(ctx, "UPDATE works SET openlibrary_work_key = '/works/dune' WHERE id = ?", mine.ID); err != nil {
+		t.Fatal(err)
+	}
+	r = &recordingResolver{cand: &CandidateBook{Title: "Dune", OpenLibraryWorkKey: "/works/dune"}}
+	c, err = s.CheckBook(ctx, alice, "9780441013593", r)
+	if err != nil || c.Candidate == nil || c.Work == nil || c.Work.ID != mine.ID || c.MatchedBy != "work_openlibrary_work_key" {
+		t.Fatalf("candidate fallback: %+v %v", c, err)
+	}
+
+	c, err = s.CheckBook(ctx, alice, "Dune", nil)
+	if err != nil || len(c.Matches) != 1 || c.MatchedBy != "search" || c.Work == nil || c.Work.ID != mine.ID {
+		t.Fatalf("text search: %+v %v", c, err)
+	}
+}

@@ -24,26 +24,34 @@ func (s *Store) visibleCatalogTotals(ctx context.Context, userID string, summary
 	`, userID, userID, userID).Scan(&summary.TotalWorks, &summary.TotalAuthors, &summary.TotalSeries)
 }
 
-// attachCheckMatch leaves the default verdict untouched for an invisible
-// catalog match. No personal information about other members is attached
-// unless this work is household-owned.
-func (s *Store) attachCheckMatch(ctx context.Context, userID, workID, by string, res *CheckResult) error {
+// visibleCheckWork loads the work as the caller sees it. An empty workID or a
+// work outside the caller's library yields (nil, nil).
+func (s *Store) visibleCheckWork(ctx context.Context, userID, workID string) (*WorkDetail, error) {
 	if workID == "" {
-		return nil
+		return nil, nil
 	}
 	detail, err := s.GetWork(ctx, userID, workID)
 	if errors.Is(err, ErrNotFound) {
-		return nil
+		return nil, nil
 	}
-	if err != nil {
-		return err
+	return detail, err
+}
+
+// attachCheckMatch leaves the default verdict untouched when detail is nil
+// (no or invisible match). No personal information about other members is
+// attached unless this work is household-owned.
+func (s *Store) attachCheckMatch(ctx context.Context, userID string, detail *WorkDetail, by string, res *CheckResult) error {
+	if detail == nil {
+		return nil
 	}
 	res.Work = detail
 	res.MatchedBy = by
 	res.Verdict, res.Headline = s.computeVerdict(detail)
-	if detail.Owned {
-		res.HouseholdActivity, err = s.householdReadSummaries(ctx, userID, workID)
+	if !detail.Owned {
+		return nil
 	}
+	var err error
+	res.HouseholdActivity, err = s.householdReadSummaries(ctx, userID, detail.ID)
 	return err
 }
 
