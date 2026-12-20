@@ -15,7 +15,7 @@ One static zero-CGO Go binary serves the JSON REST API, embedded Svelte 5 PWA, S
 - **Idempotent StoryGraph CSV Import:** Exact StoryGraph export headers, multi-range `Dates Read` split into separate `read_runs`, quarter-star ratings preserved, safe re-imports without duplicate copies or runs.
 - **Metadata & Cover Cache:** Open Library → Google Books → optional Hardcover (`read:catalog`) enrichment queue, local cover image caching, and manual field overrides.
 - **Quiet, Attractive Visual Views:** Cover Wall (including **Owned & Unread** physical TBR), Series gap strips (with decimal positions like `0.5` / `2.5`), Author directory, and Time-Series charts (zero gamification, zero social noise).
-- **REST + OpenAPI 3.1 & CLI:** Full API under `/api/v1/` with revocable Bearer API keys (`onshelf_...`), embedded spec at `/api/v1/openapi.yaml`, and `onshelf` CLI subcommands (`serve`, `check`, `import storygraph`, `user create`, `version`).
+- **REST + OpenAPI 3.1, MCP & CLI:** Full API under `/api/v1/` with revocable Bearer API keys (`onshelf_...`), embedded spec at `/api/v1/openapi.yaml`, a built-in MCP server at `/api/v1/mcp` for AI agents (six user-scoped tools), and `onshelf` CLI subcommands (`serve`, `check`, `import storygraph`, `user create`, `version`).
 - **Dual-theme Editorial Brand:** **Bookcloth Pine** & **Gilded Brass** on **Rag Paper** (Light) / **Midnight Cloth** (Dark), bundled variable fonts (`Figtree`, `Literata`, `JetBrains Mono`) — zero external font CDNs.
 
 ## Quickstart
@@ -70,7 +70,11 @@ POST http://<host>:8085/api/v1/mcp      # Streamable HTTP, stateless, JSON respo
 
 **Authentication is a Bearer API key only.** Create a key under **Settings → API Keys** (or `POST /api/v1/api-keys` while signed in) and send it on every request as `Authorization: Bearer onshelf_...`. Session cookies are never accepted on this endpoint and there is no OAuth flow; requests without a valid key (including revoked keys) get `401` with a `WWW-Authenticate: Bearer` challenge. Every tool acts as the key's owner. Revoking the key in Settings cuts off access immediately.
 
-Configure a native MCP client that supports the Streamable HTTP transport with custom headers, for example:
+Settings also shows the endpoint URL and a copyable connection snippet next to your API keys.
+
+### Client setup
+
+Generic Streamable HTTP JSON (same snippet as Settings; works in Claude Code `.mcp.json`, Cursor, Sadie, and other clients that accept custom headers):
 
 ```json
 {
@@ -82,6 +86,37 @@ Configure a native MCP client that supports the Streamable HTTP transport with c
     }
   }
 }
+```
+
+Claude Code CLI:
+
+```bash
+claude mcp add --transport http onshelf https://onshelf.example.com/api/v1/mcp --header "Authorization: Bearer onshelf_your_key_here"
+```
+
+Gemini CLI (`~/.gemini/settings.json`; Gemini uses `httpUrl` for Streamable HTTP):
+
+```json
+{
+  "mcpServers": {
+    "onshelf": {
+      "httpUrl": "https://onshelf.example.com/api/v1/mcp",
+      "headers": { "Authorization": "Bearer onshelf_your_key_here" }
+    }
+  }
+}
+```
+
+Or add it from the command line with `gemini mcp add --transport http onshelf https://onshelf.example.com/api/v1/mcp --header "Authorization: Bearer onshelf_your_key_here"`.
+
+Smoke test with `curl` (lists the six tools; a `200` JSON-RPC response confirms the key and endpoint work):
+
+```bash
+curl -sS -X POST https://onshelf.example.com/api/v1/mcp \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Authorization: Bearer onshelf_your_key_here" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 ```
 
 The server is stateless: only `POST` is served (`GET`/`DELETE` return `405` after authentication), no `Mcp-Session-Id` is issued, and no SSE stream is kept open. Request bodies are capped at 2 MiB. Browser requests carrying a cross-origin `Origin`/`Sec-Fetch-Site` are rejected with `403`; native clients omit `Origin` and are unaffected. When a reverse proxy connects to OnShelf over loopback (`127.0.0.1`), have it forward a loopback `Host` header or listen on a non-loopback address, because the MCP SDK's DNS-rebinding guard rejects loopback connections with a non-loopback `Host`.
