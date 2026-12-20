@@ -21,7 +21,7 @@ components:
   schemas:
     WorkSummary:
       type: object
-      required: [id, title, sort_title, description, has_cover, enrichment_status, authors, series, owned_copies, owned, user_status, tags, read_count, updated_at]
+      required: [id, title, sort_title, description, has_cover, enrichment_status, authors, series, owned_copies, owned, user_status, tags, genres, read_count, updated_at]
       properties:
         id: { type: string }
         title: { type: string }
@@ -57,6 +57,7 @@ components:
         user_status: { type: string }
         user_rating: { type: number }
         tags: { type: array, items: { type: string } }
+        genres: { type: array, items: { type: string } }
         primary_isbn: { type: string }
         page_count: { type: integer }
         last_finished_at: { type: string }
@@ -74,6 +75,22 @@ components:
           type: array
           items: { $ref: "#/components/schemas/WorkSummary" }
         total: { type: integer, minimum: 0 }
+    ReadingGoalInput:
+      type: object
+      additionalProperties: false
+      description: At least one positive target is required.
+      properties:
+        books: { type: integer, minimum: 1 }
+        pages: { type: integer, minimum: 1 }
+        listening_hours: { type: integer, minimum: 1 }
+    ReadingGoal:
+      type: object
+      required: [year]
+      properties:
+        year: { type: string, pattern: '^[0-9]{4}$' }
+        books: { type: integer, minimum: 1 }
+        pages: { type: integer, minimum: 1 }
+        listening_hours: { type: integer, minimum: 1 }
     AudiobookshelfStatus:
       type: object
       required: [linked, server_url, allowed_server_urls, last_sync_at, last_error]
@@ -104,6 +121,24 @@ components:
           type: string
           minLength: 1
           description: Audiobookshelf personal API token (encrypted at rest, never echoed)
+    BackupDocument:
+      type: object
+      required: [format, version, exported_at, user, works]
+      properties:
+        format: { type: string, const: onshelf-backup }
+        version: { type: integer, const: 1 }
+        exported_at: { type: string, format: date-time }
+        user:
+          type: object
+          required: [id, email, display_name]
+          properties:
+            id: { type: string }
+            email: { type: string }
+            display_name: { type: string }
+        works:
+          type: array
+          description: Full work details visible to the caller, including their private_notes and read runs
+          items: { type: object }
     ErrorResponse:
       type: object
       required: [error]
@@ -341,14 +376,17 @@ paths:
         All results and totals are scoped to household-owned works and works
         with a personal user_books row (including status none) or read run or Up Next entry for
         the caller, including ISBN and text searches. Tag filters match only
-        the caller's tags, ignoring case and surrounding spaces. The total counts
-        all matching works before pagination; sorting applies to the full result. The up_next filter defaults to queue order.
+        the caller's private tags, ignoring case and surrounding spaces. Genre
+        filters match shared catalog genres on the work, ignoring case and
+        surrounding spaces. The total counts all matching works before
+        pagination; sorting applies to the full result. The up_next filter defaults to queue order.
       parameters:
         - { name: q, in: query, schema: { type: string } }
         - { name: filter, in: query, schema: { type: string, enum: [all, owned, owned_unread, tbr, reading, read, dnf, up_next] } }
         - { name: author_id, in: query, schema: { type: string } }
         - { name: series_id, in: query, schema: { type: string } }
         - { name: tag, in: query, schema: { type: string } }
+        - { name: genre, in: query, schema: { type: string }, description: Shared catalog genre (distinct from private tags) }
         - { name: sort, in: query, schema: { type: string, enum: [updated, title, author, rating, finished, year, up_next] } }
         - { name: limit, in: query, schema: { type: integer, default: 200, maximum: 500 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
@@ -371,6 +409,33 @@ paths:
         "404": { description: Work missing or not visible to caller }
     patch:
       summary: Update work metadata (marks edited fields as manual overrides)
+      description: >-
+        Updates shared catalog fields on a work and locks edited fields against
+        future enrichment. `genres` is shared catalog data, distinct from each
+        user's private `user_books.tags`; supplying `genres` (including `[]`)
+        normalizes the list and adds `genres` to `metadata_overrides`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string }
+                authors: { type: array, items: { type: string } }
+                set_authors: { type: boolean }
+                description: { type: string }
+                first_published_year: { type: integer }
+                series_name: { type: string }
+                series_position: { type: number }
+                clear_series: { type: boolean }
+                page_count: { type: integer }
+                isbn: { type: string }
+                format: { type: string }
+                genres:
+                  type: array
+                  items: { type: string }
+                  description: Shared catalog genres (trimmed, deduped case-insensitively, max 40 chars each, max 10). Providing this field (including `[]`) locks `genres` against enrichment.
       responses:
         "200": { description: Updated work detail }
     delete:
@@ -421,6 +486,30 @@ paths:
       summary: List authors and counts for caller-visible works
       responses:
         "200": { description: Author list }
+  /genres:
+    get:
+      summary: List shared catalog genres and counts for caller-visible works
+      description: >-
+        Returns household-shared catalog genres (distinct from personal private
+        tags) across works visible to the caller, ordered by descending count
+        then ascending label.
+      responses:
+        "200":
+          description: Genre counts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [genres]
+                properties:
+                  genres:
+                    type: array
+                    items:
+                      type: object
+                      required: [label, count]
+                      properties:
+                        label: { type: string }
+                        count: { type: integer }
   /series:
     get:
       summary: List series with caller-visible works and gap positions
@@ -435,15 +524,68 @@ paths:
   /stats:
     get:
       summary: Time-series reading statistics and visible catalog totals for the caller
+      description: The summary includes listening_seconds_this_year. The caller’s private goal for the selected year is included as goal when set.
       parameters:
         - { name: year, in: query, schema: { type: string } }
       responses:
         "200": { description: Stats payload }
+  /goals/{year}:
+    parameters:
+      - { name: year, in: path, required: true, schema: { type: string, pattern: '^[0-9]{4}$' } }
+    put:
+      summary: Set or replace the caller's annual reading goal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReadingGoalInput" }
+      responses:
+        "200":
+          description: Saved goal
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReadingGoal" }
+        "400": { description: Invalid year or targets }
+        "401": { description: Authentication required }
+    delete:
+      summary: Clear the caller's annual reading goal
+      responses:
+        "204": { description: Goal cleared or already absent }
+        "400": { description: Invalid year }
+        "401": { description: Authentication required }
   /import/storygraph:
     post:
       summary: Idempotent StoryGraph CSV import (multipart file field "file" or raw text/csv body)
       responses:
         "200": { description: Import summary }
+  /export/storygraph:
+    get:
+      summary: Download the caller's library as a StoryGraph-shaped CSV (lossy; never includes private notes)
+      responses:
+        "200":
+          description: UTF-8 CSV with BOM, served as an attachment named onshelf-storygraph-YYYY-MM-DD.csv
+          content:
+            text/csv:
+              schema: { type: string }
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+  /export/json:
+    get:
+      summary: Download the caller's lossless versioned JSON backup (includes private notes, no credentials)
+      responses:
+        "200":
+          description: Backup attachment named onshelf-backup-YYYY-MM-DD.json
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupDocument" }
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /audiobookshelf:
     get:
       summary: Get caller Audiobookshelf connector status and allowed server URLs

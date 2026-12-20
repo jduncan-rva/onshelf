@@ -1,7 +1,7 @@
 <script lang="ts">
   import BookCover from './BookCover.svelte';
   import { api } from '../lib/api';
-  import { formatISBN, formatRating, statusLabel } from '../lib/format.mjs';
+  import { changedGenres, formatISBN, formatRating, parseCommaList, statusLabel } from '../lib/format.mjs';
   import { formatUpNextBadge } from '../lib/upNext.mjs';
   import type { WorkDetail } from '../lib/types';
 
@@ -41,6 +41,8 @@
   let editSeriesName = $state('');
   let editSeriesPos = $state('');
   let editPages = $state('');
+  let editGenres = $state('');
+  let initialGenresDraft = '';
 
   async function load(id: string) {
     loading = true;
@@ -57,6 +59,8 @@
       editSeriesName = d.series[0]?.name ?? '';
       editSeriesPos = d.series[0]?.position !== undefined ? String(d.series[0].position) : '';
       editPages = d.page_count ? String(d.page_count) : '';
+      initialGenresDraft = d.genres.join(', ');
+      editGenres = initialGenresDraft;
       runPages = d.page_count ? String(d.page_count) : '';
     } catch (err) {
       error = err instanceof Error ? err.message : 'Could not load book';
@@ -119,7 +123,7 @@
           rating: ratingVal,
           clear_rating: clearRating,
           private_notes: notesDraft,
-          tags: tagsDraft.split(',').map((s) => s.trim()).filter(Boolean)
+          tags: parseCommaList(tagsDraft)
         })
       });
       msg = 'Saved notes & rating';
@@ -179,6 +183,7 @@
   async function saveMeta(e: SubmitEvent) {
     e.preventDefault();
     if (!detail) return;
+    const genres = changedGenres(editGenres, initialGenresDraft, detail.genres);
     await api(`/api/v1/works/${detail.id}`, {
       method: 'PATCH',
       body: JSON.stringify({
@@ -187,7 +192,9 @@
         series_name: editSeriesName,
         series_position: editSeriesPos.trim() ? Number(editSeriesPos.trim()) : null,
         clear_series: !editSeriesName.trim(),
-        page_count: editPages.trim() ? Number(editPages.trim()) : null
+        page_count: editPages.trim() ? Number(editPages.trim()) : null,
+        // Sending genres locks them against enrichment, so only send when the user changed them.
+        ...(genres ? { genres } : {})
       })
     });
     editingMeta = false;
@@ -307,6 +314,7 @@
               <input type="number" step="0.1" bind:value={editSeriesPos} placeholder="#" class="input-field font-mono-meta px-3 py-1.5 text-sm" />
             </div>
             <input type="number" bind:value={editPages} placeholder="Pages" class="input-field font-mono-meta w-32 px-3 py-1.5 text-sm" />
+            <input type="text" bind:value={editGenres} aria-label="Genres" placeholder="Genres: fantasy, cozy mystery" class="input-field w-full px-3 py-1.5 text-sm" />
             <textarea rows="3" bind:value={editDesc} placeholder="Synopsis" class="input-field w-full px-3 py-1.5 text-sm"></textarea>
             <button type="submit" class="btn-primary rounded-lg px-3 py-1.5 text-xs font-semibold">Save metadata</button>
           </form>
@@ -315,6 +323,32 @@
             {detail.description}
           </p>
         {/if}
+
+        <!-- Shared catalog genres (household-wide, not personal tags) -->
+        <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
+          <div class="mb-2.5 flex items-center gap-2">
+            <h3 class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Genres</h3>
+            <span class="text-[11px]" style="color: var(--ink-faint);">Shared household catalog</span>
+            {#if detail.metadata_overrides.includes('genres')}
+              <span
+                class="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                style="background-color: var(--brass-soft); color: var(--brass-ink);"
+                title="Set by hand. Enrichment will not overwrite genres."
+              >
+                Locked
+              </span>
+            {/if}
+          </div>
+          {#if detail.genres.length === 0}
+            <p class="text-xs" style="color: var(--ink-faint);">No genres yet. Add them with Edit, or refresh metadata.</p>
+          {:else}
+            <div class="flex flex-wrap gap-1.5">
+              {#each detail.genres as g}
+                <span class="rounded-full px-2.5 py-0.5 text-xs" style="background-color: var(--panel); color: var(--ink-body);">{g}</span>
+              {/each}
+            </div>
+          {/if}
+        </section>
 
         <!-- Personal reading status -->
         <section class="mt-6 border-t pt-5" style="border-color: var(--border);">

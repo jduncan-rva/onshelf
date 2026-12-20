@@ -23,6 +23,7 @@ type searchLibraryArgs struct {
 	AuthorID string `json:"author_id,omitempty" jsonschema:"only works by this author ID"`
 	SeriesID string `json:"series_id,omitempty" jsonschema:"only works in this series ID"`
 	Tag      string `json:"tag,omitempty" jsonschema:"only works carrying this tag of yours"`
+	Genre    string `json:"genre,omitempty" jsonschema:"only works carrying this catalog genre (shared across the household)"`
 	Sort     string `json:"sort,omitempty" jsonschema:"result order (default updated)"`
 	Limit    int    `json:"limit,omitempty" jsonschema:"page size (default 200, max 500)"`
 	Offset   int    `json:"offset,omitempty" jsonschema:"number of results to skip"`
@@ -163,7 +164,7 @@ func (s *Server) mcpSearchLibrary(ctx context.Context, _ *mcp.CallToolRequest, i
 	}
 	works, total, err := s.cfg.Library.ListWorks(ctx, uid, library.ListFilter{
 		Query: in.Q, Filter: in.Filter, AuthorID: in.AuthorID, SeriesID: in.SeriesID,
-		Tag: in.Tag, Sort: in.Sort, Limit: in.Limit, Offset: in.Offset,
+		Tag: in.Tag, Genre: in.Genre, Sort: in.Sort, Limit: in.Limit, Offset: in.Offset,
 	})
 	if err != nil {
 		return nil, nil, toolErr("search_library", err)

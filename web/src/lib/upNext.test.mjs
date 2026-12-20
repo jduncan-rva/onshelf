@@ -48,5 +48,6 @@ test('canReorderUpNext requires unfiltered up_next', () => {
   assert.equal(canReorderUpNext({ filter: 'up_next', query: '  ' }), true);
   assert.equal(canReorderUpNext({ filter: 'up_next', query: 'x' }), false);
   assert.equal(canReorderUpNext({ filter: 'up_next', authorId: 'a1' }), false);
+  assert.equal(canReorderUpNext({ filter: 'up_next', genre: 'Sci-Fi' }), false);
   assert.equal(canReorderUpNext({ filter: 'all' }), false);
 });

@@ -67,17 +67,18 @@ type CreateWorkInput struct {
 }
 
 type UpdateWorkInput struct {
-	Title              *string  `json:"title"`
-	Authors            []string `json:"authors"`
-	SetAuthors         bool     `json:"set_authors"`
-	Description        *string  `json:"description"`
-	FirstPublishedYear *int     `json:"first_published_year"`
-	SeriesName         *string  `json:"series_name"`
-	SeriesPosition     *float64 `json:"series_position"`
-	ClearSeries        bool     `json:"clear_series"`
-	PageCount          *int     `json:"page_count"`
-	ISBN               *string  `json:"isbn"`
-	Format             *string  `json:"format"`
+	Title              *string   `json:"title"`
+	Authors            []string  `json:"authors"`
+	SetAuthors         bool      `json:"set_authors"`
+	Description        *string   `json:"description"`
+	FirstPublishedYear *int      `json:"first_published_year"`
+	SeriesName         *string   `json:"series_name"`
+	SeriesPosition     *float64  `json:"series_position"`
+	ClearSeries        bool      `json:"clear_series"`
+	PageCount          *int      `json:"page_count"`
+	ISBN               *string   `json:"isbn"`
+	Format             *string   `json:"format"`
+	Genres             *[]string `json:"genres"`
 }
 
 type CopyInput struct {

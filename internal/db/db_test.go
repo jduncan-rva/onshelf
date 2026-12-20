@@ -239,8 +239,8 @@ func TestMigration005UpNext(t *testing.T) {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if name >= "005" {
-			break
+		if name == "005_up_next.sql" {
+			continue
 		}
 		script, err := migrationsFS.ReadFile("migrations/" + name)
 		if err != nil {

@@ -44,6 +44,7 @@ export interface WorkSummary {
   user_status: 'none' | 'tbr' | 'reading' | 'read' | 'dnf';
   user_rating?: number;
   tags: string[];
+  genres: string[];
   primary_isbn?: string;
   page_count?: number;
   last_finished_at?: string;
@@ -133,7 +134,13 @@ export interface CandidateBook {
   cover_url?: string;
   series_name?: string;
   series_position?: number;
+  genres?: string[];
   source?: string;
+}
+
+export interface GenreCount {
+  label: string;
+  count: number;
 }
 
 export interface CheckResult {
@@ -171,9 +178,18 @@ export interface SeriesDetail {
   entries: SeriesEntry[];
 }
 
+export interface ReadingGoal {
+  year: string;
+  books?: number;
+  pages?: number;
+  listening_hours?: number;
+}
+
 export interface StatsResponse {
   year: string;
+  goal?: ReadingGoal;
   summary: {
+    listening_seconds_this_year: number;
     total_works: number;
     owned_works: number;
     owned_copies: number;

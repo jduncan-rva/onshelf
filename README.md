@@ -10,12 +10,14 @@ One static zero-CGO Go binary serves the JSON REST API, embedded Svelte 5 PWA, S
 
 ## Phase 1 Features (Implemented)
 
-- **4-layer book model:** `works` → `editions` (`isbn10`/`isbn13`/`asin`) → household `copies` (format, qty, lent-to) → per-user `user_books` (status, quarter-star rating `0.25–5.0`, notes, tags) & timestamped `read_runs` (re-reads & time-series).
+- **4-layer book model:** `works` (including shared catalog `genres`) → `editions` (`isbn10`/`isbn13`/`asin`) → household `copies` (format, qty, lent-to) → per-user `user_books` (status, quarter-star rating `0.25–5.0`, notes, private `tags`) & timestamped `read_runs` (re-reads & time-series).
+- **Catalog Genres (Shared) vs. Tags (Private):** Enrichment extracts cleaned genres from Open Library subjects, Google Books categories, and Hardcover `cached_tags` (`Genre`). Filter with `GET /api/v1/works?genre=...` and `GET /api/v1/genres`, or edit and lock `genres` per work via `PATCH /api/v1/works/{id}`. Existing works are refreshed on demand with `POST /api/v1/works/{id}/enrich`.
 - **Bookstore Check & Barcode Scanner:** Exact ISBN match plus work-level matching (scanning a paperback in a bookstore matches an owned hardcover at home). Browser camera scanning (`BarcodeDetector` with `@zxing/browser` fallback).
 - **Idempotent StoryGraph CSV Import:** Exact StoryGraph export headers, multi-range `Dates Read` split into separate `read_runs`, quarter-star ratings preserved, safe re-imports without duplicate copies or runs.
 - **Metadata & Cover Cache:** Open Library → Google Books → optional Hardcover (`read:catalog`) enrichment queue, local cover image caching, and manual field overrides.
 - **Quiet, Attractive Visual Views:** Cover Wall (including **Owned & Unread** physical TBR), Series gap strips (with decimal positions like `0.5` / `2.5`), Author directory, and Time-Series charts (zero gamification, zero social noise).
-- **REST + OpenAPI 3.1, MCP & CLI:** Full API under `/api/v1/` with revocable Bearer API keys (`onshelf_...`), embedded spec at `/api/v1/openapi.yaml`, a built-in MCP server at `/api/v1/mcp` for AI agents (ten user-scoped tools), and `onshelf` CLI subcommands (`serve`, `check`, `import storygraph`, `user create`, `version`).
+- **Library Export:** Download a StoryGraph-shaped CSV (lossy, re-importable, no private notes) or a lossless versioned JSON backup (includes your private notes; no credentials) from the Import view, the REST API, or the CLI. Only works visible to you are exported.
+- **REST + OpenAPI 3.1, MCP & CLI:** Full API under `/api/v1/` with revocable Bearer API keys (`onshelf_...`), embedded spec at `/api/v1/openapi.yaml`, a built-in MCP server at `/api/v1/mcp` for AI agents (ten user-scoped tools), and `onshelf` CLI subcommands (`serve`, `check`, `import storygraph`, `export storygraph|json`, `user create`, `version`).
 - **Dual-theme Editorial Brand:** **Bookcloth Pine** & **Gilded Brass** on **Rag Paper** (Light) / **Midnight Cloth** (Dark), bundled variable fonts (`Figtree`, `Literata`, `JetBrains Mono`) — zero external font CDNs.
 
 ## Quickstart
@@ -177,7 +179,7 @@ The server is stateless: only `POST` is served (`GET`/`DELETE` return `405` afte
 | Tool | Arguments | Behavior |
 | --- | --- | --- |
 | `check_book` | `q` (required): ISBN-10/13 or title/author text | Bookstore verdict (owned / read / TBR) with matched work, your reading state, and compact household read/unread summaries — same lookup as `GET /api/v1/check`. |
-| `search_library` | optional `q`, `filter` (`all`, `owned`, `owned_unread`, `tbr`, `reading`, `read`, `dnf`, `up_next`), `author_id`, `series_id`, `tag`, `sort` (`updated`, `title`, `year`, `author`, `rating`, `finished`, `up_next`), `limit` (default 200, max 500), `offset` | Returns `{works, total}` like `GET /api/v1/works`. |
+| `search_library` | optional `q`, `filter` (`all`, `owned`, `owned_unread`, `tbr`, `reading`, `read`, `dnf`, `up_next`), `author_id`, `series_id`, `tag`, `genre`, `sort` (`updated`, `title`, `year`, `author`, `rating`, `finished`, `up_next`), `limit` (default 200, max 500), `offset` | Returns `{works, total}` like `GET /api/v1/works`. `tag` matches your private tags; `genre` matches shared catalog genres. |
 | `get_work` | `work_id` (required) | Editions, household copies, and **your** reading state and read runs. Other members' activity is omitted. |
 | `set_reading_status` | `work_id`, `status` (`tbr`, `reading`, `read`, `dnf`) required; optional `rating` (0.25–5 in quarter steps), `review`, `private_notes` | Creates or updates your personal entry for an existing work; omitted optional fields keep their current values. |
 | `mark_copy_owned` | `work_id` (required); optional `edition_id`, `format` (default `paperback`), `quantity` (default 1), `lent_to`, `notes`, `acquired_at` | Adds a household copy owned by you. Additive: each call adds another copy record. |
@@ -197,6 +199,8 @@ Each household member can link a personal Audiobookshelf account over the authen
 
 - `GET /api/v1/audiobookshelf` — inspect `{linked, server_url, allowed_server_urls, last_sync_at, last_error}`
 - `PUT /api/v1/audiobookshelf` — save `{"server_url": "...", "token": "..."}` (encrypted at rest, never echoed back; resets sync status when credentials change)
+- `GET /api/v1/export/storygraph` — StoryGraph CSV download (`onshelf-storygraph-YYYY-MM-DD.csv`)
+- `GET /api/v1/export/json` — JSON backup download (`onshelf-backup-YYYY-MM-DD.json`); CLI: `onshelf export storygraph|json --user <email> [--output path]`
 - `POST /api/v1/audiobookshelf/test` — probe `GET /api/me` with no request body and without importing
 - `POST /api/v1/audiobookshelf/sync` — run an immediate sync pass with no request body
 - `DELETE /api/v1/audiobookshelf` — delete stored credentials while retaining already-imported works and audiobook `read_runs`
