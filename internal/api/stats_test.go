@@ -176,8 +176,8 @@ func TestStatsAPIAvailableYears(t *testing.T) {
 }
 
 func TestStatsAPIDNFSummary(t *testing.T) {
-	dnf := "dnf"
 	t.Parallel()
+	dnf := "dnf"
 	dir := t.TempDir()
 	conn, err := db.Open(filepath.Join(dir, "api.db"))
 	if err != nil {
@@ -186,47 +186,109 @@ func TestStatsAPIDNFSummary(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	authStore := auth.NewStore(conn)
 	user, token := createUserAndToken(t, authStore, "dnf@example.test", "Dnf", "admin", true)
-	_, otherToken := createUserAndToken(t, authStore, "dnf2@example.test", "Dnf2", "member", false)
+	other, otherToken := createUserAndToken(t, authStore, "dnf2@example.test", "Dnf2", "member", false)
+	_, emptyToken := createUserAndToken(t, authStore, "dnf-empty@example.test", "DnfEmpty", "member", false)
 	store := library.NewStore(conn, filepath.Join(dir, "covers"))
-	work, err := store.CreateWork(t.Context(), user.ID, library.CreateWorkInput{Title: "Quit"})
+	ctx := t.Context()
+	work, err := store.CreateWork(ctx, user.ID, library.CreateWorkInput{Title: "Quit"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, d := range []string{"2026-02-01", "2026-03-01", "2020-01-01", ""} {
-		if _, err := store.AddReadRun(t.Context(), user.ID, work.ID, library.ReadRunInput{Status: "dnf", FinishedAt: d}); err != nil {
+	statusOnly, err := store.CreateWork(ctx, user.ID, library.CreateWorkInput{Title: "Paused"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addRun := func(uid, workID, status, finishedAt string) {
+		t.Helper()
+		if _, err := store.AddReadRun(ctx, uid, workID, library.ReadRunInput{Status: status, FinishedAt: finishedAt}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := store.UpsertUserState(t.Context(), user.ID, work.ID, library.UserStateInput{Status: &dnf}); err != nil {
-		t.Fatal(err)
+	setDNF := func(uid, workID string) {
+		t.Helper()
+		if _, err := store.UpsertUserState(ctx, uid, workID, library.UserStateInput{Status: &dnf}); err != nil {
+			t.Fatal(err)
+		}
 	}
+	// First caller: two 2026 DNFs, one 2020 DNF, one undated DNF, one year-only DNF, and one finished run on the shared work.
+	for _, d := range []string{"2026-02-01", "2026-03-01", "2020-01-01", "", "2026"} {
+		addRun(user.ID, work.ID, "dnf", d)
+	}
+	addRun(user.ID, work.ID, "finished", "2026-04-01")
+	setDNF(user.ID, work.ID)
+	// Second caller: distinct nonzero DNFs on the shared work across 2026 and 2020, plus a status-only DNF work.
+	for _, d := range []string{"2026-05-01", "2020-06-01", "2020-07-01"} {
+		addRun(other.ID, work.ID, "dnf", d)
+	}
+	setDNF(other.ID, work.ID)
+	setDNF(other.ID, statusOnly.ID)
+
 	srv := NewServer(Config{Auth: authStore, Library: store})
-	get := func(token string) (int, string) {
-		req := httptest.NewRequest("GET", "/api/v1/stats?year=2026", nil)
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
+	get := func(tok, year string) (int, string) {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/api/v1/stats?year="+year, nil)
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
 		}
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, req)
 		return rec.Code, rec.Body.String()
 	}
-	if code, _ := get(""); code != 401 {
+	if code, _ := get("", "2026"); code != 401 {
 		t.Fatalf("unauthenticated: %d", code)
 	}
-	for tok, want := range map[string]string{token: `{"year":2,"all_time":4,"current_works":1}`, otherToken: `{"year":0,"all_time":0,"current_works":0}`} {
-		code, body := get(tok)
-		if code != 200 {
-			t.Fatalf("stats: %d %s", code, body)
-		}
-		var got struct {
-			DNF json.RawMessage `json:"dnf_summary"`
-		}
-		if err := json.Unmarshal([]byte(body), &got); err != nil {
-			t.Fatal(err)
-		}
-		if string(got.DNF) != want {
-			t.Fatalf("dnf_summary: got %s want %s", got.DNF, want)
-		}
+	cases := []struct {
+		name              string
+		token, year       string
+		wantYear, wantAll int
+		wantCurrentWorks  int
+	}{
+		{name: "first caller 2026", token: token, year: "2026", wantYear: 2, wantAll: 5, wantCurrentWorks: 1},
+		{name: "first caller 2020", token: token, year: "2020", wantYear: 1, wantAll: 5, wantCurrentWorks: 1},
+		{name: "first caller empty year", token: token, year: "2019", wantYear: 0, wantAll: 5, wantCurrentWorks: 1},
+		{name: "second caller 2026", token: otherToken, year: "2026", wantYear: 1, wantAll: 3, wantCurrentWorks: 2},
+		{name: "second caller 2020", token: otherToken, year: "2020", wantYear: 2, wantAll: 3, wantCurrentWorks: 2},
+		{name: "second caller empty year", token: otherToken, year: "2019", wantYear: 0, wantAll: 3, wantCurrentWorks: 2},
+		{name: "zero-data caller 2026", token: emptyToken, year: "2026", wantYear: 0, wantAll: 0, wantCurrentWorks: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, body := get(tc.token, tc.year)
+			if code != 200 {
+				t.Fatalf("stats: %d %s", code, body)
+			}
+			var got struct {
+				Year string                     `json:"year"`
+				DNF  map[string]json.RawMessage `json:"dnf_summary"`
+			}
+			if err := json.Unmarshal([]byte(body), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Year != tc.year {
+				t.Fatalf("year: got %q want %q", got.Year, tc.year)
+			}
+			want := map[string]int{
+				"year":          tc.wantYear,
+				"all_time":      tc.wantAll,
+				"current_works": tc.wantCurrentWorks,
+			}
+			if len(got.DNF) != len(want) {
+				t.Fatalf("dnf_summary keys: got %v want %v", got.DNF, want)
+			}
+			for key, wantVal := range want {
+				raw, ok := got.DNF[key]
+				if !ok {
+					t.Fatalf("dnf_summary missing %q: %v", key, got.DNF)
+				}
+				gotVal, err := strconv.Atoi(string(raw))
+				if err != nil {
+					t.Fatalf("dnf_summary.%s not an integer JSON number: %s (%v)", key, raw, err)
+				}
+				if gotVal != wantVal {
+					t.Fatalf("dnf_summary.%s: got %d want %d", key, gotVal, wantVal)
+				}
+			}
+		})
 	}
 }
 
