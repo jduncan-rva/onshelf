@@ -209,3 +209,71 @@ func TestStatsAvailableYears(t *testing.T) {
 		t.Fatalf("invalid year: %v", err)
 	}
 }
+
+func TestStatsLengthDistribution(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "stats.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	users := auth.NewStore(conn)
+	user, err := users.SetupAdmin(ctx, "one@example.test", "One", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := users.CreateUser(ctx, "two@example.test", "Two", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(conn, filepath.Join(dir, "covers"))
+	work, err := store.CreateWork(ctx, user.ID, CreateWorkInput{Title: "Book"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := func(v int) *int { return &v }
+	runs := []struct {
+		user, status, date string
+		pages              *int
+	}{
+		{user.ID, "finished", "2026-01-01", pages(199)},
+		{user.ID, "finished", "2026-02-01", pages(200)},
+		{user.ID, "finished", "2026-03-01", pages(349)},
+		{user.ID, "finished", "2026-04-01", pages(350)},
+		{user.ID, "finished", "2026-05-01", pages(500)},
+		{user.ID, "finished", "2026-06-01", pages(0)},
+		{user.ID, "finished", "2026-07-01", nil},
+		{user.ID, "reading", "2026-07-02", pages(100)},
+		{user.ID, "finished", "2025-01-01", pages(600)},
+		{user.ID, "finished", "", pages(120)},
+		{user.ID, "finished", "2026", pages(120)},
+		{other.ID, "finished", "2026-08-01", pages(900)},
+	}
+	for _, run := range runs {
+		if _, err := store.AddReadRun(ctx, run.user, work.ID, ReadRunInput{Status: run.status, FinishedAt: run.date, PagesRead: run.pages}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stats, err := store.Stats(ctx, user.ID, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels := []string{"under_200", "200_349", "350_499", "500_plus", "unknown"}
+	check := func(name string, got []LabelCount, want []int) {
+		t.Helper()
+		if len(got) != len(labels) {
+			t.Fatalf("%s: got %+v", name, got)
+		}
+		for i, b := range got {
+			if b.Label != labels[i] || b.Count != want[i] {
+				t.Fatalf("%s: got %+v want counts %v", name, got, want)
+			}
+		}
+	}
+	// Selected year uses dated finished runs only; unknown covers 0 pages and missing pages.
+	check("year", stats.LengthDistribution.Year, []int{1, 2, 1, 1, 2})
+	// All-time adds the 2025 run, undated and year-only runs; other users and unfinished runs never count.
+	check("all_time", stats.LengthDistribution.AllTime, []int{3, 2, 1, 2, 2})
+}

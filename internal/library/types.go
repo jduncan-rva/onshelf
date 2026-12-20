@@ -237,13 +237,20 @@ type RecentRun struct {
 }
 
 type StatsResponse struct {
-	Goal               *ReadingGoal  `json:"goal,omitempty"`
-	Year               string        `json:"year"`
-	Summary            StatsSummary  `json:"summary"`
-	BooksByMonth       []MonthBucket `json:"books_by_month"`
-	AvailableYears     []string      `json:"available_years"`
-	BooksByYear        []YearBucket  `json:"books_by_year"`
-	FormatBreakdown    []LabelCount  `json:"format_breakdown"`
-	RatingDistribution []LabelCount  `json:"rating_distribution"`
-	RecentRuns         []RecentRun   `json:"recent_runs"`
+	Goal               *ReadingGoal       `json:"goal,omitempty"`
+	Year               string             `json:"year"`
+	Summary            StatsSummary       `json:"summary"`
+	BooksByMonth       []MonthBucket      `json:"books_by_month"`
+	AvailableYears     []string           `json:"available_years"`
+	BooksByYear        []YearBucket       `json:"books_by_year"`
+	FormatBreakdown    []LabelCount       `json:"format_breakdown"`
+	RatingDistribution []LabelCount       `json:"rating_distribution"`
+	LengthDistribution LengthDistribution `json:"length_distribution"`
+	RecentRuns         []RecentRun        `json:"recent_runs"`
+}
+
+// LengthDistribution holds the caller's finished-run page-length buckets, always five entries each in fixed order.
+type LengthDistribution struct {
+	Year    []LabelCount `json:"year"`
+	AllTime []LabelCount `json:"all_time"`
 }

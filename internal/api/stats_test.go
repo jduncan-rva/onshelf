@@ -54,12 +54,22 @@ func TestStatsAPIListening(t *testing.T) {
 			Seconds int `json:"listening_seconds"`
 		} `json:"books_by_year"`
 		AvailableYears []string `json:"available_years"`
+		Lengths        struct {
+			Year    []library.LabelCount `json:"year"`
+			AllTime []library.LabelCount `json:"all_time"`
+		} `json:"length_distribution"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
 	if body.Summary.Year != 300 || body.Summary.Total != 300 || len(body.Years) != 1 || body.Years[0].Seconds != 300 {
 		t.Fatalf("stats: %s", rec.Body.String())
+	}
+	// The seeded run has no page count, so each scope has five fixed buckets with the run in unknown.
+	for name, buckets := range map[string][]library.LabelCount{"year": body.Lengths.Year, "all_time": body.Lengths.AllTime} {
+		if len(buckets) != 5 || buckets[0].Label != "under_200" || buckets[4].Label != "unknown" || buckets[4].Count != 1 {
+			t.Fatalf("length_distribution %s: %s", name, rec.Body.String())
+		}
 	}
 	if len(body.AvailableYears) == 0 || !slices.Contains(body.AvailableYears, "2026") || body.AvailableYears[len(body.AvailableYears)-1] != "2026" {
 		t.Fatalf("available years: %s", rec.Body.String())
