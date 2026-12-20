@@ -213,6 +213,7 @@ export interface StatsResponse {
     owned_works: number;
     owned_copies: number;
     owned_unread: number;
+    unowned_tbr: number;
     tbr_count: number;
     reading_count: number;
     read_works: number;
@@ -222,6 +223,11 @@ export interface StatsResponse {
     average_rating?: number;
     total_authors: number;
     total_series: number;
+  };
+  dnf_summary: {
+    year: number;
+    all_time: number;
+    current_works: number;
   };
   books_by_month: { month: string; books: number; pages: number; added: number }[];
   books_by_year: { year: string; books: number; pages: number; listening_seconds: number }[];

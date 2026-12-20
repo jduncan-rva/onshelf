@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api } from '../lib/api';
   import { formatBookCount, formatHours, formatRating, monthShortLabel } from '../lib/format.mjs';
-  import { createLatestRequest, formatRatingRows, labelCountRows, lengthDistributionRows, runLatest, yearComparisonRows, yearOptions } from '../lib/stats.mjs';
+  import { backlogComparison, createLatestRequest, formatRatingRows, labelCountRows, lengthDistributionRows, runLatest, yearComparisonRows, yearOptions } from '../lib/stats.mjs';
   import type { StatsResponse } from '../lib/types';
   import GoalsPanel from './GoalsPanel.svelte';
 
@@ -81,6 +81,9 @@
   );
   let formatRatingRowsView = $derived(
     stats ? formatRatingRows(stats.rating_by_format[ratingScope]) : []
+  );
+  let backlog = $derived(
+    stats ? backlogComparison(stats.summary.owned_unread, stats.summary.unowned_tbr) : null
   );
   let maxRating = $derived(
     stats ? Math.max(1, ...stats.rating_distribution.map((r) => r.count)) : 1
@@ -164,6 +167,101 @@
         </dl>
       </div>
     </section>
+
+    <!-- DNF (Did not finish) summary -->
+    <section class="rounded-2xl border p-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+      <div class="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
+        <div class="max-w-prose">
+          <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Did not finish (DNF)</h2>
+          <p class="mt-1 text-xs" style="color: var(--ink-muted);">
+            Historical counts use logged DNF runs (all time includes undated runs). Current works marked DNF are a separate snapshot and are not added to those totals.
+          </p>
+        </div>
+        <div class="flex flex-wrap items-end gap-x-8 gap-y-4">
+          <dl class="flex flex-wrap gap-x-8 gap-y-3">
+            <div>
+              <dt class="text-xs" style="color: var(--ink-muted);">Logged in {stats.year}</dt>
+              <dd class="font-mono-meta mt-1 text-2xl font-semibold tabular-nums" style="color: var(--ink);">{stats.dnf_summary.year}</dd>
+            </div>
+            <div>
+              <dt class="text-xs" style="color: var(--ink-muted);">Logged all time</dt>
+              <dd class="font-mono-meta mt-1 text-2xl font-semibold tabular-nums" style="color: var(--ink);">{stats.dnf_summary.all_time}</dd>
+            </div>
+          </dl>
+          <dl class="border-t pt-4 sm:border-l sm:border-t-0 sm:pl-8 sm:pt-0" style="border-color: var(--border);">
+            <div>
+              <dt class="text-xs" style="color: var(--ink-muted);">Currently DNF (works)</dt>
+              <dd class="font-mono-meta mt-1 text-2xl font-semibold tabular-nums" style="color: var(--ink);">{stats.dnf_summary.current_works}</dd>
+            </div>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <!-- Unread backlog (present-day snapshot) -->
+    {#if backlog}
+      <section class="rounded-2xl border p-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+        <div class="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
+          <div class="max-w-prose">
+            <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Unread backlog</h2>
+            <p class="mt-1 text-xs" style="color: var(--ink-muted);">
+              Today's counts — not tied to {stats.year}. Ownership history isn't tracked, so this compares works you currently own unread with books marked TBR that you don't own.
+            </p>
+          </div>
+          <dl class="flex flex-wrap gap-x-8 gap-y-3">
+            <div>
+              <dt class="flex items-center gap-1.5 text-xs" style="color: var(--ink-muted);">
+                <span class="inline-block h-2 w-2 rounded-full" style="background-color: var(--pine);" aria-hidden="true"></span>
+                Owned &amp; unread
+              </dt>
+              <dd class="font-mono-meta mt-1 text-2xl font-semibold tabular-nums" style="color: var(--ink);">
+                {backlog.ownedUnread}
+                {#if backlog.total > 0}
+                  <span class="ml-1 text-xs font-normal" style="color: var(--ink-faint);">{backlog.ownedPct}%</span>
+                {/if}
+              </dd>
+            </div>
+            <div>
+              <dt class="flex items-center gap-1.5 text-xs" style="color: var(--ink-muted);">
+                <span class="inline-block h-2 w-2 rounded-full" style="background-color: var(--brass);" aria-hidden="true"></span>
+                Wanted, not owned (TBR)
+              </dt>
+              <dd class="font-mono-meta mt-1 text-2xl font-semibold tabular-nums" style="color: var(--ink);">
+                {backlog.unownedTbr}
+                {#if backlog.total > 0}
+                  <span class="ml-1 text-xs font-normal" style="color: var(--ink-faint);">{backlog.unownedPct}%</span>
+                {/if}
+              </dd>
+            </div>
+          </dl>
+        </div>
+        <div class="mt-4">
+          {#if backlog.total === 0}
+            <p class="text-xs" style="color: var(--ink-faint);">No owned unread books or unowned TBR items right now.</p>
+          {:else}
+            <div
+              class="flex h-2.5 w-full overflow-hidden rounded-full"
+              style="background-color: var(--panel);"
+              role="img"
+              aria-label="Owned & unread {backlog.ownedUnread} ({backlog.ownedPct}%), Wanted, not owned (TBR) {backlog.unownedTbr} ({backlog.unownedPct}%)"
+            >
+              {#if backlog.ownedUnread > 0}
+                <div
+                  class="h-full transition-all duration-200"
+                  style="width: {backlog.ownedPct}%; background-color: var(--pine);"
+                ></div>
+              {/if}
+              {#if backlog.unownedTbr > 0}
+                <div
+                  class="h-full transition-all duration-200"
+                  style="width: {backlog.unownedPct}%; background-color: var(--brass);"
+                ></div>
+              {/if}
+            </div>
+          {/if}
+        </div>
+      </section>
+    {/if}
 
     <!-- Monthly chart -->
     <section class="rounded-2xl border p-6" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">

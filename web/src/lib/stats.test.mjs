@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { yearOptions, yearComparisonRows, createLatestRequest, runLatest, lengthDistributionRows, labelCountRows, formatRatingRows } from './stats.mjs';
+import { backlogComparison, yearOptions, yearComparisonRows, createLatestRequest, runLatest, lengthDistributionRows, labelCountRows, formatRatingRows } from './stats.mjs';
 
 test('yearOptions merges discovered, selected and current years newest first', () => {
   assert.deepEqual(yearOptions(['2019', '2026'], '2031', '2026'), ['2031', '2026', '2019']);
@@ -168,4 +168,57 @@ test('formatRatingRows returns [] for empty or missing input', () => {
   assert.deepEqual(formatRatingRows([]), []);
   assert.deepEqual(formatRatingRows(undefined), []);
   assert.deepEqual(formatRatingRows(null), []);
+});
+
+test('backlogComparison computes counts, total, and integer percentage shares summing to 100', () => {
+  assert.deepEqual(backlogComparison(3, 1), {
+    ownedUnread: 3,
+    unownedTbr: 1,
+    total: 4,
+    ownedPct: 75,
+    unownedPct: 25
+  });
+  const third = backlogComparison(1, 2);
+  assert.deepEqual(third, {
+    ownedUnread: 1,
+    unownedTbr: 2,
+    total: 3,
+    ownedPct: 33,
+    unownedPct: 67
+  });
+  assert.equal(third.ownedPct + third.unownedPct, 100);
+});
+
+test('backlogComparison handles single-sided totals', () => {
+  assert.deepEqual(backlogComparison(4, 0), {
+    ownedUnread: 4,
+    unownedTbr: 0,
+    total: 4,
+    ownedPct: 100,
+    unownedPct: 0
+  });
+  assert.deepEqual(backlogComparison(0, 5), {
+    ownedUnread: 0,
+    unownedTbr: 5,
+    total: 5,
+    ownedPct: 0,
+    unownedPct: 100
+  });
+});
+
+test('backlogComparison returns 0/0 shares with no NaN for zero or invalid totals', () => {
+  assert.deepEqual(backlogComparison(0, 0), {
+    ownedUnread: 0,
+    unownedTbr: 0,
+    total: 0,
+    ownedPct: 0,
+    unownedPct: 0
+  });
+  assert.deepEqual(backlogComparison(-2, Number.NaN), {
+    ownedUnread: 0,
+    unownedTbr: 0,
+    total: 0,
+    ownedPct: 0,
+    unownedPct: 0
+  });
 });

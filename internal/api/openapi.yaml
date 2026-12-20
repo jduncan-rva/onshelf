@@ -495,11 +495,25 @@ paths:
                     type: array
                     items: { type: string, pattern: '^[0-9]{4}$' }
                     description: Unique four-digit years, newest first, from the caller’s read run start/finish dates, book added dates and reading goals, plus the server’s current year and the selected year. Dates count when they are exact years or have a valid month prefix; blank and unrecognizable dates are skipped. Year-only history makes a year discoverable but is not counted in books_by_year, which requires a valid month.
+                  dnf_summary:
+                    type: object
+                    description: The caller's private did-not-finish summary; all fields always present. year and all_time count logged read runs with status dnf, one per attempt (repeats count). year uses the finish month of dated runs in the selected calendar year; all_time includes undated and year-only runs. current_works is a snapshot of works whose current status is dnf, regardless of logged runs, and is not added to the run counts. Status changes alone do not log runs.
+                    required: [year, all_time, current_works]
+                    properties:
+                      year: { type: integer }
+                      all_time: { type: integer }
+                      current_works: { type: integer }
                   summary:
                     type: object
                     properties:
                       listening_seconds_this_year: { type: integer, description: Completed audiobook seconds in the selected calendar year with a valid month. }
                       listening_seconds_total: { type: integer, description: All-time completed audiobook seconds including undated and year-only runs. }
+                      owned_unread:
+                        type: integer
+                        description: Present-day caller-scoped snapshot, independent of year. Distinct works with a household copy whose caller status is none or tbr. Owned tbr works count here, not in unowned_tbr.
+                      unowned_tbr:
+                        type: integer
+                        description: Present-day caller-scoped snapshot, independent of year. The caller's tbr works with no household copy. Disjoint from owned_unread.
                   books_by_year:
                     type: array
                     items:
