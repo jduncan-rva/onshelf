@@ -35,19 +35,24 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 			return nil, err
 		}
 	}
+	var err error
+	resp.Goal, err = s.readingGoal(ctx, userID, resp.Year)
+	if err != nil {
+		return nil, err
+	}
 	return resp, nil
 }
 
 func (s *Store) statsMonthlyFinished(ctx context.Context, userID string, resp *StatsResponse) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT substr(r.finished_at, 1, 7), COUNT(1), SUM(`+statsPages+`) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' AND substr(r.finished_at, 1, 4) = ? AND `+statsDated+` GROUP BY 1`, userID, resp.Year)
+	rows, err := s.db.QueryContext(ctx, `SELECT substr(r.finished_at, 1, 7), COUNT(1), SUM(`+statsPages+`), SUM(CASE WHEN r.format = 'audiobook' THEN COALESCE(r.duration_seconds, (SELECT e.duration_seconds FROM editions e WHERE e.id = r.edition_id), 0) ELSE 0 END) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' AND substr(r.finished_at, 1, 4) = ? AND `+statsDated+` GROUP BY 1`, userID, resp.Year)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var month string
-		var books, pages int
-		if err := rows.Scan(&month, &books, &pages); err != nil {
+		var books, pages, seconds int
+		if err := rows.Scan(&month, &books, &pages, &seconds); err != nil {
 			return err
 		}
 		if n, err := strconv.Atoi(strings.TrimPrefix(month, resp.Year+"-")); err == nil && n >= 1 && n <= 12 && len(month) == 7 {
@@ -55,6 +60,7 @@ func (s *Store) statsMonthlyFinished(ctx context.Context, userID string, resp *S
 			resp.BooksByMonth[n-1].Pages = pages
 			resp.Summary.ReadThisYear += books
 			resp.Summary.PagesThisYear += pages
+			resp.Summary.ListeningSecondsThisYear += seconds
 		}
 	}
 	return rows.Err()
