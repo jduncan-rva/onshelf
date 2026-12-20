@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -34,8 +35,10 @@ func TestResolveUserID(t *testing.T) {
 		}
 	}
 
-	if _, err := resolveUserID(ctx, store, "nobody@example.com"); err == nil || err.Error() != `user "nobody@example.com" not found` {
-		t.Fatalf("unknown email error = %v, want not found", err)
+	for _, email := range []string{"nobody@example.com", ""} {
+		if _, err := resolveUserID(ctx, store, email); err == nil || err.Error() != fmt.Sprintf("user %q not found", email) {
+			t.Fatalf("resolveUserID(%q) error = %v, want not found", email, err)
+		}
 	}
 
 	if err := conn.Close(); err != nil {

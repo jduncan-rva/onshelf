@@ -142,12 +142,18 @@ func runCheck(args []string) {
 	if fs.NArg() == 0 {
 		log.Fatal("usage: onshelf check [--user email] <isbn-or-title>")
 	}
+	userFlagSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "user" {
+			userFlagSet = true
+		}
+	})
 	_, _, authStore, libStore, resolver, closeDB := openStores()
 	defer closeDB()
 
 	ctx := context.Background()
 	userID := ""
-	if *userEmail != "" {
+	if userFlagSet {
 		id, err := resolveUserID(ctx, authStore, *userEmail)
 		if err != nil {
 			log.Fatal(err)
