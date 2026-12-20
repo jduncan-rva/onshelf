@@ -43,6 +43,10 @@ func (s *Store) hydrateCatalogSummary(ctx context.Context, ws *WorkSummary) erro
 	if err != nil {
 		return err
 	}
+	ws.Genres, err = s.loadGenres(ctx, ws.ID)
+	if err != nil {
+		return err
+	}
 	return s.loadPrimaryEdition(ctx, ws)
 }
 
@@ -341,6 +345,11 @@ func listWorksWhere(userID string, f ListFilter) (string, []any) {
 		where = append(where, `EXISTS (SELECT 1 FROM user_books ub, json_each(ub.tags_json) tag
 			WHERE ub.work_id = w.id AND ub.user_id = ? AND lower(trim(tag.value)) = lower(trim(?)))`)
 		args = append(args, userID, strings.TrimSpace(f.Tag))
+	}
+	if genre := strings.TrimSpace(f.Genre); genre != "" {
+		where = append(where, `EXISTS (SELECT 1 FROM json_each(w.genres_json) g
+			WHERE lower(trim(g.value)) = lower(trim(?)))`)
+		args = append(args, genre)
 	}
 	return strings.Join(where, " AND "), args
 }

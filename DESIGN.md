@@ -10,7 +10,7 @@ Single static zero-CGO Go binary (`cmd/onshelf`) backed by embedded SQLite (`mod
 
 ## 2. 4-Layer Data Model
 
-1. **`works`** — Logical book (`title`, `sort_title`, `normalized_key`, `description`, `first_published_year`, `openlibrary_work_key`, `hardcover_book_id`, `cover_path`, `metadata_overrides_json`, `enrichment_status`), linked to `authors` (`work_authors`) and many-to-many `series` (`work_series` with decimal `position REAL` and `position_label TEXT`).
+1. **`works`** — Logical book (`title`, `sort_title`, `normalized_key`, `description`, `first_published_year`, `openlibrary_work_key`, `hardcover_book_id`, `cover_path`, `genres_json`, `metadata_overrides_json`, `enrichment_status`), linked to `authors` (`work_authors`) and many-to-many `series` (`work_series` with decimal `position REAL` and `position_label TEXT`). Catalog `genres_json` is shared across the household and distinct from personal `user_books.tags_json`.
 2. **`editions`** — Specific manifestation (`isbn10`, `isbn13`, `asin`, `format`, `title`, `publisher`, `published_year`, `page_count`, `duration_seconds`, `language`, `cover_path`) with partial unique indexes on non-empty identifiers.
 3. **`copies`** — Household physical inventory (`work_id`, `edition_id`, `format`, `quantity`, `owner_user_id`, `lent_to`, `notes`, `acquired_at`).
 4. **`user_books` + `read_runs`** — Per-user reading state (`status`: `tbr` | `reading` | `read` | `dnf` | `none`, quarter-star `rating` `0.25–5.0`, `review`, `private_notes`, `tags_json`, `date_added`) and separate timestamped `read_runs` (`status`: `reading` | `finished` | `dnf`, `started_at`, `finished_at`, `pages_read`, `duration_seconds`, `source`: `manual` | `storygraph` | `audiobookshelf`, unique `source_key` per user when non-empty).
@@ -30,7 +30,7 @@ Lookup order:
 2. **Google Books** fallback (uses `ONSHELF_GOOGLE_BOOKS_KEY` if set).
 3. **Hardcover catalog** (optional, uses `ONSHELF_HARDCOVER_TOKEN` GraphQL `read:catalog` for series/position/covers when configured).
 
-Cover images download asynchronously into `<data_dir>/covers/<work_id>.<ext>`, validating MIME type (`jpeg`, `png`, `webp`) and capping size at 5 MB. Fields listed in `metadata_overrides_json` are never overwritten by background enrichment.
+Cover images download asynchronously into `<data_dir>/covers/<work_id>.<ext>`, validating MIME type (`jpeg`, `png`, `webp`) and capping size at 5 MB. Fields listed in `metadata_overrides_json` are never overwritten by background enrichment. Enrichment also populates cleaned catalog `genres_json` (Open Library `subjects`, Google Books `categories`, or Hardcover `cached_tags` `Genre`, preferring Hardcover when non-empty) unless `genres` is locked in `metadata_overrides_json`. Existing works are not automatically backfilled; refresh per work via `POST /api/v1/works/{id}/enrich`.
 
 ## 5. Idempotent StoryGraph CSV Import
 
@@ -42,7 +42,7 @@ Served under `/api/v1/` with session cookie or `Authorization: Bearer onshelf_..
 
 - Auth: `GET /auth/status`, `POST /auth/setup`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/sso/start`, `GET /auth/sso/callback`, `GET /auth/me`, `GET/POST /api-keys`, `DELETE /api-keys/{id}`, `GET/POST /users` (admin).
 - Books: `GET /check`, `GET /lookup`, `GET/POST /works`, `GET/PATCH/DELETE /works/{id}`, `POST /works/{id}/enrich`, `POST /works/{id}/copies`, `PATCH/DELETE /copies/{id}`, `PUT /works/{id}/user-state`, `POST /works/{id}/read-runs`, `PATCH/DELETE /read-runs/{id}`.
-- Browse & Data: `GET /authors`, `GET /series`, `GET /series/{id}`, `GET /stats`, `POST /import/storygraph`, `GET /covers/{work_id}`, `GET /health`, `GET /openapi.yaml`.
+- Browse & Data: `GET /authors`, `GET /genres`, `GET /series`, `GET /series/{id}`, `GET /stats`, `POST /import/storygraph`, `GET /covers/{work_id}`, `GET /health`, `GET /openapi.yaml`. (`GET /works` supports `?genre=` for shared catalog genres alongside `?tag=` for private tags.)
 
 ## 7. MCP Server (Streamable HTTP)
 

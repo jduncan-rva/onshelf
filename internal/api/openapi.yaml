@@ -219,14 +219,17 @@ paths:
         All results and totals are scoped to household-owned works and works
         with a personal user_books row (including status none) or read run for
         the caller, including ISBN and text searches. Tag filters match only
-        the caller's tags, ignoring case and surrounding spaces. The total counts
-        all matching works before pagination; sorting applies to the full result.
+        the caller's private tags, ignoring case and surrounding spaces. Genre
+        filters match shared catalog genres on the work, ignoring case and
+        surrounding spaces. The total counts all matching works before
+        pagination; sorting applies to the full result.
       parameters:
         - { name: q, in: query, schema: { type: string } }
         - { name: filter, in: query, schema: { type: string, enum: [all, owned, owned_unread, tbr, reading, read, dnf] } }
         - { name: author_id, in: query, schema: { type: string } }
         - { name: series_id, in: query, schema: { type: string } }
         - { name: tag, in: query, schema: { type: string } }
+        - { name: genre, in: query, schema: { type: string }, description: Shared catalog genre (distinct from private tags) }
         - { name: sort, in: query, schema: { type: string, enum: [updated, title, author, rating, finished, year] } }
         - { name: limit, in: query, schema: { type: integer, default: 200, maximum: 500 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
@@ -245,6 +248,33 @@ paths:
         "404": { description: Work missing or not visible to caller }
     patch:
       summary: Update work metadata (marks edited fields as manual overrides)
+      description: >-
+        Updates shared catalog fields on a work and locks edited fields against
+        future enrichment. `genres` is shared catalog data, distinct from each
+        user's private `user_books.tags`; supplying `genres` (including `[]`)
+        normalizes the list and adds `genres` to `metadata_overrides`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string }
+                authors: { type: array, items: { type: string } }
+                set_authors: { type: boolean }
+                description: { type: string }
+                first_published_year: { type: integer }
+                series_name: { type: string }
+                series_position: { type: number }
+                clear_series: { type: boolean }
+                page_count: { type: integer }
+                isbn: { type: string }
+                format: { type: string }
+                genres:
+                  type: array
+                  items: { type: string }
+                  description: Shared catalog genres (trimmed, deduped case-insensitively, max 40 chars each, max 10). Providing this field (including `[]`) locks `genres` against enrichment.
       responses:
         "200": { description: Updated work detail }
     delete:
@@ -295,6 +325,30 @@ paths:
       summary: List authors and counts for caller-visible works
       responses:
         "200": { description: Author list }
+  /genres:
+    get:
+      summary: List shared catalog genres and counts for caller-visible works
+      description: >-
+        Returns household-shared catalog genres (distinct from personal private
+        tags) across works visible to the caller, ordered by descending count
+        then ascending label.
+      responses:
+        "200":
+          description: Genre counts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [genres]
+                properties:
+                  genres:
+                    type: array
+                    items:
+                      type: object
+                      required: [label, count]
+                      properties:
+                        label: { type: string }
+                        count: { type: integer }
   /series:
     get:
       summary: List series with caller-visible works and gap positions

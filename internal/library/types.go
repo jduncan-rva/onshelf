@@ -19,6 +19,7 @@ type WorkSummary struct {
 	UserStatus         string      `json:"user_status"`
 	UserRating         *float64    `json:"user_rating,omitempty"`
 	Tags               []string    `json:"tags"`
+	Genres             []string    `json:"genres"`
 	PrimaryISBN        string      `json:"primary_isbn,omitempty"`
 	PageCount          *int        `json:"page_count,omitempty"`
 	LastFinishedAt     string      `json:"last_finished_at,omitempty"`
@@ -131,6 +132,7 @@ type CandidateBook struct {
 	CoverURL           string   `json:"cover_url,omitempty"`
 	SeriesName         string   `json:"series_name,omitempty"`
 	SeriesPosition     *float64 `json:"series_position,omitempty"`
+	Genres             []string `json:"genres,omitempty"`
 	Source             string   `json:"source,omitempty"`
 }
 
@@ -176,6 +178,7 @@ type ListFilter struct {
 	AuthorID string
 	SeriesID string
 	Tag      string
+	Genre    string
 	Sort     string // updated, title, author, rating, finished, added
 	Limit    int
 	Offset   int
