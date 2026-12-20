@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api } from '../lib/api';
-  import { formatBookCount, formatHours, monthShortLabel } from '../lib/format.mjs';
-  import { labelCountRows, lengthDistributionRows, yearComparisonRows } from '../lib/stats.mjs';
+  import { formatBookCount, formatHours, formatRating, monthShortLabel } from '../lib/format.mjs';
+  import { formatRatingRows, labelCountRows, lengthDistributionRows, yearComparisonRows } from '../lib/stats.mjs';
   import type { StatsResponse } from '../lib/types';
   import GoalsPanel from './GoalsPanel.svelte';
 
@@ -17,6 +17,7 @@
   let yearMetric = $state<'books' | 'pages' | 'hours'>('books');
   let lengthScope = $state<'year' | 'all_time'>('year');
   let labelScope = $state<'year' | 'all_time'>('year');
+  let ratingScope = $state<'year' | 'all_time'>('year');
 
   async function load() {
     stats = await api<StatsResponse>(`/api/v1/stats?year=${encodeURIComponent(year)}`);
@@ -58,6 +59,9 @@
           { title: 'Your tags', noun: 'tags', rows: labelCountRows(stats.tag_breakdown[labelScope]) }
         ]
       : []
+  );
+  let formatRatingRowsView = $derived(
+    stats ? formatRatingRows(stats.rating_by_format[ratingScope]) : []
   );
   let yearOptions = $derived(stats?.available_years ?? [year]);
   let maxRating = $derived(
@@ -253,6 +257,46 @@
           </div>
         {/each}
       </div>
+    </section>
+
+    <!-- Ratings by format (rated works with a finished read in the format; ratings are private to you) -->
+    <section class="rounded-2xl border p-5" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+      <div class="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <div class="max-w-prose">
+          <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Ratings by format</h2>
+          <p class="mt-1 text-xs" style="color: var(--ink-muted);">
+            Average rating per format. Uses each book's current rating, private to you.
+          </p>
+        </div>
+        <div class="flex rounded-lg border p-0.5" style="border-color: var(--border); background-color: var(--panel);">
+          {#each [['year', stats.year], ['all_time', 'All time']] as [key, label]}
+            <button
+              type="button"
+              onclick={() => { ratingScope = key as 'year' | 'all_time'; }}
+              class="rounded-md px-2.5 py-1 text-xs font-medium"
+              style={ratingScope === key ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
+            >{label}</button>
+          {/each}
+        </div>
+      </div>
+      {#if formatRatingRowsView.length === 0}
+        <p class="text-xs" style="color: var(--ink-faint);">No rated finished reads {ratingScope === 'year' ? `in ${stats.year}` : 'yet'}.</p>
+      {:else}
+        <div class="space-y-2">
+          {#each formatRatingRowsView as row}
+            <div class="font-mono-meta grid grid-cols-[7.5rem_1fr_auto] items-center gap-3 text-xs">
+              <span class="truncate capitalize" title={row.label} style="color: var(--ink-muted);">{row.label}</span>
+              <div class="h-2.5 rounded-full" style="background-color: var(--panel);">
+                <div
+                  class="h-full rounded-full transition-all duration-200"
+                  style="width: {row.pct}%; background-color: var(--brass);"
+                ></div>
+              </div>
+              <span class="text-right tabular-nums whitespace-nowrap" style="color: var(--ink);">★ {formatRating(row.average)} · {formatBookCount(row.count)}</span>
+            </div>
+          {/each}
+        </div>
+      {/if}
     </section>
 
     <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">

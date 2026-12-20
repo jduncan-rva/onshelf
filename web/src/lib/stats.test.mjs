@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { yearComparisonRows, lengthDistributionRows, labelCountRows } from './stats.mjs';
+import { yearComparisonRows, lengthDistributionRows, labelCountRows, formatRatingRows } from './stats.mjs';
 
 const byYear = [
   { year: '2023', books: 4, pages: 1200, listening_seconds: 36000 },
@@ -115,4 +115,30 @@ test('labelCountRows returns [] for empty or missing input', () => {
   assert.deepEqual(labelCountRows([]), []);
   assert.deepEqual(labelCountRows(undefined), []);
   assert.deepEqual(labelCountRows(null), []);
+});
+
+test('formatRatingRows keeps API order and carries average and count', () => {
+  const rows = formatRatingRows([
+    { label: 'ebook', average: 4.5, count: 3 },
+    { label: 'paperback', average: 3.25, count: 1 }
+  ]);
+  assert.deepEqual(rows, [
+    { label: 'ebook', average: 4.5, count: 3, pct: 90 },
+    { label: 'paperback', average: 3.25, count: 1, pct: 65 }
+  ]);
+});
+
+test('formatRatingRows scales 5.0 to 100 and clamps out-of-range averages', () => {
+  const rows = formatRatingRows([
+    { label: 'audiobook', average: 5, count: 2 },
+    { label: 'hardcover', average: 5.4, count: 1 },
+    { label: 'unknown', average: -1, count: 1 }
+  ]);
+  assert.deepEqual(rows.map((r) => r.pct), [100, 100, 0]);
+});
+
+test('formatRatingRows returns [] for empty or missing input', () => {
+  assert.deepEqual(formatRatingRows([]), []);
+  assert.deepEqual(formatRatingRows(undefined), []);
+  assert.deepEqual(formatRatingRows(null), []);
 });

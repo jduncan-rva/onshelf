@@ -191,6 +191,17 @@ export interface ScopedLabelCounts {
   all_time: LabelCount[];
 }
 
+export interface FormatRating {
+  label: string;
+  average: number;
+  count: number;
+}
+
+export interface ScopedFormatRatings {
+  year: FormatRating[];
+  all_time: FormatRating[];
+}
+
 export interface StatsResponse {
   year: string;
   available_years: string[];
@@ -219,6 +230,7 @@ export interface StatsResponse {
   tag_breakdown: ScopedLabelCounts;
   format_breakdown: { label: string; count: number }[];
   rating_distribution: { label: string; count: number }[];
+  rating_by_format: ScopedFormatRatings;
   recent_runs: {
     run_id: string;
     work_id: string;
