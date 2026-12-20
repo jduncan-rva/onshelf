@@ -246,6 +246,7 @@ paths:
       summary: Delete a work and its cached cover
       responses:
         "204": { description: Deleted }
+        "409": { description: Another household member has reading state or read runs on this work; nothing deleted }
   /works/{id}/enrich:
     post:
       summary: Queue a work for upstream metadata and cover enrichment

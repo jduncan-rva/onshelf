@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -178,5 +179,76 @@ func TestWorkLevelCheckSeriesGapsAndStats(t *testing.T) {
 	after, err := store.GetWork(ctx, user.ID, w1.ID)
 	if err != nil || after.Description != "My custom synopsis" {
 		t.Fatalf("manual override was clobbered: got %q (err=%v)", after.Description, err)
+	}
+}
+
+func TestDeleteWorkGuardsOtherUsersHistory(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx := context.Background()
+	as := auth.NewStore(conn)
+	alice, err := as.SetupAdmin(ctx, "alice@example.test", "Alice", "password123")
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	bob, err := as.CreateUser(ctx, "bob@example.test", "Bob", "password123", "member")
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	store := NewStore(conn, filepath.Join(dir, "covers"))
+	mk := func(title string) string {
+		t.Helper()
+		w, err := store.CreateWork(ctx, alice.ID, CreateWorkInput{Title: title, Authors: []string{"A"}, Owned: true})
+		if err != nil {
+			t.Fatalf("create %s: %v", title, err)
+		}
+		return w.ID
+	}
+	count := func(id string) int {
+		t.Helper()
+		var n int
+		if err := conn.QueryRowContext(ctx, `SELECT COUNT(1) FROM works WHERE id = ?`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// Sole user deletes.
+	solo := mk("Solo")
+	if err := store.DeleteWork(ctx, alice.ID, solo); err != nil || count(solo) != 0 {
+		t.Fatalf("sole delete err=%v count=%d", err, count(solo))
+	}
+
+	// Stateless placeholder row for another user does not block.
+	ph := mk("Placeholder")
+	if _, err := conn.ExecContext(ctx, `INSERT INTO user_books (user_id, work_id, updated_at) VALUES (?, ?, 0)`, bob.ID, ph); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteWork(ctx, alice.ID, ph); err != nil || count(ph) != 0 {
+		t.Fatalf("placeholder delete err=%v count=%d", err, count(ph))
+	}
+
+	// Other user's personal state blocks; data intact.
+	st := mk("Stateful")
+	status := "read"
+	if _, err := store.UpsertUserState(ctx, bob.ID, st, UserStateInput{Status: &status}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteWork(ctx, alice.ID, st); !errors.Is(err, ErrConflict) || count(st) != 1 {
+		t.Fatalf("state delete err=%v count=%d", err, count(st))
+	}
+
+	// Other user's read run alone blocks.
+	rr := mk("RunOnly")
+	if _, err := conn.ExecContext(ctx, `INSERT INTO read_runs (id, user_id, work_id, status, created_at) VALUES ('rr1', ?, ?, 'finished', 0)`, bob.ID, rr); err != nil {
+		t.Fatalf("insert run: %v", err)
+	}
+	if err := store.DeleteWork(ctx, alice.ID, rr); !errors.Is(err, ErrConflict) || count(rr) != 1 {
+		t.Fatalf("run delete err=%v count=%d", err, count(rr))
 	}
 }
