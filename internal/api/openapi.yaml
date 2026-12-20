@@ -858,11 +858,6 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
-        "503":
-          description: Audiobookshelf connector unavailable
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /audiobookshelf/test:
     post:
       summary: Verify saved Audiobookshelf credentials against GET /api/me without importing (no request body)

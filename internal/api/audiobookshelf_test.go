@@ -125,54 +125,6 @@ func createUserAndToken(t *testing.T, authStore *auth.Store, email, name, role s
 	return u, tok
 }
 
-func TestAudiobookshelfNilService(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-
-	authStore := auth.NewStore(conn)
-	libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
-	_, token := createUserAndToken(t, authStore, "alice@example.test", "Alice", "admin", true)
-
-	h := &apiTestHarness{t: t, srv: NewServer(Config{
-		Auth:     authStore,
-		Library:  libStore,
-		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
-	})}
-
-	if r := h.doJSON("GET", "/api/v1/audiobookshelf", nil, ""); r.Code != http.StatusUnauthorized {
-		t.Fatalf("unauth GET = %d, want 401", r.Code)
-	}
-	getRec := h.doJSON("GET", "/api/v1/audiobookshelf", nil, token)
-	if getRec.Code != http.StatusOK {
-		t.Fatalf("nil service GET = %d: %s", getRec.Code, getRec.Body.String())
-	}
-	var st audiobookshelf.Status
-	if err := json.Unmarshal(getRec.Body.Bytes(), &st); err != nil {
-		t.Fatalf("decode status: %v", err)
-	}
-	if st.Linked || st.ServerURL != "" || st.AllowedServerURLs == nil || len(st.AllowedServerURLs) != 0 || st.LastSyncAt != nil || st.LastError != "" {
-		t.Fatalf("unexpected nil-service status: %+v", st)
-	}
-	for _, act := range []struct {
-		method, path string
-		body         any
-	}{
-		{"PUT", "/api/v1/audiobookshelf", map[string]string{"server_url": "https://abs.example.test", "token": "tok"}},
-		{"POST", "/api/v1/audiobookshelf/test", nil},
-		{"POST", "/api/v1/audiobookshelf/sync", nil},
-		{"DELETE", "/api/v1/audiobookshelf", nil},
-	} {
-		if r := h.doJSON(act.method, act.path, act.body, token); r.Code != http.StatusServiceUnavailable {
-			t.Fatalf("nil service %s %s = %d, want 503", act.method, act.path, r.Code)
-		}
-	}
-}
-
 func TestAudiobookshelfDisabledAllowlist(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -185,27 +137,74 @@ func TestAudiobookshelfDisabledAllowlist(t *testing.T) {
 	authStore := auth.NewStore(conn)
 	libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
 	_, token := createUserAndToken(t, authStore, "alice@example.test", "Alice", "admin", true)
+	mock := startMockAPIABS(t)
 
-	svc, err := audiobookshelf.NewService(audiobookshelf.Config{
+	// Link credentials while the allowlist still permits the mock server.
+	enabled, err := audiobookshelf.NewService(audiobookshelf.Config{
+		DB: conn, Library: libStore, DataDir: dir, AllowedURLsEnv: mock.srv.URL + "/",
+	})
+	if err != nil {
+		t.Fatalf("new enabled service: %v", err)
+	}
+	t.Cleanup(enabled.Stop)
+	linkH := &apiTestHarness{t: t, srv: NewServer(Config{
+		Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: enabled,
+	})}
+	if r := linkH.doJSON("PUT", "/api/v1/audiobookshelf", map[string]string{
+		"server_url": mock.srv.URL + "/", "token": testAliceSecret,
+	}, token); r.Code != http.StatusOK {
+		t.Fatalf("link PUT = %d: %s", r.Code, r.Body.String())
+	}
+
+	// Same database, allowlist cleared.
+	disabled, err := audiobookshelf.NewService(audiobookshelf.Config{
 		DB: conn, Library: libStore, DataDir: dir, AllowedURLsEnv: "",
 	})
 	if err != nil {
 		t.Fatalf("new disabled service: %v", err)
 	}
-	t.Cleanup(svc.Stop)
-
+	t.Cleanup(disabled.Stop)
 	h := &apiTestHarness{t: t, srv: NewServer(Config{
-		Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: svc,
+		Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: disabled,
 	})}
 
-	if r := h.doJSON("GET", "/api/v1/audiobookshelf", nil, token); r.Code != http.StatusOK {
-		t.Fatalf("disabled GET = %d", r.Code)
+	if r := h.doJSON("GET", "/api/v1/audiobookshelf", nil, ""); r.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth GET = %d, want 401", r.Code)
 	}
-	if r := h.doJSON("PUT", "/api/v1/audiobookshelf", map[string]string{"server_url": "https://abs.example.test", "token": ""}, token); r.Code != http.StatusBadRequest {
+	getRec := h.doJSON("GET", "/api/v1/audiobookshelf", nil, token)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("disabled GET = %d: %s", getRec.Code, getRec.Body.String())
+	}
+	h.assertNoLeak(getRec)
+	var st audiobookshelf.Status
+	if err := json.Unmarshal(getRec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if !st.Linked || st.AllowedServerURLs == nil || len(st.AllowedServerURLs) != 0 {
+		t.Fatalf("disabled GET status = %+v, want linked with empty non-nil allowed_server_urls", st)
+	}
+
+	if r := h.doJSON("PUT", "/api/v1/audiobookshelf", map[string]string{"server_url": mock.srv.URL, "token": ""}, token); r.Code != http.StatusBadRequest {
 		t.Fatalf("empty token PUT = %d, want 400", r.Code)
 	}
-	if r := h.doJSON("PUT", "/api/v1/audiobookshelf", map[string]string{"server_url": "https://abs.example.test", "token": "tok"}, token); r.Code != http.StatusServiceUnavailable {
+	if r := h.doJSON("PUT", "/api/v1/audiobookshelf", map[string]string{"server_url": mock.srv.URL, "token": "tok"}, token); r.Code != http.StatusServiceUnavailable {
 		t.Fatalf("disabled PUT = %d, want 503", r.Code)
+	}
+	if r := h.doJSON("POST", "/api/v1/audiobookshelf/test", nil, token); r.Code != http.StatusServiceUnavailable {
+		t.Fatalf("disabled POST /test = %d, want 503", r.Code)
+	}
+	if r := h.doJSON("POST", "/api/v1/audiobookshelf/sync", nil, token); r.Code != http.StatusServiceUnavailable {
+		t.Fatalf("disabled POST /sync = %d, want 503", r.Code)
+	}
+
+	if r := h.doJSON("DELETE", "/api/v1/audiobookshelf", nil, token); r.Code != http.StatusNoContent {
+		t.Fatalf("disabled DELETE = %d, want 204: %s", r.Code, r.Body.String())
+	}
+	afterDelete := h.doJSON("GET", "/api/v1/audiobookshelf", nil, token)
+	var afterSt audiobookshelf.Status
+	_ = json.Unmarshal(afterDelete.Body.Bytes(), &afterSt)
+	if afterDelete.Code != http.StatusOK || afterSt.Linked {
+		t.Fatalf("GET after disabled DELETE = %d %+v, want 200 unlinked", afterDelete.Code, afterSt)
 	}
 }
 
