@@ -58,6 +58,8 @@ func TestStatsAPIListening(t *testing.T) {
 			Year    []library.LabelCount `json:"year"`
 			AllTime []library.LabelCount `json:"all_time"`
 		} `json:"length_distribution"`
+		Genres map[string][]library.LabelCount `json:"genre_breakdown"`
+		Tags   map[string][]library.LabelCount `json:"tag_breakdown"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
@@ -69,6 +71,13 @@ func TestStatsAPIListening(t *testing.T) {
 	for name, buckets := range map[string][]library.LabelCount{"year": body.Lengths.Year, "all_time": body.Lengths.AllTime} {
 		if len(buckets) != 5 || buckets[0].Label != "under_200" || buckets[4].Label != "unknown" || buckets[4].Count != 1 {
 			t.Fatalf("length_distribution %s: %s", name, rec.Body.String())
+		}
+	}
+	for name, scoped := range map[string]map[string][]library.LabelCount{"genre_breakdown": body.Genres, "tag_breakdown": body.Tags} {
+		for _, scope := range []string{"year", "all_time"} {
+			if scoped[scope] == nil {
+				t.Fatalf("%s.%s missing or null: %s", name, scope, rec.Body.String())
+			}
 		}
 	}
 	if len(body.AvailableYears) == 0 || !slices.Contains(body.AvailableYears, "2026") || body.AvailableYears[len(body.AvailableYears)-1] != "2026" {

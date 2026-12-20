@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -276,4 +277,105 @@ func TestStatsLengthDistribution(t *testing.T) {
 	check("year", stats.LengthDistribution.Year, []int{1, 2, 1, 1, 2})
 	// All-time adds the 2025 run, undated and year-only runs; other users and unfinished runs never count.
 	check("all_time", stats.LengthDistribution.AllTime, []int{3, 2, 1, 2, 2})
+}
+
+func TestStatsGenreTagBreakdown(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "stats.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	users := auth.NewStore(conn)
+	user, err := users.SetupAdmin(ctx, "one@example.test", "One", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := users.CreateUser(ctx, "two@example.test", "Two", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := users.CreateUser(ctx, "three@example.test", "Three", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(conn, filepath.Join(dir, "covers"))
+	mk := func(title string, genres, tags, otherTags []string) string {
+		w, err := store.CreateWork(ctx, user.ID, CreateWorkInput{Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.UpdateWork(ctx, user.ID, w.ID, UpdateWorkInput{Genres: &genres}); err != nil {
+			t.Fatal(err)
+		}
+		for uid, tg := range map[string][]string{user.ID: tags, other.ID: otherTags} {
+			if _, err := store.UpsertUserState(ctx, uid, w.ID, UserStateInput{Tags: tg}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return w.ID
+	}
+	a := mk("A", []string{"Fantasy", "Adventure"}, []string{"Comfort", "Favorite"}, []string{"other-secret"})
+	b := mk("B", []string{"fantasy"}, []string{"comfort"}, []string{"other-secret"})
+	c := mk("C", []string{"Mystery"}, nil, []string{"other-secret"})
+	run := func(uid, work, status, date string) {
+		t.Helper()
+		if _, err := store.AddReadRun(ctx, uid, work, ReadRunInput{Status: status, FinishedAt: date}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(user.ID, a, "finished", "2026-01-01")
+	run(user.ID, a, "finished", "2026-02-01") // reread counts per run
+	run(user.ID, b, "finished", "2025-05-01")
+	run(user.ID, b, "finished", "") // undated: all-time only
+	run(user.ID, c, "finished", "2026-03-01")
+	run(user.ID, a, "reading", "")
+	run(other.ID, a, "finished", "2026-01-01")
+	run(other.ID, c, "finished", "2026-01-01")
+
+	assertCounts := func(name string, got []LabelCount, want ...LabelCount) {
+		t.Helper()
+		if want == nil {
+			want = []LabelCount{}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: got %+v want %+v", name, got, want)
+		}
+	}
+	stats, err := store.Stats(ctx, user.ID, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCounts("genre year", stats.GenreBreakdown.Year, LabelCount{"Adventure", 2}, LabelCount{"Fantasy", 2}, LabelCount{"Mystery", 1})
+	assertCounts("genre all", stats.GenreBreakdown.AllTime, LabelCount{"Fantasy", 4}, LabelCount{"Adventure", 2}, LabelCount{"Mystery", 1})
+	assertCounts("tag year", stats.TagBreakdown.Year, LabelCount{"Comfort", 2}, LabelCount{"Favorite", 2})
+	assertCounts("tag all", stats.TagBreakdown.AllTime, LabelCount{"Comfort", 4}, LabelCount{"Favorite", 2})
+
+	// Tags are attributed from the caller's current tags, including for historical runs.
+	if _, err := store.UpsertUserState(ctx, user.ID, c, UserStateInput{Tags: []string{"Late"}}); err != nil {
+		t.Fatal(err)
+	}
+	stats, err = store.Stats(ctx, user.ID, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCounts("tag year after", stats.TagBreakdown.Year, LabelCount{"Comfort", 2}, LabelCount{"Favorite", 2}, LabelCount{"Late", 1})
+
+	otherStats, err := store.Stats(ctx, other.ID, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCounts("other tags", otherStats.TagBreakdown.AllTime, LabelCount{"other-secret", 2})
+
+	none, err := store.Stats(ctx, empty.ID, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string][]LabelCount{"gy": none.GenreBreakdown.Year, "ga": none.GenreBreakdown.AllTime, "ty": none.TagBreakdown.Year, "ta": none.TagBreakdown.AllTime} {
+		if got == nil || len(got) != 0 {
+			t.Fatalf("%s: want empty non-nil, got %#v", name, got)
+		}
+	}
 }
