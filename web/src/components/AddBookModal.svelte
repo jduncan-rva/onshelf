@@ -32,6 +32,7 @@
   let ownedTouched = $state(false);
   let dialog = $state<HTMLElement | null>(null);
   let trigger: HTMLElement | null = null;
+  let lookupVersion = 0;
   $effect(() => {
     if (open) {
       trigger = document.activeElement as HTMLElement;
@@ -40,13 +41,14 @@
     }
   });
   function reset() {
+    lookupVersion++; looking = false;
     title = ''; authors = ''; isbn = ''; format = 'hardcover'; seriesName = ''; seriesPos = '';
     owned = true; ownedTouched = false; status = 'tbr'; pageCount = ''; error = ''; candidates = []; selected = null;
   }
   function close() { if (!busy) onClose(); }
   function selectCandidate(c: CandidateBook) {
     selected = c; title = c.title || title; authors = c.authors?.join(', ') || '';
-    isbn = c.isbn13 || c.isbn10 || isbn; pageCount = c.page_count ? String(c.page_count) : '';
+    isbn = c.isbn13 || c.isbn10 || ''; pageCount = c.page_count ? String(c.page_count) : '';
     seriesName = c.series_name || ''; seriesPos = c.series_position !== undefined ? String(c.series_position) : '';
     if (c.format && ['hardcover', 'paperback', 'ebook', 'audiobook'].includes(c.format)) {
       format = c.format; owned = defaultOwnedForFormat(format, owned, ownedTouched);
@@ -59,25 +61,28 @@
   async function lookup() {
     const q = isbn.trim() || title.trim();
     if (!q) return;
+    const version = ++lookupVersion;
     looking = true;
     error = '';
     try {
       const res = await api<{ candidates: CandidateBook[]; enrichment_enabled?: boolean; error?: string }>(`/api/v1/lookup?q=${encodeURIComponent(q)}`);
+      if (version !== lookupVersion) return;
       candidates = res.candidates || []; selected = null;
       if (res.error) error = res.error;
       else if (res.enrichment_enabled === false) error = 'Catalog lookup is disabled — you can still save manually.';
       else if (!candidates.length) error = 'No catalog match found — you can still save manually.';
       if (candidates.length === 1) selectCandidate(candidates[0]);
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Lookup failed';
+      if (version === lookupVersion) error = err instanceof Error ? err.message : 'Lookup failed';
     } finally {
-      looking = false;
+      if (version === lookupVersion) looking = false;
     }
   }
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
     if (!title.trim()) return;
+    lookupVersion++; looking = false;
     busy = true;
     error = '';
     try {
@@ -153,7 +158,7 @@
         </div>
 
         <div class="grid grid-cols-3 gap-3">
-          <div><label for="add-format">Format</label><select id="add-format" bind:value={format} onchange={() => owned = defaultOwnedForFormat(format, owned, ownedTouched)} class="input-field px-3 py-2 text-sm">
+          <div><label for="add-format">Format</label><select id="add-format" bind:value={format} onchange={(e) => owned = defaultOwnedForFormat(e.currentTarget.value, owned, ownedTouched)} class="input-field px-3 py-2 text-sm">
             <option value="hardcover">Hardcover</option>
             <option value="paperback">Paperback</option>
             <option value="ebook">Ebook</option>

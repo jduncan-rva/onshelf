@@ -25,6 +25,7 @@
   let matches = $state<WorkSummary[]>([]);
   let history = $state<{ id: string; title: string; authors: string; format: string; outcome: string }[]>([]);
   let checking = $state(false);
+  let matchVersion = 0;
   let result = $state<CheckResult | null>(null);
   let error = $state('');
   let local = $state.raw<{ match: OfflineMatch; syncedAt: number; reason: string } | null>(null);
@@ -34,8 +35,10 @@
   });
 
   function checkLocally(q: string, reason: string) {
-    if (!snapshot) return false;
+    matchVersion++;
+    matches = [];
     result = null;
+    if (!snapshot) return false;
     local = { match: searchSnapshot(snapshot, q), syncedAt: snapshot.synced_at, reason };
     return true;
   }
@@ -96,7 +99,7 @@
         const c = result.candidate;
         item = await api<WorkDetail>('/api/v1/works', {
           method: 'POST',
-          body: JSON.stringify(buildCreateWorkPayload({ title: c?.title || result.query, authors: c?.authors || [], isbn: c?.isbn13 || c?.isbn10 || result.query, format: ingestFormat, owned, status }, c))
+          body: JSON.stringify(buildCreateWorkPayload({ title: c?.title || result.query, authors: c?.authors || [], isbn: c?.isbn13 || c?.isbn10 || result.query, format: mode === 'ingest' ? ingestFormat : (c?.format || 'paperback'), owned, status }, c))
         });
         feedback.success(owned ? 'Added to shelf' : `Added to ${statusLabel(status)}`);
       }
@@ -109,18 +112,24 @@
   }
 
   async function selectMatch(match: WorkSummary) {
+    if (cachedOnly || local) return;
+    const version = ++matchVersion;
     error = '';
     try {
       const q = match.primary_isbn || `${match.title} ${match.authors.map(a => a.name).join(' ')}`;
       const checked = await api<CheckResult>(`/api/v1/check?q=${encodeURIComponent(q)}`);
+      if (version !== matchVersion) return;
       if (checked.work?.id === match.id) { result = checked; return; }
       const work = await api<WorkDetail>(`/api/v1/works/${match.id}`);
+      if (version !== matchVersion) return;
       result = { query: q, matched_by: 'selection', work, ...computeWorkVerdict(work) };
     } catch (err) {
+      if (version !== matchVersion) return;
       try {
         const work = await api<WorkDetail>(`/api/v1/works/${match.id}`);
+        if (version !== matchVersion) return;
         result = { query: match.title, matched_by: 'selection', work, ...computeWorkVerdict(work) };
-      } catch (fallback) { error = fallback instanceof Error ? fallback.message : 'Could not load match'; }
+      } catch (fallback) { if (version === matchVersion) error = fallback instanceof Error ? fallback.message : 'Could not load match'; }
     }
   }
 
@@ -237,7 +246,7 @@
     <OfflineVerdict match={local.match} syncedAt={local.syncedAt} reason={local.reason} />
   {/if}
 
-  {#if matches.length > 1}
+  {#if !cachedOnly && !local && matches.length > 1}
     <div><h2 class="text-sm font-semibold">Matching works</h2><div class="divide-y" style="border-color: var(--border);">{#each matches as match}<button type="button" class="block w-full py-3 text-left font-serif-editorial" aria-pressed={result?.work?.id === match.id} onclick={() => void selectMatch(match)}>{match.title} · {match.authors.map(a => a.name).join(', ')}</button>{/each}</div></div>
   {/if}
   {#if result?.lookup_error}<p role="alert" class="text-sm" style="color: var(--danger);">Catalog lookup warning: {result.lookup_error}</p>{/if}
