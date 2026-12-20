@@ -26,7 +26,3 @@ Canonical specs: [`BRAND.md`](BRAND.md), [`UX.md`](UX.md), [`DESIGN.md`](DESIGN.
 - **Contract & doc parity:** Keep REST routes, `internal/api/openapi.yaml`, MCP tools, CLI behavior, and canonical docs aligned in the same change.
 - **Go test parallelism & fixtures:** Place `t.Parallel()` at the entry of isolated top-level `Test*` functions. Give each test its own `t.TempDir()`, file-backed SQLite (never `db.Open(":memory:")`), and clean `t.Cleanup` teardown order. Do not parallelize tests mutating process-global state.
 - **Embedded assets invariant:** Keep `web/dist/.keep` tracked in git so `go build` / `go test` compile `web/embed.go` without running Vite first.
-
-## Verification Gate
-
-Run `make test` before committing (`gofmt` check, `go vet ./...`, `go test -timeout 15m ./...`, `web` unit tests, `web` production build, and `web/dist/.keep` check).
