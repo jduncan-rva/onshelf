@@ -192,7 +192,6 @@ paths:
         - { name: filter, in: query, schema: { type: string, enum: [all, owned, owned_unread, tbr, reading, read, dnf] } }
         - { name: author_id, in: query, schema: { type: string } }
         - { name: series_id, in: query, schema: { type: string } }
-        - { name: shelf, in: query, schema: { type: string } }
         - { name: sort, in: query, schema: { type: string, enum: [updated, title, author, rating, finished, year] } }
       responses:
         "200": { description: Paginated work summaries }

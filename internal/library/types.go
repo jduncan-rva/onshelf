@@ -16,7 +16,6 @@ type WorkSummary struct {
 	Series             []SeriesRef `json:"series"`
 	OwnedCopies        int         `json:"owned_copies"`
 	Owned              bool        `json:"owned"`
-	ShelfLocations     []string    `json:"shelf_locations"`
 	UserStatus         string      `json:"user_status"`
 	UserRating         *float64    `json:"user_rating,omitempty"`
 	Tags               []string    `json:"tags"`
@@ -67,19 +66,18 @@ type Edition struct {
 }
 
 type Copy struct {
-	ID            string `json:"id"`
-	WorkID        string `json:"work_id"`
-	EditionID     string `json:"edition_id,omitempty"`
-	Format        string `json:"format"`
-	Quantity      int    `json:"quantity"`
-	ShelfLocation string `json:"shelf_location"`
-	OwnerUserID   string `json:"owner_user_id,omitempty"`
-	LentTo        string `json:"lent_to"`
-	Notes         string `json:"notes"`
-	AcquiredAt    string `json:"acquired_at"`
-	Source        string `json:"source"`
-	CreatedAt     int64  `json:"created_at"`
-	UpdatedAt     int64  `json:"updated_at"`
+	ID          string `json:"id"`
+	WorkID      string `json:"work_id"`
+	EditionID   string `json:"edition_id,omitempty"`
+	Format      string `json:"format"`
+	Quantity    int    `json:"quantity"`
+	OwnerUserID string `json:"owner_user_id,omitempty"`
+	LentTo      string `json:"lent_to"`
+	Notes       string `json:"notes"`
+	AcquiredAt  string `json:"acquired_at"`
+	Source      string `json:"source"`
+	CreatedAt   int64  `json:"created_at"`
+	UpdatedAt   int64  `json:"updated_at"`
 }
 
 type UserBook struct {
@@ -173,15 +171,14 @@ type SeriesDetail struct {
 }
 
 type ListFilter struct {
-	Query         string
-	Filter        string // all, owned, owned_unread, tbr, reading, read, dnf
-	AuthorID      string
-	SeriesID      string
-	ShelfLocation string
-	Tag           string
-	Sort          string // updated, title, author, rating, finished, added
-	Limit         int
-	Offset        int
+	Query    string
+	Filter   string // all, owned, owned_unread, tbr, reading, read, dnf
+	AuthorID string
+	SeriesID string
+	Tag      string
+	Sort     string // updated, title, author, rating, finished, added
+	Limit    int
+	Offset   int
 }
 
 type StatsSummary struct {

@@ -23,7 +23,7 @@ type mcpFixture struct {
 	adminCookie *http.Cookie
 	adminKey    string
 	memberKey   string
-	workA       string // owned (Study), admin tbr
+	workA       string // owned, admin tbr
 	workB       string // not owned
 }
 
@@ -65,7 +65,7 @@ func newMCPFixture(t *testing.T) *mcpFixture {
 
 	f.workA = f.createWork(map[string]any{
 		"title": "The Left Hand of Darkness", "authors": []string{"Ursula K. Le Guin"},
-		"isbn": "9780441478125", "format": "paperback", "owned": true, "shelf_location": "Study", "status": "tbr",
+		"isbn": "9780441478125", "format": "paperback", "owned": true, "status": "tbr",
 	})
 	f.workB = f.createWork(map[string]any{"title": "Kindred", "authors": []string{"Octavia E. Butler"}})
 	return f
@@ -246,6 +246,13 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 		if tl.InputSchema.Type != "object" || tl.Description == "" {
 			t.Fatalf("tool %s: schema type %q, description %q", tl.Name, tl.InputSchema.Type, tl.Description)
 		}
+		if tl.Name == "search_library" || tl.Name == "mark_copy_owned" {
+			for prop := range tl.InputSchema.Properties {
+				if strings.Contains(prop, "shelf") {
+					t.Fatalf("%s schema unexpectedly exposes %q property: %+v", tl.Name, prop, tl.InputSchema.Properties)
+				}
+			}
+		}
 		names = append(names, tl.Name)
 	}
 	slices.Sort(names)
@@ -256,7 +263,7 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 
 	var chk library.CheckResult
 	f.ok(key, "check_book", map[string]any{"q": "978-0-441-47812-5"}, &chk)
-	if chk.Verdict != "owned_unread" || chk.MatchedBy != "isbn13" || chk.Work == nil || chk.Work.ID != f.workA {
+	if chk.Verdict != "owned_unread" || chk.Headline != "Owned · Unread (on your TBR)" || chk.MatchedBy != "isbn13" || chk.Work == nil || chk.Work.ID != f.workA {
 		t.Fatalf("check by isbn = %+v", chk)
 	}
 	chk = library.CheckResult{}
@@ -281,7 +288,7 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 	if s.Total != 1 || len(s.Works) != 1 || s.Works[0].ID != f.workB || s.Works[0].UserStatus != "dnf" {
 		t.Fatalf("search dnf = %+v", s)
 	}
-	f.ok(key, "search_library", map[string]any{"q": "darkness", "filter": "owned_unread", "shelf": "Study"}, &s)
+	f.ok(key, "search_library", map[string]any{"q": "darkness", "filter": "owned_unread"}, &s)
 	if s.Total != 1 || s.Works[0].ID != f.workA {
 		t.Fatalf("search owned_unread = %+v", s)
 	}
@@ -291,11 +298,11 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 	}
 
 	var c library.Copy
-	f.ok(key, "mark_copy_owned", map[string]any{"work_id": f.workB, "format": "hardcover", "shelf_location": "Hall", "quantity": 2}, &c)
+	f.ok(key, "mark_copy_owned", map[string]any{"work_id": f.workB, "format": "hardcover", "quantity": 2}, &c)
 	if c.WorkID != f.workB || c.Format != "hardcover" || c.Quantity != 2 {
 		t.Fatalf("copy = %+v", c)
 	}
-	if w := f.restWork(key, f.workB); !w.Owned || len(w.Copies) != 1 || w.Copies[0].ShelfLocation != "Hall" {
+	if w := f.restWork(key, f.workB); !w.Owned || len(w.Copies) != 1 || w.Copies[0].Format != "hardcover" || w.Copies[0].Quantity != 2 {
 		t.Fatalf("REST work after copy = %+v", w.Copies)
 	}
 
@@ -353,7 +360,7 @@ func TestMCPHouseholdPrivacy(t *testing.T) {
 	}
 	var detail library.WorkDetail
 	_ = json.Unmarshal(tr.StructuredContent, &detail)
-	if len(detail.Copies) != 1 || detail.Copies[0].ShelfLocation != "Study" || detail.UserBook.Review != "sam review" {
+	if len(detail.Copies) != 1 || detail.Copies[0].Format != "paperback" || detail.Copies[0].Quantity != 1 || detail.UserBook.Review != "sam review" {
 		t.Fatalf("member get_work copies=%+v user_book=%+v", detail.Copies, detail.UserBook)
 	}
 

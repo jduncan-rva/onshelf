@@ -73,26 +73,15 @@ func (s *Store) hydrateSummary(ctx context.Context, userID string, ws *WorkSumma
 	}
 
 	// Copies summary (household)
-	ws.ShelfLocations = make([]string, 0)
-	locSet := make(map[string]struct{})
-	if rows, err := s.db.QueryContext(ctx, `SELECT quantity, shelf_location FROM copies WHERE work_id = ?`, ws.ID); err == nil {
+	if rows, err := s.db.QueryContext(ctx, `SELECT quantity FROM copies WHERE work_id = ?`, ws.ID); err == nil {
 		for rows.Next() {
 			var q int
-			var loc string
-			if rows.Scan(&q, &loc) == nil {
+			if rows.Scan(&q) == nil {
 				ws.OwnedCopies += q
-				loc = strings.TrimSpace(loc)
-				if loc != "" {
-					if _, ok := locSet[loc]; !ok {
-						locSet[loc] = struct{}{}
-						ws.ShelfLocations = append(ws.ShelfLocations, loc)
-					}
-				}
 			}
 		}
 		rows.Close()
 	}
-	sort.Strings(ws.ShelfLocations)
 	ws.Owned = ws.OwnedCopies > 0
 
 	// User state
@@ -189,13 +178,13 @@ func (s *Store) GetWork(ctx context.Context, userID, workID string) (*WorkDetail
 	// Copies
 	d.Copies = make([]Copy, 0)
 	if rows, err := s.db.QueryContext(ctx, `
-		SELECT id, work_id, edition_id, format, quantity, shelf_location, owner_user_id, lent_to, notes, acquired_at, source, created_at, updated_at
+		SELECT id, work_id, edition_id, format, quantity, owner_user_id, lent_to, notes, acquired_at, source, created_at, updated_at
 		FROM copies WHERE work_id = ? ORDER BY created_at ASC
 	`, workID); err == nil {
 		for rows.Next() {
 			var c Copy
 			var edNull, ownerNull sql.NullString
-			if rows.Scan(&c.ID, &c.WorkID, &edNull, &c.Format, &c.Quantity, &c.ShelfLocation, &ownerNull, &c.LentTo, &c.Notes, &c.AcquiredAt, &c.Source, &c.CreatedAt, &c.UpdatedAt) == nil {
+			if rows.Scan(&c.ID, &c.WorkID, &edNull, &c.Format, &c.Quantity, &ownerNull, &c.LentTo, &c.Notes, &c.AcquiredAt, &c.Source, &c.CreatedAt, &c.UpdatedAt) == nil {
 				if edNull.Valid {
 					c.EditionID = edNull.String
 				}
@@ -327,10 +316,6 @@ func (s *Store) ListWorks(ctx context.Context, userID string, f ListFilter) ([]W
 		where = append(where, `EXISTS (SELECT 1 FROM work_series ws WHERE ws.work_id = w.id AND ws.series_id = ?)`)
 		args = append(args, f.SeriesID)
 	}
-	if f.ShelfLocation != "" {
-		where = append(where, `EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id AND LOWER(c.shelf_location) = LOWER(?))`)
-		args = append(args, strings.TrimSpace(f.ShelfLocation))
-	}
 
 	whereSQL := strings.Join(where, " AND ")
 
@@ -447,42 +432,22 @@ func (s *Store) ListWorks(ctx context.Context, userID string, f ListFilter) ([]W
 	return out, total, nil
 }
 
-func (s *Store) ListShelfLocations(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT shelf_location FROM copies WHERE TRIM(shelf_location) != '' ORDER BY shelf_location COLLATE NOCASE ASC`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]string, 0)
-	for rows.Next() {
-		var loc string
-		if rows.Scan(&loc) == nil {
-			out = append(out, loc)
-		}
-	}
-	return out, rows.Err()
-}
-
 func (s *Store) computeVerdict(w *WorkDetail) (verdict, headline string) {
 	if w == nil {
 		return "not_in_library", "Not in your library"
 	}
-	locText := ""
-	if len(w.ShelfLocations) > 0 {
-		locText = " · " + strings.Join(w.ShelfLocations, ", ")
-	}
 	if w.Owned {
 		switch w.UserStatus {
 		case "reading":
-			return "owned_reading", "Owned" + locText + " · Currently reading"
+			return "owned_reading", "Owned · Currently reading"
 		case "read":
-			return "owned_read", "Owned" + locText + " · Already read"
+			return "owned_read", "Owned · Already read"
 		case "dnf":
-			return "owned_unread", "Owned" + locText + " · Marked DNF"
+			return "owned_unread", "Owned · Marked DNF"
 		case "tbr":
-			return "owned_unread", "Owned" + locText + " · Unread (on your TBR)"
+			return "owned_unread", "Owned · Unread (on your TBR)"
 		default:
-			return "owned_unread", "Owned" + locText + " · Unread"
+			return "owned_unread", "Owned · Unread"
 		}
 	}
 	switch w.UserStatus {

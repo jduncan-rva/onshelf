@@ -60,7 +60,6 @@ type CreateWorkInput struct {
 	Language           string   `json:"language"`
 	CoverSourceURL     string   `json:"cover_source_url"`
 	Owned              bool     `json:"owned"`
-	ShelfLocation      string   `json:"shelf_location"`
 	Status             string   `json:"status"`
 	Rating             *float64 `json:"rating"`
 	Tags               []string `json:"tags"`
@@ -82,14 +81,13 @@ type UpdateWorkInput struct {
 }
 
 type CopyInput struct {
-	EditionID     string `json:"edition_id"`
-	Format        string `json:"format"`
-	Quantity      int    `json:"quantity"`
-	ShelfLocation string `json:"shelf_location"`
-	LentTo        string `json:"lent_to"`
-	Notes         string `json:"notes"`
-	AcquiredAt    string `json:"acquired_at"`
-	Source        string `json:"source"`
+	EditionID  string `json:"edition_id"`
+	Format     string `json:"format"`
+	Quantity   int    `json:"quantity"`
+	LentTo     string `json:"lent_to"`
+	Notes      string `json:"notes"`
+	AcquiredAt string `json:"acquired_at"`
+	Source     string `json:"source"`
 }
 
 type UserStateInput struct {
@@ -365,9 +363,9 @@ func (s *Store) CreateWork(ctx context.Context, userID string, in CreateWorkInpu
 			edNull = sql.NullString{String: editionID, Valid: true}
 		}
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO copies (id, work_id, edition_id, format, quantity, shelf_location, owner_user_id, source, created_at, updated_at)
-			VALUES (?, ?, ?, ?, 1, ?, ?, 'manual', ?, ?)
-		`, db.NewID(), workID, edNull, copyFormat, strings.TrimSpace(in.ShelfLocation), userID, now, now)
+			INSERT INTO copies (id, work_id, edition_id, format, quantity, owner_user_id, source, created_at, updated_at)
+			VALUES (?, ?, ?, ?, 1, ?, 'manual', ?, ?)
+		`, db.NewID(), workID, edNull, copyFormat, userID, now, now)
 		if err != nil {
 			return nil, fmt.Errorf("insert copy: %w", err)
 		}
@@ -606,24 +604,23 @@ func (s *Store) AddCopy(ctx context.Context, userID, workID string, in CopyInput
 		edNull = sql.NullString{String: strings.TrimSpace(in.EditionID), Valid: true}
 	}
 	c := &Copy{
-		ID:            db.NewID(),
-		WorkID:        workID,
-		EditionID:     strings.TrimSpace(in.EditionID),
-		Format:        format,
-		Quantity:      qty,
-		ShelfLocation: strings.TrimSpace(in.ShelfLocation),
-		OwnerUserID:   userID,
-		LentTo:        strings.TrimSpace(in.LentTo),
-		Notes:         strings.TrimSpace(in.Notes),
-		AcquiredAt:    strings.TrimSpace(in.AcquiredAt),
-		Source:        source,
-		CreatedAt:     now,
-		UpdatedAt:     now,
+		ID:          db.NewID(),
+		WorkID:      workID,
+		EditionID:   strings.TrimSpace(in.EditionID),
+		Format:      format,
+		Quantity:    qty,
+		OwnerUserID: userID,
+		LentTo:      strings.TrimSpace(in.LentTo),
+		Notes:       strings.TrimSpace(in.Notes),
+		AcquiredAt:  strings.TrimSpace(in.AcquiredAt),
+		Source:      source,
+		CreatedAt:   now,
+		UpdatedAt:   now,
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO copies (id, work_id, edition_id, format, quantity, shelf_location, owner_user_id, lent_to, notes, acquired_at, source, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, c.ID, c.WorkID, edNull, c.Format, c.Quantity, c.ShelfLocation, c.OwnerUserID, c.LentTo, c.Notes, c.AcquiredAt, c.Source, now, now)
+		INSERT INTO copies (id, work_id, edition_id, format, quantity, owner_user_id, lent_to, notes, acquired_at, source, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, c.ID, c.WorkID, edNull, c.Format, c.Quantity, c.OwnerUserID, c.LentTo, c.Notes, c.AcquiredAt, c.Source, now, now)
 	if err != nil {
 		return nil, err
 	}
@@ -634,9 +631,9 @@ func (s *Store) UpdateCopy(ctx context.Context, copyID string, in CopyInput) (*C
 	var c Copy
 	var edNull, ownerNull sql.NullString
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, work_id, edition_id, format, quantity, shelf_location, owner_user_id, lent_to, notes, acquired_at, source, created_at, updated_at
+		SELECT id, work_id, edition_id, format, quantity, owner_user_id, lent_to, notes, acquired_at, source, created_at, updated_at
 		FROM copies WHERE id = ?
-	`, copyID).Scan(&c.ID, &c.WorkID, &edNull, &c.Format, &c.Quantity, &c.ShelfLocation, &ownerNull, &c.LentTo, &c.Notes, &c.AcquiredAt, &c.Source, &c.CreatedAt, &c.UpdatedAt)
+	`, copyID).Scan(&c.ID, &c.WorkID, &edNull, &c.Format, &c.Quantity, &ownerNull, &c.LentTo, &c.Notes, &c.AcquiredAt, &c.Source, &c.CreatedAt, &c.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -649,7 +646,6 @@ func (s *Store) UpdateCopy(ctx context.Context, copyID string, in CopyInput) (*C
 	if in.Quantity > 0 {
 		c.Quantity = in.Quantity
 	}
-	c.ShelfLocation = strings.TrimSpace(in.ShelfLocation)
 	c.LentTo = strings.TrimSpace(in.LentTo)
 	c.Notes = strings.TrimSpace(in.Notes)
 	c.AcquiredAt = strings.TrimSpace(in.AcquiredAt)
@@ -661,9 +657,9 @@ func (s *Store) UpdateCopy(ctx context.Context, copyID string, in CopyInput) (*C
 		c.EditionID = edNull.String
 	}
 	_, err = s.db.ExecContext(ctx, `
-		UPDATE copies SET format = ?, quantity = ?, shelf_location = ?, lent_to = ?, notes = ?, acquired_at = ?, updated_at = ?
+		UPDATE copies SET format = ?, quantity = ?, lent_to = ?, notes = ?, acquired_at = ?, updated_at = ?
 		WHERE id = ?
-	`, c.Format, c.Quantity, c.ShelfLocation, c.LentTo, c.Notes, c.AcquiredAt, c.UpdatedAt, c.ID)
+	`, c.Format, c.Quantity, c.LentTo, c.Notes, c.AcquiredAt, c.UpdatedAt, c.ID)
 	if err != nil {
 		return nil, err
 	}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
@@ -82,13 +83,12 @@ func TestAPIRoundTrip(t *testing.T) {
 
 	// Create book and check via Bearer API key.
 	createRec := do("POST", "/api/v1/works", map[string]any{
-		"title":          "The Left Hand of Darkness",
-		"authors":        []string{"Ursula K. Le Guin"},
-		"isbn":           "9780441478125",
-		"format":         "paperback",
-		"owned":          true,
-		"shelf_location": "Study",
-		"status":         "tbr",
+		"title":   "The Left Hand of Darkness",
+		"authors": []string{"Ursula K. Le Guin"},
+		"isbn":    "9780441478125",
+		"format":  "paperback",
+		"owned":   true,
+		"status":  "tbr",
 	}, keyResp.Token)
 	if createRec.Code != http.StatusCreated {
 		t.Fatalf("create work = %d: %s", createRec.Code, createRec.Body.String())
@@ -100,7 +100,13 @@ func TestAPIRoundTrip(t *testing.T) {
 	}
 	var chk library.CheckResult
 	_ = json.Unmarshal(checkRec.Body.Bytes(), &chk)
-	if chk.Verdict != "owned_unread" {
-		t.Fatalf("expected owned_unread, got %+v", chk)
+	if chk.Verdict != "owned_unread" || chk.Headline != "Owned · Unread (on your TBR)" {
+		t.Fatalf("expected owned_unread with TBR headline, got %+v", chk)
+	}
+	if chk.Work == nil || len(chk.Work.Copies) != 1 || chk.Work.Copies[0].Format != "paperback" || chk.Work.Copies[0].Quantity != 1 {
+		t.Fatalf("unexpected copies on check result: %+v", chk.Work)
+	}
+	if strings.Contains(checkRec.Body.String(), `"shelf`) {
+		t.Fatalf("unexpected shelf field in check JSON: %s", checkRec.Body.String())
 	}
 }
