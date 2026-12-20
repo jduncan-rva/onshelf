@@ -49,6 +49,46 @@ components:
           type: string
           minLength: 1
           description: Audiobookshelf personal API token (encrypted at rest, never echoed)
+    OfflineWork:
+      type: object
+      required: [id, title, authors, series, owned_copies, user_status, isbn10s, isbn13s, verdict, headline]
+      additionalProperties: false
+      properties:
+        id: { type: string }
+        title: { type: string }
+        authors:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              role: { type: string }
+        series:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              position: { type: number }
+              position_label: { type: string }
+        owned_copies: { type: integer, minimum: 0 }
+        user_status:
+          type: string
+          enum: [none, tbr, reading, read, dnf]
+        isbn10s:
+          type: array
+          items: { type: string }
+        isbn13s:
+          type: array
+          items: { type: string }
+        verdict:
+          type: string
+          enum: [owned_unread, owned_reading, owned_read, not_owned_tbr, not_owned_read, not_in_library]
+        headline: { type: string }
     ErrorResponse:
       type: object
       required: [error]
@@ -164,6 +204,48 @@ paths:
       summary: Create a household user (admin only)
       responses:
         "201": { description: User created }
+  /offline-snapshot:
+    get:
+      summary: Synchronize the browser's read-only bookstore cache
+      description: >-
+        Cookie-session bootstrap, not a Bearer API key or MCP operation.
+        Returns every work visible to the current user (household copies,
+        their user-book rows or read runs), all known edition ISBNs, and
+        their work-level verdict. No upstream lookup, other members' state,
+        or detailed personal data. A cached result may be stale; absence
+        cannot establish that an unknown edition is not owned.
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: Complete snapshot
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user_id, session_expires_at, synced_at, works]
+                additionalProperties: false
+                properties:
+                  user_id: { type: string }
+                  session_expires_at:
+                    type: integer
+                    format: int64
+                    description: Actual server session expiry in Unix milliseconds
+                  synced_at:
+                    type: integer
+                    format: int64
+                    description: Snapshot completion time in Unix milliseconds
+                  works:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/OfflineWork'
+        "401":
+          description: Absent, invalid, or expired cookie session
+        "500":
+          description: Snapshot unavailable; no partial result
   /check:
     get:
       summary: Bookstore verdict by ISBN or title/author
