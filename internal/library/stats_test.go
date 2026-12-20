@@ -2,9 +2,11 @@ package library
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -147,5 +149,86 @@ func TestStatsListeningDurations(t *testing.T) {
 	}
 	if stats.Summary.ListeningSecondsThisYear != 350 || stats.Summary.ListeningSecondsTotal != 410 || len(stats.BooksByYear) != 2 || stats.BooksByYear[0].ListeningSeconds != 10 || stats.BooksByYear[1].ListeningSeconds != 350 {
 		t.Fatalf("listening: %+v years=%+v", stats.Summary, stats.BooksByYear)
+	}
+}
+
+func TestStatsAvailableYears(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "years.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx := context.Background()
+	users := auth.NewStore(conn)
+	user, err := users.SetupAdmin(ctx, "one@example.test", "One", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := users.CreateUser(ctx, "two@example.test", "Two", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(conn, filepath.Join(dir, "covers"))
+	store.now = func() time.Time { return time.Date(2027, 5, 1, 0, 0, 0, 0, time.UTC) }
+	work, err := store.CreateWork(ctx, user.ID, CreateWorkInput{Title: "Book"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	years := func(selected string) []string {
+		t.Helper()
+		resp, err := store.Stats(ctx, user.ID, selected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.AvailableYears
+	}
+	check := func(got []string, want ...string) {
+		t.Helper()
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("years = %v, want %v", got, want)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE user_books SET date_added = '' WHERE user_id = ?`, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(years(""), "2027")
+	check(years("2024"), "2027", "2024")
+
+	run := func(uid, status, started, finished string) {
+		t.Helper()
+		if _, err := conn.ExecContext(ctx, `INSERT INTO read_runs(id,user_id,work_id,format,status,started_at,finished_at,created_at) VALUES (?,?,?,'paper',?,?,?,0)`, db.NewID(), uid, work.ID, status, started, finished); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(user.ID, "finished", "2019-04-02", "2021")
+	run(user.ID, "reading", "2030-13-01", "garbage")
+	run(user.ID, "dnf", "", "1999-12")
+	run(other.ID, "finished", "2001-01-01", "2002-02-02")
+	if _, err := conn.ExecContext(ctx, `INSERT INTO reading_goals(user_id, year, books, updated_at) VALUES (?, '2031', 5, 0), (?, '2003', 5, 0)`, user.ID, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE user_books SET date_added = '2015-06-07' WHERE user_id = ?`, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(years(""), "2031", "2027", "2021", "2019", "2015", "1999")
+	resp, err := store.Stats(ctx, user.ID, "2021")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.BooksByYear) != 0 {
+		t.Fatalf("year-only run must not be counted: %+v", resp.BooksByYear)
+	}
+
+	if err := store.DeleteReadingGoal(ctx, user.ID, "2031"); err != nil {
+		t.Fatal(err)
+	}
+	check(years(""), "2027", "2021", "2019", "2015", "1999")
+
+	for _, bad := range []string{"26", "abcd", "2026-01"} {
+		if _, err := store.Stats(ctx, user.ID, bad); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("year %q: err = %v", bad, err)
+		}
 	}
 }

@@ -239,6 +239,7 @@ type RecentRun struct {
 type StatsResponse struct {
 	Goal               *ReadingGoal  `json:"goal,omitempty"`
 	Year               string        `json:"year"`
+	AvailableYears     []string      `json:"available_years"`
 	Summary            StatsSummary  `json:"summary"`
 	BooksByMonth       []MonthBucket `json:"books_by_month"`
 	BooksByYear        []YearBucket  `json:"books_by_year"`

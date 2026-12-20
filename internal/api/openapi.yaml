@@ -399,7 +399,7 @@ paths:
       summary: Time-series reading statistics and visible catalog totals for the caller
       description: The caller’s private goal for the selected year is included as goal when set. Listening totals are completed audiobook media durations, not measured playback time.
       parameters:
-        - { name: year, in: query, schema: { type: string } }
+        - { name: year, in: query, schema: { type: string, pattern: '^[0-9]{4}$' }, description: Four-digit year; defaults to the current year when blank. }
       responses:
         "200":
           description: Stats payload
@@ -409,6 +409,10 @@ paths:
                 type: object
                 properties:
                   year: { type: string }
+                  available_years:
+                    type: array
+                    items: { type: string, pattern: '^[0-9]{4}$' }
+                    description: Unique four-digit years, newest first, from the caller’s read run start/finish dates, book added dates and reading goals, plus the server’s current year and the selected year. Dates count when they are exact years or have a valid month prefix; blank and unrecognizable dates are skipped. Year-only history makes a year discoverable but is not counted in books_by_year, which requires a valid month.
                   summary:
                     type: object
                     properties:
@@ -428,6 +432,7 @@ paths:
                   rating_distribution: { type: array, items: { type: object } }
                   recent_runs: { type: array, items: { type: object } }
                   goal: { $ref: "#/components/schemas/ReadingGoal" }
+        "400": { description: Invalid year }
         "401": { description: Authentication required }
   /goals/{year}:
     parameters:
