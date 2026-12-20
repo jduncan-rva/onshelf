@@ -3,10 +3,13 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
@@ -462,5 +465,238 @@ func TestAPIPersonalResourceOwnership(t *testing.T) {
 	res, body = f.send("GET", "/api/v1/auth/me", actor{key: created.Token}, nil)
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("admin key no longer authenticates = %d: %s", res.StatusCode, body)
+	}
+}
+
+func sessionCookieValue(cookies []*http.Cookie) string {
+	for _, c := range cookies {
+		if c.Name == auth.SessionCookieName && c.Value != "" {
+			return c.Value
+		}
+	}
+	return ""
+}
+
+type setupOutcome struct {
+	code   int
+	cookie string
+	body   string
+}
+
+func runConcurrentAPISetup(t *testing.T, sameEmail bool) {
+	t.Helper()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	hs := httptest.NewServer(NewServer(Config{
+		Auth:     auth.NewStore(conn),
+		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
+		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
+	}))
+	t.Cleanup(hs.Close)
+
+	const workers = 8
+	outcomes := make([]setupOutcome, workers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range workers {
+		email := fmt.Sprintf("admin%d@example.test", i)
+		if sameEmail {
+			email = "admin@example.test"
+		}
+		wg.Add(1)
+		go func(idx int, addr string) {
+			defer wg.Done()
+			outcomes[idx] = postSetup(hs.URL, addr, start)
+		}(i, email)
+	}
+	close(start)
+	wg.Wait()
+
+	assertSingleSetup(t, outcomes, workers)
+	var userCount, sessionCount int
+	if err := conn.QueryRow(`SELECT COUNT(1) FROM users`).Scan(&userCount); err != nil {
+		t.Fatalf("count users: %v", err)
+	}
+	if err := conn.QueryRow(`SELECT COUNT(1) FROM sessions`).Scan(&sessionCount); err != nil {
+		t.Fatalf("count sessions: %v", err)
+	}
+	if userCount != 1 || sessionCount != 1 {
+		t.Fatalf("users=%d sessions=%d, want 1 and 1", userCount, sessionCount)
+	}
+}
+
+func postSetup(baseURL, email string, start <-chan struct{}) setupOutcome {
+	payload, _ := json.Marshal(map[string]string{
+		"email": email, "display_name": "Admin", "password": "password123",
+	})
+	<-start
+	res, err := http.Post(baseURL+"/api/v1/auth/setup", "application/json", bytes.NewReader(payload))
+	if err != nil {
+		return setupOutcome{body: err.Error()}
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return setupOutcome{
+		code:   res.StatusCode,
+		cookie: sessionCookieValue(res.Cookies()),
+		body:   string(b),
+	}
+}
+
+func assertSingleSetup(t *testing.T, outcomes []setupOutcome, workers int) {
+	t.Helper()
+	var created, conflicts int
+	for _, o := range outcomes {
+		switch o.code {
+		case http.StatusCreated:
+			created++
+			if o.cookie == "" {
+				t.Fatalf("201 response missing session cookie: %s", o.body)
+			}
+		case http.StatusConflict:
+			conflicts++
+			if o.cookie != "" {
+				t.Fatalf("409 response unexpectedly issued session cookie: %s", o.body)
+			}
+		default:
+			t.Fatalf("unexpected setup status %d: %s", o.code, o.body)
+		}
+	}
+	if created != 1 || conflicts != workers-1 {
+		t.Fatalf("created=%d conflicts=%d, want 1 and %d", created, conflicts, workers-1)
+	}
+}
+
+func TestAPISetupConcurrent(t *testing.T) {
+	t.Parallel()
+	t.Run("distinct_emails", func(t *testing.T) {
+		t.Parallel()
+		runConcurrentAPISetup(t, false)
+	})
+	t.Run("identical_emails", func(t *testing.T) {
+		t.Parallel()
+		runConcurrentAPISetup(t, true)
+	})
+}
+
+func (f *mcpFixture) getWithAuth(path string, cookie *http.Cookie, authHdr string) (*http.Response, []byte) {
+	f.t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, f.url+path, nil)
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	if authHdr != "" {
+		req.Header.Set("Authorization", authHdr)
+	}
+	return f.do(req)
+}
+
+func (f *mcpFixture) createRevokedAdminKey() string {
+	f.t.Helper()
+	res, body := f.rest("POST", "/api/v1/api-keys", f.adminCookie, map[string]string{"name": "revoked"})
+	if res.StatusCode != http.StatusCreated {
+		f.t.Fatalf("create revoked key = %d: %s", res.StatusCode, body)
+	}
+	var created struct {
+		APIKey struct {
+			ID string `json:"id"`
+		} `json:"api_key"`
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(body, &created)
+	if res, body = f.rest("DELETE", "/api/v1/api-keys/"+created.APIKey.ID, f.adminCookie, nil); res.StatusCode != http.StatusNoContent {
+		f.t.Fatalf("revoke key = %d: %s", res.StatusCode, body)
+	}
+	return created.Token
+}
+
+func TestAPIAuthPrecedence(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	memberCookie := f.memberCookie()
+	revokedToken := f.createRevokedAdminKey()
+
+	overrideCases := []struct {
+		name        string
+		cookie      *http.Cookie
+		authHdr     string
+		wantEmail   string
+		usersStatus int
+	}{
+		{"admin_cookie_member_bearer", f.adminCookie, "Bearer " + f.memberKey, "sam@example.test", http.StatusForbidden},
+		{"admin_cookie_member_lower_bearer", f.adminCookie, "bearer " + f.memberKey, "sam@example.test", http.StatusForbidden},
+		{"member_cookie_admin_bearer", memberCookie, "Bearer " + f.adminKey, "jamie@example.test", http.StatusOK},
+		{"member_cookie_admin_lower_bearer", memberCookie, "bearer " + f.adminKey, "jamie@example.test", http.StatusOK},
+		{"admin_cookie_whitespace_fallback", f.adminCookie, "   \t  ", "jamie@example.test", http.StatusOK},
+	}
+	for _, tc := range overrideCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertAuthOverride(f, tc.cookie, tc.authHdr, tc.wantEmail, tc.usersStatus)
+		})
+	}
+	assertAuthStatus(f, f.adminCookie, "   \t  ", true, "jamie@example.test")
+
+	rejectCases := []struct {
+		name    string
+		authHdr string
+	}{
+		{"invalid_bearer", "Bearer onshelf_invalid"},
+		{"revoked_bearer", "Bearer " + revokedToken},
+		{"empty_bearer", "Bearer   "},
+		{"basic_scheme", "Basic dXNlcjpwYXNz"},
+	}
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertAuthFailClosed(f, f.adminCookie, tc.authHdr)
+		})
+	}
+}
+
+func assertAuthOverride(f *mcpFixture, cookie *http.Cookie, authHdr, wantEmail string, usersStatus int) {
+	f.t.Helper()
+	r, b := f.getWithAuth("/api/v1/auth/me", cookie, authHdr)
+	var me auth.User
+	if err := json.Unmarshal(b, &me); err != nil || r.StatusCode != http.StatusOK || me.Email != wantEmail {
+		f.t.Fatalf("GET /auth/me = %d %s (err=%v), want %s", r.StatusCode, b, err, wantEmail)
+	}
+	r, b = f.getWithAuth("/api/v1/users", cookie, authHdr)
+	if r.StatusCode != usersStatus {
+		f.t.Fatalf("GET /users = %d %s, want %d", r.StatusCode, b, usersStatus)
+	}
+}
+
+func assertAuthFailClosed(f *mcpFixture, cookie *http.Cookie, authHdr string) {
+	f.t.Helper()
+	for _, path := range []string{"/api/v1/auth/me", "/api/v1/users"} {
+		r, b := f.getWithAuth(path, cookie, authHdr)
+		if r.StatusCode != http.StatusUnauthorized {
+			f.t.Fatalf("GET %s = %d %s, want 401", path, r.StatusCode, b)
+		}
+	}
+	assertAuthStatus(f, cookie, authHdr, false, "")
+}
+
+func assertAuthStatus(f *mcpFixture, cookie *http.Cookie, authHdr string, wantAuth bool, wantEmail string) {
+	f.t.Helper()
+	r, b := f.getWithAuth("/api/v1/auth/status", cookie, authHdr)
+	var st struct {
+		Authenticated bool       `json:"authenticated"`
+		User          *auth.User `json:"user"`
+	}
+	if err := json.Unmarshal(b, &st); err != nil || r.StatusCode != http.StatusOK {
+		f.t.Fatalf("GET /auth/status = %d %s (err=%v)", r.StatusCode, b, err)
+	}
+	if st.Authenticated != wantAuth {
+		f.t.Fatalf("GET /auth/status authenticated=%v, want %v: %s", st.Authenticated, wantAuth, b)
+	}
+	if wantEmail == "" && st.User != nil {
+		f.t.Fatalf("GET /auth/status user=%+v, want nil", st.User)
+	}
+	if wantEmail != "" && (st.User == nil || st.User.Email != wantEmail) {
+		f.t.Fatalf("GET /auth/status user=%+v, want %s", st.User, wantEmail)
 	}
 }
