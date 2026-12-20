@@ -125,7 +125,7 @@ trap cleanup_remote EXIT
 PREV_IMG="$(sudo podman inspect --format '{{.Image}}' onshelf 2>/dev/null || true)"
 PREV_LATEST_IMG="$(sudo podman image inspect --format '{{.Id}}' "$LATEST" 2>/dev/null || true)"
 PREV_COMMIT=""
-if resp="$(curl -fsS -m 5 http://127.0.0.1:8085/api/v1/health 2>/dev/null)"; then
+if resp="$(curl -fsS -m 5 http://127.0.0.1:8089/api/v1/health 2>/dev/null)"; then
   prev_status="$(printf '%s' "$resp" | jq -r '.status // empty' 2>/dev/null || true)"
   if [ "$prev_status" = "ok" ]; then
     PREV_COMMIT="$(printf '%s' "$resp" | jq -r '.version.commit // empty' 2>/dev/null || true)"
@@ -148,7 +148,7 @@ wait_for_health() {
   deadline=$((SECONDS + 30))
   while [ "$SECONDS" -lt "$deadline" ]; do
     left=$((deadline - SECONDS))
-    if resp="$(curl -fsS -m "$((left < 5 ? left : 5))" http://127.0.0.1:8085/api/v1/health 2>/dev/null)"; then
+    if resp="$(curl -fsS -m "$((left < 5 ? left : 5))" http://127.0.0.1:8089/api/v1/health 2>/dev/null)"; then
       status="$(printf '%s' "$resp" | jq -r '.status // empty' 2>/dev/null || true)"
       commit="$(printf '%s' "$resp" | jq -r '.version.commit // empty' 2>/dev/null || true)"
       if [ "$status" = "ok" ]; then

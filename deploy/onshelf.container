@@ -1,5 +1,5 @@
 # OnShelf as a rootful Podman Quadlet on apps.
-# Rootful + Network=host serves :8085 directly behind Caddy.
+# Rootful + Network=host serves :8089 directly behind Caddy.
 #
 # Install on apps:
 #   sudo mkdir -p /home/jduncan/onshelf-data
@@ -23,11 +23,11 @@ StopTimeout=60
 Volume=/home/jduncan/onshelf-data:/data
 
 Environment=ONSHELF_DATA_DIR=/data
-Environment=ONSHELF_ADDR=:8085
+Environment=ONSHELF_ADDR=:8089
 Environment=ONSHELF_COOKIE_SECURE=1
 Environment=TZ=America/New_York
 
-HealthCmd=curl -fsS -m 5 http://127.0.0.1:8085/api/v1/health
+HealthCmd=curl -fsS -m 5 http://127.0.0.1:8089/api/v1/health
 HealthInterval=30s
 HealthRetries=3
 
