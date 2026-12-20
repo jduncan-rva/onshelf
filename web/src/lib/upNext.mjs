@@ -36,6 +36,6 @@ export function formatReorderAnnouncement(title, position, total) {
 }
 
 /** Reordering is only valid on the full, unfiltered queue. */
-export function canReorderUpNext({ filter, query = '', authorId = '' }) {
-  return filter === 'up_next' && query.trim() === '' && !authorId;
+export function canReorderUpNext({ filter, query = '', authorId = '', genre = '' }) {
+  return filter === 'up_next' && query.trim() === '' && !authorId && !genre;
 }

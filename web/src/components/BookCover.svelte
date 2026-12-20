@@ -21,8 +21,8 @@
 </script>
 
 <div
-  class="relative w-full aspect-[2/3] overflow-hidden rounded-[6px] select-none"
-  style="box-shadow: var(--shadow-card); background-color: {palette.bg};"
+  class="cover-edge relative w-full aspect-[2/3] overflow-hidden rounded-[6px] select-none"
+  style="background-color: {palette.bg};"
 >
   {#if showImage}
     <img

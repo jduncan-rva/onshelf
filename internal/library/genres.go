@@ -1,0 +1,98 @@
+package library
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	maxGenres      = 10
+	maxGenreLength = 40
+)
+
+// NormalizeGenres trims, collapses internal whitespace, drops empty values and
+// labels longer than 40 characters, deduplicates case-insensitively keeping the
+// first spelling, and caps the result at 10 genres. Always returns a non-nil slice.
+func NormalizeGenres(items []string) []string {
+	out := make([]string, 0, min(len(items), maxGenres))
+	seen := make(map[string]struct{}, len(items))
+	for _, raw := range items {
+		label := strings.Join(strings.Fields(raw), " ")
+		if label == "" || utf8.RuneCountInString(label) > maxGenreLength {
+			continue
+		}
+		key := strings.ToLower(label)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, label)
+		if len(out) >= maxGenres {
+			break
+		}
+	}
+	return out
+}
+
+func encodeGenres(items []string) string {
+	b, _ := json.Marshal(NormalizeGenres(items))
+	return string(b)
+}
+
+func (s *Store) loadGenres(ctx context.Context, workID string) ([]string, error) {
+	var raw string
+	if err := s.db.QueryRowContext(ctx, `SELECT genres_json FROM works WHERE id = ?`, workID).Scan(&raw); err != nil {
+		return nil, err
+	}
+	return decodeStringSlice(raw), nil
+}
+
+func (s *Store) editGenresTx(ctx context.Context, tx *sql.Tx, workID string, overrides map[string]bool, genres *[]string) error {
+	if genres == nil {
+		return nil
+	}
+	overrides["genres"] = true
+	_, err := tx.ExecContext(ctx, `UPDATE works SET genres_json = ? WHERE id = ?`, encodeGenres(*genres), workID)
+	return err
+}
+
+func (s *Store) fillGenresTx(ctx context.Context, tx *sql.Tx, workID string, overrides map[string]bool, genres []string) error {
+	if overrides["genres"] {
+		return nil
+	}
+	clean := NormalizeGenres(genres)
+	if len(clean) == 0 {
+		return nil
+	}
+	b, _ := json.Marshal(clean)
+	_, err := tx.ExecContext(ctx, `UPDATE works SET genres_json = ? WHERE id = ?`, string(b), workID)
+	return err
+}
+
+// ListGenres returns shared catalog genre counts across the caller's visible
+// works, ordered by descending count then ascending label.
+func (s *Store) ListGenres(ctx context.Context, userID string) ([]LabelCount, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT MIN(trim(g.value)) AS label, COUNT(DISTINCT w.id) AS count
+		FROM works w, json_each(w.genres_json) g
+		WHERE `+visibleWork+` AND trim(g.value) != ''
+		GROUP BY lower(trim(g.value))
+		ORDER BY count DESC, lower(MIN(trim(g.value))) ASC
+	`, userID, userID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]LabelCount, 0)
+	for rows.Next() {
+		var lc LabelCount
+		if err := rows.Scan(&lc.Label, &lc.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, lc)
+	}
+	return out, rows.Err()
+}

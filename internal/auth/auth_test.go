@@ -47,13 +47,17 @@ func TestSetupAuthSessionsAndAPIKeys(t *testing.T) {
 		t.Fatalf("auth password failed: user=%v err=%v", u, err)
 	}
 
-	tok, _, err := store.CreateSession(ctx, admin.ID)
+	tok, expiry, err := store.CreateSession(ctx, admin.ID)
 	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}
 	su, err := store.AuthenticateSession(ctx, tok)
 	if err != nil || su.ID != admin.ID {
 		t.Fatalf("auth session failed: user=%v err=%v", su, err)
+	}
+	su, exp, err := store.AuthenticateSessionWithExpiry(ctx, tok)
+	if err != nil || su.ID != admin.ID || exp != expiry.UnixMilli() {
+		t.Fatalf("auth session expiry failed: user=%v expiry=%d err=%v", su, exp, err)
 	}
 	now = now.Add(31 * 24 * time.Hour)
 	if _, err := store.AuthenticateSession(ctx, tok); !errors.Is(err, ErrUnauthorized) {

@@ -19,9 +19,11 @@ type WorkSummary struct {
 	UserStatus         string      `json:"user_status"`
 	UserRating         *float64    `json:"user_rating,omitempty"`
 	Tags               []string    `json:"tags"`
+	Genres             []string    `json:"genres"`
 	PrimaryISBN        string      `json:"primary_isbn,omitempty"`
 	PageCount          *int        `json:"page_count,omitempty"`
 	LastFinishedAt     string      `json:"last_finished_at,omitempty"`
+	UpNextPosition     *int        `json:"up_next_position,omitempty"`
 	ReadCount          int         `json:"read_count"`
 	UpdatedAt          int64       `json:"updated_at"`
 }
@@ -131,6 +133,7 @@ type CandidateBook struct {
 	CoverURL           string   `json:"cover_url,omitempty"`
 	SeriesName         string   `json:"series_name,omitempty"`
 	SeriesPosition     *float64 `json:"series_position,omitempty"`
+	Genres             []string `json:"genres,omitempty"`
 	Source             string   `json:"source,omitempty"`
 }
 
@@ -176,25 +179,29 @@ type ListFilter struct {
 	AuthorID string
 	SeriesID string
 	Tag      string
+	Genre    string
 	Sort     string // updated, title, author, rating, finished, added
 	Limit    int
 	Offset   int
 }
 
 type StatsSummary struct {
-	TotalWorks    int      `json:"total_works"`
-	OwnedWorks    int      `json:"owned_works"`
-	OwnedCopies   int      `json:"owned_copies"`
-	OwnedUnread   int      `json:"owned_unread"`
-	TBRCount      int      `json:"tbr_count"`
-	ReadingCount  int      `json:"reading_count"`
-	ReadWorks     int      `json:"read_works"`
-	ReadRunsTotal int      `json:"read_runs_total"`
-	ReadThisYear  int      `json:"read_this_year"`
-	PagesThisYear int      `json:"pages_this_year"`
-	AverageRating *float64 `json:"average_rating,omitempty"`
-	TotalAuthors  int      `json:"total_authors"`
-	TotalSeries   int      `json:"total_series"`
+	ListeningSecondsTotal    int      `json:"listening_seconds_total"`
+	ListeningSecondsThisYear int      `json:"listening_seconds_this_year"`
+	TotalWorks               int      `json:"total_works"`
+	OwnedWorks               int      `json:"owned_works"`
+	OwnedCopies              int      `json:"owned_copies"`
+	OwnedUnread              int      `json:"owned_unread"`
+	UnownedTBR               int      `json:"unowned_tbr"`
+	TBRCount                 int      `json:"tbr_count"`
+	ReadingCount             int      `json:"reading_count"`
+	ReadWorks                int      `json:"read_works"`
+	ReadRunsTotal            int      `json:"read_runs_total"`
+	ReadThisYear             int      `json:"read_this_year"`
+	PagesThisYear            int      `json:"pages_this_year"`
+	AverageRating            *float64 `json:"average_rating,omitempty"`
+	TotalAuthors             int      `json:"total_authors"`
+	TotalSeries              int      `json:"total_series"`
 }
 
 type MonthBucket struct {
@@ -205,9 +212,10 @@ type MonthBucket struct {
 }
 
 type YearBucket struct {
-	Year  string `json:"year"`
-	Books int    `json:"books"`
-	Pages int    `json:"pages"`
+	ListeningSeconds int    `json:"listening_seconds"`
+	Year             string `json:"year"`
+	Books            int    `json:"books"`
+	Pages            int    `json:"pages"`
 }
 
 type LabelCount struct {
@@ -231,11 +239,45 @@ type RecentRun struct {
 }
 
 type StatsResponse struct {
-	Year               string        `json:"year"`
-	Summary            StatsSummary  `json:"summary"`
-	BooksByMonth       []MonthBucket `json:"books_by_month"`
-	BooksByYear        []YearBucket  `json:"books_by_year"`
-	FormatBreakdown    []LabelCount  `json:"format_breakdown"`
-	RatingDistribution []LabelCount  `json:"rating_distribution"`
-	RecentRuns         []RecentRun   `json:"recent_runs"`
+	Goal               *ReadingGoal        `json:"goal,omitempty"`
+	Year               string              `json:"year"`
+	Summary            StatsSummary        `json:"summary"`
+	BooksByMonth       []MonthBucket       `json:"books_by_month"`
+	AvailableYears     []string            `json:"available_years"`
+	BooksByYear        []YearBucket        `json:"books_by_year"`
+	FormatBreakdown    []LabelCount        `json:"format_breakdown"`
+	RatingDistribution []LabelCount        `json:"rating_distribution"`
+	LengthDistribution ScopedCounts        `json:"length_distribution"`
+	GenreBreakdown     ScopedCounts        `json:"genre_breakdown"`
+	TagBreakdown       ScopedCounts        `json:"tag_breakdown"`
+	RatingByFormat     ScopedFormatRatings `json:"rating_by_format"`
+	RecentRuns         []RecentRun         `json:"recent_runs"`
+	DNFSummary         DNFSummary          `json:"dnf_summary"`
+}
+
+// DNFSummary counts the caller's logged did-not-finish runs (selected year by finish month, and all time)
+// separately from works whose current status is dnf.
+type DNFSummary struct {
+	Year         int `json:"year"`
+	AllTime      int `json:"all_time"`
+	CurrentWorks int `json:"current_works"`
+}
+
+// ScopedCounts holds label counts for the selected year and for all time; arrays are never nil.
+type ScopedCounts struct {
+	Year    []LabelCount `json:"year"`
+	AllTime []LabelCount `json:"all_time"`
+}
+
+// FormatRating is the average current rating of distinct rated works finished in one format.
+type FormatRating struct {
+	Label   string  `json:"label"`
+	Average float64 `json:"average"`
+	Count   int     `json:"count"`
+}
+
+// ScopedFormatRatings holds format ratings for the selected year and all time; arrays are never nil.
+type ScopedFormatRatings struct {
+	Year    []FormatRating `json:"year"`
+	AllTime []FormatRating `json:"all_time"`
 }

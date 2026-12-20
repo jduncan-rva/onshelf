@@ -1,0 +1,208 @@
+package export
+
+import (
+	"bytes"
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jduncan-rva/onshelf/internal/auth"
+	"github.com/jduncan-rva/onshelf/internal/db"
+	"github.com/jduncan-rva/onshelf/internal/importer"
+	"github.com/jduncan-rva/onshelf/internal/library"
+)
+
+type env struct {
+	store *library.Store
+	a, b  *auth.User
+}
+
+func newStore(t *testing.T) (*library.Store, *auth.Store) {
+	t.Helper()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return library.NewStore(conn, filepath.Join(dir, "covers")), auth.NewStore(conn)
+}
+
+// must panics on error, which fails the calling test.
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func sp(s string) *string   { return &s }
+func fp(f float64) *float64 { return &f }
+
+func seed(t *testing.T) env {
+	t.Helper()
+	ctx := context.Background()
+	store, as := newStore(t)
+	a := must(as.CreateUser(ctx, "a@example.test", "Alice", "password123", "admin"))
+	b := must(as.CreateUser(ctx, "b@example.test", "Bob", "password123", "member"))
+
+	pos := 2.0
+	pages := 321
+	tricky := must(store.CreateWork(ctx, a.ID, library.CreateWorkInput{
+		Title: "Café, \"Quoted\"\nLine", Authors: []string{"Ann Author", "日本語 Writer"},
+		ISBN: "9780441172719", Format: "hardcover", PageCount: &pages, ASIN: "B000TEST01",
+		SeriesName: "Saga", SeriesPosition: &pos, Status: "read", Rating: fp(4.75), Tags: []string{"sci-fi", "fav"},
+	}))
+	must(store.AddCopy(ctx, a.ID, tricky.ID, library.CopyInput{Format: "hardcover", Quantity: 1, LentTo: "Carol", Notes: "signed", AcquiredAt: "2024-05-01"}))
+	must(store.UpsertUserState(ctx, a.ID, tricky.ID, library.UserStateInput{
+		Status: sp("read"), Rating: fp(4.75), Review: sp("Great, \"really\"\nsecond line 日本語"), PrivateNotes: sp("A-SECRET-NOTE"),
+		Tags: []string{"sci-fi", "fav"}, Moods: []string{"adventurous", "reflective"}, Pace: sp("medium"), DateAdded: sp("2024-01-02"),
+	}))
+	must(store.AddReadRun(ctx, a.ID, tricky.ID, library.ReadRunInput{Format: "hardcover", Status: "finished", StartedAt: "2024-01-05", FinishedAt: "2024-01-28"}))
+	must(store.AddReadRun(ctx, a.ID, tricky.ID, library.ReadRunInput{Format: "hardcover", Status: "finished", StartedAt: "2025-01-15", FinishedAt: "2025-02-10"}))
+
+	// B's personal state on A's household book.
+	must(store.UpsertUserState(ctx, b.ID, tricky.ID, library.UserStateInput{
+		Status: sp("dnf"), Rating: fp(1), Review: sp("B-REVIEW"), PrivateNotes: sp("B-SECRET-NOTE"),
+		Tags: []string{"b-tag"}, Moods: []string{"b-mood"}, Pace: sp("b-pace"),
+	}))
+	must(store.AddReadRun(ctx, b.ID, tricky.ID, library.ReadRunInput{Format: "ebook", Status: "finished", FinishedAt: "2023-03-03"}))
+	// B's unowned tracked book.
+	must(store.CreateWork(ctx, b.ID, library.CreateWorkInput{Title: "B Only Book", Authors: []string{"Bee"}, Status: "tbr"}))
+
+	// A second A book: unowned, tbr.
+	must(store.CreateWork(ctx, a.ID, library.CreateWorkInput{Title: "Wishlist", Authors: []string{"Wish Maker"}, Status: "tbr"}))
+	return env{store, a, b}
+}
+
+func TestStoryGraphCSVEscapingIsolationAndRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := seed(t)
+
+	var buf bytes.Buffer
+	if err := StoryGraphCSV(ctx, e.store, e.a.ID, &buf); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.HasPrefix(out, "\xEF\xBB\xBF") {
+		t.Fatal("missing BOM")
+	}
+	for _, leak := range []string{"B-REVIEW", "B-SECRET-NOTE", "A-SECRET-NOTE", "b-tag", "b-mood", "b-pace", "B Only Book"} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("CSV leaked %q", leak)
+		}
+	}
+
+	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(out, "\xEF\xBB\xBF"))).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("want header + 2 rows, got %d", len(rows))
+	}
+	col := map[string]int{}
+	for i, h := range rows[0] {
+		col[h] = i
+	}
+	var row []string
+	for _, r := range rows[1:] {
+		if r[col["Title"]] == "Café, \"Quoted\"\nLine" {
+			row = r
+		}
+	}
+	if row == nil {
+		t.Fatal("tricky title not found")
+	}
+	if got := row[col["Review"]]; got != "Great, \"really\"\nsecond line 日本語" {
+		t.Fatalf("review = %q", got)
+	}
+	if row[col["Authors"]] != "Ann Author, 日本語 Writer" || row[col["Star Rating"]] != "4.75" ||
+		row[col["Read Status"]] != "read" || row[col["Owned?"]] != "Yes" || row[col["Read Count"]] != "2" ||
+		row[col["Last Date Read"]] != "2025/02/10" || row[col["Dates Read"]] != "2024/01/05-2024/01/28, 2025/01/15-2025/02/10" {
+		t.Fatalf("unexpected row: %q", row)
+	}
+
+	// Round trip into a fresh DB.
+	store2, as2 := newStore(t)
+	u2 := must(as2.CreateUser(ctx, "c@example.test", "Carol", "password123", "admin"))
+	if _, err := importer.ImportStoryGraphCSV(ctx, store2, u2.ID, strings.NewReader(out)); err != nil {
+		t.Fatal(err)
+	}
+	orig := must(e.store.ExportWorks(ctx, e.a.ID))
+	got := must(store2.ExportWorks(ctx, u2.ID))
+	if len(got) != len(orig) {
+		t.Fatalf("round trip works: got %d want %d", len(got), len(orig))
+	}
+	for i, o := range orig {
+		g := got[i]
+		if g.Title != o.Title || g.PrimaryISBN != o.PrimaryISBN || g.Owned != o.Owned ||
+			g.UserBook.Status != o.UserBook.Status || g.UserBook.Review != o.UserBook.Review ||
+			g.UserBook.Pace != o.UserBook.Pace || len(g.Authors) != len(o.Authors) {
+			t.Fatalf("round trip mismatch:\n got %+v\nwant %+v", g, o)
+		}
+		if (g.UserBook.Rating == nil) != (o.UserBook.Rating == nil) || (o.UserBook.Rating != nil && *g.UserBook.Rating != *o.UserBook.Rating) {
+			t.Fatalf("rating mismatch for %q", o.Title)
+		}
+		if strings.Join(g.UserBook.Tags, ",") != strings.Join(o.UserBook.Tags, ",") ||
+			strings.Join(g.UserBook.Moods, ",") != strings.Join(o.UserBook.Moods, ",") {
+			t.Fatalf("tags/moods mismatch for %q", o.Title)
+		}
+		if len(g.ReadRuns) != len(o.ReadRuns) {
+			t.Fatalf("runs mismatch for %q", o.Title)
+		}
+		for j := range o.ReadRuns {
+			if g.ReadRuns[j].StartedAt != o.ReadRuns[j].StartedAt || g.ReadRuns[j].FinishedAt != o.ReadRuns[j].FinishedAt {
+				t.Fatalf("run dates mismatch: %+v vs %+v", g.ReadRuns[j], o.ReadRuns[j])
+			}
+		}
+	}
+}
+
+func TestJSONBackupContentAndIsolation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := seed(t)
+
+	var buf bytes.Buffer
+	if err := JSONBackup(ctx, e.store, *e.a, &buf); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, leak := range []string{"B-REVIEW", "B-SECRET-NOTE", "b-tag", "b-mood", "B Only Book", "password", "api_key", "token", "session"} {
+		if strings.Contains(strings.ToLower(out), strings.ToLower(leak)) {
+			t.Fatalf("JSON leaked %q", leak)
+		}
+	}
+	if !strings.Contains(out, "A-SECRET-NOTE") {
+		t.Fatal("caller private notes missing from JSON")
+	}
+	var doc BackupDocument
+	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Format != "onshelf-backup" || doc.Version != 1 || doc.User.Email != "a@example.test" || len(doc.Works) != 2 {
+		t.Fatalf("unexpected doc header: %+v", doc)
+	}
+	var w library.WorkDetail
+	for _, d := range doc.Works {
+		if strings.HasPrefix(d.Title, "Café") {
+			w = d
+		}
+	}
+	if len(w.Series) != 1 || w.Series[0].Position == nil || *w.Series[0].Position != 2 {
+		t.Fatalf("series: %+v", w.Series)
+	}
+	if len(w.Editions) == 0 || w.Editions[0].ASIN != "B000TEST01" || w.Editions[0].PageCount == nil || *w.Editions[0].PageCount != 321 || w.PrimaryISBN == "" {
+		t.Fatalf("editions: %+v", w.Editions)
+	}
+	if len(w.Copies) != 1 || w.Copies[0].LentTo != "Carol" || w.Copies[0].Notes != "signed" || w.Copies[0].AcquiredAt != "2024-05-01" {
+		t.Fatalf("copies: %+v", w.Copies)
+	}
+	if len(w.ReadRuns) != 2 {
+		t.Fatalf("runs: %+v", w.ReadRuns)
+	}
+}

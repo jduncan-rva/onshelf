@@ -256,7 +256,7 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 		names = append(names, tl.Name)
 	}
 	slices.Sort(names)
-	want := []string{"check_book", "get_work", "log_read_run", "mark_copy_owned", "search_library", "set_reading_status"}
+	want := []string{"add_to_up_next", "check_book", "get_up_next", "get_work", "log_read_run", "mark_copy_owned", "remove_from_up_next", "reorder_up_next", "search_library", "set_reading_status"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("tools = %v, want %v", names, want)
 	}
@@ -618,5 +618,54 @@ func TestAPIDeleteWorkGuard(t *testing.T) {
 	f.tagWork(f.memberKey, f.workB)
 	if res, body := f.restAs(f.adminKey, "DELETE", "/api/v1/works/"+f.workB, nil); res.StatusCode != http.StatusNoContent {
 		t.Fatalf("delete after clear = %d: %s", res.StatusCode, body)
+	}
+}
+
+func TestMCPUpNext(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	var out upNextResult
+	f.fails(f.memberKey, "add_to_up_next", map[string]any{"work_id": f.workB}, "not found")
+	f.ok(f.adminKey, "add_to_up_next", map[string]any{"work_id": f.workA}, &out)
+	f.ok(f.adminKey, "add_to_up_next", map[string]any{"work_id": f.workB, "position": 1}, &out)
+	if out.Total != 2 || out.Works[0].ID != f.workB {
+		t.Fatalf("add: %+v", out)
+	}
+	f.ok(f.memberKey, "get_up_next", map[string]any{}, &out)
+	if out.Total != 0 || len(out.Works) != 0 {
+		t.Fatalf("queue leaked: %+v", out)
+	}
+	f.fails(f.memberKey, "remove_from_up_next", map[string]any{"work_id": f.workA}, "not found")
+	f.ok(f.adminKey, "reorder_up_next", map[string]any{"work_ids": []string{f.workA, f.workB}}, &out)
+	if out.Works[0].ID != f.workA {
+		t.Fatalf("order: %+v", out)
+	}
+	f.ok(f.adminKey, "remove_from_up_next", map[string]any{"work_id": f.workA}, &out)
+	if out.Total != 1 || out.Works[0].UpNextPosition == nil || *out.Works[0].UpNextPosition != 1 {
+		t.Fatalf("remove: %+v", out)
+	}
+}
+
+func TestMCPGenreFilter(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	if res, body := f.restAs(f.adminKey, "PATCH", "/api/v1/works/"+f.workA, map[string]any{"genres": []string{"Sci-Fi"}}); res.StatusCode != http.StatusOK {
+		t.Fatalf("patch workA = %d: %s", res.StatusCode, body)
+	}
+	if res, body := f.restAs(f.adminKey, "PATCH", "/api/v1/works/"+f.workB, map[string]any{"genres": []string{"Sci-Fi", "Historical"}}); res.StatusCode != http.StatusOK {
+		t.Fatalf("patch workB = %d: %s", res.StatusCode, body)
+	}
+	var out searchOut
+	f.ok(f.adminKey, "search_library", map[string]any{"genre": "  sci-fi "}, &out)
+	if out.Total != 2 || len(out.Works) != 2 {
+		t.Fatalf("admin genre search = %+v", out)
+	}
+	f.ok(f.memberKey, "search_library", map[string]any{"genre": "sci-fi"}, &out)
+	if out.Total != 1 || len(out.Works) != 1 || out.Works[0].ID != f.workA {
+		t.Fatalf("member genre search = %+v", out)
+	}
+	f.ok(f.memberKey, "search_library", map[string]any{"genre": "historical"}, &out)
+	if out.Total != 0 || len(out.Works) != 0 {
+		t.Fatalf("member hidden genre search = %+v", out)
 	}
 }

@@ -74,6 +74,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/users", s.requireAdmin(s.handleListUsers))
 	m.HandleFunc("POST /api/v1/users", s.requireAdmin(s.handleCreateUser))
 
+	m.HandleFunc("GET /api/v1/offline-snapshot", s.handleOfflineSnapshot)
 	m.HandleFunc("GET /api/v1/check", s.requireAuth(s.handleCheck))
 	m.HandleFunc("GET /api/v1/lookup", s.requireAuth(s.handleLookup))
 
@@ -94,17 +95,19 @@ func (s *Server) routes() {
 	m.HandleFunc("PATCH /api/v1/read-runs/{id}", s.requireAuth(s.handleUpdateReadRun))
 	m.HandleFunc("DELETE /api/v1/read-runs/{id}", s.requireAuth(s.handleDeleteReadRun))
 
+	m.HandleFunc("GET /api/v1/export/storygraph", s.requireAuth(s.handleExportStoryGraph))
+	m.HandleFunc("GET /api/v1/export/json", s.requireAuth(s.handleExportJSON))
 	m.HandleFunc("GET /api/v1/authors", s.requireAuth(s.handleListAuthors))
+	m.HandleFunc("GET /api/v1/genres", s.requireAuth(s.handleListGenres))
 	m.HandleFunc("GET /api/v1/series", s.requireAuth(s.handleListSeries))
 	m.HandleFunc("GET /api/v1/series/{id}", s.requireAuth(s.handleGetSeries))
+	m.HandleFunc("PUT /api/v1/goals/{year}", s.requireAuth(s.handleSetGoal))
+	m.HandleFunc("DELETE /api/v1/goals/{year}", s.requireAuth(s.handleDeleteGoal))
 	m.HandleFunc("GET /api/v1/stats", s.requireAuth(s.handleStats))
 	m.HandleFunc("POST /api/v1/import/storygraph", s.requireAuth(s.handleImportStoryGraph))
 
-	m.HandleFunc("GET /api/v1/audiobookshelf", s.requireAuth(s.handleGetAudiobookshelf))
-	m.HandleFunc("PUT /api/v1/audiobookshelf", s.requireAuth(s.handlePutAudiobookshelf))
-	m.HandleFunc("DELETE /api/v1/audiobookshelf", s.requireAuth(s.handleDeleteAudiobookshelf))
-	m.HandleFunc("POST /api/v1/audiobookshelf/test", s.requireAuth(s.handleTestAudiobookshelf))
-	m.HandleFunc("POST /api/v1/audiobookshelf/sync", s.requireAuth(s.handleSyncAudiobookshelf))
+	s.registerAudiobookshelfRoutes(m)
+	s.registerUpNextRoutes(m)
 
 	// MCP Streamable HTTP (Bearer API key only, all methods)
 	m.Handle("/api/v1/mcp", s.mcpHandler())
@@ -422,6 +425,7 @@ func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {
 		AuthorID: q.Get("author_id"),
 		SeriesID: q.Get("series_id"),
 		Tag:      q.Get("tag"),
+		Genre:    q.Get("genre"),
 		Sort:     q.Get("sort"),
 		Limit:    limit,
 		Offset:   offset,

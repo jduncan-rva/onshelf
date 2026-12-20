@@ -19,6 +19,78 @@ components:
       in: cookie
       name: onshelf_session
   schemas:
+    WorkSummary:
+      type: object
+      required: [id, title, sort_title, description, has_cover, enrichment_status, authors, series, owned_copies, owned, user_status, tags, genres, read_count, updated_at]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        sort_title: { type: string }
+        description: { type: string }
+        first_published_year: { type: integer }
+        openlibrary_work_key: { type: string }
+        hardcover_book_id: { type: integer }
+        has_cover: { type: boolean }
+        cover_url: { type: string }
+        enrichment_status: { type: string }
+        authors:
+          type: array
+          items:
+            type: object
+            required: [id, name, role]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              role: { type: string }
+        series:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              position: { type: number }
+              position_label: { type: string }
+        owned_copies: { type: integer }
+        owned: { type: boolean }
+        user_status: { type: string }
+        user_rating: { type: number }
+        tags: { type: array, items: { type: string } }
+        genres: { type: array, items: { type: string } }
+        primary_isbn: { type: string }
+        page_count: { type: integer }
+        last_finished_at: { type: string }
+        read_count: { type: integer }
+        updated_at: { type: integer, format: int64 }
+        up_next_position:
+          type: integer
+          minimum: 1
+          description: Present only for a work queued by the caller (also included in work detail).
+    WorkListResult:
+      type: object
+      required: [works, total]
+      properties:
+        works:
+          type: array
+          items: { $ref: "#/components/schemas/WorkSummary" }
+        total: { type: integer, minimum: 0 }
+    ReadingGoalInput:
+      type: object
+      additionalProperties: false
+      description: At least one positive target is required.
+      properties:
+        books: { type: integer, minimum: 1 }
+        pages: { type: integer, minimum: 1 }
+        listening_hours: { type: integer, minimum: 1 }
+    ReadingGoal:
+      type: object
+      required: [year]
+      properties:
+        year: { type: string, pattern: '^[0-9]{4}$' }
+        books: { type: integer, minimum: 1 }
+        pages: { type: integer, minimum: 1 }
+        listening_hours: { type: integer, minimum: 1 }
     AudiobookshelfStatus:
       type: object
       required: [linked, server_url, allowed_server_urls, last_sync_at, last_error]
@@ -49,6 +121,64 @@ components:
           type: string
           minLength: 1
           description: Audiobookshelf personal API token (encrypted at rest, never echoed)
+    OfflineWork:
+      type: object
+      required: [id, title, authors, series, owned_copies, user_status, isbn10s, isbn13s, verdict, headline]
+      additionalProperties: false
+      properties:
+        id: { type: string }
+        title: { type: string }
+        authors:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              role: { type: string }
+        series:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              position: { type: number }
+              position_label: { type: string }
+        owned_copies: { type: integer, minimum: 0 }
+        user_status:
+          type: string
+          enum: [none, tbr, reading, read, dnf]
+        isbn10s:
+          type: array
+          items: { type: string }
+        isbn13s:
+          type: array
+          items: { type: string }
+        verdict:
+          type: string
+          enum: [owned_unread, owned_reading, owned_read, not_owned_tbr, not_owned_read, not_in_library]
+        headline: { type: string }
+    BackupDocument:
+      type: object
+      required: [format, version, exported_at, user, works]
+      properties:
+        format: { type: string, const: onshelf-backup }
+        version: { type: integer, const: 1 }
+        exported_at: { type: string, format: date-time }
+        user:
+          type: object
+          required: [id, email, display_name]
+          properties:
+            id: { type: string }
+            email: { type: string }
+            display_name: { type: string }
+        works:
+          type: array
+          description: Full work details visible to the caller, including their private_notes and read runs
+          items: { type: object }
     ErrorResponse:
       type: object
       required: [error]
@@ -164,6 +294,48 @@ paths:
       summary: Create a household user (admin only)
       responses:
         "201": { description: User created }
+  /offline-snapshot:
+    get:
+      summary: Synchronize the browser's read-only bookstore cache
+      description: >-
+        Cookie-session bootstrap, not a Bearer API key or MCP operation.
+        Returns every work visible to the current user (household copies,
+        their user-book rows or read runs), all known edition ISBNs, and
+        their work-level verdict. No upstream lookup, other members' state,
+        or detailed personal data. A cached result may be stale; absence
+        cannot establish that an unknown edition is not owned.
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: Complete snapshot
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user_id, session_expires_at, synced_at, works]
+                additionalProperties: false
+                properties:
+                  user_id: { type: string }
+                  session_expires_at:
+                    type: integer
+                    format: int64
+                    description: Actual server session expiry in Unix milliseconds
+                  synced_at:
+                    type: integer
+                    format: int64
+                    description: Snapshot completion time in Unix milliseconds
+                  works:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/OfflineWork'
+        "401":
+          description: Absent, invalid, or expired cookie session
+        "500":
+          description: Snapshot unavailable; no partial result
   /check:
     get:
       summary: Bookstore verdict by ISBN or title/author
@@ -212,26 +384,100 @@ paths:
           schema: { type: string }
       responses:
         "200": { description: Candidate books }
+  /up-next:
+    get:
+      summary: List the caller's complete ordered Up Next queue
+      responses:
+        "200":
+          description: Ordered work summaries
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkListResult" }
+        "401": { description: Authentication required }
+    post:
+      summary: Append or move a visible work to a one-based queue position
+      description: Omit position to append (or leave an existing entry unchanged). Positions beyond the end are clamped.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [work_id]
+              properties:
+                work_id: { type: string, minLength: 1 }
+                position: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Updated ordered queue
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkListResult" }
+        "400": { description: Invalid request }
+        "401": { description: Authentication required }
+        "404": { description: Work missing or not visible to caller }
+  /up-next/order:
+    put:
+      summary: Replace the caller's queue order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [work_ids]
+              properties:
+                work_ids:
+                  type: array
+                  uniqueItems: true
+                  items: { type: string }
+                  description: Every currently queued work ID exactly once.
+      responses:
+        "200":
+          description: Updated ordered queue
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkListResult" }
+        "400": { description: Invalid or mismatched queue membership }
+        "401": { description: Authentication required }
+  /up-next/{work_id}:
+    delete:
+      summary: Remove a work from the caller's queue and compact positions
+      parameters:
+        - { name: work_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Removed }
+        "401": { description: Authentication required }
+        "404": { description: Work not queued by caller }
   /works:
     get:
       summary: List and filter visible works in the library
       description: >-
         All results and totals are scoped to household-owned works and works
-        with a personal user_books row (including status none) or read run for
+        with a personal user_books row (including status none) or read run or Up Next entry for
         the caller, including ISBN and text searches. Tag filters match only
-        the caller's tags, ignoring case and surrounding spaces. The total counts
-        all matching works before pagination; sorting applies to the full result.
+        the caller's private tags, ignoring case and surrounding spaces. Genre
+        filters match shared catalog genres on the work, ignoring case and
+        surrounding spaces. The total counts all matching works before
+        pagination; sorting applies to the full result. The up_next filter defaults to queue order.
       parameters:
         - { name: q, in: query, schema: { type: string } }
-        - { name: filter, in: query, schema: { type: string, enum: [all, owned, owned_unread, tbr, reading, read, dnf] } }
+        - { name: filter, in: query, schema: { type: string, enum: [all, owned, owned_unread, tbr, reading, read, dnf, up_next] } }
         - { name: author_id, in: query, schema: { type: string } }
         - { name: series_id, in: query, schema: { type: string } }
         - { name: tag, in: query, schema: { type: string } }
-        - { name: sort, in: query, schema: { type: string, enum: [updated, title, author, rating, finished, year] } }
+        - { name: genre, in: query, schema: { type: string }, description: Shared catalog genre (distinct from private tags) }
+        - { name: sort, in: query, schema: { type: string, enum: [updated, title, author, rating, finished, year, up_next] } }
         - { name: limit, in: query, schema: { type: integer, default: 200, maximum: 500 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
       responses:
-        "200": { description: Paginated work summaries }
+        "200":
+          description: Paginated work summaries
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkListResult" }
     post:
       summary: Create or reuse a shared catalog work and attach caller state (with optional edition and copy)
       responses:
@@ -245,13 +491,40 @@ paths:
         "404": { description: Work missing or not visible to caller }
     patch:
       summary: Update work metadata (marks edited fields as manual overrides)
+      description: >-
+        Updates shared catalog fields on a work and locks edited fields against
+        future enrichment. `genres` is shared catalog data, distinct from each
+        user's private `user_books.tags`; supplying `genres` (including `[]`)
+        normalizes the list and adds `genres` to `metadata_overrides`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string }
+                authors: { type: array, items: { type: string } }
+                set_authors: { type: boolean }
+                description: { type: string }
+                first_published_year: { type: integer }
+                series_name: { type: string }
+                series_position: { type: number }
+                clear_series: { type: boolean }
+                page_count: { type: integer }
+                isbn: { type: string }
+                format: { type: string }
+                genres:
+                  type: array
+                  items: { type: string }
+                  description: Shared catalog genres (trimmed, deduped case-insensitively, max 40 chars each, max 10). Providing this field (including `[]`) locks `genres` against enrichment.
       responses:
         "200": { description: Updated work detail }
     delete:
       summary: Delete a work and its cached cover
       responses:
         "204": { description: Deleted }
-        "409": { description: Another household member has reading state or read runs on this work; nothing deleted }
+        "409": { description: Another household member has reading state, read runs, or an Up Next entry on this work; nothing deleted }
   /works/{id}/enrich:
     post:
       summary: Queue a work for upstream metadata and cover enrichment
@@ -295,6 +568,30 @@ paths:
       summary: List authors and counts for caller-visible works
       responses:
         "200": { description: Author list }
+  /genres:
+    get:
+      summary: List shared catalog genres and counts for caller-visible works
+      description: >-
+        Returns household-shared catalog genres (distinct from personal private
+        tags) across works visible to the caller, ordered by descending count
+        then ascending label.
+      responses:
+        "200":
+          description: Genre counts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [genres]
+                properties:
+                  genres:
+                    type: array
+                    items:
+                      type: object
+                      required: [label, count]
+                      properties:
+                        label: { type: string }
+                        count: { type: integer }
   /series:
     get:
       summary: List series with caller-visible works and gap positions
@@ -309,15 +606,148 @@ paths:
   /stats:
     get:
       summary: Time-series reading statistics and visible catalog totals for the caller
+      description: The caller’s private goal for the selected year is included as goal when set. Listening totals are completed audiobook media durations, not measured playback time.
       parameters:
-        - { name: year, in: query, schema: { type: string } }
+        - { name: year, in: query, schema: { type: string, pattern: '^[0-9]{4}$' }, description: Four-digit year; defaults to the current year when blank. }
       responses:
-        "200": { description: Stats payload }
+        "200":
+          description: Stats payload
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  year: { type: string }
+                  available_years:
+                    type: array
+                    items: { type: string, pattern: '^[0-9]{4}$' }
+                    description: Unique four-digit years, newest first, from the caller’s read run start/finish dates, book added dates and reading goals, plus the server’s current year and the selected year. Dates count when they are exact years or have a valid month prefix; blank and unrecognizable dates are skipped. Year-only history makes a year discoverable but is not counted in books_by_year, which requires a valid month.
+                  dnf_summary:
+                    type: object
+                    description: The caller's private did-not-finish summary; all fields always present. year and all_time count logged read runs with status dnf, one per attempt (repeats count). year uses the finish month of dated runs in the selected calendar year; all_time includes undated and year-only runs. current_works is a snapshot of works whose current status is dnf, regardless of logged runs, and is not added to the run counts. Status changes alone do not log runs.
+                    required: [year, all_time, current_works]
+                    properties:
+                      year: { type: integer }
+                      all_time: { type: integer }
+                      current_works: { type: integer }
+                  summary:
+                    type: object
+                    properties:
+                      listening_seconds_this_year: { type: integer, description: Completed audiobook seconds in the selected calendar year with a valid month. }
+                      listening_seconds_total: { type: integer, description: All-time completed audiobook seconds including undated and year-only runs. }
+                      owned_unread:
+                        type: integer
+                        description: Present-day caller-scoped snapshot, independent of year. Distinct works with a household copy whose caller status is none or tbr. Owned tbr works count here, not in unowned_tbr.
+                      unowned_tbr:
+                        type: integer
+                        description: Present-day caller-scoped snapshot, independent of year. The caller's tbr works with no household copy. Disjoint from owned_unread.
+                  books_by_year:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        year: { type: string }
+                        books: { type: integer }
+                        pages: { type: integer }
+                        listening_seconds: { type: integer, description: Completed audiobook seconds in this calendar year with a valid month. }
+                  books_by_month: { type: array, items: { type: object } }
+                  format_breakdown: { type: array, items: { type: object } }
+                  rating_distribution: { type: array, items: { type: object } }
+                  length_distribution:
+                    type: object
+                    description: The caller's finished read runs bucketed by page count (run pages_read, else the work edition page_count; zero or missing counts as unknown). Each array always has these five entries in this order, with zero counts kept. Buckets are under_200 (<200 pages), 200_349, 350_499, 500_plus (>=500), and unknown. Rereads count per run. Other members' runs and unfinished runs never contribute.
+                    properties:
+                      year:
+                        type: array
+                        description: Finished runs with a valid finish month in the selected year only.
+                        minItems: 5
+                        maxItems: 5
+                        items: { type: object, properties: { label: { type: string, enum: ["under_200", "200_349", "350_499", "500_plus", "unknown"] }, count: { type: integer } } }
+                      all_time:
+                        type: array
+                        description: All finished runs including undated and year-only runs.
+                        minItems: 5
+                        maxItems: 5
+                        items: { type: object, properties: { label: { type: string, enum: ["under_200", "200_349", "350_499", "500_plus", "unknown"] }, count: { type: integer } } }
+                  genre_breakdown:
+                    type: object
+                    description: The caller's finished read runs counted per catalog genre (shared works.genres_json). A run with several genres counts once toward each distinct genre; runs without genres are not counted. Rereads count per run. Labels group case-insensitively on trimmed text; the shown label is the alphabetically smallest variant. Each array is sorted by count descending then label ascending, capped at the top 10, never null, possibly empty. Other members' runs and unfinished runs never contribute.
+                    properties:
+                      year: { type: array, description: Runs with a valid finish month in the selected year only., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
+                      all_time: { type: array, description: All finished runs including undated ones., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
+                  tag_breakdown:
+                    type: object
+                    description: Same counting, ordering, and scoping rules as genre_breakdown, but labels are the caller's own private tags (user_books.tags_json). Runs are attributed using the caller's current tags, so editing tags changes historical attribution. Other members' tags never contribute or appear.
+                    properties:
+                      year: { type: array, description: Runs with a valid finish month in the selected year only., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
+                      all_time: { type: array, description: All finished runs including undated ones., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
+                  rating_by_format:
+                    type: object
+                    description: Average rating per run format over the caller's finished runs. Each run is attributed using the caller's current rating of its work (editing a rating changes history); unrated works are excluded. Count is the number of distinct rated works with a finished run in that format, so rereads do not double-weight; average is the mean of those ratings rounded to 2 decimals. Empty formats are labelled unknown. Each array is sorted by count descending then label ascending, never null, possibly empty. Other members' runs and ratings never contribute.
+                    properties:
+                      year: { type: array, description: Runs with a valid finish month in the selected year only., items: { type: object, properties: { label: { type: string }, average: { type: number }, count: { type: integer } } } }
+                      all_time: { type: array, description: All finished runs including undated ones., items: { type: object, properties: { label: { type: string }, average: { type: number }, count: { type: integer } } } }
+                  recent_runs: { type: array, items: { type: object } }
+                  goal: { $ref: "#/components/schemas/ReadingGoal" }
+        "400": { description: Invalid year }
+        "401": { description: Authentication required }
+  /goals/{year}:
+    parameters:
+      - { name: year, in: path, required: true, schema: { type: string, pattern: '^[0-9]{4}$' } }
+    put:
+      summary: Set or replace the caller's annual reading goal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReadingGoalInput" }
+      responses:
+        "200":
+          description: Saved goal
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReadingGoal" }
+        "400": { description: Invalid year or targets }
+        "401": { description: Authentication required }
+    delete:
+      summary: Clear the caller's annual reading goal
+      responses:
+        "204": { description: Goal cleared or already absent }
+        "400": { description: Invalid year }
+        "401": { description: Authentication required }
   /import/storygraph:
     post:
       summary: Idempotent StoryGraph CSV import (multipart file field "file" or raw text/csv body)
       responses:
         "200": { description: Import summary }
+  /export/storygraph:
+    get:
+      summary: Download the caller's library as a StoryGraph-shaped CSV (lossy; never includes private notes)
+      responses:
+        "200":
+          description: UTF-8 CSV with BOM, served as an attachment named onshelf-storygraph-YYYY-MM-DD.csv
+          content:
+            text/csv:
+              schema: { type: string }
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+  /export/json:
+    get:
+      summary: Download the caller's lossless versioned JSON backup (includes private notes, no credentials)
+      responses:
+        "200":
+          description: Backup attachment named onshelf-backup-YYYY-MM-DD.json
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackupDocument" }
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /audiobookshelf:
     get:
       summary: Get caller Audiobookshelf connector status and allowed server URLs
