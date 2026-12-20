@@ -456,6 +456,12 @@ paths:
                     properties:
                       year: { type: array, description: Runs with a valid finish month in the selected year only., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
                       all_time: { type: array, description: All finished runs including undated ones., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
+                  rating_by_format:
+                    type: object
+                    description: Average rating per run format over the caller's finished runs. Each run is attributed using the caller's current rating of its work (editing a rating changes history); unrated works are excluded. Count is the number of distinct rated works with a finished run in that format, so rereads do not double-weight; average is the mean of those ratings rounded to 2 decimals. Empty formats are labelled unknown. Each array is sorted by count descending then label ascending, never null, possibly empty. Other members' runs and ratings never contribute.
+                    properties:
+                      year: { type: array, description: Runs with a valid finish month in the selected year only., items: { type: object, properties: { label: { type: string }, average: { type: number }, count: { type: integer } } } }
+                      all_time: { type: array, description: All finished runs including undated ones., items: { type: object, properties: { label: { type: string }, average: { type: number }, count: { type: integer } } } }
                   recent_runs: { type: array, items: { type: object } }
                   goal: { $ref: "#/components/schemas/ReadingGoal" }
         "400": { description: Invalid year (must match ^[0-9]{4}$) }

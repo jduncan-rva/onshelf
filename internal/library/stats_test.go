@@ -379,3 +379,94 @@ func TestStatsGenreTagBreakdown(t *testing.T) {
 		}
 	}
 }
+
+func TestStatsRatingByFormat(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "stats.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	users := auth.NewStore(conn)
+	user, err := users.SetupAdmin(ctx, "one@example.test", "One", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := users.CreateUser(ctx, "two@example.test", "Two", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := users.CreateUser(ctx, "three@example.test", "Three", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(conn, filepath.Join(dir, "covers"))
+	mk := func(title string, mine, theirs *float64) string {
+		w, err := store.CreateWork(ctx, user.ID, CreateWorkInput{Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for uid, r := range map[string]*float64{user.ID: mine, other.ID: theirs} {
+			if _, err := store.UpsertUserState(ctx, uid, w.ID, UserStateInput{Rating: r}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return w.ID
+	}
+	f := func(v float64) *float64 { return &v }
+	a := mk("A", f(5), f(1))
+	b := mk("B", f(4), f(1))
+	c := mk("C", f(3.5), nil)
+	d := mk("D", nil, f(5))
+	e := mk("E", f(2), nil)
+	run := func(uid, work, format, status, date string) {
+		t.Helper()
+		if _, err := store.AddReadRun(ctx, uid, work, ReadRunInput{Format: format, Status: status, FinishedAt: date}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(user.ID, a, "paperback", "finished", "2026-01-01")
+	run(user.ID, a, "paperback", "finished", "2026-02-01") // reread counts once
+	run(user.ID, b, "paperback", "finished", "2025-05-01")
+	run(user.ID, c, "audiobook", "finished", "2026-03-01")
+	run(user.ID, c, "", "finished", "")                    // undated, unknown format: all-time only
+	run(user.ID, d, "paperback", "finished", "2026-01-01") // unrated
+	run(user.ID, e, "ebook", "dnf", "2026-01-01")          // dnf excluded
+	run(user.ID, e, "ebook", "reading", "")                // reading excluded
+	run(other.ID, a, "ebook", "finished", "2026-01-01")
+	run(other.ID, d, "paperback", "finished", "2026-01-01")
+
+	check := func(name string, got []FormatRating, want ...FormatRating) {
+		t.Helper()
+		if want == nil {
+			want = []FormatRating{}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: got %+v want %+v", name, got, want)
+		}
+	}
+	stats, err := store.Stats(ctx, user.ID, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("year", stats.RatingByFormat.Year, FormatRating{"audiobook", 3.5, 1}, FormatRating{"paperback", 5, 1})
+	check("all", stats.RatingByFormat.AllTime, FormatRating{"paperback", 4.5, 2}, FormatRating{"audiobook", 3.5, 1}, FormatRating{"unknown", 3.5, 1})
+
+	otherStats, err := store.Stats(ctx, other.ID, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("other all", otherStats.RatingByFormat.AllTime, FormatRating{"ebook", 1, 1}, FormatRating{"paperback", 5, 1})
+
+	none, err := store.Stats(ctx, empty.ID, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("none year", none.RatingByFormat.Year)
+	check("none all", none.RatingByFormat.AllTime)
+	if none.RatingByFormat.Year == nil || none.RatingByFormat.AllTime == nil {
+		t.Fatal("want non-nil arrays")
+	}
+}

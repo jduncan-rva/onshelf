@@ -26,7 +26,7 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 	} else if !validGoalYear(year) {
 		return nil, fmt.Errorf("%w: year must be four digits", ErrInvalidInput)
 	}
-	resp := &StatsResponse{Year: year, BooksByMonth: make([]MonthBucket, 12), BooksByYear: []YearBucket{}, FormatBreakdown: []LabelCount{}, RatingDistribution: []LabelCount{}, LengthDistribution: emptyScoped(), GenreBreakdown: emptyScoped(), TagBreakdown: emptyScoped(), RecentRuns: []RecentRun{}}
+	resp := &StatsResponse{Year: year, BooksByMonth: make([]MonthBucket, 12), BooksByYear: []YearBucket{}, FormatBreakdown: []LabelCount{}, RatingDistribution: []LabelCount{}, LengthDistribution: emptyScoped(), GenreBreakdown: emptyScoped(), TagBreakdown: emptyScoped(), RatingByFormat: ScopedFormatRatings{Year: []FormatRating{}, AllTime: []FormatRating{}}, RecentRuns: []RecentRun{}}
 	for i := range resp.BooksByMonth {
 		resp.BooksByMonth[i].Month = fmt.Sprintf("%s-%02d", year, i+1)
 	}
@@ -46,6 +46,7 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 		func() error {
 			return s.statsLabelBreakdown(ctx, userID, resp.Year, `user_books ub ON ub.user_id = r.user_id AND ub.work_id = r.work_id`, `ub.tags_json`, &resp.TagBreakdown)
 		},
+		func() error { return s.statsFormatRatings(ctx, userID, resp) },
 		func() error { return s.statsRecent(ctx, userID, resp) },
 	} {
 		if err := load(); err != nil {
@@ -325,4 +326,36 @@ func (s *Store) statsSummary(ctx context.Context, userID string, summary *StatsS
 	}
 
 	return nil
+}
+
+// statsFormatRatings fills the caller's average rating per run format for the selected year and all time.
+func (s *Store) statsFormatRatings(ctx context.Context, userID string, resp *StatsResponse) error {
+	var err error
+	if resp.RatingByFormat.Year, err = s.statsFormatRatingRows(ctx, userID, ` AND `+statsDated+` AND substr(r.finished_at, 1, 4) = ?`, resp.Year); err != nil {
+		return err
+	}
+	resp.RatingByFormat.AllTime, err = s.statsFormatRatingRows(ctx, userID, "")
+	return err
+}
+
+// statsFormatRatingRows averages the caller's current ratings over distinct rated works per format.
+func (s *Store) statsFormatRatingRows(ctx context.Context, userID, filter string, args ...any) ([]FormatRating, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT fmt, ROUND(AVG(rating), 2), COUNT(1) FROM (
+ SELECT DISTINCT CASE WHEN r.format != '' THEN r.format ELSE 'unknown' END AS fmt, r.work_id, ub.rating
+ FROM read_runs r JOIN user_books ub ON ub.user_id = r.user_id AND ub.work_id = r.work_id
+ WHERE r.user_id = ? AND r.status = 'finished' AND ub.rating IS NOT NULL`+filter+`)
+ GROUP BY fmt ORDER BY COUNT(1) DESC, fmt ASC`, append([]any{userID}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []FormatRating{}
+	for rows.Next() {
+		var f FormatRating
+		if err := rows.Scan(&f.Label, &f.Average, &f.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
 }
