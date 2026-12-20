@@ -353,3 +353,60 @@ func TestStoryGraphImportUpNext(t *testing.T) {
 		}
 	}
 }
+
+func TestStoryGraphImportCopyEditionAttachment(t *testing.T) {
+	t.Parallel()
+	conn, store, userID := importFixture(t)
+	ctx := context.Background()
+
+	// Create work with older edition first, then a second edition with distinct ISBN.
+	olderRes, err := store.CommitWork(ctx, userID, library.CreateWorkInput{
+		Title: "Dune", Authors: []string{"Frank Herbert"}, ISBN: "9780441172719", Format: "hardcover",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE editions SET created_at = created_at - 10000 WHERE id = ?`, olderRes.EditionID); err != nil {
+		t.Fatal(err)
+	}
+	laterRes, err := store.CommitWork(ctx, userID, library.CreateWorkInput{
+		Title: "Dune", Authors: []string{"Frank Herbert"}, ISBN: "9780441013593", Format: "paperback",
+	})
+	if err != nil || laterRes.WorkID != olderRes.WorkID || laterRes.EditionID == olderRes.EditionID {
+		t.Fatalf("add second edition = %+v (older=%+v), err=%v", laterRes, olderRes, err)
+	}
+	oldOnlyRes, err := store.CommitWork(ctx, userID, library.CreateWorkInput{
+		Title: "Foundation", Authors: []string{"Isaac Asimov"}, ISBN: "9780306406157", Format: "hardcover",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE editions SET created_at = created_at - 10000 WHERE id = ?`, oldOnlyRes.EditionID); err != nil {
+		t.Fatal(err)
+	}
+
+	data := "Title,Authors,ISBN/UID,Format,Read Status,Owned?\n" +
+		"Dune,Frank Herbert,9780441013593,paperback,read,Yes\n" +
+		"Foundation,Isaac Asimov,9780140449136,paperback,read,Yes\n"
+	sum, err := ImportStoryGraphCSV(ctx, store, userID, strings.NewReader(data))
+	if err != nil || sum.WorksCreated != 0 || sum.WorksUpdated != 2 || sum.CopiesAdded != 2 || len(sum.Errors) != 0 {
+		t.Fatalf("import = %+v, err=%v", sum, err)
+	}
+
+	dune, err := store.GetWork(ctx, userID, olderRes.WorkID)
+	if err != nil || len(dune.Editions) != 2 || dune.Editions[0].ID != olderRes.EditionID || len(dune.Copies) != 1 {
+		t.Fatalf("dune = %+v, err=%v", dune, err)
+	}
+	if dune.Copies[0].EditionID != laterRes.EditionID {
+		t.Fatalf("dune copy EditionID=%q, want later edition %q (oldest=%q)", dune.Copies[0].EditionID, laterRes.EditionID, olderRes.EditionID)
+	}
+
+	foundation, err := store.GetWork(ctx, userID, oldOnlyRes.WorkID)
+	if err != nil || len(foundation.Editions) != 2 || foundation.Editions[0].ID != oldOnlyRes.EditionID || len(foundation.Copies) != 1 {
+		t.Fatalf("foundation = %+v, err=%v", foundation, err)
+	}
+	newEd := foundation.Editions[1]
+	if newEd.ISBN13 != "9780140449136" || foundation.Copies[0].EditionID != newEd.ID {
+		t.Fatalf("foundation copy EditionID=%q, want new edition %+v (oldest=%q)", foundation.Copies[0].EditionID, newEd, oldOnlyRes.EditionID)
+	}
+}

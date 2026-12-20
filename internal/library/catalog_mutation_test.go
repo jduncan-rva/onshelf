@@ -243,15 +243,15 @@ func TestCatalogImportFillMissing(t *testing.T) {
 	// Normal callers don't seed matched works.
 	plain := seed
 	plain.FillMissing, plain.PageCount, plain.Publisher = false, nil, ""
-	if _, _, err := store.CommitWork(ctx, user, plain); err != nil {
+	if _, err := store.CommitWork(ctx, user, plain); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := store.GetWork(ctx, user, work.ID); got.Editions[0].Format != "unknown" || got.Editions[0].PublishedYear != nil {
 		t.Fatalf("non-import commit seeded edition: %+v", got.Editions)
 	}
 	for range 2 {
-		if _, created, err := store.CommitWork(ctx, user, seed); err != nil || created {
-			t.Fatalf("seed commit created=%v err=%v", created, err)
+		if res, err := store.CommitWork(ctx, user, seed); err != nil || res.Created {
+			t.Fatalf("seed commit res=%+v err=%v", res, err)
 		}
 	}
 	got, err := store.GetWork(ctx, user, work.ID)
@@ -265,24 +265,69 @@ func TestCatalogImportFillMissing(t *testing.T) {
 
 	// Identifierless work: one edition, reused on retry; a later ISBN adds a searchable edition.
 	fresh := CreateWorkInput{Title: "Fresh", Authors: []string{"Writer"}, Format: "paperback", FillMissing: true}
-	freshID, _, err := store.CommitWork(ctx, user, fresh)
+	freshRes, err := store.CommitWork(ctx, user, fresh)
 	if err != nil {
 		t.Fatal(err)
 	}
 	fresh.FirstPublishedYear = ptr(1965)
-	if _, _, err := store.CommitWork(ctx, user, fresh); err != nil {
+	if _, err := store.CommitWork(ctx, user, fresh); err != nil {
 		t.Fatal(err)
 	}
 	fresh.ISBN = "9780441172719"
-	if _, _, err := store.CommitWork(ctx, user, fresh); err != nil {
+	if _, err := store.CommitWork(ctx, user, fresh); err != nil {
 		t.Fatal(err)
 	}
-	got, err = store.GetWork(ctx, user, freshID)
+	got, err = store.GetWork(ctx, user, freshRes.WorkID)
 	if err != nil || len(got.Editions) != 2 || *got.FirstPublishedYear != 1965 || got.Editions[0].Format != "paperback" {
 		t.Fatalf("identifierless fill = %+v, err=%v", got, err)
 	}
 	hits, _, err := store.ListWorks(ctx, user, ListFilter{Query: "9780441172719"})
-	if err != nil || len(hits) != 1 || hits[0].ID != freshID {
+	if err != nil || len(hits) != 1 || hits[0].ID != freshRes.WorkID {
 		t.Fatalf("FTS isbn search = %+v, err=%v", hits, err)
+	}
+}
+
+func TestCommitWorkReturnsEditionID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user := catalogFixture(t)
+
+	// Initial work creation returns the newly created edition ID.
+	first, err := store.CommitWork(ctx, user, CreateWorkInput{
+		Title: "Dune", Authors: []string{"Frank Herbert"}, ISBN: "9780441172719", Format: "hardcover",
+	})
+	if err != nil || !first.Created || first.WorkID == "" || first.EditionID == "" {
+		t.Fatalf("first commit = %+v, err=%v", first, err)
+	}
+
+	// Matching the same ISBN returns the existing edition ID.
+	matchedFirst, err := store.CommitWork(ctx, user, CreateWorkInput{
+		Title: "Dune", Authors: []string{"Frank Herbert"}, ISBN: "9780441172719", FillMissing: true,
+	})
+	if err != nil || matchedFirst.Created || matchedFirst.WorkID != first.WorkID || matchedFirst.EditionID != first.EditionID {
+		t.Fatalf("match first = %+v, want work=%s edition=%s err=%v", matchedFirst, first.WorkID, first.EditionID, err)
+	}
+
+	// A new ISBN on the existing work returns the newly-added edition ID.
+	added, err := store.CommitWork(ctx, user, CreateWorkInput{
+		Title: "Dune", Authors: []string{"Frank Herbert"}, ISBN: "9780441013593", Format: "paperback",
+	})
+	if err != nil || added.Created || added.WorkID != first.WorkID || added.EditionID == "" || added.EditionID == first.EditionID {
+		t.Fatalf("added edition = %+v, first=%+v err=%v", added, first, err)
+	}
+
+	// Matching the later ISBN edition returns that edition ID (with or without FillMissing).
+	for _, fill := range []bool{false, true} {
+		matchedSecond, err := store.CommitWork(ctx, user, CreateWorkInput{
+			Title: "Dune", Authors: []string{"Frank Herbert"}, ISBN: "9780441013593", FillMissing: fill,
+		})
+		if err != nil || matchedSecond.Created || matchedSecond.WorkID != first.WorkID || matchedSecond.EditionID != added.EditionID {
+			t.Fatalf("match second (fill=%v) = %+v, want edition=%s err=%v", fill, matchedSecond, added.EditionID, err)
+		}
+	}
+
+	detail, err := store.GetWork(ctx, user, first.WorkID)
+	if err != nil || len(detail.Editions) != 2 {
+		t.Fatalf("detail editions = %+v, err=%v", detail, err)
 	}
 }

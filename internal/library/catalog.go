@@ -130,50 +130,59 @@ func (s *Store) rebuildFTSTx(ctx context.Context, tx *sql.Tx, workID string) err
 	return err
 }
 
+type CommitResult struct {
+	WorkID    string
+	EditionID string
+	Created   bool
+}
+
 func (s *Store) CreateWork(ctx context.Context, userID string, in CreateWorkInput) (*WorkDetail, error) {
-	workID, _, err := s.CommitWork(ctx, userID, in)
+	res, err := s.CommitWork(ctx, userID, in)
 	if err != nil {
 		return nil, err
 	}
-	return s.GetWork(ctx, userID, workID)
+	return s.GetWork(ctx, userID, res.WorkID)
 }
 
-// CommitWork returns the matched work ID and whether it was created, only after
-// the transaction commits. Callers needing details can load them separately.
-func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInput) (string, bool, error) {
+// CommitWork returns the matched work ID, resolved edition ID, and whether the
+// work was created, only after the transaction commits. Callers needing details
+// can load them separately.
+func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInput) (CommitResult, error) {
 	status, enrichStatus, err := validateCreateWork(in)
 	if err != nil {
-		return "", false, err
+		return CommitResult{}, err
 	}
 
 	now := s.now().UnixMilli()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", false, err
+		return CommitResult{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	workID, editionID, created, err := s.matchOrCreateWorkTx(ctx, tx, in, enrichStatus, now)
 	if err != nil {
-		return "", false, err
+		return CommitResult{}, err
 	}
 	if in.Owned {
-		if err := insertManualCopyTx(ctx, tx, userID, workID, editionID, in, now); err != nil {
-			return "", false, err
+		if _, err := insertCopyTx(ctx, tx, userID, workID, CopyInput{
+			EditionID: editionID, Format: in.Format, Quantity: 1, Source: "manual",
+		}, now); err != nil {
+			return CommitResult{}, err
 		}
 	}
 	if userID != "" {
 		if err := s.upsertInitialUserBookTx(ctx, tx, userID, workID, status, in, now); err != nil {
-			return "", false, err
+			return CommitResult{}, err
 		}
 	}
 
 	if err := syncUserStateQueue(ctx, tx, userID, workID, &status); err != nil {
-		return "", false, fmt.Errorf("sync work state: %w", err)
+		return CommitResult{}, fmt.Errorf("sync work state: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return "", false, err
+		return CommitResult{}, err
 	}
-	return workID, created, nil
+	return CommitResult{WorkID: workID, EditionID: editionID, Created: created}, nil
 }
 
 func validateCreateWork(in CreateWorkInput) (string, string, error) {
