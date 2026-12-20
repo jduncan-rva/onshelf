@@ -36,11 +36,29 @@
 
 <div class="mx-auto max-w-2xl space-y-6">
   <header>
-    <h1 class="font-serif-editorial text-3xl font-semibold tracking-tight" style="color: var(--ink);">Import StoryGraph</h1>
+    <h1 class="font-serif-editorial text-3xl font-semibold tracking-tight" style="color: var(--ink);">Import &amp; export</h1>
+    <p class="mt-1 text-sm" style="color: var(--ink-muted);">
+      Bring your reading history in from StoryGraph, or take it out again.
+    </p>
+  </header>
+
+  <section class="rounded-2xl border p-6 space-y-4" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
+    <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Export your library</h2>
+    <p class="text-sm" style="color: var(--ink-muted);">
+      The StoryGraph CSV re-imports into StoryGraph or OnShelf. The JSON backup is the complete copy, including private notes. Exports include only your own reading data.
+    </p>
+    <div class="flex flex-wrap gap-3">
+      <a href="/api/v1/export/storygraph" download class="btn-primary rounded-xl px-5 py-2.5 text-sm font-semibold">Download StoryGraph CSV</a>
+      <a href="/api/v1/export/json" download class="btn-secondary rounded-xl px-5 py-2.5 text-sm font-semibold">Download OnShelf backup (JSON)</a>
+    </div>
+  </section>
+
+  <div>
+    <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Import StoryGraph</h2>
     <p class="mt-1 text-sm" style="color: var(--ink-muted);">
       Upload your official StoryGraph CSV export. Re-imports are idempotent and will not duplicate books, copies, or read runs.
     </p>
-  </header>
+  </div>
 
   <form onsubmit={upload} class="rounded-2xl border p-6 space-y-4" style="background-color: var(--surface); border-color: var(--border); box-shadow: var(--shadow-card);">
     <div class="rounded-xl border-2 border-dashed p-8 text-center" style="border-color: var(--border-strong); background-color: var(--panel);">
