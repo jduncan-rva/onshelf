@@ -3,8 +3,11 @@ package export
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,10 +20,11 @@ import (
 
 type env struct {
 	store *library.Store
+	conn  *sql.DB
 	a, b  *auth.User
 }
 
-func newStore(t *testing.T) (*library.Store, *auth.Store) {
+func newStore(t *testing.T) (*library.Store, *auth.Store, *sql.DB) {
 	t.Helper()
 	dir := t.TempDir()
 	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
@@ -28,7 +32,24 @@ func newStore(t *testing.T) (*library.Store, *auth.Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	return library.NewStore(conn, filepath.Join(dir, "covers")), auth.NewStore(conn)
+	return library.NewStore(conn, filepath.Join(dir, "covers")), auth.NewStore(conn), conn
+}
+
+var errSink = errors.New("sink failed")
+
+// sinkWriter accepts the first accept writes and fails every write after that.
+type sinkWriter struct {
+	accept int
+	writes int
+	got    bytes.Buffer
+}
+
+func (s *sinkWriter) Write(p []byte) (int, error) {
+	if s.writes >= s.accept {
+		return 0, errSink
+	}
+	s.writes++
+	return s.got.Write(p)
 }
 
 // must panics on error, which fails the calling test.
@@ -45,7 +66,7 @@ func fp(f float64) *float64 { return &f }
 func seed(t *testing.T) env {
 	t.Helper()
 	ctx := context.Background()
-	store, as := newStore(t)
+	store, as, conn := newStore(t)
 	a := must(as.CreateUser(ctx, "a@example.test", "Alice", "password123", "admin"))
 	b := must(as.CreateUser(ctx, "b@example.test", "Bob", "password123", "member"))
 
@@ -75,7 +96,7 @@ func seed(t *testing.T) env {
 
 	// A second A book: unowned, tbr.
 	must(store.CreateWork(ctx, a.ID, library.CreateWorkInput{Title: "Wishlist", Authors: []string{"Wish Maker"}, Status: "tbr"}))
-	return env{store, a, b}
+	return env{store, conn, a, b}
 }
 
 func TestStoryGraphCSVEscapingIsolationAndRoundTrip(t *testing.T) {
@@ -127,7 +148,7 @@ func TestStoryGraphCSVEscapingIsolationAndRoundTrip(t *testing.T) {
 	}
 
 	// Round trip into a fresh DB.
-	store2, as2 := newStore(t)
+	store2, as2, _ := newStore(t)
 	u2 := must(as2.CreateUser(ctx, "c@example.test", "Carol", "password123", "admin"))
 	if _, err := importer.ImportStoryGraphCSV(ctx, store2, u2.ID, strings.NewReader(out)); err != nil {
 		t.Fatal(err)
@@ -204,5 +225,66 @@ func TestJSONBackupContentAndIsolation(t *testing.T) {
 	}
 	if len(w.ReadRuns) != 2 {
 		t.Fatalf("runs: %+v", w.ReadRuns)
+	}
+}
+
+type renderer struct {
+	name string
+	run  func(ctx context.Context, e env, w io.Writer) error
+}
+
+var renderers = []renderer{
+	{"storygraph", func(ctx context.Context, e env, w io.Writer) error { return StoryGraphCSV(ctx, e.store, e.a.ID, w) }},
+	{"json", func(ctx context.Context, e env, w io.Writer) error { return JSONBackup(ctx, e.store, *e.a, w) }},
+}
+
+func TestRenderersFailOnDatabaseReadErrorWithoutOutput(t *testing.T) {
+	t.Parallel()
+	e := seed(t)
+	if err := e.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range renderers {
+		t.Run(r.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			err := r.run(context.Background(), e, &buf)
+			if err == nil || !strings.Contains(err.Error(), "export works") {
+				t.Fatalf("want contextual export works error, got %v", err)
+			}
+			if buf.Len() != 0 {
+				t.Fatalf("wrote %d bytes before the library load succeeded", buf.Len())
+			}
+		})
+	}
+}
+
+func TestRenderersReturnDestinationWriteFailure(t *testing.T) {
+	t.Parallel()
+	e := seed(t)
+	for _, r := range renderers {
+		t.Run(r.name, func(t *testing.T) {
+			err := r.run(context.Background(), e, &sinkWriter{})
+			if !errors.Is(err, errSink) {
+				t.Fatalf("want sentinel write error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestStoryGraphCSVReturnsBufferedFlushFailure(t *testing.T) {
+	t.Parallel()
+	e := seed(t)
+	// The BOM is written directly; the small CSV body stays in csv's buffer
+	// until Flush, so the second write is the one that fails.
+	w := &sinkWriter{accept: 1}
+	err := StoryGraphCSV(context.Background(), e.store, e.a.ID, w)
+	if !errors.Is(err, errSink) {
+		t.Fatalf("want sentinel flush error, got %v", err)
+	}
+	if got := w.got.String(); got != "\xEF\xBB\xBF" {
+		t.Fatalf("accepted bytes = %q, want only BOM", got)
+	}
+	if w.writes != 1 {
+		t.Fatalf("accepted writes = %d, want 1", w.writes)
 	}
 }
