@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatBookCount, formatISBN, formatRating, verdictTone, monthShortLabel, clothPaletteForTitle } from './format.mjs';
+import { formatBookCount, formatISBN, formatRating, parseCommaList, verdictTone, monthShortLabel, clothPaletteForTitle } from './format.mjs';
 
 test('formatRating preserves quarter-star precision', () => {
   assert.equal(formatRating(4.75), '4.75');
@@ -19,6 +19,14 @@ test('formatBookCount pluralizes singular and plural counts', () => {
 test('formatISBN formats ISBN-13 and ISBN-10', () => {
   assert.equal(formatISBN('9780441172719'), '978-0-44117-271-9');
   assert.equal(formatISBN('0441172717'), '0-4411-7271-7');
+});
+
+test('parseCommaList trims, drops empties, and dedupes case-insensitively', () => {
+  assert.deepEqual(parseCommaList(' Fantasy , ,cozy mystery,,'), ['Fantasy', 'cozy mystery']);
+  assert.deepEqual(parseCommaList('Sci-Fi, sci-fi, SCI-FI, Horror'), ['Sci-Fi', 'Horror']);
+  assert.deepEqual(parseCommaList(''), []);
+  assert.deepEqual(parseCommaList(' , '), []);
+  assert.deepEqual(parseCommaList(undefined), []);
 });
 
 test('verdictTone maps ownership verdicts cleanly', () => {

@@ -2,7 +2,7 @@
   import BookCover from './BookCover.svelte';
   import { api } from '../lib/api';
   import { formatRating, statusLabel } from '../lib/format.mjs';
-  import type { WorkSummary } from '../lib/types';
+  import type { GenreCount, WorkSummary } from '../lib/types';
 
   interface Props {
     initialAuthorId?: string;
@@ -19,6 +19,8 @@
   let query = $state('');
   let filter = $state<'all' | 'owned' | 'owned_unread' | 'tbr' | 'reading' | 'read' | 'dnf'>('all');
   let sort = $state<'updated' | 'title' | 'author' | 'rating' | 'finished'>('updated');
+  let genre = $state('');
+  let genres = $state<GenreCount[]>([]);
   let authorId = $state('');
 
   $effect(() => {
@@ -32,6 +34,7 @@
       if (query.trim()) p.set('q', query.trim());
       if (filter !== 'all') p.set('filter', filter);
       if (authorId) p.set('author_id', authorId);
+      if (genre) p.set('genre', genre);
       if (sort) p.set('sort', sort);
       const wr = await api<{ works: WorkSummary[]; total: number }>(`/api/v1/works?${p.toString()}`);
       works = wr.works;
@@ -41,10 +44,21 @@
     }
   }
 
+  async function fetchGenres() {
+    const gr = await api<{ genres: GenreCount[] }>('/api/v1/genres');
+    genres = gr.genres;
+  }
+
+  $effect(() => {
+    void refreshTick;
+    void fetchGenres();
+  });
+
   $effect(() => {
     void refreshTick;
     void filter;
     void sort;
+    void genre;
     void authorId;
     void fetchWorks();
   });
@@ -103,6 +117,15 @@
           class="input-field w-full py-2 pl-9 pr-3 text-sm"
         />
       </form>
+
+      {#if genres.length > 0 || genre}
+        <select id="shelf-genre" name="genre" aria-label="Filter by genre" bind:value={genre} class="input-field pl-3 pr-7 py-2 text-xs">
+          <option value="">All genres</option>
+          {#each genres as g (g.label)}
+            <option value={g.label}>{g.label} ({g.count})</option>
+          {/each}
+        </select>
+      {/if}
 
       <select id="shelf-sort" name="sort" aria-label="Sort books" bind:value={sort} class="input-field pl-3 pr-7 py-2 text-xs">
         <option value="updated">Recently updated</option>

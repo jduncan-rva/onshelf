@@ -83,6 +83,23 @@ export function clothPaletteForTitle(title) {
   return palettes[hash % palettes.length];
 }
 
+/**
+ * Splits a comma-separated input into trimmed, non-empty values, deduplicated case-insensitively (first spelling wins).
+ */
+export function parseCommaList(str) {
+  const seen = new Set();
+  const out = [];
+  for (const part of String(str ?? '').split(',')) {
+    const value = part.trim();
+    if (!value) continue;
+    const key = value.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(value);
+  }
+  return out;
+}
+
 export function formatBookCount(count) {
   return count === 1 ? '1 book' : `${count} books`;
 }
