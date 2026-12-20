@@ -14,6 +14,7 @@
     tokenPlaceholder
   } from '../lib/audiobookshelf.mjs';
   import { mcpConfigSnippet, mcpEndpointURL } from '../lib/mcp.mjs';
+  import { apiKeyCreatedLabel, apiKeyUsageLabel } from '../lib/settings.mjs';
   import type { APIKey, AudiobookshelfStatus, OfflineSnapshot, ShellStatus, User } from '../lib/types';
 
   type SettingsSection = 'personal' | 'data' | 'household';
@@ -65,7 +66,7 @@
       ? [
           { id: 'personal', label: 'Personal', href: '/settings' },
           { id: 'data', label: 'Data / Import & Export', href: '/settings/data' },
-          { id: 'household', label: 'Household', href: '/settings/household' }
+          { id: 'household', label: 'Admin / Household', href: '/settings/household' }
         ]
       : [
           { id: 'personal', label: 'Personal', href: '/settings' },
@@ -299,6 +300,9 @@
               <li class="flex items-center justify-between py-2.5">
                 <span style="color: var(--ink);">
                   {u.display_name} <span class="text-xs" style="color: var(--ink-muted);">({u.email})</span>
+                  {#if u.id === user.id}
+                    <span class="ml-1 text-xs font-medium" style="color: var(--pine-ink);">(you)</span>
+                  {/if}
                 </span>
                 <span class="font-mono-meta text-xs uppercase" style="color: var(--ink-faint);">{u.role}</span>
               </li>
@@ -370,7 +374,7 @@
       <div>
         <h2 class="text-base font-semibold" style="color: var(--ink);">API Keys &amp; MCP</h2>
         <p class="mt-1 text-xs leading-relaxed" style="color: var(--ink-muted);">
-          Connect Sadie, scripts, or agents to <span class="font-mono-meta">/api/v1/</span> (<a href="/api/v1/openapi.yaml" target="_blank" class="underline" style="color: var(--pine-ink);">OpenAPI 3.1</a>).
+          Connect scripts, assistants, or agents to <span class="font-mono-meta">/api/v1/</span> (<a href="/api/v1/openapi.yaml" target="_blank" class="underline" style="color: var(--pine-ink);">OpenAPI 3.1</a>).
         </p>
       </div>
 
@@ -378,15 +382,15 @@
         <form onsubmit={createKey} class="space-y-1.5">
           <label for="api-key-name" class="block text-xs font-medium" style="color: var(--ink-muted);">New key label</label>
           <div class="flex gap-2">
-            <input id="api-key-name" type="text" required bind:value={keyName} placeholder="e.g. Sadie" class="input-field flex-1 px-3 py-2 text-sm" />
+            <input id="api-key-name" type="text" required bind:value={keyName} placeholder="e.g. Home Assistant script" class="input-field flex-1 px-3 py-2 text-sm" />
             <button type="submit" class="btn-primary touch-target min-h-11 rounded-lg px-4 py-2 text-sm font-semibold">Create key</button>
           </div>
         </form>
 
         {#if createdToken}
-          <div class="rounded-xl border p-3 text-xs" style="background-color: var(--brass-soft); border-color: color-mix(in oklch, var(--brass) 45%, transparent); color: var(--brass-ink);">
-            <div class="font-semibold">Copy this key now — it will not be shown again:</div>
-            <code class="font-mono-meta mt-1 block break-all rounded bg-black/5 p-2">{createdToken}</code>
+          <div class="space-y-1.5 text-xs" style="color: var(--ink-body);">
+            <div class="font-semibold" style="color: var(--ink);">Copy this key now — it will not be shown again:</div>
+            <code class="font-mono-meta block break-all rounded-lg border p-2.5" style="background-color: var(--panel); border-color: var(--border); color: var(--ink);">{createdToken}</code>
           </div>
         {/if}
 
@@ -403,10 +407,13 @@
         {:else}
           <ul class="divide-y" style="border-color: var(--border);">
             {#each keys as k (k.id)}
-              <li class="flex items-center justify-between py-2.5 text-sm">
-                <div>
+              <li class="flex items-center justify-between gap-3 py-2.5 text-sm">
+                <div class="min-w-0">
                   <span class="font-medium" style="color: var(--ink);">{k.name}</span>
                   <span class="font-mono-meta ml-2 text-xs" style="color: var(--ink-faint);">{k.prefix}…</span>
+                  <p class="font-mono-meta mt-0.5 text-xs tabular-nums" style="color: var(--ink-muted);">
+                    {apiKeyUsageLabel(k.last_used_at)} · {apiKeyCreatedLabel(k.created_at)}
+                  </p>
                 </div>
                 <button type="button" onclick={() => revokeKey(k)} class="touch-target px-2 text-xs font-medium hover:underline" style="color: var(--danger);" aria-label="Revoke {k.name}">Revoke</button>
               </li>
