@@ -2,7 +2,6 @@ package importer
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"regexp"
 	"strconv"
@@ -10,9 +9,6 @@ import (
 
 	"github.com/jduncan-rva/onshelf/internal/library"
 )
-
-// maxReadCount bounds undated run expansion from a single row.
-const maxReadCount = 100
 
 var goodreads = csvSource{
 	name: "goodreads", label: "Goodreads", required: []string{"Title", "Author", "Exclusive Shelf"},
@@ -81,12 +77,9 @@ func goodreadsRuns(dateRead, rawCount string) ([]parsedRun, error) {
 	if dateRead != "" {
 		runs = append(runs, parsedRun{finished: dateRead, status: "finished"})
 	}
-	count := 0
-	if n := positiveInt(rawCount); n != nil {
-		count = *n
-	}
-	if count > maxReadCount {
-		return runs, fmt.Errorf("read count %d exceeds limit of %d", count, maxReadCount)
+	count, err := parseReadCount(rawCount)
+	if err != nil {
+		return runs, err
 	}
 	for ordinal := 1; len(runs) < count; ordinal++ {
 		runs = append(runs, parsedRun{status: "finished", ordinal: ordinal})

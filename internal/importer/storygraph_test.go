@@ -256,20 +256,60 @@ func TestInterpretReadCount(t *testing.T) {
 	for _, tc := range []struct {
 		status, count string
 		want          int
+		wantErr       string
 	}{
-		{"read", "", 0}, {"read", "invalid", 0}, {"read", "-1", 0},
-		{"reading", "2", 0}, {"read", "2", 2},
+		{"read", "", 0, ""},
+		{"read", "invalid", 0, ""},
+		{"read", "-1", 0, ""},
+		{"read", "-99999999999999999999999999999", 0, ""},
+		{"reading", "2", 0, ""},
+		{"reading", "1000000", 0, ""},
+		{"read", "2", 2, ""},
+		{"read", "1000000", 0, "read count 1000000 exceeds limit of 100"},
+		{"read", "99999999999999999999999999999", 0, "read count 99999999999999999999999999999 exceeds limit of 100"},
 	} {
 		got := interpretStoryGraphRow(func(key string) string {
 			return map[string]string{"Title": "Book", "Read Status": tc.status, "Read Count": tc.count}[key]
 		})
 		if len(got.runs) != tc.want {
-			t.Errorf("status %q count %q: got %+v", tc.status, tc.count, got.runs)
+			t.Errorf("status %q count %q: got %+v, want %d runs", tc.status, tc.count, got.runs, tc.want)
+		}
+		if tc.wantErr == "" && got.runsErr != nil {
+			t.Errorf("status %q count %q: unexpected err %v", tc.status, tc.count, got.runsErr)
+		}
+		if tc.wantErr != "" && (got.runsErr == nil || !strings.Contains(got.runsErr.Error(), tc.wantErr)) {
+			t.Errorf("status %q count %q: err = %v, want %q", tc.status, tc.count, got.runsErr, tc.wantErr)
 		}
 		for _, run := range got.runs {
 			if run.status != "finished" || run.started != "" || run.finished != "" {
 				t.Errorf("unexpected undated run: %+v", run)
 			}
+		}
+	}
+}
+
+func TestStoryGraphReadCountLimit(t *testing.T) {
+	t.Parallel()
+	_, store, userID := importFixture(t)
+	ctx := context.Background()
+	data := "Title,Authors,Read Status,Dates Read,Read Count\n" +
+		"Huge,Writer,read,2024/01/05-2024/01/28,1000000\n" +
+		"Overflow,Writer,read,,99999999999999999999999999999\n" +
+		"Normal,Writer,read,,2\n"
+	sum, err := ImportStoryGraphCSV(ctx, store, userID, strings.NewReader(data))
+	if err != nil || sum.RowsProcessed != 3 || sum.WorksCreated != 3 || sum.ReadRunsAdded != 3 || len(sum.Errors) != 2 {
+		t.Fatalf("import = %+v, err=%v", sum, err)
+	}
+	if !strings.Contains(sum.Errors[0], "row 2 (Huge) read run: read count 1000000 exceeds limit of 100") {
+		t.Errorf("error 0 = %q", sum.Errors[0])
+	}
+	if !strings.Contains(sum.Errors[1], "row 3 (Overflow) read run: read count 99999999999999999999999999999 exceeds limit of 100") {
+		t.Errorf("error 1 = %q", sum.Errors[1])
+	}
+	for title, wantRuns := range map[string]int{"Huge": 1, "Overflow": 0, "Normal": 2} {
+		detail := findWork(t, store, userID, title)
+		if detail.UserBook.Status != "read" || len(detail.ReadRuns) != wantRuns {
+			t.Errorf("%s status=%q runs=%d, want read and %d", title, detail.UserBook.Status, len(detail.ReadRuns), wantRuns)
 		}
 	}
 }

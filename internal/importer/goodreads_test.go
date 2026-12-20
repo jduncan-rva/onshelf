@@ -264,4 +264,17 @@ func TestGoodreadsHelpers(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(runs, []parsedRun{{finished: "2024-01-02", status: "finished"}}) {
 		t.Errorf("dated run = %+v, err=%v", runs, err)
 	}
+	for _, raw := range []string{"1000000", "99999999999999999999999999999"} {
+		runs, err = goodreadsRuns("2024-01-02", raw)
+		if err == nil || !strings.Contains(err.Error(), "read count "+raw+" exceeds limit of 100") {
+			t.Errorf("goodreadsRuns(%q) err = %v, want limit error", raw, err)
+		}
+		if !reflect.DeepEqual(runs, []parsedRun{{finished: "2024-01-02", status: "finished"}}) {
+			t.Errorf("goodreadsRuns(%q) runs = %+v, want only dated run", raw, runs)
+		}
+	}
+	runs, err = goodreadsRuns("", "-99999999999999999999999999999")
+	if err != nil || len(runs) != 0 {
+		t.Errorf("negative overflow runs = %+v, err=%v", runs, err)
+	}
 }
