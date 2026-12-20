@@ -97,6 +97,7 @@
   let selectedSeriesName = $state('');
   let selectedSeriesId = $state('');
   let addOpen = $state(false);
+  let addPrefill = $state<{ seriesName: string; seriesPosition: number } | null>(null);
   let refreshTick = $state(0);
 
   $effect(() => {
@@ -530,7 +531,7 @@
             {refreshTick}
             onFiltersChange={updateShelfFilters}
             onSelectWork={openBook}
-            onOpenAdd={() => { addOpen = true; }}
+            onOpenAdd={() => { addPrefill = null; addOpen = true; }}
           />
         {:else if route.view === 'scan'}
           <ScanView
@@ -542,6 +543,7 @@
           <SeriesView
             {refreshTick}
             onSelectWork={openBook}
+            onAddMissing={(prefill) => { addPrefill = prefill; addOpen = true; }}
           />
         {:else if route.view === 'authors'}
           <AuthorsView
@@ -582,8 +584,10 @@
     />
     <AddBookModal
       open={addOpen}
-      onClose={() => { addOpen = false; }}
+      prefill={addPrefill}
+      onClose={() => { addOpen = false; addPrefill = null; }}
       onCreated={(w) => {
+        addPrefill = null;
         bump();
         openBook(w.id);
       }}

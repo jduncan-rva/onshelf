@@ -3,16 +3,17 @@
   import BookCover from './BookCover.svelte';
   import { trapTabKey, restoreFocus } from '../lib/dialog.mjs';
   import { buildCreateWorkPayload, defaultOwnedForFormat } from '../lib/book_workflows.mjs';
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { confirmer, feedback } from '../lib/feedback.mjs';
   import type { CandidateBook, WorkDetail } from '../lib/types';
 
   interface Props {
     open: boolean;
+    prefill?: { seriesName: string; seriesPosition: number } | null;
     onClose: () => void;
     onCreated: (work: WorkDetail) => void;
   }
-  let { open, onClose, onCreated }: Props = $props();
+  let { open, prefill = null, onClose, onCreated }: Props = $props();
 
   let title = $state('');
   let authors = $state('');
@@ -35,6 +36,9 @@
   let lookupVersion = 0;
   $effect(() => {
     if (open) {
+      untrack(() => {
+        if (prefill) { seriesName = prefill.seriesName; seriesPos = String(prefill.seriesPosition); }
+      });
       trigger = document.activeElement as HTMLElement;
       void tick().then(() => dialog?.querySelector<HTMLElement>('input')?.focus());
       return () => { reset(); restoreFocus(trigger); };
@@ -49,7 +53,8 @@
   function selectCandidate(c: CandidateBook) {
     selected = c; title = c.title || title; authors = c.authors?.join(', ') || '';
     isbn = c.isbn13 || c.isbn10 || ''; pageCount = c.page_count ? String(c.page_count) : '';
-    seriesName = c.series_name || ''; seriesPos = c.series_position !== undefined ? String(c.series_position) : '';
+    if (c.series_name) seriesName = c.series_name;
+    if (c.series_position !== undefined) seriesPos = String(c.series_position);
     if (c.format && ['hardcover', 'paperback', 'ebook', 'audiobook'].includes(c.format)) {
       format = c.format; owned = defaultOwnedForFormat(format, owned, ownedTouched);
     }

@@ -3,17 +3,22 @@
   import BookCover from './BookCover.svelte';
   import { api } from '../lib/api';
   import { statusLabel } from '../lib/format.mjs';
+  import { buildSeriesStrip, filterSeries, seriesGapPrefill, scrollFadeState } from '../lib/series.mjs';
   import type { SeriesDetail } from '../lib/types';
 
   interface Props {
     refreshTick: number;
     onSelectWork: (id: string) => void;
+    onAddMissing: (prefill: { seriesName: string; seriesPosition: number }) => void;
   }
-  let { refreshTick, onSelectWork }: Props = $props();
+  let { refreshTick, onSelectWork, onAddMissing }: Props = $props();
 
   let seriesList = $state<SeriesDetail[]>([]);
   let loading = $state(true);
   let loadError = $state('');
+  let q = $state('');
+  let missingOnly = $state(false);
+  let filtered = $derived(filterSeries(seriesList, { q, missingOnly }));
 
   async function load() {
     loading = true;
@@ -33,23 +38,18 @@
     void load();
   });
 
-  function buildStrip(s: SeriesDetail) {
-    type Slot = { kind: 'book'; label: string; entry: SeriesDetail['entries'][number] } | { kind: 'gap'; pos: number };
-    const slots: Slot[] = [];
-    const gaps = [...s.missing_positions].sort((a, b) => a - b);
-    let gi = 0;
-    for (const e of s.entries) {
-      while (gi < gaps.length && e.position !== undefined && gaps[gi] < e.position) {
-        slots.push({ kind: 'gap', pos: gaps[gi] });
-        gi++;
-      }
-      slots.push({ kind: 'book', label: e.position_label || (e.position !== undefined ? String(e.position) : '—'), entry: e });
-    }
-    while (gi < gaps.length) {
-      slots.push({ kind: 'gap', pos: gaps[gi] });
-      gi++;
-    }
-    return slots;
+  function fades(node: HTMLElement) {
+    const update = () => {
+      const state = scrollFadeState(node);
+      node.parentElement?.classList.toggle('fade-left', state.left);
+      node.parentElement?.classList.toggle('fade-right', state.right);
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    if (node.firstElementChild) observer.observe(node.firstElementChild);
+    node.addEventListener('scroll', update);
+    update();
+    return () => { observer.disconnect(); node.removeEventListener('scroll', update); };
   }
 </script>
 
@@ -59,8 +59,17 @@
     <p class="mt-1 text-sm" style="color: var(--ink-muted);">Reading order with decimal slots and missing-volume gap detection.</p>
   </header>
 
+  <div class="flex flex-wrap items-end gap-4">
+    <label class="text-sm" style="color: var(--ink);">Search series
+      <input type="search" bind:value={q} class="input-field mt-1 block px-3 py-2" />
+    </label>
+    <label class="flex min-h-11 items-center gap-2 text-sm" style="color: var(--ink);">
+      <input type="checkbox" bind:checked={missingOnly} class="accent-[var(--pine)]" /> Missing volumes only
+    </label>
+  </div>
+
   {#if loadError}
-    <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{loadError}</div>
+    <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{loadError} <button type="button" onclick={load} class="ml-2 underline">Retry</button></div>
   {:else if loading && seriesList.length === 0}
     <div class="space-y-6" aria-busy="true">
       <span class="sr-only" role="status">Loading series…</span>
@@ -80,9 +89,11 @@
       <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">No series tracked yet</p>
       <p class="mt-1 text-sm" style="color: var(--ink-muted);">Assign a series name and number on any book record to track gaps and reading progress.</p>
     </div>
+  {:else if filtered.length === 0}
+    <p style="color: var(--ink-muted);">No series match your filters.</p>
   {:else}
     <div class="space-y-6">
-      {#each seriesList as s (s.id)}
+      {#each filtered as s (s.id)}
         <section class="border-t pt-5" style="border-color: var(--border);">
           <div class="mb-4 flex flex-wrap items-baseline justify-between gap-2">
             <div>
@@ -96,10 +107,12 @@
             </div>
           </div>
 
-          <div class="flex gap-4 overflow-x-auto pb-2">
-            {#each buildStrip(s) as slot}
+          <div class="strip-wrapper relative">
+          <div class="overflow-x-auto pb-2" {@attach fades}>
+            <div class="flex w-max gap-4">
+            {#each buildSeriesStrip(s) as slot}
               {#if slot.kind === 'gap'}
-                <div class="flex w-32 shrink-0 flex-col">
+                <button type="button" onclick={() => onAddMissing(seriesGapPrefill(s, slot.pos))} aria-label={`Add missing #${slot.pos} of ${s.name}`} class="flex w-32 shrink-0 flex-col rounded-md text-left">
                   <div
                     class="flex aspect-[2/3] w-full flex-col items-center justify-center rounded-[6px] border-2 border-dashed text-center"
                     style="border-color: color-mix(in oklch, var(--brass) 55%, transparent); background-color: var(--brass-soft); color: var(--brass-ink);"
@@ -107,31 +120,19 @@
                     <span class="font-mono-meta text-lg font-semibold">#{slot.pos}</span>
                     <span class="mt-1 text-[10px] font-semibold uppercase tracking-wide">Missing</span>
                   </div>
-                </div>
+                </button>
               {:else}
                 <button
                   type="button"
                   onclick={() => onSelectWork(slot.entry.work.id)}
                   class="flex w-32 shrink-0 flex-col text-left transition-transform hover:-translate-y-0.5"
                 >
-                  <div class="relative w-full">
-                    <BookCover
-                      title={slot.entry.work.title}
-                      author={slot.entry.work.authors[0]?.name ?? ''}
-                      coverUrl={slot.entry.work.cover_url}
-                    />
-                    <span
-                      class="font-mono-meta absolute left-1.5 top-1.5 rounded-md px-1.5 py-0.5 text-[10px] font-semibold"
-                      style="background-color: var(--surface); color: var(--ink);"
-                    >
-                      #{slot.label}
-                    </span>
-                    {#if slot.entry.work.owned}
-                      <span class="absolute right-1.5 top-1.5 rounded-md px-1.5 py-0.5 text-[9px] font-semibold" style="background-color: var(--pine); color: var(--pine-on);">
-                        OWN
-                      </span>
-                    {/if}
-                  </div>
+                  <BookCover
+                    title={slot.entry.work.title}
+                    author={slot.entry.work.authors[0]?.name ?? ''}
+                    coverUrl={slot.entry.work.cover_url}
+                  />
+                  <span class="font-mono-meta mt-2 text-xs" style="color: var(--ink-muted);">#{slot.label}{slot.entry.work.owned ? ' · OWN' : ''}</span>
                   <span class="font-serif-editorial mt-2 text-xs font-semibold line-clamp-2" style="color: var(--ink);">
                     {slot.entry.work.title}
                   </span>
@@ -141,9 +142,27 @@
                 </button>
               {/if}
             {/each}
+            </div>
+          </div>
           </div>
         </section>
       {/each}
     </div>
   {/if}
 </div>
+
+<style>
+  .strip-wrapper::before, .strip-wrapper::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    height: 192px;
+    width: 24px;
+    pointer-events: none;
+    z-index: 1;
+    opacity: 0;
+  }
+  .strip-wrapper::before { left: 0; background: linear-gradient(to right, var(--bg), transparent); }
+  .strip-wrapper::after { right: 0; background: linear-gradient(to left, var(--bg), transparent); }
+  .strip-wrapper:global(.fade-left)::before, .strip-wrapper:global(.fade-right)::after { opacity: 1; }
+</style>
