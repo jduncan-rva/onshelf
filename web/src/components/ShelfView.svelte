@@ -5,48 +5,92 @@
   import { formatRating, statusLabel } from '../lib/format.mjs';
   import type { GenreCount, WorkSummary } from '../lib/types';
 
+  type ShelfFilter = 'all' | 'owned' | 'owned_unread' | 'tbr' | 'reading' | 'read' | 'dnf';
+  type ShelfSort = 'updated' | 'title' | 'author' | 'rating' | 'finished';
+
+  interface ShelfFilters {
+    q: string;
+    filter: ShelfFilter;
+    sort: ShelfSort;
+    genre: string;
+    author: string;
+  }
+
   interface Props {
-    initialAuthorId?: string;
+    q: string;
+    filter: ShelfFilter;
+    sort: ShelfSort;
+    genre: string;
+    authorId: string;
     refreshTick: number;
+    onFiltersChange: (next: ShelfFilters, mode?: 'push' | 'replace') => void;
     onSelectWork: (id: string) => void;
     onOpenAdd: () => void;
-    onClearAuthor?: () => void;
   }
-  let { initialAuthorId = '', refreshTick, onSelectWork, onOpenAdd, onClearAuthor }: Props = $props();
+  let { q, filter, sort, genre, authorId, refreshTick, onFiltersChange, onSelectWork, onOpenAdd }: Props = $props();
 
   let works = $state<WorkSummary[]>([]);
   let total = $state(0);
   let loading = $state(true);
   let loadError = $state('');
-  let query = $state('');
-  let filter = $state<'all' | 'owned' | 'owned_unread' | 'tbr' | 'reading' | 'read' | 'dnf'>('all');
-  let sort = $state<'updated' | 'title' | 'author' | 'rating' | 'finished'>('updated');
-  let genre = $state('');
+  let searchDraft = $state('');
   let genres = $state<GenreCount[]>([]);
   let genreError = $state('');
-  let authorId = $state('');
+  let fetchSeq = 0;
 
   $effect(() => {
-    authorId = initialAuthorId;
+    searchDraft = q;
   });
 
+  function updateFilters(patch: Partial<ShelfFilters>, mode: 'push' | 'replace' = 'push') {
+    onFiltersChange(
+      {
+        q: patch.q !== undefined ? patch.q : searchDraft.trim(),
+        filter: patch.filter !== undefined ? patch.filter : filter,
+        sort: patch.sort !== undefined ? patch.sort : sort,
+        genre: patch.genre !== undefined ? patch.genre : genre,
+        author: patch.author !== undefined ? patch.author : authorId
+      },
+      mode
+    );
+  }
+
+  function submitSearch(e: SubmitEvent) {
+    e.preventDefault();
+    const trimmed = searchDraft.trim();
+    if (trimmed !== q) {
+      updateFilters({ q: trimmed }, 'push');
+    } else {
+      void fetchWorks();
+    }
+  }
+
+  function onSearchInput() {
+    if (searchDraft === '' && q !== '') {
+      updateFilters({ q: '' }, 'replace');
+    }
+  }
+
   async function fetchWorks() {
+    const seq = ++fetchSeq;
     loading = true;
     loadError = '';
     try {
       const p = new URLSearchParams();
-      if (query.trim()) p.set('q', query.trim());
+      if (q.trim()) p.set('q', q.trim());
       if (filter !== 'all') p.set('filter', filter);
       if (authorId) p.set('author_id', authorId);
       if (genre) p.set('genre', genre);
       if (sort) p.set('sort', sort);
       const wr = await api<{ works: WorkSummary[]; total: number }>(`/api/v1/works?${p.toString()}`);
+      if (seq !== fetchSeq) return;
       works = wr.works;
       total = wr.total;
     } catch (err) {
+      if (seq !== fetchSeq) return;
       loadError = err instanceof Error ? err.message : 'Could not load your shelf';
     } finally {
-      loading = false;
+      if (seq === fetchSeq) loading = false;
     }
   }
 
@@ -67,6 +111,7 @@
 
   $effect(() => {
     void refreshTick;
+    void q;
     void filter;
     void sort;
     void genre;
@@ -84,7 +129,7 @@
     }
   }
 
-  const filterOptions: { value: typeof filter; label: string }[] = [
+  const filterOptions: { value: ShelfFilter; label: string }[] = [
     { value: 'all', label: 'All' },
     { value: 'owned', label: 'Owned' },
     { value: 'owned_unread', label: 'Owned & Unread' },
@@ -103,8 +148,8 @@
       </h1>
       <p class="mt-1 text-sm" style="color: var(--ink-muted);">
         <span class="font-mono-meta">{total}</span> {total === 1 ? 'book' : 'books'} matching this view
-        {#if authorId && onClearAuthor}
-          · <button type="button" onclick={onClearAuthor} class="touch-target underline" style="color: var(--pine-ink);">Clear author filter</button>
+        {#if authorId}
+          · <button type="button" onclick={() => updateFilters({ author: '' }, 'push')} class="touch-target underline" style="color: var(--pine-ink);">Clear author filter</button>
         {/if}
       </p>
     </div>
@@ -119,29 +164,47 @@
       <div role="alert" class="rounded-lg px-3 py-2 text-xs" style="background-color: var(--danger-soft); color: var(--danger);">{genreError}</div>
     {/if}
     <div class="flex flex-wrap items-center gap-2">
-      <form onsubmit={(e) => { e.preventDefault(); void fetchWorks(); }} class="relative min-w-[220px] flex-1 max-w-md">
-        <svg class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2" style="color: var(--ink-faint);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="m21 21-4.35-4.35m0 0A7.5 7.5 0 1 0 6.05 6.05a7.5 7.5 0 0 0 10.6 10.6Z" /></svg>
+      <form onsubmit={submitSearch} class="relative min-w-[220px] flex-1 max-w-md">
+        <svg class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2" style="color: var(--ink-faint);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m21 21-4.35-4.35m0 0A7.5 7.5 0 1 0 6.05 6.05a7.5 7.5 0 0 0 10.6 10.6Z" /></svg>
         <input
           id="shelf-search"
           name="q"
           type="search"
           aria-label="Search library"
-          bind:value={query}
+          bind:value={searchDraft}
+          oninput={onSearchInput}
           placeholder="Search title, author, series, ISBN, or tag…"
           class="input-field w-full py-2 pl-9 pr-3 text-sm"
         />
       </form>
 
       {#if genres.length > 0 || genre}
-        <select id="shelf-genre" name="genre" aria-label="Filter by genre" bind:value={genre} class="input-field pl-3 pr-7 py-2 text-xs">
+        <select
+          id="shelf-genre"
+          name="genre"
+          aria-label="Filter by genre"
+          value={genre}
+          onchange={(e) => updateFilters({ genre: e.currentTarget.value }, 'push')}
+          class="input-field pl-3 pr-7 py-2 text-xs"
+        >
           <option value="">All genres</option>
+          {#if genre && !genres.some((g) => g.label === genre)}
+            <option value={genre}>{genre}</option>
+          {/if}
           {#each genres as g (g.label)}
             <option value={g.label}>{g.label} ({g.count})</option>
           {/each}
         </select>
       {/if}
 
-      <select id="shelf-sort" name="sort" aria-label="Sort books" bind:value={sort} class="input-field pl-3 pr-7 py-2 text-xs">
+      <select
+        id="shelf-sort"
+        name="sort"
+        aria-label="Sort books"
+        value={sort}
+        onchange={(e) => updateFilters({ sort: e.currentTarget.value as ShelfSort }, 'push')}
+        class="input-field pl-3 pr-7 py-2 text-xs"
+      >
         <option value="updated">Recently updated</option>
         <option value="title">Title (A–Z)</option>
         <option value="author">Author (A–Z)</option>
@@ -151,10 +214,11 @@
     </div>
 
     <div class="flex flex-wrap gap-1.5">
-      {#each filterOptions as opt}
+      {#each filterOptions as opt (opt.value)}
         <button
           type="button"
-          onclick={() => { filter = opt.value; }}
+          onclick={() => updateFilters({ filter: opt.value }, 'push')}
+          aria-pressed={filter === opt.value}
           class="rounded-full border px-3 py-1 text-xs font-medium transition-colors"
           style={filter === opt.value
             ? 'background-color: var(--pine); color: var(--pine-on); border-color: var(--pine);'
