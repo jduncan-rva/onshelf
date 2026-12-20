@@ -188,44 +188,8 @@ func formatPositionLabel(pos *float64) string {
 }
 
 func (s *Store) FindWorkByMatch(ctx context.Context, isbn10, isbn13, olWorkKey, title, primaryAuthor string) (workID string, matchedBy string, err error) {
-	if isbn13 != "" {
-		err = s.db.QueryRowContext(ctx, `SELECT work_id FROM editions WHERE isbn13 = ? LIMIT 1`, isbn13).Scan(&workID)
-		if err == nil {
-			return workID, "isbn13", nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return "", "", err
-		}
-	}
-	if isbn10 != "" {
-		err = s.db.QueryRowContext(ctx, `SELECT work_id FROM editions WHERE isbn10 = ? LIMIT 1`, isbn10).Scan(&workID)
-		if err == nil {
-			return workID, "isbn10", nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return "", "", err
-		}
-	}
-	if olWorkKey != "" {
-		err = s.db.QueryRowContext(ctx, `SELECT id FROM works WHERE openlibrary_work_key = ? LIMIT 1`, olWorkKey).Scan(&workID)
-		if err == nil {
-			return workID, "openlibrary_work_key", nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return "", "", err
-		}
-	}
-	if strings.TrimSpace(title) != "" {
-		key := WorkNormalizedKey(title, primaryAuthor)
-		err = s.db.QueryRowContext(ctx, `SELECT id FROM works WHERE normalized_key = ? LIMIT 1`, key).Scan(&workID)
-		if err == nil {
-			return workID, "title_author", nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return "", "", err
-		}
-	}
-	return "", "", nil
+	match, err := findWorkByMatch(ctx, s.db, isbn10, isbn13, "", olWorkKey, title, primaryAuthor)
+	return match.workID, match.by, err
 }
 
 func (s *Store) upsertAuthorTx(ctx context.Context, tx *sql.Tx, name string) (string, error) {
@@ -379,122 +343,17 @@ func (s *Store) CreateWork(ctx context.Context, userID string, in CreateWorkInpu
 		enrichStatus = "pending"
 	}
 
-	i10, i13, _ := NormalizeISBN(in.ISBN)
-	primaryAuthor := ""
-	if len(in.Authors) > 0 {
-		primaryAuthor = in.Authors[0]
-	}
-
-	// Reuse existing work when creating from duplicate ISBN / work key / title+author.
-	existingID, _, err := s.FindWorkByMatch(ctx, i10, i13, in.OpenLibraryWorkKey, title, primaryAuthor)
-	if err != nil {
-		return nil, err
-	}
-
 	now := s.now().UnixMilli()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	workID := existingID
-	if workID == "" {
-		workID = db.NewID()
-		var hcID sql.NullInt64
-		if in.HardcoverBookID != nil {
-			hcID = sql.NullInt64{Int64: int64(*in.HardcoverBookID), Valid: true}
-		}
-		var firstYear sql.NullInt64
-		if in.FirstPublishedYear != nil {
-			firstYear = sql.NullInt64{Int64: int64(*in.FirstPublishedYear), Valid: true}
-		}
-		_, err = tx.ExecContext(ctx, `
-			INSERT INTO works (
-				id, title, sort_title, normalized_key, description, first_published_year,
-				openlibrary_work_key, hardcover_book_id, cover_source_url, enrichment_status, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, workID, title, SortTitle(title), WorkNormalizedKey(title, primaryAuthor),
-			strings.TrimSpace(in.Description), firstYear,
-			strings.TrimSpace(in.OpenLibraryWorkKey), hcID, strings.TrimSpace(in.CoverSourceURL),
-			enrichStatus, now, now)
-		if err != nil {
-			return nil, fmt.Errorf("insert work: %w", err)
-		}
-
-		for idx, aName := range in.Authors {
-			aid, err := s.upsertAuthorTx(ctx, tx, aName)
-			if err != nil {
-				return nil, err
-			}
-			if aid == "" {
-				continue
-			}
-			_, err = tx.ExecContext(ctx, `
-				INSERT OR IGNORE INTO work_authors (work_id, author_id, role, position)
-				VALUES (?, ?, 'author', ?)
-			`, workID, aid, idx)
-			if err != nil {
-				return nil, err
-			}
-		}
+	workID, editionID, created, err := s.matchOrCreateWorkTx(ctx, tx, in, enrichStatus, now)
+	if err != nil {
+		return nil, err
 	}
-
-	if strings.TrimSpace(in.SeriesName) != "" {
-		sid, err := s.upsertSeriesTx(ctx, tx, in.SeriesName)
-		if err != nil {
-			return nil, err
-		}
-		if sid != "" {
-			var pos sql.NullFloat64
-			if in.SeriesPosition != nil {
-				pos = sql.NullFloat64{Float64: *in.SeriesPosition, Valid: true}
-			}
-			_, err = tx.ExecContext(ctx, `
-				INSERT INTO work_series (work_id, series_id, position, position_label)
-				VALUES (?, ?, ?, ?)
-				ON CONFLICT(work_id, series_id) DO UPDATE SET
-					position = COALESCE(excluded.position, work_series.position),
-					position_label = CASE WHEN excluded.position_label != '' THEN excluded.position_label ELSE work_series.position_label END
-			`, workID, sid, pos, formatPositionLabel(in.SeriesPosition))
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	var editionID string
 	format := NormalizeFormat(in.Format)
-	asin := strings.TrimSpace(strings.ToUpper(in.ASIN))
-	if i10 != "" || i13 != "" || asin != "" || in.PageCount != nil || strings.TrimSpace(in.Publisher) != "" {
-		if i13 != "" {
-			_ = tx.QueryRowContext(ctx, `SELECT id FROM editions WHERE isbn13 = ?`, i13).Scan(&editionID)
-		}
-		if editionID == "" && i10 != "" {
-			_ = tx.QueryRowContext(ctx, `SELECT id FROM editions WHERE isbn10 = ?`, i10).Scan(&editionID)
-		}
-		if editionID == "" && asin != "" {
-			_ = tx.QueryRowContext(ctx, `SELECT id FROM editions WHERE asin = ?`, asin).Scan(&editionID)
-		}
-		if editionID == "" {
-			editionID = db.NewID()
-			var pages sql.NullInt64
-			if in.PageCount != nil {
-				pages = sql.NullInt64{Int64: int64(*in.PageCount), Valid: true}
-			}
-			var pubYear sql.NullInt64
-			if in.FirstPublishedYear != nil {
-				pubYear = sql.NullInt64{Int64: int64(*in.FirstPublishedYear), Valid: true}
-			}
-			_, err = tx.ExecContext(ctx, `
-				INSERT INTO editions (id, work_id, isbn10, isbn13, asin, format, title, publisher, published_year, page_count, language, created_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			`, editionID, workID, i10, i13, asin, format, title, strings.TrimSpace(in.Publisher), pubYear, pages, strings.TrimSpace(in.Language), now)
-			if err != nil {
-				return nil, fmt.Errorf("insert edition: %w", err)
-			}
-		}
-	}
 
 	if in.Owned {
 		copyFormat := format
@@ -514,7 +373,7 @@ func (s *Store) CreateWork(ctx context.Context, userID string, in CreateWorkInpu
 		}
 	}
 
-	if userID != "" && (status != "none" || in.Rating != nil || len(in.Tags) > 0 || existingID == "") {
+	if userID != "" && (status != "none" || in.Rating != nil || len(in.Tags) > 0 || created) {
 		var ratingNull sql.NullFloat64
 		if in.Rating != nil {
 			ratingNull = sql.NullFloat64{Float64: *in.Rating, Valid: true}
