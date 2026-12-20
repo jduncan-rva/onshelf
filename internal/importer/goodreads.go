@@ -115,15 +115,12 @@ func isDNFLabel(raw string) bool {
 	return false
 }
 
-// goodreadsISBN strips Excel ="..." wrappers and prefers a valid ISBN13.
+// goodreadsISBN strips Excel ="..." wrappers and returns the first valid ISBN, normalized to ISBN13.
 func goodreadsISBN(candidates ...string) string {
 	for _, raw := range candidates {
 		raw = strings.Trim(strings.TrimPrefix(strings.TrimSpace(raw), "="), `"`)
-		if i10, i13, ok := library.NormalizeISBN(raw); ok {
-			if i13 != "" {
-				return i13
-			}
-			return i10
+		if _, i13, ok := library.NormalizeISBN(raw); ok {
+			return i13
 		}
 	}
 	return ""
