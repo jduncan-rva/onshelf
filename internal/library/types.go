@@ -250,6 +250,15 @@ type StatsResponse struct {
 	TagBreakdown       ScopedCounts        `json:"tag_breakdown"`
 	RatingByFormat     ScopedFormatRatings `json:"rating_by_format"`
 	RecentRuns         []RecentRun         `json:"recent_runs"`
+	DNFSummary         DNFSummary          `json:"dnf_summary"`
+}
+
+// DNFSummary counts the caller's logged did-not-finish runs (selected year by finish month, and all time)
+// separately from works whose current status is dnf.
+type DNFSummary struct {
+	Year         int `json:"year"`
+	AllTime      int `json:"all_time"`
+	CurrentWorks int `json:"current_works"`
 }
 
 // ScopedCounts holds label counts for the selected year and for all time; arrays are never nil.
