@@ -181,6 +181,7 @@ export interface ReadingGoal {
 
 export interface StatsResponse {
   year: string;
+  available_years: string[];
   goal?: ReadingGoal;
   summary: {
     listening_seconds_this_year: number;
