@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { yearComparisonRows, lengthDistributionRows } from './stats.mjs';
+import { yearComparisonRows, lengthDistributionRows, labelCountRows } from './stats.mjs';
 
 const byYear = [
   { year: '2023', books: 4, pages: 1200, listening_seconds: 36000 },
@@ -88,4 +88,31 @@ test('lengthDistributionRows returns [] for empty or missing input', () => {
   assert.deepEqual(lengthDistributionRows([]), []);
   assert.deepEqual(lengthDistributionRows(undefined), []);
   assert.deepEqual(lengthDistributionRows(null), []);
+});
+
+test('labelCountRows passes labels through verbatim in input order', () => {
+  const rows = labelCountRows([
+    { label: 'Fantasy', count: 5 },
+    { label: 'unknown', count: 2 },
+    { label: 'Essays', count: 0 }
+  ]);
+  assert.deepEqual(rows, [
+    { label: 'Fantasy', count: 5, pct: 100 },
+    { label: 'unknown', count: 2, pct: 40 },
+    { label: 'Essays', count: 0, pct: 0 }
+  ]);
+});
+
+test('labelCountRows applies the non-zero floor when scaling', () => {
+  const rows = labelCountRows([
+    { label: 'Big', count: 1000 },
+    { label: 'Small', count: 1 }
+  ]);
+  assert.deepEqual(rows.map((r) => r.pct), [100, 8]);
+});
+
+test('labelCountRows returns [] for empty or missing input', () => {
+  assert.deepEqual(labelCountRows([]), []);
+  assert.deepEqual(labelCountRows(undefined), []);
+  assert.deepEqual(labelCountRows(null), []);
 });
