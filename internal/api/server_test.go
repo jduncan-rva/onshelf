@@ -263,3 +263,75 @@ func TestAPIGenresRoundTrip(t *testing.T) {
 		t.Fatalf("member hidden genre filter: %d %s (%v)", res.StatusCode, body, err)
 	}
 }
+
+func TestAPILogoutDeleteSessionError(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	srv := NewServer(Config{
+		Auth:     auth.NewStore(conn),
+		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
+		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
+	})
+	creds := map[string]string{"email": "jamie@example.test", "password": "password123"}
+	do := func(path string, body any, cookie *http.Cookie) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		_ = json.NewEncoder(&buf).Encode(body)
+		req := httptest.NewRequest("POST", path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	setupRec := do("/api/v1/auth/setup", map[string]string{
+		"email": creds["email"], "display_name": "Jamie", "password": creds["password"],
+	}, nil)
+	if setupRec.Code != http.StatusCreated {
+		t.Fatalf("setup = %d: %s", setupRec.Code, setupRec.Body.String())
+	}
+
+	// Normal logout: 200 and the session cookie is cleared.
+	okRec := do("/api/v1/auth/logout", nil, setupRec.Result().Cookies()[0])
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("logout = %d: %s", okRec.Code, okRec.Body.String())
+	}
+	if !hasClearedSessionCookie(okRec) {
+		t.Fatalf("logout did not clear session cookie: %v", okRec.Result().Cookies())
+	}
+
+	// Fresh session, then force DeleteSession to fail by closing the DB.
+	loginRec := do("/api/v1/auth/login", creds, nil)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login = %d: %s", loginRec.Code, loginRec.Body.String())
+	}
+	cookie := loginRec.Result().Cookies()[0]
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close db: %v", err)
+	}
+
+	failRec := do("/api/v1/auth/logout", nil, cookie)
+	if failRec.Code != http.StatusInternalServerError {
+		t.Fatalf("logout with failing store = %d, want 500: %s", failRec.Code, failRec.Body.String())
+	}
+	if hasClearedSessionCookie(failRec) {
+		t.Fatalf("failed logout must not clear session cookie")
+	}
+}
+
+func hasClearedSessionCookie(rec *httptest.ResponseRecorder) bool {
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == auth.SessionCookieName && c.MaxAge < 0 {
+			return true
+		}
+	}
+	return false
+}

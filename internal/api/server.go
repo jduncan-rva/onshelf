@@ -104,6 +104,7 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/v1/goals/{year}", s.requireAuth(s.handleDeleteGoal))
 	m.HandleFunc("GET /api/v1/stats", s.requireAuth(s.handleStats))
 	m.HandleFunc("POST /api/v1/import/storygraph", s.requireAuth(s.handleImportStoryGraph))
+	m.HandleFunc("POST /api/v1/import/goodreads", s.requireAuth(s.handleImportGoodreads))
 
 	s.registerAudiobookshelfRoutes(m)
 	s.registerUpNextRoutes(m)
@@ -295,7 +296,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(auth.SessionCookieName); err == nil && c.Value != "" {
-		_ = s.cfg.Auth.DeleteSession(r.Context(), c.Value)
+		if err := s.cfg.Auth.DeleteSession(r.Context(), c.Value); err != nil {
+			mapErr(w, err)
+			return
+		}
 	}
 	s.clearSessionCookie(w)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

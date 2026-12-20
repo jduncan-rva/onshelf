@@ -19,7 +19,6 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/audiobookshelf"
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
-	"github.com/jduncan-rva/onshelf/internal/importer"
 	"github.com/jduncan-rva/onshelf/internal/library"
 	"github.com/jduncan-rva/onshelf/internal/metadata"
 	"github.com/jduncan-rva/onshelf/internal/version"
@@ -52,7 +51,7 @@ func main() {
 	case "user":
 		runUser(os.Args[2:])
 	default:
-		fmt.Fprintf(os.Stderr, "usage: onshelf <serve|check|import storygraph|export storygraph|export json|user create|version>\n")
+		fmt.Fprintf(os.Stderr, "usage: onshelf <serve|check|import storygraph|goodreads|export storygraph|export json|user create|version>\n")
 		os.Exit(1)
 	}
 }
@@ -177,40 +176,6 @@ func runCheck(args []string) {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(res)
-}
-
-func runImport(args []string) {
-	if len(args) < 1 || args[0] != "storygraph" {
-		log.Fatal("usage: onshelf import storygraph --user <email> <file.csv>")
-	}
-	fs := flag.NewFlagSet("import storygraph", flag.ExitOnError)
-	userEmail := fs.String("user", "", "target user email")
-	_ = fs.Parse(args[1:])
-	if *userEmail == "" || fs.NArg() < 1 {
-		log.Fatal("usage: onshelf import storygraph --user <email> <file.csv>")
-	}
-	_, _, authStore, libStore, _, closeDB := openStores()
-	defer closeDB()
-
-	ctx := context.Background()
-	user, err := resolveUser(ctx, authStore, *userEmail)
-	if err != nil {
-		log.Fatal(err)
-	}
-	userID := user.ID
-	f, err := os.Open(fs.Arg(0))
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer f.Close()
-
-	sum, err := importer.ImportStoryGraphCSV(ctx, libStore, userID, f)
-	if err != nil {
-		log.Fatal(err)
-	}
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	_ = enc.Encode(sum)
 }
 
 func runUser(args []string) {

@@ -208,14 +208,11 @@ func addImportedRuns(ctx context.Context, store *library.Store, userID string, d
 }
 
 func runSourceKey(workID string, rr parsedRun) string {
-	if rr.ordinal > 0 {
-		return makeSourceKey(workID, "undated", strconv.Itoa(rr.ordinal), rr.status)
+	key := workID + "|" + rr.started + "|" + rr.finished + "|" + rr.status
+	if rr.started == "" && rr.finished == "" {
+		key += "|" + strconv.Itoa(rr.ordinal)
 	}
-	return makeSourceKey(workID, rr.started, rr.finished, rr.status)
-}
-
-func makeSourceKey(workID, started, finished, status string) string {
-	sum := sha256.Sum256([]byte(workID + "|" + started + "|" + finished + "|" + status))
+	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:12])
 }
 
