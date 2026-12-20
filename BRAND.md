@@ -74,7 +74,13 @@ Reserved for quarter-star ratings, TBR badges, and the bookmark ribbon tab in th
 
 ### Functional Gradients Only
 
-Gradients are allowed only when they carry meaning: scroll fade masks at the edges of horizontal strips, and fill/progress indicators. No decorative gradient backgrounds, purple-blue gradients, or gradient-filled surfaces and buttons.
+Only these three gradients are allowed:
+
+1. Horizontal scroll edge fades on strips.
+2. A subtle ambient wash on the auth screen.
+3. Clothbound shading on fallback covers.
+
+No other gradients: no decorative backgrounds, purple-blue gradients, or gradient-filled surfaces, buttons, or progress indicators.
 
 ---
 
@@ -127,7 +133,7 @@ Bundled directly into the Vite build as variable `.woff2` fonts via `@fontsource
 - **Art is unobstructed.** No text, badges, or chips are overlaid on the cover image.
 - **Metadata sits below the cover:** ownership verdict, reading status, and Gilded Brass quarter-star rating.
 - **Physical depth:** a soft shadow beneath the cover, plus a 1px inner edge highlight in dark mode so covers do not sink into the Midnight Cloth canvas.
-- **Fallback covers** are typeset in Literata on a flat, solid field; they never use gradients or textures.
+- **Fallback covers** are typeset in Literata on a solid cloth field. Subtle clothbound shading is their only gradient; they never use textures.
 
 ---
 

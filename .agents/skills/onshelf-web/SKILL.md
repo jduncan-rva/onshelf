@@ -11,7 +11,7 @@ OnShelf's Web UI (`web/`) is a Svelte 5 + TypeScript + Tailwind CSS v4 SPA embed
 
 - Tokens only: use `web/src/app.css` semantic variables (`--bg`, `--panel`, `--border`, `--surface`, `--ink*`, `--pine*`, `--brass*`, status tokens). No `slate`/`zinc`, hardcoded hex, `#FFFFFF`, decorative or purple gradients, sparkles, or emoji icons.
 - Three surface tiers: flat canvas (tier 0), recessed `--panel` + `--border` hairline (tier 1), elevated `--surface` + shadow (tier 2, overlays and the verdict hero only). No card-in-card; prefer spacing and hairlines over boxed cards.
-- Gradients only when functional (scroll fade masks, fill indicators).
+- Gradients only where BRAND.md allows: horizontal scroll edge fades, the auth-screen ambient wash, and fallback cover clothbound shading.
 - Fonts by role: Literata for titles, authors, synopses, reviews, notes, and fallback covers; Figtree for chrome, headings, forms, and table headers; JetBrains Mono (`tabular-nums`) for ISBNs, series positions, dates, counts, ratings, and API/MCP snippets.
 - Covers: art unobstructed; ownership, status, and brass quarter-stars below the cover; physical shadow with a dark-mode inner edge.
 - Focus: 2px Bookcloth Pine ring on `:focus-visible` only.
