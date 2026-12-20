@@ -56,6 +56,7 @@
     genre: string;
     author: string;
     tag: string;
+    series: string;
   }
 
   interface Route {
@@ -93,6 +94,8 @@
   let syncAgain = false;
   let shellStatus = $state<ShellStatus>({ state: 'pending', detail: '' });
   let route = $state<Route>(parseRoute(window.location) as Route);
+  let selectedSeriesName = $state('');
+  let selectedSeriesId = $state('');
   let addOpen = $state(false);
   let addPrefill = $state<{ seriesName: string; seriesPosition: number } | null>(null);
   let refreshTick = $state(0);
@@ -523,6 +526,8 @@
             genre={route.filters.genre}
             authorId={route.filters.author}
             tag={route.filters.tag}
+            seriesId={route.filters.series}
+            seriesName={route.filters.series === selectedSeriesId ? selectedSeriesName : ''}
             {refreshTick}
             onFiltersChange={updateShelfFilters}
             onSelectWork={openBook}
@@ -573,6 +578,9 @@
       workId={route.book}
       onClose={closeBook}
       onChanged={bump}
+      onFilterAuthor={(author) => selectAuthor(author.id)}
+      onFilterSeries={(series) => { selectedSeriesId = series.id; selectedSeriesName = series.name; commitRoute({ view: 'shelf', filters: { ...(defaultShelfFilters() as ShelfFilters), series: series.id }, book: null }, 'push'); }}
+      onFilterTag={(tag) => commitRoute({ view: 'shelf', filters: { ...(defaultShelfFilters() as ShelfFilters), tag }, book: null }, 'push')}
     />
     <AddBookModal
       open={addOpen}

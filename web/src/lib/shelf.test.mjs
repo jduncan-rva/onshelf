@@ -32,6 +32,7 @@ test('buildWorksUrl encodes all filters including tag, author_id, genre and offs
     sort: 'rating',
     genre: 'Science Fiction',
     authorId: 'auth_9',
+    seriesId: 'series_1',
     tag: 'comfort read',
     limit: 60,
     offset: 240
@@ -43,6 +44,7 @@ test('buildWorksUrl encodes all filters including tag, author_id, genre and offs
   assert.equal(parsed.searchParams.get('sort'), 'rating');
   assert.equal(parsed.searchParams.get('genre'), 'Science Fiction');
   assert.equal(parsed.searchParams.get('author_id'), 'auth_9');
+  assert.equal(parsed.searchParams.get('series_id'), 'series_1');
   assert.equal(parsed.searchParams.get('tag'), 'comfort read');
   assert.equal(parsed.searchParams.get('limit'), '60');
   assert.equal(parsed.searchParams.get('offset'), '240');

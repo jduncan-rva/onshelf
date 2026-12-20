@@ -69,6 +69,7 @@ export interface Edition {
   publisher?: string;
   published_year?: number;
   page_count?: number;
+  duration_seconds?: number;
   language?: string;
 }
 
@@ -107,6 +108,7 @@ export interface ReadRun {
   started_at: string;
   finished_at: string;
   pages_read?: number;
+  duration_seconds?: number;
   source: string;
 }
 
@@ -131,6 +133,7 @@ export interface CandidateBook {
   format?: string;
   publisher?: string;
   page_count?: number;
+  language?: string;
   cover_url?: string;
   series_name?: string;
   series_position?: number;
@@ -143,11 +146,18 @@ export interface GenreCount {
   count: number;
 }
 
+export interface MemberSummary {
+  user_id: string;
+  display_name: string;
+  status: 'read' | 'unread';
+}
+
 export interface CheckResult {
   query: string;
   matched_by: string;
   verdict: 'owned_unread' | 'owned_reading' | 'owned_read' | 'not_owned_tbr' | 'not_owned_read' | 'not_in_library';
   headline: string;
+  household_activity?: MemberSummary[];
   work?: WorkDetail;
   matches?: WorkSummary[];
   candidate?: CandidateBook;

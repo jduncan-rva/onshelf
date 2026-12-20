@@ -1,6 +1,10 @@
 <script lang="ts">
   import BookCover from './BookCover.svelte';
   import Skeleton from './Skeleton.svelte';
+  import QuarterStarPicker from './QuarterStarPicker.svelte';
+  import { trapTabKey, restoreFocus } from '../lib/dialog.mjs';
+  import { buildCopyPayload, buildReadRunPayload, formatDuration, secondsToDurationParts, enrichmentStatusInfo, overrideFieldLabel } from '../lib/book_workflows.mjs';
+  import { tick, untrack } from 'svelte';
   import { api } from '../lib/api';
   import { confirmer, feedback } from '../lib/feedback.mjs';
   import { changedGenres, formatISBN, formatRating, parseCommaList, statusLabel } from '../lib/format.mjs';
@@ -11,8 +15,11 @@
     workId: string | null;
     onClose: () => void;
     onChanged: () => void;
+    onFilterAuthor?: (author: {id: string; name: string}) => void;
+    onFilterSeries?: (series: {id: string; name: string}) => void;
+    onFilterTag?: (tag: string) => void;
   }
-  let { workId, onClose, onChanged }: Props = $props();
+  let { workId, onClose, onChanged, onFilterAuthor, onFilterSeries, onFilterTag }: Props = $props();
 
   let detail = $state<WorkDetail | null>(null);
   let loading = $state(false);
@@ -21,12 +28,20 @@
   // Editable personal state
   let notesDraft = $state('');
   let tagsDraft = $state('');
-  let ratingInput = $state('');
+  let ratingInput = $state<number | null>(null);
+  let reviewDraft = $state('');
+  let moodsDraft = $state('');
+  let paceDraft = $state('');
+  let drawer: HTMLElement;
+  let trigger: Element | null = null;
 
   // Add copy form
   let showAddCopy = $state(false);
   let copyFormat = $state('hardcover');
   let copyLentTo = $state('');
+  let copyQuantity = $state('1');
+  let copyNotes = $state('');
+  let editingCopy = $state<WorkDetail['copies'][number] | null>(null);
 
   // Add read run form
   let showAddRun = $state(false);
@@ -34,6 +49,10 @@
   let runFinish = $state(new Date().toISOString().slice(0, 10));
   let runFormat = $state('hardcover');
   let runPages = $state('');
+  let runStatus = $state('finished');
+  let runHours = $state('');
+  let runMinutes = $state('');
+  let editingRun = $state<WorkDetail['read_runs'][number] | null>(null);
 
   // Edit metadata form
   let editingMeta = $state(false);
@@ -54,7 +73,10 @@
       detail = d;
       notesDraft = d.user_book.private_notes ?? '';
       tagsDraft = (d.user_book.tags ?? []).join(', ');
-      ratingInput = d.user_book.rating ? String(d.user_book.rating) : '';
+      ratingInput = d.user_book.rating ?? null;
+      reviewDraft = d.user_book.review ?? '';
+      moodsDraft = (d.user_book.moods ?? []).join(', ');
+      paceDraft = d.user_book.pace ?? '';
       editTitle = d.title;
       editDesc = d.description;
       editSeriesName = d.series[0]?.name ?? '';
@@ -72,12 +94,15 @@
 
   $effect(() => {
     if (workId) {
+      trigger = document.activeElement;
+      void tick().then(() => drawer?.focus());
       editingMeta = false;
       showAddCopy = false;
       showAddRun = false;
-      void load(workId);
+      untrack(() => void load(workId));
     } else {
       detail = null;
+      if (trigger) { restoreFocus(trigger); trigger = null; }
     }
   });
 
@@ -122,14 +147,16 @@
     );
 
   function savePersonalState() {
-    const trimmed = ratingInput.trim();
-    const clearRating = trimmed === '';
+    const clearRating = ratingInput === null;
     return mutate(
       () =>
         api(`/api/v1/works/${detail!.id}/user-state`, {
           method: 'PUT',
           body: JSON.stringify({
-            rating: clearRating ? undefined : Number(trimmed),
+            rating: clearRating ? undefined : ratingInput,
+            review: reviewDraft,
+            moods: parseCommaList(moodsDraft),
+            pace: paceDraft,
             clear_rating: clearRating,
             private_notes: notesDraft,
             tags: parseCommaList(tagsDraft)
@@ -139,34 +166,35 @@
     );
   }
 
+  function editCopy(copy: WorkDetail['copies'][number] | null) {
+    editingCopy = copy;
+    copyFormat = copy?.format ?? 'hardcover'; copyQuantity = String(copy?.quantity ?? 1);
+    copyLentTo = copy?.lent_to ?? ''; copyNotes = copy?.notes ?? ''; showAddCopy = true;
+  }
   async function addCopy(e: SubmitEvent) {
     e.preventDefault();
+    const result = buildCopyPayload({ format: copyFormat, quantity: copyQuantity, lent_to: copyLentTo, notes: copyNotes }, editingCopy);
+    if (result.error) { error = result.error; return; }
     await mutate(async () => {
-      await api(`/api/v1/works/${detail!.id}/copies`, {
-        method: 'POST',
-        body: JSON.stringify({ format: copyFormat, quantity: 1, lent_to: copyLentTo })
-      });
-      copyLentTo = '';
+      await api(editingCopy ? `/api/v1/copies/${editingCopy.id}` : `/api/v1/works/${detail!.id}/copies`, { method: editingCopy ? 'PATCH' : 'POST', body: JSON.stringify(result.payload) });
       showAddCopy = false;
-    }, 'Added copy');
+    }, editingCopy ? 'Copy updated' : 'Added copy');
   }
-
+  function editRun(run: WorkDetail['read_runs'][number] | null) {
+    editingRun = run; runStatus = run?.status ?? 'finished'; runFormat = run?.format ?? 'hardcover';
+    runStart = run?.started_at ?? ''; runFinish = run?.finished_at ?? '';
+    runPages = run?.pages_read ? String(run.pages_read) : '';
+    const duration = secondsToDurationParts(run?.duration_seconds); runHours = duration.hours; runMinutes = duration.minutes;
+    showAddRun = true;
+  }
   async function addRun(e: SubmitEvent) {
     e.preventDefault();
+    const result = buildReadRunPayload({ status: runStatus, format: runFormat, started_at: runStart, finished_at: runFinish, pages_read: runPages, duration_hours: runHours, duration_minutes: runMinutes }, editingRun);
+    if (result.error) { error = result.error; return; }
     await mutate(async () => {
-      await api(`/api/v1/works/${detail!.id}/read-runs`, {
-        method: 'POST',
-        body: JSON.stringify({
-          status: runFinish ? 'finished' : 'reading',
-          format: runFormat,
-          started_at: runStart,
-          finished_at: runFinish,
-          pages_read: runPages ? Number(runPages) : null
-        })
-      });
-      runStart = '';
+      await api(editingRun ? `/api/v1/read-runs/${editingRun.id}` : `/api/v1/works/${detail!.id}/read-runs`, { method: editingRun ? 'PATCH' : 'POST', body: JSON.stringify(result.payload) });
       showAddRun = false;
-    }, 'Logged read');
+    }, editingRun ? 'Read updated' : 'Logged read');
   }
 
   async function saveMeta(e: SubmitEvent) {
@@ -179,9 +207,9 @@
           title: editTitle,
           description: editDesc,
           series_name: editSeriesName,
-          series_position: editSeriesPos.trim() ? Number(editSeriesPos.trim()) : null,
+          series_position: String(editSeriesPos ?? '').trim() ? Number(editSeriesPos) : null,
           clear_series: !editSeriesName.trim(),
-          page_count: editPages.trim() ? Number(editPages.trim()) : null,
+          page_count: String(editPages ?? '').trim() ? Number(editPages) : null,
           // Sending genres locks them against enrichment, so only send when the user changed them.
           ...(genres ? { genres } : {})
         })
@@ -243,6 +271,7 @@
 
   // Escape closes the drawer, but not while the confirm dialog owns the key.
   function onKeydown(e: KeyboardEvent) {
+    if (workId && !confirmer.current()) trapTabKey(e, drawer);
     if (e.key === 'Escape' && workId && !e.defaultPrevented && !confirmer.current()) onClose();
   }
 </script>
@@ -255,7 +284,7 @@
     <aside
       class="elevated elevated-drawer relative flex h-full w-full max-w-xl flex-col overflow-y-auto border-y-0 border-r-0 p-6"
       tabindex="-1"
-      data-focus-fallback
+      bind:this={drawer}
     >
       <div class="mb-4 flex items-center justify-between">
         <span class="font-mono-meta text-[11px] uppercase tracking-wider" style="color: var(--ink-muted);">Book record</span>
@@ -300,14 +329,14 @@
           <div class="min-w-0 flex-1">
             {#if detail.series.length > 0}
               <div class="font-mono-meta mb-1 text-xs font-medium" style="color: var(--pine-ink);">
-                {detail.series[0].name}{#if detail.series[0].position_label} · #{detail.series[0].position_label}{/if}
+                <button type="button" onclick={() => onFilterSeries?.(detail!.series[0])} class="touch-target hover:underline">{detail.series[0].name}</button>{#if detail.series[0].position_label} · #{detail.series[0].position_label}{/if}
               </div>
             {/if}
             <h2 class="font-serif-editorial text-2xl font-semibold leading-tight" style="color: var(--ink);">
               {detail.title}
             </h2>
-            <p class="mt-1 text-sm" style="color: var(--ink-muted);">
-              {detail.authors.map((a) => a.name).join(', ') || 'Unknown author'}
+            <p class="font-serif-editorial mt-1 text-sm" style="color: var(--ink-muted);">
+              {#each detail.authors as author}<button type="button" class="touch-target hover:underline" onclick={() => onFilterAuthor?.(author)}>{author.name}</button>{:else}Unknown author{/each}
             </p>
             <div class="mt-3 flex flex-wrap gap-1.5">
               {#if detail.owned}
@@ -343,16 +372,19 @@
           </div>
         </div>
 
+        {@const enrichment = enrichmentStatusInfo(detail.enrichment_status, detail.enrichment_error)}
+        <p class="mt-3 text-xs" style:color={enrichment.tone === 'danger' ? 'var(--danger)' : 'var(--ink-muted)'}>{enrichment.label}{#if enrichment.detail}: {enrichment.detail}{/if}</p>
+        {#if detail.metadata_overrides.length}<p class="mt-2 text-xs">Locked: {detail.metadata_overrides.map(overrideFieldLabel).join(', ')}</p>{/if}
         {#if editingMeta}
-          <form onsubmit={saveMeta} class="mt-5 space-y-2.5 border-t pt-4" style="border-color: var(--border);">
-            <input type="text" bind:value={editTitle} placeholder="Title" class="input-field w-full px-3 py-1.5 text-sm" />
+          <form onsubmit={saveMeta} class="mt-5 space-y-2.5 rounded-lg border p-4" style="border-color: var(--border); background: var(--panel);">
+            <label for="meta-title">Title {#if detail.metadata_overrides.includes('title')}· Locked{/if}</label><input id="meta-title" type="text" bind:value={editTitle} placeholder="Title" class="input-field w-full px-3 py-1.5 text-sm" />
             <div class="grid grid-cols-3 gap-2">
-              <input type="text" bind:value={editSeriesName} placeholder="Series" class="input-field col-span-2 px-3 py-1.5 text-sm" />
-              <input type="number" step="0.1" bind:value={editSeriesPos} placeholder="#" class="input-field font-mono-meta px-3 py-1.5 text-sm" />
+              <label for="meta-series">Series {#if detail.metadata_overrides.includes('series')}· Locked{/if}</label><input id="meta-series" type="text" bind:value={editSeriesName} placeholder="Series" class="input-field col-span-2 px-3 py-1.5 text-sm" />
+              <label for="meta-position">Series position {#if detail.metadata_overrides.includes('series')}· Locked{/if}</label><input id="meta-position" type="number" step="0.1" bind:value={editSeriesPos} placeholder="#" class="input-field font-mono-meta px-3 py-1.5 text-sm" />
             </div>
-            <input type="number" bind:value={editPages} placeholder="Pages" class="input-field font-mono-meta w-32 px-3 py-1.5 text-sm" />
-            <input type="text" bind:value={editGenres} aria-label="Genres" placeholder="Genres: fantasy, cozy mystery" class="input-field w-full px-3 py-1.5 text-sm" />
-            <textarea rows="3" bind:value={editDesc} placeholder="Synopsis" class="input-field w-full px-3 py-1.5 text-sm"></textarea>
+            <label for="meta-pages">Page count {#if detail.metadata_overrides.includes('page_count')}· Locked{/if}</label><input id="meta-pages" type="number" bind:value={editPages} placeholder="Pages" class="input-field font-mono-meta w-32 px-3 py-1.5 text-sm" />
+            <label for="meta-genres">Genres {#if detail.metadata_overrides.includes('genres')}· Locked{/if}</label><input id="meta-genres" type="text" bind:value={editGenres} aria-label="Genres" placeholder="Genres: fantasy, cozy mystery" class="input-field w-full px-3 py-1.5 text-sm" />
+            <label for="meta-desc">Synopsis {#if detail.metadata_overrides.includes('description')}· Locked{/if}</label><textarea id="meta-desc" rows="3" bind:value={editDesc} placeholder="Synopsis" class="input-field w-full px-3 py-1.5 text-sm"></textarea>
             <button type="submit" class="btn-primary touch-target rounded-lg px-3 py-1.5 text-xs font-semibold">Save metadata</button>
           </form>
         {:else if detail.description}
@@ -419,41 +451,35 @@
             {/if}
           </div>
 
-          <div class="mt-3 grid grid-cols-3 gap-2">
-            <div>
-              <label for="rating-in" class="mb-1 block text-[11px]" style="color: var(--ink-muted);">Rating (0.25–5.0)</label>
-              <input id="rating-in" type="number" min="0.25" max="5" step="0.25" bind:value={ratingInput} placeholder="4.75" class="input-field font-mono-meta w-full px-2.5 py-1.5 text-sm" />
-            </div>
-            <div class="col-span-2">
-              <label for="tags-in" class="mb-1 block text-[11px]" style="color: var(--ink-muted);">Tags</label>
-              <input id="tags-in" type="text" bind:value={tagsDraft} placeholder="sci-fi, favorites" class="input-field w-full px-2.5 py-1.5 text-sm" />
-            </div>
+          <div class="mt-3 space-y-2">
+            <span id="rating-label">Rating</span><QuarterStarPicker bind:value={ratingInput} />
+            <label for="tags-in" class="block">Tags</label><input id="tags-in" bind:value={tagsDraft} class="input-field w-full p-2" />
+            <div>{#each detail.user_book.tags ?? [] as tag}<button type="button" class="touch-target px-2 hover:underline" onclick={() => onFilterTag?.(tag)}>{tag}</button>{/each}</div>
+            <label for="moods-in" class="block">Moods (comma-separated)</label><input id="moods-in" bind:value={moodsDraft} class="input-field w-full p-2" />
+            <div>{#each detail.user_book.moods ?? [] as mood}<span class="rounded-full px-2 text-xs" style="background: var(--panel)">{mood}</span>{/each}</div>
+            <label for="pace-in" class="block">Pace</label><select id="pace-in" bind:value={paceDraft} class="input-field w-full p-2"><option value="">Unset</option><option value="slow">Slow</option><option value="medium">Medium</option><option value="fast">Fast</option>{#if paceDraft && !['slow','medium','fast'].includes(paceDraft)}<option value={paceDraft}>{paceDraft}</option>{/if}</select>
+            <label for="review-in" class="block">Review</label><textarea id="review-in" rows="3" bind:value={reviewDraft} class="input-field font-serif-editorial w-full p-2"></textarea>
+            <label for="notes-in" class="block">Personal notes</label><textarea id="notes-in" rows="2" bind:value={notesDraft} class="input-field font-serif-editorial w-full p-2"></textarea>
+            <button type="button" onclick={savePersonalState} class="btn-secondary touch-target rounded-lg px-3">Save reading state</button>
           </div>
-          <textarea rows="2" bind:value={notesDraft} placeholder="Personal notes…" class="input-field mt-2 w-full px-2.5 py-1.5 text-sm"></textarea>
-          <button type="button" onclick={savePersonalState} class="btn-secondary touch-target mt-2 rounded-lg px-3 py-1.5 text-xs font-medium">
-            Save rating & notes
-          </button>
         </section>
 
         <!-- Household physical copies -->
         <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
           <div class="mb-2.5 flex items-center justify-between">
             <h3 class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Household physical copies</h3>
-            <button type="button" onclick={() => { showAddCopy = !showAddCopy; }} class="touch-target px-2 text-xs font-semibold" style="color: var(--pine-ink);">
+            <button type="button" onclick={() => { if (showAddCopy) showAddCopy = false; else editCopy(null); }} class="touch-target px-2 text-xs font-semibold" style="color: var(--pine-ink);">
               {showAddCopy ? 'Cancel' : '+ Add copy'}
             </button>
           </div>
 
           {#if showAddCopy}
-            <form onsubmit={addCopy} class="mb-3 space-y-2 border-t pt-3" style="border-color: var(--border);">
-              <select bind:value={copyFormat} class="input-field w-full px-2.5 py-1.5 text-xs">
-                <option value="hardcover">Hardcover</option>
-                <option value="paperback">Paperback</option>
-              </select>
-              <div class="flex gap-2">
-                <input type="text" bind:value={copyLentTo} placeholder="Lent to (optional)" class="input-field flex-1 px-2.5 py-1.5 text-xs" />
-                <button type="submit" class="btn-primary touch-target rounded-lg px-3 py-1.5 text-xs font-semibold">Add</button>
-              </div>
+            <form onsubmit={addCopy} class="mb-3 space-y-2 rounded-lg border p-3" style="background: var(--panel); border-color: var(--border)">
+              <label for="copy-format" class="block">Format</label><select id="copy-format" bind:value={copyFormat} class="input-field w-full p-2"><option value="hardcover">Hardcover</option><option value="paperback">Paperback</option></select>
+              <label for="copy-quantity" class="block">Quantity</label><input id="copy-quantity" type="number" min="1" bind:value={copyQuantity} class="input-field w-full p-2" />
+              <label for="copy-lent" class="block">Lent to</label><input id="copy-lent" bind:value={copyLentTo} class="input-field w-full p-2" />
+              <label for="copy-notes" class="block">Notes</label><textarea id="copy-notes" bind:value={copyNotes} class="input-field font-serif-editorial w-full p-2"></textarea>
+              <button type="submit" class="btn-primary touch-target px-3">{editingCopy ? 'Save copy' : 'Add copy'}</button>
             </form>
           {/if}
 
@@ -467,7 +493,10 @@
                     <span class="font-semibold capitalize" style="color: var(--ink);">{copy.format}</span>
                     {#if copy.quantity > 1}<span class="font-mono-meta ml-1">×{copy.quantity}</span>{/if}
                     {#if copy.lent_to}<span class="ml-1 rounded px-1.5 py-0.5" style="background-color: var(--brass-soft); color: var(--brass-ink);">Lent to {copy.lent_to}</span>{/if}
+                  {#if copy.notes}<p class="font-serif-editorial">{copy.notes}</p>{/if}
+                    {#if copy.acquired_at}<p class="font-mono-meta tabular-nums">Acquired {copy.acquired_at}</p>{/if}
                   </div>
+                  <button type="button" class="touch-target px-2" onclick={() => editCopy(copy)}>Edit</button>
                   <button type="button" onclick={() => deleteCopy(copy)} class="touch-target px-2 text-xs hover:underline" style="color: var(--danger);" aria-label="Remove {copy.format} copy">Remove</button>
                 </li>
               {/each}
@@ -479,22 +508,20 @@
         <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
           <div class="mb-2.5 flex items-center justify-between">
             <h3 class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Read history</h3>
-            <button type="button" onclick={() => { showAddRun = !showAddRun; }} class="touch-target px-2 text-xs font-semibold" style="color: var(--pine-ink);">
+            <button type="button" onclick={() => { if (showAddRun) showAddRun = false; else editRun(null); }} class="touch-target px-2 text-xs font-semibold" style="color: var(--pine-ink);">
               {showAddRun ? 'Cancel' : '+ Log read'}
             </button>
           </div>
           {#if showAddRun}
-            <form onsubmit={addRun} class="mb-3 grid grid-cols-2 gap-2 border-t pt-3" style="border-color: var(--border);">
-              <input type="date" bind:value={runStart} class="input-field font-mono-meta px-2.5 py-1.5 text-xs" />
-              <input type="date" bind:value={runFinish} class="input-field font-mono-meta px-2.5 py-1.5 text-xs" />
-              <select bind:value={runFormat} class="input-field px-2.5 py-1.5 text-xs">
-                <option value="hardcover">Hardcover</option>
-                <option value="paperback">Paperback</option>
-                <option value="ebook">Ebook</option>
-                <option value="audiobook">Audiobook</option>
-              </select>
-              <input type="number" bind:value={runPages} placeholder="Pages read" class="input-field font-mono-meta px-2.5 py-1.5 text-xs" />
-              <button type="submit" class="btn-primary touch-target col-span-2 rounded-lg px-3 py-1.5 text-xs font-semibold">Save read run</button>
+            <form onsubmit={addRun} class="mb-3 space-y-2 rounded-lg border p-3" style="background: var(--panel); border-color: var(--border)">
+              <label for="run-status" class="block">Status</label><select id="run-status" bind:value={runStatus} class="input-field w-full p-2"><option value="finished">Finished</option><option value="reading">Reading</option><option value="dnf">DNF</option></select>
+              <label for="run-start" class="block">Started</label><input id="run-start" type="date" bind:value={runStart} class="input-field font-mono-meta w-full p-2" />
+              <label for="run-finish" class="block">Finished</label><input id="run-finish" type="date" bind:value={runFinish} class="input-field font-mono-meta w-full p-2" />
+              <label for="run-format" class="block">Format</label><select id="run-format" bind:value={runFormat} class="input-field w-full p-2"><option value="hardcover">Hardcover</option><option value="paperback">Paperback</option><option value="ebook">Ebook</option><option value="audiobook">Audiobook</option></select>
+              <label for="run-pages" class="block">Pages read</label><input id="run-pages" type="number" min="1" bind:value={runPages} class="input-field font-mono-meta w-full p-2" />
+              <label for="run-hours" class="block">Listening hours</label><input id="run-hours" type="number" min="0" bind:value={runHours} class="input-field font-mono-meta w-full p-2" />
+              <label for="run-minutes" class="block">Listening minutes</label><input id="run-minutes" type="number" min="0" bind:value={runMinutes} class="input-field font-mono-meta w-full p-2" />
+              <button type="submit" class="btn-primary touch-target px-3">Save read run</button>
             </form>
           {/if}
           {#if detail.read_runs.length === 0}
@@ -509,7 +536,9 @@
                       <span style="color: var(--ink-muted);"> · {run.started_at || '…'} → {run.finished_at || 'present'}</span>
                     {/if}
                     {#if run.format}<span style="color: var(--ink-faint);"> ({run.format})</span>{/if}
+                    {#if run.pages_read} · {run.pages_read} pages{/if}{#if run.duration_seconds} · {formatDuration(run.duration_seconds)}{/if}
                   </div>
+                  <button type="button" class="touch-target px-2" onclick={() => editRun(run)}>Edit</button>
                   <button type="button" onclick={() => deleteRun(run)} style="color: var(--ink-muted);" class="touch-target px-2 hover:underline" aria-label="Delete {run.status} read">Delete</button>
                 </li>
               {/each}

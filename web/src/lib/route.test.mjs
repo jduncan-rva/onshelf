@@ -82,7 +82,7 @@ test('parseRoute and formatRoute round-trip all settings sections and enforce ad
 test('shelf filters parse, normalize, omit defaults, and round-trip', () => {
   const parsed = parseRoute({
     pathname: '/shelf',
-    search: '?q=Dune&filter=tbr&sort=title&genre=Sci-Fi&author=auth_7&tag=comfort+read'
+    search: '?q=Dune&filter=tbr&sort=title&genre=Sci-Fi&author=auth_7&tag=comfort+read&series=ser_1'
   });
   assert.deepEqual(parsed, {
     view: 'shelf',
@@ -92,12 +92,13 @@ test('shelf filters parse, normalize, omit defaults, and round-trip', () => {
       sort: 'title',
       genre: 'Sci-Fi',
       author: 'auth_7',
-      tag: 'comfort read'
+      tag: 'comfort read',
+      series: 'ser_1'
     },
     book: null
   });
   const href = formatRoute(parsed);
-  assert.equal(href, '/shelf?q=Dune&filter=tbr&sort=title&genre=Sci-Fi&author=auth_7&tag=comfort+read');
+  assert.equal(href, '/shelf?q=Dune&filter=tbr&sort=title&genre=Sci-Fi&author=auth_7&tag=comfort+read&series=ser_1');
   assert.deepEqual(fromHref(href), parsed);
 
   // Every valid filter and sort enum survives round-trip.

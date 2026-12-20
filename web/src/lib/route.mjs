@@ -54,7 +54,8 @@ export const DEFAULT_SHELF_FILTERS = Object.freeze({
   sort: 'updated',
   genre: '',
   author: '',
-  tag: ''
+  tag: '',
+  series: ''
 });
 
 export function defaultShelfFilters() {
@@ -89,7 +90,8 @@ function normalizeShelfFilters(raw) {
     sort,
     genre: cleanString(raw?.genre),
     author: cleanString(raw?.author),
-    tag: cleanString(raw?.tag)
+    tag: cleanString(raw?.tag),
+    series: cleanString(raw?.series)
   };
 }
 
@@ -148,7 +150,8 @@ export function parseRoute(location, options = {}) {
           sort: params.get('sort') ?? '',
           genre: params.get('genre') ?? '',
           author: params.get('author') ?? '',
-          tag: params.get('tag') ?? ''
+          tag: params.get('tag') ?? '',
+          series: params.get('series') ?? ''
         })
       : defaultShelfFilters();
 
@@ -220,6 +223,7 @@ export function formatRoute(route) {
     if (f.genre) params.set('genre', f.genre);
     if (f.author) params.set('author', f.author);
     if (f.tag) params.set('tag', f.tag);
+    if (f.series) params.set('series', f.series);
   }
 
   const book = cleanString(route?.book);
