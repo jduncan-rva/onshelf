@@ -221,27 +221,38 @@ func (s *Service) pollLoop(ctx context.Context) {
 
 // PollAll syncs all linked users sequentially, continuing to remaining users if one fails.
 func (s *Service) PollAll(ctx context.Context) {
-	if !s.Enabled() || ctx.Err() != nil {
+	if !s.Enabled() || !s.pollActive(ctx) {
 		return
 	}
 	userIDs, err := s.creds.ListLinkedUserIDs(ctx)
 	if err != nil {
-		if ctx.Err() == nil && !s.isStopping() {
+		if s.pollActive(ctx) {
 			log.Printf("audiobookshelf: list linked users failed")
 		}
 		return
 	}
 	for _, uid := range userIDs {
-		if ctx.Err() != nil || s.isStopping() {
+		if !s.pollActive(ctx) {
 			return
 		}
-		if _, err := s.syncUser(ctx, uid, true); err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, ErrBusy) || errors.Is(err, ErrNotLinked) {
-				continue
-			}
-			log.Printf("audiobookshelf: background sync failed for user %s: %s", uid, sanitizeSyncError(err))
-		}
+		s.pollUser(ctx, uid)
 	}
+}
+
+func (s *Service) pollActive(ctx context.Context) bool {
+	return ctx.Err() == nil && !s.isStopping()
+}
+
+func (s *Service) pollUser(ctx context.Context, userID string) {
+	_, err := s.syncUser(ctx, userID, true)
+	if err == nil || isExpectedBackgroundErr(err) {
+		return
+	}
+	log.Printf("audiobookshelf: background sync failed for user %s: %s", userID, sanitizeSyncError(err))
+}
+
+func isExpectedBackgroundErr(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, ErrBusy) || errors.Is(err, ErrNotLinked)
 }
 
 func (s *Service) lockForUser(userID string) *userLock {
