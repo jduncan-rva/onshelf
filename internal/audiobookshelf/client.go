@@ -27,8 +27,7 @@ var errRedirectRefused = errors.New("audiobookshelf redirect refused")
 // UpstreamError represents a sanitized failure communicating with Audiobookshelf.
 // It never embeds raw upstream bodies, tokens, or unredacted URL errors.
 type UpstreamError struct {
-	StatusCode int
-	Message    string
+	Message string
 }
 
 func (e *UpstreamError) Error() string { return e.Message }
@@ -305,10 +304,10 @@ func (c *Client) getJSON(ctx context.Context, serverURL, endpointPath, token str
 		return classifyTransportError(ctx, err)
 	}
 	if int64(len(body)) > c.maxBodyBytes {
-		return &UpstreamError{StatusCode: http.StatusOK, Message: "audiobookshelf response exceeded size limit"}
+		return &UpstreamError{Message: "audiobookshelf response exceeded size limit"}
 	}
 	if err := json.Unmarshal(body, dst); err != nil {
-		return &UpstreamError{StatusCode: http.StatusOK, Message: "audiobookshelf returned invalid JSON response"}
+		return &UpstreamError{Message: "audiobookshelf returned invalid JSON response"}
 	}
 	return nil
 }
@@ -338,23 +337,19 @@ func classifyStatusError(code int) error {
 	switch code {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return &UpstreamError{
-			StatusCode: code,
-			Message:    fmt.Sprintf("audiobookshelf token invalid or expired (HTTP %d)", code),
+			Message: fmt.Sprintf("audiobookshelf token invalid or expired (HTTP %d)", code),
 		}
 	case http.StatusNotFound:
 		return &UpstreamError{
-			StatusCode: code,
-			Message:    "audiobookshelf endpoint not found (HTTP 404)",
+			Message: "audiobookshelf endpoint not found (HTTP 404)",
 		}
 	case http.StatusTooManyRequests:
 		return &UpstreamError{
-			StatusCode: code,
-			Message:    "audiobookshelf rate limited request (HTTP 429)",
+			Message: "audiobookshelf rate limited request (HTTP 429)",
 		}
 	default:
 		return &UpstreamError{
-			StatusCode: code,
-			Message:    fmt.Sprintf("audiobookshelf returned HTTP %d", code),
+			Message: fmt.Sprintf("audiobookshelf returned HTTP %d", code),
 		}
 	}
 }

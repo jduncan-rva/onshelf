@@ -130,40 +130,36 @@ func (s *Store) EnsureHouseholdCopies(ctx context.Context, userID, workID string
 }
 
 func (s *Store) UpdateCopy(ctx context.Context, copyID string, in CopyInput) (*Copy, error) {
+	var format string
+	if in.Format != "" {
+		format = NormalizeFormat(in.Format)
+	}
+	updatedAt := s.now().UnixMilli()
 	var c Copy
 	var edNull, ownerNull sql.NullString
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, work_id, edition_id, format, quantity, owner_user_id, lent_to, notes, acquired_at, source, created_at, updated_at
-		FROM copies WHERE id = ?
-	`, copyID).Scan(&c.ID, &c.WorkID, &edNull, &c.Format, &c.Quantity, &ownerNull, &c.LentTo, &c.Notes, &c.AcquiredAt, &c.Source, &c.CreatedAt, &c.UpdatedAt)
+		UPDATE copies
+		SET format = COALESCE(NULLIF(?, ''), format),
+			quantity = CASE WHEN ? > 0 THEN ? ELSE quantity END,
+			lent_to = ?,
+			notes = ?,
+			acquired_at = ?,
+			updated_at = ?
+		WHERE id = ?
+		RETURNING id, work_id, edition_id, format, quantity, owner_user_id, lent_to, notes, acquired_at, source, created_at, updated_at
+	`, format, in.Quantity, in.Quantity, strings.TrimSpace(in.LentTo), strings.TrimSpace(in.Notes), strings.TrimSpace(in.AcquiredAt), updatedAt, copyID).
+		Scan(&c.ID, &c.WorkID, &edNull, &c.Format, &c.Quantity, &ownerNull, &c.LentTo, &c.Notes, &c.AcquiredAt, &c.Source, &c.CreatedAt, &c.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	if in.Format != "" {
-		c.Format = NormalizeFormat(in.Format)
-	}
-	if in.Quantity > 0 {
-		c.Quantity = in.Quantity
-	}
-	c.LentTo = strings.TrimSpace(in.LentTo)
-	c.Notes = strings.TrimSpace(in.Notes)
-	c.AcquiredAt = strings.TrimSpace(in.AcquiredAt)
-	c.UpdatedAt = s.now().UnixMilli()
 	if ownerNull.Valid {
 		c.OwnerUserID = ownerNull.String
 	}
 	if edNull.Valid {
 		c.EditionID = edNull.String
-	}
-	_, err = s.db.ExecContext(ctx, `
-		UPDATE copies SET format = ?, quantity = ?, lent_to = ?, notes = ?, acquired_at = ?, updated_at = ?
-		WHERE id = ?
-	`, c.Format, c.Quantity, c.LentTo, c.Notes, c.AcquiredAt, c.UpdatedAt, c.ID)
-	if err != nil {
-		return nil, err
 	}
 	return &c, nil
 }
@@ -173,7 +169,10 @@ func (s *Store) DeleteCopy(ctx context.Context, copyID string) error {
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
 	if n == 0 {
 		return ErrNotFound
 	}
