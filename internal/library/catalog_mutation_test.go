@@ -223,3 +223,66 @@ func TestCatalogGenresEnrichmentAndLock(t *testing.T) {
 		t.Fatalf("cleared locked genres overwritten: %+v err=%v", unlocked, err)
 	}
 }
+
+func TestCatalogImportFillMissing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user := catalogFixture(t)
+	ptr := func(v int) *int { return &v }
+	work, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Locked", Authors: []string{"Writer"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpdateWork(ctx, user, work.ID, UpdateWorkInput{FirstPublishedYear: ptr(1999), PageCount: ptr(120)}); err != nil {
+		t.Fatal(err)
+	}
+	seed := CreateWorkInput{
+		Title: "Locked", Authors: []string{"Writer"}, FirstPublishedYear: ptr(2001), EditionPublishedYear: ptr(2005),
+		PageCount: ptr(300), Publisher: "Ace", Format: "hardcover", FillMissing: true,
+	}
+	// Normal callers don't seed matched works.
+	plain := seed
+	plain.FillMissing, plain.PageCount, plain.Publisher = false, nil, ""
+	if _, _, err := store.CommitWork(ctx, user, plain); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.GetWork(ctx, user, work.ID); got.Editions[0].Format != "unknown" || got.Editions[0].PublishedYear != nil {
+		t.Fatalf("non-import commit seeded edition: %+v", got.Editions)
+	}
+	for range 2 {
+		if _, created, err := store.CommitWork(ctx, user, seed); err != nil || created {
+			t.Fatalf("seed commit created=%v err=%v", created, err)
+		}
+	}
+	got, err := store.GetWork(ctx, user, work.ID)
+	if err != nil || len(got.Editions) != 1 {
+		t.Fatalf("editions = %+v, err=%v", got, err)
+	}
+	ed := got.Editions[0]
+	if *got.FirstPublishedYear != 1999 || *ed.PageCount != 120 || ed.Publisher != "Ace" || ed.Format != "hardcover" || *ed.PublishedYear != 2005 {
+		t.Fatalf("locked fields clobbered or missing fields unseeded: year=%v edition=%+v", *got.FirstPublishedYear, ed)
+	}
+
+	// Identifierless work: one edition, reused on retry; a later ISBN adds a searchable edition.
+	fresh := CreateWorkInput{Title: "Fresh", Authors: []string{"Writer"}, Format: "paperback", FillMissing: true}
+	freshID, _, err := store.CommitWork(ctx, user, fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh.FirstPublishedYear = ptr(1965)
+	if _, _, err := store.CommitWork(ctx, user, fresh); err != nil {
+		t.Fatal(err)
+	}
+	fresh.ISBN = "9780441172719"
+	if _, _, err := store.CommitWork(ctx, user, fresh); err != nil {
+		t.Fatal(err)
+	}
+	got, err = store.GetWork(ctx, user, freshID)
+	if err != nil || len(got.Editions) != 2 || *got.FirstPublishedYear != 1965 || got.Editions[0].Format != "paperback" {
+		t.Fatalf("identifierless fill = %+v, err=%v", got, err)
+	}
+	hits, _, err := store.ListWorks(ctx, user, ListFilter{Query: "9780441172719"})
+	if err != nil || len(hits) != 1 || hits[0].ID != freshID {
+		t.Fatalf("FTS isbn search = %+v, err=%v", hits, err)
+	}
+}

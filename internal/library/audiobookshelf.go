@@ -76,18 +76,11 @@ func (s *Store) matchOrCreateWorkTx(ctx context.Context, tx *sql.Tx, in CreateWo
 		catalogChanged = true
 	}
 
-	editionID := match.editionID
-	if editionID == "" && (i10 != "" || i13 != "" || asin != "" || in.PageCount != nil || strings.TrimSpace(in.Publisher) != "") {
-		catalogChanged = true
-		editionID = db.NewID()
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO editions (id, work_id, isbn10, isbn13, asin, format, title, publisher, published_year, page_count, language, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, editionID, workID, i10, i13, asin, NormalizeFormat(in.Format), title, strings.TrimSpace(in.Publisher), in.FirstPublishedYear, in.PageCount, strings.TrimSpace(in.Language), now)
-		if err != nil {
-			return "", "", false, fmt.Errorf("insert edition: %w", err)
-		}
+	editionID, editionAdded, err := s.resolveEditionTx(ctx, tx, workID, match, in, editionIdentity{i10, i13, asin}, title, now)
+	if err != nil {
+		return "", "", false, err
 	}
+	catalogChanged = catalogChanged || editionAdded
 
 	if catalogChanged {
 		if err := s.rebuildFTSTx(ctx, tx, workID); err != nil {
