@@ -151,7 +151,12 @@
             {/each}
           </div>
         {/if}
-        {#if selected}<p class="text-xs" style="color: var(--ink-muted);">Enriched metadata attached. <button type="button" onclick={() => selected = null} class="underline">Clear selection</button></p>{/if}
+        {#if selected}
+          <p class="flex flex-wrap items-center gap-x-2 text-xs" style="color: var(--ink-muted);">
+            <span>Details filled in from the selected match.</span>
+            <button type="button" onclick={() => selected = null} class="touch-target font-semibold underline" style="color: var(--pine-ink);">Clear selection</button>
+          </p>
+        {/if}
         <label for="add-title" class="block text-sm">Title</label>
         <input id="add-title" type="text" required bind:value={title} placeholder="Book title" class="input-field w-full px-3 py-2 text-sm" />
         <label for="add-authors" class="block text-sm">Authors</label>
