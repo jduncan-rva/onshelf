@@ -268,6 +268,28 @@ components:
         source: { type: string }
         source_key: { type: string }
         created_at: { type: integer, format: int64 }
+    UserStateInput:
+      type: object
+      additionalProperties: false
+      description: >-
+        Partial update of the caller's personal state; omitted fields keep their
+        current values. Changing `status` alone (including to `read`) never
+        creates read history. `log_completion: true` is the explicit completion
+        action: valid only with `status: read`, it atomically sets Read, evicts
+        Up Next, and inserts one manual finished run dated today (pages from the
+        primary edition when known; no format or listening duration inferred)
+        only when the caller has no finished run, dated or undated, for the work.
+      properties:
+        status: { type: string, enum: [none, tbr, reading, read, dnf] }
+        rating: { type: number, minimum: 0.25, maximum: 5, multipleOf: 0.25 }
+        clear_rating: { type: boolean }
+        review: { type: string }
+        private_notes: { type: string }
+        tags: { type: array, items: { type: string } }
+        moods: { type: array, items: { type: string } }
+        pace: { type: string }
+        date_added: { type: string, description: Date YYYY-MM-DD. }
+        log_completion: { type: boolean, default: false, description: "Only with `status: read`; otherwise 400. Omitted or false keeps snapshot-only behavior." }
     ReadRunInput:
       type: object
       additionalProperties: false
@@ -928,8 +950,28 @@ paths:
   /works/{id}/user-state:
     put:
       summary: Update caller reading status, quarter-star rating, review, notes, tags
+      description: Snapshot update of the caller's state. Pass `log_completion` with `status` `read` to also record today's finished run when the caller has none; omitted or false never creates history.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UserStateInput" }
       responses:
-        "200": { description: UserBook updated }
+        "200":
+          description: UserBook updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserBook" }
+        "400":
+          description: Invalid JSON, unknown field, invalid status/rating, or `log_completion` without `status` `read`
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "404":
+          description: Work not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /works/{id}/read-runs:
     post:
       summary: Log a read run for the caller
@@ -953,7 +995,7 @@ paths:
   /read-runs/{id}:
     patch:
       summary: Update a caller-owned read run
-      description: Presence-aware partial update preserving omitted history, clearing dates on `""` and nullable metrics on `null`, persisting `0`, rejecting immutable/unknown fields with 400, and returning the committed run including its original `edition_id` and nullable metrics.
+      description: Presence-aware partial update preserving omitted history, clearing dates on `""` and nullable metrics on `null`, persisting `0`, rejecting immutable/unknown fields with 400, and returning the committed run including its original `edition_id` and nullable metrics. Changing the caller's last finished run to another status reconciles a current `read` status to `none`.
       requestBody:
         required: true
         content:
@@ -977,6 +1019,7 @@ paths:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
     delete:
       summary: Delete a read run
+      description: Deletes a caller-owned run. Removing the caller's last finished run for the work (or patching it away from `finished`) changes a current `read` status to `none`; other statuses, personal fields, and other users' state are unchanged.
       responses:
         "204": { description: Deleted }
         "404":

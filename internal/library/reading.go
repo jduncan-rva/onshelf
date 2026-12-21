@@ -23,6 +23,9 @@ type UserStateInput struct {
 	Moods        []string `json:"moods"`
 	Pace         *string  `json:"pace"`
 	DateAdded    *string  `json:"date_added"`
+	// LogCompletion (valid only with status "read") also records one manual
+	// finished run dated today when the caller has no finished run for the work.
+	LogCompletion bool `json:"log_completion"`
 }
 
 type ReadRunInput struct {
@@ -138,6 +141,9 @@ func (s *Store) UpsertUserState(ctx context.Context, userID, workID string, in U
 	if in.Status != nil && !validateStatus(*in.Status) {
 		return nil, fmt.Errorf("%w: invalid status %q", ErrInvalidInput, *in.Status)
 	}
+	if in.LogCompletion && (in.Status == nil || *in.Status != "read") {
+		return nil, fmt.Errorf("%w: log_completion requires status \"read\"", ErrInvalidInput)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -147,6 +153,11 @@ func (s *Store) UpsertUserState(ctx context.Context, userID, workID string, in U
 	cur, err := s.upsertUserStateTx(ctx, tx, userID, workID, in)
 	if err != nil {
 		return nil, err
+	}
+	if in.LogCompletion {
+		if err := s.ensureCompletionRunTx(ctx, tx, userID, workID); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -213,6 +224,54 @@ func (s *Store) upsertUserStateTx(ctx context.Context, tx *sql.Tx, userID, workI
 		return nil, err
 	}
 	return &cur, nil
+}
+
+// ensureCompletionRunTx inserts one manual finished run dated today unless the
+// user already has any finished run (dated or not) for the work. Pages come from
+// the primary (oldest) edition; format and listening duration are never inferred.
+func (s *Store) ensureCompletionRunTx(ctx context.Context, tx *sql.Tx, userID, workID string) error {
+	finished, err := hasFinishedRunTx(ctx, tx, userID, workID)
+	if err != nil || finished {
+		return err
+	}
+	var pages sql.NullInt64
+	err = tx.QueryRowContext(ctx, `SELECT page_count FROM editions WHERE work_id = ? ORDER BY created_at ASC, id ASC LIMIT 1`, workID).Scan(&pages)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("load primary edition pages: %w", err)
+	}
+	r, err := s.newReadRun(userID, workID, ReadRunInput{Status: "finished", FinishedAt: s.now().Format("2006-01-02")})
+	if err != nil {
+		return err
+	}
+	if pages.Valid && pages.Int64 > 0 {
+		v := int(pages.Int64)
+		r.PagesRead = &v
+	}
+	if err := insertReadRunTx(ctx, tx, r); err != nil {
+		return fmt.Errorf("insert completion run: %w", err)
+	}
+	return nil
+}
+
+func hasFinishedRunTx(ctx context.Context, tx *sql.Tx, userID, workID string) (bool, error) {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM read_runs WHERE user_id = ? AND work_id = ? AND status = 'finished'`, userID, workID).Scan(&n); err != nil {
+		return false, fmt.Errorf("count finished runs: %w", err)
+	}
+	return n > 0, nil
+}
+
+// reconcileReadStatusTx moves a current Read status to none once the user has
+// no finished run left for the work; other statuses and fields are untouched.
+func (s *Store) reconcileReadStatusTx(ctx context.Context, tx *sql.Tx, userID, workID string) error {
+	finished, err := hasFinishedRunTx(ctx, tx, userID, workID)
+	if err != nil || finished {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE user_books SET status = 'none', updated_at = ? WHERE user_id = ? AND work_id = ? AND status = 'read'`, s.now().UnixMilli(), userID, workID); err != nil {
+		return fmt.Errorf("reconcile read status: %w", err)
+	}
+	return nil
 }
 
 func applyUserStateInput(cur *UserBook, in UserStateInput) {
@@ -340,19 +399,42 @@ func (s *Store) UpdateReadRun(ctx context.Context, userID, runID string, in Read
 	if err := saveReadRun(ctx, tx, &r, previousStatus); err != nil {
 		return nil, err
 	}
+	if previousStatus == "finished" && r.Status != "finished" {
+		if err := s.reconcileReadStatusTx(ctx, tx, userID, r.WorkID); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
 	return &r, nil
 }
 
+// DeleteReadRun removes one of the user's runs; deleting the last finished run
+// reconciles a current Read status to none.
 func (s *Store) DeleteReadRun(ctx context.Context, userID, runID string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM read_runs WHERE id = ? AND user_id = ?`, runID, userID)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
+	defer tx.Rollback()
+	var workID, status string
+	err = tx.QueryRowContext(ctx, `SELECT work_id, status FROM read_runs WHERE id = ? AND user_id = ?`, runID, userID).Scan(&workID, &status)
+	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM read_runs WHERE id = ? AND user_id = ?`, runID, userID); err != nil {
+		return err
+	}
+	if status == "finished" {
+		if err := s.reconcileReadStatusTx(ctx, tx, userID, workID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) insertReadRun(ctx context.Context, r *ReadRun) error {
@@ -406,7 +488,7 @@ func saveReadRun(ctx context.Context, tx *sql.Tx, r *ReadRun, previousStatus str
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func nullableInt(value *int) sql.NullInt64 {
