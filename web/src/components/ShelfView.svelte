@@ -3,8 +3,6 @@
   import Skeleton from './Skeleton.svelte';
   import BookCover from './BookCover.svelte';
   import AudiobookIndicator from './AudiobookIndicator.svelte';
-  import BuyBackStepper from './BuyBackStepper.svelte';
-  import ShelfActionsMenu from './ShelfActionsMenu.svelte';
   import UpNextQueue from './UpNextQueue.svelte';
   import { api } from '../lib/api';
   import { formatRating, statusLabel } from '../lib/format.mjs';
@@ -13,13 +11,11 @@
     SHELF_PAGE_SIZE,
     buildWorksUrl,
     createDebouncer,
-    describeShelfFilters,
     formatShelfCount,
     hasActiveShelfFilters,
     hasMoreWorks,
     mergeWorksPage,
-    resolveAuthorName,
-    snapshotShelfFilters
+    resolveAuthorName
   } from '../lib/shelf.mjs';
   import { createLatestRequest, runLatest } from '../lib/stats.mjs';
   import { canReorderUpNext, formatUpNextBadge } from '../lib/upNext.mjs';
@@ -67,11 +63,6 @@
   let searchDraft = $state('');
   let tagDraft = $state('');
   let mobileFiltersOpen = $state(false);
-  let buybackOpen = $state(false);
-  let buybackTrigger = $state<HTMLButtonElement | null>(null);
-  let buybackSnapshot = $state<ReturnType<typeof snapshotShelfFilters> | null>(null);
-  let buybackSummary = $state('');
-
   let genres = $state<GenreCount[]>([]);
   let genreError = $state('');
   let authors = $state<AuthorListItem[]>([]);
@@ -197,13 +188,6 @@
     searchDraft = '';
     tagDraft = '';
     commitFilters({ q: '', filter: 'up_next', format: 'all', genre: '', author: '', tag: '', series: '' }, 'push');
-  }
-
-  function openBuyBack() {
-    const snap = snapshotShelfFilters({ q, filter, format, sort, genre, authorId, seriesId, tag });
-    buybackSnapshot = snap;
-    buybackSummary = describeShelfFilters(snap, { authorName: activeAuthorName, seriesName });
-    buybackOpen = true;
   }
 
   function loadWorks(offset: number) {
@@ -397,12 +381,6 @@
       </p>
       {#if seriesId}<button type="button" class="touch-target px-2" onclick={() => updateFilters({ series: '' })}>Series: {seriesName || seriesId} ×</button>{/if}
     </div>
-    <ShelfActionsMenu
-      bind:triggerEl={buybackTrigger}
-      buybackAvailable={!loading && !loadError && works.length > 0}
-      onAdd={onOpenAdd}
-      onBuyBack={openBuyBack}
-    />
   </header>
 
   <!-- Sticky translucent filter toolbar -->
@@ -838,11 +816,3 @@
     {/if}
   {/if}
 </div>
-
-<BuyBackStepper
-  open={buybackOpen}
-  filters={buybackSnapshot}
-  filterSummary={buybackSummary}
-  triggerEl={buybackTrigger}
-  onClose={() => { buybackOpen = false; }}
-/>
