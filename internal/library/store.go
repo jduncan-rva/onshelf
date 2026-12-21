@@ -33,9 +33,11 @@ func NewStore(conn *sql.DB, coversDir string) *Store {
 
 func (s *Store) CoversDir() string { return s.coversDir }
 
-// Resolver is satisfied by metadata.Resolver so CheckBook can resolve unknown ISBNs to works.
+// Resolver is satisfied by metadata.Resolver so CheckBook can resolve unknown
+// ISBNs and missed text queries to upstream catalog candidates.
 type Resolver interface {
 	LookupISBN(ctx context.Context, isbn string) (*CandidateBook, error)
+	Search(ctx context.Context, query string) ([]CandidateBook, error)
 }
 
 func encodeStringSlice(items []string) string {

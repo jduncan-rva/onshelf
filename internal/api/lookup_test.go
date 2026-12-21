@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
@@ -114,4 +117,84 @@ func TestLookupAndCheckSurfaceUpstreamOutages(t *testing.T) {
 		t.Fatalf("outage check = %v", out)
 	}
 	noSecrets(out)
+}
+
+func TestLookupAndCheckTextCandidatesRESTAndMCP(t *testing.T) {
+	t.Parallel()
+	var searchStatus atomic.Int32
+	searchStatus.Store(http.StatusOK)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/search.json" || r.URL.Query().Get("q") != "le guin winter novel" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(int(searchStatus.Load()))
+		_, _ = w.Write([]byte(`{"docs":[
+			{"key":"/works/lhod","title":"The Left Hand of Darkness","author_name":["Ursula K. Le Guin"],"first_publish_year":1969,"cover_i":42},
+			{"key":"/works/kindred","title":"Kindred","author_name":["Octavia E. Butler"]},
+			{"key":"/works/disp","title":"The Dispossessed","author_name":["Ursula K. Le Guin"],"isbn":["bogus","9780441013593"],"first_publish_year":1974}
+		]}`))
+	}))
+	t.Cleanup(upstream.Close)
+	f := newMCPFixtureWith(t, metadata.NewResolver(metadata.Config{OpenLibraryBase: upstream.URL, GoogleBooksBase: upstream.URL, HTTPClient: &http.Client{}}))
+	restCheck := func(key, q string) library.CheckResult {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, f.url+"/api/v1/check?q="+url.QueryEscape(q), nil)
+		req.Header.Set("Authorization", "Bearer "+key)
+		res, body := f.do(req)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("check %q = %d: %s", q, res.StatusCode, body)
+		}
+		var out library.CheckResult
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	const q = "le guin winter novel"
+
+	// The member sees the household-owned work but not the admin's private Kindred record.
+	rest := restCheck(f.memberKey, q)
+	var viaMCP library.CheckResult
+	f.ok(f.memberKey, "check_book", map[string]any{"q": q}, &viaMCP)
+	if !reflect.DeepEqual(rest, viaMCP) {
+		t.Fatalf("REST/MCP drift:\n%+v\n%+v", rest, viaMCP)
+	}
+	if len(rest.Candidates) != 3 || rest.Candidate == nil || rest.Candidate.Title != "The Left Hand of Darkness" {
+		t.Fatalf("candidates: %+v", rest)
+	}
+	lhod, kindred, disp := rest.Candidates[0], rest.Candidates[1], rest.Candidates[2]
+	if lhod.Work == nil || lhod.Work.ID != f.workA || lhod.Verdict != "owned_unread" || lhod.Candidate.CoverURL == "" ||
+		lhod.Candidate.FirstPublishedYear == nil || *lhod.Candidate.FirstPublishedYear != 1969 || len(lhod.HouseholdActivity) != 1 {
+		t.Fatalf("owned candidate: %+v", lhod)
+	}
+	if rest.Work == nil || rest.Work.ID != f.workA || rest.Verdict != lhod.Verdict || rest.MatchedBy != lhod.MatchedBy {
+		t.Fatalf("initial choice: %+v", rest)
+	}
+	if kindred.Work != nil || kindred.Verdict != "not_in_library" || kindred.MatchedBy != "none" {
+		t.Fatalf("invisible candidate leaked: %+v", kindred)
+	}
+	if disp.Work != nil || disp.Candidate.ISBN13 != "9780441013593" || disp.Candidate.Authors[0] != "Ursula K. Le Guin" {
+		t.Fatalf("unowned candidate: %+v", disp)
+	}
+	// The admin tracks Kindred, so the same candidate resolves for them.
+	if admin := restCheck(f.adminKey, q); admin.Candidates[1].Work == nil || admin.Candidates[1].Work.ID != f.workB {
+		t.Fatalf("admin kindred candidate: %+v", admin.Candidates[1])
+	}
+	// Local hits never call upstream; the 404 handler would fail the search otherwise.
+	if local := restCheck(f.memberKey, "left hand darkness"); local.MatchedBy != "search" || local.Candidates != nil || local.LookupError != "" {
+		t.Fatalf("local hit: %+v", local)
+	}
+
+	searchStatus.Store(http.StatusServiceUnavailable)
+	if out := restCheck(f.memberKey, q); out.Candidates != nil || !strings.Contains(out.LookupError, "upstream 503") || out.Verdict != "not_in_library" {
+		t.Fatalf("outage: %+v", out)
+	}
+
+	disabled := newMCPFixture(t)
+	var off library.CheckResult
+	disabled.ok(disabled.memberKey, "check_book", map[string]any{"q": q}, &off)
+	if off.Candidates != nil || off.LookupError != "" || off.Verdict != "not_in_library" {
+		t.Fatalf("disabled metadata: %+v", off)
+	}
 }
