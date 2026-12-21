@@ -553,19 +553,21 @@
 </script>
 
 <div class="mx-auto max-w-3xl space-y-5">
-  <header>
-    <h1 class="text-2xl font-semibold tracking-tight sm:text-3xl" style="color: var(--ink);">
+  <header class="page-header">
+    <div>
+    <h1 class="page-title">
       Scan & Check
     </h1>
-    <p class="mt-1 text-sm" style="color: var(--ink-muted);">
+    <p class="page-subtitle">
       {cachedOnly
         ? 'Offline — checks the library saved on this device. Read-only.'
         : 'Scan a barcode or search by ISBN or title to check your shelf.'}
     </p>
+    </div>
   </header>
 
   {#if !cachedOnly}
-    <button type="button" class="btn-secondary min-h-11 rounded-xl px-4 py-2 text-sm font-semibold" onclick={onOpenAdd}>
+    <button type="button" class="btn-secondary min-h-11" onclick={onOpenAdd}>
       Add a book manually
     </button>
     <p class="text-sm" style="color: var(--ink-muted);">For books without a barcode or catalog match.</p>
@@ -601,7 +603,7 @@
             <button
               type="button"
               onclick={resumeStreamDetection}
-              class="btn-primary min-h-11 rounded-xl px-5 py-2.5 text-sm font-semibold"
+              class="btn-primary min-h-11"
             >
               Resume scanning
             </button>
@@ -626,7 +628,7 @@
           <button
             type="button"
             onclick={stopCamera}
-            class="btn-secondary min-h-11 rounded-xl px-3.5 py-2 text-xs font-semibold"
+            class="btn-secondary min-h-11"
           >
             Stop camera
           </button>
@@ -667,7 +669,7 @@
           <button
             type="button"
             onclick={() => void startCamera()}
-            class="btn-secondary min-h-11 rounded-xl px-4 py-2 text-sm font-semibold"
+            class="btn-secondary min-h-11"
           >
             Try again
           </button>
@@ -688,7 +690,7 @@
           <button
             type="button"
             onclick={() => void startCamera()}
-            class="btn-secondary min-h-11 rounded-xl px-4 py-2 text-sm font-semibold"
+            class="btn-secondary min-h-11"
           >
             Try again
           </button>
@@ -702,7 +704,7 @@
           <button
             type="button"
             onclick={() => void startCamera()}
-            class="btn-primary min-h-11 rounded-xl px-5 py-2.5 text-sm font-semibold"
+            class="btn-primary min-h-11"
           >
             Start camera
           </button>
@@ -721,7 +723,7 @@
     style="border-color: var(--border);"
   >
     <div class="min-w-[220px] flex-1">
-      <label for="scan-manual-input" class="block text-sm font-medium" style="color: var(--ink);">
+      <label for="scan-manual-input" class="field-label mb-1">
         ISBN or title
       </label>
       <input
@@ -730,13 +732,13 @@
         type="text"
         bind:value={query}
         placeholder="e.g. 9780441172719 or Dune"
-        class="input-field font-mono-meta mt-1.5 min-h-11 w-full px-4 py-2.5 text-sm"
+        class="input-field font-mono-meta mt-1.5 min-h-11 w-full"
       />
     </div>
     <button
       type="submit"
       disabled={checking && !sheetOpen}
-      class="btn-primary min-h-11 rounded-xl px-5 py-2.5 text-sm font-semibold"
+      class="btn-primary min-h-11"
     >
       Check
     </button>
