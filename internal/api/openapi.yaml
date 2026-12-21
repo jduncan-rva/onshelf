@@ -128,6 +128,30 @@ components:
         books: { type: integer, minimum: 1 }
         pages: { type: integer, minimum: 1 }
         listening_hours: { type: integer, minimum: 1 }
+    HouseholdSearchLink:
+      type: object
+      additionalProperties: false
+      required: [label, url_template]
+      properties:
+        label:
+          type: string
+          minLength: 1
+          description: Display label shown on external search links (trimmed non-empty).
+        url_template:
+          type: string
+          minLength: 1
+          description: >-
+            Absolute http:// or https:// URL template supporting URL-encoded
+            {query}, {title}, {author}, and {isbn} placeholders.
+    HouseholdSearchLinks:
+      type: object
+      additionalProperties: false
+      required: [links]
+      properties:
+        links:
+          type: array
+          maxItems: 5
+          items: { $ref: "#/components/schemas/HouseholdSearchLink" }
     AudiobookshelfStatus:
       type: object
       required: [linked, server_url, allowed_server_urls, last_sync_at, last_error]
@@ -566,6 +590,39 @@ paths:
         "401": { description: Authentication required }
         "403": { description: Admin access required }
         "404": { description: Target user not found }
+  /household/search-links:
+    get:
+      summary: List household external search links
+      description: Returns the ordered household-wide list of external book search links (at most 5). Readable by any authenticated household user.
+      responses:
+        "200":
+          description: Ordered list of household search links (empty array when unconfigured)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HouseholdSearchLinks" }
+        "401": { description: Authentication required }
+    put:
+      summary: Replace household external search links (admin only)
+      description: >-
+        Atomically replaces the ordered household-wide list of external book
+        search links (at most 5; empty array clears the list). Each entry
+        requires a trimmed non-empty label and an absolute http:// or https://
+        URL template (validated after substituting {query}, {title}, {author},
+        and {isbn} with sample values). No server-side fetching is performed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HouseholdSearchLinks" }
+      responses:
+        "200":
+          description: Saved ordered list of household search links
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HouseholdSearchLinks" }
+        "400": { description: Invalid JSON, missing links array, more than 5 links, empty label, or invalid/unsafe URL template }
+        "401": { description: Authentication required }
+        "403": { description: Admin access required }
   /offline-snapshot:
     get:
       summary: Synchronize the browser's read-only bookstore cache
