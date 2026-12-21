@@ -517,3 +517,118 @@ func TestEnrichmentLegacyRowsUnscheduled(t *testing.T) {
 		}
 	}
 }
+
+// TestEnrichmentTargetsRequeuedEdition proves enrichment looks up the ISBN that
+// triggered each requeue (attach or PATCH of the oldest edition), keeps that
+// target across retries and manual refresh, and rejects stale generations.
+func TestEnrichmentTargetsRequeuedEdition(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user, advance := clockStore(t)
+	attach := func(isbn string) {
+		t.Helper()
+		advance(time.Second)
+		if _, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Primer", Authors: []string{"Ann Writer"}, ISBN: isbn}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lookup := func(id, want string) PendingWork {
+		t.Helper()
+		p := pendingSnapshot(t, store, id)
+		if p.ISBN13 != want {
+			t.Fatalf("lookup ISBN = %q, want %q", p.ISBN13, want)
+		}
+		return p
+	}
+	w, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Primer", Authors: []string{"Ann Writer"}, ISBN: "9780441172719"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if committed, err := store.ApplyEnrichment(ctx, lookup(w.ID, "9780441172719"), nil, "", ""); !committed || err != nil {
+		t.Fatalf("initial apply committed=%v err=%v", committed, err)
+	}
+
+	// Successive attaches each retarget; the older generation's result is stale.
+	attach("9780765326355")
+	first := lookup(w.ID, "9780765326355")
+	attach("9780553293357")
+	second := lookup(w.ID, "9780553293357")
+	if committed, err := store.ApplyEnrichment(ctx, first, nil, "", ""); committed || err != nil {
+		t.Fatalf("stale apply committed=%v err=%v", committed, err)
+	}
+
+	// A failed lookup retries the same target, and manual refresh keeps it.
+	if committed, err := store.ApplyEnrichment(ctx, second, nil, "", "upstream 503"); !committed || err != nil {
+		t.Fatalf("failed apply committed=%v err=%v", committed, err)
+	}
+	advance(failureBackoff[0])
+	lookup(w.ID, "9780553293357")
+	if err := store.QueueEnrichment(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	lookup(w.ID, "9780553293357")
+
+	// PATCH edits the oldest edition, which becomes the target.
+	isbn := "9780316769488"
+	if _, err := store.UpdateWork(ctx, user, w.ID, UpdateWorkInput{ISBN: &isbn}); err != nil {
+		t.Fatal(err)
+	}
+	lookup(w.ID, "9780316769488")
+	var editions int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM editions WHERE work_id = ?`, w.ID).Scan(&editions); err != nil || editions != 3 {
+		t.Fatalf("editions = %d err=%v, want 3", editions, err)
+	}
+}
+
+// TestEnrichmentFillsLookedUpEditionPages proves candidate page counts land on
+// the edition that was looked up, never on the oldest edition, and that the
+// no-ISBN fallback still fills the work's only edition.
+func TestEnrichmentFillsLookedUpEditionPages(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user, advance := clockStore(t)
+	pagesOf := func(workID, isbn13 string) any {
+		t.Helper()
+		var pages any
+		if err := store.db.QueryRow(`SELECT page_count FROM editions WHERE work_id = ? AND isbn13 = ?`, workID, isbn13).Scan(&pages); err != nil {
+			t.Fatal(err)
+		}
+		return pages
+	}
+	hard, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Primer", Authors: []string{"Ann Writer"}, ISBN: "9780441172719", Format: "hardcover"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, hard.ID), nil, "", "not found"); !committed || err != nil {
+		t.Fatalf("initial miss committed=%v err=%v", committed, err)
+	}
+	advance(time.Second)
+	if _, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Primer", Authors: []string{"Ann Writer"}, ISBN: "9780765326355", Format: "paperback"}); err != nil {
+		t.Fatal(err)
+	}
+	pages := 412
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, hard.ID), &CandidateBook{PageCount: &pages}, "", ""); !committed || err != nil {
+		t.Fatalf("paperback apply committed=%v err=%v", committed, err)
+	}
+	if got := pagesOf(hard.ID, "9780765326355"); got != int64(412) {
+		t.Fatalf("paperback pages = %v, want 412", got)
+	}
+	if got := pagesOf(hard.ID, "9780441172719"); got != nil {
+		t.Fatalf("hardcover pages = %v, want NULL", got)
+	}
+
+	bare, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Untitled Zine", Publisher: "Self"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := pendingSnapshot(t, store, bare.ID)
+	if p.EditionID == "" || p.ISBN13 != "" || p.ISBN10 != "" {
+		t.Fatalf("no-ISBN snapshot = %+v", p)
+	}
+	if committed, err := store.ApplyEnrichment(ctx, p, &CandidateBook{PageCount: &pages}, "", ""); !committed || err != nil {
+		t.Fatalf("no-ISBN apply committed=%v err=%v", committed, err)
+	}
+	if got := pagesOf(bare.ID, ""); got != int64(412) {
+		t.Fatalf("no-ISBN edition pages = %v, want 412", got)
+	}
+}

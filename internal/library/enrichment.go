@@ -71,6 +71,7 @@ func resolveCoverPath(coversDir, clean string) (string, error) {
 type PendingWork struct {
 	ID                 string
 	Generation         int64
+	EditionID          string // edition looked up and filled; "" when the work has no editions
 	Title              string
 	PrimaryAuthor      string
 	ISBN13             string
@@ -132,7 +133,9 @@ func (s *Store) ListPendingEnrichment(ctx context.Context, limit int) ([]Pending
 	return out, nil
 }
 
-// loadPendingIdentityTx fills the primary author and oldest ISBN edition of p.
+// loadPendingIdentityTx fills the primary author and lookup edition of p: the
+// edition that triggered the latest requeue when it still belongs to the work
+// and carries an ISBN, else the oldest ISBN edition, else the oldest edition.
 func loadPendingIdentityTx(ctx context.Context, tx *sql.Tx, p *PendingWork) error {
 	err := tx.QueryRowContext(ctx, `
 		SELECT a.name FROM work_authors wa JOIN authors a ON a.id = wa.author_id
@@ -142,8 +145,10 @@ func loadPendingIdentityTx(ctx context.Context, tx *sql.Tx, p *PendingWork) erro
 		return fmt.Errorf("pending enrichment author for %s: %w", p.ID, err)
 	}
 	err = tx.QueryRowContext(ctx, `
-		SELECT isbn13, isbn10 FROM editions WHERE work_id = ? AND (isbn13 != '' OR isbn10 != '') ORDER BY created_at ASC, id ASC LIMIT 1
-	`, p.ID).Scan(&p.ISBN13, &p.ISBN10)
+		SELECT e.id, e.isbn13, e.isbn10 FROM editions e JOIN works w ON w.id = e.work_id
+		WHERE e.work_id = ?
+		ORDER BY (e.isbn13 != '' OR e.isbn10 != '') DESC, e.id = w.enrichment_edition_id DESC, e.created_at ASC, e.id ASC LIMIT 1
+	`, p.ID).Scan(&p.EditionID, &p.ISBN13, &p.ISBN10)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("pending enrichment edition for %s: %w", p.ID, err)
 	}
@@ -158,18 +163,21 @@ func (s *Store) QueueEnrichment(ctx context.Context, workID string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err := s.requeueEnrichmentTx(ctx, tx, workID); err != nil {
+	if err := s.requeueEnrichmentTx(ctx, tx, workID, ""); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
 // requeueEnrichmentTx makes a work due now with fresh counters and a new
-// generation so any in-flight result for the old identity is discarded.
-func (s *Store) requeueEnrichmentTx(ctx context.Context, tx *sql.Tx, workID string) error {
+// generation so any in-flight result for the old identity is discarded. A
+// non-empty editionID becomes the lookup target; empty keeps the current one.
+func (s *Store) requeueEnrichmentTx(ctx context.Context, tx *sql.Tx, workID, editionID string) error {
 	res, err := tx.ExecContext(ctx, `UPDATE works SET enrichment_status = 'pending', enrichment_error = '',
 		enrichment_attempts = 0, enrichment_revisits = 0, enrichment_next_at = 0,
-		enrichment_generation = enrichment_generation + 1, updated_at = ? WHERE id = ?`, s.now().UnixMilli(), workID)
+		enrichment_generation = enrichment_generation + 1,
+		enrichment_edition_id = CASE WHEN ? != '' THEN ? ELSE enrichment_edition_id END,
+		updated_at = ? WHERE id = ?`, editionID, editionID, s.now().UnixMilli(), workID)
 	if err != nil {
 		return fmt.Errorf("requeue enrichment for %s: %w", workID, err)
 	}
@@ -219,7 +227,7 @@ func (s *Store) ApplyEnrichment(ctx context.Context, pending PendingWork, cand *
 		return false, fmt.Errorf("claim enrichment result for %s: %w", workID, err)
 	}
 	if cand != nil || coverFile != "" {
-		if err := s.applyCatalogEnrichmentTx(ctx, tx, workID, cand, coverFile); err != nil {
+		if err := s.applyCatalogEnrichmentTx(ctx, tx, workID, pending.EditionID, cand, coverFile); err != nil {
 			return false, err
 		}
 	}
@@ -262,7 +270,7 @@ func scheduleNextEnrichmentTx(ctx context.Context, tx *sql.Tx, workID string, no
 	return nil
 }
 
-func (s *Store) applyCatalogEnrichmentTx(ctx context.Context, tx *sql.Tx, workID string, cand *CandidateBook, coverFile string) error {
+func (s *Store) applyCatalogEnrichmentTx(ctx context.Context, tx *sql.Tx, workID, editionID string, cand *CandidateBook, coverFile string) error {
 
 	work, err := loadCatalogTx(ctx, tx, workID)
 	if err != nil {
@@ -273,7 +281,7 @@ func (s *Store) applyCatalogEnrichmentTx(ctx context.Context, tx *sql.Tx, workID
 		if err := s.fillRelationshipsTx(ctx, tx, workID, work.overrides, cand); err != nil {
 			return err
 		}
-		if err := fillEditionTx(ctx, tx, workID, work.overrides, cand); err != nil {
+		if err := fillEditionTx(ctx, tx, workID, editionID, work.overrides, cand); err != nil {
 			return err
 		}
 	}
