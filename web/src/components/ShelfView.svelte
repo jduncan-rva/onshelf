@@ -551,7 +551,7 @@
         <div
           role="group"
           aria-label="Reading and ownership status"
-          class="segmented max-w-full overflow-x-auto"
+          class="segmented max-w-full overflow-x-auto p-1.5 md:flex-wrap md:overflow-visible"
         >
           {#each filterOptions as opt (opt.value)}
             <button
@@ -638,8 +638,7 @@
             <button
               type="button"
               onclick={clearAllFilters}
-              class="touch-target min-h-11 px-2 text-xs font-semibold underline"
-              style="color: var(--pine-ink);"
+              class="btn-quiet min-h-11"
             >
               Clear all
             </button>
@@ -652,7 +651,7 @@
   {#if queueFiltered}
     <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-3 text-xs" style="border-color: var(--border); color: var(--ink-muted);">
       <p>Showing a read-only filtered Up Next view. Clear the search, format, author, genre, or tag filter to reorder your full queue.</p>
-      <button type="button" onclick={clearQueueFilters} class="touch-target min-h-11 font-semibold underline" style="color: var(--pine-ink);">
+      <button type="button" onclick={clearQueueFilters} class="btn-quiet min-h-11">
         Clear filters to reorder
       </button>
     </div>

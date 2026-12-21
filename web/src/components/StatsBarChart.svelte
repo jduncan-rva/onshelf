@@ -23,9 +23,9 @@
 </script>
 
 <figure class="m-0" aria-label={ariaLabel}>
-  <div class="stats-chart-scroll overflow-x-auto py-1 pr-1">
+  <div class="stats-chart-scroll overflow-x-auto py-1 pr-1" style="--chart-col-width: {minColWidth};">
     <!-- min-width accounts for w-10 axis (2.5rem), gap-2 (0.5rem), all columns, and gap-1 (0.25rem) between columns. -->
-    <div class="flex gap-2" style="min-width: calc(2.5rem + 0.5rem + {bars.length} * {minColWidth} + {Math.max(0, bars.length - 1)} * 0.25rem);">
+    <div class="flex gap-2" style="min-width: calc(2.5rem + 0.5rem + {bars.length} * max(var(--chart-col-width), var(--chart-touch-min, 0px)) + {Math.max(0, bars.length - 1)} * 0.25rem);">
       <div class="font-mono-meta flex h-40 w-10 shrink-0 flex-col justify-between text-right text-[10px] tabular-nums" style="color: var(--ink-faint);" aria-hidden="true">
         <span>{format(max)}</span>
         <span>0</span>
@@ -70,6 +70,9 @@
 </figure>
 
 <style>
+  @media (pointer: coarse) {
+    .stats-chart-scroll { --chart-touch-min: 2.75rem; }
+  }
   .stats-col:hover,
   .stats-col:focus-visible {
     background-color: var(--panel);

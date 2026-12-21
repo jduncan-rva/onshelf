@@ -193,7 +193,7 @@
           {:else}
             <div class="p-6 pr-14">
               <p class="text-sm font-semibold" style="color: var(--ink);">Offline library unavailable</p>
-              <p role="alert" class="mt-1.5 text-sm" style="color: var(--ink-muted);">
+              <p role="alert" class="alert alert-warning mt-1.5">
                 {error || 'No offline library is saved on this device.'}
               </p>
             </div>
@@ -276,7 +276,7 @@
                               {/if}
                             </div>
                             {#if copyAbsUrl}
-                              <a href={copyAbsUrl} target="_blank" rel="noopener noreferrer" class="touch-target text-xs font-semibold hover:underline" style="color: var(--pine-ink);">Open in Audiobookshelf</a>
+                              <a href={copyAbsUrl} target="_blank" rel="noopener noreferrer" class="btn-quiet">Open in Audiobookshelf</a>
                             {/if}
                           </div>
                           {#if summary.notes}
