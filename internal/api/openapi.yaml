@@ -45,6 +45,19 @@ components:
           type: array
           items: { type: string }
 
+    ISBNImportSummary:
+      type: object
+      required: [added, matched, invalid]
+      properties:
+        added: { type: integer }
+        matched: { type: integer }
+        invalid:
+          type: array
+          items: { type: string }
+        errors:
+          type: array
+          items: { type: string }
+
     AuthorRef:
       type: object
       required: [id, name]
@@ -1197,7 +1210,40 @@ paths:
         "400": { description: Malformed upload or CSV }
         "401": { description: Authentication required }
         "413": { description: Request exceeds 25 MiB }
-  /export/storygraph:
+  /import/isbns:
+    post:
+      summary: Admin-only idempotent bulk ISBN import
+      description: Accepts a raw text/plain ISBN list or multipart file upload (25 MiB max total request body, including multipart framing and epilogue). Strips UTF-8 BOM, splits on newlines/whitespace/commas/semicolons, unwraps quotes and Excel ="..." wrappers, normalizes and deduplicates valid ISBN-10/13 values, and ensures one household copy per matched or created work without touching personal reading state. Newly created works receive a placeholder title replaced asynchronously by background enrichment.
+      parameters:
+        - name: format
+          in: query
+          required: false
+          description: Copy format for newly added household copies (defaults to paperback when omitted)
+          schema:
+            type: string
+            enum: [paperback, hardcover]
+            default: paperback
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema: { type: string }
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        "200":
+          description: Bulk ISBN import summary
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ISBNImportSummary" }
+        "400": { description: Invalid format or malformed upload }
+        "401": { description: Authentication required }
+        "403": { description: Admin access required }
+        "413": { description: Request exceeds 25 MiB }
     get:
       summary: Download the caller's library as a StoryGraph-shaped CSV (lossy; never includes private notes)
       responses:
