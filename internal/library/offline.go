@@ -8,18 +8,18 @@ import (
 
 // OfflineWork is the minimal projection needed for a previously synced bookstore check.
 type OfflineWork struct {
-	ID          string      `json:"id"`
-	Title       string      `json:"title"`
-	Authors     []AuthorRef `json:"authors"`
-	Series      []SeriesRef `json:"series"`
+	ID                string      `json:"id"`
+	Title             string      `json:"title"`
+	Authors           []AuthorRef `json:"authors"`
+	Series            []SeriesRef `json:"series"`
 	OwnedCopies       int         `json:"owned_copies"`
 	OwnedFormats      []string    `json:"owned_formats"`
 	AudiobookshelfURL string      `json:"audiobookshelf_url,omitempty"`
 	UserStatus        string      `json:"user_status"`
-	ISBN10s     []string    `json:"isbn10s"`
-	ISBN13s     []string    `json:"isbn13s"`
-	Verdict     string      `json:"verdict"`
-	Headline    string      `json:"headline"`
+	ISBN10s           []string    `json:"isbn10s"`
+	ISBN13s           []string    `json:"isbn13s"`
+	Verdict           string      `json:"verdict"`
+	Headline          string      `json:"headline"`
 }
 
 // OfflineWorks lists the caller's entire visible library, without upstream lookups.
