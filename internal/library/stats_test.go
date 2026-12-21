@@ -808,3 +808,80 @@ func TestStatsReadingFormatsRemainRunDerivedWithMismatchedCopies(t *testing.T) {
 		t.Fatalf("unexpected summary: %+v", after.Summary)
 	}
 }
+
+func TestStatsPageCountRule(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "stats.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	user, err := auth.NewStore(conn).SetupAdmin(ctx, "pages@example.test", "Pages", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(conn, filepath.Join(dir, "covers"))
+	work, err := store.CreateWork(ctx, user.ID, CreateWorkInput{Title: "Work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := store.CreateWork(ctx, user.ID, CreateWorkInput{Title: "No pages"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong, err := store.CreateWork(ctx, user.ID, CreateWorkInput{Title: "Wrong"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Inserted out of ID order: the fallback must pick "a" (300), not the first inserted "m" (450).
+	for _, e := range []struct {
+		id, work string
+		pages    any
+	}{{"m", work.ID, 450}, {"a", work.ID, 300}, {"c", work.ID, 0}, {"d", work.ID, -1}, {"x", wrong.ID, 700}, {"z", empty.ID, 0}} {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO editions(id,work_id,page_count,created_at) VALUES (?,?,?,0)`, e.id, e.work, e.pages); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One run per month so each monthly bucket exposes that run's resolved pages.
+	for i, r := range []struct {
+		work    string
+		edition any
+		pages   any
+	}{
+		{work.ID, "m", 299},  // linked edition beats conflicting pages_read: 450
+		{work.ID, "c", 299},  // zero linked edition is skipped: pages_read 299
+		{work.ID, nil, 120},  // no edition: pages_read 120
+		{work.ID, "x", nil},  // wrong-work link ignored: first positive work edition 300
+		{work.ID, "x", -5},   // nonpositive pages_read ignored: 300
+		{work.ID, nil, nil},  // no pages at all: 300
+		{empty.ID, nil, 0},   // no positive page count anywhere: unknown 0
+		{empty.ID, nil, nil}, // null everywhere: 0
+		{empty.ID, nil, -3},  // negative everywhere: 0
+	} {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO read_runs(id,user_id,work_id,edition_id,status,finished_at,pages_read,created_at) VALUES (?,?,?,?,'finished',?,?,0)`, fmt.Sprint(i), user.ID, r.work, r.edition, fmt.Sprintf("2026-%02d-15", i+1), r.pages); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stats, err := store.Stats(ctx, user.ID, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantMonths := []int{450, 299, 120, 300, 300, 300, 0, 0, 0, 0, 0, 0}
+	total := 0
+	for i, want := range wantMonths {
+		if stats.BooksByMonth[i].Pages != want {
+			t.Fatalf("month %d pages = %d, want %d", i+1, stats.BooksByMonth[i].Pages, want)
+		}
+		total += want
+	}
+	if stats.Summary.PagesThisYear != total || len(stats.BooksByYear) != 1 || stats.BooksByYear[0].Pages != total {
+		t.Fatalf("pages totals: summary=%d yearly=%+v, want %d", stats.Summary.PagesThisYear, stats.BooksByYear, total)
+	}
+	// Lengths use the same rule: short 299+120, medium 450+300+300+300, unknown 0 x3.
+	want := []LabelCount{{Label: "short", Count: 2}, {Label: "medium", Count: 4}, {Label: "long", Count: 0}, {Label: "unknown", Count: 3}}
+	if !reflect.DeepEqual(stats.LengthDistribution.Year, want) || !reflect.DeepEqual(stats.LengthDistribution.AllTime, want) {
+		t.Fatalf("lengths: %+v", stats.LengthDistribution)
+	}
+}

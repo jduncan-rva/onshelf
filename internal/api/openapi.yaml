@@ -989,6 +989,9 @@ paths:
                     type: object
                     required: [owned_unread, unowned_tbr]
                     properties:
+                      pages_this_year:
+                        type: integer
+                        description: Sum of the per-run page totals for finished runs in the selected calendar year with a valid month; equals the sum of books_by_month[].pages. Pages use the length_distribution rule per finished run: positive page_count from the linked edition of the same work, otherwise positive pages_read, otherwise the positive page_count of the work's first edition ordered by ID, otherwise 0. Other users and unfinished runs are excluded. Runs with no resolvable page count contribute 0.
                       listening_seconds_this_year: { type: integer, description: Completed audiobook seconds in the selected calendar year with a valid month. }
                       listening_seconds_total: { type: integer, description: All-time completed audiobook seconds including undated and year-only runs. }
                       owned_unread:
@@ -1004,9 +1007,18 @@ paths:
                       properties:
                         year: { type: string }
                         books: { type: integer }
-                        pages: { type: integer }
+                        pages: { type: integer, description: Sum of per-run page totals for finished runs in this calendar year with a valid month. Pages use the length_distribution rule per finished run: positive page_count from the linked edition of the same work, otherwise positive pages_read, otherwise the positive page_count of the work's first edition ordered by ID, otherwise 0. Other users and unfinished runs are excluded. }
                         listening_seconds: { type: integer, description: Completed audiobook seconds in this calendar year with a valid month. }
-                  books_by_month: { type: array, items: { type: object } }
+                  books_by_month:
+                    type: array
+                    description: Twelve buckets for the selected year, January through December.
+                    items:
+                      type: object
+                      properties:
+                        month: { type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$' }
+                        books: { type: integer, description: Finished runs in this month with a valid finish date. }
+                        pages: { type: integer, description: Sum of per-run page totals for finished runs in this month. Pages use the length_distribution rule per finished run: positive page_count from the linked edition of the same work, otherwise positive pages_read, otherwise the positive page_count of the work's first edition ordered by ID, otherwise 0. Other users and unfinished runs are excluded. }
+                        added: { type: integer, description: Books added to the caller's library in this month. }
                   format_breakdown: { type: array, items: { type: object } }
                   rating_distribution: { type: array, items: { type: object } }
                   length_distribution:
