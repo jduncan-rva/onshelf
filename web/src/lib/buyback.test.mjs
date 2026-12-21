@@ -352,3 +352,9 @@ test('executeCopyStep guards advancement, boundaries, and stale completions', as
   resolveReopenCopy({ ok: false, error: 'stale error' });
   assert.equal(await pendingReopen, null);
 });
+
+test('BuyBack scope snapshots only owned physical copies and optional personal filters', async () => {
+  const { buyBackScopeSnapshot } = await import('./buyback.mjs');
+  assert.deepEqual(buyBackScopeSnapshot(), { q: '', filter: 'owned', format: 'physical', sort: 'updated', genre: '', authorId: '', seriesId: '', tag: '' });
+  assert.deepEqual(buyBackScopeSnapshot({ unread: true, tag: ' gifts ' }), { q: '', filter: 'owned_unread', format: 'physical', sort: 'updated', genre: '', authorId: '', seriesId: '', tag: 'gifts' });
+});
