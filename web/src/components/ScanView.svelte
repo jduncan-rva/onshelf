@@ -14,7 +14,9 @@
     pauseDetection,
     planAddToLibrary,
     planAddToTBR,
+    reconcileCandidateList,
     resumeDetection,
+    selectCheckCandidate,
     setCameraStatus,
     shouldContinueDetectLoop,
     stopStreamState,
@@ -54,6 +56,7 @@
   let busy = $state(false);
   let sheetError = $state('');
   let result = $state<CheckResult | null>(null);
+  let selectedCandidateIdx = $state(0);
   let local = $state.raw<{ match: OfflineMatch; syncedAt: number; reason: string } | null>(null);
 
   let videoEl = $state<HTMLVideoElement | null>(null);
@@ -380,6 +383,7 @@
     query = q;
     sheetError = '';
     result = null;
+    selectedCandidateIdx = 0;
     sheetOpen = true;
 
     if (scanState.streamActive) {
@@ -424,6 +428,7 @@
     if (cachedOnly) return;
     const seq = ++requestSeq;
     sheetError = '';
+    selectedCandidateIdx = 0;
     checking = true;
     const existingMatches = result?.matches;
     try {
@@ -455,6 +460,14 @@
     }
   }
 
+  function selectCandidate(index: number) {
+    if (cachedOnly || checking || busy || !result?.candidates?.[index]) return;
+    requestSeq++;
+    sheetError = '';
+    selectedCandidateIdx = index;
+    result = selectCheckCandidate(result, index);
+  }
+
   async function executeWritePlan(
     plan: { kind: string; requests: { method: string; path: string; body: unknown }[]; toast: string } | null
   ) {
@@ -462,11 +475,14 @@
     const seq = ++requestSeq;
     const prevQuery = result.query;
     const existingMatches = result.matches;
+    const existingCandidates = result.candidates;
+    const candidateIdx = selectedCandidateIdx;
     busy = true;
     sheetError = '';
     try {
       const outcome = await executeWriteRequests(plan, {
         result,
+        candidateIndex: candidateIdx,
         callApi: (req: { method: string; path: string; body: unknown }) =>
           api<WorkDetail | void>(req.path, {
             method: req.method,
@@ -491,6 +507,7 @@
 
       if (outcome.committedCount === 0) return;
 
+      const reconciledCandidates = outcome.result.candidates ?? existingCandidates;
       const targetId = outcome.targetWorkId;
       try {
         const refreshed = await api<CheckResult>(`/api/v1/check?q=${encodeURIComponent(prevQuery)}`, {
@@ -498,7 +515,11 @@
         });
         if (seq !== requestSeq) return;
         if (!targetId || refreshed.work?.id === targetId) {
-          result = existingMatches?.length ? { ...refreshed, matches: existingMatches } : refreshed;
+          result = existingMatches?.length
+            ? { ...refreshed, matches: existingMatches }
+            : reconciledCandidates?.length
+              ? reconcileCandidateList(refreshed, reconciledCandidates, candidateIdx, outcome.result.candidate)
+              : refreshed;
           return;
         }
       } catch {
@@ -508,13 +529,19 @@
       try {
         const work = await api<WorkDetail>(`/api/v1/works/${targetId}`);
         if (seq !== requestSeq) return;
-        result = {
+        const fallbackResult: CheckResult = {
           query: prevQuery,
           matched_by: 'selection',
           work,
           matches: existingMatches,
+          candidate: outcome.result.candidate,
+          candidates: reconciledCandidates,
+          lookup_error: outcome.result.lookup_error,
           ...computeWorkVerdict(work)
         };
+        result = reconciledCandidates?.length
+          ? reconcileCandidateList(fallbackResult, reconciledCandidates, candidateIdx, outcome.result.candidate)
+          : fallbackResult;
       } catch {
         // Keep reconciled outcome.result already displayed above.
       }
@@ -752,12 +779,14 @@
   {busy}
   error={sheetError}
   {result}
+  selectedCandidateIndex={selectedCandidateIdx}
   {local}
   {cachedOnly}
   cameraActive={scanState.streamActive}
   onClose={dismissSheet}
   onSelectWork={handleOpenRecord}
   onSelectMatch={(m) => void selectMatch(m)}
+  onSelectCandidate={selectCandidate}
   onAddToLibrary={handleAddToLibrary}
   onAddToTBR={handleAddToTBR}
 />

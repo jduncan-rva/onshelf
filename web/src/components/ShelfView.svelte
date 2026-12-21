@@ -12,6 +12,7 @@
     buildTagSelectorState,
     buildWorksUrl,
     createDebouncer,
+    defaultSortLabel,
     formatShelfCount,
     hasActiveShelfFilters,
     hasMoreWorks,
@@ -26,7 +27,7 @@
 
   type ShelfFilter = 'all' | 'owned' | 'owned_unread' | 'up_next' | 'tbr' | 'unowned_tbr' | 'reading' | 'read' | 'dnf';
   type ShelfFormatFilter = 'all' | 'physical' | 'audiobook';
-  type ShelfSort = 'updated' | 'title' | 'author' | 'rating' | 'finished';
+  type ShelfSort = '' | 'updated' | 'title' | 'author' | 'rating' | 'finished';
 
   interface ShelfFilters {
     q: string;
@@ -98,7 +99,7 @@
     (q ? 1 : 0) + (genre ? 1 : 0) + (authorId ? 1 : 0) + (tag ? 1 : 0) + (seriesId ? 1 : 0) + (filter !== 'all' ? 1 : 0) + (format !== 'all' ? 1 : 0)
   );
   let secondaryActiveCount = $derived(
-    (genre ? 1 : 0) + (tag ? 1 : 0) + (filter !== 'up_next' && sort !== 'updated' ? 1 : 0)
+    (genre ? 1 : 0) + (tag ? 1 : 0) + (filter !== 'up_next' && Boolean(sort) ? 1 : 0)
   );
   let activeAuthorName = $derived(resolveAuthorName(authors, authorId));
   let authorChipLabel = $derived(
@@ -548,7 +549,10 @@
                 onchange={(e) => updateFilters({ sort: e.currentTarget.value as ShelfSort }, 'push')}
                 class="input-field min-h-11 w-full"
               >
-                <option value="updated">Recently updated</option>
+                <option value="">{defaultSortLabel(q)}</option>
+                {#if q || sort === 'updated'}
+                  <option value="updated">Recently updated</option>
+                {/if}
                 <option value="title">Title (A–Z)</option>
                 <option value="author">Author (A–Z)</option>
                 <option value="rating">Highest rated</option>

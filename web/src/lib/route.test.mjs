@@ -117,8 +117,16 @@ test('shelf filters parse, normalize, omit defaults, and round-trip', () => {
 
   // Default values are omitted from formatted URLs.
   assert.equal(
-    formatRoute({ view: 'shelf', filters: { q: '  ', filter: 'all', sort: 'updated', genre: '', author: '', tag: '   ' }, book: null }),
+    formatRoute({ view: 'shelf', filters: { q: '  ', filter: 'all', sort: '', genre: '', author: '', tag: '   ' }, book: null }),
     '/shelf'
+  );
+  // Explicit sort=updated round-trips so it overrides relevance during text search.
+  const explicitUpdated = parseRoute({ pathname: '/shelf', search: '?q=Dune&sort=updated' });
+  assert.equal(explicitUpdated.filters.sort, 'updated');
+  assert.equal(formatRoute(explicitUpdated), '/shelf?q=Dune&sort=updated');
+  assert.equal(
+    formatRoute({ view: 'shelf', filters: { ...explicitUpdated.filters, q: '' }, book: null }),
+    '/shelf?sort=updated'
   );
   assert.equal(
     formatRoute({ view: 'shelf', filters: { ...DEFAULT_SHELF_FILTERS, filter: 'tbr', sort: 'title' }, book: null }),
@@ -237,9 +245,10 @@ test('invalid and unknown paths, enum values, trailing slashes, and stray params
 });
 
 test('sameRoute compares canonical routes regardless of raw representation', () => {
-  const a = parseRoute({ pathname: '/', search: '?filter=all&sort=updated' });
+  const a = parseRoute({ pathname: '/', search: '?filter=all' });
   const b = parseRoute({ pathname: '/shelf', search: '' });
   assert.equal(sameRoute(a, b), true);
+  assert.equal(sameRoute(a, parseRoute({ pathname: '/shelf', search: '?sort=updated' })), false);
   assert.equal(sameRoute(a, parseRoute({ pathname: '/shelf', search: '?filter=tbr' })), false);
 });
 

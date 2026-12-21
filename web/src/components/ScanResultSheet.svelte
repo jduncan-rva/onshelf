@@ -1,19 +1,23 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import ExternalSearchLinks from './ExternalSearchLinks.svelte';
-  import { showScanSearchLinks } from '../lib/searchLinks.mjs';
+  import { scanSearchLinkInput, showScanSearchLinks } from '../lib/searchLinks.mjs';
   import BookCover from './BookCover.svelte';
   import OfflineVerdict from './OfflineVerdict.svelte';
   import Skeleton from './Skeleton.svelte';
   import { restoreFocus, trapTabKey } from '../lib/dialog.mjs';
   import { confirmer } from '../lib/feedback.mjs';
-  import { ownedFormatsLabel, safeExternalUrl, verdictActionHint, verdictTone } from '../lib/format.mjs';
+  import { formatSeriesContext, isDigitalOnlyOwned, ownedFormatsLabel, safeExternalUrl, verdictActionHint, verdictTone } from '../lib/format.mjs';
   import {
     buildCallerReadSummary,
+    buildCandidateSummary,
     buildResultMetadata,
+    canAddToLibraryForResult,
+    canAddToTBRForResult,
     defaultCopyFormat,
     formatCopySummary,
-    resolveSheetView
+    resolveSheetView,
+    resultSelectionKey
   } from '../lib/scan.mjs';
   import type { CheckResult, OfflineMatch, WorkSummary } from '../lib/types';
 
@@ -24,12 +28,14 @@
     busy: boolean;
     error: string;
     result: CheckResult | null;
+    selectedCandidateIndex?: number;
     local: { match: OfflineMatch; syncedAt: number; reason: string } | null;
     cachedOnly: boolean;
     cameraActive: boolean;
     onClose: () => void;
     onSelectWork: (id: string) => void;
     onSelectMatch: (match: WorkSummary) => void;
+    onSelectCandidate: (index: number) => void;
     onAddToLibrary: (opts: { format: 'paperback' | 'hardcover'; markRead: boolean }) => void;
     onAddToTBR: (opts: { format: 'paperback' | 'hardcover' }) => void;
   }
@@ -41,12 +47,14 @@
     busy,
     error,
     result,
+    selectedCandidateIndex = 0,
     local,
     cachedOnly,
     cameraActive,
     onClose,
     onSelectWork,
     onSelectMatch,
+    onSelectCandidate,
     onAddToLibrary,
     onAddToTBR
   }: Props = $props();
@@ -60,9 +68,12 @@
   let view = $derived(resolveSheetView({ cachedOnly, loading, result, local }));
   let meta = $derived(buildResultMetadata(result));
   let callerSummary = $derived(result?.work ? buildCallerReadSummary(result.work) : []);
+  let seriesCue = $derived(formatSeriesContext(result?.series_context));
+  let linkInput = $derived(scanSearchLinkInput(result));
   let actionsDisabled = $derived(busy || loading);
-  let canAddToLibrary = $derived(Boolean(!cachedOnly && result && !result.work?.owned));
-  let canAddToTBR = $derived(Boolean(!cachedOnly && result && !result.work?.owned && result.work?.user_status !== 'tbr'));
+  let canAddToLibrary = $derived(canAddToLibraryForResult(result, { cachedOnly }));
+  let canAddToTBR = $derived(canAddToTBRForResult(result, { cachedOnly }));
+  let addingPhysicalCopy = $derived(Boolean(result?.work && isDigitalOnlyOwned(result.work)));
 
   $effect(() => {
     if (!open) {
@@ -86,7 +97,7 @@
   });
 
   $effect(() => {
-    const key = result ? `${result.work?.id ?? ''}|${result.candidate?.isbn13 ?? result.candidate?.isbn10 ?? ''}|${result.query}` : '';
+    const key = resultSelectionKey(result, selectedCandidateIndex);
     if (key && key !== lastResultKey) {
       lastResultKey = key;
       untrack(() => {
@@ -211,6 +222,11 @@
               {result.headline}
             </div>
             <p class="mt-1 text-sm opacity-90">{verdictActionHint(result.verdict, result.work?.owned_formats)}</p>
+            {#if seriesCue}
+              <p class="mt-1.5 text-xs font-medium tabular-nums opacity-90">
+                {seriesCue}
+              </p>
+            {/if}
           </div>
 
           <div class="space-y-5 p-6">
@@ -239,8 +255,10 @@
                     <p class="font-serif-editorial text-sm" style="color: var(--ink-muted);">
                       {meta.authors.join(', ')}
                     </p>
-                  {:else if !result.work}
-                    <p class="text-sm" style="color: var(--ink-muted);">No matching catalog metadata found</p>
+                  {:else if !result.work && !result.candidate}
+                    <p class="text-sm" style="color: var(--ink-muted);">
+                      {result.lookup_error ? 'Catalog lookup unavailable right now.' : 'No matching catalog metadata found'}
+                    </p>
                   {/if}
                 </div>
 
@@ -304,7 +322,7 @@
             </div>
 
             {#if showScanSearchLinks({ cachedOnly, view, result })}
-              <ExternalSearchLinks title={result.work?.title ?? result.candidate?.title ?? ''} author={result.work?.authors?.[0]?.name ?? result.candidate?.authors?.[0] ?? ''} isbn={result.work?.primary_isbn ?? result.candidate?.isbn13 ?? result.candidate?.isbn10 ?? ''} query={result.query} />
+              <ExternalSearchLinks title={linkInput.title} author={linkInput.author} isbn={linkInput.isbn} query={linkInput.query} />
             {/if}
 
             <!-- Metadata from lookup -->
@@ -359,6 +377,55 @@
               </div>
             {/if}
 
+            <!-- Selectable upstream catalog candidates -->
+            {#if !cachedOnly && result.candidates && result.candidates.length > 1}
+              <div class="border-t pt-4" style="border-color: var(--border);">
+                <h3 class="mb-2 text-xs font-semibold uppercase tracking-wide" style="color: var(--ink-muted);">
+                  Catalog matches ({result.candidates.length})
+                </h3>
+                <div class="divide-y" style="border-color: var(--border);">
+                  {#each result.candidates as entry, idx (idx)}
+                    {@const row = buildCandidateSummary(entry)}
+                    {@const active = idx === selectedCandidateIndex}
+                    <button
+                      type="button"
+                      aria-pressed={active}
+                      disabled={loading || busy}
+                      onclick={() => onSelectCandidate(idx)}
+                      class="flex min-h-11 w-full items-center justify-between gap-3 px-2 py-2 text-left transition-colors hover:bg-[var(--panel-hover)] disabled:opacity-60"
+                      style={active ? 'background-color: var(--pine-soft); color: var(--pine-ink);' : 'color: var(--ink);'}
+                    >
+                      <span class="flex min-w-0 items-center gap-3">
+                        <span class="w-9 shrink-0">
+                          <BookCover
+                            title={row.title}
+                            author={row.authors[0] ?? ''}
+                            coverUrl={row.coverUrl}
+                          />
+                        </span>
+                        <span class="min-w-0">
+                          <span class="font-serif-editorial block truncate text-sm font-semibold">{row.title}</span>
+                          {#if row.authorText}
+                            <span class="font-serif-editorial block truncate text-xs" style="color: {active ? 'var(--pine-ink)' : 'var(--ink-muted)'};">
+                              {row.authorText}
+                            </span>
+                          {/if}
+                          {#if row.year || row.isbn}
+                            <span class="font-mono-meta block truncate text-[11px] tabular-nums" style="color: {active ? 'var(--pine-ink)' : 'var(--ink-faint)'};">
+                              {#if row.year}{row.year}{/if}{#if row.year && row.isbn} · {/if}{#if row.isbn}{row.isbn}{/if}
+                            </span>
+                          {/if}
+                        </span>
+                      </span>
+                      <span class="font-mono-meta shrink-0 text-[11px] uppercase" style="color: {active ? 'var(--pine-ink)' : 'var(--ink-faint)'};">
+                        {row.ownershipLabel}
+                      </span>
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+
             {#if error}
               <div role="alert" class="alert alert-error">
                 {error}
@@ -406,7 +473,7 @@
                   }}
                   class="btn-primary min-h-11 w-full sm:w-auto"
                 >
-                  {busy ? 'Saving…' : 'Add to library'}
+                  {busy ? 'Saving…' : addingPhysicalCopy ? 'Add physical copy' : 'Add to library'}
                 </button>
               </div>
             {/if}

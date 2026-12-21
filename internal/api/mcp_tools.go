@@ -25,7 +25,7 @@ type searchLibraryArgs struct {
 	SeriesID string `json:"series_id,omitempty" jsonschema:"only works in this series ID"`
 	Tag      string `json:"tag,omitempty" jsonschema:"only works carrying this tag of yours"`
 	Genre    string `json:"genre,omitempty" jsonschema:"only works carrying this catalog genre (shared across the household)"`
-	Sort     string `json:"sort,omitempty" jsonschema:"result order (default updated)"`
+	Sort     string `json:"sort,omitempty" jsonschema:"result order; omitted means queue order for the up_next filter, relevance for a text query, else updated"`
 	Limit    int    `json:"limit,omitempty" jsonschema:"page size (default 200, max 500)"`
 	Offset   int    `json:"offset,omitempty" jsonschema:"number of results to skip"`
 }
@@ -67,12 +67,12 @@ type readRunArgs struct {
 func (s *Server) registerMCPTools(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "check_book",
-		Description: "Bookstore verdict for an ISBN or title/author: whether the household owns it (with owned_formats, optional read-only audiobookshelf_url, and format-aware headline) and whether you have read it. Includes compact household read/unread summaries only for household-owned works; links do not grant Audiobookshelf access.",
+		Description: "Bookstore verdict for an ISBN or title/author: whether the household owns it (with owned_formats, optional read-only audiobookshelf_url, and format-aware headline) and whether you have read it. Includes compact household read/unread summaries only for household-owned works; links do not grant Audiobookshelf access. Text queries rank local matches by relevance with a typo fallback; on a local miss with metadata enabled, returns ordered upstream candidates each with its own verdict (the first is the top-level verdict). series_context reports other household-owned volumes and whether this book fills a gap.",
 		InputSchema: mcpSchema[checkBookArgs](nil),
 	}, s.mcpCheckBook)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "search_library",
-		Description: "Search household-owned works and works you personally track with optional filters (including unowned_tbr, your tbr works with no household copy, matching Stats unowned_tbr; and owned copy format: all, physical, or audiobook) and pagination. Returns {works, total} with owned_formats and optional read-only audiobookshelf_url; links do not grant Audiobookshelf access, and status and rating fields are yours only.",
+		Description: "Search household-owned works and works you personally track with optional filters (including unowned_tbr, your tbr works with no household copy, matching Stats unowned_tbr; and owned copy format: all, physical, or audiobook) and pagination. Text queries rank by relevance (with a conservative typo fallback) unless sort is given. Returns {works, total} with owned_formats and optional read-only audiobookshelf_url; links do not grant Audiobookshelf access, and status and rating fields are yours only.",
 		InputSchema: mcpSchema[searchLibraryArgs](map[string][]any{
 			"filter": {"all", "owned", "owned_unread", "unowned_tbr", "tbr", "reading", "read", "dnf", "up_next"},
 			"format": {"all", "physical", "audiobook"},

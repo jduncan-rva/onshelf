@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"math"
 )
 
 // visibleWork is the caller's library boundary, for queries using the works
@@ -37,21 +36,25 @@ func (s *Store) visibleCheckWork(ctx context.Context, userID, workID string) (*W
 	return detail, err
 }
 
-// attachCheckMatch leaves the default verdict untouched when detail is nil
-// (no or invisible match). No personal information about other members is
-// attached unless this work is household-owned.
-func (s *Store) attachCheckMatch(ctx context.Context, userID string, detail *WorkDetail, by string, res *CheckResult) error {
+// fillVerdict sets v from the visible match detail (nil for no or an
+// invisible match). No personal information about other members is attached
+// unless this work is household-owned.
+func (s *Store) fillVerdict(ctx context.Context, userID string, detail *WorkDetail, by string, cand *CandidateBook, v *CheckVerdict) error {
+	*v = CheckVerdict{MatchedBy: "none", Verdict: "not_in_library", Headline: "Not in your library"}
+	var err error
+	if v.SeriesContext, err = s.checkSeriesContext(ctx, detail, cand); err != nil {
+		return err
+	}
 	if detail == nil {
 		return nil
 	}
-	res.Work = detail
-	res.MatchedBy = by
-	res.Verdict, res.Headline = s.computeVerdict(detail)
+	v.Work = detail
+	v.MatchedBy = by
+	v.Verdict, v.Headline = s.computeVerdict(detail)
 	if !detail.Owned {
 		return nil
 	}
-	var err error
-	res.HouseholdActivity, err = s.householdReadSummaries(ctx, userID, detail.ID)
+	v.HouseholdActivity, err = s.householdReadSummaries(ctx, userID, detail.ID)
 	return err
 }
 
@@ -100,12 +103,9 @@ func missingSeriesPositions(entries []SeriesEntry) []int {
 	present := make(map[int]bool)
 	maxPosition := 0
 	for _, entry := range entries {
-		if entry.Position != nil {
-			v := *entry.Position
-			if v >= 1 && v <= maxGapPosition && math.Floor(v) == v {
-				present[int(v)] = true
-				maxPosition = max(maxPosition, int(v))
-			}
+		if slot, ok := integerSlot(entry.Position); ok {
+			present[slot] = true
+			maxPosition = max(maxPosition, slot)
 		}
 	}
 	missing := make([]int, 0)

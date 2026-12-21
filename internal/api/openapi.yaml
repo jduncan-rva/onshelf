@@ -420,18 +420,70 @@ components:
         matches:
           type: array
           items: { $ref: "#/components/schemas/WorkSummary" }
-        candidate: { type: object }
-        lookup_error: { type: string }
-        household_activity:
+        candidate:
+          type: object
+          description: Upstream catalog metadata for the initial choice (an ISBN lookup result, or the first of candidates).
+        candidates:
           type: array
-          description: Other household members, only for a household-owned work.
-          items:
-            type: object
-            required: [user_id, display_name, status]
-            properties:
-              user_id: { type: string }
-              display_name: { type: string }
-              status: { type: string, enum: [read, unread] }
+          description: >-
+            Present only when a text query had no local match, metadata lookup is
+            enabled, and the bounded Open Library search returned results. Ordered
+            as upstream returned them; each carries its own Work-level verdict
+            against the caller's visible library, and the first one is also the
+            top-level verdict.
+          items: { $ref: "#/components/schemas/CheckCandidate" }
+        lookup_error:
+          type: string
+          description: Redacted upstream failure (an outage, not a genuine no-match).
+        household_activity: { $ref: "#/components/schemas/HouseholdActivity" }
+        series_context: { $ref: "#/components/schemas/SeriesContext" }
+    CheckCandidate:
+      type: object
+      required: [candidate, matched_by, verdict, headline]
+      properties:
+        candidate:
+          type: object
+          description: Upstream metadata (title, authors, first_published_year, isbn10/isbn13, cover_url, openlibrary_work_key, source) when available.
+        matched_by: { type: string, description: "`none` unless the candidate resolves to a work visible to the caller." }
+        verdict:
+          type: string
+          enum: [owned_unread, owned_reading, owned_read, not_owned_tbr, not_owned_read, not_in_library]
+        headline: { type: string }
+        work:
+          $ref: "#/components/schemas/WorkDetail"
+          description: Visible matching work; omitted for unmatched or hidden catalog works.
+        household_activity: { $ref: "#/components/schemas/HouseholdActivity" }
+        series_context: { $ref: "#/components/schemas/SeriesContext" }
+    HouseholdActivity:
+      type: array
+      description: Other household members, only for a household-owned work.
+      items:
+        type: object
+        required: [user_id, display_name, status]
+        properties:
+          user_id: { type: string }
+          display_name: { type: string }
+          status: { type: string, enum: [read, unread] }
+    SeriesContext:
+      type: object
+      description: >-
+        Present only when the checked book has a known series (from its
+        matched work, or an unmatched candidate's exact series name) and the
+        household owns at least one other volume. Never changes the headline.
+      required: [series_id, name, owned_volumes, fills_gap]
+      properties:
+        series_id: { type: string }
+        name: { type: string }
+        position: { type: number, description: Checked book's position; omitted when unknown. }
+        position_label: { type: string }
+        owned_volumes: { type: integer, minimum: 1, description: Distinct household-owned works in the series other than the checked book. }
+        fills_gap:
+          type: boolean
+          description: >-
+            True only when the checked book is unowned and its whole-number
+            position (1-1000) is below the highest owned whole-number position
+            and not occupied by another owned volume. Fractional, unknown,
+            already-owned, and out-of-range positions are never gaps.
     BackupDocument:
       type: object
       required: [format, version, exported_at, user, works]
@@ -705,8 +757,13 @@ paths:
       summary: Bookstore verdict by ISBN or title/author
       description: >-
         Matches only household-owned or personally tracked works. Hidden catalog
-        matches are treated as misses. For an owned match only, the response may
-        include top-level household_activity summaries of other members.
+        matches are treated as misses. ISBNs match local editions first and only
+        then ask upstream for a Work-level cross-match. Text queries use the same
+        relevance ranking and typo fallback as `GET /works`; only when nothing
+        local matches and metadata lookup is enabled does the server run one
+        bounded upstream catalog search and return ordered `candidates`, each
+        with its own verdict. For an owned match only, the response may include
+        household_activity summaries of other members. Read-only.
       parameters:
         - name: q
           in: query
@@ -805,10 +862,17 @@ paths:
         the caller's private tags, ignoring case and surrounding spaces. Genre
         filters match shared catalog genres on the work, ignoring case and
         surrounding spaces. The total counts all matching works before
-        pagination; sorting applies to the full result. The up_next filter defaults to queue order.
-        The unowned_tbr filter returns the caller's tbr works with no household copy,
-        the same set counted by Stats summary.unowned_tbr, and composes with search,
-        format, author, series, tag, genre, sort, and pagination like other filters.
+        pagination; sorting applies to the full result. When sort is omitted,
+        the up_next filter uses queue order, a text query (not an ISBN) ranks by
+        relevance (exact title, then title prefix, then weighted title/author/series
+        full-text score, ties by sort title and ID), and anything else uses
+        updated order. If strict prefix matching finds no eligible work, a
+        conservative typo fallback matches each term within one edit (4-7
+        letters) or two edits (8+) of a title or author word; it never consults
+        tags. Explicit sorts always win. The unowned_tbr filter returns the
+        caller's tbr works with no household copy, the same set counted by Stats
+        summary.unowned_tbr, and composes with search, format, author, series,
+        tag, genre, sort, and pagination like other filters.
         The format filter narrows by household copy format (physical matches
         hardcover or paperback; audiobook matches any audiobook copy;
         mixed-format works match both; ebook-only and unknown formats appear

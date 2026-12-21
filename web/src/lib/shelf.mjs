@@ -22,7 +22,7 @@ export function buildWorksUrl({
   q = '',
   filter = 'all',
   format = 'all',
-  sort = 'updated',
+  sort = '',
   genre = '',
   authorId = '',
   seriesId = '',
@@ -33,6 +33,7 @@ export function buildWorksUrl({
   const p = new URLSearchParams();
   const trimmedQ = String(q ?? '').trim();
   const trimmedFormat = String(format ?? '').trim().toLowerCase();
+  const trimmedSort = String(sort ?? '').trim();
   const trimmedGenre = String(genre ?? '').trim();
   const trimmedAuthor = String(authorId ?? '').trim();
   const trimmedTag = String(tag ?? '').trim();
@@ -45,7 +46,7 @@ export function buildWorksUrl({
   if (trimmedGenre) p.set('genre', trimmedGenre);
   if (trimmedTag) p.set('tag', trimmedTag);
   if (filter === 'up_next') p.set('sort', 'up_next');
-  else if (sort) p.set('sort', sort);
+  else if (trimmedSort) p.set('sort', trimmedSort);
 
   const safeLimit = clampPageLimit(limit);
   const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
@@ -253,7 +254,7 @@ export function snapshotShelfFilters({
   q = '',
   filter = 'all',
   format = 'all',
-  sort = 'updated',
+  sort = '',
   genre = '',
   authorId = '',
   seriesId = '',
@@ -265,7 +266,7 @@ export function snapshotShelfFilters({
     q: String(q ?? '').trim(),
     filter: safeFilter,
     format: safeFormat === 'physical' || safeFormat === 'audiobook' ? safeFormat : 'all',
-    sort: safeFilter === 'up_next' ? 'up_next' : (String(sort ?? 'updated').trim() || 'updated'),
+    sort: safeFilter === 'up_next' ? 'up_next' : String(sort ?? '').trim(),
     genre: String(genre ?? '').trim(),
     authorId: String(authorId ?? '').trim(),
     seriesId: String(seriesId ?? '').trim(),
@@ -383,6 +384,11 @@ const SORT_LABELS = {
   up_next: 'Queue order'
 };
 
+/** Label for the automatic (omitted-param) sort option depending on whether a text search is active. */
+export function defaultSortLabel(query = '') {
+  return String(query ?? '').trim() ? 'Relevance (default)' : 'Recently updated (default)';
+}
+
 /** Concise human-readable description of a committed shelf filter snapshot. */
 export function describeShelfFilters(snapshot, { authorName = '', seriesName = '' } = {}) {
   const s = snapshotShelfFilters(snapshot);
@@ -394,7 +400,7 @@ export function describeShelfFilters(snapshot, { authorName = '', seriesName = '
   if (s.seriesId) parts.push(`Series: ${seriesName || s.seriesId}`);
   if (s.genre) parts.push(`Genre: ${s.genre}`);
   if (s.tag) parts.push(`Tag: ${s.tag}`);
-  if (s.sort && s.sort !== 'updated' && s.filter !== 'up_next') {
+  if (s.sort && s.filter !== 'up_next') {
     parts.push(`Sort: ${SORT_LABELS[s.sort] ?? s.sort}`);
   }
   return parts.join(' · ');

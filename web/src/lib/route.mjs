@@ -54,7 +54,7 @@ export const DEFAULT_SHELF_FILTERS = Object.freeze({
   q: '',
   filter: 'all',
   format: 'all',
-  sort: 'updated',
+  sort: '',
   genre: '',
   author: '',
   tag: '',

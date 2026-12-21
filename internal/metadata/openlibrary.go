@@ -58,7 +58,7 @@ func (r *Resolver) Search(ctx context.Context, query string) ([]library.Candidat
 		} `json:"docs"`
 	}
 	if err := r.fetchJSON(ctx, http.MethodGet, target, nil, nil, &payload); err != nil {
-		return nil, err
+		return nil, r.redact(fmt.Errorf("open library search: %w", err))
 	}
 	out := make([]library.CandidateBook, 0, len(payload.Docs))
 	for _, d := range payload.Docs {

@@ -140,16 +140,45 @@ type CandidateBook struct {
 	Source             string   `json:"source,omitempty"`
 }
 
-type CheckResult struct {
-	HouseholdActivity []MemberSummary `json:"household_activity,omitempty"`
-	Query             string          `json:"query"`
+// CheckVerdict is the Work-level bookstore verdict for one resolved book. Work
+// is set only when the book matches a work visible to the caller.
+type CheckVerdict struct {
 	MatchedBy         string          `json:"matched_by"`
 	Verdict           string          `json:"verdict"`
 	Headline          string          `json:"headline"`
 	Work              *WorkDetail     `json:"work,omitempty"`
-	Matches           []WorkSummary   `json:"matches,omitempty"`
-	Candidate         *CandidateBook  `json:"candidate,omitempty"`
-	LookupError       string          `json:"lookup_error,omitempty"`
+	HouseholdActivity []MemberSummary `json:"household_activity,omitempty"`
+	SeriesContext     *SeriesContext  `json:"series_context,omitempty"`
+}
+
+// CheckCandidate is one selectable upstream catalog result with its own verdict.
+type CheckCandidate struct {
+	Candidate CandidateBook `json:"candidate"`
+	CheckVerdict
+}
+
+// SeriesContext summarizes household ownership of the other volumes in the
+// checked book's series. FillsGap is true only for an unowned integer
+// position (1-1000) below the highest owned integer position that no other
+// owned volume occupies.
+type SeriesContext struct {
+	SeriesID      string   `json:"series_id"`
+	Name          string   `json:"name"`
+	Position      *float64 `json:"position,omitempty"`
+	PositionLabel string   `json:"position_label,omitempty"`
+	OwnedVolumes  int      `json:"owned_volumes"`
+	FillsGap      bool     `json:"fills_gap"`
+}
+
+// CheckResult's top-level verdict describes the initial choice: the local
+// match, or the first upstream candidate when Candidates is set.
+type CheckResult struct {
+	Query string `json:"query"`
+	CheckVerdict
+	Matches     []WorkSummary    `json:"matches,omitempty"`
+	Candidate   *CandidateBook   `json:"candidate,omitempty"`
+	Candidates  []CheckCandidate `json:"candidates,omitempty"`
+	LookupError string           `json:"lookup_error,omitempty"`
 }
 
 type AuthorListItem struct {

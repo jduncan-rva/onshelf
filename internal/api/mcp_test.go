@@ -30,6 +30,11 @@ type mcpFixture struct {
 
 func newMCPFixture(t *testing.T) *mcpFixture {
 	t.Helper()
+	return newMCPFixtureWith(t, metadata.NewResolver(metadata.Config{Disabled: true}))
+}
+
+func newMCPFixtureWith(t *testing.T, resolver *metadata.Resolver) *mcpFixture {
+	t.Helper()
 	dir := t.TempDir()
 	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
 	if err != nil {
@@ -39,7 +44,7 @@ func newMCPFixture(t *testing.T) *mcpFixture {
 	hs := httptest.NewServer(NewServer(Config{
 		Auth:     auth.NewStore(conn),
 		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
-		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
+		Resolver: resolver,
 	}))
 	t.Cleanup(hs.Close) // registered last, runs before db close
 	f := &mcpFixture{t: t, url: hs.URL}

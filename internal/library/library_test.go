@@ -27,6 +27,10 @@ func (f fakeResolver) LookupISBN(_ context.Context, isbn string) (*CandidateBook
 	return f.byISBN[isbn], nil
 }
 
+func (fakeResolver) Search(context.Context, string) ([]CandidateBook, error) {
+	return nil, nil
+}
+
 func TestNormalizeISBN(t *testing.T) {
 	t.Parallel()
 	i10, i13, ok := NormalizeISBN("0-441-17271-7")
