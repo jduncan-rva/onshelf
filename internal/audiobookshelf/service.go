@@ -425,7 +425,7 @@ func (s *Service) syncSnapshot(syncCtx context.Context, userID, canonicalURL, to
 	if err != nil {
 		return persisted, err
 	}
-	newPersisted, err := s.syncUnimportedRuns(syncCtx, userID, canonicalURL, token, upstreamUserID, pending, snapshots)
+	newPersisted, err := s.syncUnimportedRuns(syncCtx, userID, canonicalURL, token, upstreamUserID, pending)
 	persisted = persisted || newPersisted
 	if err != nil {
 		return persisted, err
@@ -455,12 +455,11 @@ func (s *Service) syncExistingRuns(
 			pending = append(pending, kp)
 			continue
 		}
-		updated, found, err := s.updateExistingRun(syncCtx, userID, kp.sourceKey, kp.entry, existing, snapshots)
+		updated, found, err := s.updateExistingRun(syncCtx, userID, kp.sourceKey, kp.entry, existing)
 		if err != nil {
 			return nil, persisted, err
 		}
 		if !found {
-			delete(snapshots, kp.sourceKey)
 			pending = append(pending, kp)
 			continue
 		}
@@ -474,7 +473,6 @@ func (s *Service) updateExistingRun(
 	userID, sourceKey string,
 	p ProgressEntry,
 	existing library.AudiobookRunSnapshot,
-	snapshots map[string]library.AudiobookRunSnapshot,
 ) (bool, bool, error) {
 	status, startedAt, finishedAt := progressStatusAndDates(p)
 	dur := nextDurationSeconds(existing.DurationSeconds, p.Duration)
@@ -491,12 +489,6 @@ func (s *Service) updateExistingRun(
 	if err != nil || !found {
 		return false, found, err
 	}
-	snapshots[sourceKey] = library.AudiobookRunSnapshot{
-		Status:          status,
-		StartedAt:       startedAt,
-		FinishedAt:      finishedAt,
-		DurationSeconds: dur,
-	}
 	return true, true, nil
 }
 
@@ -504,21 +496,17 @@ func (s *Service) syncUnimportedRuns(
 	syncCtx context.Context,
 	userID, canonicalURL, token, upstreamUserID string,
 	pending []keyedProgress,
-	snapshots map[string]library.AudiobookRunSnapshot,
 ) (bool, error) {
 	sort.SliceStable(pending, func(i, j int) bool {
 		return progressSortTimestamp(pending[i].entry) > progressSortTimestamp(pending[j].entry)
 	})
 	persisted := false
 	for _, kp := range pending {
-		if _, exists := snapshots[kp.sourceKey]; exists {
-			continue
-		}
 		if err := syncCtx.Err(); err != nil {
 			return persisted, err
 		}
 		itemID := strings.TrimSpace(kp.entry.LibraryItemID)
-		added, err := s.fetchAndUpsertRun(syncCtx, userID, canonicalURL, token, upstreamUserID, itemID, kp.sourceKey, kp.entry, snapshots)
+		added, err := s.fetchAndUpsertRun(syncCtx, userID, canonicalURL, token, upstreamUserID, itemID, kp.entry)
 		if err != nil {
 			return persisted, err
 		}
@@ -529,9 +517,8 @@ func (s *Service) syncUnimportedRuns(
 
 func (s *Service) fetchAndUpsertRun(
 	syncCtx context.Context,
-	userID, canonicalURL, token, upstreamUserID, itemID, sourceKey string,
+	userID, canonicalURL, token, upstreamUserID, itemID string,
 	p ProgressEntry,
-	snapshots map[string]library.AudiobookRunSnapshot,
 ) (bool, error) {
 	item, err := s.client.FetchItem(syncCtx, canonicalURL, token, itemID)
 	if err != nil {
@@ -543,12 +530,6 @@ func (s *Service) fetchAndUpsertRun(
 	}
 	if err := s.library.UpsertAudiobookRun(syncCtx, userID, in); err != nil {
 		return false, err
-	}
-	snapshots[sourceKey] = library.AudiobookRunSnapshot{
-		Status:          in.Status,
-		StartedAt:       in.StartedAt,
-		FinishedAt:      in.FinishedAt,
-		DurationSeconds: in.DurationSeconds,
 	}
 	return true, nil
 }
