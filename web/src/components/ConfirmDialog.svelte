@@ -71,12 +71,12 @@
 >
   {#if state}
     <div class="p-6">
-      <h2 id="confirm-title" class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">{state.title}</h2>
+      <h2 id="confirm-title" class="section-heading">{state.title}</h2>
       <p id="confirm-message" class="mt-2 text-sm" style="color: var(--ink-body);">{state.message}</p>
       {#if state.password}
         <form onsubmit={onPasswordSubmit} novalidate class="mt-4 space-y-3">
           <div>
-            <label for="confirm-new-password" class="block text-xs font-medium" style="color: var(--ink-muted);">New password</label>
+            <label for="confirm-new-password" class="field-label">New password</label>
             <input
               id="confirm-new-password"
               type="password"
@@ -87,11 +87,11 @@
               disabled={state.busy}
               aria-describedby="confirm-password-hint"
               aria-invalid={localError || state.error ? 'true' : undefined}
-              class="input-field mt-1 min-h-11 w-full px-3 py-2 text-sm"
+              class="input-field mt-1.5 w-full"
             />
           </div>
           <div>
-            <label for="confirm-repeat-password" class="block text-xs font-medium" style="color: var(--ink-muted);">Confirm new password</label>
+            <label for="confirm-repeat-password" class="field-label">Confirm new password</label>
             <input
               id="confirm-repeat-password"
               type="password"
@@ -100,40 +100,29 @@
               oninput={() => { localError = ''; }}
               disabled={state.busy}
               aria-invalid={localError || state.error ? 'true' : undefined}
-              class="input-field mt-1 min-h-11 w-full px-3 py-2 text-sm"
+              class="input-field mt-1.5 w-full"
             />
           </div>
           <p id="confirm-password-hint" class="text-xs" style="color: var(--ink-muted);">
             Use 8–72 bytes (multi-byte characters count more than once). Leading and trailing spaces are kept.
           </p>
           {#if localError || state.error}
-            <p role="alert" class="text-sm" style="color: var(--danger);">{localError || state.error}</p>
+            <p role="alert" class="alert alert-error">{localError || state.error}</p>
           {/if}
           <div class="mt-5 flex flex-wrap justify-end gap-2">
-            <button type="button" bind:this={cancelBtn} onclick={() => confirmer.cancel()} disabled={state.busy} class="btn-secondary touch-target min-h-11 rounded-lg px-4 text-sm font-medium">Cancel</button>
-            <button
-              type="submit"
-              disabled={state.busy}
-              class="touch-target min-h-11 rounded-lg px-4 text-sm font-semibold"
-              style="background-color: var(--danger); color: var(--pine-on);"
-            >
+            <button type="button" bind:this={cancelBtn} onclick={() => confirmer.cancel()} disabled={state.busy} class="btn-secondary">Cancel</button>
+            <button type="submit" disabled={state.busy} class="btn-destructive">
               {state.busy ? 'Working…' : state.confirmLabel}
             </button>
           </div>
         </form>
       {:else}
         {#if state.error}
-          <p role="alert" class="mt-3 text-sm" style="color: var(--danger);">{state.error}</p>
+          <p role="alert" class="alert alert-error mt-3">{state.error}</p>
         {/if}
         <div class="mt-5 flex justify-end gap-2">
-          <button type="button" bind:this={cancelBtn} onclick={() => confirmer.cancel()} disabled={state.busy} class="btn-secondary touch-target min-h-9 rounded-lg px-4 text-sm font-medium">Cancel</button>
-          <button
-            type="button"
-            onclick={() => void confirmer.confirm()}
-            disabled={state.busy}
-            class="touch-target min-h-9 rounded-lg px-4 text-sm font-semibold"
-            style="background-color: var(--danger); color: var(--pine-on);"
-          >
+          <button type="button" bind:this={cancelBtn} onclick={() => confirmer.cancel()} disabled={state.busy} class="btn-secondary">Cancel</button>
+          <button type="button" onclick={() => void confirmer.confirm()} disabled={state.busy} class="btn-destructive">
             {state.busy ? 'Working…' : state.confirmLabel}
           </button>
         </div>

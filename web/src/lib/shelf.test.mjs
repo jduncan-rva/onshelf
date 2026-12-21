@@ -4,6 +4,7 @@ import {
   MAX_SHELF_PAGE_SIZE,
   SEARCH_DEBOUNCE_MS,
   SHELF_PAGE_SIZE,
+  buildTagSelectorState,
   buildWorksUrl,
   createDebouncer,
   describeShelfFilters,
@@ -11,7 +12,10 @@ import {
   formatShelfCount,
   hasActiveShelfFilters,
   hasMoreWorks,
+  loadPersonalTags,
   mergeWorksPage,
+  normalizeTagKey,
+  parseTagsResponse,
   resolveAuthorName,
   shelfFilterLabel,
   snapshotShelfFilters
@@ -405,4 +409,254 @@ test('fetchAllWorksPages rejects loudly on partial failure, empty mid-stream pag
     fetchAllWorksPages({}, async () => ({ works: [], total: 0 }), { signal: ac.signal }),
     (err) => err.name === 'AbortError'
   );
+});
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+test('normalizeTagKey trims and applies SQLite ASCII-only case folding', () => {
+  assert.equal(normalizeTagKey('  Comfort Read  '), 'comfort read');
+  assert.equal(normalizeTagKey('SCI-FI'), 'sci-fi');
+  assert.equal(normalizeTagKey('CAFÉ'), 'cafÉ');
+  assert.equal(normalizeTagKey('café'), 'café');
+  assert.notEqual(normalizeTagKey('CAFÉ'), normalizeTagKey('café'));
+  assert.equal(normalizeTagKey(''), '');
+  assert.equal(normalizeTagKey(null), '');
+});
+
+test('parseTagsResponse validates payloads, preserves order, and rejects malformed data loudly', () => {
+  assert.deepEqual(parseTagsResponse({ tags: [] }), []);
+  assert.deepEqual(
+    parseTagsResponse({
+      tags: [
+        { label: ' Comfort Read ', count: 4 },
+        { label: 're-read', count: 2.9 }
+      ]
+    }),
+    [
+      { label: 'Comfort Read', count: 4 },
+      { label: 're-read', count: 2 }
+    ]
+  );
+
+  for (const bad of [
+    null,
+    undefined,
+    {},
+    { tags: null },
+    { tags: 'cozy' },
+    { tags: [null] },
+    { tags: [{ label: '   ', count: 1 }] },
+    { tags: [{ label: 42, count: 1 }] },
+    { tags: [{ label: 'cozy', count: -1 }] },
+    { tags: [{ label: 'cozy', count: NaN }] },
+    { tags: [{ label: 'cozy', count: '3' }] }
+  ]) {
+    assert.throws(() => parseTagsResponse(bad), /invalid tags response/i);
+  }
+});
+
+test('buildTagSelectorState distinguishes loading, empty, ready, error, equivalent, and unavailable tags', () => {
+  // Initial loading state never marks deep-linked tag unavailable.
+  const loadingState = buildTagSelectorState({ activeTag: 'comfort', loading: true, loaded: false });
+  assert.equal(loadingState.status, 'loading');
+  assert.deepEqual(loadingState.clearOption, { value: '', text: 'All tags' });
+  assert.deepEqual(loadingState.options, []);
+  assert.equal(loadingState.selectValue, 'comfort');
+  assert.equal(loadingState.activeUnavailable, false);
+  assert.deepEqual(loadingState.unavailableOption, {
+    value: 'comfort',
+    text: 'comfort (loading…)',
+    reason: 'loading'
+  });
+  assert.equal(loadingState.statusMessage, 'Loading tags…');
+
+  // Genuine empty response with and without active URL tag.
+  const emptyClean = buildTagSelectorState({ tags: [], loading: false, loaded: true });
+  assert.equal(emptyClean.status, 'empty');
+  assert.deepEqual(emptyClean.options, []);
+  assert.equal(emptyClean.unavailableOption, null);
+  assert.equal(emptyClean.activeUnavailable, false);
+  assert.equal(emptyClean.statusMessage, 'No personal tags yet');
+
+  const emptyWithTag = buildTagSelectorState({ tags: [], activeTag: 'gone', loading: false, loaded: true });
+  assert.equal(emptyWithTag.status, 'empty');
+  assert.deepEqual(emptyWithTag.options, []);
+  assert.equal(emptyWithTag.selectValue, 'gone');
+  assert.equal(emptyWithTag.activeUnavailable, true);
+  assert.deepEqual(emptyWithTag.unavailableOption, {
+    value: 'gone',
+    text: 'gone (unavailable)',
+    reason: 'unavailable'
+  });
+  assert.equal(emptyWithTag.activeChipLabel, 'gone');
+
+  // Populated response: sole selectable options in server order, case/whitespace-equivalent match.
+  const fetched = [
+    { label: 'Comfort Read', count: 5 },
+    { label: 'Re-Read', count: 2 },
+    { label: 'café', count: 1 }
+  ];
+  const matched = buildTagSelectorState({
+    tags: fetched,
+    activeTag: '  COMFORT READ  ',
+    loading: false,
+    loaded: true
+  });
+  assert.equal(matched.status, 'ready');
+  assert.deepEqual(matched.options, [
+    { value: 'Comfort Read', label: 'Comfort Read', count: 5, text: 'Comfort Read (5)' },
+    { value: 'Re-Read', label: 'Re-Read', count: 2, text: 'Re-Read (2)' },
+    { value: 'café', label: 'café', count: 1, text: 'café (1)' }
+  ]);
+  assert.equal(matched.selectValue, 'Comfort Read');
+  assert.deepEqual(matched.matchedTag, { label: 'Comfort Read', count: 5 });
+  assert.equal(matched.activeUnavailable, false);
+  assert.equal(matched.unavailableOption, null);
+  assert.equal(matched.activeChipLabel, 'Comfort Read');
+  assert.equal(matched.statusMessage, '');
+
+  // Unavailable deep-linked tag (including non-ASCII case mismatch under SQLite rules).
+  const unavailable = buildTagSelectorState({
+    tags: fetched,
+    activeTag: 'CAFÉ',
+    loading: false,
+    loaded: true
+  });
+  assert.equal(unavailable.status, 'ready');
+  assert.equal(unavailable.options.length, 3);
+  assert.equal(unavailable.options.some((o) => o.value === 'CAFÉ'), false);
+  assert.equal(unavailable.selectValue, 'CAFÉ');
+  assert.equal(unavailable.activeUnavailable, true);
+  assert.deepEqual(unavailable.unavailableOption, {
+    value: 'CAFÉ',
+    text: 'CAFÉ (unavailable)',
+    reason: 'unavailable'
+  });
+  assert.equal(unavailable.statusMessage, 'Selected tag unavailable');
+
+  // Error state drops stale options and labels active filter unverified (not unavailable).
+  const errored = buildTagSelectorState({
+    tags: fetched,
+    activeTag: 'Comfort Read',
+    loading: false,
+    loaded: true,
+    error: 'Service unavailable'
+  });
+  assert.equal(errored.status, 'error');
+  assert.deepEqual(errored.options, []);
+  assert.equal(errored.selectValue, 'Comfort Read');
+  assert.equal(errored.activeUnavailable, false);
+  assert.deepEqual(errored.unavailableOption, {
+    value: 'Comfort Read',
+    text: 'Comfort Read (unverified)',
+    reason: 'error'
+  });
+  assert.equal(errored.statusMessage, 'Could not load tags');
+  assert.equal(errored.error, 'Service unavailable');
+});
+
+test('loadPersonalTags handles refresh, malformed payloads, errors, retry, stale responses, and cancel', async () => {
+  const latest = createLatestRequest();
+  let state = { tags: [], loading: true, loaded: false, error: '' };
+  const activeTag = 'favorites';
+
+  // Initial success.
+  const first = deferred();
+  const p1 = loadPersonalTags(latest, () => first.promise, (next) => { state = next; });
+  assert.equal(state.loading, true);
+  first.resolve({ tags: [{ label: 'Favorites', count: 3 }] });
+  await p1;
+  assert.equal(buildTagSelectorState({ ...state, activeTag }).selectValue, 'Favorites');
+
+  // Failed refresh clears prior options instead of showing stale labels, while keeping activeTag intact.
+  const failing = deferred();
+  const p2 = loadPersonalTags(latest, () => failing.promise, (next) => { state = next; });
+  assert.deepEqual(state.tags, []);
+  assert.equal(state.loading, true);
+  failing.reject(new Error('HTTP 503'));
+  await p2;
+  const errView = buildTagSelectorState({ ...state, activeTag });
+  assert.equal(errView.status, 'error');
+  assert.equal(errView.error, 'HTTP 503');
+  assert.deepEqual(errView.options, []);
+  assert.equal(errView.selectValue, 'favorites');
+
+  // Malformed payload surfaces error rather than claiming empty library.
+  await loadPersonalTags(latest, async () => ({ tags: null }), (next) => { state = next; });
+  assert.equal(buildTagSelectorState({ ...state, activeTag }).status, 'error');
+
+  // Retry succeeds with empty list -> genuinely empty and activeTag is now unavailable.
+  await loadPersonalTags(latest, async () => ({ tags: [] }), (next) => { state = next; });
+  const emptyView = buildTagSelectorState({ ...state, activeTag });
+  assert.equal(emptyView.status, 'empty');
+  assert.equal(emptyView.activeUnavailable, true);
+
+  // Stale success and stale error cannot overwrite a newer refresh.
+  const oldReq = deferred();
+  const newReq = deferred();
+  const pOld = loadPersonalTags(latest, () => oldReq.promise, (next) => { state = next; });
+  const pNew = loadPersonalTags(latest, () => newReq.promise, (next) => { state = next; });
+  newReq.resolve({ tags: [{ label: 'Current', count: 1 }] });
+  await pNew;
+  oldReq.resolve({ tags: [{ label: 'Other Account Secret', count: 9 }] });
+  await pOld;
+  assert.deepEqual(state.tags, [{ label: 'Current', count: 1 }]);
+  assert.equal(state.error, '');
+
+  const oldErr = deferred();
+  const goodReq = deferred();
+  const pOldErr = loadPersonalTags(latest, () => oldErr.promise, (next) => { state = next; });
+  const pGood = loadPersonalTags(latest, () => goodReq.promise, (next) => { state = next; });
+  goodReq.resolve({ tags: [{ label: 'Fresh', count: 2 }] });
+  await pGood;
+  oldErr.reject(new Error('stale failure'));
+  await pOldErr;
+  assert.deepEqual(state.tags, [{ label: 'Fresh', count: 2 }]);
+  assert.equal(state.error, '');
+
+  // Cancel (unmount / account switch) aborts signal and blocks late response from leaking options.
+  let aborted = false;
+  const late = deferred();
+  const pLate = loadPersonalTags(
+    latest,
+    (signal) => {
+      signal.addEventListener('abort', () => { aborted = true; });
+      return late.promise;
+    },
+    (next) => { state = next; }
+  );
+  latest.cancel();
+  assert.equal(aborted, true);
+  late.resolve({ tags: [{ label: 'Leaked Tag', count: 7 }] });
+  await pLate;
+  assert.deepEqual(state.tags, []);
+});
+
+test('buildWorksUrl encodes special-character tags alongside other filters and Up Next', () => {
+  const url = buildWorksUrl({
+    q: 'dune',
+    filter: 'up_next',
+    format: 'audiobook',
+    sort: 'title',
+    genre: 'Sci-Fi',
+    authorId: 'auth_1',
+    seriesId: 'ser_2',
+    tag: ' sci-fi / space&time+1 #fav '
+  });
+  const parsed = new URL(url, 'https://onshelf.local');
+  assert.equal(parsed.searchParams.get('tag'), 'sci-fi / space&time+1 #fav');
+  assert.equal(parsed.searchParams.get('filter'), 'up_next');
+  assert.equal(parsed.searchParams.get('sort'), 'up_next');
+  assert.equal(parsed.searchParams.get('format'), 'audiobook');
+  assert.equal(parsed.searchParams.get('genre'), 'Sci-Fi');
+  assert.equal(parsed.searchParams.get('author_id'), 'auth_1');
+  assert.equal(parsed.searchParams.get('series_id'), 'ser_2');
+  assert.equal(parsed.searchParams.get('q'), 'dune');
 });

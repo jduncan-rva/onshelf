@@ -91,11 +91,12 @@ Three tiers. Every surface belongs to exactly one tier; prefer tier 0 and tier 1
 | Tier | Treatment | Used for |
 |---|---|---|
 | **Tier 0 — Flat canvas** | Canvas color (`--bg`), no border, no shadow | Shelf wall, series strips, author directory, charts, settings sections, drawer rows |
-| **Tier 1 — Recessed** | Panel fill (`--panel`) with a 1px hairline (`--border`) | Left rail, inputs, segmented controls, open inline forms, code and MCP blocks, row hover tints (`--panel-hover`) |
+| **Tier 1 — Recessed** | Panel fill (`--panel`) with a 1px hairline (`--border`) | Left rail, inputs, segmented control tracks, open inline forms, code and MCP blocks, row hover tints (`--panel-hover`) |
 | **Tier 2 — Elevated** | Surface fill (`--surface`) plus shadow (`--shadow-card` or `--shadow-drawer`); lighter than the canvas in both themes; 1px top highlight in dark mode | Overlays (slide-over inspector, popover, dialogs, toasts) and the Bookstore Verdict hero only |
 
 Rules:
 - **No card-in-card.** A tier 1 or tier 2 surface never contains another tier 1 or tier 2 surface.
+- **Segmented control exception:** A Stats-style segmented control pairs a recessed tier 1 track (`--panel` + `--border` hairline) with a raised selected option (`--surface` fill). Because it is a single inline control rather than a nested container—and carries no decorative shadow—it is compatible with the three-tier system.
 - **Whitespace and hairlines over rounded cards.** Group content with spacing and `--border` rules, not boxed tiles.
 - **Shadows are for tier 2 only.** Covers carry their own physical shadow (see §6).
 - Dark-mode tier 2 surfaces get a 1px inset top highlight (lighter than the surface) so they read as raised over the canvas.
@@ -110,13 +111,13 @@ Bundled directly into the Vite build as variable `.woff2` fonts via `@fontsource
 
 | Role | Typeface | Use for |
 |---|---|---|
-| **Editorial Serif** | `Literata Variable` | Book titles, authors, synopses, reviews, personal notes, and fallback clothbound covers |
-| **UI Sans** | `Figtree Variable` | Chrome, headings, navigation, buttons, forms, labels, table headers |
-| **Monospace** | `JetBrains Mono Variable` | ISBN-10/13, ASIN, series positions (`#2.5`), dates, counts, ratings, API and MCP snippets |
+| **Editorial Serif** | `Literata Variable` | Page headings, primary editorial section headings, book titles, authors, synopses, reviews, personal notes, and fallback clothbound covers |
+| **UI Sans** | `Figtree Variable` | UI chrome, navigation, buttons, forms, field labels, and table headers |
+| **Monospace** | `JetBrains Mono Variable` | ISBN-10/13, ASIN, series positions (`#2.5`), dates, counts, ratings, chart axes, and API and MCP snippets |
 
 - Use `tabular-nums` on counts, years, ratings, ISBNs, and chart axes.
 - Tables: headers and labels in Figtree; title and author cells in Literata; ISBN, count, date, and rating cells in JetBrains Mono.
-- Headings are Figtree. Book titles are never set in Figtree.
+- Page headings and primary editorial section headings are Literata; UI chrome, navigation, and field labels are Figtree. Book titles are never set in Figtree.
 
 ---
 
@@ -138,11 +139,17 @@ Bundled directly into the Vite build as variable `.woff2` fonts via `@fontsource
 
 ---
 
-## 7. Focus & Interaction Ring
+## 7. Shared Controls, Focus & Ergonomics
 
-- Every interactive element shows a **2px Bookcloth Pine ring** on `:focus-visible` (`--pine`, which is `pine-600` in light and `pine-400` in dark), with a 2px offset.
-- Focus rings never show on mouse click (`:focus-visible` only) and are never removed without a replacement.
-- Ring contrast must meet WCAG AA against both the canvas and any tier 1 or tier 2 surface it sits on.
+Reuse one shared, token-based control vocabulary across views instead of inventing per-view button, field, heading, segment, or alert styles. All controls must work identically in both Rag Paper (light) and Midnight Cloth (dark) themes.
+
+- **Page & section headings:** Literata for page headings and primary editorial section headings; Figtree for subordinate chrome, navigation, and table headers.
+- **Buttons:** Figtree labels with consistent padding and height across variants—primary (Bookcloth Pine fill), secondary/quiet (recessed or hairline-framed), and destructive (Terracotta).
+- **Field labels & framing:** Explicit Figtree field labels associated with their controls; inputs, selects, and textareas sit on a tier 1 recessed surface (`--panel`) with a 1px `--border` hairline.
+- **Segmented controls:** Stats-style recessed tier 1 track (`--panel` + `--border` hairline) with a raised selected option (`--surface` fill, no decorative shadow). Compatible with §3 as a single control rather than a nested card.
+- **Inline alerts:** Restrained semantic status tint and `--border` hairline for error, warning, and confirmation feedback. State what failed and the single clearest next step.
+- **Focus ring:** Every interactive element shows a **2px Bookcloth Pine ring** on `:focus-visible` (`--pine`, which is `pine-600` in light and `pine-400` in dark), with a 2px offset. Focus rings never show on mouse click (`:focus-visible` only) and are never removed without a replacement. Ring contrast must meet WCAG AA against the canvas and any tier 1 or tier 2 surface it sits on.
+- **Ergonomics (no density settings):** Maintain comfortable, consistent spacing with at least `44px` touch targets on coarse-pointer devices. Do not add user-facing density toggles.
 
 ---
 

@@ -1,7 +1,8 @@
 /**
- * Pure pagination, query-building, active-filter, and debounce helpers for ShelfView.
+ * Pure pagination, query-building, active-filter, tag-selector, and debounce helpers for ShelfView.
  * Shared by ShelfView.svelte and node:test unit tests.
  */
+import { runLatest } from './stats.mjs';
 
 export const SHELF_PAGE_SIZE = 60;
 export const MAX_SHELF_PAGE_SIZE = 500;
@@ -100,6 +101,135 @@ export function resolveAuthorName(authors, authorId) {
   if (!target || !Array.isArray(authors)) return '';
   const match = authors.find((a) => a && a.id === target);
   return typeof match?.name === 'string' ? match.name : '';
+}
+
+/**
+ * Normalize a tag label for equality matching using the same trim and ASCII case-folding
+ * semantics as the backend's SQLite `lower(trim(...))` tag filter.
+ */
+export function normalizeTagKey(tag) {
+  return String(tag ?? '')
+    .trim()
+    .replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
+}
+
+/**
+ * Validate and normalize a GET /api/v1/tags response `{ tags: [{ label, count }] }`.
+ * Fails loudly on malformed payloads so failures are never shown as "no tags".
+ */
+export function parseTagsResponse(payload) {
+  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.tags)) {
+    throw new Error('Received an invalid tags response');
+  }
+  return payload.tags.map((item) => {
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      typeof item.label !== 'string' ||
+      !item.label.trim() ||
+      typeof item.count !== 'number' ||
+      !Number.isFinite(item.count) ||
+      item.count < 0
+    ) {
+      throw new Error('Received an invalid tags response');
+    }
+    return {
+      label: item.label.trim(),
+      count: Math.floor(item.count)
+    };
+  });
+}
+
+/**
+ * Derive honest state, options, selected value, and chip copy for Shelf's personal tag selector.
+ * Fetched tags from GET /api/v1/tags are the sole source of selectable tag choices.
+ */
+export function buildTagSelectorState({
+  tags = [],
+  activeTag = '',
+  loading = false,
+  loaded = false,
+  error = ''
+} = {}) {
+  const trimmedActive = String(activeTag ?? '').trim();
+  const errorMessage = typeof error === 'string' ? error.trim() : '';
+
+  let status = 'loading';
+  if (loading) status = 'loading';
+  else if (errorMessage) status = 'error';
+  else if (!loaded) status = 'loading';
+  else if (!Array.isArray(tags) || tags.length === 0) status = 'empty';
+  else status = 'ready';
+
+  const safeTags = status === 'ready' ? tags : [];
+  const options = safeTags.map((t) => ({
+    value: t.label,
+    label: t.label,
+    count: t.count,
+    text: `${t.label} (${t.count})`
+  }));
+
+  const activeKey = normalizeTagKey(trimmedActive);
+  const matchedTag =
+    status === 'ready' && activeKey
+      ? safeTags.find((t) => normalizeTagKey(t.label) === activeKey) ?? null
+      : null;
+
+  const activeUnavailable = Boolean(trimmedActive) && (status === 'empty' || (status === 'ready' && !matchedTag));
+
+  let unavailableOption = null;
+  if (trimmedActive && !matchedTag) {
+    if (status === 'loading') {
+      unavailableOption = { value: trimmedActive, text: `${trimmedActive} (loading…)`, reason: 'loading' };
+    } else if (status === 'error') {
+      unavailableOption = { value: trimmedActive, text: `${trimmedActive} (unverified)`, reason: 'error' };
+    } else {
+      unavailableOption = { value: trimmedActive, text: `${trimmedActive} (unavailable)`, reason: 'unavailable' };
+    }
+  }
+
+  let statusMessage = '';
+  if (status === 'loading') statusMessage = 'Loading tags…';
+  else if (status === 'error') statusMessage = 'Could not load tags';
+  else if (status === 'empty') statusMessage = 'No personal tags yet';
+  else if (activeUnavailable) statusMessage = 'Selected tag unavailable';
+
+  return {
+    status,
+    clearOption: { value: '', text: 'All tags' },
+    options,
+    selectValue: matchedTag ? matchedTag.label : trimmedActive,
+    activeTag: trimmedActive,
+    matchedTag,
+    activeUnavailable,
+    unavailableOption,
+    activeChipLabel: matchedTag ? matchedTag.label : trimmedActive,
+    statusMessage,
+    error: status === 'error' ? errorMessage : ''
+  };
+}
+
+/**
+ * Fetch the signed-in user's personal tags via `runLatest`.
+ * Clears prior tag options on start and on error so stale or cross-session options cannot linger.
+ */
+export function loadPersonalTags(latest, fetchTags, onState) {
+  return runLatest(
+    latest,
+    async (signal) => parseTagsResponse(await fetchTags(signal)),
+    {
+      onStart: () => {
+        onState({ tags: [], loading: true, loaded: false, error: '' });
+      },
+      onSuccess: (tags) => {
+        onState({ tags, loading: false, loaded: true, error: '' });
+      },
+      onError: (err) => {
+        const message = err instanceof Error && err.message ? err.message : 'Unexpected error';
+        onState({ tags: [], loading: false, loaded: false, error: message });
+      }
+    }
+  );
 }
 
 export function hasActiveShelfFilters({ q = '', filter = 'all', format = 'all', genre = '', author = '', tag = '', series = '' } = {}) {
