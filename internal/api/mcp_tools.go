@@ -20,6 +20,7 @@ type checkBookArgs struct {
 type searchLibraryArgs struct {
 	Q        string `json:"q,omitempty" jsonschema:"full-text title/author/series/tag query or an exact ISBN"`
 	Filter   string `json:"filter,omitempty" jsonschema:"restrict by household ownership or your reading status"`
+	Format   string `json:"format,omitempty" jsonschema:"restrict by household copy format: all, physical (hardcover or paperback), or audiobook (default all)"`
 	AuthorID string `json:"author_id,omitempty" jsonschema:"only works by this author ID"`
 	SeriesID string `json:"series_id,omitempty" jsonschema:"only works in this series ID"`
 	Tag      string `json:"tag,omitempty" jsonschema:"only works carrying this tag of yours"`
@@ -65,20 +66,21 @@ type readRunArgs struct {
 func (s *Server) registerMCPTools(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "check_book",
-		Description: "Bookstore verdict for an ISBN or title/author: whether the household owns it and whether you have read it. Includes compact household read/unread summaries only for household-owned works.",
+		Description: "Bookstore verdict for an ISBN or title/author: whether the household owns it (with owned_formats, optional read-only audiobookshelf_url, and format-aware headline) and whether you have read it. Includes compact household read/unread summaries only for household-owned works; links do not grant Audiobookshelf access.",
 		InputSchema: mcpSchema[checkBookArgs](nil),
 	}, s.mcpCheckBook)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "search_library",
-		Description: "Search household-owned works and works you personally track with optional filters and pagination. Returns {works, total}; status and rating fields are yours only.",
+		Description: "Search household-owned works and works you personally track with optional filters (including owned copy format: all, physical, or audiobook) and pagination. Returns {works, total} with owned_formats and optional read-only audiobookshelf_url; links do not grant Audiobookshelf access, and status and rating fields are yours only.",
 		InputSchema: mcpSchema[searchLibraryArgs](map[string][]any{
 			"filter": {"all", "owned", "owned_unread", "tbr", "reading", "read", "dnf", "up_next"},
+			"format": {"all", "physical", "audiobook"},
 			"sort":   {"updated", "title", "year", "author", "rating", "finished", "up_next"},
 		}),
 	}, s.mcpSearchLibrary)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_work",
-		Description: "Full details for a household-owned or personally tracked work: editions, household copies, and your own reading state and read runs.",
+		Description: "Full details for a household-owned or personally tracked work: editions, household copies, owned_formats, optional read-only audiobookshelf_url (links do not grant Audiobookshelf access), and your own reading state and read runs.",
 		InputSchema: mcpSchema[workIDArgs](nil),
 	}, s.mcpGetWork)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -163,7 +165,7 @@ func (s *Server) mcpSearchLibrary(ctx context.Context, _ *mcp.CallToolRequest, i
 		return nil, nil, errors.New("search_library: limit and offset must be non-negative")
 	}
 	works, total, err := s.cfg.Library.ListWorks(ctx, uid, library.ListFilter{
-		Query: in.Q, Filter: in.Filter, AuthorID: in.AuthorID, SeriesID: in.SeriesID,
+		Query: in.Q, Filter: in.Filter, Format: in.Format, AuthorID: in.AuthorID, SeriesID: in.SeriesID,
 		Tag: in.Tag, Genre: in.Genre, Sort: in.Sort, Limit: in.Limit, Offset: in.Offset,
 	})
 	if err != nil {

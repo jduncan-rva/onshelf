@@ -103,8 +103,11 @@ func TestAPIRoundTrip(t *testing.T) {
 	}
 	var chk library.CheckResult
 	_ = json.Unmarshal(checkRec.Body.Bytes(), &chk)
-	if chk.Verdict != "owned_unread" || chk.Headline != "Owned · Unread (on your TBR)" {
-		t.Fatalf("expected owned_unread with TBR headline, got %+v", chk)
+	if chk.Verdict != "owned_unread" || chk.Headline != "Owned (print) · Unread (on your TBR)" {
+		t.Fatalf("expected owned_unread with print TBR headline, got %+v", chk)
+	}
+	if chk.Work == nil || len(chk.Work.OwnedFormats) != 1 || chk.Work.OwnedFormats[0] != "paperback" || chk.Work.AudiobookshelfURL != "" {
+		t.Fatalf("unexpected ownership fields on check result: %+v", chk.Work)
 	}
 	if chk.Work == nil || len(chk.Work.Copies) != 1 || chk.Work.Copies[0].Format != "paperback" || chk.Work.Copies[0].Quantity != 1 {
 		t.Fatalf("unexpected copies on check result: %+v", chk.Work)
