@@ -22,20 +22,47 @@ export async function registerShellWorker({ production, win }) {
   if (!sw) return { state: 'unsupported', detail: 'This browser does not support offline web apps.' };
   try {
     const reg = await sw.register('/sw.js', { scope: '/' });
-    const worker = reg.installing ?? reg.waiting;
-    if (!worker) return reg.active ? { state: 'ready', detail: '' } : failedShell('no worker was installed');
-    if (reg.active) return { state: 'ready', detail: 'An app update is installed and starts after all OnShelf tabs close.' };
-    return await new Promise((resolve) => {
-      const check = () => {
-        if (worker.state === 'activated') resolve({ state: 'ready', detail: '' });
-        else if (worker.state === 'redundant') resolve(failedShell('the app files could not all be downloaded'));
-      };
-      worker.addEventListener('statechange', check);
-      check();
-    });
+    if (!reg.active) {
+      const worker = reg.installing ?? reg.waiting;
+      if (!worker) return failedShell('no worker was installed');
+      const activated = await new Promise((resolve) => {
+        const check = () => {
+          if (worker.state === 'activated') resolve(true);
+          else if (worker.state === 'redundant') resolve(false);
+        };
+        worker.addEventListener('statechange', check);
+        check();
+      });
+      if (!activated) return failedShell('the app files could not all be downloaded');
+    }
+
+    // The first visit is not controlled, even after activation. An old
+    // network-first controller may also have served HTML from another build.
+    // Only the cache-first controller can attest to serving this page.
+    if (!sw.controller || !(await hasConsistentShell(sw.controller, win))) {
+      return { state: 'disabled', detail: 'Reopen OnShelf after closing all OnShelf tabs to enable offline access.' };
+    }
+    const detail = reg.waiting
+      ? 'An app update is installed and starts after all OnShelf tabs close.'
+      : '';
+    return { state: 'ready', detail };
   } catch (err) {
     return failedShell(err instanceof Error ? err.message : String(err));
   }
+}
+
+function hasConsistentShell(controller, win) {
+  return new Promise((resolve) => {
+    const channel = new win.MessageChannel();
+    const finish = (ready) => {
+      win.clearTimeout(timer);
+      channel.port1.close();
+      resolve(ready);
+    };
+    const timer = win.setTimeout(() => finish(false), 1000);
+    channel.port1.onmessage = (event) => finish(event.data === true);
+    controller.postMessage('onshelf-shell-ready', [channel.port2]);
+  });
 }
 
 function failedShell(reason) {

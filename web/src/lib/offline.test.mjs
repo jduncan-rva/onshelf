@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { MessageChannel } from 'node:worker_threads';
 import {
   LOGOUT_PENDING_KEY,
   SNAPSHOT_KEY,
@@ -263,11 +264,31 @@ test('registerShellWorker reports unsupported, failed and installed states hones
     setTimeout(() => { w.state = final; w.listeners.forEach((fn) => fn()); }, 0);
     return w;
   };
-  const win = (reg) => ({
+  const win = (reg, controller = null) => ({
     isSecureContext: true,
-    navigator: { serviceWorker: { register: async (url, opts) => { calls.push([url, opts.scope]); return reg(); } } }
+    MessageChannel,
+    setTimeout: (fn) => setTimeout(fn, 20),
+    clearTimeout,
+    navigator: { serviceWorker: { controller, register: async (url, opts) => { calls.push([url, opts.scope]); return reg(); } } }
   });
-  assert.equal((await registerShellWorker({ production: true, win: win(() => ({ installing: fakeWorker('activated') })) })).state, 'ready');
+  const consistent = { postMessage: (message, [port]) => {
+    assert.equal(message, 'onshelf-shell-ready');
+    port.postMessage(true);
+    port.close();
+  } };
+  const legacy = { postMessage: (_message, [port]) => { port.close(); } };
+
+  const first = await registerShellWorker({ production: true, win: win(() => ({ installing: fakeWorker('activated') })) });
+  assert.equal(first.state, 'disabled', 'first visit is not controlled');
+  assert.match(first.detail, /Reopen/);
+  const current = await registerShellWorker({ production: true, win: win(() => ({ active: {} }), consistent) });
+  assert.equal(current.state, 'ready');
+  const waiting = () => ({ active: {}, waiting: {} });
+  const ready = await registerShellWorker({ production: true, win: win(waiting, consistent) });
+  assert.equal(ready.state, 'ready');
+  assert.match(ready.detail, /update is installed/);
+  const mixed = await registerShellWorker({ production: true, win: win(waiting, legacy) });
+  assert.equal(mixed.state, 'disabled', 'a legacy controller may have served new HTML without its matching assets');
   const failed = await registerShellWorker({ production: true, win: win(() => ({ installing: fakeWorker('redundant') })) });
   assert.equal(failed.state, 'failed');
   assert.match(failed.detail, /could not all be downloaded/);

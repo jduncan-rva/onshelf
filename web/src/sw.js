@@ -9,15 +9,15 @@
  */
 const CACHE_PREFIX = 'onshelf-shell-';
 const CACHE_NAME = CACHE_PREFIX + __ONSHELF_SW_VERSION__;
-const SHELL = __ONSHELF_SW_ASSETS__;
+const ASSETS = __ONSHELF_SW_ASSETS__;
+const SHELL = Object.keys(ASSETS);
 const SHELL_SET = new Set(SHELL);
-const NAVIGATION_TIMEOUT_MS = 4000;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(SHELL.map((url) => new Request(url, { cache: 'reload' }))))
+      .then((cache) => cache.addAll(SHELL.map((url) => new Request(url, { cache: 'reload', integrity: ASSETS[url] }))))
   );
 });
 
@@ -42,25 +42,20 @@ async function cachedShell(pathname) {
   return cache.match(pathname);
 }
 
-async function navigate(request) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), NAVIGATION_TIMEOUT_MS);
-  try {
-    const response = await fetch(request, { signal: controller.signal });
-    if (response.status < 500) return response;
-    return (await cachedShell('/')) ?? response;
-  } catch (err) {
-    const shell = await cachedShell('/');
-    if (shell) return shell;
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
+// Never claim existing clients or skip waiting: only navigations handled by
+// this worker can safely use its shell. A cache miss must not mix in network
+// files from a different deployment.
+async function shellResponse(pathname) {
+  return (await cachedShell(pathname)) ?? Response.error();
 }
 
-async function shellAsset(request, pathname) {
-  return (await cachedShell(pathname)) ?? fetch(request);
-}
+// A controller running the legacy network-first worker cannot certify that
+// the current page was served from its own shell.
+self.addEventListener('message', (event) => {
+  if (event.data === 'onshelf-shell-ready') {
+    event.ports[0]?.postMessage(true);
+  }
+});
 
 self.addEventListener('fetch', (event) => {
   const request = event.request;
@@ -68,10 +63,10 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin || isAPIPath(url.pathname)) return;
   if (request.mode === 'navigate') {
-    event.respondWith(navigate(request));
+    event.respondWith(shellResponse('/'));
     return;
   }
   if (url.search === '' && SHELL_SET.has(url.pathname)) {
-    event.respondWith(shellAsset(request, url.pathname));
+    event.respondWith(shellResponse(url.pathname));
   }
 });
