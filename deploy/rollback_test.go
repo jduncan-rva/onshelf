@@ -25,14 +25,15 @@ const (
 )
 
 type rolloutFixture struct {
-	t           *testing.T
-	root        string
-	shimBin     string
-	stateDir    string
-	homeDir     string
-	tmpDir      string
-	quadletPath string
-	script      string
+	t               *testing.T
+	root            string
+	shimBin         string
+	stateDir        string
+	homeDir         string
+	tmpDir          string
+	quadletPath     string
+	operatorEnvPath string
+	script          string
 
 	// Initial state
 	prevImg        string
@@ -103,21 +104,22 @@ func newRolloutFixture(t *testing.T) *rolloutFixture {
 	t.Helper()
 	root := t.TempDir()
 	f := &rolloutFixture{
-		t:              t,
-		root:           root,
-		shimBin:        filepath.Join(root, "bin"),
-		stateDir:       filepath.Join(root, "state"),
-		homeDir:        filepath.Join(root, "home"),
-		tmpDir:         filepath.Join(root, "tmp"),
-		quadletPath:    filepath.Join(root, "etc", "onshelf.container"),
-		script:         extractRemoteProdScript(t),
-		prevImg:        testPrevRunningImg,
-		prevLatestImg:  testPrevLatestImg,
-		hasQuadlet:     true,
-		prevQuadlet:    "[Container]\nImage=" + testLatestImage + "\n# prev\n",
-		newQuadlet:     "[Container]\nImage=" + testLatestImage + "\n# new\n",
-		expectedCommit: testExpectedCommit,
-		preHealthJSON:  fmt.Sprintf(`{"status":"ok","version":{"commit":"%s"}}`, testPrevCommit),
+		t:               t,
+		root:            root,
+		shimBin:         filepath.Join(root, "bin"),
+		stateDir:        filepath.Join(root, "state"),
+		homeDir:         filepath.Join(root, "home"),
+		tmpDir:          filepath.Join(root, "tmp"),
+		quadletPath:     filepath.Join(root, "etc", "onshelf.container"),
+		operatorEnvPath: filepath.Join(root, "etc", "onshelf", "onshelf.env"),
+		script:          extractRemoteProdScript(t),
+		prevImg:         testPrevRunningImg,
+		prevLatestImg:   testPrevLatestImg,
+		hasQuadlet:      true,
+		prevQuadlet:     "[Container]\nImage=" + testLatestImage + "\n# prev\n",
+		newQuadlet:      "[Container]\nImage=" + testLatestImage + "\n# new\n",
+		expectedCommit:  testExpectedCommit,
+		preHealthJSON:   fmt.Sprintf(`{"status":"ok","version":{"commit":"%s"}}`, testPrevCommit),
 		rolloutHealthJSON: fmt.Sprintf(
 			`{"status":"ok","version":{"commit":"%s"}}`, testExpectedCommit,
 		),
@@ -948,4 +950,185 @@ func TestRemoteRolloutHealthDeadlineRollback(t *testing.T) {
 			t.Fatalf("probe %d used out-of-range curl timeout -m %d (want 1..5)", i, timeout)
 		}
 	}
+}
+
+func loadProductionQuadlet(t *testing.T, image string) string {
+	t.Helper()
+	raw, err := os.ReadFile("onshelf.container")
+	if err != nil {
+		t.Fatalf("read onshelf.container: %v", err)
+	}
+	lines := strings.Split(string(raw), "\n")
+	count := 0
+	for i, line := range lines {
+		if strings.HasPrefix(line, "Image=") {
+			lines[i] = "Image=" + image
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("onshelf.container must contain exactly one Image= line, got %d", count)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func writeOperatorEnvFile(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("mkdir operator env dir: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatalf("write operator env file: %v", err)
+	}
+	// Ensure exact mode regardless of process umask.
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatalf("chmod operator env file: %v", err)
+	}
+}
+
+func assertOperatorEnvFile(t *testing.T, path, wantContent string, wantMode os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("operator env file missing: %v", err)
+	}
+	if info.Mode().Perm() != wantMode {
+		t.Fatalf("operator env file mode changed: got %04o, want %04o", info.Mode().Perm(), wantMode)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read operator env file: %v", err)
+	}
+	if string(body) != wantContent {
+		t.Fatalf("operator env file contents changed")
+	}
+}
+
+func assertNoSecretLeak(t *testing.T, res rolloutResult, newQuadlet string, secrets ...string) {
+	t.Helper()
+	encodedQuadlet := base64.StdEncoding.EncodeToString([]byte(newQuadlet))
+	joinedOps := strings.Join(res.ops, "\n")
+	for _, secret := range secrets {
+		if strings.Contains(res.quadletBody, secret) {
+			t.Fatalf("secret leaked into installed Quadlet body")
+		}
+		if strings.Contains(encodedQuadlet, secret) {
+			t.Fatalf("secret leaked into QUADLET_B64 payload")
+		}
+		if strings.Contains(res.stdout, secret) || strings.Contains(res.stderr, secret) {
+			t.Fatalf("secret leaked into rollout stdout/stderr")
+		}
+		if strings.Contains(joinedOps, secret) {
+			t.Fatalf("secret leaked into rollout ops log")
+		}
+	}
+	if strings.Contains(joinedOps, "onshelf.env") {
+		t.Fatalf("rollout unexpectedly touched or logged onshelf.env:\n%s", joinedOps)
+	}
+}
+
+func TestRemoteRolloutProductionQuadletOperatorEnv(t *testing.T) {
+	t.Parallel()
+
+	const (
+		fakeSSOSecret   = "fake-sso-client-secret-never-log"
+		fakeGoogleKey   = "fake-google-books-key-never-log"
+		fakeEnvContents = "ONSHELF_SSO_CLIENT_ID=fake-client\n" +
+			"ONSHELF_SSO_CLIENT_SECRET=" + fakeSSOSecret + "\n" +
+			"ONSHELF_GOOGLE_BOOKS_KEY=" + fakeGoogleKey + "\n"
+		preFeatureQuadlet = "[Container]\nImage=" + testLatestImage + "\n# pre-feature\n"
+	)
+
+	t.Run("absent_env_file_remains_absent_on_success", func(t *testing.T) {
+		t.Parallel()
+		f := newRolloutFixture(t)
+		f.prevQuadlet = preFeatureQuadlet
+		f.newQuadlet = loadProductionQuadlet(t, testLatestImage)
+
+		res := f.run()
+		if res.exitCode != 0 {
+			t.Fatalf("expected exit 0, got %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+		}
+		if !res.quadletExists || res.quadletBody != f.newQuadlet {
+			t.Fatalf("expected production Quadlet installed, exists=%v", res.quadletExists)
+		}
+		if !strings.Contains(res.quadletBody, "EnvironmentFile=-"+operatorEnvFile) ||
+			!strings.Contains(res.quadletBody, "PodmanArgs=--env=ONSHELF_SSO_*") {
+			t.Fatalf("installed Quadlet missing optional operator env directives:\n%s", res.quadletBody)
+		}
+		if _, err := os.Stat(f.operatorEnvPath); !os.IsNotExist(err) {
+			t.Fatalf("expected absent operator env file to remain absent, stat err=%v", err)
+		}
+		assertNoSecretLeak(t, res, f.newQuadlet, fakeSSOSecret, fakeGoogleKey)
+	})
+
+	t.Run("present_env_file_unchanged_and_unleaked_on_success", func(t *testing.T) {
+		t.Parallel()
+		f := newRolloutFixture(t)
+		writeOperatorEnvFile(t, f.operatorEnvPath, fakeEnvContents, 0o600)
+		f.prevQuadlet = preFeatureQuadlet
+		f.newQuadlet = loadProductionQuadlet(t, testLatestImage)
+
+		res := f.run()
+		if res.exitCode != 0 {
+			t.Fatalf("expected exit 0, got %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
+		}
+		if !res.quadletExists || res.quadletBody != f.newQuadlet {
+			t.Fatalf("expected production Quadlet installed, exists=%v", res.quadletExists)
+		}
+		assertOperatorEnvFile(t, f.operatorEnvPath, fakeEnvContents, 0o600)
+		assertNoSecretLeak(t, res, f.newQuadlet, fakeSSOSecret, fakeGoogleKey)
+	})
+
+	t.Run("rollback_to_supporting_unit_preserves_env_file", func(t *testing.T) {
+		t.Parallel()
+		f := newRolloutFixture(t)
+		writeOperatorEnvFile(t, f.operatorEnvPath, fakeEnvContents, 0o600)
+		prodQuadlet := loadProductionQuadlet(t, testLatestImage)
+		f.prevQuadlet = prodQuadlet + "\n# prev-supporting\n"
+		f.newQuadlet = prodQuadlet + "\n# new-supporting\n"
+		f.failRolloutOnStep = "restart"
+
+		res := f.run()
+		if res.exitCode != 1 {
+			t.Fatalf("expected exit 1, got %d\nstderr: %s", res.exitCode, res.stderr)
+		}
+		if !strings.Contains(res.stderr, "Rolled back onshelf to "+testPrevRunningImg) {
+			t.Fatalf("stderr missing rollback confirmation:\n%s", res.stderr)
+		}
+		if res.latestImage != testPrevRunningImg {
+			t.Fatalf("expected :latest restored to %q, got %q", testPrevRunningImg, res.latestImage)
+		}
+		if !res.quadletExists || res.quadletBody != f.prevQuadlet {
+			t.Fatalf("supporting predecessor Quadlet not restored verbatim: exists=%v", res.quadletExists)
+		}
+		if !strings.Contains(res.quadletBody, "EnvironmentFile=-"+operatorEnvFile) ||
+			!strings.Contains(res.quadletBody, "PodmanArgs=--env=ONSHELF_SSO_*") {
+			t.Fatalf("restored supporting Quadlet missing operator env directives:\n%s", res.quadletBody)
+		}
+		assertOperatorEnvFile(t, f.operatorEnvPath, fakeEnvContents, 0o600)
+		assertNoSecretLeak(t, res, f.newQuadlet, fakeSSOSecret, fakeGoogleKey)
+	})
+
+	t.Run("rollback_to_pre_feature_unit_does_not_rewrite_predecessor", func(t *testing.T) {
+		t.Parallel()
+		f := newRolloutFixture(t)
+		writeOperatorEnvFile(t, f.operatorEnvPath, fakeEnvContents, 0o600)
+		f.prevQuadlet = preFeatureQuadlet
+		f.newQuadlet = loadProductionQuadlet(t, testLatestImage)
+		f.failRolloutOnStep = "restart"
+
+		res := f.run()
+		if res.exitCode != 1 {
+			t.Fatalf("expected exit 1, got %d\nstderr: %s", res.exitCode, res.stderr)
+		}
+		if !strings.Contains(res.stderr, "Rolled back onshelf to "+testPrevRunningImg) {
+			t.Fatalf("stderr missing rollback confirmation:\n%s", res.stderr)
+		}
+		if !res.quadletExists || res.quadletBody != preFeatureQuadlet {
+			t.Fatalf("pre-feature predecessor Quadlet was not restored verbatim: exists=%v body=%q", res.quadletExists, res.quadletBody)
+		}
+		assertOperatorEnvFile(t, f.operatorEnvPath, fakeEnvContents, 0o600)
+		assertNoSecretLeak(t, res, f.newQuadlet, fakeSSOSecret, fakeGoogleKey)
+	})
 }
