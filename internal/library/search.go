@@ -69,56 +69,11 @@ func (s *Store) typoMatch(ctx context.Context, userID string, f ListFilter, q st
 	if !slices.ContainsFunc(terms, func(t string) bool { return typoBudget(t) > 0 }) {
 		return nil, nil
 	}
-	f.Query = ""
-	whereSQL, args := listWorksWhere(userID, f, searchMatch{})
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT w.id, w.title, w.sort_title,
-		       COALESCE((SELECT group_concat(a.name, ' ') FROM work_authors wa JOIN authors a ON a.id = wa.author_id WHERE wa.work_id = w.id), '')
-		FROM works w WHERE `+whereSQL, args...)
-	if err != nil {
-		return nil, fmt.Errorf("typo search: %w", err)
-	}
-	defer rows.Close()
-	type hit struct {
-		id, sortTitle    string
-		score, titleRank int
-	}
-	var hits []hit
-	for rows.Next() {
-		var id, title, sortTitle, authors string
-		if err := rows.Scan(&id, &title, &sortTitle, &authors); err != nil {
-			return nil, err
-		}
-		titleWords := searchTokens(title)
-		score, ok := typoScore(terms, append(titleWords, searchTokens(authors)...))
-		if !ok {
-			continue
-		}
-		// Prefer works matched by title alone, then shorter titles.
-		titleRank := 1000 + len(titleWords)
-		if _, inTitle := typoScore(terms, titleWords); inTitle {
-			titleRank = len(titleWords)
-		}
-		hits = append(hits, hit{id, strings.ToLower(sortTitle), score, titleRank})
-	}
-	if err := rows.Err(); err != nil {
+	hits, err := s.typoHits(ctx, userID, f, terms)
+	if err != nil || len(hits) == 0 {
 		return nil, err
 	}
-	if len(hits) == 0 {
-		return nil, nil
-	}
-	slices.SortFunc(hits, func(a, b hit) int {
-		if a.score != b.score {
-			return a.score - b.score
-		}
-		if a.titleRank != b.titleRank {
-			return a.titleRank - b.titleRank
-		}
-		if c := strings.Compare(a.sortTitle, b.sortTitle); c != 0 {
-			return c
-		}
-		return strings.Compare(a.id, b.id)
-	})
+	slices.SortFunc(hits, compareTypoHits)
 	ids := make([]string, len(hits))
 	for i, h := range hits {
 		ids[i] = h.id
@@ -135,6 +90,58 @@ func (s *Store) typoMatch(ctx context.Context, userID string, f ListFilter, q st
 		joinArgs: []any{string(idsJSON)},
 		order:    `rel.score ASC`,
 	}, nil
+}
+
+type typoHit struct {
+	id, sortTitle    string
+	score, titleRank int
+}
+
+// typoHits scores every eligible visible work (all filters except the query).
+func (s *Store) typoHits(ctx context.Context, userID string, f ListFilter, terms []string) ([]typoHit, error) {
+	f.Query = ""
+	whereSQL, args := listWorksWhere(userID, f, searchMatch{})
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT w.id, w.title, w.sort_title,
+		       COALESCE((SELECT group_concat(a.name, ' ') FROM work_authors wa JOIN authors a ON a.id = wa.author_id WHERE wa.work_id = w.id), '')
+		FROM works w WHERE `+whereSQL, args...)
+	if err != nil {
+		return nil, fmt.Errorf("typo search: %w", err)
+	}
+	defer rows.Close()
+	var hits []typoHit
+	for rows.Next() {
+		var id, title, sortTitle, authors string
+		if err := rows.Scan(&id, &title, &sortTitle, &authors); err != nil {
+			return nil, err
+		}
+		titleWords := searchTokens(title)
+		score, ok := typoScore(terms, append(titleWords, searchTokens(authors)...))
+		if !ok {
+			continue
+		}
+		// Prefer works matched by title alone, then shorter titles.
+		titleRank := 1000 + len(titleWords)
+		if _, inTitle := typoScore(terms, titleWords); inTitle {
+			titleRank = len(titleWords)
+		}
+		hits = append(hits, typoHit{id, strings.ToLower(sortTitle), score, titleRank})
+	}
+	return hits, rows.Err()
+}
+
+// compareTypoHits orders by total edit distance, title rank, sort title, then ID.
+func compareTypoHits(a, b typoHit) int {
+	if a.score != b.score {
+		return a.score - b.score
+	}
+	if a.titleRank != b.titleRank {
+		return a.titleRank - b.titleRank
+	}
+	if c := strings.Compare(a.sortTitle, b.sortTitle); c != 0 {
+		return c
+	}
+	return strings.Compare(a.id, b.id)
 }
 
 // searchTokens lowercases and splits on anything but letters and digits,
