@@ -244,6 +244,45 @@ components:
         source: { type: string }
         source_key: { type: string }
         created_at: { type: integer, format: int64 }
+    ReadRunInput:
+      type: object
+      additionalProperties: false
+      description: >-
+        Request body for creating a read run on a work. Any nonblank
+        `edition_id` must identify an edition belonging to the target work
+        (missing or wrong-work editions return 400 with no run inserted, status
+        change, or Up Next eviction). `status` defaults to `finished`; `manual`
+        runs update reading status for `reading`/`finished` and evict Up Next.
+      properties:
+        edition_id: { type: string, description: Optional edition ID belonging to the target work. }
+        format: { type: string }
+        status: { type: string, enum: [reading, finished, dnf], default: finished }
+        started_at: { type: string, description: Start date YYYY-MM-DD. }
+        finished_at: { type: string, description: Finish date YYYY-MM-DD. }
+        pages_read: { type: ["integer", "null"] }
+        duration_seconds: { type: ["integer", "null"] }
+        source: { type: string, description: "Optional source (`manual`, `storygraph`, `goodreads`, `audiobookshelf`; unknown values normalize to `manual`)." }
+        source_key: { type: string }
+    ReadRunPatch:
+      type: object
+      additionalProperties: false
+      description: >-
+        Presence-aware partial update for an existing caller-owned read run.
+        Unknown and immutable fields (`work_id`, `edition_id`, `source`,
+        `source_key`, `id`, `user_id`, `created_at`) are rejected with 400.
+        Omitted fields preserve existing values. Blank or omitted `status` and
+        `format` keep existing values. For `started_at` and `finished_at`,
+        omission or null preserves the existing date and an empty/whitespace
+        string clears it to `""`. For `pages_read` and `duration_seconds`,
+        omission preserves the existing value, JSON `null` clears it to SQL
+        NULL, and any supplied integer (including `0`) persists.
+      properties:
+        format: { type: string }
+        status: { type: string, enum: [reading, finished, dnf] }
+        started_at: { type: ["string", "null"], description: "Date YYYY-MM-DD, or empty string to clear; omit to keep." }
+        finished_at: { type: ["string", "null"], description: "Date YYYY-MM-DD, or empty string to clear; omit to keep." }
+        pages_read: { type: ["integer", "null"], description: "Integer including 0, or null to clear; omit to keep." }
+        duration_seconds: { type: ["integer", "null"], description: "Integer including 0, or null to clear; omit to keep." }
     Copy:
       type: object
       required: [id, work_id, format, quantity, lent_to, notes, acquired_at, source, created_at, updated_at]
@@ -828,17 +867,57 @@ paths:
   /works/{id}/read-runs:
     post:
       summary: Log a read run for the caller
+      description: Creates a caller-owned read run on the work. Nonblank `edition_id` must belong to `{id}`; missing or wrong-work editions fail atomically with 400.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReadRunInput" }
       responses:
-        "201": { description: Read run created }
+        "201":
+          description: Read run created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReadRun" }
+        "400":
+          description: Invalid JSON, unknown field, invalid status, or missing/wrong-work edition_id
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /read-runs/{id}:
     patch:
-      summary: Update a read run
+      summary: Update a caller-owned read run
+      description: Presence-aware partial update preserving omitted history, clearing dates on `""` and nullable metrics on `null`, persisting `0`, rejecting immutable/unknown fields with 400, and returning the committed run including its original `edition_id` and nullable metrics.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReadRunPatch" }
       responses:
-        "200": { description: Read run updated }
+        "200":
+          description: Read run updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReadRun" }
+        "400":
+          description: Invalid JSON, unknown/immutable field, or invalid status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "404":
+          description: Read run not found or owned by another user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
     delete:
       summary: Delete a read run
       responses:
         "204": { description: Deleted }
+        "404":
+          description: Read run not found or owned by another user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /authors:
     get:
       summary: List authors and counts for caller-visible works

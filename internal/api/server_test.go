@@ -471,6 +471,167 @@ func TestAPIPersonalResourceOwnership(t *testing.T) {
 	}
 }
 
+func TestAPIReadRunContracts(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	admin := actor{cookie: f.adminCookie}
+	member := actor{key: f.memberKey}
+
+	edA := f.restWork(f.adminKey, f.workA).Editions[0].ID
+	edB := f.restWork(f.adminKey, f.workB).Editions[0].ID
+
+	if res, body := f.send("POST", "/api/v1/up-next", admin, map[string]any{"work_id": f.workA}); res.StatusCode != http.StatusOK {
+		t.Fatalf("add up next = %d: %s", res.StatusCode, body)
+	}
+
+	// Mismatched or missing nonempty edition_id fails atomically with 400.
+	for _, badEd := range []string{edB, "missing-edition"} {
+		res, body := f.send("POST", "/api/v1/works/"+f.workA+"/read-runs", admin, map[string]any{
+			"edition_id": badEd, "status": "finished",
+		})
+		if res.StatusCode != http.StatusBadRequest {
+			t.Fatalf("POST read-run edition %q = %d: %s", badEd, res.StatusCode, body)
+		}
+		w := f.restWork(f.adminKey, f.workA)
+		if len(w.ReadRuns) != 0 || w.UserBook.Status != "tbr" || w.UpNextPosition == nil || *w.UpNextPosition != 1 {
+			t.Fatalf("rejected edition %q mutated state: runs=%+v status=%q pos=%v", badEd, w.ReadRuns, w.UserBook.Status, w.UpNextPosition)
+		}
+	}
+
+	// Empty edition succeeds and stays unset.
+	res, body := f.send("POST", "/api/v1/works/"+f.workA+"/read-runs", admin, map[string]any{
+		"edition_id": "  ", "status": "dnf", "source": "storygraph",
+	})
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("POST blank edition = %d: %s", res.StatusCode, body)
+	}
+	var blank library.ReadRun
+	if err := json.Unmarshal(body, &blank); err != nil || blank.EditionID != "" {
+		t.Fatalf("blank edition run = %+v (err=%v)", blank, err)
+	}
+
+	// Valid edition succeeds, sets status=read, and evicts Up Next.
+	res, body = f.send("POST", "/api/v1/works/"+f.workA+"/read-runs", admin, map[string]any{
+		"edition_id":       edA,
+		"format":           "audiobook",
+		"status":           "finished",
+		"started_at":       "2026-01-01",
+		"finished_at":      "2026-01-12",
+		"pages_read":       300,
+		"duration_seconds": 1200,
+		"source_key":       "manual-1",
+	})
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("POST valid edition = %d: %s", res.StatusCode, body)
+	}
+	var created library.ReadRun
+	if err := json.Unmarshal(body, &created); err != nil || created.EditionID != edA {
+		t.Fatalf("created run = %+v (err=%v)", created, err)
+	}
+	if w := f.restWork(f.adminKey, f.workA); w.UserBook.Status != "read" || w.UpNextPosition != nil {
+		t.Fatalf("expected status=read and evicted queue, got status=%q pos=%v", w.UserBook.Status, w.UpNextPosition)
+	}
+
+	findRun := func(id string) library.ReadRun {
+		t.Helper()
+		for _, r := range f.restWork(f.adminKey, f.workA).ReadRuns {
+			if r.ID == id {
+				return r
+			}
+		}
+		t.Fatalf("run %s not found", id)
+		return library.ReadRun{}
+	}
+	assertPatch := func(payload map[string]any, check func(raw []byte, got library.ReadRun)) library.ReadRun {
+		t.Helper()
+		res, body := f.send("PATCH", "/api/v1/read-runs/"+created.ID, admin, payload)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("PATCH %v = %d: %s", payload, res.StatusCode, body)
+		}
+		var got library.ReadRun
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatalf("decode PATCH response: %v: %s", err, body)
+		}
+		stored := findRun(created.ID)
+		if got.ID != stored.ID || got.EditionID != stored.EditionID || got.Format != stored.Format ||
+			got.Status != stored.Status || got.StartedAt != stored.StartedAt || got.FinishedAt != stored.FinishedAt ||
+			got.Source != stored.Source || got.SourceKey != stored.SourceKey ||
+			got.UserID != stored.UserID || got.WorkID != stored.WorkID || got.CreatedAt != stored.CreatedAt {
+			t.Fatalf("PATCH response %+v != stored %+v", got, stored)
+		}
+		if (got.PagesRead == nil) != (stored.PagesRead == nil) || (got.PagesRead != nil && *got.PagesRead != *stored.PagesRead) {
+			t.Fatalf("PATCH pages_read response %v != stored %v", got.PagesRead, stored.PagesRead)
+		}
+		if (got.DurationSeconds == nil) != (stored.DurationSeconds == nil) || (got.DurationSeconds != nil && *got.DurationSeconds != *stored.DurationSeconds) {
+			t.Fatalf("PATCH duration_seconds response %v != stored %v", got.DurationSeconds, stored.DurationSeconds)
+		}
+		check(body, got)
+		return got
+	}
+
+	// Partial PATCH preserves edition, dates, format, and metrics.
+	assertPatch(map[string]any{"status": "dnf"}, func(_ []byte, got library.ReadRun) {
+		if got.Status != "dnf" || got.EditionID != edA || got.Format != "audiobook" ||
+			got.StartedAt != "2026-01-01" || got.FinishedAt != "2026-01-12" ||
+			got.PagesRead == nil || *got.PagesRead != 300 ||
+			got.DurationSeconds == nil || *got.DurationSeconds != 1200 ||
+			got.SourceKey != "manual-1" {
+			t.Fatalf("status-only PATCH lost history: %+v", got)
+		}
+	})
+
+	// Explicit zero values persist and round-trip in JSON.
+	assertPatch(map[string]any{"pages_read": 0, "duration_seconds": 0}, func(raw []byte, got library.ReadRun) {
+		if got.PagesRead == nil || *got.PagesRead != 0 || got.DurationSeconds == nil || *got.DurationSeconds != 0 {
+			t.Fatalf("zero PATCH lost zeros: %+v", got)
+		}
+		if !strings.Contains(string(raw), `"pages_read":0`) || !strings.Contains(string(raw), `"duration_seconds":0`) {
+			t.Fatalf("zero PATCH omitted zeros from JSON: %s", raw)
+		}
+	})
+
+	// Explicit empty strings clear dates; JSON null clears nullable metrics.
+	assertPatch(map[string]any{
+		"started_at": "", "finished_at": " ", "pages_read": nil, "duration_seconds": nil,
+	}, func(_ []byte, got library.ReadRun) {
+		if got.StartedAt != "" || got.FinishedAt != "" || got.PagesRead != nil || got.DurationSeconds != nil || got.EditionID != edA {
+			t.Fatalf("clear PATCH unexpected result: %+v", got)
+		}
+	})
+
+	// Null date is treated as omitted and preserves existing date.
+	assertPatch(map[string]any{"started_at": "2026-03-01", "pages_read": 42}, func(_ []byte, got library.ReadRun) {
+		if got.StartedAt != "2026-03-01" || got.PagesRead == nil || *got.PagesRead != 42 {
+			t.Fatalf("set date/pages unexpected: %+v", got)
+		}
+	})
+	last := assertPatch(map[string]any{"started_at": nil}, func(_ []byte, got library.ReadRun) {
+		if got.StartedAt != "2026-03-01" || got.PagesRead == nil || *got.PagesRead != 42 || got.EditionID != edA {
+			t.Fatalf("null date PATCH did not preserve history: %+v", got)
+		}
+	})
+
+	// Unknown, immutable, and ill-typed fields fail with 400; member edit fails with 404.
+	for _, bad := range []map[string]any{
+		{"edition_id": edB},
+		{"work_id": f.workB},
+		{"source": "goodreads"},
+		{"source_key": "other"},
+		{"unknown": true},
+		{"pages_read": "many"},
+	} {
+		if res, body := f.send("PATCH", "/api/v1/read-runs/"+created.ID, admin, bad); res.StatusCode != http.StatusBadRequest {
+			t.Fatalf("PATCH %v = %d: %s", bad, res.StatusCode, body)
+		}
+	}
+	if res, body := f.send("PATCH", "/api/v1/read-runs/"+created.ID, member, map[string]any{"status": "reading"}); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("member PATCH = %d: %s", res.StatusCode, body)
+	}
+	if stored := findRun(created.ID); stored.StartedAt != last.StartedAt || stored.Status != last.Status || stored.EditionID != edA {
+		t.Fatalf("rejected PATCH mutated stored run: %+v", stored)
+	}
+}
+
 func sessionCookieValue(cookies []*http.Cookie) string {
 	for _, c := range cookies {
 		if c.Name == auth.SessionCookieName && c.Value != "" {
