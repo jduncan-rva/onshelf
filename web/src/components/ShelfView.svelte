@@ -9,18 +9,20 @@
   import {
     SEARCH_DEBOUNCE_MS,
     SHELF_PAGE_SIZE,
+    buildTagSelectorState,
     buildWorksUrl,
     createDebouncer,
     formatShelfCount,
     hasActiveShelfFilters,
     hasMoreWorks,
+    loadPersonalTags,
     mergeWorksPage,
     resolveAuthorName,
     shelfFilterLabel
   } from '../lib/shelf.mjs';
   import { createLatestRequest, runLatest } from '../lib/stats.mjs';
   import { canReorderUpNext, formatUpNextBadge } from '../lib/upNext.mjs';
-  import type { AuthorListItem, GenreCount, UpNextResponse, WorkSummary } from '../lib/types';
+  import type { AuthorListItem, GenreCount, LabelCount, UpNextResponse, WorkSummary } from '../lib/types';
 
   type ShelfFilter = 'all' | 'owned' | 'owned_unread' | 'up_next' | 'tbr' | 'unowned_tbr' | 'reading' | 'read' | 'dnf';
   type ShelfFormatFilter = 'all' | 'physical' | 'audiobook';
@@ -62,17 +64,23 @@
   let loadMoreError = $state('');
 
   let searchDraft = $state('');
-  let tagDraft = $state('');
   let mobileFiltersOpen = $state(false);
   let genres = $state<GenreCount[]>([]);
   let genreError = $state('');
   let authors = $state<AuthorListItem[]>([]);
   let authorsLoading = $state(true);
   let authorError = $state('');
+  let tagState = $state<{ tags: LabelCount[]; loading: boolean; loaded: boolean; error: string }>({
+    tags: [],
+    loading: true,
+    loaded: false,
+    error: ''
+  });
 
   const worksLatest = createLatestRequest();
   const genresLatest = createLatestRequest();
   const authorsLatest = createLatestRequest();
+  const tagsLatest = createLatestRequest();
 
   let prevRouteKey = '';
 
@@ -96,6 +104,7 @@
   let authorChipLabel = $derived(
     activeAuthorName || (authorsLoading ? 'Loading…' : 'Selected author')
   );
+  let tagView = $derived(buildTagSelectorState({ ...tagState, activeTag: tag }));
   let countLabel = $derived(formatShelfCount(works.length, total, { queueMode, loading, error: loadError }));
   let canLoadMore = $derived(!queueMode && !loading && !loadError && hasMoreWorks(works.length, total));
   let remainingCount = $derived(Math.max(0, total - works.length));
@@ -156,22 +165,7 @@
     }
   }
 
-  function submitTag(e: SubmitEvent) {
-    e.preventDefault();
-    const trimmed = tagDraft.trim();
-    if (trimmed !== tag) {
-      updateFilters({ tag: trimmed }, 'push');
-    }
-  }
-
-  function onTagInput() {
-    if (tagDraft.trim() === '' && tag !== '') {
-      updateFilters({ tag: '' }, 'replace');
-    }
-  }
-
   function clearTag() {
-    tagDraft = '';
     if (tag !== '') {
       updateFilters({ tag: '' }, 'push');
     }
@@ -180,14 +174,12 @@
   function clearAllFilters() {
     searchDebouncer.cancel();
     searchDraft = '';
-    tagDraft = '';
     commitFilters({ q: '', filter: 'all', format: 'all', genre: '', author: '', tag: '', series: '' }, 'push');
   }
 
   function clearQueueFilters() {
     searchDebouncer.cancel();
     searchDraft = '';
-    tagDraft = '';
     commitFilters({ q: '', filter: 'up_next', format: 'all', genre: '', author: '', tag: '', series: '' }, 'push');
   }
 
@@ -290,6 +282,16 @@
     );
   }
 
+  function fetchTags() {
+    return loadPersonalTags(
+      tagsLatest,
+      (signal: AbortSignal) => api<{ tags: LabelCount[] }>('/api/v1/tags', { signal, cache: 'no-store' }),
+      (next: { tags: LabelCount[]; loading: boolean; loaded: boolean; error: string }) => {
+        tagState = next;
+      }
+    );
+  }
+
   // Cancel pending live search drafts and sync inputs whenever the route changes (including back/forward).
   $effect(() => {
     const routeKey = JSON.stringify([q, filter, format, sort, genre, authorId, tag]);
@@ -299,11 +301,9 @@
       searchDebouncer.cancel();
       if (isFirst) {
         searchDraft = q;
-        tagDraft = tag;
       } else {
         untrack(() => {
           if (searchDraft.trim() !== q) searchDraft = q;
-          if (tagDraft.trim() !== tag) tagDraft = tag;
         });
       }
     }
@@ -316,6 +316,7 @@
       worksLatest.cancel();
       genresLatest.cancel();
       authorsLatest.cancel();
+      tagsLatest.cancel();
     };
   });
 
@@ -324,6 +325,7 @@
     untrack(() => {
       void fetchGenres();
       void fetchAuthors();
+      void fetchTags();
     });
   });
 
@@ -401,6 +403,12 @@
         <div role="alert" class="flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs" style="background-color: var(--danger-soft); color: var(--danger);">
           <span>Could not resolve author name: {authorError}</span>
           <button type="button" onclick={() => void fetchAuthors()} class="touch-target font-semibold underline">Retry</button>
+        </div>
+      {/if}
+      {#if tagState.error}
+        <div role="alert" class="flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs" style="background-color: var(--danger-soft); color: var(--danger);">
+          <span>Could not load tags: {tagState.error}</span>
+          <button type="button" onclick={() => void fetchTags()} class="touch-target font-semibold underline">Retry</button>
         </div>
       {/if}
 
@@ -487,43 +495,46 @@
             </div>
           {/if}
 
-          <form onsubmit={submitTag} class="min-w-[170px] sm:col-span-2 md:w-52 md:col-span-1">
-            <label for="shelf-tag" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">
-              Tag (exact)
-            </label>
-            <div class="flex items-center gap-1.5">
-              <div class="relative flex min-w-0 flex-1 items-center">
-                <input
-                  id="shelf-tag"
-                  name="tag"
-                  type="text"
-                  bind:value={tagDraft}
-                  oninput={onTagInput}
-                  placeholder="Exact tag…"
-                  class="input-field min-h-11 w-full py-2 pl-3 text-xs {tagDraft || tag ? 'pr-11' : 'pr-3'}"
-                />
-                {#if tagDraft || tag}
-                  <button
-                    type="button"
-                    onclick={clearTag}
-                    aria-label="Clear tag filter"
-                    class="absolute right-0 flex h-11 w-11 items-center justify-center rounded-r-[10px]"
-                    style="color: var(--ink-muted);"
-                  >
-                    <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M6 18 18 6M6 6l12 12" />
-                    </svg>
-                  </button>
-                {/if}
-              </div>
-              <button
-                type="submit"
-                class="btn-secondary min-h-11 shrink-0 rounded-[10px] px-3 text-xs font-semibold"
-              >
-                Apply
-              </button>
+          <div class="min-w-[160px] md:w-48">
+            <div class="mb-1 flex items-baseline justify-between gap-2">
+              <label for="shelf-tag" class="block text-xs font-medium" style="color: var(--ink-muted);">
+                Tag
+              </label>
+              {#if tagView.statusMessage}
+                <span
+                  id="shelf-tag-status"
+                  class="truncate text-[11px]"
+                  style={tagView.status === 'error' ? 'color: var(--danger);' : 'color: var(--ink-muted);'}
+                  aria-live="polite"
+                >
+                  {tagView.statusMessage}
+                </span>
+              {/if}
             </div>
-          </form>
+            <select
+              id="shelf-tag"
+              name="tag"
+              value={tagView.selectValue}
+              aria-describedby={tagView.statusMessage ? 'shelf-tag-status' : undefined}
+              onchange={(e) => {
+                const nextTag = e.currentTarget.value;
+                if (nextTag !== tag) {
+                  updateFilters({ tag: nextTag }, 'push');
+                }
+              }}
+              class="input-field min-h-11 w-full py-2 pl-3 pr-7 text-xs"
+            >
+              <option value={tagView.clearOption.value}>{tagView.clearOption.text}</option>
+              {#if tagView.unavailableOption}
+                <option value={tagView.unavailableOption.value} disabled>
+                  {tagView.unavailableOption.text}
+                </option>
+              {/if}
+              {#each tagView.options as opt (opt.value)}
+                <option value={opt.value}>{opt.text}</option>
+              {/each}
+            </select>
+          </div>
 
           {#if filter !== 'up_next'}
             <div class="min-w-[155px]">
@@ -637,9 +648,13 @@
               onclick={clearTag}
               class="touch-target inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium"
               style="border-color: var(--border-strong); color: var(--ink-body);"
-              aria-label={`Clear tag filter ${tag}`}
+              aria-label={tagView.activeUnavailable
+                ? `Clear unavailable tag filter ${tagView.activeChipLabel}`
+                : `Clear tag filter ${tagView.activeChipLabel}`}
             >
-              <span>Tag: {tag}</span>
+              <span>
+                Tag: {tagView.activeChipLabel}{#if tagView.activeUnavailable} <span style="color: var(--ink-muted);">(unavailable)</span>{/if}
+              </span>
               <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M6 6l12 12" /></svg>
             </button>
           {/if}

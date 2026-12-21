@@ -143,6 +143,44 @@ test('shelf filters parse, normalize, omit defaults, and round-trip', () => {
   );
 });
 
+test('encoded, case-variant, and unavailable tags round-trip while preserving other Shelf filters', () => {
+  const specialTag = 'sci-fi / space&time+1 #café';
+  const encodedHref = `/shelf?q=Dune&filter=up_next&format=physical&sort=rating&genre=Sci-Fi&author=auth_7&tag=${encodeURIComponent(specialTag)}&series=ser_1&book=wrk_9`;
+  const parsed = fromHref(encodedHref);
+  assert.equal(parsed.filters.tag, specialTag);
+  assert.equal(parsed.filters.filter, 'up_next');
+  assert.equal(parsed.filters.format, 'physical');
+  assert.equal(parsed.filters.sort, 'rating');
+  assert.equal(parsed.filters.genre, 'Sci-Fi');
+  assert.equal(parsed.filters.author, 'auth_7');
+  assert.equal(parsed.filters.series, 'ser_1');
+  assert.equal(parsed.filters.q, 'Dune');
+  assert.equal(parsed.book, 'wrk_9');
+
+  const roundTripped = fromHref(formatRoute(parsed));
+  assert.deepEqual(roundTripped, parsed);
+
+  // Leading/trailing whitespace trims without altering case or special characters.
+  const caseVariant = parseRoute({ pathname: '/shelf', search: '?tag=%20%20COMFORT%20READ%20%20&filter=tbr&genre=Fantasy' });
+  assert.deepEqual(caseVariant.filters, {
+    ...DEFAULT_SHELF_FILTERS,
+    tag: 'COMFORT READ',
+    filter: 'tbr',
+    genre: 'Fantasy'
+  });
+
+  // Clearing only the tag preserves every other filter; setting another filter preserves the tag.
+  const clearedTag = { ...parsed, filters: { ...parsed.filters, tag: '' } };
+  assert.deepEqual(fromHref(formatRoute(clearedTag)).filters, {
+    ...parsed.filters,
+    tag: ''
+  });
+  const updatedFilter = { ...caseVariant, filters: { ...caseVariant.filters, format: 'audiobook', sort: 'title' } };
+  assert.equal(fromHref(formatRoute(updatedFilter)).filters.tag, 'COMFORT READ');
+  assert.equal(fromHref(formatRoute(updatedFilter)).filters.format, 'audiobook');
+  assert.equal(fromHref(formatRoute(updatedFilter)).filters.sort, 'title');
+});
+
 test('?book works on top of any view and round-trips cleanly', () => {
   const urls = [
     '/shelf?book=wrk_1',
