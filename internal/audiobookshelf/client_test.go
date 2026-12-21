@@ -222,6 +222,12 @@ func TestCanonicalizeBasePathEscapingAndIdempotency(t *testing.T) {
 		"https://abs.example.com/a%/secret_path",
 		"https://abs.example.com/a%2Fb/secret_path",
 		"https://abs.example.com/a%5Cb/secret_path",
+		"https://abs.example.com/a%252Fb/secret_path",
+		"https://abs.example.com/a%255Cb/secret_path",
+		"https://abs.example.com/%252e%252e/secret_path",
+		"https://abs.example.com/a%250Ab/secret_path",
+		"https://abs.example.com/a%25252Fb/secret_path",
+		"https://abs.example.com/a%25b%252Fb/secret_path",
 	} {
 		_, err := CanonicalizeBaseURL(raw)
 		if !errors.Is(err, ErrInvalidInput) {

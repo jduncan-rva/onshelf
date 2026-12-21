@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -116,6 +117,10 @@ func canonicalBasePath(u *url.URL) (string, error) {
 	return "/" + strings.Join(out, "/"), nil
 }
 
+// Reject residual escape sequences to prevent a second decoding from changing the path,
+// without rejecting literal percent signs in legitimate proxy prefixes.
+var residualPathEscape = regexp.MustCompile(`%[0-9a-fA-F]{2}`)
+
 func canonicalBaseSegment(part string) (string, error) {
 	decoded, err := url.PathUnescape(part)
 	if err != nil {
@@ -124,7 +129,7 @@ func canonicalBaseSegment(part string) (string, error) {
 	if decoded == "" || decoded == "." || decoded == ".." {
 		return "", newSafeError(ErrInvalidInput, "server_url contains invalid path segments")
 	}
-	if hasControlOrBackslash(decoded) || strings.Contains(decoded, "%") {
+	if hasControlOrBackslash(decoded) || residualPathEscape.MatchString(decoded) {
 		return "", newSafeError(ErrInvalidInput, "server_url contains invalid characters")
 	}
 	return url.PathEscape(decoded), nil
