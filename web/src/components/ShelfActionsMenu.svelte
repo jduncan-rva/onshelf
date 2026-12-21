@@ -29,7 +29,7 @@
 </script>
 
 <svelte:document onpointerdown={controller.outside} />
-<div bind:this={root} class="relative z-30" onkeydown={keydown}>
+<div bind:this={root} class="relative z-30 ms-auto" onkeydown={keydown}>
   <button bind:this={triggerEl} type="button" class="btn-secondary min-h-11 rounded-xl px-4 py-2 text-sm font-semibold"
     aria-haspopup="menu" aria-expanded={open} aria-controls="shelf-actions-menu"
     onclick={() => void focusOpened(controller.toggle())}>
@@ -39,8 +39,8 @@
     <div bind:this={menu} id="shelf-actions-menu" role="menu" aria-label="Shelf actions"
       class="elevated absolute right-0 top-full mt-1 w-52 max-w-[calc(100vw-2rem)] rounded-xl border p-1"
       style="background-color: var(--surface); border-color: var(--border); color: var(--ink);">
-      <button type="button" role="menuitem" class="menu-item" onclick={() => controller.activate('add')}>Add book</button>
-      <button type="button" role="menuitem" aria-disabled={!buybackAvailable} class="menu-item" onclick={() => controller.activate('buyback', buybackAvailable)}>BuyBack check</button>
+      <button type="button" role="menuitem" tabindex="-1" class="menu-item" onclick={() => controller.activate('add')}>Add book</button>
+      <button type="button" role="menuitem" tabindex="-1" aria-disabled={!buybackAvailable} class="menu-item" onclick={() => controller.activate('buyback', buybackAvailable)}>BuyBack check</button>
     </div>
   {/if}
 </div>
