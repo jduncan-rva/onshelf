@@ -395,3 +395,142 @@ func TestUpdateWorkISBNValidation(t *testing.T) {
 		t.Fatalf("after valid insert ISBN: editions=%+v err=%v", gotBare.Editions, err)
 	}
 }
+
+func TestUpdateWorkDuplicateISBNRollsBack(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		targetISBN string
+		dupISBN    string
+	}{
+		{name: "existing edition duplicate ISBN-13", targetISBN: "9780441478125", dupISBN: "9780441172719"},
+		{name: "existing edition duplicate ISBN-10", targetISBN: "9780441478125", dupISBN: "0-441-17271-7"},
+		{name: "new edition duplicate ISBN-13", targetISBN: "", dupISBN: "9780441172719"},
+		{name: "new edition duplicate ISBN-10", targetISBN: "", dupISBN: "0-441-17271-7"},
+	}
+
+	assertWorkUnchanged := func(t *testing.T, label string, before, after *WorkDetail) {
+		t.Helper()
+		authorNames := func(w *WorkDetail) []string {
+			out := make([]string, len(w.Authors))
+			for i, a := range w.Authors {
+				out[i] = a.Name
+			}
+			return out
+		}
+		seriesNames := func(w *WorkDetail) []string {
+			out := make([]string, len(w.Series))
+			for i, s := range w.Series {
+				out[i] = s.Name
+			}
+			return out
+		}
+		if after.Title != before.Title ||
+			!slices.Equal(authorNames(after), authorNames(before)) ||
+			!slices.Equal(seriesNames(after), seriesNames(before)) ||
+			!slices.Equal(after.Genres, before.Genres) ||
+			!slices.Equal(after.MetadataOverrides, before.MetadataOverrides) ||
+			len(after.Editions) != len(before.Editions) {
+			t.Fatalf("%s changed after rollback: before=%+v after=%+v", label, before, after)
+		}
+		for i := range before.Editions {
+			if after.Editions[i].ID != before.Editions[i].ID ||
+				after.Editions[i].ISBN10 != before.Editions[i].ISBN10 ||
+				after.Editions[i].ISBN13 != before.Editions[i].ISBN13 {
+				t.Fatalf("%s edition %d changed: before=%+v after=%+v", label, i, before.Editions[i], after.Editions[i])
+			}
+		}
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store, user := catalogFixture(t)
+			strPtr := func(v string) *string { return &v }
+
+			owner, err := store.CreateWork(ctx, user, CreateWorkInput{
+				Title:      "Owner Book",
+				Authors:    []string{"Owner Writer"},
+				SeriesName: "Owner Saga",
+				ISBN:       "9780441172719",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			target, err := store.CreateWork(ctx, user, CreateWorkInput{
+				Title:      "Target Book",
+				Authors:    []string{"Target Writer"},
+				SeriesName: "Target Saga",
+				ISBN:       tc.targetISBN,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ownerBefore, err := store.GetWork(ctx, user, owner.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			targetBefore, err := store.GetWork(ctx, user, target.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			editedGenres := []string{"Edited Genre"}
+			_, err = store.UpdateWork(ctx, user, target.ID, UpdateWorkInput{
+				Title:      strPtr("Renamed Target"),
+				SetAuthors: true,
+				Authors:    []string{"Edited Writer"},
+				SeriesName: strPtr("Edited Saga"),
+				Genres:     &editedGenres,
+				ISBN:       strPtr(tc.dupISBN),
+			})
+			if err == nil {
+				t.Fatalf("expected error on duplicate ISBN %q", tc.dupISBN)
+			}
+			if errors.Is(err, ErrConflict) {
+				t.Fatalf("duplicate ISBN must not return ErrConflict, got %v", err)
+			}
+
+			ownerAfter, err := store.GetWork(ctx, user, owner.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			targetAfter, err := store.GetWork(ctx, user, target.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertWorkUnchanged(t, "owner", ownerBefore, ownerAfter)
+			assertWorkUnchanged(t, "target", targetBefore, targetAfter)
+
+			for _, check := range []struct {
+				query  string
+				wantID string
+			}{
+				{query: "Renamed Target"},
+				{query: "Edited Writer"},
+				{query: "Edited Saga"},
+				{query: "Target Book", wantID: target.ID},
+				{query: "Target Writer", wantID: target.ID},
+				{query: "Target Saga", wantID: target.ID},
+				{query: "Owner Book", wantID: owner.ID},
+				{query: "9780441172719", wantID: owner.ID},
+				{query: "0441172717", wantID: owner.ID},
+			} {
+				hits, total, err := store.ListWorks(ctx, user, ListFilter{Query: check.query})
+				if err != nil {
+					t.Fatalf("search %q: %v", check.query, err)
+				}
+				if check.wantID == "" {
+					if total != 0 || len(hits) != 0 {
+						t.Fatalf("search %q: want 0 hits, got total=%d hits=%+v", check.query, total, hits)
+					}
+					continue
+				}
+				if total != 1 || len(hits) != 1 || hits[0].ID != check.wantID {
+					t.Fatalf("search %q: want work %s, got total=%d hits=%+v", check.query, check.wantID, total, hits)
+				}
+			}
+		})
+	}
+}
