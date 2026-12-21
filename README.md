@@ -16,7 +16,7 @@ One static zero-CGO Go binary serves the JSON REST API, embedded Svelte 5 PWA, S
 - **Offline Bookstore Check:** With a secure browser context (HTTPS or localhost), the read-only Scan & Check view can use a previously synchronized library when the server is unreachable. Sign in and sync online first. The browser fetches `GET /api/v1/offline-snapshot` using its session cookie (not an API key), retaining a minimal work-level index (including `owned_formats`, optional read-only `audiobookshelf_url`, and format-aware headlines) for the current user until the actual session expiry. Cached checks show the last sync time; a miss cannot confirm that an unknown edition is not owned because upstream metadata is unavailable. Offline sign-in and edits are not supported. Local sign-out, expiry, account changes and observed online authentication rejection clear the snapshot; server-side revocation cannot be detected while disconnected.
 - **Idempotent StoryGraph CSV Import:** Exact StoryGraph export headers, multi-range `Dates Read` split into separate `read_runs`, quarter-star ratings preserved, explicit `ebook`/`audiobook` owned copy formats preserved (only blank or unknown formats fall back to `paperback`; existing copies are not rewritten), safe re-imports without duplicate copies or runs.
 - **Metadata & Cover Cache:** Open Library → Google Books → optional Hardcover (`read:catalog`) enrichment queue, local cover image caching, and manual field overrides.
-- **Quiet, Attractive Visual Views:** Cover Wall (including **Owned & Unread** physical TBR), Series gap strips (with decimal positions like `0.5` / `2.5`), Author directory, and Time-Series charts (zero gamification, zero social noise).
+- **Quiet, Attractive Visual Views:** Cover Wall (including **Owned & Unread** TBR and a URL-synced **All** / **Physical** / **Audio** format filter via `?format=physical|audiobook`), restrained top-corner headphones indicators on owned audiobook tiles (opening Audiobookshelf in a new tab when synced), Book Detail household copy controls for `hardcover`/`paperback`/`audiobook`/`ebook` with Audiobookshelf links, Series gap strips (with decimal positions like `0.5` / `2.5`), Author directory, and Time-Series charts (zero gamification, zero social noise).
 - **Goodreads CSV Import:** Import via `POST /api/v1/import/goodreads` or `onshelf import goodreads --user <email> <file.csv>`. Undated reading history remains undated, and reported owned copies are a non-destructive household minimum. Re-imports reconcile Goodreads finished runs non-destructively—enriching an undated completion or correcting the most recent dated completion in place when `Read Count` is unchanged, adding only genuine deficits on count growth, and never clearing known dates or pruning prior runs.
 - **Library Export:** Download a StoryGraph-shaped CSV (lossy, re-importable, no private notes) or a lossless versioned JSON backup (includes your private notes; no credentials) from the Import view, the REST API, or the CLI. Only works visible to you are exported.
 - **REST + OpenAPI 3.1, MCP & CLI:** Full API under `/api/v1/` with revocable Bearer API keys (`onshelf_...`), embedded spec at `/api/v1/openapi.yaml`, a built-in MCP server at `/api/v1/mcp` for AI agents (ten user-scoped tools), and `onshelf` CLI subcommands (`serve`, `check`, `import storygraph|goodreads`, `export storygraph|json`, `user create|set-password`, `version`).
@@ -230,7 +230,7 @@ Status, copy, and run tools only act on existing work IDs (from `check_book` or 
 
 ## Audiobookshelf Connector
 
-Each household member can link a personal Audiobookshelf account over the authenticated REST API:
+Each household member can link a personal Audiobookshelf account in **Settings** or over the authenticated REST API:
 
 - `GET /api/v1/audiobookshelf` — inspect `{linked, server_url, allowed_server_urls, last_sync_at, last_error}`
 - `PUT /api/v1/audiobookshelf` — save `{"server_url": "...", "token": "..."}` (encrypted at rest, never echoed back; resets sync status when credentials change)
@@ -258,7 +258,7 @@ Managed copies expose an optional read-only `audiobookshelf_url` on managed copi
 
 ## Roadmap
 
-- **Phase 2:** Audiobookshelf Settings UI controls *(OAuth2/OIDC sign-in UI, built-in MCP server, and periodic Audiobookshelf connector/API sync implemented — see sections above)*.
+- **Phase 2 (Implemented):** OAuth2/OIDC sign-in UI, built-in MCP server, periodic Audiobookshelf connector and library sync with Settings UI controls, household audiobook/ebook copies, Shelf format filtering (`All` / `Physical` / `Audio`), and the top-corner headphones indicator *(see sections above)*.
 - **Phase 3:** Thin Android companion app (CameraX + ML Kit barcode scanner + offline Room/SQLite bookstore cache).
 
 ## Verification
