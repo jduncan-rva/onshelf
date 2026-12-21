@@ -67,18 +67,19 @@ type Edition struct {
 }
 
 type Copy struct {
-	ID          string `json:"id"`
-	WorkID      string `json:"work_id"`
-	EditionID   string `json:"edition_id,omitempty"`
-	Format      string `json:"format"`
-	Quantity    int    `json:"quantity"`
-	OwnerUserID string `json:"owner_user_id,omitempty"`
-	LentTo      string `json:"lent_to"`
-	Notes       string `json:"notes"`
-	AcquiredAt  string `json:"acquired_at"`
-	Source      string `json:"source"`
-	CreatedAt   int64  `json:"created_at"`
-	UpdatedAt   int64  `json:"updated_at"`
+	ID                string `json:"id"`
+	WorkID            string `json:"work_id"`
+	EditionID         string `json:"edition_id,omitempty"`
+	Format            string `json:"format"`
+	Quantity          int    `json:"quantity"`
+	OwnerUserID       string `json:"owner_user_id,omitempty"`
+	LentTo            string `json:"lent_to"`
+	Notes             string `json:"notes"`
+	AcquiredAt        string `json:"acquired_at"`
+	Source            string `json:"source"`
+	AudiobookshelfURL string `json:"audiobookshelf_url,omitempty"`
+	CreatedAt         int64  `json:"created_at"`
+	UpdatedAt         int64  `json:"updated_at"`
 }
 
 type UserBook struct {
