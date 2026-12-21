@@ -46,15 +46,14 @@
 
 {#if cleanIsbn}
   <div class={compact ? 'inline-flex flex-col items-end gap-1.5' : 'inline-flex flex-col gap-1.5'}>
-    <div class="flex flex-wrap items-center gap-2">
+    <div class="flex flex-wrap items-center gap-1">
       {#if compact}
         <button
           type="button"
           onclick={runCopy}
           disabled={copying}
           aria-label={`Copy ISBN ${cleanIsbn}`}
-          class="touch-target inline-flex min-h-11 items-center rounded-lg px-2.5 text-xs font-medium hover:underline"
-          style="color: var(--ink-body);"
+          class="btn-quiet text-xs"
         >
           Copy
         </button>
@@ -65,10 +64,8 @@
         rel="noopener noreferrer"
         onclick={runCopy}
         aria-label={compact ? `Check ThriftBooks BuyBack for ISBN ${cleanIsbn} (opens in new tab)` : `${label} for ISBN ${cleanIsbn} (copies ISBN and opens ThriftBooks in new tab)`}
-        class={compact
-          ? 'touch-target inline-flex min-h-11 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold hover:underline'
-          : 'inline-flex min-h-11 items-center gap-1 text-sm font-medium hover:underline'}
-        style={compact ? 'color: var(--pine-ink);' : 'color: var(--ink-muted);'}
+        class={compact ? 'btn-quiet text-xs' : 'btn-quiet'}
+        style={compact ? 'color: var(--pine-ink);' : undefined}
       >
         <span>{compact ? 'BuyBack' : label}</span>
         {#if compact}
@@ -82,17 +79,16 @@
     </div>
 
     {#if copyError}
-      <div
-        role="alert"
-        class="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-3 py-2 text-xs"
-        style="background-color: var(--danger-soft); color: var(--danger);"
-      >
-        <span>{copyError}</span>
-        <code class="font-mono-meta select-all font-semibold tabular-nums">{cleanIsbn}</code>
+      <div role="alert" class="alert alert-error text-xs">
+        <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span>{copyError}</span>
+          <code class="font-mono-meta select-all font-semibold tabular-nums">{cleanIsbn}</code>
+        </span>
         <button
           type="button"
           onclick={() => { copyError = ''; }}
-          class="touch-target min-h-11 px-1.5 text-xs font-semibold underline"
+          class="btn-quiet text-xs underline"
+          style="color: var(--danger);"
           aria-label={`Dismiss clipboard error for ISBN ${cleanIsbn}`}
         >
           Dismiss

@@ -120,33 +120,44 @@
       class="elevated elevated-drawer max-h-[90vh] overflow-y-auto w-full max-w-lg rounded-2xl p-6"
     >
       <div class="mb-4 flex items-center justify-between">
-        <h2 class="font-serif-editorial text-xl font-semibold" style="color: var(--ink);">Add a book</h2>
-        <button type="button" onclick={close} class="touch-target rounded-lg p-1.5 text-sm hover:opacity-80" style="color: var(--ink-muted);" aria-label="Close">
+        <h2 class="section-heading text-xl">Add a book</h2>
+        <button type="button" onclick={close} class="btn-quiet shrink-0 px-2" aria-label="Close">
           <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18L18 6M6 6l12 12" /></svg>
         </button>
       </div>
 
       {#if error}
-        <div role="alert" class="mb-4 rounded-lg border px-3 py-2 text-sm" style="background-color: var(--danger-soft); color: var(--danger); border-color: color-mix(in oklch, var(--danger) 30%, transparent);">
+        <div role="alert" class="alert alert-error mb-4">
           {error}
         </div>
       {/if}
 
-      <form onsubmit={submit} class="space-y-3.5">
-        <label for="add-isbn" class="block text-sm">ISBN</label>
-        <div class="flex gap-2">
-          <input id="add-isbn" type="text" bind:value={isbn} placeholder="ISBN-10 or ISBN-13 (optional)" class="input-field font-mono-meta flex-1 px-3 py-2 text-sm" />
-          <button type="button" onclick={lookup} disabled={looking} class="btn-secondary touch-target rounded-lg px-3 py-2 text-xs font-medium">
-            {looking ? 'Looking up…' : 'Lookup'}
-          </button>
+      <form onsubmit={submit} class="space-y-4">
+        <div>
+          <label for="add-isbn" class="field-label">ISBN</label>
+          <div class="mt-1.5 flex gap-2">
+            <input id="add-isbn" type="text" bind:value={isbn} placeholder="ISBN-10 or ISBN-13 (optional)" class="input-field font-mono-meta min-w-0 flex-1" />
+            <button type="button" onclick={lookup} disabled={looking} class="btn-secondary shrink-0">
+              {looking ? 'Looking up…' : 'Lookup'}
+            </button>
+          </div>
         </div>
 
         {#if candidates.length > 1}
           <div class="divide-y" style="border-color: var(--border);" aria-label="Catalog candidates">
             {#each candidates as c}
-              <button type="button" onclick={() => selectCandidate(c)} class="flex w-full items-center gap-3 py-2 text-left" aria-pressed={selected === c}>
+              <button
+                type="button"
+                onclick={() => selectCandidate(c)}
+                class="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors"
+                style={selected === c ? 'background-color: var(--pine-soft);' : undefined}
+                aria-pressed={selected === c}
+              >
                 <div class="w-12 shrink-0"><BookCover title={c.title} author={c.authors?.[0] || ''} coverUrl={c.cover_url || ''} size="sm" /></div>
-                <span><span class="font-serif-editorial block">{c.title} · {c.authors?.join(', ')}</span><span class="font-mono-meta text-xs">{[c.first_published_year, c.isbn13 || c.isbn10, c.publisher, c.source].filter(Boolean).join(' · ')}</span></span>
+                <span>
+                  <span class="font-serif-editorial block" style="color: var(--ink);">{c.title} · {c.authors?.join(', ')}</span>
+                  <span class="font-mono-meta text-xs" style="color: var(--ink-muted);">{[c.first_published_year, c.isbn13 || c.isbn10, c.publisher, c.source].filter(Boolean).join(' · ')}</span>
+                </span>
               </button>
             {/each}
           </div>
@@ -154,46 +165,65 @@
         {#if selected}
           <p class="flex flex-wrap items-center gap-x-2 text-xs" style="color: var(--ink-muted);">
             <span>Details filled in from the selected match.</span>
-            <button type="button" onclick={() => selected = null} class="touch-target font-semibold underline" style="color: var(--pine-ink);">Clear selection</button>
+            <button type="button" onclick={() => selected = null} class="btn-quiet text-xs underline" style="color: var(--pine-ink);">Clear selection</button>
           </p>
         {/if}
-        <label for="add-title" class="block text-sm">Title</label>
-        <input id="add-title" type="text" required bind:value={title} placeholder="Book title" class="input-field w-full px-3 py-2 text-sm" />
-        <label for="add-authors" class="block text-sm">Authors</label>
-        <input id="add-authors" type="text" bind:value={authors} placeholder="Author(s), comma-separated" class="input-field w-full px-3 py-2 text-sm" />
-
-        <div class="grid grid-cols-2 gap-3">
-          <div><label for="add-series">Series</label><input id="add-series" type="text" bind:value={seriesName} placeholder="Series name (optional)" class="input-field w-full px-3 py-2 text-sm" /></div>
-          <div><label for="add-position">Series position</label><input id="add-position" type="number" step="0.1" bind:value={seriesPos} placeholder="Book # (e.g. 2.5)" class="input-field font-mono-meta w-full px-3 py-2 text-sm" /></div>
+        <div>
+          <label for="add-title" class="field-label">Title</label>
+          <input id="add-title" type="text" required bind:value={title} placeholder="Book title" class="input-field mt-1.5 w-full" />
+        </div>
+        <div>
+          <label for="add-authors" class="field-label">Authors</label>
+          <input id="add-authors" type="text" bind:value={authors} placeholder="Author(s), comma-separated" class="input-field mt-1.5 w-full" />
         </div>
 
-        <div class="grid grid-cols-3 gap-3">
-          <div><label for="add-format">Format</label><select id="add-format" bind:value={format} onchange={(e) => owned = defaultOwnedForFormat(e.currentTarget.value, owned, ownedTouched)} class="input-field px-3 py-2 text-sm">
-            <option value="hardcover">Hardcover</option>
-            <option value="paperback">Paperback</option>
-            <option value="ebook">Ebook</option>
-            <option value="audiobook">Audiobook</option>
-          </select></div>
-          <div><label for="add-status">Status</label><select id="add-status" bind:value={status} class="input-field px-3 py-2 text-sm">
-            <option value="tbr">TBR</option>
-            <option value="reading">Reading</option>
-            <option value="read">Read</option>
-            <option value="dnf">DNF</option>
-            <option value="none">Unlisted</option>
-          </select></div>
-          <div><label for="add-pages">Pages</label><input id="add-pages" type="number" min="1" bind:value={pageCount} placeholder="Pages" class="input-field font-mono-meta w-full px-3 py-2 text-sm" /></div>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label for="add-series" class="field-label">Series</label>
+            <input id="add-series" type="text" bind:value={seriesName} placeholder="Series name (optional)" class="input-field mt-1.5 w-full" />
+          </div>
+          <div>
+            <label for="add-position" class="field-label">Series position</label>
+            <input id="add-position" type="number" step="0.1" bind:value={seriesPos} placeholder="Book # (e.g. 2.5)" class="input-field font-mono-meta mt-1.5 w-full" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div>
+            <label for="add-format" class="field-label">Format</label>
+            <select id="add-format" bind:value={format} onchange={(e) => owned = defaultOwnedForFormat(e.currentTarget.value, owned, ownedTouched)} class="input-field mt-1.5 w-full">
+              <option value="hardcover">Hardcover</option>
+              <option value="paperback">Paperback</option>
+              <option value="ebook">Ebook</option>
+              <option value="audiobook">Audiobook</option>
+            </select>
+          </div>
+          <div>
+            <label for="add-status" class="field-label">Status</label>
+            <select id="add-status" bind:value={status} class="input-field mt-1.5 w-full">
+              <option value="tbr">TBR</option>
+              <option value="reading">Reading</option>
+              <option value="read">Read</option>
+              <option value="dnf">DNF</option>
+              <option value="none">Unlisted</option>
+            </select>
+          </div>
+          <div>
+            <label for="add-pages" class="field-label">Pages</label>
+            <input id="add-pages" type="number" min="1" bind:value={pageCount} placeholder="Pages" class="input-field font-mono-meta mt-1.5 w-full" />
+          </div>
         </div>
 
         <div class="flex items-center gap-4 pt-1">
-          <label class="flex cursor-pointer items-center gap-2 text-sm" style="color: var(--ink);">
+          <label class="flex min-h-11 cursor-pointer items-center gap-2 text-sm" style="color: var(--ink);">
             <input type="checkbox" bind:checked={owned} onchange={() => ownedTouched = true} class="h-4 w-4 accent-[var(--pine)]" />
             We own a copy ({format})
           </label>
         </div>
 
         <div class="flex justify-end gap-2 pt-3">
-          <button type="button" onclick={close} class="btn-secondary touch-target rounded-lg px-4 py-2 text-sm">Cancel</button>
-          <button type="submit" disabled={busy} class="btn-primary touch-target rounded-lg px-4 py-2 text-sm font-semibold">
+          <button type="button" onclick={close} class="btn-secondary">Cancel</button>
+          <button type="submit" disabled={busy} class="btn-primary">
             {busy ? 'Saving…' : 'Save book'}
           </button>
         </div>

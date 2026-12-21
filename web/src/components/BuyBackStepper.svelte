@@ -260,7 +260,7 @@
       <!-- Header -->
       <div class="flex items-start justify-between gap-4 border-b pb-4" style="border-color: var(--border);">
         <div class="min-w-0">
-          <h2 id="buyback-stepper-title" class="text-lg font-semibold" style="color: var(--ink);">
+          <h2 id="buyback-stepper-title" class="section-heading">
             ThriftBooks BuyBack
           </h2>
           {#if filterSummary}
@@ -271,8 +271,7 @@
           type="button"
           onclick={onClose}
           aria-label="Close BuyBack stepper"
-          class="touch-target flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg"
-          style="color: var(--ink-muted);"
+          class="btn-quiet shrink-0 px-2"
         >
           <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M6 18 18 6M6 6l12 12" />
@@ -302,11 +301,11 @@
             <Skeleton class="h-28 w-full" />
           </div>
         {:else if loadError}
-          <div role="alert" class="space-y-3 py-4">
-            <p class="text-sm font-semibold" style="color: var(--danger);">
+          <div role="alert" class="alert alert-error flex-col items-start gap-2">
+            <p class="font-semibold">
               Could not load the complete filtered shelf
             </p>
-            <p class="text-sm" style="color: var(--ink-body);">{loadError}</p>
+            <p style="color: var(--ink-body);">{loadError}</p>
             <p class="text-xs" style="color: var(--ink-muted);">
               No partial list is shown so you do not miss books.
             </p>
@@ -314,14 +313,14 @@
               <button
                 type="button"
                 onclick={() => void loadSnapshot(filters)}
-                class="btn-primary touch-target min-h-11 rounded-lg px-4 text-sm font-semibold"
+                class="btn-primary"
               >
                 Retry
               </button>
               <button
                 type="button"
                 onclick={onClose}
-                class="btn-secondary touch-target min-h-11 rounded-lg px-4 text-sm font-medium"
+                class="btn-secondary"
               >
                 Close
               </button>
@@ -365,7 +364,7 @@
               href={THRIFTBOOKS_BUYBACK_URL}
               target="_blank"
               rel="noopener noreferrer"
-              class="touch-target inline-flex min-h-11 items-center gap-1.5 px-2 text-xs font-semibold hover:underline"
+              class="btn-quiet text-xs"
               style="color: var(--pine-ink);"
             >
               <span>Open ThriftBooks BuyBack</span>
@@ -395,7 +394,7 @@
               </p>
 
               <div class="pt-1">
-                <span class="block text-xs font-medium" style="color: var(--ink-muted);">Raw ISBN</span>
+                <span class="field-label">Raw ISBN</span>
                 <code class="font-mono-meta mt-0.5 block select-all text-lg font-semibold tabular-nums" style="color: var(--ink);">
                   {current.isbn}
                 </code>
@@ -468,18 +467,14 @@
                 Point the ThriftBooks app scanner at this barcode.
               </p>
             {:else}
-              <p role="alert" class="rounded-lg px-3 py-2 text-xs" style="background-color: var(--danger-soft); color: var(--danger);">
+              <p role="alert" class="alert alert-error text-xs">
                 Cannot generate an EAN-13 barcode because this ISBN checksum is invalid. Select and copy the raw ISBN above to check it manually.
               </p>
             {/if}
           </div>
 
           {#if copyError}
-            <div
-              role="alert"
-              class="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg px-3.5 py-2.5 text-xs"
-              style="background-color: var(--danger-soft); color: var(--danger);"
-            >
+            <div role="alert" class="alert alert-error mt-4 text-xs">
               <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span>{copyError}</span>
                 <code class="font-mono-meta select-all font-semibold tabular-nums">{current.isbn}</code>
@@ -487,7 +482,8 @@
               <button
                 type="button"
                 onclick={() => { copyError = ''; }}
-                class="touch-target min-h-11 px-2 text-xs font-semibold underline"
+                class="btn-quiet text-xs underline"
+                style="color: var(--danger);"
               >
                 Dismiss
               </button>
@@ -500,7 +496,7 @@
               type="button"
               onclick={goPrev}
               disabled={!bounds.canPrev}
-              class="btn-secondary touch-target min-h-11 rounded-lg px-4 text-sm font-medium"
+              class="btn-secondary"
             >
               Previous
             </button>
@@ -510,7 +506,7 @@
                 type="button"
                 onclick={() => performCopy({ advance: false })}
                 disabled={copyBusy}
-                class="btn-secondary touch-target min-h-11 rounded-lg px-4 text-sm font-semibold"
+                class="btn-secondary"
               >
                 Copy ISBN
               </button>
@@ -518,7 +514,7 @@
                 type="button"
                 onclick={() => performCopy({ advance: true })}
                 disabled={copyBusy || !bounds.canNext}
-                class="btn-primary touch-target min-h-11 rounded-lg px-4 text-sm font-semibold"
+                class="btn-primary"
               >
                 Copy ISBN &amp; Next
               </button>
@@ -528,7 +524,7 @@
               type="button"
               onclick={goNext}
               disabled={!bounds.canNext}
-              class="btn-secondary touch-target min-h-11 rounded-lg px-4 text-sm font-medium"
+              class="btn-secondary"
             >
               Next
             </button>
