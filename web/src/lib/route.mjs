@@ -42,15 +42,18 @@ export const PRIMARY_NAV_ITEMS = Object.freeze([
 ]);
 
 export const SHELF_FILTERS = Object.freeze(['all', 'owned', 'owned_unread', 'up_next', 'tbr', 'reading', 'read', 'dnf']);
+export const SHELF_FORMAT_FILTERS = Object.freeze(['all', 'physical', 'audiobook']);
 export const SHELF_SORTS = Object.freeze(['updated', 'title', 'author', 'rating', 'finished']);
 export const SETTINGS_SECTIONS = Object.freeze(['personal', 'data', 'household']);
 
 const SHELF_FILTER_SET = new Set(SHELF_FILTERS);
+const SHELF_FORMAT_FILTER_SET = new Set(SHELF_FORMAT_FILTERS);
 const SHELF_SORT_SET = new Set(SHELF_SORTS);
 
 export const DEFAULT_SHELF_FILTERS = Object.freeze({
   q: '',
   filter: 'all',
+  format: 'all',
   sort: 'updated',
   genre: '',
   author: '',
@@ -83,16 +86,44 @@ function cleanString(value) {
 
 function normalizeShelfFilters(raw) {
   const filter = SHELF_FILTER_SET.has(raw?.filter) ? raw.filter : DEFAULT_SHELF_FILTERS.filter;
+  const rawFormat = cleanString(raw?.format).toLowerCase();
+  const format = SHELF_FORMAT_FILTER_SET.has(rawFormat) ? rawFormat : DEFAULT_SHELF_FILTERS.format;
   const sort = SHELF_SORT_SET.has(raw?.sort) ? raw.sort : DEFAULT_SHELF_FILTERS.sort;
   return {
     q: cleanString(raw?.q),
     filter,
+    format,
     sort,
     genre: cleanString(raw?.genre),
     author: cleanString(raw?.author),
     tag: cleanString(raw?.tag),
     series: cleanString(raw?.series)
   };
+}
+
+function shelfFiltersFromParams(params) {
+  return normalizeShelfFilters({
+    q: params.get('q') ?? '',
+    filter: params.get('filter') ?? '',
+    format: params.get('format') ?? '',
+    sort: params.get('sort') ?? '',
+    genre: params.get('genre') ?? '',
+    author: params.get('author') ?? '',
+    tag: params.get('tag') ?? '',
+    series: params.get('series') ?? ''
+  });
+}
+
+function appendShelfFilterParams(params, rawFilters) {
+  const f = normalizeShelfFilters(rawFilters);
+  if (f.q) params.set('q', f.q);
+  if (f.filter !== DEFAULT_SHELF_FILTERS.filter) params.set('filter', f.filter);
+  if (f.format !== DEFAULT_SHELF_FILTERS.format) params.set('format', f.format);
+  if (f.sort !== DEFAULT_SHELF_FILTERS.sort) params.set('sort', f.sort);
+  if (f.genre) params.set('genre', f.genre);
+  if (f.author) params.set('author', f.author);
+  if (f.tag) params.set('tag', f.tag);
+  if (f.series) params.set('series', f.series);
 }
 
 /**
@@ -142,18 +173,7 @@ export function parseRoute(location, options = {}) {
   const params = new URLSearchParams(typeof location?.search === 'string' ? location.search : '');
   const book = cleanString(params.get('book')) || null;
 
-  const filters =
-    view === 'shelf'
-      ? normalizeShelfFilters({
-          q: params.get('q') ?? '',
-          filter: params.get('filter') ?? '',
-          sort: params.get('sort') ?? '',
-          genre: params.get('genre') ?? '',
-          author: params.get('author') ?? '',
-          tag: params.get('tag') ?? '',
-          series: params.get('series') ?? ''
-        })
-      : defaultShelfFilters();
+  const filters = view === 'shelf' ? shelfFiltersFromParams(params) : defaultShelfFilters();
 
   if (view === 'settings') {
     return { view, settingsSection, filters, book };
@@ -216,14 +236,7 @@ export function formatRoute(route) {
 
   const params = new URLSearchParams();
   if (isShelf && route?.filters) {
-    const f = normalizeShelfFilters(route.filters);
-    if (f.q) params.set('q', f.q);
-    if (f.filter !== DEFAULT_SHELF_FILTERS.filter) params.set('filter', f.filter);
-    if (f.sort !== DEFAULT_SHELF_FILTERS.sort) params.set('sort', f.sort);
-    if (f.genre) params.set('genre', f.genre);
-    if (f.author) params.set('author', f.author);
-    if (f.tag) params.set('tag', f.tag);
-    if (f.series) params.set('series', f.series);
+    appendShelfFilterParams(params, route.filters);
   }
 
   const book = cleanString(route?.book);

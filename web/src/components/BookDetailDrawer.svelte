@@ -7,7 +7,7 @@
   import { tick, untrack } from 'svelte';
   import { api } from '../lib/api';
   import { confirmer, feedback } from '../lib/feedback.mjs';
-  import { changedGenres, formatISBN, formatRating, parseCommaList, statusLabel } from '../lib/format.mjs';
+  import { audiobookLinkUrl, changedGenres, formatISBN, formatRating, ownedFormatsLabel, parseCommaList, safeExternalUrl, statusLabel } from '../lib/format.mjs';
   import { formatUpNextBadge } from '../lib/upNext.mjs';
   import type { WorkDetail } from '../lib/types';
 
@@ -63,6 +63,8 @@
   let editPages = $state('');
   let editGenres = $state('');
   let initialGenresDraft = '';
+
+  let topAbsUrl = $derived(detail ? audiobookLinkUrl(detail) : '');
 
   async function load(id: string) {
     loading = true;
@@ -227,7 +229,7 @@
     const label = `${copy.format}${copy.quantity > 1 ? ` ×${copy.quantity}` : ''}`;
     confirmer.ask({
       title: 'Remove this copy?',
-      message: `The ${label} copy of “${detail!.title}” will be removed from the household shelf.`,
+      message: `The ${label} copy of “${detail!.title}” will be removed from the household library.`,
       confirmLabel: 'Remove copy',
       run: async () => {
         await api(`/api/v1/copies/${copy.id}`, { method: 'DELETE' });
@@ -341,7 +343,7 @@
             <div class="mt-3 flex flex-wrap gap-1.5">
               {#if detail.owned}
                 <span class="rounded-full px-2.5 py-0.5 text-xs font-semibold" style="background-color: var(--pine-soft); color: var(--pine-ink);">
-                  Owned · {detail.owned_copies} {detail.owned_copies === 1 ? 'copy' : 'copies'}
+                  {ownedFormatsLabel(detail.owned_formats)} · {detail.owned_copies} {detail.owned_copies === 1 ? 'copy' : 'copies'}
                 </span>
               {:else}
                 <span class="rounded-full px-2.5 py-0.5 text-xs font-medium" style="background-color: var(--panel); color: var(--ink-muted);">
@@ -369,6 +371,26 @@
                 </span>
               {/if}
             </div>
+            {#if topAbsUrl}
+              <div class="mt-3">
+                <a
+                  href={topAbsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn-secondary inline-flex min-h-11 items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold"
+                  style="color: var(--pine-ink);"
+                >
+                  <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 13.5V12a8 8 0 0 1 16 0v1.5" />
+                    <path d="M4 13.5a2 2 0 0 1 2-2h1a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H6a2 2 0 0 1-2-2v-3Zm16 0a2 2 0 0 0-2-2h-1a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h1a2 2 0 0 0 2-2v-3Z" />
+                  </svg>
+                  <span>Open in Audiobookshelf</span>
+                  <svg class="h-3.5 w-3.5 shrink-0 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
+                  </svg>
+                </a>
+              </div>
+            {/if}
           </div>
         </div>
 
@@ -464,7 +486,7 @@
           </div>
         </section>
 
-        <!-- Household physical copies -->
+        <!-- Household copies -->
         <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
           <div class="mb-2.5 flex items-center justify-between">
             <h3 class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Household copies</h3>
@@ -475,7 +497,7 @@
 
           {#if showAddCopy}
             <form onsubmit={addCopy} class="mb-3 space-y-2 rounded-lg border p-3" style="background: var(--panel); border-color: var(--border)">
-              <label for="copy-format" class="block">Format</label><select id="copy-format" bind:value={copyFormat} class="input-field w-full p-2"><option value="hardcover">Hardcover</option><option value="paperback">Paperback</option></select>
+              <label for="copy-format" class="block">Format</label><select id="copy-format" bind:value={copyFormat} class="input-field w-full p-2"><option value="hardcover">Hardcover</option><option value="paperback">Paperback</option><option value="ebook">Ebook</option><option value="audiobook">Audiobook</option>{#if copyFormat && !['hardcover', 'paperback', 'ebook', 'audiobook'].includes(copyFormat)}<option value={copyFormat}>{copyFormat}</option>{/if}</select>
               <label for="copy-quantity" class="block">Quantity</label><input id="copy-quantity" type="number" min="1" bind:value={copyQuantity} class="input-field w-full p-2" />
               <label for="copy-lent" class="block">Lent to</label><input id="copy-lent" bind:value={copyLentTo} class="input-field w-full p-2" />
               <label for="copy-notes" class="block">Notes</label><textarea id="copy-notes" bind:value={copyNotes} class="input-field font-serif-editorial w-full p-2"></textarea>
@@ -484,21 +506,22 @@
           {/if}
 
           {#if detail.copies.length === 0}
-            <p class="text-xs" style="color: var(--ink-faint);">No physical copies on the household shelf yet.</p>
+            <p class="text-xs" style="color: var(--ink-faint);">No copies recorded in the household library yet.</p>
           {:else}
             <ul class="space-y-2">
               {#each detail.copies as copy}
+                {@const copyAbsUrl = safeExternalUrl(copy.audiobookshelf_url)}
                 <li class="flex items-center justify-between gap-2 border-b py-2 text-xs" style="border-color: var(--border);">
                   <div>
                     <span class="font-semibold capitalize" style="color: var(--ink);">{copy.format}</span>
                     {#if copy.quantity > 1}<span class="font-mono-meta ml-1">×{copy.quantity}</span>{/if}
                     {#if copy.lent_to}<span class="ml-1 rounded px-1.5 py-0.5" style="background-color: var(--brass-soft); color: var(--brass-ink);">Lent to {copy.lent_to}</span>{/if}
-                  {#if copy.notes}<p class="font-serif-editorial">{copy.notes}</p>{/if}
+                    {#if copy.notes}<p class="font-serif-editorial">{copy.notes}</p>{/if}
                     {#if copy.acquired_at}<p class="font-mono-meta tabular-nums">Acquired {copy.acquired_at}</p>{/if}
-                    {#if copy.audiobookshelf_url}<p class="text-xs" style="color: var(--ink-faint);">Managed by Audiobookshelf</p>{/if}
+                    {#if copyAbsUrl}<p class="text-xs" style="color: var(--ink-faint);">Managed by Audiobookshelf</p>{/if}
                   </div>
-                  {#if copy.audiobookshelf_url}
-                    <a href={copy.audiobookshelf_url} target="_blank" rel="noopener noreferrer" class="touch-target px-2 text-xs font-semibold hover:underline" style="color: var(--pine-ink);">Open in Audiobookshelf</a>
+                  {#if copyAbsUrl}
+                    <a href={copyAbsUrl} target="_blank" rel="noopener noreferrer" class="touch-target px-2 text-xs font-semibold hover:underline" style="color: var(--pine-ink);">Open in Audiobookshelf</a>
                   {:else}
                     <button type="button" class="touch-target px-2" onclick={() => editCopy(copy)}>Edit</button>
                     <button type="button" onclick={() => deleteCopy(copy)} class="touch-target px-2 text-xs hover:underline" style="color: var(--danger);" aria-label="Remove {copy.format} copy">Remove</button>

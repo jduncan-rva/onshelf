@@ -1,6 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { changedGenres, formatBookCount, formatHours, formatISBN, formatRating, parseCommaList, roundHours, verdictTone, monthShortLabel, clothPaletteForTitle } from './format.mjs';
+import {
+  audiobookLinkUrl,
+  changedGenres,
+  classifyOwnedFormats,
+  clothPaletteForTitle,
+  formatBookCount,
+  formatHours,
+  formatISBN,
+  formatOfflineOwnership,
+  formatRating,
+  hasOwnedAudiobook,
+  monthShortLabel,
+  ownedFormatsLabel,
+  parseCommaList,
+  roundHours,
+  safeExternalUrl,
+  verdictActionHint,
+  verdictTone
+} from './format.mjs';
 
 test('roundHours converts seconds to one-decimal hours', () => {
   assert.equal(roundHours(0), 0);
@@ -66,4 +84,70 @@ test('verdictTone maps ownership verdicts cleanly', () => {
 test('monthShortLabel and clothPaletteForTitle are deterministic', () => {
   assert.equal(monthShortLabel('2026-05'), 'May');
   assert.deepEqual(clothPaletteForTitle('Dune'), clothPaletteForTitle('Dune'));
+});
+
+test('safeExternalUrl allows only http and https URLs', () => {
+  assert.equal(safeExternalUrl('https://abs.example/item/li_1'), 'https://abs.example/item/li_1');
+  assert.equal(safeExternalUrl('  http://abs.local:13378/item/abc  '), 'http://abs.local:13378/item/abc');
+  assert.equal(safeExternalUrl('javascript:alert(1)'), '');
+  assert.equal(safeExternalUrl('data:text/html,<script>'), '');
+  assert.equal(safeExternalUrl('ftp://example.com/book'), '');
+  assert.equal(safeExternalUrl('/item/li_1'), '');
+  assert.equal(safeExternalUrl('   '), '');
+  assert.equal(safeExternalUrl(null), '');
+});
+
+test('ownership format helpers classify, label, and gate Audiobookshelf links', () => {
+  assert.deepEqual(classifyOwnedFormats(['hardcover', 'audiobook']), {
+    physical: true,
+    audio: true,
+    ebook: false,
+    other: false
+  });
+  assert.equal(hasOwnedAudiobook(['audiobook']), true);
+  assert.equal(hasOwnedAudiobook(['hardcover', 'ebook']), false);
+  assert.equal(hasOwnedAudiobook(undefined), false);
+
+  assert.equal(
+    audiobookLinkUrl({ owned_formats: ['audiobook'], audiobookshelf_url: 'https://abs.example/item/1' }),
+    'https://abs.example/item/1'
+  );
+  assert.equal(
+    audiobookLinkUrl({ owned_formats: ['hardcover'], audiobookshelf_url: 'https://abs.example/item/1' }),
+    ''
+  );
+  assert.equal(
+    audiobookLinkUrl({ owned_formats: ['audiobook'], audiobookshelf_url: 'javascript:alert(1)' }),
+    ''
+  );
+
+  assert.equal(ownedFormatsLabel([]), 'Owned');
+  assert.equal(ownedFormatsLabel(['audiobook']), 'Owned (audiobook only)');
+  assert.equal(ownedFormatsLabel(['hardcover']), 'Owned (print)');
+  assert.equal(ownedFormatsLabel(['paperback', 'audiobook']), 'Owned (print + audiobook)');
+  assert.equal(ownedFormatsLabel(['audiobook', 'ebook', 'hardcover']), 'Owned (print, audiobook + ebook)');
+  assert.equal(ownedFormatsLabel(['audiobook', 'cassette']), 'Owned (audiobook + other)');
+
+  assert.equal(formatOfflineOwnership({ owned_copies: 0, owned_formats: [] }), 'No household copy');
+  assert.equal(formatOfflineOwnership({ owned_copies: 1 }), 'Household owns 1 copy');
+  assert.equal(formatOfflineOwnership({ owned_copies: 1, owned_formats: ['audiobook'] }), 'Household owns 1 copy (audiobook only)');
+  assert.equal(formatOfflineOwnership({ owned_copies: 2, owned_formats: ['hardcover', 'audiobook'] }), 'Household owns 2 copies (print + audiobook)');
+});
+
+test('verdictActionHint distinguishes physical, audiobook, ebook, mixed, and unknown formats', () => {
+  assert.match(verdictActionHint('owned_unread', ['audiobook']), /audiobook/i);
+  assert.doesNotMatch(verdictActionHint('owned_unread', ['audiobook']), /on your shelf/i);
+  assert.match(verdictActionHint('owned_unread', ['ebook']), /ebook/i);
+  assert.match(verdictActionHint('owned_unread', ['audiobook', 'ebook']), /digitally/i);
+  assert.match(verdictActionHint('owned_unread', ['hardcover']), /on your shelf/i);
+  assert.match(verdictActionHint('owned_unread', ['hardcover', 'audiobook']), /on your shelf/i);
+  assert.doesNotMatch(verdictActionHint('owned_unread', []), /on your shelf/i);
+
+  assert.match(verdictActionHint('owned_reading', ['audiobook']), /audiobook/i);
+  assert.match(verdictActionHint('owned_read', ['audiobook']), /audiobook/i);
+  assert.match(verdictActionHint('owned_read', ['ebook']), /ebook/i);
+  assert.match(verdictActionHint('owned_read', ['hardcover']), /owned and read/i);
+  assert.doesNotMatch(verdictActionHint('not_owned_read'), /physical copy/i);
+  assert.match(verdictActionHint('not_owned_tbr'), /TBR/i);
+  assert.match(verdictActionHint('not_in_library'), /Not in your library/i);
 });

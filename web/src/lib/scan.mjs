@@ -398,6 +398,19 @@ export function buildCallerReadSummary(work) {
   return items;
 }
 
+function mergeOwnedFormats(prevFormats, copies) {
+  const seen = new Set();
+  if (Array.isArray(prevFormats)) {
+    for (const f of prevFormats) {
+      if (typeof f === 'string' && f !== '') seen.add(f);
+    }
+  }
+  for (const c of copies) {
+    if (typeof c?.format === 'string' && c.format !== '') seen.add(c.format);
+  }
+  return [...seen].sort();
+}
+
 /**
  * Reconciles a CheckResult with a single committed REST write response so partial
  * successes and refresh failures never leave a stale unowned verdict on screen.
@@ -429,11 +442,13 @@ export function applyCommittedMutation(result, { method, path, response } = {}) 
       : prevTotal > 0
         ? prevTotal + (Number.isFinite(addedQty) && addedQty > 0 ? addedQty : 1)
         : copies.reduce((sum, c) => sum + (Number(c.quantity) > 0 ? Number(c.quantity) : 1), 0);
+    const ownedFormats = mergeOwnedFormats(result.work.owned_formats, copies);
     const work = {
       ...result.work,
       copies,
       owned_copies: ownedCopies,
-      owned: ownedCopies > 0
+      owned: ownedCopies > 0,
+      owned_formats: ownedFormats
     };
     return {
       ...result,

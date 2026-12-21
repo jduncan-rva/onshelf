@@ -25,10 +25,11 @@ test('buildWorksUrl sets explicit limit and offset and omits empty defaults', ()
   );
 });
 
-test('buildWorksUrl encodes all filters including tag, author_id, genre and offsets beyond 200', () => {
+test('buildWorksUrl encodes all filters including format, tag, author_id, genre and offsets beyond 200', () => {
   const url = buildWorksUrl({
     q: ' Dune ',
     filter: 'owned_unread',
+    format: 'audiobook',
     sort: 'rating',
     genre: 'Science Fiction',
     authorId: 'auth_9',
@@ -41,6 +42,7 @@ test('buildWorksUrl encodes all filters including tag, author_id, genre and offs
   assert.equal(parsed.pathname, '/api/v1/works');
   assert.equal(parsed.searchParams.get('q'), 'Dune');
   assert.equal(parsed.searchParams.get('filter'), 'owned_unread');
+  assert.equal(parsed.searchParams.get('format'), 'audiobook');
   assert.equal(parsed.searchParams.get('sort'), 'rating');
   assert.equal(parsed.searchParams.get('genre'), 'Science Fiction');
   assert.equal(parsed.searchParams.get('author_id'), 'auth_9');
@@ -48,6 +50,10 @@ test('buildWorksUrl encodes all filters including tag, author_id, genre and offs
   assert.equal(parsed.searchParams.get('tag'), 'comfort read');
   assert.equal(parsed.searchParams.get('limit'), '60');
   assert.equal(parsed.searchParams.get('offset'), '240');
+
+  assert.equal(new URL(buildWorksUrl({ format: 'all' }), 'https://onshelf.local').searchParams.has('format'), false);
+  assert.equal(new URL(buildWorksUrl({ format: 'invalid' }), 'https://onshelf.local').searchParams.has('format'), false);
+  assert.equal(new URL(buildWorksUrl({ format: 'physical' }), 'https://onshelf.local').searchParams.get('format'), 'physical');
 });
 
 test('buildWorksUrl forces sort=up_next for filtered Up Next and clamps limit/offset', () => {
@@ -107,8 +113,10 @@ test('resolveAuthorName finds author names from caller-scoped list', () => {
 
 test('hasActiveShelfFilters detects any active constraint', () => {
   assert.equal(hasActiveShelfFilters({}), false);
-  assert.equal(hasActiveShelfFilters({ q: '  ', filter: 'all', genre: '', author: '', tag: '' }), false);
+  assert.equal(hasActiveShelfFilters({ q: '  ', filter: 'all', format: 'all', genre: '', author: '', tag: '' }), false);
   assert.equal(hasActiveShelfFilters({ filter: 'tbr' }), true);
+  assert.equal(hasActiveShelfFilters({ format: 'physical' }), true);
+  assert.equal(hasActiveShelfFilters({ format: 'audiobook' }), true);
   assert.equal(hasActiveShelfFilters({ q: 'dune' }), true);
   assert.equal(hasActiveShelfFilters({ genre: 'Fantasy' }), true);
   assert.equal(hasActiveShelfFilters({ author: 'auth_1' }), true);

@@ -4,6 +4,7 @@ import {
   DEFAULT_SHELF_FILTERS,
   PRIMARY_NAV_ITEMS,
   SHELF_FILTERS,
+  SHELF_FORMAT_FILTERS,
   SHELF_SORTS,
   defaultRoute,
   enforceRouteAccess,
@@ -82,13 +83,14 @@ test('parseRoute and formatRoute round-trip all settings sections and enforce ad
 test('shelf filters parse, normalize, omit defaults, and round-trip', () => {
   const parsed = parseRoute({
     pathname: '/shelf',
-    search: '?q=Dune&filter=tbr&sort=title&genre=Sci-Fi&author=auth_7&tag=comfort+read&series=ser_1'
+    search: '?q=Dune&filter=tbr&format=audiobook&sort=title&genre=Sci-Fi&author=auth_7&tag=comfort+read&series=ser_1'
   });
   assert.deepEqual(parsed, {
     view: 'shelf',
     filters: {
       q: 'Dune',
       filter: 'tbr',
+      format: 'audiobook',
       sort: 'title',
       genre: 'Sci-Fi',
       author: 'auth_7',
@@ -98,18 +100,30 @@ test('shelf filters parse, normalize, omit defaults, and round-trip', () => {
     book: null
   });
   const href = formatRoute(parsed);
-  assert.equal(href, '/shelf?q=Dune&filter=tbr&sort=title&genre=Sci-Fi&author=auth_7&tag=comfort+read&series=ser_1');
+  assert.equal(href, '/shelf?q=Dune&filter=tbr&format=audiobook&sort=title&genre=Sci-Fi&author=auth_7&tag=comfort+read&series=ser_1');
   assert.deepEqual(fromHref(href), parsed);
 
-  // Every valid filter and sort enum survives round-trip.
+  // Every valid filter, format filter, and sort enum survives round-trip.
   for (const f of SHELF_FILTERS) {
     const r = fromHref(formatRoute({ view: 'shelf', filters: { ...DEFAULT_SHELF_FILTERS, filter: f }, book: null }));
     assert.equal(r.filters.filter, f);
+  }
+  for (const fmt of SHELF_FORMAT_FILTERS) {
+    const formatted = formatRoute({ view: 'shelf', filters: { ...DEFAULT_SHELF_FILTERS, format: fmt }, book: null });
+    assert.equal(formatted, fmt === 'all' ? '/shelf' : `/shelf?format=${fmt}`);
+    assert.equal(fromHref(formatted).filters.format, fmt);
   }
   for (const s of SHELF_SORTS) {
     const r = fromHref(formatRoute({ view: 'shelf', filters: { ...DEFAULT_SHELF_FILTERS, sort: s }, book: null }));
     assert.equal(r.filters.sort, s);
   }
+
+  // Case-insensitive format normalization and omission of default 'all'.
+  assert.equal(parseRoute({ pathname: '/shelf', search: '?format=PHYSICAL' }).filters.format, 'physical');
+  assert.equal(parseRoute({ pathname: '/shelf', search: '?format=all' }).filters.format, 'all');
+  assert.equal(formatRoute(parseRoute({ pathname: '/shelf', search: '?format=all' })), '/shelf');
+  assert.equal(parseRoute({ pathname: '/shelf', search: '?format=bogus' }).filters.format, 'all');
+  assert.equal(parseRoute({ pathname: '/stats', search: '?format=audiobook' }).filters.format, 'all');
 
   // Default values are omitted from formatted URLs.
   assert.equal(

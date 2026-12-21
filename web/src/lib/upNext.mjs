@@ -36,9 +36,11 @@ export function formatReorderAnnouncement(title, position, total) {
 }
 
 /** Reordering is only valid on the full, unfiltered queue. */
-export function canReorderUpNext({ filter, query = '', authorId = '', genre = '', tag = '', seriesId = '' }) {
+export function canReorderUpNext({ filter, format = 'all', query = '', authorId = '', genre = '', tag = '', seriesId = '' }) {
+  const normalizedFormat = String(format ?? '').trim().toLowerCase();
   return (
     filter === 'up_next' &&
+    (!normalizedFormat || normalizedFormat === 'all') &&
     !String(query ?? '').trim() &&
     !String(authorId ?? '').trim() &&
     !String(seriesId ?? '').trim() &&

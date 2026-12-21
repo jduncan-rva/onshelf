@@ -42,6 +42,8 @@ export interface WorkSummary {
   series: SeriesRef[];
   owned_copies: number;
   owned: boolean;
+  owned_formats: string[];
+  audiobookshelf_url?: string;
   user_status: 'none' | 'tbr' | 'reading' | 'read' | 'dnf';
   user_rating?: number;
   tags: string[];
@@ -296,6 +298,9 @@ export interface OfflineWork {
   authors: AuthorRef[];
   series: SeriesRef[];
   owned_copies: number;
+  // Optional on pre-upgrade cached snapshots; always emitted by current servers.
+  owned_formats?: string[];
+  audiobookshelf_url?: string;
   user_status: 'none' | 'tbr' | 'reading' | 'read' | 'dnf';
   isbn10s: string[];
   isbn13s: string[];

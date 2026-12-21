@@ -1,7 +1,7 @@
 /**
  * Shared pure helpers for BookDetailDrawer, QuarterStarPicker, ScanView, and AddBookModal.
  */
-import { parseCommaList } from './format.mjs';
+import { ownedFormatsLabel, parseCommaList } from './format.mjs';
 
 const ALLOWED_RUN_STATUSES = new Set(['reading', 'finished', 'dnf']);
 
@@ -294,28 +294,30 @@ export function buildCreateWorkPayload(form, candidate = null) {
   return payload;
 }
 
-/**
- * Mirrors Go Store.computeVerdict in internal/library/queries.go.
- */
-export function computeWorkVerdict(work) {
-  if (!work) {
-    return { verdict: 'not_in_library', headline: 'Not in your library' };
+function ownedFormatsFromWork(work) {
+  if (Array.isArray(work?.owned_formats)) return work.owned_formats;
+  if (Array.isArray(work?.copies)) {
+    return work.copies.map((c) => c?.format).filter((f) => typeof f === 'string' && f !== '');
   }
-  const status = work.user_book?.status ?? work.user_status ?? 'none';
-  if (work.owned) {
-    switch (status) {
-      case 'reading':
-        return { verdict: 'owned_reading', headline: 'Owned · Currently reading' };
-      case 'read':
-        return { verdict: 'owned_read', headline: 'Owned · Already read' };
-      case 'dnf':
-        return { verdict: 'owned_unread', headline: 'Owned · Marked DNF' };
-      case 'tbr':
-        return { verdict: 'owned_unread', headline: 'Owned · Unread (on your TBR)' };
-      default:
-        return { verdict: 'owned_unread', headline: 'Owned · Unread' };
-    }
+  return [];
+}
+
+function ownedVerdict(label, status) {
+  switch (status) {
+    case 'reading':
+      return { verdict: 'owned_reading', headline: `${label} · Currently reading` };
+    case 'read':
+      return { verdict: 'owned_read', headline: `${label} · Already read` };
+    case 'dnf':
+      return { verdict: 'owned_unread', headline: `${label} · Marked DNF` };
+    case 'tbr':
+      return { verdict: 'owned_unread', headline: `${label} · Unread (on your TBR)` };
+    default:
+      return { verdict: 'owned_unread', headline: `${label} · Unread` };
   }
+}
+
+function unownedVerdict(status) {
   switch (status) {
     case 'tbr':
       return { verdict: 'not_owned_tbr', headline: 'Not owned · On your TBR' };
@@ -328,4 +330,18 @@ export function computeWorkVerdict(work) {
     default:
       return { verdict: 'not_in_library', headline: 'Not owned · Not on your shelf' };
   }
+}
+
+/**
+ * Mirrors Go verdictForOwnership in internal/library/ownership.go.
+ */
+export function computeWorkVerdict(work) {
+  if (!work) {
+    return { verdict: 'not_in_library', headline: 'Not in your library' };
+  }
+  const status = work.user_book?.status ?? work.user_status ?? 'none';
+  if (work.owned) {
+    return ownedVerdict(ownedFormatsLabel(ownedFormatsFromWork(work)), status);
+  }
+  return unownedVerdict(status);
 }

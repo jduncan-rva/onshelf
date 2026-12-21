@@ -371,4 +371,33 @@ test('executeWriteRequests reconciles partial failure, refresh-safe state, and c
   });
   assert.equal(deduped.work.copies.length, 1);
   assert.equal(deduped.work.owned_copies, 1);
+  assert.deepEqual(deduped.work.owned_formats, ['hardcover']);
+  assert.equal(deduped.headline, 'Owned (print) · Unread (on your TBR)');
+
+  // Adding a physical copy to an audiobook-only work updates owned_formats and preserves audiobookshelf_url
+  const audioOnly = {
+    query: '9780441172719',
+    verdict: 'owned_unread',
+    headline: 'Owned (audiobook only) · Unread',
+    work: {
+      id: 'w2',
+      title: 'Dune',
+      owned: true,
+      owned_copies: 1,
+      owned_formats: ['audiobook'],
+      audiobookshelf_url: 'https://abs.example/item/li_1',
+      copies: [{ id: 'c_abs', format: 'audiobook', quantity: 1, audiobookshelf_url: 'https://abs.example/item/li_1' }],
+      user_status: 'none',
+      user_book: { status: 'none' }
+    }
+  };
+  const withPrint = applyCommittedMutation(audioOnly, {
+    method: 'POST',
+    path: '/api/v1/works/w2/copies',
+    response: { id: 'c_print', work_id: 'w2', format: 'paperback', quantity: 1 }
+  });
+  assert.deepEqual(withPrint.work.owned_formats, ['audiobook', 'paperback']);
+  assert.equal(withPrint.work.owned_copies, 2);
+  assert.equal(withPrint.work.audiobookshelf_url, 'https://abs.example/item/li_1');
+  assert.equal(withPrint.headline, 'Owned (print + audiobook) · Unread');
 });
