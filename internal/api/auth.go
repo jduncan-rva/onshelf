@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 )
@@ -100,7 +101,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var keepSessionToken string
-	if r.Header.Get("Authorization") == "" {
+	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
 		if cookie, err := r.Cookie(auth.SessionCookieName); err == nil {
 			keepSessionToken = cookie.Value
 		}

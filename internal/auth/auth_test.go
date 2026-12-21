@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/db"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestSetupAuthSessionsAndAPIKeys(t *testing.T) {
@@ -296,5 +297,40 @@ func TestChangePassword(t *testing.T) {
 	}
 	if err := store.SetPassword(ctx, "missing", "new password"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("reset missing: %v", err)
+	}
+}
+
+// Exercise the race at the comparison boundary without relying on bcrypt timing.
+func TestChangePasswordConcurrentReset(t *testing.T) {
+	t.Parallel()
+	store, conn, admin, _ := newSSOHousehold(t)
+	ctx := context.Background()
+	var newerSession string
+	store.comparePassword = func(hash, password []byte) error {
+		if got := conn.Stats().InUse; got != 0 {
+			t.Fatalf("connections held during password comparison: %d", got)
+		}
+		// A reset can commit after the old hash was read and before it is verified.
+		if err := store.SetPassword(ctx, admin.ID, "reset password"); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		newerSession, _, err = store.CreateSession(ctx, admin.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bcrypt.CompareHashAndPassword(hash, password)
+	}
+	if err := store.ChangePassword(ctx, admin.ID, "password123", "stale password", ""); !errors.Is(err, ErrPasswordChanged) {
+		t.Fatalf("concurrent reset: got %v, want %v", err, ErrPasswordChanged)
+	}
+	if _, err := store.AuthenticatePassword(ctx, admin.Email, "reset password"); err != nil {
+		t.Fatalf("newer password lost: %v", err)
+	}
+	if _, err := store.AuthenticateSession(ctx, newerSession); err != nil {
+		t.Fatalf("newer session revoked by failed change: %v", err)
+	}
+	if err := store.ChangePassword(ctx, "missing", "password123", "stale password", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("change missing: got %v, want %v", err, ErrNotFound)
 	}
 }
