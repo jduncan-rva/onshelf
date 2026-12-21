@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 func (s *Store) GetCoverPath(ctx context.Context, workID string) (string, error) {
@@ -18,18 +19,41 @@ func (s *Store) GetCoverPath(ctx context.Context, workID string) (string, error)
 	if err != nil {
 		return "", fmt.Errorf("query cover for work %s: %w", workID, err)
 	}
-	if file == "" {
+	clean := filepath.Base(file)
+	if file == "" || clean == "." || clean == ".." || clean == string(filepath.Separator) {
 		return "", ErrNotFound
 	}
-	clean := filepath.Base(file)
-	full := filepath.Join(s.coversDir, clean)
-	if _, err := os.Stat(full); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+	full, err := resolveCoverPath(s.coversDir, clean)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 			return "", ErrNotFound
 		}
 		return "", fmt.Errorf("stat cover for work %s: %w", workID, err)
 	}
 	return full, nil
+}
+
+func resolveCoverPath(coversDir, clean string) (string, error) {
+	rootReal, err := filepath.EvalSymlinks(coversDir)
+	if err != nil {
+		return "", err
+	}
+	targetReal, err := filepath.EvalSymlinks(filepath.Join(coversDir, clean))
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(rootReal, targetReal)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", ErrNotFound
+	}
+	info, err := os.Stat(targetReal)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", ErrNotFound
+	}
+	return targetReal, nil
 }
 
 // PendingWork holds the minimal work snapshot needed by the metadata enricher.
@@ -142,6 +166,14 @@ func (s *Store) ApplyEnrichment(ctx context.Context, pending PendingWork, cand *
 		return err
 	}
 	if n == 0 {
+		var exists int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM works WHERE id = ?`, workID).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("check enrichment target %s: %w", workID, err)
+		}
 		return nil
 	}
 	if cand == nil && coverFile == "" {
