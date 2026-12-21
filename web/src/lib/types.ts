@@ -85,6 +85,8 @@ export interface Copy {
   notes: string;
   acquired_at: string;
   source: string;
+  // Server-generated, read-only link for household copies managed by Audiobookshelf.
+  audiobookshelf_url?: string;
 }
 
 export interface UserBook {

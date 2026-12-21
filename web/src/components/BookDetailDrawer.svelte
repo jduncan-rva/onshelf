@@ -467,7 +467,7 @@
         <!-- Household physical copies -->
         <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
           <div class="mb-2.5 flex items-center justify-between">
-            <h3 class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Household physical copies</h3>
+            <h3 class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Household copies</h3>
             <button type="button" onclick={() => { if (showAddCopy) showAddCopy = false; else editCopy(null); }} class="touch-target px-2 text-xs font-semibold" style="color: var(--pine-ink);">
               {showAddCopy ? 'Cancel' : '+ Add copy'}
             </button>
@@ -495,9 +495,14 @@
                     {#if copy.lent_to}<span class="ml-1 rounded px-1.5 py-0.5" style="background-color: var(--brass-soft); color: var(--brass-ink);">Lent to {copy.lent_to}</span>{/if}
                   {#if copy.notes}<p class="font-serif-editorial">{copy.notes}</p>{/if}
                     {#if copy.acquired_at}<p class="font-mono-meta tabular-nums">Acquired {copy.acquired_at}</p>{/if}
+                    {#if copy.audiobookshelf_url}<p class="text-xs" style="color: var(--ink-faint);">Managed by Audiobookshelf</p>{/if}
                   </div>
-                  <button type="button" class="touch-target px-2" onclick={() => editCopy(copy)}>Edit</button>
-                  <button type="button" onclick={() => deleteCopy(copy)} class="touch-target px-2 text-xs hover:underline" style="color: var(--danger);" aria-label="Remove {copy.format} copy">Remove</button>
+                  {#if copy.audiobookshelf_url}
+                    <a href={copy.audiobookshelf_url} target="_blank" rel="noopener noreferrer" class="touch-target px-2 text-xs font-semibold hover:underline" style="color: var(--pine-ink);">Open in Audiobookshelf</a>
+                  {:else}
+                    <button type="button" class="touch-target px-2" onclick={() => editCopy(copy)}>Edit</button>
+                    <button type="button" onclick={() => deleteCopy(copy)} class="touch-target px-2 text-xs hover:underline" style="color: var(--danger);" aria-label="Remove {copy.format} copy">Remove</button>
+                  {/if}
                 </li>
               {/each}
             </ul>
