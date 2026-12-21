@@ -144,7 +144,7 @@ func (s *Store) ApplyEnrichment(ctx context.Context, pending PendingWork, cand *
 	if n == 0 {
 		return nil
 	}
-	if enrichErr != "" && cand == nil && coverFile == "" {
+	if cand == nil && coverFile == "" {
 		return tx.Commit()
 	}
 
