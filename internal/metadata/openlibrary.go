@@ -1,0 +1,187 @@
+package metadata
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/jduncan-rva/onshelf/internal/library"
+)
+
+type olEdition struct {
+	Title         string   `json:"title"`
+	NumberOfPages int      `json:"number_of_pages"`
+	Publishers    []string `json:"publishers"`
+	PublishDate   string   `json:"publish_date"`
+	PhysicalFmt   string   `json:"physical_format"`
+	Covers        []int    `json:"covers"`
+	Works         []struct {
+		Key string `json:"key"`
+	} `json:"works"`
+	Authors []struct {
+		Key string `json:"key"`
+	} `json:"authors"`
+}
+
+type olWork struct {
+	Title       string   `json:"title"`
+	Description any      `json:"description"`
+	Covers      []int    `json:"covers"`
+	Subjects    []string `json:"subjects"`
+	Authors     []struct {
+		Author struct {
+			Key string `json:"key"`
+		} `json:"author"`
+	} `json:"authors"`
+}
+
+func olCoverURL(id int) string {
+	return fmt.Sprintf("https://covers.openlibrary.org/b/id/%d-L.jpg?default=false", id)
+}
+
+func (r *Resolver) Search(ctx context.Context, query string) ([]library.CandidateBook, error) {
+	if r.cfg.Disabled || strings.TrimSpace(query) == "" {
+		return []library.CandidateBook{}, nil
+	}
+	target := strings.TrimRight(r.cfg.OpenLibraryBase, "/") + "/search.json?q=" + url.QueryEscape(strings.TrimSpace(query)) + "&limit=8"
+	var payload struct {
+		Docs []struct {
+			Key              string   `json:"key"`
+			Title            string   `json:"title"`
+			AuthorName       []string `json:"author_name"`
+			FirstPublishYear int      `json:"first_publish_year"`
+			ISBN             []string `json:"isbn"`
+			NumberPages      int      `json:"number_of_pages_median"`
+			CoverI           int      `json:"cover_i"`
+		} `json:"docs"`
+	}
+	if err := r.fetchJSON(ctx, http.MethodGet, target, nil, nil, &payload); err != nil {
+		return nil, err
+	}
+	out := make([]library.CandidateBook, 0, len(payload.Docs))
+	for _, d := range payload.Docs {
+		var i10, i13 string
+		for _, raw := range d.ISBN {
+			if a, b, ok := library.NormalizeISBN(raw); ok {
+				i10, i13 = a, b
+				break
+			}
+		}
+		cb := library.CandidateBook{
+			Title:              d.Title,
+			Authors:            d.AuthorName,
+			OpenLibraryWorkKey: d.Key,
+			ISBN10:             i10,
+			ISBN13:             i13,
+			Source:             "openlibrary",
+		}
+		if d.FirstPublishYear > 0 {
+			y := d.FirstPublishYear
+			cb.FirstPublishedYear = &y
+		}
+		if d.NumberPages > 0 {
+			p := d.NumberPages
+			cb.PageCount = &p
+		}
+		if d.CoverI > 0 {
+			cb.CoverURL = olCoverURL(d.CoverI)
+		}
+		out = append(out, cb)
+	}
+	return out, nil
+}
+
+// lookupOpenLibraryISBN runs the stages: edition (fatal) -> work (optional) -> authors (optional) -> ISBN cover fallback.
+func (r *Resolver) lookupOpenLibraryISBN(ctx context.Context, isbn, i10, i13 string) (*library.CandidateBook, error) {
+	base := strings.TrimRight(r.cfg.OpenLibraryBase, "/")
+	var ed olEdition
+	if err := r.fetchJSON(ctx, http.MethodGet, base+"/isbn/"+url.PathEscape(isbn)+".json", nil, nil, &ed); err != nil {
+		return nil, err
+	}
+	cand := candidateFromOLEdition(&ed, i10, i13)
+	authorKeys := make([]string, 0)
+	for _, a := range ed.Authors {
+		if a.Key != "" {
+			authorKeys = append(authorKeys, a.Key)
+		}
+	}
+	if len(ed.Works) > 0 && ed.Works[0].Key != "" {
+		cand.OpenLibraryWorkKey = ed.Works[0].Key
+		var work olWork
+		if err := r.fetchJSON(ctx, http.MethodGet, base+cand.OpenLibraryWorkKey+".json", nil, nil, &work); err == nil {
+			authorKeys = mergeOLWork(cand, &work, authorKeys)
+		}
+	}
+	for _, ak := range authorKeys {
+		var author struct {
+			Name string `json:"name"`
+		}
+		if err := r.fetchJSON(ctx, http.MethodGet, base+ak+".json", nil, nil, &author); err == nil && author.Name != "" {
+			cand.Authors = append(cand.Authors, author.Name)
+		}
+	}
+	if cand.CoverURL == "" && i13 != "" {
+		cand.CoverURL = fmt.Sprintf("https://covers.openlibrary.org/b/isbn/%s-L.jpg?default=false", i13)
+	}
+	return cand, nil
+}
+
+func candidateFromOLEdition(ed *olEdition, i10, i13 string) *library.CandidateBook {
+	cand := &library.CandidateBook{
+		Title:   ed.Title,
+		ISBN10:  i10,
+		ISBN13:  i13,
+		Format:  library.NormalizeFormat(ed.PhysicalFmt),
+		Source:  "openlibrary",
+		Authors: []string{},
+	}
+	if ed.NumberOfPages > 0 {
+		p := ed.NumberOfPages
+		cand.PageCount = &p
+	}
+	if len(ed.Publishers) > 0 {
+		cand.Publisher = ed.Publishers[0]
+	}
+	if y := extractYear(ed.PublishDate); y > 0 {
+		cand.FirstPublishedYear = &y
+	}
+	if len(ed.Covers) > 0 && ed.Covers[0] > 0 {
+		cand.CoverURL = olCoverURL(ed.Covers[0])
+	}
+	return cand
+}
+
+// mergeOLWork fills gaps in cand from work (edition title/cover win) and returns the author keys to resolve.
+func mergeOLWork(cand *library.CandidateBook, work *olWork, authorKeys []string) []string {
+	if cand.Title == "" {
+		cand.Title = work.Title
+	}
+	cand.Description = extractOLDescription(work.Description)
+	cand.Genres = cleanSubjects(work.Subjects)
+	if cand.CoverURL == "" && len(work.Covers) > 0 && work.Covers[0] > 0 {
+		cand.CoverURL = olCoverURL(work.Covers[0])
+	}
+	if len(authorKeys) > 0 {
+		return authorKeys
+	}
+	for _, wa := range work.Authors {
+		if wa.Author.Key != "" {
+			authorKeys = append(authorKeys, wa.Author.Key)
+		}
+	}
+	return authorKeys
+}
+
+func extractOLDescription(v any) string {
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x)
+	case map[string]any:
+		if s, ok := x["value"].(string); ok {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}

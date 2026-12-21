@@ -1,17 +1,13 @@
 package metadata
 
 import (
-	"encoding/json"
 	"strings"
 	"unicode"
 
 	"github.com/jduncan-rva/onshelf/internal/library"
 )
 
-const (
-	maxSubjectWords    = 4
-	maxHardcoverGenres = 5
-)
+const maxSubjectWords = 4
 
 var noiseSubjects = map[string]bool{
 	"accessible book":           true,
@@ -111,55 +107,4 @@ func cleanGoogleCategories(raw []string) []string {
 		}
 	}
 	return cleanSubjects(parts)
-}
-
-func extractHardcoverGenres(raw json.RawMessage) []string {
-	if len(raw) == 0 {
-		return nil
-	}
-	var grouped map[string][]struct {
-		Tag string `json:"tag"`
-	}
-	if err := json.Unmarshal(raw, &grouped); err != nil {
-		return nil
-	}
-	items := grouped["Genre"]
-	if len(items) == 0 {
-		return nil
-	}
-	tags := make([]string, 0, min(len(items), maxHardcoverGenres))
-	for _, item := range items {
-		t := strings.TrimSpace(item.Tag)
-		if t == "" {
-			continue
-		}
-		tags = append(tags, t)
-		if len(tags) >= maxHardcoverGenres {
-			break
-		}
-	}
-	return cleanSubjects(tags)
-}
-
-func mergeHardcover(cand, hc *library.CandidateBook) *library.CandidateBook {
-	if cand == nil {
-		return hc
-	}
-	if cand.SeriesName == "" && hc.SeriesName != "" {
-		cand.SeriesName = hc.SeriesName
-		cand.SeriesPosition = hc.SeriesPosition
-	}
-	if cand.HardcoverBookID == nil && hc.HardcoverBookID != nil {
-		cand.HardcoverBookID = hc.HardcoverBookID
-	}
-	if cand.CoverURL == "" && hc.CoverURL != "" {
-		cand.CoverURL = hc.CoverURL
-	}
-	if cand.Description == "" && hc.Description != "" {
-		cand.Description = hc.Description
-	}
-	if len(hc.Genres) > 0 {
-		cand.Genres = hc.Genres
-	}
-	return cand
 }
