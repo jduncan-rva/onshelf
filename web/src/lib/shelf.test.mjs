@@ -6,6 +6,7 @@ import {
   SHELF_PAGE_SIZE,
   buildWorksUrl,
   createDebouncer,
+  defaultSortLabel,
   describeShelfFilters,
   fetchAllWorksPages,
   formatShelfCount,
@@ -17,15 +18,29 @@ import {
 } from './shelf.mjs';
 import { createLatestRequest, runLatest } from './stats.mjs';
 
-test('buildWorksUrl sets explicit limit and offset and omits empty defaults', () => {
+test('buildWorksUrl sets explicit limit and offset and omits empty defaults including automatic sort', () => {
   assert.equal(
     buildWorksUrl(),
-    `/api/v1/works?sort=updated&limit=${SHELF_PAGE_SIZE}&offset=0`
+    `/api/v1/works?limit=${SHELF_PAGE_SIZE}&offset=0`
+  );
+  assert.equal(
+    buildWorksUrl({ q: 'Dune' }),
+    `/api/v1/works?q=Dune&limit=${SHELF_PAGE_SIZE}&offset=0`
+  );
+  assert.equal(
+    buildWorksUrl({ q: 'Dune', sort: 'updated' }),
+    `/api/v1/works?q=Dune&sort=updated&limit=${SHELF_PAGE_SIZE}&offset=0`
   );
   assert.equal(
     buildWorksUrl({ q: '   ', filter: 'all', sort: 'title', genre: ' ', authorId: '', tag: '  ' }),
     `/api/v1/works?sort=title&limit=${SHELF_PAGE_SIZE}&offset=0`
   );
+});
+
+test('defaultSortLabel distinguishes search relevance from browsing recency', () => {
+  assert.equal(defaultSortLabel(''), 'Recently updated (default)');
+  assert.equal(defaultSortLabel('   '), 'Recently updated (default)');
+  assert.equal(defaultSortLabel('Dune'), 'Relevance (default)');
 });
 
 test('buildWorksUrl encodes all filters including format, tag, author_id, genre and offsets beyond 200', () => {
@@ -230,6 +245,16 @@ test('snapshotShelfFilters freezes committed filters and forces up_next sort', (
     describeShelfFilters({ filter: 'owned', sort: 'author' }),
     'Owned · Sort: Author (A–Z)'
   );
+  assert.equal(
+    describeShelfFilters({ q: 'dune', sort: '' }),
+    'All books · Search: “dune”'
+  );
+  assert.equal(
+    describeShelfFilters({ q: 'dune', sort: 'updated' }),
+    'All books · Search: “dune” · Sort: Recently updated'
+  );
+  assert.equal(snapshotShelfFilters({ q: 'dune' }).sort, '');
+  assert.equal(snapshotShelfFilters({ q: 'dune', sort: 'updated' }).sort, 'updated');
 });
 
 test('fetchAllWorksPages carries every filter across pages beyond 60 and API cap of 500', async () => {
@@ -304,11 +329,34 @@ test('fetchAllWorksPages also handles page sizes smaller than 60, Up Next sort, 
 
   const empty = await fetchAllWorksPages(
     { tag: 'none' },
-    async () => ({ works: [], total: 0 })
+    async (url) => {
+      assert.equal(new URL(url, 'https://onshelf.local').searchParams.has('sort'), false);
+      return { works: [], total: 0 };
+    }
   );
   assert.deepEqual(empty.works, []);
   assert.equal(empty.total, 0);
   assert.equal(empty.pagesFetched, 1);
+
+  const relevanceUrls = [];
+  await fetchAllWorksPages(
+    { q: 'dune', sort: '' },
+    async (url) => {
+      relevanceUrls.push(url);
+      return { works: [{ id: 'w1' }], total: 1 };
+    }
+  );
+  assert.equal(new URL(relevanceUrls[0], 'https://onshelf.local').searchParams.has('sort'), false);
+
+  const explicitUrls = [];
+  await fetchAllWorksPages(
+    { q: 'dune', sort: 'updated' },
+    async (url) => {
+      explicitUrls.push(url);
+      return { works: [{ id: 'w1' }], total: 1 };
+    }
+  );
+  assert.equal(new URL(explicitUrls[0], 'https://onshelf.local').searchParams.get('sort'), 'updated');
 });
 
 test('fetchAllWorksPages rejects loudly on partial failure, empty mid-stream page, total drift, bad payload, and abort', async () => {
