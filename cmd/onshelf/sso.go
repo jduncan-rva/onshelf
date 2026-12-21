@@ -13,7 +13,7 @@ var ssoEnvNames = []string{
 	"CLIENT_ID", "CLIENT_SECRET", "REDIRECT_URL",
 	"ISSUER_URL",
 	"AUTH_URL", "TOKEN_URL", "USERINFO_URL", "NAMESPACE",
-	"SCOPES", "LABEL",
+	"SCOPES", "LABEL", "AUTO_REDIRECT",
 	"ALLOW_EMAIL_LINKING", "ALLOW_PROVISIONING", "TRUST_ADMIN_ROLE",
 }
 
@@ -44,6 +44,7 @@ func ssoProviderFromEnv(getenv func(string) string) (*auth.SSOProvider, error) {
 		Label:        env["LABEL"],
 	}
 	for name, dst := range map[string]*bool{
+		"AUTO_REDIRECT":       &cfg.AutoRedirect,
 		"ALLOW_EMAIL_LINKING": &cfg.Policy.AllowEmailLinking,
 		"ALLOW_PROVISIONING":  &cfg.Policy.AllowProvisioning,
 		"TRUST_ADMIN_ROLE":    &cfg.Policy.TrustAdminRole,
