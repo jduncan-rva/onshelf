@@ -394,9 +394,14 @@ func (c ssoClaims) identity(namespace string) (SSOIdentity, error) {
 	if name == "" || len(name) > ssoMaxClaimLength {
 		return reject("missing or oversized name claim")
 	}
-	role := strings.ToLower(strings.TrimSpace(c.Role))
-	if role != "" && role != "admin" && role != "member" {
-		return reject("unrecognized role claim")
+	if len(c.Role) > ssoMaxClaimLength {
+		return reject("oversized role claim")
+	}
+	// Only an asserted admin is recognized; any other provider role (including
+	// none) is a member. Whether admin is honored is operator policy.
+	role := "member"
+	if strings.EqualFold(strings.TrimSpace(c.Role), "admin") {
+		role = "admin"
 	}
 	return SSOIdentity{Provider: namespace, Subject: c.Subject, Email: email, DisplayName: name, Role: role}, nil
 }

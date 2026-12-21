@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -99,6 +100,32 @@ func TestResolveSSOIdentityLinksExistingAccountOnce(t *testing.T) {
 	wantSSONotPermitted(t, store, "conflicting link", rival, ssoAllowAll)
 	if countRows(t, conn, "users") != 2 || countRows(t, conn, "sso_identities") != 1 {
 		t.Fatal("conflicting link changed users or identities")
+	}
+}
+
+// Provider roles flow through claim normalization into provisioning: only an
+// asserted admin with the trust opt-in becomes admin; everything else is member.
+func TestSSOProvisioningNormalizesProviderRoles(t *testing.T) {
+	t.Parallel()
+	store, _, _, _ := newSSOHousehold(t)
+	ctx := context.Background()
+	for i, claim := range []string{"Admin", "member", "", "family", "extended_family"} {
+		for _, trust := range []bool{false, true} {
+			sub := fmt.Sprintf("role-%d-%t", i, trust)
+			c := ssoClaims{Subject: sub, Email: sub + "@example.test", EmailVerified: true, Name: "R", Role: claim}
+			id, err := c.identity("idp")
+			if err != nil {
+				t.Fatalf("role %q: identity: %v", claim, err)
+			}
+			u, err := store.ResolveSSOIdentity(ctx, id, SSOPolicy{AllowProvisioning: true, TrustAdminRole: trust})
+			want := "member"
+			if trust && claim == "Admin" {
+				want = "admin"
+			}
+			if err != nil || u.Role != want {
+				t.Fatalf("role %q trust=%t: %+v %v, want %s", claim, trust, u, err, want)
+			}
+		}
 	}
 }
 
