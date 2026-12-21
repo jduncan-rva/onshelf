@@ -1,6 +1,12 @@
 package api
 
-import "net/http"
+import (
+	"errors"
+	"log"
+	"net/http"
+
+	"github.com/jduncan-rva/onshelf/internal/library"
+)
 
 func (s *Server) handleListAuthors(w http.ResponseWriter, r *http.Request) {
 	authors, err := s.cfg.Library.ListAuthors(r.Context(), currentUser(r).ID)
@@ -41,7 +47,12 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCover(w http.ResponseWriter, r *http.Request) {
 	full, err := s.cfg.Library.GetCoverPath(r.Context(), r.PathValue("work_id"))
 	if err != nil {
-		http.NotFound(w, r)
+		if errors.Is(err, library.ErrNotFound) {
+			http.NotFound(w, r)
+		} else {
+			log.Printf("cover: %v", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		}
 		return
 	}
 	w.Header().Set("Cache-Control", "public, max-age=86400")

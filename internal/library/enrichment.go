@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -11,16 +12,22 @@ import (
 func (s *Store) GetCoverPath(ctx context.Context, workID string) (string, error) {
 	var file string
 	err := s.db.QueryRowContext(ctx, `SELECT cover_path FROM works WHERE id = ?`, workID).Scan(&file)
-	if errors.Is(err, sql.ErrNoRows) || file == "" {
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("query cover for work %s: %w", workID, err)
+	}
+	if file == "" {
+		return "", ErrNotFound
 	}
 	clean := filepath.Base(file)
 	full := filepath.Join(s.coversDir, clean)
 	if _, err := os.Stat(full); err != nil {
-		return "", ErrNotFound
+		if errors.Is(err, os.ErrNotExist) {
+			return "", ErrNotFound
+		}
+		return "", fmt.Errorf("stat cover for work %s: %w", workID, err)
 	}
 	return full, nil
 }
@@ -28,6 +35,7 @@ func (s *Store) GetCoverPath(ctx context.Context, workID string) (string, error)
 // PendingWork holds the minimal work snapshot needed by the metadata enricher.
 type PendingWork struct {
 	ID                 string
+	Generation         int64
 	Title              string
 	PrimaryAuthor      string
 	ISBN13             string
@@ -42,50 +50,67 @@ func (s *Store) ListPendingEnrichment(ctx context.Context, limit int) ([]Pending
 	if limit <= 0 {
 		limit = 20
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT w.id, w.title, w.openlibrary_work_key, w.cover_path, w.cover_source_url, w.metadata_overrides_json
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin pending enrichment snapshot: %w", err)
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `
+		SELECT w.id, w.enrichment_generation, w.title, w.openlibrary_work_key, w.cover_path, w.cover_source_url, w.metadata_overrides_json
 		FROM works w
 		WHERE w.enrichment_status = 'pending'
 		ORDER BY w.updated_at ASC
 		LIMIT ?
 	`, limit)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list pending enrichment: %w", err)
 	}
 	defer rows.Close()
 	var out []PendingWork
 	for rows.Next() {
 		var p PendingWork
 		var coverPath, overridesJSON string
-		if err := rows.Scan(&p.ID, &p.Title, &p.OpenLibraryWorkKey, &coverPath, &p.CoverSourceURL, &overridesJSON); err != nil {
-			return nil, err
+		if err := rows.Scan(&p.ID, &p.Generation, &p.Title, &p.OpenLibraryWorkKey, &coverPath, &p.CoverSourceURL, &overridesJSON); err != nil {
+			return nil, fmt.Errorf("list pending enrichment: %w", err)
 		}
 		p.HasCover = coverPath != ""
 		p.Overrides = decodeStringSlice(overridesJSON)
 		out = append(out, p)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list pending enrichment: %w", err)
 	}
 	for i := range out {
-		_ = s.db.QueryRowContext(ctx, `
+		err := tx.QueryRowContext(ctx, `
 			SELECT a.name FROM work_authors wa JOIN authors a ON a.id = wa.author_id
 			WHERE wa.work_id = ? ORDER BY wa.position ASC LIMIT 1
 		`, out[i].ID).Scan(&out[i].PrimaryAuthor)
-		_ = s.db.QueryRowContext(ctx, `
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("pending enrichment author for %s: %w", out[i].ID, err)
+		}
+		err = tx.QueryRowContext(ctx, `
 			SELECT isbn13, isbn10 FROM editions WHERE work_id = ? AND (isbn13 != '' OR isbn10 != '') LIMIT 1
 		`, out[i].ID).Scan(&out[i].ISBN13, &out[i].ISBN10)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("pending enrichment edition for %s: %w", out[i].ID, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit pending enrichment snapshot: %w", err)
 	}
 	return out, nil
 }
 
 // QueueEnrichment sets a work back to pending so the worker refreshes upstream metadata.
 func (s *Store) QueueEnrichment(ctx context.Context, workID string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE works SET enrichment_status = 'pending', enrichment_error = '', updated_at = ? WHERE id = ?`, s.now().UnixMilli(), workID)
+	res, err := s.db.ExecContext(ctx, `UPDATE works SET enrichment_status = 'pending', enrichment_error = '', enrichment_generation = enrichment_generation + 1, updated_at = ? WHERE id = ?`, s.now().UnixMilli(), workID)
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
 	if n == 0 {
 		return ErrNotFound
 	}
@@ -93,16 +118,35 @@ func (s *Store) QueueEnrichment(ctx context.Context, workID string) error {
 }
 
 // ApplyEnrichment merges fetched metadata into a work without overwriting locked manual overrides.
-func (s *Store) ApplyEnrichment(ctx context.Context, workID string, cand *CandidateBook, coverFile string, enrichErr string) error {
-	if enrichErr != "" && cand == nil && coverFile == "" {
-		_, err := s.db.ExecContext(ctx, `UPDATE works SET enrichment_status = 'failed', enrichment_error = ?, updated_at = ? WHERE id = ?`, enrichErr, s.now().UnixMilli(), workID)
-		return err
-	}
+func (s *Store) ApplyEnrichment(ctx context.Context, pending PendingWork, cand *CandidateBook, coverFile string, enrichErr string) error {
+	workID := pending.ID
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+
+	// Claim the matching pending generation before changing any catalog data.
+	status := "complete"
+	if enrichErr != "" {
+		status = "failed"
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE works SET enrichment_status = ?, enrichment_error = ?, updated_at = ?
+		WHERE id = ? AND enrichment_status = 'pending' AND enrichment_generation = ?`,
+		status, enrichErr, s.now().UnixMilli(), workID, pending.Generation)
+	if err != nil {
+		return fmt.Errorf("claim enrichment result for %s: %w", workID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return nil
+	}
+	if enrichErr != "" && cand == nil && coverFile == "" {
+		return tx.Commit()
+	}
 
 	work, err := loadCatalogTx(ctx, tx, workID)
 	if err != nil {
@@ -122,9 +166,9 @@ func (s *Store) ApplyEnrichment(ctx context.Context, workID string, cand *Candid
 	}
 	_, err = tx.ExecContext(ctx, `
 		UPDATE works SET description = ?, first_published_year = ?, openlibrary_work_key = ?, hardcover_book_id = ?,
-			cover_path = ?, enrichment_status = 'complete', enrichment_error = '', updated_at = ?
+			cover_path = ?
 		WHERE id = ?
-	`, work.description, work.year, work.olKey, work.hcID, work.cover, s.now().UnixMilli(), workID)
+	`, work.description, work.year, work.olKey, work.hcID, work.cover, workID)
 	if err != nil {
 		return err
 	}

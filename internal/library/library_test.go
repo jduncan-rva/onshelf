@@ -174,7 +174,7 @@ func TestWorkLevelCheckSeriesGapsAndStats(t *testing.T) {
 	if _, err := store.UpdateWork(ctx, user.ID, w1.ID, UpdateWorkInput{Description: &newDesc}); err != nil {
 		t.Fatalf("update work: %v", err)
 	}
-	if err := store.ApplyEnrichment(ctx, w1.ID, &CandidateBook{Description: "Upstream synopsis"}, "", ""); err != nil {
+	if err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, w1.ID), &CandidateBook{Description: "Upstream synopsis"}, "", ""); err != nil {
 		t.Fatalf("apply enrichment: %v", err)
 	}
 	after, err := store.GetWork(ctx, user.ID, w1.ID)

@@ -1203,3 +1203,4 @@ paths:
       responses:
         "200": { description: Image bytes }
         "404": { description: No cover cached }
+        "500": { description: Cover storage failure }

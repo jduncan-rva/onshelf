@@ -45,7 +45,7 @@ func (s *Store) saveOverridesTx(ctx context.Context, tx *sql.Tx, workID string, 
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	_, err := tx.ExecContext(ctx, `UPDATE works SET metadata_overrides_json = ?, updated_at = ? WHERE id = ?`, encodeStringSlice(keys), s.now().UnixMilli(), workID)
+	_, err := tx.ExecContext(ctx, `UPDATE works SET metadata_overrides_json = ?, updated_at = ?, enrichment_generation = enrichment_generation + CASE WHEN enrichment_status = 'pending' THEN 1 ELSE 0 END WHERE id = ?`, encodeStringSlice(keys), s.now().UnixMilli(), workID)
 	return err
 }
 
