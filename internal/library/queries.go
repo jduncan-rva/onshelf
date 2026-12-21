@@ -267,20 +267,9 @@ func listWorksWhere(userID string, f ListFilter, m searchMatch) (string, []any) 
 	where = append(where, m.where...)
 	args = append(args, m.args...)
 
-	switch f.Filter {
-	case "up_next":
-		where = append(where, `EXISTS (SELECT 1 FROM user_up_next WHERE work_id = w.id AND user_id = ?)`)
-		args = append(args, userID)
-	case "owned":
-		where = append(where, `EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id)`)
-	case "owned_unread":
-		where = append(where, `EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id)`)
-		where = append(where, `COALESCE((SELECT ub.status FROM user_books ub WHERE ub.user_id = ? AND ub.work_id = w.id), 'none') IN ('none', 'tbr')`)
-		args = append(args, userID)
-	case "tbr", "reading", "read", "dnf":
-		where = append(where, `EXISTS (SELECT 1 FROM user_books ub WHERE ub.user_id = ? AND ub.work_id = w.id AND ub.status = ?)`)
-		args = append(args, userID, f.Filter)
-	}
+	statusClauses, statusArgs := statusFilterClauses(userID, f.Filter)
+	where = append(where, statusClauses...)
+	args = append(args, statusArgs...)
 	if clause := formatFilterClause(f.Format); clause != "" {
 		where = append(where, clause)
 	}
@@ -305,6 +294,30 @@ func listWorksWhere(userID string, f ListFilter, m searchMatch) (string, []any) 
 		args = append(args, genre)
 	}
 	return strings.Join(where, " AND "), args
+}
+
+// statusFilterClauses returns the status-based clauses for a list filter. unowned_tbr uses the
+// same predicate as Stats summary.unowned_tbr: the caller's tbr works with no household copy.
+func statusFilterClauses(userID, filter string) ([]string, []any) {
+	switch filter {
+	case "up_next":
+		return []string{`EXISTS (SELECT 1 FROM user_up_next WHERE work_id = w.id AND user_id = ?)`}, []any{userID}
+	case "owned":
+		return []string{`EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id)`}, nil
+	case "owned_unread":
+		return []string{
+			`EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id)`,
+			`COALESCE((SELECT ub.status FROM user_books ub WHERE ub.user_id = ? AND ub.work_id = w.id), 'none') IN ('none', 'tbr')`,
+		}, []any{userID}
+	case "unowned_tbr":
+		return []string{
+			`EXISTS (SELECT 1 FROM user_books ub WHERE ub.user_id = ? AND ub.work_id = w.id AND ub.status = 'tbr')`,
+			`NOT EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id)`,
+		}, []any{userID}
+	case "tbr", "reading", "read", "dnf":
+		return []string{`EXISTS (SELECT 1 FROM user_books ub WHERE ub.user_id = ? AND ub.work_id = w.id AND ub.status = ?)`}, []any{userID, filter}
+	}
+	return nil, nil
 }
 
 func listWorksOrder(userID, sortBy string, m searchMatch) (string, []any) {

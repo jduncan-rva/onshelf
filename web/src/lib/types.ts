@@ -157,15 +157,36 @@ export interface MemberSummary {
   status: 'read' | 'unread';
 }
 
+export interface SeriesContext {
+  series_id: string;
+  name: string;
+  position?: number;
+  position_label?: string;
+  owned_volumes: number;
+  fills_gap: boolean;
+}
+
+export interface CheckCandidate {
+  candidate: CandidateBook;
+  matched_by: string;
+  verdict: CheckResult['verdict'];
+  headline: string;
+  work?: WorkDetail;
+  household_activity?: MemberSummary[];
+  series_context?: SeriesContext;
+}
+
 export interface CheckResult {
   query: string;
   matched_by: string;
   verdict: 'owned_unread' | 'owned_reading' | 'owned_read' | 'not_owned_tbr' | 'not_owned_read' | 'not_in_library';
   headline: string;
   household_activity?: MemberSummary[];
+  series_context?: SeriesContext;
   work?: WorkDetail;
   matches?: WorkSummary[];
   candidate?: CandidateBook;
+  candidates?: CheckCandidate[];
   lookup_error?: string;
 }
 
@@ -330,4 +351,11 @@ export interface ShellStatus {
 export interface SearchLink {
   label: string;
   url_template: string;
+}
+
+export interface IsbnImportSummary {
+  added: number;
+  matched: number;
+  invalid: string[];
+  errors?: string[];
 }

@@ -59,3 +59,16 @@ export function importResultHeading(errorCount) {
   if (errorCount === 0) return 'Import complete';
   return `Imported with ${errorCount} row ${errorCount === 1 ? 'error' : 'errors'}`;
 }
+/** Validate that exactly one ISBN source was supplied. */
+export function isbnSourceError(text, hasFile) {
+  if (text.trim() && hasFile) return 'Paste ISBNs or choose a file, not both.';
+  if (!text.trim() && !hasFile) return 'Paste ISBNs or choose a file.';
+  return '';
+}
+
+export function isbnImportRequest(text, format) {
+  return {
+    path: `/api/v1/import/isbns?format=${encodeURIComponent(format)}`,
+    init: { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: text }
+  };
+}

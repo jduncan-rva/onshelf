@@ -1,3 +1,4 @@
+import { isbnImportRequest, isbnSourceError } from './importer.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -68,4 +69,19 @@ test('importResultHeading reports clean success only when there are no row error
   assert.equal(importResultHeading(0), 'Import complete');
   assert.equal(importResultHeading(1), 'Imported with 1 row error');
   assert.equal(importResultHeading(3), 'Imported with 3 row errors');
+});
+
+test('ISBN import requires exactly one source', () => {
+  assert.match(isbnSourceError('  ', false), /Paste/);
+  assert.match(isbnSourceError('978123', true), /not both/);
+  assert.equal(isbnSourceError('978123', false), '');
+  assert.equal(isbnSourceError('', true), '');
+});
+
+test('ISBN import sends unmodified text and selected format', () => {
+  assert.deepEqual(isbnImportRequest('isbn\n978123', 'hardcover'), {
+    path: '/api/v1/import/isbns?format=hardcover',
+    init: { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: 'isbn\n978123' }
+  });
+  assert.equal(isbnImportRequest('123', 'paperback').path, '/api/v1/import/isbns?format=paperback');
 });

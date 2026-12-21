@@ -100,6 +100,41 @@ export function hasOwnedAudiobook(ownedFormats) {
 }
 
 /**
+ * True only when a work is owned exclusively in audiobook and/or ebook formats
+ * (no physical copy and no unknown/other format).
+ */
+export function isDigitalOnlyOwned(work) {
+  if (!work?.owned) return false;
+  const formats = Array.isArray(work.owned_formats)
+    ? work.owned_formats
+    : Array.isArray(work.copies)
+      ? work.copies.map((c) => c?.format).filter((f) => typeof f === 'string' && f !== '')
+      : [];
+  const { physical, audio, ebook, other } = classifyOwnedFormats(formats);
+  return !physical && !other && (audio || ebook);
+}
+
+/**
+ * Formats a SeriesContext returned by CheckBook into a concise one-line cue,
+ * or '' when no other volumes are owned. Only reports a gap for a whole-number
+ * position in 1..1000.
+ */
+export function formatSeriesContext(ctx) {
+  if (!ctx || typeof ctx !== 'object') return '';
+  const name = String(ctx.name ?? '').trim();
+  const owned = Number(ctx.owned_volumes ?? 0);
+  if (!name || !Number.isFinite(owned) || owned <= 0) return '';
+  const count = Math.trunc(owned);
+  const ownedText = count === 1 ? '1 other volume owned' : `${count} other volumes owned`;
+  const hasPos = ctx.position !== undefined && ctx.position !== null && ctx.position !== '';
+  const posNum = hasPos ? Number(ctx.position) : NaN;
+  const posText = String(ctx.position_label ?? '').trim() || (Number.isFinite(posNum) ? String(posNum) : '');
+  const label = posText ? `${name} #${posText}` : name;
+  const fillsGap = Boolean(ctx.fills_gap && hasPos && Number.isInteger(posNum) && posNum >= 1 && posNum <= 1000);
+  return fillsGap ? `${label} · ${ownedText} · Fills gap` : `${label} · ${ownedText}`;
+}
+
+/**
  * Returns the validated external Audiobookshelf URL only when the work has an owned audiobook.
  */
 export function audiobookLinkUrl(work) {

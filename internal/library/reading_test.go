@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAddReadRunEditionOwnership(t *testing.T) {
@@ -203,7 +204,7 @@ func TestUpdateReadRunPatchSemantics(t *testing.T) {
 
 func TestReadingQueueRollback(t *testing.T) {
 	t.Parallel()
-	for _, operation := range []string{"upsert-existing", "upsert-absent", "add-sync", "add-dnf", "update"} {
+	for _, operation := range []string{"upsert-existing", "upsert-absent", "upsert-complete", "add-sync", "add-dnf", "update"} {
 		t.Run(operation, func(t *testing.T) {
 			ctx := context.Background()
 			s, user := catalogFixture(t)
@@ -249,6 +250,10 @@ func TestReadingQueueRollback(t *testing.T) {
 					status, note := "reading", "changed"
 					_, err := s.UpsertUserState(ctx, user, ids[0], UserStateInput{Status: &status, PrivateNotes: &note})
 					return err
+				case "upsert-complete":
+					status := "read"
+					_, err := s.UpsertUserState(ctx, user, ids[0], UserStateInput{Status: &status, LogCompletion: true})
+					return err
 				case "add-sync":
 					_, err := s.AddReadRun(ctx, user, ids[0], ReadRunInput{Status: "finished"})
 					return err
@@ -285,7 +290,7 @@ func TestReadingQueueRollback(t *testing.T) {
 				if !strings.Contains(gotState, `"reading"`) || !strings.Contains(gotState, `"changed"`) || gotRuns != runs {
 					t.Fatalf("retry state = %s, runs = %s", gotState, gotRuns)
 				}
-			case "add-sync":
+			case "add-sync", "upsert-complete":
 				if !strings.Contains(gotState, `"read"`) || !strings.Contains(gotRuns, `"finished"`) {
 					t.Fatalf("retry state = %s, runs = %s", gotState, gotRuns)
 				}
@@ -299,5 +304,171 @@ func TestReadingQueueRollback(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMarkReadLogCompletion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, alice, bob := audiobookFixture(t)
+	s.now = func() time.Time { return time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC) }
+	read, tbrStatus := "read", "tbr"
+	pages := 412
+	work, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Dune", ISBN: "9780441172719", Format: "hardcover", PageCount: &pages, Status: "tbr"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddToUpNext(ctx, alice, work.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Bob's finished history must not satisfy Alice's completion.
+	if _, err := s.AddReadRun(ctx, bob, work.ID, ReadRunInput{Status: "finished", FinishedAt: "2025-01-01"}); err != nil {
+		t.Fatal(err)
+	}
+	runs := func(user, workID string) []ReadRun {
+		t.Helper()
+		d, err := s.GetWork(ctx, user, workID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.ReadRuns
+	}
+
+	for _, in := range []UserStateInput{{LogCompletion: true}, {Status: &tbrStatus, LogCompletion: true}} {
+		if _, err := s.UpsertUserState(ctx, alice, work.ID, in); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("log_completion without read: err=%v", err)
+		}
+	}
+	for i := 0; i < 2; i++ { // retry is idempotent: no reread logged
+		ub, err := s.UpsertUserState(ctx, alice, work.ID, UserStateInput{Status: &read, LogCompletion: true})
+		if err != nil || ub.Status != "read" {
+			t.Fatalf("mark read: %+v, %v", ub, err)
+		}
+	}
+	d, err := s.GetWork(ctx, alice, work.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.UpNextPosition != nil || len(d.ReadRuns) != 1 {
+		t.Fatalf("after completion: pos=%v runs=%+v", d.UpNextPosition, d.ReadRuns)
+	}
+	r := d.ReadRuns[0]
+	if r.Status != "finished" || r.FinishedAt != "2026-12-21" || r.Source != "manual" || r.Format != "" || r.DurationSeconds != nil || r.PagesRead == nil || *r.PagesRead != 412 {
+		t.Fatalf("completion run = %+v", r)
+	}
+	stats, err := s.Stats(ctx, alice, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stats.BooksByMonth[11]; got.Books != 1 || got.Pages != 412 {
+		t.Fatalf("december stats = %+v", got)
+	}
+
+	// An existing undated finished run counts as history.
+	undated, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Undated"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddReadRun(ctx, alice, undated.ID, ReadRunInput{Status: "finished", Source: "storygraph", SourceKey: "sg-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertUserState(ctx, alice, undated.ID, UserStateInput{Status: &read, LogCompletion: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := runs(alice, undated.ID); len(got) != 1 || got[0].FinishedAt != "" {
+		t.Fatalf("undated history duplicated: %+v", got)
+	}
+
+	// Omitted/false opt-in stays snapshot-only for changed and unchanged Read.
+	snap, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Snapshot", Status: "tbr"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := s.UpsertUserState(ctx, alice, snap.ID, UserStateInput{Status: &read}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := runs(alice, snap.ID); len(got) != 0 {
+		t.Fatalf("snapshot status invented history: %+v", got)
+	}
+	if got := runs(bob, work.ID); len(got) != 1 || got[0].FinishedAt != "2025-01-01" {
+		t.Fatalf("bob runs changed: %+v", got)
+	}
+}
+
+func TestRemovingLastFinishedRunReconcilesRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, alice, bob := audiobookFixture(t)
+	work, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Dune", Status: "tbr"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := "keep me"
+	if _, err := s.UpsertUserState(ctx, alice, work.ID, UserStateInput{PrivateNotes: &note}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddReadRun(ctx, bob, work.ID, ReadRunInput{Status: "finished"}); err != nil {
+		t.Fatal(err)
+	}
+	add := func(in ReadRunInput) string {
+		t.Helper()
+		r, err := s.AddReadRun(ctx, alice, work.ID, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.ID
+	}
+	state := func(user string) UserBook {
+		t.Helper()
+		d, err := s.GetWork(ctx, user, work.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.UserBook
+	}
+	first := add(ReadRunInput{Status: "finished", FinishedAt: "2026-01-01"})
+	second := add(ReadRunInput{Status: "finished", FinishedAt: "2026-02-01"})
+
+	if err := s.DeleteReadRun(ctx, bob, first); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross-user delete err=%v", err)
+	}
+	if err := s.DeleteReadRun(ctx, alice, first); err != nil {
+		t.Fatal(err)
+	}
+	if got := state(alice); got.Status != "read" {
+		t.Fatalf("non-last delete status = %q", got.Status)
+	}
+	if err := s.DeleteReadRun(ctx, alice, second); err != nil {
+		t.Fatal(err)
+	}
+	if got := state(alice); got.Status != "none" || got.PrivateNotes != note {
+		t.Fatalf("last delete state = %+v", got)
+	}
+	if got := state(bob); got.Status != "read" {
+		t.Fatalf("bob status = %q", got.Status)
+	}
+
+	// Editing the last finished run away from finished reconciles too.
+	third := add(ReadRunInput{Status: "finished"})
+	if _, err := s.UpdateReadRun(ctx, alice, third, ReadRunPatch{Status: "dnf"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := state(alice); got.Status != "none" {
+		t.Fatalf("patched away status = %q", got.Status)
+	}
+
+	// Other statuses survive removal of the last finished run.
+	fourth := add(ReadRunInput{Status: "finished"})
+	tbr := "tbr"
+	if _, err := s.UpsertUserState(ctx, alice, work.ID, UserStateInput{Status: &tbr}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteReadRun(ctx, alice, fourth); err != nil {
+		t.Fatal(err)
+	}
+	if got := state(alice); got.Status != "tbr" {
+		t.Fatalf("tbr overwritten: %q", got.Status)
 	}
 }

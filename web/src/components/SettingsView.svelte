@@ -1,4 +1,7 @@
 <script lang="ts">
+  import BulkIsbnImport from './BulkIsbnImport.svelte';
+  import BuyBackStepper from './BuyBackStepper.svelte';
+  import { buyBackScopeSnapshot } from '../lib/buyback.mjs';
   import HouseholdSearchLinks from './HouseholdSearchLinks.svelte';
   import ImportView from './ImportView.svelte';
   import PasswordSettings from './PasswordSettings.svelte';
@@ -65,18 +68,22 @@
   const mcpURL = $derived(mcpEndpointURL(window.location.origin));
   const mcpSnippet = $derived(mcpConfigSnippet(window.location.origin, createdToken));
 
-  const sections = $derived<{ id: SettingsSection; label: string; href: string }[]>(
-    user.role === 'admin'
-      ? [
-          { id: 'personal', label: 'Personal', href: '/settings' },
-          { id: 'data', label: 'Data / Import & Export', href: '/settings/data' },
-          { id: 'household', label: 'Admin / Household', href: '/settings/household' }
-        ]
-      : [
-          { id: 'personal', label: 'Personal', href: '/settings' },
-          { id: 'data', label: 'Data / Import & Export', href: '/settings/data' }
-        ]
-  );
+  const sections: { id: SettingsSection; label: string; href: string }[] = [
+    { id: 'personal', label: 'Personal', href: '/settings' },
+    { id: 'data', label: 'Data / Import & Export', href: '/settings/data' },
+    { id: 'household', label: 'Admin / Household', href: '/settings/household' }
+  ];
+  let buybackOpen = $state(false);
+  let buybackTrigger = $state<HTMLButtonElement | null>(null);
+  let buybackUnread = $state(false);
+  let buybackTag = $state('');
+  let buybackSnapshot = $state<ReturnType<typeof buyBackScopeSnapshot> | null>(null);
+  let buybackSummary = $state('');
+  function openBuyBack() {
+    buybackSnapshot = buyBackScopeSnapshot({ unread: buybackUnread, tag: buybackTag });
+    buybackSummary = `Owned physical copies${buybackUnread ? ', unread' : ''}${buybackSnapshot.tag ? `, tag: ${buybackSnapshot.tag}` : ''}`;
+    buybackOpen = true;
+  }
 
   function handleSectionClick(e: MouseEvent, next: SettingsSection) {
     if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
@@ -289,7 +296,19 @@
 
   {#if section === 'data'}
     <ImportView {onImported} embedded />
-  {:else if section === 'household' && user.role === 'admin'}
+  {:else if section === 'household'}
+    <section class="grid grid-cols-1 gap-6 pt-2 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10">
+      <div><h2 class="text-base font-semibold" style="color: var(--ink);">ThriftBooks BuyBack</h2>
+        <p class="mt-1 text-xs" style="color: var(--ink-muted);">Check owned physical copies against ThriftBooks.</p></div>
+      <div class="space-y-3">
+        <label class="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" bind:checked={buybackUnread} /> Only unread books</label>
+        <div><label for="buyback-tag" class="block text-sm">Your tag (optional)</label>
+          <input id="buyback-tag" class="input-field mt-1 min-h-11 w-full px-3 py-2 text-sm" bind:value={buybackTag} /></div>
+        <button bind:this={buybackTrigger} type="button" class="btn-secondary min-h-11 rounded-lg px-4 py-2 text-sm font-semibold" onclick={openBuyBack}>Start BuyBack check</button>
+      </div>
+    </section>
+    <BuyBackStepper open={buybackOpen} filters={buybackSnapshot} filterSummary={buybackSummary} triggerEl={buybackTrigger} onClose={() => { buybackOpen = false; }} />
+    {#if user.role === 'admin'}
     {#if usersError}
       <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{usersError}</div>
     {/if}
@@ -360,6 +379,8 @@
       </div>
     </section>
     <HouseholdSearchLinks />
+    <BulkIsbnImport />
+    {/if}
   {:else}
     {#if loadError}
       <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{loadError}</div>
