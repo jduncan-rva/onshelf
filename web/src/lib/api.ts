@@ -27,8 +27,11 @@ function networkError(init: RequestInit, err: unknown): NetworkError {
   const write = (init.method ?? 'GET').toUpperCase() !== 'GET';
   const timedOut = err instanceof Error && err.name === 'TimeoutError';
   const reason = timedOut ? 'OnShelf did not respond in time' : "Couldn't reach OnShelf";
+  // A write without a complete response may have reached the server, so never claim it failed.
   return new NetworkError(
-    write ? `${reason}, so nothing was saved. Check your connection and try again.` : `${reason}. Check your connection and try again.`,
+    write
+      ? `${reason}, so the change may or may not have been saved. Refresh to check before you try again.`
+      : `${reason}. Check your connection and try again.`,
     err
   );
 }
