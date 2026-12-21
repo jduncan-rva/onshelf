@@ -1,14 +1,16 @@
 package library
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
-
-	"github.com/jduncan-rva/onshelf/internal/db"
 	"math"
 	"strings"
+
+	"github.com/jduncan-rva/onshelf/internal/db"
 )
 
 type UserStateInput struct {
@@ -33,6 +35,40 @@ type ReadRunInput struct {
 	DurationSeconds *int   `json:"duration_seconds"`
 	Source          string `json:"source"`
 	SourceKey       string `json:"source_key"`
+}
+
+// OptionalInt distinguishes an omitted JSON field (Set=false) from an explicit
+// null (Set=true, Value=nil) or integer value including zero (Set=true, Value!=nil).
+type OptionalInt struct {
+	Set   bool
+	Value *int
+}
+
+func (o *OptionalInt) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		o.Value = nil
+		return nil
+	}
+	var v int
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	o.Value = &v
+	return nil
+}
+
+// ReadRunPatch holds presence-aware editable fields for UpdateReadRun.
+// Omitted or blank status/format preserve existing values; nil dates preserve
+// and empty strings clear; OptionalInt preserves when Set is false, clears on
+// explicit null, and persists supplied integers including zero.
+type ReadRunPatch struct {
+	Format          string      `json:"format"`
+	Status          string      `json:"status"`
+	StartedAt       *string     `json:"started_at"`
+	FinishedAt      *string     `json:"finished_at"`
+	PagesRead       OptionalInt `json:"pages_read"`
+	DurationSeconds OptionalInt `json:"duration_seconds"`
 }
 
 func validateStatus(s string) bool {
@@ -249,7 +285,7 @@ func (s *Store) newReadRun(userID, workID string, in ReadRunInput) (*ReadRun, er
 	return r, nil
 }
 
-func (s *Store) UpdateReadRun(ctx context.Context, userID, runID string, in ReadRunInput) (*ReadRun, error) {
+func (s *Store) UpdateReadRun(ctx context.Context, userID, runID string, in ReadRunPatch) (*ReadRun, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -268,6 +304,17 @@ func (s *Store) UpdateReadRun(ctx context.Context, userID, runID string, in Read
 	if err != nil {
 		return nil, err
 	}
+	if edNull.Valid {
+		r.EditionID = edNull.String
+	}
+	if pagesNull.Valid {
+		v := int(pagesNull.Int64)
+		r.PagesRead = &v
+	}
+	if durNull.Valid {
+		v := int(durNull.Int64)
+		r.DurationSeconds = &v
+	}
 	previousStatus := r.Status
 	if in.Status != "" {
 		if !validateRunStatus(in.Status) {
@@ -278,10 +325,18 @@ func (s *Store) UpdateReadRun(ctx context.Context, userID, runID string, in Read
 	if in.Format != "" {
 		r.Format = NormalizeFormat(in.Format)
 	}
-	r.StartedAt = strings.TrimSpace(in.StartedAt)
-	r.FinishedAt = strings.TrimSpace(in.FinishedAt)
-	r.PagesRead = in.PagesRead
-	r.DurationSeconds = in.DurationSeconds
+	if in.StartedAt != nil {
+		r.StartedAt = strings.TrimSpace(*in.StartedAt)
+	}
+	if in.FinishedAt != nil {
+		r.FinishedAt = strings.TrimSpace(*in.FinishedAt)
+	}
+	if in.PagesRead.Set {
+		r.PagesRead = in.PagesRead.Value
+	}
+	if in.DurationSeconds.Set {
+		r.DurationSeconds = in.DurationSeconds.Value
+	}
 	if err := saveReadRun(ctx, tx, &r, previousStatus); err != nil {
 		return nil, err
 	}
@@ -326,11 +381,12 @@ func (s *Store) insertReadRun(ctx context.Context, r *ReadRun) error {
 }
 
 func insertReadRunTx(ctx context.Context, tx *sql.Tx, r *ReadRun) error {
-	var edNull sql.NullString
-	if r.EditionID != "" {
-		edNull = sql.NullString{String: r.EditionID, Valid: true}
+	edNull, err := validateEditionTx(ctx, tx, r.WorkID, r.EditionID)
+	if err != nil {
+		return err
 	}
-	_, err := tx.ExecContext(ctx, `
+	r.EditionID = edNull.String
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO read_runs (id, user_id, work_id, edition_id, format, status, started_at, finished_at, pages_read, duration_seconds, source, source_key, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, r.ID, r.UserID, r.WorkID, edNull, r.Format, r.Status, r.StartedAt, r.FinishedAt, nullableInt(r.PagesRead), nullableInt(r.DurationSeconds), r.Source, r.SourceKey, r.CreatedAt)

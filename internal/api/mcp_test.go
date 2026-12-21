@@ -495,6 +495,8 @@ func TestMCPInvalidCalls(t *testing.T) {
 	f.fails(key, "set_reading_status", map[string]any{"work_id": f.workA, "status": "finished"}, "status")
 	f.fails(key, "set_reading_status", map[string]any{"work_id": f.workA, "status": "read", "rating": 7}, "rating")
 	f.fails(key, "log_read_run", map[string]any{"work_id": f.workA, "status": "read"}, "status")
+	f.fails(key, "log_read_run", map[string]any{"work_id": f.workA, "edition_id": "missing-edition"}, "edition")
+	f.fails(key, "log_read_run", map[string]any{"work_id": f.workA, "edition_id": f.restWork(key, f.workB).Editions[0].ID}, "does not belong to work")
 	f.fails(key, "mark_copy_owned", map[string]any{"work_id": f.workA, "quantity": "two"}, "quantity")
 
 	for tool, args := range map[string]map[string]any{

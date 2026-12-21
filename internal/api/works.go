@@ -200,7 +200,7 @@ func (s *Server) handleAddReadRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateReadRun(w http.ResponseWriter, r *http.Request) {
-	var in library.ReadRunInput
+	var in library.ReadRunPatch
 	if err := decodeJSON(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
 		return

@@ -20,6 +20,25 @@ type CopyInput struct {
 	Source     string `json:"source"`
 }
 
+func validateEditionTx(ctx context.Context, tx *sql.Tx, workID, editionID string) (sql.NullString, error) {
+	editionID = strings.TrimSpace(editionID)
+	if editionID == "" {
+		return sql.NullString{}, nil
+	}
+	var edWorkID string
+	err := tx.QueryRowContext(ctx, `SELECT work_id FROM editions WHERE id = ?`, editionID).Scan(&edWorkID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return sql.NullString{}, fmt.Errorf("%w: edition %q not found", ErrInvalidInput, editionID)
+	}
+	if err != nil {
+		return sql.NullString{}, fmt.Errorf("lookup edition: %w", err)
+	}
+	if edWorkID != workID {
+		return sql.NullString{}, fmt.Errorf("%w: edition %q does not belong to work %q", ErrInvalidInput, editionID, workID)
+	}
+	return sql.NullString{String: editionID, Valid: true}, nil
+}
+
 func insertCopyTx(ctx context.Context, tx *sql.Tx, userID, workID string, in CopyInput, now int64) (*Copy, error) {
 	qty := in.Quantity
 	if qty <= 0 {
@@ -33,26 +52,14 @@ func insertCopyTx(ctx context.Context, tx *sql.Tx, userID, workID string, in Cop
 	if source == "" {
 		source = "manual"
 	}
-	editionID := strings.TrimSpace(in.EditionID)
-	var edNull sql.NullString
-	if editionID != "" {
-		var edWorkID string
-		err := tx.QueryRowContext(ctx, `SELECT work_id FROM editions WHERE id = ?`, editionID).Scan(&edWorkID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("%w: edition %q not found", ErrInvalidInput, editionID)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("lookup edition: %w", err)
-		}
-		if edWorkID != workID {
-			return nil, fmt.Errorf("%w: edition %q does not belong to work %q", ErrInvalidInput, editionID, workID)
-		}
-		edNull = sql.NullString{String: editionID, Valid: true}
+	edNull, err := validateEditionTx(ctx, tx, workID, in.EditionID)
+	if err != nil {
+		return nil, err
 	}
 	c := &Copy{
 		ID:          db.NewID(),
 		WorkID:      workID,
-		EditionID:   editionID,
+		EditionID:   edNull.String,
 		Format:      format,
 		Quantity:    qty,
 		OwnerUserID: userID,
@@ -63,7 +70,7 @@ func insertCopyTx(ctx context.Context, tx *sql.Tx, userID, workID string, in Cop
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
-	_, err := tx.ExecContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO copies (id, work_id, edition_id, format, quantity, owner_user_id, lent_to, notes, acquired_at, source, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, c.ID, c.WorkID, edNull, c.Format, c.Quantity, c.OwnerUserID, c.LentTo, c.Notes, c.AcquiredAt, c.Source, now, now)

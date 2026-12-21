@@ -55,7 +55,7 @@ type copyArgs struct {
 type readRunArgs struct {
 	WorkID          string `json:"work_id" jsonschema:"existing OnShelf work ID"`
 	Status          string `json:"status,omitempty" jsonschema:"run status (default finished); finished sets your work status to read, reading sets it to reading"`
-	EditionID       string `json:"edition_id,omitempty" jsonschema:"edition ID from get_work editions"`
+	EditionID       string `json:"edition_id,omitempty" jsonschema:"edition ID from get_work editions (must belong to work_id)"`
 	Format          string `json:"format,omitempty" jsonschema:"format read, e.g. ebook or audiobook"`
 	StartedAt       string `json:"started_at,omitempty" jsonschema:"start date YYYY-MM-DD"`
 	FinishedAt      string `json:"finished_at,omitempty" jsonschema:"finish date YYYY-MM-DD"`
@@ -95,7 +95,7 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	}, s.mcpMarkCopyOwned)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "log_read_run",
-		Description: "Log one of your read-throughs of an existing work.",
+		Description: "Log one of your read-throughs of an existing work. A non-empty edition_id must belong to work_id.",
 		InputSchema: mcpSchema[readRunArgs](map[string][]any{"status": {"reading", "finished", "dnf"}}),
 	}, s.mcpLogReadRun)
 	mcp.AddTool(srv, &mcp.Tool{Name: "get_up_next", Description: "Get your ordered reading queue.", InputSchema: mcpSchema[struct{}](nil)}, s.mcpGetUpNext)
