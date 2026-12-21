@@ -73,6 +73,8 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/users", s.requireAdmin(s.handleListUsers))
 	m.HandleFunc("POST /api/v1/users", s.requireAdmin(s.handleCreateUser))
 	m.HandleFunc("PUT /api/v1/users/{id}/password", s.requireAdmin(s.handleSetPassword))
+	m.HandleFunc("GET /api/v1/household/search-links", s.requireAuth(s.handleGetHouseholdSearchLinks))
+	m.HandleFunc("PUT /api/v1/household/search-links", s.requireAdmin(s.handleSetHouseholdSearchLinks))
 
 	m.HandleFunc("GET /api/v1/offline-snapshot", s.handleOfflineSnapshot)
 	m.HandleFunc("GET /api/v1/check", s.requireAuth(s.handleCheck))
