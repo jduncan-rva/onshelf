@@ -350,10 +350,33 @@ func (s *Store) UpdateReadRun(ctx context.Context, userID, runID string, in Read
 		return nil, err
 	}
 	defer tx.Rollback()
+	r, err := loadReadRunTx(ctx, tx, userID, runID)
+	if err != nil {
+		return nil, err
+	}
+	previousStatus := r.Status
+	if err := applyReadRunPatch(r, in); err != nil {
+		return nil, err
+	}
+	if err := saveReadRun(ctx, tx, r, previousStatus); err != nil {
+		return nil, err
+	}
+	if previousStatus == "finished" && r.Status != "finished" {
+		if err := s.reconcileReadStatusTx(ctx, tx, userID, r.WorkID); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func loadReadRunTx(ctx context.Context, tx *sql.Tx, userID, runID string) (*ReadRun, error) {
 	var r ReadRun
 	var edNull sql.NullString
 	var pagesNull, durNull sql.NullInt64
-	err = tx.QueryRowContext(ctx, `
+	err := tx.QueryRowContext(ctx, `
 		SELECT id, user_id, work_id, edition_id, format, status, started_at, finished_at, pages_read, duration_seconds, source, source_key, created_at
 		FROM read_runs WHERE id = ? AND user_id = ?
 	`, runID, userID).Scan(&r.ID, &r.UserID, &r.WorkID, &edNull, &r.Format, &r.Status, &r.StartedAt, &r.FinishedAt, &pagesNull, &durNull, &r.Source, &r.SourceKey, &r.CreatedAt)
@@ -363,21 +386,24 @@ func (s *Store) UpdateReadRun(ctx context.Context, userID, runID string, in Read
 	if err != nil {
 		return nil, err
 	}
-	if edNull.Valid {
-		r.EditionID = edNull.String
+	r.EditionID = edNull.String
+	r.PagesRead = intPtr(pagesNull)
+	r.DurationSeconds = intPtr(durNull)
+	return &r, nil
+}
+
+func intPtr(v sql.NullInt64) *int {
+	if !v.Valid {
+		return nil
 	}
-	if pagesNull.Valid {
-		v := int(pagesNull.Int64)
-		r.PagesRead = &v
-	}
-	if durNull.Valid {
-		v := int(durNull.Int64)
-		r.DurationSeconds = &v
-	}
-	previousStatus := r.Status
+	n := int(v.Int64)
+	return &n
+}
+
+func applyReadRunPatch(r *ReadRun, in ReadRunPatch) error {
 	if in.Status != "" {
 		if !validateRunStatus(in.Status) {
-			return nil, fmt.Errorf("%w: invalid run status %q", ErrInvalidInput, in.Status)
+			return fmt.Errorf("%w: invalid run status %q", ErrInvalidInput, in.Status)
 		}
 		r.Status = in.Status
 	}
@@ -396,18 +422,7 @@ func (s *Store) UpdateReadRun(ctx context.Context, userID, runID string, in Read
 	if in.DurationSeconds.Set {
 		r.DurationSeconds = in.DurationSeconds.Value
 	}
-	if err := saveReadRun(ctx, tx, &r, previousStatus); err != nil {
-		return nil, err
-	}
-	if previousStatus == "finished" && r.Status != "finished" {
-		if err := s.reconcileReadStatusTx(ctx, tx, userID, r.WorkID); err != nil {
-			return nil, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return &r, nil
+	return nil
 }
 
 // DeleteReadRun removes one of the user's runs; deleting the last finished run
