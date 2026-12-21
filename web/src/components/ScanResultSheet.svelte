@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import ExternalSearchLinks from './ExternalSearchLinks.svelte';
+  import { showScanSearchLinks } from '../lib/searchLinks.mjs';
   import BookCover from './BookCover.svelte';
   import OfflineVerdict from './OfflineVerdict.svelte';
   import Skeleton from './Skeleton.svelte';
@@ -300,6 +302,10 @@
                 {/if}
               </div>
             </div>
+
+            {#if showScanSearchLinks({ cachedOnly, view, result })}
+              <ExternalSearchLinks title={result.work?.title ?? result.candidate?.title ?? ''} author={result.work?.authors?.[0]?.name ?? result.candidate?.authors?.[0] ?? ''} isbn={result.work?.primary_isbn ?? result.candidate?.isbn13 ?? result.candidate?.isbn10 ?? ''} query={result.query} />
+            {/if}
 
             <!-- Metadata from lookup -->
             {#if meta.details.length}

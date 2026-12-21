@@ -1,4 +1,5 @@
 <script lang="ts">
+  import HouseholdSearchLinks from './HouseholdSearchLinks.svelte';
   import ImportView from './ImportView.svelte';
   import PasswordSettings from './PasswordSettings.svelte';
   import Skeleton from './Skeleton.svelte';
@@ -358,6 +359,7 @@
         </form>
       </div>
     </section>
+    <HouseholdSearchLinks />
   {:else}
     {#if loadError}
       <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{loadError}</div>

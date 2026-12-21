@@ -326,3 +326,8 @@ export interface ShellStatus {
   state: 'pending' | 'ready' | 'disabled' | 'unsupported' | 'failed';
   detail: string;
 }
+
+export interface SearchLink {
+  label: string;
+  url_template: string;
+}

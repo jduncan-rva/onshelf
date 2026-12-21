@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ExternalSearchLinks from './ExternalSearchLinks.svelte';
   import BookCover from './BookCover.svelte';
   import BuyBackAction from './BuyBackAction.svelte';
   import Skeleton from './Skeleton.svelte';
@@ -370,6 +371,7 @@
                 </span>
               {/if}
             </div>
+            <ExternalSearchLinks title={detail.title} author={detail.authors?.[0]?.name ?? ''} isbn={detail.primary_isbn || preferredBuyBackIsbn} />
             {#if topAbsUrl || preferredBuyBackIsbn}
               <div class="mt-3 flex flex-wrap items-start gap-2">
                 {#if topAbsUrl}
