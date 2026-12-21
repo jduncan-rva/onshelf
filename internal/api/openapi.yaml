@@ -771,6 +771,9 @@ paths:
         filters match shared catalog genres on the work, ignoring case and
         surrounding spaces. The total counts all matching works before
         pagination; sorting applies to the full result. The up_next filter defaults to queue order.
+        The unowned_tbr filter returns the caller's tbr works with no household copy,
+        the same set counted by Stats summary.unowned_tbr, and composes with search,
+        format, author, series, tag, genre, sort, and pagination like other filters.
         The format filter narrows by household copy format (physical matches
         hardcover or paperback; audiobook matches any audiobook copy;
         mixed-format works match both; ebook-only and unknown formats appear
@@ -778,7 +781,7 @@ paths:
         tag, and pagination.
       parameters:
         - { name: q, in: query, schema: { type: string } }
-        - { name: filter, in: query, schema: { type: string, enum: [all, owned, owned_unread, tbr, reading, read, dnf, up_next] } }
+        - { name: filter, in: query, schema: { type: string, enum: [all, owned, owned_unread, unowned_tbr, tbr, reading, read, dnf, up_next] } }
         - { name: format, in: query, schema: { type: string, enum: [all, physical, audiobook], default: all }, description: Household copy format filter (omitted or empty means all; unsupported nonempty values return 400) }
         - { name: author_id, in: query, schema: { type: string } }
         - { name: series_id, in: query, schema: { type: string } }
