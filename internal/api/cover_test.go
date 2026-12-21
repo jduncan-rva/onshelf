@@ -98,3 +98,42 @@ func TestCoverRouteServingAndConfinement(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateWorkRejectsDisallowedCoverSourceURL(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	authStore := auth.NewStore(conn)
+	user, err := authStore.SetupAdmin(ctx, "reader@example.test", "Reader", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, key, err := authStore.CreateAPIKey(ctx, user.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer(Config{Auth: authStore, Library: library.NewStore(conn, filepath.Join(dir, "covers"))})
+	post := func(coverURL string) int {
+		t.Helper()
+		body := `{"title":"Dune","cover_source_url":"` + coverURL + `"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/works", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+key)
+		rec := httptest.NewRecorder()
+		server.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, u := range []string{"file:///etc/passwd", "http://127.0.0.1:8080/admin", "http://localhost/c.jpg", "http://169.254.169.254/latest/meta-data", "http://[::ffff:192.168.1.1]/c.jpg", "http://100.64.0.1/c.jpg"} {
+		if code := post(u); code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", u, code)
+		}
+	}
+	if code := post("https://covers.openlibrary.org/b/id/1-L.jpg"); code != http.StatusCreated && code != http.StatusOK {
+		t.Fatalf("legitimate cover URL status %d", code)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -37,6 +38,10 @@ func olServer(t *testing.T, routes map[string]string) (*Resolver, *[]string) {
 		mu.Lock()
 		hits = append(hits, r.URL.Path)
 		mu.Unlock()
+		if r.URL.Path == "/books/v1/volumes" {
+			_, _ = w.Write([]byte(`{"totalItems":0}`))
+			return
+		}
 		if r.URL.Path == "/cover.png" {
 			w.Header().Set("Content-Type", "image/png")
 			_, _ = w.Write(testPNG)
@@ -56,7 +61,14 @@ func olServer(t *testing.T, routes map[string]string) (*Resolver, *[]string) {
 		CoversDir:       filepath.Join(t.TempDir(), "covers"),
 		HTTPClient:      srv.Client(),
 	})
+	allowLoopbackCovers(res)
 	return res, &hits
+}
+
+// allowLoopbackCovers lets tests fetch covers from httptest servers while keeping every other policy check.
+func allowLoopbackCovers(res *Resolver) {
+	res.coverAllowed = func(a netip.Addr) bool { return a.Unmap().IsLoopback() || library.PublicCoverAddr(a) }
+	res.coverClient = newCoverClient(res.coverAllowed)
 }
 
 func TestOpenLibraryEditionFailureIsFatal(t *testing.T) {
@@ -182,7 +194,7 @@ func TestEnricherProcessOnce(t *testing.T) {
 		if c != nil && errStr != "" {
 			t.Fatal("unexpected")
 		}
-		// Open Library 404 + Google 404 yields no candidate and no error; title search must not be tried.
+		// Open Library 404 + empty Google items yields no candidate and no error; title search must not be tried.
 		if c != nil || errStr != "" {
 			t.Fatalf("c=%+v err=%q", c, errStr)
 		}
@@ -299,8 +311,17 @@ func TestEnricherFailureKeepsSourceCover(t *testing.T) {
 	ctx := context.Background()
 	e, store, user, hits := enricherFixture(t, nil)
 	e.resolver.cfg.CoversDir = store.CoversDir()
-	w, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Failed lookup", CoverSourceURL: e.resolver.cfg.OpenLibraryBase + "/cover.png"})
+	w, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Failed lookup"})
 	if err != nil {
+		t.Fatal(err)
+	}
+	// CreateWork rejects loopback cover URLs, so seed the test server URL directly.
+	conn, err := db.Open(filepath.Join(filepath.Dir(store.CoversDir()), "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if _, err := conn.ExecContext(ctx, `UPDATE works SET cover_source_url = ? WHERE id = ?`, e.resolver.cfg.OpenLibraryBase+"/cover.png", w.ID); err != nil {
 		t.Fatal(err)
 	}
 	e.processOnce()
@@ -346,5 +367,36 @@ func TestEnricherAbortsBatchOnSnapshotFailure(t *testing.T) {
 	var n int
 	if err := conn.QueryRow("SELECT COUNT(*) FROM works WHERE enrichment_status='pending'").Scan(&n); err != nil || n != 2 {
 		t.Fatalf("pending=%d err=%v", n, err)
+	}
+}
+
+func TestEnricherPersistsUnresolvedOutageAsFailed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	user, err := auth.NewStore(conn).SetupAdmin(ctx, "reader@example.test", "Reader", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := library.NewStore(conn, filepath.Join(dir, "covers"))
+	base := providerServer(t, map[string]http.HandlerFunc{
+		"/isbn/9780441172719.json": body(503, ""),
+		"/books/v1/volumes":        body(200, `{"totalItems":0}`),
+	})
+	const key = "gb-secret-key"
+	res := NewResolver(Config{OpenLibraryBase: base, GoogleBooksBase: base, GoogleBooksKey: key, HTTPClient: &http.Client{}})
+	w, err := store.CreateWork(ctx, user.ID, library.CreateWorkInput{Title: "Dune", ISBN: "9780441172719"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	NewEnricher(store, res).processOnce()
+	got, err := store.GetWork(ctx, user.ID, w.ID)
+	if err != nil || got.EnrichmentStatus != "failed" || !strings.Contains(got.EnrichmentError, "upstream 503") || strings.Contains(got.EnrichmentError, key) {
+		t.Fatalf("got status=%q error=%q err=%v", got.EnrichmentStatus, got.EnrichmentError, err)
 	}
 }
