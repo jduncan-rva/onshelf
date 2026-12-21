@@ -49,7 +49,7 @@
 
 <section class="grid grid-cols-1 gap-6 border-t pt-6 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10" style="border-color: var(--border);">
   <div>
-    <h2 class="text-base font-semibold" style="color: var(--ink);">Password</h2>
+    <h2 class="section-heading">Password</h2>
     <p class="mt-1 text-xs leading-relaxed" style="color: var(--ink-muted);">
       {#if hasPassword}
         Change your local sign-in password. Other browser sessions are signed out; this session stays signed in.
@@ -61,14 +61,14 @@
 
   <form onsubmit={submit} novalidate class="space-y-4">
     {#if error}
-      <div id="settings-password-error" role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">
+      <div id="settings-password-error" role="alert" class="alert alert-error">
         {error}
       </div>
     {/if}
 
     {#if hasPassword}
       <div>
-        <label for="settings-current-password" class="block text-xs font-medium" style="color: var(--ink-muted);">Current password</label>
+        <label for="settings-current-password" class="field-label">Current password</label>
         <input
           id="settings-current-password"
           type="password"
@@ -77,14 +77,14 @@
           oninput={clearError}
           disabled={busy}
           aria-invalid={error ? 'true' : undefined}
-          class="input-field mt-1 min-h-11 w-full px-3 py-2 text-sm"
+          class="input-field mt-1 w-full"
         />
       </div>
     {/if}
 
     <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
-        <label for="settings-new-password" class="block text-xs font-medium" style="color: var(--ink-muted);">New password</label>
+        <label for="settings-new-password" class="field-label">New password</label>
         <input
           id="settings-new-password"
           type="password"
@@ -94,11 +94,11 @@
           disabled={busy}
           aria-describedby="settings-password-hint"
           aria-invalid={error ? 'true' : undefined}
-          class="input-field mt-1 min-h-11 w-full px-3 py-2 text-sm"
+          class="input-field mt-1 w-full"
         />
       </div>
       <div>
-        <label for="settings-confirm-password" class="block text-xs font-medium" style="color: var(--ink-muted);">Confirm new password</label>
+        <label for="settings-confirm-password" class="field-label">Confirm new password</label>
         <input
           id="settings-confirm-password"
           type="password"
@@ -107,7 +107,7 @@
           oninput={clearError}
           disabled={busy}
           aria-invalid={error ? 'true' : undefined}
-          class="input-field mt-1 min-h-11 w-full px-3 py-2 text-sm"
+          class="input-field mt-1 w-full"
         />
       </div>
     </div>
@@ -116,7 +116,7 @@
       Use 8–72 bytes (multi-byte characters count more than once). Leading and trailing spaces are kept.
     </p>
 
-    <button type="submit" disabled={busy} class="btn-primary touch-target min-h-11 rounded-lg px-4 py-2 text-sm font-semibold">
+    <button type="submit" disabled={busy} class="btn-primary">
       {busy ? 'Saving…' : hasPassword ? 'Change password' : 'Set password'}
     </button>
   </form>

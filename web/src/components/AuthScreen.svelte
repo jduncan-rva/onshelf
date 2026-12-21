@@ -76,7 +76,7 @@
   >
     <div class="mb-6 flex flex-col items-center text-center">
       <BrandMark size={64} />
-      <h1 class="font-serif-editorial mt-3 text-3xl font-semibold tracking-tight" style="color: var(--ink);">
+      <h1 class="page-title mt-3">
         OnShelf
       </h1>
       <p class="mt-1.5 text-sm" style="color: var(--ink-muted);">
@@ -89,12 +89,11 @@
     {#if notice}
       <div
         role="status"
-        class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-sm"
-        style="background-color: var(--panel); border-color: var(--border-strong); color: var(--ink-body);"
+        class="alert alert-info mb-4"
       >
         <span>{notice}</span>
         {#if onRetry}
-          <button type="button" onclick={onRetry} class="btn-secondary touch-target min-h-11 rounded-lg px-3 text-xs font-semibold">Try again</button>
+          <button type="button" onclick={onRetry} class="btn-secondary">Try again</button>
         {/if}
       </div>
     {/if}
@@ -102,8 +101,7 @@
     {#if error}
       <div
         role="alert"
-        class="mb-4 rounded-lg border px-3.5 py-2.5 text-sm"
-        style="background-color: var(--danger-soft); border-color: color-mix(in oklch, var(--danger) 35%, transparent); color: var(--danger);"
+        class="alert alert-error mb-4"
       >
         {error}
       </div>
@@ -113,7 +111,7 @@
       <a
         href="/api/v1/auth/sso/start"
         onclick={startSSO}
-        class="btn-secondary flex min-h-11 w-full items-center justify-center rounded-xl px-4 py-2.5 text-sm font-semibold"
+        class="btn-secondary flex w-full justify-center"
         style="background-color: var(--surface); border-color: var(--border-strong); color: var(--ink);"
       >
         Sign in with {ssoLabel}
@@ -129,7 +127,7 @@
     <form onsubmit={submit} class="space-y-4">
       {#if needsSetup}
         <div>
-          <label for="display_name" class="mb-1.5 block text-xs font-medium uppercase tracking-wide" style="color: var(--ink-muted);">
+          <label for="display_name" class="field-label mb-1.5">
             Display name
           </label>
           <input
@@ -138,13 +136,13 @@
             required
             bind:value={displayName}
             placeholder="Jamie"
-            class="input-field w-full px-3.5 py-2.5 text-sm"
+            class="input-field w-full"
           />
         </div>
       {/if}
 
       <div>
-        <label for="email" class="mb-1.5 block text-xs font-medium uppercase tracking-wide" style="color: var(--ink-muted);">
+        <label for="email" class="field-label mb-1.5">
           Email
         </label>
         <input
@@ -154,12 +152,12 @@
           autocomplete="email"
           bind:value={email}
           placeholder="reader@household.local"
-          class="input-field w-full px-3.5 py-2.5 text-sm"
+          class="input-field w-full"
         />
       </div>
 
       <div>
-        <label for="password" class="mb-1.5 block text-xs font-medium uppercase tracking-wide" style="color: var(--ink-muted);">
+        <label for="password" class="field-label mb-1.5">
           Password
         </label>
         <input
@@ -170,11 +168,11 @@
           autocomplete={needsSetup ? 'new-password' : 'current-password'}
           bind:value={password}
           placeholder={needsSetup ? 'At least 8 characters' : 'Your password'}
-          class="input-field w-full px-3.5 py-2.5 text-sm"
+          class="input-field w-full"
         />
       </div>
 
-      <button type="submit" disabled={busy} class="btn-primary touch-target w-full rounded-xl px-4 py-2.5 text-sm font-semibold">
+      <button type="submit" disabled={busy} class="btn-primary w-full">
         {busy ? 'Working…' : needsSetup ? 'Create admin account' : 'Sign in'}
       </button>
     </form>
