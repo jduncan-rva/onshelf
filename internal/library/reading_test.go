@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -198,4 +199,105 @@ func TestUpdateReadRunPatchSemantics(t *testing.T) {
 		t.Fatalf("invalid status UpdateReadRun = %v, want ErrInvalidInput", err)
 	}
 	assertMatchesStored(&before)
+}
+
+func TestReadingQueueRollback(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []string{"upsert-existing", "upsert-absent", "add-sync", "add-dnf", "update"} {
+		t.Run(operation, func(t *testing.T) {
+			ctx := context.Background()
+			s, user := catalogFixture(t)
+			var ids []string
+			for _, title := range []string{"Target", "Second", "Third"} {
+				w, err := s.CreateWork(ctx, user, CreateWorkInput{Title: title, Status: "tbr"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids = append(ids, w.ID)
+				if err := s.AddToUpNext(ctx, user, w.ID, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var runID string
+			if operation == "update" {
+				run, err := s.AddReadRun(ctx, user, ids[0], ReadRunInput{Status: "reading", Source: "storygraph"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				runID = run.ID
+			}
+			if operation == "upsert-absent" || operation == "add-sync" {
+				if _, err := s.db.Exec(`DELETE FROM user_books WHERE user_id=? AND work_id=?`, user, ids[0]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Snapshot the complete personal state and runs, including an absent user_books row.
+			snapshot := func() (string, string) {
+				t.Helper()
+				var state, runs string
+				err := s.db.QueryRow(`SELECT COALESCE((SELECT json_array(status,rating,review,private_notes,tags_json,moods_json,pace,date_added,updated_at) FROM user_books WHERE user_id=? AND work_id=?),'absent'), COALESCE((SELECT json_group_array(json_array(id,status,format,started_at,finished_at,pages_read,duration_seconds,source,source_key,created_at)) FROM read_runs WHERE user_id=? AND work_id=?),'[]')`, user, ids[0], user, ids[0]).Scan(&state, &runs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return state, runs
+			}
+			state, runs := snapshot()
+			queue := rollbackQueue(t, s, user)
+			perform := func() error {
+				switch operation {
+				case "upsert-existing", "upsert-absent":
+					status, note := "reading", "changed"
+					_, err := s.UpsertUserState(ctx, user, ids[0], UserStateInput{Status: &status, PrivateNotes: &note})
+					return err
+				case "add-sync":
+					_, err := s.AddReadRun(ctx, user, ids[0], ReadRunInput{Status: "finished"})
+					return err
+				case "add-dnf":
+					_, err := s.AddReadRun(ctx, user, ids[0], ReadRunInput{Status: "dnf"})
+					return err
+				default:
+					_, err := s.UpdateReadRun(ctx, user, runID, ReadRunPatch{Status: "finished"})
+					return err
+				}
+			}
+			failFinalQueuePosition(t, s)
+			if err := perform(); err == nil || !strings.Contains(err.Error(), "injected final queue position failure") {
+				t.Fatalf("expected injected failure, got %v", err)
+			}
+			gotState, gotRuns := snapshot()
+			if gotState != state || gotRuns != runs {
+				t.Fatalf("reading state changed: (%s, %s) -> (%s, %s)", state, runs, gotState, gotRuns)
+			}
+			if got := rollbackQueue(t, s, user); !reflect.DeepEqual(got, queue) {
+				t.Fatalf("queue after rollback = %+v, want %+v", got, queue)
+			}
+			clearQueueFault(t, s)
+			if err := perform(); err != nil {
+				t.Fatal(err)
+			}
+			got := rollbackQueue(t, s, user)
+			if len(got) != 2 || got[0].work != ids[1] || got[0].position != 1 || got[1].work != ids[2] || got[1].position != 2 {
+				t.Fatalf("retry queue = %+v", got)
+			}
+			gotState, gotRuns = snapshot()
+			switch operation {
+			case "upsert-existing", "upsert-absent":
+				if !strings.Contains(gotState, `"reading"`) || !strings.Contains(gotState, `"changed"`) || gotRuns != runs {
+					t.Fatalf("retry state = %s, runs = %s", gotState, gotRuns)
+				}
+			case "add-sync":
+				if !strings.Contains(gotState, `"read"`) || !strings.Contains(gotRuns, `"finished"`) {
+					t.Fatalf("retry state = %s, runs = %s", gotState, gotRuns)
+				}
+			case "add-dnf":
+				if gotState != state || !strings.Contains(gotRuns, `"dnf"`) {
+					t.Fatalf("retry state = %s, runs = %s", gotState, gotRuns)
+				}
+			case "update":
+				if gotState != state || !strings.Contains(gotRuns, `"finished"`) {
+					t.Fatalf("retry state = %s, runs = %s", gotState, gotRuns)
+				}
+			}
+		})
+	}
 }

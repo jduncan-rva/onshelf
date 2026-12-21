@@ -3,6 +3,8 @@ package library
 import (
 	"context"
 	"errors"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -168,5 +170,111 @@ func TestReadRunSourceUpNextEviction(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+type rollbackQueueRow struct {
+	work     string
+	position int
+	addedAt  int64
+}
+
+func rollbackQueue(t *testing.T, s *Store, user string) []rollbackQueueRow {
+	t.Helper()
+	rows, err := s.db.Query(`SELECT work_id, position, added_at FROM user_up_next WHERE user_id=? ORDER BY position`, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var result []rollbackQueueRow
+	for rows.Next() {
+		var row rollbackQueueRow
+		if err := rows.Scan(&row.work, &row.position, &row.addedAt); err != nil {
+			t.Fatal(err)
+		}
+		result = append(result, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func failFinalQueuePosition(t *testing.T, s *Store) {
+	t.Helper()
+	_, err := s.db.Exec(`CREATE TRIGGER fail_final_queue BEFORE UPDATE OF position ON user_up_next
+		WHEN NEW.position = 1 AND OLD.position > 1
+		BEGIN SELECT RAISE(ABORT, 'injected final queue position failure'); END`)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func clearQueueFault(t *testing.T, s *Store) {
+	t.Helper()
+	if _, err := s.db.Exec(`DROP TRIGGER fail_final_queue`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUpNextRollback(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []string{"add", "remove", "reorder"} {
+		t.Run(operation, func(t *testing.T) {
+			ctx := context.Background()
+			s, user := catalogFixture(t)
+			var ids []string
+			for _, title := range []string{"A", "B", "C", "D"} {
+				w, err := s.CreateWork(ctx, user, CreateWorkInput{Title: title})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids = append(ids, w.ID)
+			}
+			for _, id := range ids[:3] {
+				if err := s.AddToUpNext(ctx, user, id, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := rollbackQueue(t, s, user)
+			perform := func() error {
+				switch operation {
+				case "add":
+					first := 1
+					return s.AddToUpNext(ctx, user, ids[3], &first)
+				case "remove":
+					return s.RemoveFromUpNext(ctx, user, ids[0])
+				default:
+					return s.ReorderUpNext(ctx, user, []string{ids[2], ids[0], ids[1]})
+				}
+			}
+			failFinalQueuePosition(t, s)
+			if err := perform(); err == nil || !strings.Contains(err.Error(), "injected final queue position failure") {
+				t.Fatalf("expected injected failure, got %v", err)
+			}
+			if got := rollbackQueue(t, s, user); !reflect.DeepEqual(got, before) {
+				t.Fatalf("queue after rollback = %+v, want %+v", got, before)
+			}
+			clearQueueFault(t, s)
+			if err := perform(); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{ids[3], ids[0], ids[1], ids[2]}
+			if operation == "remove" {
+				want = []string{ids[1], ids[2]}
+			}
+			if operation == "reorder" {
+				want = []string{ids[2], ids[0], ids[1]}
+			}
+			got := rollbackQueue(t, s, user)
+			if len(got) != len(want) {
+				t.Fatalf("queue = %+v, want %v", got, want)
+			}
+			for i, id := range want {
+				if got[i].work != id || got[i].position != i+1 {
+					t.Fatalf("queue = %+v, want %v", got, want)
+				}
+			}
+		})
 	}
 }
