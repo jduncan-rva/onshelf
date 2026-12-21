@@ -45,7 +45,7 @@
 </script>
 
 {#if cleanIsbn}
-  <div class={compact ? 'inline-flex flex-col items-end gap-1.5' : 'flex flex-col gap-1.5'}>
+  <div class={compact ? 'inline-flex flex-col items-end gap-1.5' : 'inline-flex flex-col gap-1.5'}>
     <div class="flex flex-wrap items-center gap-2">
       {#if compact}
         <button
@@ -67,13 +67,17 @@
         aria-label={compact ? `Check ThriftBooks BuyBack for ISBN ${cleanIsbn} (opens in new tab)` : `${label} for ISBN ${cleanIsbn} (copies ISBN and opens ThriftBooks in new tab)`}
         class={compact
           ? 'touch-target inline-flex min-h-11 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold hover:underline'
-          : 'btn-secondary inline-flex min-h-11 items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold'}
-        style="color: var(--pine-ink);"
+          : 'inline-flex min-h-11 items-center gap-1 text-sm font-medium hover:underline'}
+        style={compact ? 'color: var(--pine-ink);' : 'color: var(--ink-muted);'}
       >
         <span>{compact ? 'BuyBack' : label}</span>
-        <svg class="h-3.5 w-3.5 shrink-0 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
-        </svg>
+        {#if compact}
+          <svg class="h-3.5 w-3.5 shrink-0 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
+          </svg>
+        {:else}
+          <span aria-hidden="true">↗</span>
+        {/if}
       </a>
     </div>
 

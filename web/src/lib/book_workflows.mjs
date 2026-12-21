@@ -50,6 +50,26 @@ export function ratingFromStarRatio(starIndex, ratio) {
 }
 
 /**
+ * Rating after a slider key press, or undefined when the key is not a rating key.
+ * Arrows step a quarter star; End jumps to 5; Home/Delete/Backspace clear.
+ */
+export function ratingForKey(current, key) {
+  if (key === 'ArrowRight' || key === 'ArrowUp') return stepQuarterRating(current, 0.25);
+  if (key === 'ArrowLeft' || key === 'ArrowDown') return stepQuarterRating(current, -0.25);
+  if (key === 'End') return 5;
+  if (key === 'Home' || key === 'Delete' || key === 'Backspace') return null;
+  return undefined;
+}
+
+/**
+ * Rating after picking a quarter-star position: picking the current value clears it.
+ */
+export function pickStarRating(current, picked) {
+  const next = clampQuarterRating(picked);
+  return clampQuarterRating(current) === next ? null : next;
+}
+
+/**
  * Formats listening duration seconds as '12h 30m', '45m', '3h', or '' for empty/non-positive.
  */
 export function formatDuration(seconds) {
@@ -139,7 +159,11 @@ export function buildReadRunPayload(draft, existingRun = null) {
 
   let pagesRead = null;
   const pagesRaw = String(draft?.pages_read ?? '').trim();
-  if (pagesRaw !== '') {
+  const savedPages = existingRun?.pages_read;
+  if (savedPages !== null && savedPages !== undefined && pagesRaw === String(savedPages)) {
+    // An unchanged saved value (even an imported 0) is kept as stored.
+    pagesRead = savedPages;
+  } else if (pagesRaw !== '') {
     if (!/^\d+$/.test(pagesRaw) || Number(pagesRaw) < 1) {
       return { error: 'Pages read must be a positive whole number.' };
     }
