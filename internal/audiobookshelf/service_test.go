@@ -104,6 +104,8 @@ func (m *mockSnapshotServer) handle(w http.ResponseWriter, r *http.Request) {
 
 func (m *mockSnapshotServer) serveRoute(w http.ResponseWriter, path string, phase int32) {
 	switch path {
+	case "/abs/api/libraries":
+		_, _ = w.Write([]byte(`{"libraries":[]}`))
 	case "/abs/api/me":
 		if phase == 0 {
 			_, _ = w.Write([]byte(`{
@@ -390,6 +392,8 @@ func (g *multiUserGateServer) waitOrCancel(r *http.Request) bool {
 
 func (g *multiUserGateServer) serveBob(w http.ResponseWriter, path string) {
 	switch path {
+	case "/api/libraries":
+		_, _ = w.Write([]byte(`{"libraries":[]}`))
 	case "/api/me":
 		_, _ = w.Write([]byte(`{"id":"abs_bob","mediaProgress":[{"id":"mp1","libraryItemId":"li_dune","progress":1,"currentTime":75000,"isFinished":true,"startedAt":1735689600000,"finishedAt":1735776000000}]}`))
 	case "/api/items/li_dune":
@@ -582,6 +586,10 @@ func (m *incrementalMockServer) resetFetches() (int, []string) {
 }
 
 func (m *incrementalMockServer) handle(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/libraries" {
+		_, _ = w.Write([]byte(`{"libraries":[]}`))
+		return
+	}
 	if r.URL.Path == "/api/me" {
 		m.mu.Lock()
 		m.remaining = m.budgetPerPass
@@ -922,6 +930,8 @@ func (g *preemptGateServer) waitV2(r *http.Request, mode int32) bool {
 
 func (g *preemptGateServer) serveBook(w http.ResponseWriter, path, itemID, title string) {
 	switch path {
+	case "/api/libraries":
+		_, _ = w.Write([]byte(`{"libraries":[]}`))
 	case "/api/me":
 		_, _ = fmt.Fprintf(w, `{"id":"abs_preempt","mediaProgress":[{"id":"mp_%s","libraryItemId":"%s","progress":1,"currentTime":36000,"isFinished":true,"startedAt":1735689600000,"finishedAt":1735776000000}]}`, itemID, itemID)
 	case "/api/items/" + itemID:

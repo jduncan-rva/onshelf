@@ -238,7 +238,7 @@ Each household member can link a personal Audiobookshelf account over the authen
 - `GET /api/v1/export/json` — JSON backup download (`onshelf-backup-YYYY-MM-DD.json`); CLI: `onshelf export storygraph|json --user <email> [--output path]`
 - `POST /api/v1/audiobookshelf/test` — probe `GET /api/me` with no request body and without importing
 - `POST /api/v1/audiobookshelf/sync` — run an immediate sync pass with no request body
-- `DELETE /api/v1/audiobookshelf` — delete stored credentials while retaining already-imported works and audiobook `read_runs`
+- `DELETE /api/v1/audiobookshelf` — delete stored credentials and retire that account’s inventory observations while retaining already-imported works and audiobook `read_runs`
 
 ### Trust Boundary & Networking
 
@@ -250,7 +250,11 @@ Saved Audiobookshelf tokens are encrypted with AES-256-GCM (using the OnShelf `u
 
 ### Polling Interval & Snapshot Semantics
 
-Linked accounts are polled on server startup and on a fixed **15-minute** interval (or on demand via `POST /api/v1/audiobookshelf/sync`). Sync reads Audiobookshelf's `GET /api/me` (`mediaProgress`) and `GET /api/items/{id}` endpoints, which expose a **current per-item listening snapshot** rather than multi-reread playback history. Podcast episodes, ebook-only items, and unstarted items are ignored; in-progress and finished audiobooks (even if hidden from continue-listening) match catalog works in order (`ISBN` → `ASIN` → normalized `Title + Author`) and idempotently update the caller's audiobook `read_runs` and reading status without creating physical household copies or deleting runs.
+Linked accounts are polled on server startup and on a fixed **15-minute** interval (or on demand via `POST /api/v1/audiobookshelf/sync`). Sync reads Audiobookshelf's `GET /api/me` (`mediaProgress`) and `GET /api/items/{id}` endpoints, which expose a **current per-item listening snapshot** rather than multi-reread playback history. For personal progress, podcast episodes, ebook-only items, and unstarted items are ignored; in-progress and finished audiobooks (even if hidden from continue-listening) match catalog works in order (`ISBN` → `ASIN` → normalized `Title + Author`) and idempotently update the caller's audiobook `read_runs` and reading status without creating household copies from progress or deleting runs.
+
+Separately, sync enumerates visible book libraries and their paginated items using `GET /api/libraries` and `GET /api/libraries/{id}/items`. Audio-bearing books, including unstarted ones, contribute one managed household audiobook copy per canonical server/item; podcasts, ebook-only and unknown audio items do not. Household ownership reflects the union of linked accounts’ last complete observations. A complete successful refresh replaces only that account’s observations; incomplete or failed enumeration preserves them. Disappearing items are pruned once no remaining account observes them. Disconnecting or switching servers immediately retires that connection’s observations; rotating a token on the same server retains them until successful refresh. Catalog works, personal reading histories and manual copies are not pruned.
+
+Managed copies expose an optional read-only `audiobookshelf_url` in REST and MCP work detail and the JSON backup. This server-generated link includes any configured reverse-proxy prefix and never includes a token. The link is useful to household members who have access to Audiobookshelf; the connector does not grant such access. Manual copy edits/deletes on managed copies return HTTP 409; inventory changes must be made in Audiobookshelf and reconcile on a subsequent successful sync.
 
 ## Roadmap
 

@@ -187,6 +187,33 @@ components:
           type: string
           enum: [owned_unread, owned_reading, owned_read, not_owned_tbr, not_owned_read, not_in_library]
         headline: { type: string }
+    Copy:
+      type: object
+      description: Household inventory copy. Managed Audiobookshelf copies are read-only.
+      properties:
+        id: { type: string }
+        work_id: { type: string }
+        edition_id: { type: string }
+        format: { type: string }
+        quantity: { type: integer }
+        owner_user_id: { type: string }
+        lent_to: { type: string }
+        notes: { type: string }
+        acquired_at: { type: string }
+        source: { type: string }
+        audiobookshelf_url:
+          type: string
+          format: uri
+          readOnly: true
+          description: Optional server-generated deep link on a managed Audiobookshelf audiobook copy; omitted on manual copies.
+        created_at: { type: integer }
+        updated_at: { type: integer }
+    WorkDetail:
+      type: object
+      properties:
+        copies:
+          type: array
+          items: { $ref: "#/components/schemas/Copy" }
     BackupDocument:
       type: object
       required: [format, version, exported_at, user, works]
@@ -204,7 +231,7 @@ components:
         works:
           type: array
           description: Full work details visible to the caller, including their private_notes and read runs
-          items: { type: object }
+          items: { $ref: "#/components/schemas/WorkDetail" }
     ErrorResponse:
       type: object
       required: [error]
@@ -571,9 +598,13 @@ paths:
   /works/{id}:
     get:
       summary: Get visible work detail with editions, copies, caller state, and caller read runs
-      description: Household activity is never included.
+      description: Household activity is never included. REST and MCP work detail return managed audiobook copies with a read-only audiobookshelf_url.
       responses:
-        "200": { description: Work detail }
+        "200":
+          description: Work detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkDetail" }
         "404": { description: Work missing or not visible to caller }
     patch:
       summary: Update work metadata (marks edited fields as manual overrides)
@@ -626,13 +657,15 @@ paths:
         "201": { description: Copy created }
   /copies/{id}:
     patch:
-      summary: Update a household physical copy
+      summary: Update a manual household copy
       responses:
         "200": { description: Copy updated }
+        "409": { description: Managed Audiobookshelf copy cannot be edited manually }
     delete:
-      summary: Delete a household physical copy
+      summary: Delete a manual household copy
       responses:
         "204": { description: Deleted }
+        "409": { description: Managed Audiobookshelf copy cannot be deleted manually }
   /works/{id}/user-state:
     put:
       summary: Update caller reading status, quarter-star rating, review, notes, tags
@@ -897,6 +930,7 @@ paths:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
     put:
       summary: Save caller Audiobookshelf server URL and API token (encrypted at rest, resets sync status on change)
+      description: Switching canonical servers retires this connection’s prior inventory observations. Same-server token rotation preserves them pending successful refresh.
       requestBody:
         required: true
         content:
@@ -925,6 +959,7 @@ paths:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
     delete:
       summary: Remove caller Audiobookshelf credentials (retains imported works and audiobook read runs)
+      description: Retires only this connection’s inventory observations; prunes managed copies no longer observed by any linked account.
       responses:
         "204": { description: Credentials removed }
         "401":
@@ -965,6 +1000,12 @@ paths:
   /audiobookshelf/sync:
     post:
       summary: Trigger an immediate Audiobookshelf snapshot sync for the caller (no request body)
+      description: >-
+        Updates caller listening progress and reconciles household audio-bearing book
+        inventory against the caller’s complete paginated visible-library snapshot.
+        Household copies reflect the union of linked-account observations.
+        Failed enumeration retains prior inventory observations; manual copies,
+        catalog works and personal reading history are not pruned.
       responses:
         "200":
           description: Sync succeeded; returns updated redacted connector status

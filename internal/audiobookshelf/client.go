@@ -124,7 +124,7 @@ func canonicalBaseSegment(part string) (string, error) {
 	if decoded == "" || decoded == "." || decoded == ".." {
 		return "", newSafeError(ErrInvalidInput, "server_url contains invalid path segments")
 	}
-	if hasControlOrBackslash(decoded) {
+	if hasControlOrBackslash(decoded) || strings.Contains(decoded, "%") {
 		return "", newSafeError(ErrInvalidInput, "server_url contains invalid characters")
 	}
 	return url.PathEscape(decoded), nil
@@ -154,17 +154,17 @@ func ParseAllowedURLs(rawEnv string) ([]string, error) {
 	return out, nil
 }
 
-func escapeItemID(raw string) (string, error) {
-	id := strings.TrimSpace(raw)
-	if id == "" || id == "." || id == ".." {
-		return "", newSafeError(ErrInvalidInput, "invalid audiobookshelf item ID")
+// ABS IDs are opaque path segments, not URLs or escaped paths.
+func safeABSIdentifier(id string) bool {
+	if len(id) == 0 || len(id) > 256 {
+		return false
 	}
 	for _, r := range id {
-		if r < 0x20 || r == 0x7f {
-			return "", newSafeError(ErrInvalidInput, "invalid audiobookshelf item ID")
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
 		}
 	}
-	return url.PathEscape(id), nil
+	return true
 }
 
 // Client performs bounded, read-only requests against allowlisted Audiobookshelf servers.
@@ -244,14 +244,13 @@ func (c *Client) FetchMe(ctx context.Context, serverURL, token string) (*MeRespo
 	return &me, nil
 }
 
-// FetchItem calls GET /api/items/{id} with an escaped item ID.
+// FetchItem calls GET /api/items/{id} with a validated item ID.
 func (c *Client) FetchItem(ctx context.Context, serverURL, token, itemID string) (*ItemResponse, error) {
-	escaped, err := escapeItemID(itemID)
-	if err != nil {
-		return nil, err
+	if !safeABSIdentifier(itemID) {
+		return nil, newSafeError(ErrInvalidInput, "invalid audiobookshelf item ID")
 	}
 	var item ItemResponse
-	if err := c.getJSON(ctx, serverURL, "/api/items/"+escaped, token, &item); err != nil {
+	if err := c.getJSON(ctx, serverURL, "/api/items/"+itemID, token, &item); err != nil {
 		return nil, err
 	}
 	return &item, nil
