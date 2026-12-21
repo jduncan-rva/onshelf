@@ -284,21 +284,12 @@ func (s *Store) fillAuthorsTx(ctx context.Context, tx *sql.Tx, workID string, au
 	return s.recomputeNormalizedKeyTx(ctx, tx, workID)
 }
 
-func fillEditionTx(ctx context.Context, tx *sql.Tx, workID string, overrides map[string]bool, cand *CandidateBook) error {
-	if overrides["page_count"] || cand.PageCount == nil {
+// fillEditionTx fills a missing page count on the edition that was looked up.
+func fillEditionTx(ctx context.Context, tx *sql.Tx, workID, editionID string, overrides map[string]bool, cand *CandidateBook) error {
+	if overrides["page_count"] || cand.PageCount == nil || editionID == "" {
 		return nil
 	}
-	var edID string
-	var pages sql.NullInt64
-	err := tx.QueryRowContext(ctx, `SELECT id, page_count FROM editions WHERE work_id = ? ORDER BY created_at ASC LIMIT 1`, workID).Scan(&edID, &pages)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !pages.Valid {
-		_, err = tx.ExecContext(ctx, `UPDATE editions SET page_count = ? WHERE id = ?`, *cand.PageCount, edID)
-	}
+	_, err := tx.ExecContext(ctx, `UPDATE editions SET page_count = ? WHERE id = ? AND work_id = ? AND page_count IS NULL`,
+		*cand.PageCount, editionID, workID)
 	return err
 }
