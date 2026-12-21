@@ -250,3 +250,37 @@ func TestManagedVsManualCopyMutations(t *testing.T) {
 		t.Fatalf("managed copy mutated after conflict: got %+v, want %+v", afterManaged, managed)
 	}
 }
+
+func TestDirectCreateAddEditDigitalCopyFormats(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, userID, _, _ := copiesFixture(t)
+
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{"audiobook", "audiobook"},
+		{"Audible Audio", "audiobook"},
+		{"ebook", "ebook"},
+		{"Kindle", "ebook"},
+	} {
+		w, err := store.CreateWork(ctx, userID, CreateWorkInput{
+			Title: "Direct " + tc.input, Authors: []string{"Author"}, Format: tc.input, Owned: true,
+		})
+		if err != nil {
+			t.Fatalf("CreateWork(%q): %v", tc.input, err)
+		}
+		if len(w.Copies) != 1 || w.Copies[0].Format != tc.want {
+			t.Fatalf("CreateWork(%q) copies=%+v, want format %q", tc.input, w.Copies, tc.want)
+		}
+		added, err := store.AddCopy(ctx, userID, w.ID, CopyInput{Format: tc.input, Quantity: 1})
+		if err != nil || added.Format != tc.want {
+			t.Fatalf("AddCopy(%q) = (%+v, %v), want %q", tc.input, added, err, tc.want)
+		}
+		updated, err := store.UpdateCopy(ctx, added.ID, CopyInput{Format: tc.input, Quantity: 2})
+		if err != nil || updated.Format != tc.want || updated.Quantity != 2 {
+			t.Fatalf("UpdateCopy(%q) = (%+v, %v), want (%q, 2)", tc.input, updated, err, tc.want)
+		}
+	}
+}

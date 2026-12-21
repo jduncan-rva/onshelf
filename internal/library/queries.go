@@ -194,10 +194,7 @@ func (s *Store) loadReadRuns(ctx context.Context, userID, workID string) ([]Read
 }
 
 func applySummaryState(ws *WorkSummary, copies []Copy, book UserBook) {
-	ws.OwnedCopies = 0
-	for _, c := range copies {
-		ws.OwnedCopies += c.Quantity
-	}
+	ws.OwnedCopies, ws.OwnedFormats, ws.AudiobookshelfURL = deriveOwnership(copies)
 	ws.Owned = ws.OwnedCopies > 0
 	ws.UserStatus, ws.UserRating, ws.Tags = book.Status, book.Rating, book.Tags
 }
@@ -266,6 +263,11 @@ func (s *Store) ListWorks(ctx context.Context, userID string, f ListFilter) ([]W
 }
 
 func (s *Store) listWorks(ctx context.Context, userID string, f ListFilter) ([]WorkSummary, int, error) {
+	formatFilter, err := normalizeFormatFilter(f.Format)
+	if err != nil {
+		return nil, 0, err
+	}
+	f.Format = formatFilter
 	if f.Filter == "up_next" && f.Sort == "" {
 		f.Sort = "up_next"
 	}
@@ -360,6 +362,9 @@ func listWorksWhere(userID string, f ListFilter) (string, []any) {
 		where = append(where, `EXISTS (SELECT 1 FROM user_books ub WHERE ub.user_id = ? AND ub.work_id = w.id AND ub.status = ?)`)
 		args = append(args, userID, f.Filter)
 	}
+	if clause := formatFilterClause(f.Format); clause != "" {
+		where = append(where, clause)
+	}
 
 	if f.AuthorID != "" {
 		where = append(where, `EXISTS (SELECT 1 FROM work_authors wa WHERE wa.work_id = w.id AND wa.author_id = ?)`)
@@ -410,32 +415,7 @@ func (s *Store) computeVerdict(w *WorkDetail) (verdict, headline string) {
 	if w == nil {
 		return "not_in_library", "Not in your library"
 	}
-	if w.Owned {
-		switch w.UserStatus {
-		case "reading":
-			return "owned_reading", "Owned · Currently reading"
-		case "read":
-			return "owned_read", "Owned · Already read"
-		case "dnf":
-			return "owned_unread", "Owned · Marked DNF"
-		case "tbr":
-			return "owned_unread", "Owned · Unread (on your TBR)"
-		default:
-			return "owned_unread", "Owned · Unread"
-		}
-	}
-	switch w.UserStatus {
-	case "tbr":
-		return "not_owned_tbr", "Not owned · On your TBR"
-	case "reading":
-		return "not_owned_tbr", "Not owned · Currently reading"
-	case "read":
-		return "not_owned_read", "Not owned · Already read"
-	case "dnf":
-		return "not_owned_read", "Not owned · Marked DNF"
-	default:
-		return "not_in_library", "Not owned · Not on your shelf"
-	}
+	return verdictForOwnership(w.Owned, w.OwnedFormats, w.UserStatus)
 }
 
 // CheckBook executes the Bookstore Verdict lookup: exact ISBN, upstream work-key cross-match, or FTS title/author.

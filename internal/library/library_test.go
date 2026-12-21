@@ -129,7 +129,7 @@ func TestWorkLevelCheckSeriesGapsAndStats(t *testing.T) {
 	if chk.Verdict != "owned_unread" || chk.Work == nil || chk.Work.ID != w1.ID {
 		t.Fatalf("expected owned_unread match for Dune, got %+v", chk)
 	}
-	if chk.Headline != "Owned · Unread (on your TBR)" || strings.Contains(chk.Headline, " · ·") {
+	if chk.Headline != "Owned (print) · Unread (on your TBR)" || strings.Contains(chk.Headline, " · ·") {
 		t.Fatalf("unexpected headline %q", chk.Headline)
 	}
 	if len(chk.Work.Copies) != 1 || chk.Work.Copies[0].Format != "hardcover" || chk.Work.Copies[0].Quantity != 1 {
