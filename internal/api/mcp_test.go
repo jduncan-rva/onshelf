@@ -253,6 +253,16 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 				}
 			}
 		}
+		if tl.Name == "search_library" {
+			var fmtProp struct {
+				Type string   `json:"type"`
+				Enum []string `json:"enum"`
+			}
+			raw, ok := tl.InputSchema.Properties["format"]
+			if !ok || json.Unmarshal(raw, &fmtProp) != nil || fmtProp.Type != "string" || !slices.Equal(fmtProp.Enum, []string{"all", "physical", "audiobook"}) {
+				t.Fatalf("search_library format schema = %s (ok=%v), want string enum [all physical audiobook]", raw, ok)
+			}
+		}
 		names = append(names, tl.Name)
 	}
 	slices.Sort(names)
@@ -263,8 +273,11 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 
 	var chk library.CheckResult
 	f.ok(key, "check_book", map[string]any{"q": "978-0-441-47812-5"}, &chk)
-	if chk.Verdict != "owned_unread" || chk.Headline != "Owned · Unread (on your TBR)" || chk.MatchedBy != "isbn13" || chk.Work == nil || chk.Work.ID != f.workA {
+	if chk.Verdict != "owned_unread" || chk.Headline != "Owned (print) · Unread (on your TBR)" || chk.MatchedBy != "isbn13" || chk.Work == nil || chk.Work.ID != f.workA {
 		t.Fatalf("check by isbn = %+v", chk)
+	}
+	if !slices.Equal(chk.Work.OwnedFormats, []string{"paperback"}) || chk.Work.AudiobookshelfURL != "" {
+		t.Fatalf("check by isbn ownership = formats=%v url=%q", chk.Work.OwnedFormats, chk.Work.AudiobookshelfURL)
 	}
 	chk = library.CheckResult{}
 	f.ok(key, "check_book", map[string]any{"q": "octavia butler kindred"}, &chk)

@@ -86,6 +86,109 @@ func TestOfflineSnapshotCookieSession(t *testing.T) {
 	if snapshot.UserID != u.ID || len(snapshot.Works) != 1 || snapshot.Works[0].ID != book.ID || snapshot.Works[0].Verdict != "not_owned_tbr" {
 		t.Fatalf("cookie snapshot with another user's bearer key: %+v", snapshot)
 	}
+	if snapshot.Works[0].OwnedFormats == nil || len(snapshot.Works[0].OwnedFormats) != 0 || snapshot.Works[0].AudiobookshelfURL != "" {
+		t.Fatalf("unowned offline work ownership fields: %+v", snapshot.Works[0])
+	}
+	if strings.Contains(rec.Body.String(), `"audiobookshelf_url"`) || !strings.Contains(rec.Body.String(), `"owned_formats":[]`) {
+		t.Fatalf("raw unowned snapshot JSON must have empty owned_formats array and omit audiobookshelf_url: %s", rec.Body.String())
+	}
+
+	// Add physical, audiobook-only (managed link), dual (print + managed link), and manual audiobook (no link) works.
+	const absServer = "https://abs.example.test/books"
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO audiobookshelf_connections (user_id, server_url, encrypted_token, last_sync_at, last_error, created_at, updated_at)
+		VALUES (?, ?, X'01', NULL, '', 1000, 1000)
+	`, u.ID, absServer); err != nil {
+		t.Fatal(err)
+	}
+	phys, err := lib.CreateWork(ctx, u.ID, library.CreateWorkInput{
+		Title: "Paper Only", Authors: []string{"Auth A"}, ISBN: "9780441478125", Format: "paperback", Owned: true, Status: "tbr",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	audioLinked, err := lib.CreateWork(ctx, u.ID, library.CreateWorkInput{
+		Title: "Audio Linked", Authors: []string{"Auth B"}, ISBN: "9780807083697", Status: "reading",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dual, err := lib.CreateWork(ctx, u.ID, library.CreateWorkInput{
+		Title: "Dual Format", Authors: []string{"Auth C"}, ISBN: "9780547773742", Format: "hardcover", Owned: true, Status: "read",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	audioNoLink, err := lib.CreateWork(ctx, u.ID, library.CreateWorkInput{
+		Title: "Audio Manual", Authors: []string{"Auth D"}, ISBN: "9780316769488", Format: "audiobook", Owned: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Hidden work tracked only by other user must stay absent from u's snapshot.
+	hidden, err := lib.CreateWork(ctx, other.ID, library.CreateWorkInput{
+		Title: "Other Private", Authors: []string{"Auth E"}, Status: "tbr",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.ReconcileAudiobookInventory(ctx, u.ID, absServer, []library.AudiobookInventoryItem{
+		{Title: "Audio Linked", Author: "Auth B", ISBN: "9780807083697", ItemURL: absServer + "/item/li_a"},
+		{Title: "Dual Format", Author: "Auth C", ISBN: "9780547773742", ItemURL: absServer + "/item/li_b"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec = request(token, key, http.StatusOK)
+	var rawSnap struct {
+		Works []map[string]json.RawMessage `json:"works"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rawSnap); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	rawByID := map[string]map[string]json.RawMessage{}
+	for _, rw := range rawSnap.Works {
+		var id string
+		_ = json.Unmarshal(rw["id"], &id)
+		rawByID[id] = rw
+	}
+	byID := map[string]library.OfflineWork{}
+	for _, w := range snapshot.Works {
+		byID[w.ID] = w
+	}
+	if _, leaked := byID[hidden.ID]; leaked {
+		t.Fatalf("snapshot leaked other user's unowned work %s", hidden.ID)
+	}
+	for _, tc := range []struct {
+		id, verdict, headline, url string
+		formats                    string
+		wantURLKey                 bool
+	}{
+		{book.ID, "not_owned_tbr", "Not owned · On your TBR", "", `[]`, false},
+		{phys.ID, "owned_unread", "Owned (print) · Unread (on your TBR)", "", `["paperback"]`, false},
+		{audioLinked.ID, "owned_reading", "Owned (audiobook only) · Currently reading", absServer + "/item/li_a", `["audiobook"]`, true},
+		{dual.ID, "owned_read", "Owned (print + audiobook) · Already read", absServer + "/item/li_b", `["audiobook","hardcover"]`, true},
+		{audioNoLink.ID, "owned_unread", "Owned (audiobook only) · Unread", "", `["audiobook"]`, false},
+	} {
+		w, ok := byID[tc.id]
+		if !ok {
+			t.Fatalf("missing work %s in snapshot", tc.id)
+		}
+		if w.Verdict != tc.verdict || w.Headline != tc.headline || w.AudiobookshelfURL != tc.url {
+			t.Fatalf("work %s: got verdict=%q headline=%q url=%q, want %q %q %q", tc.id, w.Verdict, w.Headline, w.AudiobookshelfURL, tc.verdict, tc.headline, tc.url)
+		}
+		if string(rawByID[tc.id]["owned_formats"]) != tc.formats {
+			t.Fatalf("work %s owned_formats = %s, want %s", tc.id, rawByID[tc.id]["owned_formats"], tc.formats)
+		}
+		_, hasURL := rawByID[tc.id]["audiobookshelf_url"]
+		if hasURL != tc.wantURLKey {
+			t.Fatalf("work %s audiobookshelf_url presence = %v, want %v (raw=%v)", tc.id, hasURL, tc.wantURLKey, rawByID[tc.id])
+		}
+	}
+
 	if _, err := conn.ExecContext(ctx, "UPDATE sessions SET expires_at = ?", time.Now().Add(-time.Minute).UnixMilli()); err != nil {
 		t.Fatal(err)
 	}

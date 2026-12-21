@@ -60,6 +60,7 @@ func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {
 	items, total, err := s.cfg.Library.ListWorks(r.Context(), currentUser(r).ID, library.ListFilter{
 		Query:    q.Get("q"),
 		Filter:   q.Get("filter"),
+		Format:   q.Get("format"),
 		AuthorID: q.Get("author_id"),
 		SeriesID: q.Get("series_id"),
 		Tag:      q.Get("tag"),

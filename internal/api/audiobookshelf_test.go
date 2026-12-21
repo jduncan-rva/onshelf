@@ -829,8 +829,29 @@ func TestAudiobookshelfAPIManagedInventoryCopy(t *testing.T) {
 	}
 	copy := work.Copies[0]
 	link := mock.srv.URL + "/item/li_1"
-	if copy.AudiobookshelfURL != link || len(work.ReadRuns) != 0 {
-		t.Fatalf("household managed copy or private runs: %+v", work)
+	if copy.AudiobookshelfURL != link || work.AudiobookshelfURL != link || len(work.OwnedFormats) != 1 || work.OwnedFormats[0] != "audiobook" || len(work.ReadRuns) != 0 {
+		t.Fatalf("household managed copy, summary ownership, or private runs: %+v", work)
+	}
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/api/v1/works?format=audiobook", 1},
+		{"/api/v1/works?format=physical", 0},
+	} {
+		listRec := h.doJSON("GET", tc.path, nil, bobKey)
+		var out searchOut
+		if listRec.Code != http.StatusOK || json.Unmarshal(listRec.Body.Bytes(), &out) != nil || out.Total != tc.want {
+			t.Fatalf("GET %s = %d %s, want total=%d", tc.path, listRec.Code, listRec.Body.String(), tc.want)
+		}
+		if tc.want == 1 && (out.Works[0].AudiobookshelfURL != link || len(out.Works[0].OwnedFormats) != 1 || out.Works[0].OwnedFormats[0] != "audiobook") {
+			t.Fatalf("list summary ownership mismatch: %+v", out.Works[0])
+		}
+	}
+	chkRec := h.doJSON("GET", "/api/v1/check?q=9780547773742", nil, bobKey)
+	var chk library.CheckResult
+	if chkRec.Code != http.StatusOK || json.Unmarshal(chkRec.Body.Bytes(), &chk) != nil || chk.Verdict != "owned_unread" || chk.Headline != "Owned (audiobook only) · Unread" || chk.Work == nil || chk.Work.AudiobookshelfURL != link {
+		t.Fatalf("bob check managed audiobook: %d %s", chkRec.Code, chkRec.Body.String())
 	}
 	r = h.doJSON("GET", "/api/v1/export/json", nil, bobKey)
 	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), link) {
@@ -841,6 +862,16 @@ func TestAudiobookshelfAPIManagedInventoryCopy(t *testing.T) {
 		r = h.doJSON(method, "/api/v1/copies/"+copy.ID, map[string]any{"format": "audiobook", "quantity": 2}, aliceKey)
 		if r.Code != http.StatusConflict {
 			t.Fatalf("%s managed copy: %d %s", method, r.Code, r.Body.String())
+		}
+	}
+	// Copy inputs must reject client-supplied audiobookshelf_url provenance.
+	for _, req := range []struct{ method, path string }{
+		{"POST", "/api/v1/works/" + workID + "/copies"},
+		{"PATCH", "/api/v1/copies/" + copy.ID},
+	} {
+		bad := h.doJSON(req.method, req.path, map[string]any{"format": "audiobook", "audiobookshelf_url": "https://evil.example/item/x"}, aliceKey)
+		if bad.Code != http.StatusBadRequest {
+			t.Fatalf("%s %s with audiobookshelf_url = %d %s, want 400", req.method, req.path, bad.Code, bad.Body.String())
 		}
 	}
 }

@@ -45,9 +45,24 @@ components:
           type: array
           items: { type: string }
 
+    AuthorRef:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        role: { type: string }
+    SeriesRef:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        position: { type: number }
+        position_label: { type: string }
     WorkSummary:
       type: object
-      required: [id, title, sort_title, description, has_cover, enrichment_status, authors, series, owned_copies, owned, user_status, tags, genres, read_count, updated_at]
+      required: [id, title, sort_title, description, has_cover, enrichment_status, authors, series, owned_copies, owned, owned_formats, user_status, tags, genres, read_count, updated_at]
       properties:
         id: { type: string }
         title: { type: string }
@@ -61,25 +76,21 @@ components:
         enrichment_status: { type: string }
         authors:
           type: array
-          items:
-            type: object
-            required: [id, name, role]
-            properties:
-              id: { type: string }
-              name: { type: string }
-              role: { type: string }
+          items: { $ref: "#/components/schemas/AuthorRef" }
         series:
           type: array
-          items:
-            type: object
-            required: [id, name]
-            properties:
-              id: { type: string }
-              name: { type: string }
-              position: { type: number }
-              position_label: { type: string }
-        owned_copies: { type: integer }
+          items: { $ref: "#/components/schemas/SeriesRef" }
+        owned_copies: { type: integer, minimum: 0 }
         owned: { type: boolean }
+        owned_formats:
+          type: array
+          items: { type: string }
+          description: Sorted distinct canonical stored formats across household copies; empty array when unowned.
+        audiobookshelf_url:
+          type: string
+          format: uri
+          readOnly: true
+          description: Lexicographically first validated managed Audiobookshelf audiobook copy URL, omitted when absent. Does not grant Audiobookshelf access.
         user_status: { type: string }
         user_rating: { type: number }
         tags: { type: array, items: { type: string } }
@@ -149,31 +160,27 @@ components:
           description: Audiobookshelf personal API token (encrypted at rest, never echoed)
     OfflineWork:
       type: object
-      required: [id, title, authors, series, owned_copies, user_status, isbn10s, isbn13s, verdict, headline]
+      required: [id, title, authors, series, owned_copies, owned_formats, user_status, isbn10s, isbn13s, verdict, headline]
       additionalProperties: false
       properties:
         id: { type: string }
         title: { type: string }
         authors:
           type: array
-          items:
-            type: object
-            required: [id, name]
-            properties:
-              id: { type: string }
-              name: { type: string }
-              role: { type: string }
+          items: { $ref: "#/components/schemas/AuthorRef" }
         series:
           type: array
-          items:
-            type: object
-            required: [id, name]
-            properties:
-              id: { type: string }
-              name: { type: string }
-              position: { type: number }
-              position_label: { type: string }
+          items: { $ref: "#/components/schemas/SeriesRef" }
         owned_copies: { type: integer, minimum: 0 }
+        owned_formats:
+          type: array
+          items: { type: string }
+          description: Sorted distinct canonical stored formats across household copies; empty array when unowned.
+        audiobookshelf_url:
+          type: string
+          format: uri
+          readOnly: true
+          description: Lexicographically first validated managed Audiobookshelf audiobook copy URL, omitted when absent. Does not grant Audiobookshelf access.
         user_status:
           type: string
           enum: [none, tbr, reading, read, dnf]
@@ -186,16 +193,67 @@ components:
         verdict:
           type: string
           enum: [owned_unread, owned_reading, owned_read, not_owned_tbr, not_owned_read, not_in_library]
-        headline: { type: string }
+        headline:
+          type: string
+          description: Format-aware verdict headline matching online CheckBook (distinguishes print, audiobook-only, print + audiobook, and ebook without claiming unknown formats are physical).
+    Edition:
+      type: object
+      required: [id, work_id, format]
+      properties:
+        id: { type: string }
+        work_id: { type: string }
+        isbn10: { type: string }
+        isbn13: { type: string }
+        asin: { type: string }
+        format: { type: string }
+        title: { type: string }
+        publisher: { type: string }
+        published_year: { type: integer }
+        page_count: { type: integer }
+        duration_seconds: { type: integer }
+        language: { type: string }
+    UserBook:
+      type: object
+      required: [user_id, work_id, status, review, private_notes, tags, moods, pace, date_added, updated_at]
+      properties:
+        user_id: { type: string }
+        work_id: { type: string }
+        status: { type: string, enum: [none, tbr, reading, read, dnf] }
+        rating: { type: number }
+        review: { type: string }
+        private_notes: { type: string }
+        tags: { type: array, items: { type: string } }
+        moods: { type: array, items: { type: string } }
+        pace: { type: string }
+        date_added: { type: string }
+        updated_at: { type: integer, format: int64 }
+    ReadRun:
+      type: object
+      required: [id, user_id, work_id, format, status, started_at, finished_at, source, created_at]
+      properties:
+        id: { type: string }
+        user_id: { type: string }
+        work_id: { type: string }
+        edition_id: { type: string }
+        format: { type: string }
+        status: { type: string, enum: [reading, finished, dnf] }
+        started_at: { type: string }
+        finished_at: { type: string }
+        pages_read: { type: integer }
+        duration_seconds: { type: integer }
+        source: { type: string }
+        source_key: { type: string }
+        created_at: { type: integer, format: int64 }
     Copy:
       type: object
+      required: [id, work_id, format, quantity, lent_to, notes, acquired_at, source, created_at, updated_at]
       description: Household inventory copy. Managed Audiobookshelf copies are read-only.
       properties:
         id: { type: string }
         work_id: { type: string }
         edition_id: { type: string }
         format: { type: string }
-        quantity: { type: integer }
+        quantity: { type: integer, minimum: 1 }
         owner_user_id: { type: string }
         lent_to: { type: string }
         notes: { type: string }
@@ -205,15 +263,77 @@ components:
           type: string
           format: uri
           readOnly: true
-          description: Optional server-generated deep link on a managed Audiobookshelf audiobook copy; omitted on manual copies.
-        created_at: { type: integer }
-        updated_at: { type: integer }
-    WorkDetail:
+          description: Optional server-generated deep link on a managed Audiobookshelf audiobook copy; omitted on manual copies. Does not grant Audiobookshelf access.
+        created_at: { type: integer, format: int64 }
+        updated_at: { type: integer, format: int64 }
+    CopyInput:
       type: object
+      additionalProperties: false
+      description: >-
+        Request body for creating or updating a manual household copy. Unknown
+        fields (including server-managed `audiobookshelf_url`) are rejected with
+        400. On create, blank or unknown `format` defaults to `paperback` and
+        non-positive `quantity` defaults to 1. On update, `edition_id` and
+        `source` are ignored and non-positive `quantity` keeps the existing
+        quantity.
       properties:
-        copies:
+        edition_id: { type: string }
+        format: { type: string, description: "Canonical format accepted by NormalizeFormat (e.g. hardcover, paperback, ebook, audiobook)." }
+        quantity: { type: integer, minimum: 1 }
+        lent_to: { type: string }
+        notes: { type: string }
+        acquired_at: { type: string }
+        source: { type: string }
+    WorkDetail:
+      allOf:
+        - $ref: "#/components/schemas/WorkSummary"
+        - type: object
+          required: [metadata_overrides, editions, copies, user_book, read_runs]
+          properties:
+            metadata_overrides:
+              type: array
+              items: { type: string }
+            enrichment_error: { type: string }
+            editions:
+              type: array
+              items: { $ref: "#/components/schemas/Edition" }
+            copies:
+              type: array
+              items: { $ref: "#/components/schemas/Copy" }
+            user_book: { $ref: "#/components/schemas/UserBook" }
+            read_runs:
+              type: array
+              items: { $ref: "#/components/schemas/ReadRun" }
+    CheckResult:
+      type: object
+      required: [query, matched_by, verdict, headline]
+      properties:
+        query: { type: string }
+        matched_by: { type: string }
+        verdict:
+          type: string
+          enum: [owned_unread, owned_reading, owned_read, not_owned_tbr, not_owned_read, not_in_library]
+        headline:
+          type: string
+          description: Format-aware verdict headline (distinguishes print, audiobook-only, print + audiobook, and ebook without claiming unknown formats are physical).
+        work:
+          $ref: "#/components/schemas/WorkDetail"
+          description: Work detail without household activity.
+        matches:
           type: array
-          items: { $ref: "#/components/schemas/Copy" }
+          items: { $ref: "#/components/schemas/WorkSummary" }
+        candidate: { type: object }
+        lookup_error: { type: string }
+        household_activity:
+          type: array
+          description: Other household members, only for a household-owned work.
+          items:
+            type: object
+            required: [user_id, display_name, status]
+            properties:
+              user_id: { type: string }
+              display_name: { type: string }
+              status: { type: string, enum: [read, unread] }
     BackupDocument:
       type: object
       required: [format, version, exported_at, user, works]
@@ -466,27 +586,7 @@ paths:
           description: Ownership and reading verdict
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  query: { type: string }
-                  matched_by: { type: string }
-                  verdict: { type: string }
-                  headline: { type: string }
-                  work: { type: object, description: Work detail without household activity }
-                  matches: { type: array, items: { type: object } }
-                  candidate: { type: object }
-                  lookup_error: { type: string }
-                  household_activity:
-                    type: array
-                    description: Other household members, only for a household-owned work.
-                    items:
-                      type: object
-                      required: [user_id, display_name, status]
-                      properties:
-                        user_id: { type: string }
-                        display_name: { type: string }
-                        status: { type: string, enum: [read, unread] }
+              schema: { $ref: "#/components/schemas/CheckResult" }
   /lookup:
     get:
       summary: Search upstream catalog metadata by ISBN or text
@@ -575,9 +675,15 @@ paths:
         filters match shared catalog genres on the work, ignoring case and
         surrounding spaces. The total counts all matching works before
         pagination; sorting applies to the full result. The up_next filter defaults to queue order.
+        The format filter narrows by household copy format (physical matches
+        hardcover or paperback; audiobook matches any audiobook copy;
+        mixed-format works match both; ebook-only and unknown formats appear
+        only under all) and composes with visibility, search, status, genre,
+        tag, and pagination.
       parameters:
         - { name: q, in: query, schema: { type: string } }
         - { name: filter, in: query, schema: { type: string, enum: [all, owned, owned_unread, tbr, reading, read, dnf, up_next] } }
+        - { name: format, in: query, schema: { type: string, enum: [all, physical, audiobook], default: all }, description: Household copy format filter (omitted or empty means all; unsupported nonempty values return 400) }
         - { name: author_id, in: query, schema: { type: string } }
         - { name: series_id, in: query, schema: { type: string } }
         - { name: tag, in: query, schema: { type: string } }
@@ -591,6 +697,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/WorkListResult" }
+        "400":
+          description: Invalid format filter
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
     post:
       summary: Create or reuse a shared catalog work and attach caller state (with optional edition and copy)
       responses:
@@ -598,7 +709,7 @@ paths:
   /works/{id}:
     get:
       summary: Get visible work detail with editions, copies, caller state, and caller read runs
-      description: Household activity is never included. REST and MCP work detail return managed audiobook copies with a read-only audiobookshelf_url.
+      description: Household activity is never included. REST and MCP work detail return owned_formats, optional read-only audiobookshelf_url on the summary, and read-only audiobookshelf_url on managed audiobook copies; links do not grant Audiobookshelf access.
       responses:
         "200":
           description: Work detail
@@ -652,19 +763,62 @@ paths:
         "202": { description: Queued }
   /works/{id}/copies:
     post:
-      summary: Add a household physical copy
+      summary: Add a household copy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CopyInput" }
       responses:
-        "201": { description: Copy created }
+        "201":
+          description: Copy created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Copy" }
+        "400":
+          description: Invalid copy payload or unknown field (including read-only audiobookshelf_url)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "404":
+          description: Work not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /copies/{id}:
     patch:
       summary: Update a manual household copy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CopyInput" }
       responses:
-        "200": { description: Copy updated }
+        "200":
+          description: Copy updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Copy" }
+        "400":
+          description: Invalid copy payload or unknown field (including read-only audiobookshelf_url)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "404":
+          description: Copy not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
         "409": { description: Managed Audiobookshelf copy cannot be edited manually }
     delete:
       summary: Delete a manual household copy
       responses:
         "204": { description: Deleted }
+        "404":
+          description: Copy not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
         "409": { description: Managed Audiobookshelf copy cannot be deleted manually }
   /works/{id}/user-state:
     put:
