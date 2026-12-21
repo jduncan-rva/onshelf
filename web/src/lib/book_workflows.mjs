@@ -199,11 +199,12 @@ export function isPhysicalFormat(format) {
 }
 
 /**
- * Keeps ownership checked by default across all formats; once the user toggles
- * the checkbox, their explicit choice always wins across format switches.
+ * Defaults ownership to unchecked for TBR and checked for other statuses; once
+ * the user toggles the checkbox, their explicit choice always wins.
  */
-export function defaultOwnedForFormat(_format, currentOwned, userTouchedOwned) {
-  return userTouchedOwned ? Boolean(currentOwned) : true;
+export function defaultOwnedForStatus(status, currentOwned, userTouchedOwned) {
+  if (userTouchedOwned) return Boolean(currentOwned);
+  return String(status ?? '').trim().toLowerCase() !== 'tbr';
 }
 
 /**

@@ -72,9 +72,9 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	}, s.mcpCheckBook)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "search_library",
-		Description: "Search household-owned works and works you personally track with optional filters (including owned copy format: all, physical, or audiobook) and pagination. Returns {works, total} with owned_formats and optional read-only audiobookshelf_url; links do not grant Audiobookshelf access, and status and rating fields are yours only.",
+		Description: "Search household-owned works and works you personally track with optional filters (including unowned_tbr, your tbr works with no household copy, matching Stats unowned_tbr; and owned copy format: all, physical, or audiobook) and pagination. Returns {works, total} with owned_formats and optional read-only audiobookshelf_url; links do not grant Audiobookshelf access, and status and rating fields are yours only.",
 		InputSchema: mcpSchema[searchLibraryArgs](map[string][]any{
-			"filter": {"all", "owned", "owned_unread", "tbr", "reading", "read", "dnf", "up_next"},
+			"filter": {"all", "owned", "owned_unread", "unowned_tbr", "tbr", "reading", "read", "dnf", "up_next"},
 			"format": {"all", "physical", "audiobook"},
 			"sort":   {"updated", "title", "year", "author", "rating", "finished", "up_next"},
 		}),

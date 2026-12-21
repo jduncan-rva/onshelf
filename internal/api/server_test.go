@@ -1018,3 +1018,58 @@ func TestAPIEnrichmentRequeueWakesEnricher(t *testing.T) {
 	waitForHit("/isbn/9780316769488.json")
 	waitComplete()
 }
+
+func TestAPIUnownedTBRFilter(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	workC := f.createWork(map[string]any{"title": "Unowned Wish", "authors": []string{"Anon"}, "status": "tbr"})
+	if res, body := f.restAs(f.adminKey, "PUT", "/api/v1/works/"+f.workB+"/user-state", map[string]any{"status": "tbr"}); res.StatusCode != http.StatusOK {
+		t.Fatalf("admin tbr workB = %d: %s", res.StatusCode, body)
+	}
+	if res, body := f.restAs(f.memberKey, "PUT", "/api/v1/works/"+f.workB+"/user-state", map[string]any{"status": "tbr"}); res.StatusCode != http.StatusOK {
+		t.Fatalf("member tbr workB = %d: %s", res.StatusCode, body)
+	}
+
+	filtered := func(key string) (ids []string, total int) {
+		t.Helper()
+		res, body := f.restAs(key, "GET", "/api/v1/works?filter=unowned_tbr", nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("list unowned_tbr = %d: %s", res.StatusCode, body)
+		}
+		var out struct {
+			Works []library.WorkSummary `json:"works"`
+			Total int                   `json:"total"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatalf("decode list: %v: %s", err, body)
+		}
+		for _, w := range out.Works {
+			ids = append(ids, w.ID)
+		}
+		return ids, out.Total
+	}
+	stats := func(key string) int {
+		t.Helper()
+		res, body := f.restAs(key, "GET", "/api/v1/stats", nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("stats = %d: %s", res.StatusCode, body)
+		}
+		var out library.StatsResponse
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatalf("decode stats: %v: %s", err, body)
+		}
+		return out.Summary.UnownedTBR
+	}
+
+	// workA is owned by the household, so only the unowned tbr works count.
+	ids, total := filtered(f.adminKey)
+	want := []string{f.workB, workC}
+	slices.Sort(ids)
+	slices.Sort(want)
+	if !slices.Equal(ids, want) || total != 2 || stats(f.adminKey) != total {
+		t.Fatalf("admin unowned_tbr ids=%v total=%d stats=%d", ids, total, stats(f.adminKey))
+	}
+	if ids, total := filtered(f.memberKey); !slices.Equal(ids, []string{f.workB}) || total != 1 || stats(f.memberKey) != total {
+		t.Fatalf("member unowned_tbr ids=%v total=%d", ids, total)
+	}
+}
