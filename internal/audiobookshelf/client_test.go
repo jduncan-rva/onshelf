@@ -147,13 +147,12 @@ func TestClientRedirectRefusalAndErrorSanitization(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("{malformed " + upstreamLeak))
 		case 5:
-			time.Sleep(140 * time.Millisecond)
-			w.WriteHeader(http.StatusOK)
+			<-r.Context().Done() // hold until the client timeout aborts the request
 		}
 	}))
 	t.Cleanup(upstream.Close)
 
-	client, err := NewClient([]string{upstream.URL}, &http.Client{Timeout: 45 * time.Millisecond})
+	client, err := NewClient([]string{upstream.URL}, &http.Client{Timeout: time.Second})
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}
