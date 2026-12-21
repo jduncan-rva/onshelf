@@ -104,21 +104,27 @@ func TestSSOClaimsValidation(t *testing.T) {
 	if err != nil || got != want {
 		t.Fatalf("identity = %+v (err=%v), want %+v", got, err, want)
 	}
-	noRole := valid
-	noRole.Role = ""
-	if got, err := noRole.identity("idp"); err != nil || got.Role != "" {
-		t.Fatalf("omitted role: %+v %v", got, err)
+	for claim, wantRole := range map[string]string{
+		" ADMIN ": "admin", "member": "member", "": "member", "family": "member", "extended_family": "member",
+	} {
+		c := valid
+		c.Role = claim
+		if got, err := c.identity("idp"); err != nil || got.Role != wantRole {
+			t.Fatalf("role %q: %+v %v, want %q", claim, got, err, wantRole)
+		}
 	}
 
 	for name, mutate := range map[string]func(*ssoClaims){
-		"blank sub":         func(c *ssoClaims) { c.Subject = " " },
-		"oversized sub":     func(c *ssoClaims) { c.Subject = strings.Repeat("s", ssoMaxClaimLength+1) },
-		"missing email":     func(c *ssoClaims) { c.Email = "" },
-		"email without @":   func(c *ssoClaims) { c.Email = "reader" },
-		"email with name":   func(c *ssoClaims) { c.Email = "Reader <reader@example.test>" },
-		"unverified email":  func(c *ssoClaims) { c.EmailVerified = false },
-		"blank name":        func(c *ssoClaims) { c.Name = "  " },
-		"unrecognized role": func(c *ssoClaims) { c.Role = "owner" },
+		"blank sub":        func(c *ssoClaims) { c.Subject = " " },
+		"oversized sub":    func(c *ssoClaims) { c.Subject = strings.Repeat("s", ssoMaxClaimLength+1) },
+		"missing email":    func(c *ssoClaims) { c.Email = "" },
+		"email without @":  func(c *ssoClaims) { c.Email = "reader" },
+		"email with name":  func(c *ssoClaims) { c.Email = "Reader <reader@example.test>" },
+		"unverified email": func(c *ssoClaims) { c.EmailVerified = false },
+		"blank name":       func(c *ssoClaims) { c.Name = "  " },
+		"oversized name":   func(c *ssoClaims) { c.Name = strings.Repeat("n", ssoMaxClaimLength+1) },
+		"oversized email":  func(c *ssoClaims) { c.Email = strings.Repeat("e", ssoMaxClaimLength) + "@example.test" },
+		"oversized role":   func(c *ssoClaims) { c.Role = strings.Repeat("r", ssoMaxClaimLength+1) },
 	} {
 		c := valid
 		mutate(&c)

@@ -699,7 +699,8 @@ func TestSSOCallbackFailuresCreateNoSession(t *testing.T) {
 		{name: "email_verified absent", want: "rejected", wantToken: true, mock: claim("email_verified", nil)},
 		{name: "missing name", want: "rejected", wantToken: true, mock: claim("name", nil)},
 		{name: "blank name", want: "rejected", wantToken: true, mock: claim("name", " ")},
-		{name: "unrecognized role", want: "rejected", wantToken: true, mock: claim("role", "superuser")},
+		// One byte past auth's 255-byte claim bound; other role values are members.
+		{name: "oversized role", want: "rejected", wantToken: true, mock: claim("role", strings.Repeat("r", 256))},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

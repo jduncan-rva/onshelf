@@ -57,7 +57,7 @@ OnShelf can sign users in through **one** external OAuth2/OIDC provider using th
 | `ONSHELF_SSO_LABEL` | `SSO` | Optional display label for the sign-in button (trimmed, up to 64 characters, no control characters; setting it alone does not enable SSO) |
 | `ONSHELF_SSO_ALLOW_EMAIL_LINKING` | `0` | Set to `1` to let a first-time SSO identity sign in as the existing local account with the same verified email |
 | `ONSHELF_SSO_ALLOW_PROVISIONING` | `0` | Set to `1` to create a new member account for a first-time SSO identity with no matching local account |
-| `ONSHELF_SSO_TRUST_ADMIN_ROLE` | `0` | Set to `1` to create newly provisioned accounts as `admin` when the provider reports `role: admin` |
+| `ONSHELF_SSO_TRUST_ADMIN_ROLE` | `0` | Set to `1` to create newly provisioned accounts as `admin` when the provider reports `role: admin`; any other or missing provider role (e.g. `member`, `family`, `extended_family`) is provisioned as `member`, and existing linked accounts keep their role |
 
 Set either the issuer URL **or** the explicit endpoints plus namespace, never both. In discovery mode the identity namespace is the issuer URL exactly as configured.
 
