@@ -48,7 +48,7 @@
   type SettingsSection = 'personal' | 'data' | 'household';
   type ShelfFilter = 'all' | 'owned' | 'owned_unread' | 'up_next' | 'tbr' | 'reading' | 'read' | 'dnf';
   type ShelfFormatFilter = 'all' | 'physical' | 'audiobook';
-  type ShelfSort = 'updated' | 'title' | 'author' | 'rating' | 'finished';
+  type ShelfSort = '' | 'updated' | 'title' | 'author' | 'rating' | 'finished';
 
   interface ShelfFilters {
     q: string;
