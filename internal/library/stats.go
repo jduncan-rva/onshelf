@@ -17,8 +17,6 @@ const statsListening = `CASE WHEN r.format = 'audiobook' THEN MAX(0, COALESCE(r.
  (SELECT e.duration_seconds FROM editions e WHERE e.id = r.edition_id AND e.work_id = r.work_id AND e.duration_seconds > 0),
  (SELECT e.duration_seconds FROM editions e WHERE e.work_id = r.work_id AND e.format = 'audiobook' AND e.duration_seconds > 0 ORDER BY e.id LIMIT 1), 0)) ELSE 0 END`
 
-const statsPages = `COALESCE(r.pages_read, (SELECT e.page_count FROM editions e WHERE e.work_id = r.work_id AND e.page_count IS NOT NULL LIMIT 1), 0)`
-
 func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse, error) {
 	if strings.TrimSpace(year) == "" {
 		year = s.now().Format("2006")
@@ -72,7 +70,7 @@ func (s *Store) statsUnownedTBR(ctx context.Context, userID string, summary *Sta
 }
 
 func (s *Store) statsMonthlyFinished(ctx context.Context, userID string, resp *StatsResponse) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT substr(r.finished_at, 1, 7), COUNT(1), SUM(`+statsPages+`), SUM(`+statsListening+`) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' AND substr(r.finished_at, 1, 4) = ? AND `+statsDated+` GROUP BY 1`, userID, resp.Year)
+	rows, err := s.db.QueryContext(ctx, `SELECT substr(r.finished_at, 1, 7), COUNT(1), SUM(`+statsLengthPages+`), SUM(`+statsListening+`) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' AND substr(r.finished_at, 1, 4) = ? AND `+statsDated+` GROUP BY 1`, userID, resp.Year)
 	if err != nil {
 		return err
 	}
@@ -112,7 +110,7 @@ func (s *Store) statsMonthlyAdded(ctx context.Context, userID string, resp *Stat
 	return rows.Err()
 }
 func (s *Store) statsYearly(ctx context.Context, userID string, resp *StatsResponse) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT substr(r.finished_at, 1, 4), COUNT(1), SUM(`+statsPages+`), SUM(`+statsListening+`) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' AND `+statsDated+` GROUP BY 1 ORDER BY 1`, userID)
+	rows, err := s.db.QueryContext(ctx, `SELECT substr(r.finished_at, 1, 4), COUNT(1), SUM(`+statsLengthPages+`), SUM(`+statsListening+`) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished' AND `+statsDated+` GROUP BY 1 ORDER BY 1`, userID)
 	if err != nil {
 		return err
 	}
