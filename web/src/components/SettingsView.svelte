@@ -182,12 +182,12 @@
   function disconnectAudiobookshelf() {
     confirmer.ask({
       title: 'Disconnect Audiobookshelf?',
-      message: 'This removes your saved token and stops syncing. Reading history already synced from Audiobookshelf is kept.',
+      message: 'This removes your saved token and stops syncing. Household audiobook copies that no remaining linked account can see will be removed from the shelf. Manual copies and your reading history are kept.',
       confirmLabel: 'Disconnect',
       run: async () => {
         await api('/api/v1/audiobookshelf', { method: 'DELETE' });
         abToken = '';
-        feedback.success('Audiobookshelf disconnected. Synced reading history is kept.');
+        feedback.success('Audiobookshelf disconnected. Manual copies and reading history are kept.');
         await loadAudiobookshelf();
       }
     });
@@ -488,7 +488,7 @@
       <div>
         <h2 class="text-base font-semibold" style="color: var(--ink);">Audiobookshelf</h2>
         <p class="mt-1 text-xs leading-relaxed" style="color: var(--ink-muted);">
-          Import finished listens from your Audiobookshelf server into your read history.
+          Keep the household audiobook shelf in sync with your Audiobookshelf server, and import your finished listens into your personal read history.
         </p>
       </div>
 
@@ -550,7 +550,7 @@
             <button type="button" onclick={disconnectAudiobookshelf} disabled={!canRunAction(abStatus, abBusy)} class="btn-secondary touch-target min-h-11 rounded-lg px-3.5 py-2 text-xs font-medium" style="color: var(--danger);">Disconnect</button>
           </div>
           {#if abStatus.linked}
-            <p class="text-xs" style="color: var(--ink-faint);">Disconnecting removes the saved token. Reading history already synced from Audiobookshelf is kept.</p>
+            <p class="text-xs" style="color: var(--ink-faint);">Disconnecting removes the saved token. Audiobookshelf copies seen only through this account are removed from the household shelf; manual copies and reading history are kept.</p>
           {/if}
         {/if}
       </div>
