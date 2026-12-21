@@ -3,6 +3,7 @@
   import Skeleton from './Skeleton.svelte';
   import BookCover from './BookCover.svelte';
   import AudiobookIndicator from './AudiobookIndicator.svelte';
+  import BuyBackStepper from './BuyBackStepper.svelte';
   import UpNextQueue from './UpNextQueue.svelte';
   import { api } from '../lib/api';
   import { formatRating, statusLabel } from '../lib/format.mjs';
@@ -11,11 +12,13 @@
     SHELF_PAGE_SIZE,
     buildWorksUrl,
     createDebouncer,
+    describeShelfFilters,
     formatShelfCount,
     hasActiveShelfFilters,
     hasMoreWorks,
     mergeWorksPage,
-    resolveAuthorName
+    resolveAuthorName,
+    snapshotShelfFilters
   } from '../lib/shelf.mjs';
   import { createLatestRequest, runLatest } from '../lib/stats.mjs';
   import { canReorderUpNext, formatUpNextBadge } from '../lib/upNext.mjs';
@@ -63,6 +66,10 @@
   let searchDraft = $state('');
   let tagDraft = $state('');
   let mobileFiltersOpen = $state(false);
+  let buybackOpen = $state(false);
+  let buybackTrigger = $state<HTMLButtonElement | null>(null);
+  let buybackSnapshot = $state<ReturnType<typeof snapshotShelfFilters> | null>(null);
+  let buybackSummary = $state('');
 
   let genres = $state<GenreCount[]>([]);
   let genreError = $state('');
@@ -189,6 +196,13 @@
     searchDraft = '';
     tagDraft = '';
     commitFilters({ q: '', filter: 'up_next', format: 'all', genre: '', author: '', tag: '', series: '' }, 'push');
+  }
+
+  function openBuyBack() {
+    const snap = snapshotShelfFilters({ q, filter, format, sort, genre, authorId, seriesId, tag });
+    buybackSnapshot = snap;
+    buybackSummary = describeShelfFilters(snap, { authorName: activeAuthorName, seriesName });
+    buybackOpen = true;
   }
 
   function loadWorks(offset: number) {
@@ -382,9 +396,20 @@
       </p>
       {#if seriesId}<button type="button" class="touch-target px-2" onclick={() => updateFilters({ series: '' })}>Series: {seriesName || seriesId} ×</button>{/if}
     </div>
-    <button type="button" onclick={onOpenAdd} class="btn-primary touch-target min-h-11 rounded-xl px-4 py-2 text-sm font-semibold">
-      + Add book
-    </button>
+    <div class="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        bind:this={buybackTrigger}
+        onclick={openBuyBack}
+        disabled={loading || Boolean(loadError) || works.length === 0}
+        class="btn-secondary touch-target min-h-11 rounded-xl px-4 py-2 text-sm font-semibold"
+      >
+        BuyBack check
+      </button>
+      <button type="button" onclick={onOpenAdd} class="btn-primary touch-target min-h-11 rounded-xl px-4 py-2 text-sm font-semibold">
+        + Add book
+      </button>
+    </div>
   </header>
 
   <!-- Sticky translucent filter toolbar -->
@@ -820,3 +845,11 @@
     {/if}
   {/if}
 </div>
+
+<BuyBackStepper
+  open={buybackOpen}
+  filters={buybackSnapshot}
+  filterSummary={buybackSummary}
+  triggerEl={buybackTrigger}
+  onClose={() => { buybackOpen = false; }}
+/>

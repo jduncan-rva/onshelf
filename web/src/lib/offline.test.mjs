@@ -7,12 +7,15 @@ import {
   bootstrap,
   createSnapshotStore,
   isConnectivityFailure,
+  isbn10Check,
+  isbn13Check,
   isbnForms,
   offlineStorageChanged,
   refreshSnapshot,
   registerShellWorker,
   searchSnapshot,
   signOut,
+  stripISBNSeparators,
   validSnapshot
 } from './offline.mjs';
 
@@ -59,6 +62,14 @@ test('isbnForms normalizes hyphens, spaces, lowercase x and both ISBN variants',
   assert.deepEqual(isbnForms('9780441172710'), ['9780441172710'], 'bad checksum: exact raw only');
   assert.equal(isbnForms('Dune'), null);
   assert.equal(isbnForms('12345'), null);
+});
+
+test('exported ISBN separator and check-digit helpers match canonical values', () => {
+  assert.equal(stripISBNSeparators(' 0\u2013804\u2011429\u00a057x '), '080442957X');
+  assert.equal(isbn10Check('080442957'), 'X');
+  assert.equal(isbn10Check('044117271'), '7');
+  assert.equal(isbn13Check('978080442957'), '3');
+  assert.equal(isbn13Check('979109063607'), '1');
 });
 
 test('searchSnapshot matches any edition across ISBN variants, at work level', () => {

@@ -241,17 +241,22 @@ export function adoptUser(store, userId) {
 
 /* ---------- Local matching ---------- */
 
-function isbn10Check(nine) {
+export function isbn10Check(nine) {
   let sum = 0;
   for (let i = 0; i < 9; i++) sum += (10 - i) * Number(nine[i]);
   const c = (11 - (sum % 11)) % 11;
   return c === 10 ? 'X' : String(c);
 }
 
-function isbn13Check(twelve) {
+export function isbn13Check(twelve) {
   let sum = 0;
   for (let i = 0; i < 12; i++) sum += Number(twelve[i]) * (i % 2 === 0 ? 1 : 3);
   return String((10 - (sum % 10)) % 10);
+}
+
+/** Strips ASCII/Unicode whitespace and hyphens/dashes and uppercases check digit x. */
+export function stripISBNSeparators(input) {
+  return String(input ?? '').replace(/[\s\-\u2010-\u2015\u2212]/g, '').toUpperCase();
 }
 
 /**
@@ -260,7 +265,7 @@ function isbn13Check(twelve) {
  * checksum-invalid 10/13-character code, or null when it is not ISBN-shaped.
  */
 export function isbnForms(input) {
-  const clean = String(input ?? '').replace(/[\s-]/g, '').toUpperCase();
+  const clean = stripISBNSeparators(input);
   if (/^\d{9}[\dX]$/.test(clean)) {
     if (isbn10Check(clean) !== clean[9]) return [clean];
     const twelve = `978${clean.slice(0, 9)}`;
