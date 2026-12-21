@@ -534,3 +534,92 @@ func TestUpdateWorkDuplicateISBNRollsBack(t *testing.T) {
 		})
 	}
 }
+
+// settle completes any pending enrichment with a cover and description so no revisit is scheduled.
+func settle(t *testing.T, store *Store, workID string) enrichRow {
+	t.Helper()
+	p := pendingSnapshot(t, store, workID)
+	if committed, err := store.ApplyEnrichment(context.Background(), p, &CandidateBook{Description: "Desc"}, "c.png", ""); !committed || err != nil {
+		t.Fatal(committed, err)
+	}
+	return readEnrichRow(t, store, workID)
+}
+
+func TestPatchISBNRequeuesEnrichment(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user, _ := clockStore(t)
+	w, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Patched", ISBN: "9780441172719"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := settle(t, store, w.ID)
+	if _, err := store.db.Exec(`UPDATE works SET enrichment_attempts = 9, enrichment_revisits = 9 WHERE id = ?`, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, isbn := range []string{"978-0-441-17271-9", "0441172717", ""} {
+		got, err := store.UpdateWork(ctx, user, w.ID, UpdateWorkInput{ISBN: &isbn})
+		if err != nil {
+			t.Fatalf("isbn %q: %v", isbn, err)
+		}
+		if got.EnrichmentStatus != "complete" {
+			t.Fatalf("isbn %q: status=%q err=%v", isbn, got.EnrichmentStatus, err)
+		}
+	}
+	other := "9780765326355"
+	got, err := store.UpdateWork(ctx, user, w.ID, UpdateWorkInput{ISBN: &other})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.EnrichmentStatus != "pending" {
+		t.Fatalf("new isbn status=%q err=%v", got.EnrichmentStatus, err)
+	}
+	if r := readEnrichRow(t, store, w.ID); r.attempts != 0 || r.revisits != 0 || r.generation <= before.generation {
+		t.Fatalf("requeued row=%+v before=%+v", r, before)
+	}
+	if p := pendingSnapshot(t, store, w.ID); p.ISBN13 != other {
+		t.Fatalf("snapshot isbn=%q", p.ISBN13)
+	}
+
+	// A work without editions gains one through PATCH.
+	bare, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Bare"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	settle(t, store, bare.ID)
+	third := "9780316769488"
+	got, err = store.UpdateWork(ctx, user, bare.ID, UpdateWorkInput{ISBN: &third})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.EnrichmentStatus != "pending" {
+		t.Fatalf("bare work status=%q", got.EnrichmentStatus)
+	}
+}
+
+func TestCommitWorkNewISBNEditionRequeuesEnrichment(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user, _ := clockStore(t)
+	in := CreateWorkInput{Title: "Dune", Authors: []string{"Frank Herbert"}}
+	res, err := store.CommitWork(ctx, user, in)
+	if err != nil || !res.EnrichmentPending {
+		t.Fatalf("create res=%+v err=%v", res, err)
+	}
+	before := settle(t, store, res.WorkID)
+	if res, err = store.CommitWork(ctx, user, in); err != nil || res.EnrichmentPending {
+		t.Fatalf("identifierless re-commit res=%+v err=%v", res, err)
+	}
+	in.ISBN = "9780441172719"
+	res, err = store.CommitWork(ctx, user, in)
+	if err != nil || res.Created || !res.EnrichmentPending {
+		t.Fatalf("new isbn res=%+v err=%v", res, err)
+	}
+	if r := readEnrichRow(t, store, res.WorkID); r.status != "pending" || r.generation <= before.generation {
+		t.Fatalf("row=%+v before=%+v", r, before)
+	}
+	settle(t, store, res.WorkID)
+	if res, err = store.CommitWork(ctx, user, in); err != nil || res.EnrichmentPending {
+		t.Fatalf("same isbn re-commit res=%+v err=%v", res, err)
+	}
+}

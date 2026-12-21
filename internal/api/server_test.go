@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -863,4 +865,113 @@ func assertAuthStatus(f *mcpFixture, cookie *http.Cookie, authHdr string, wantAu
 	if wantEmail != "" && (st.User == nil || st.User.Email != wantEmail) {
 		f.t.Fatalf("GET /auth/status user=%+v, want %s", st.User, wantEmail)
 	}
+}
+
+// TestAPIEnrichmentRequeueWakesEnricher proves CSV import attaching a new ISBN
+// edition and PATCH setting a new ISBN wake the running enricher well before its
+// 30s ticker.
+func TestAPIEnrichmentRequeueWakesEnricher(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	var mu sync.Mutex
+	var isbnHits []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/isbn/") {
+			mu.Lock()
+			isbnHits = append(isbnHits, r.URL.Path)
+			mu.Unlock()
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"totalItems":0}`))
+	}))
+	t.Cleanup(upstream.Close)
+	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
+	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: upstream.URL, GoogleBooksBase: upstream.URL, HTTPClient: upstream.Client()})
+	enricher := metadata.NewEnricher(lib, resolver)
+	srv := NewServer(Config{Auth: auth.NewStore(conn), Library: lib, Resolver: resolver, Enricher: enricher})
+
+	do := func(method, path, contentType, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", contentType)
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+	setup := do("POST", "/api/v1/auth/setup", "application/json", `{"email":"jamie@example.test","display_name":"Jamie","password":"password123"}`, nil)
+	if setup.Code != http.StatusCreated {
+		t.Fatalf("setup = %d: %s", setup.Code, setup.Body.String())
+	}
+	cookie := setup.Result().Cookies()[0]
+	var user struct {
+		User struct{ ID string } `json:"user"`
+	}
+	if err := json.Unmarshal(setup.Body.Bytes(), &user); err != nil || user.User.ID == "" {
+		t.Fatalf("setup body %s: %v", setup.Body.String(), err)
+	}
+	// Created directly in the store so no wake signal is buffered before Start.
+	work, err := lib.CreateWork(t.Context(), user.User.ID, library.CreateWorkInput{Title: "Primer", Authors: []string{"Ann Writer"}, ISBN: "9780441172719"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForHit := func(path string) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			found := slices.Contains(isbnHits, path)
+			mu.Unlock()
+			if found {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("enricher never looked up %s", path)
+	}
+	waitComplete := func() {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			got, err := lib.GetWork(t.Context(), user.User.ID, work.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.EnrichmentStatus == "complete" {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatal("work never completed enrichment")
+	}
+	enricher.Start()
+	t.Cleanup(enricher.Stop)
+	waitForHit("/isbn/9780441172719.json")
+	waitComplete()
+
+	csv := "Title,Authors,Contributors,ISBN/UID,Format,Read Status,Date Added,Last Date Read,Dates Read,Read Count,Moods,Pace,Star Rating,Review,Tags,Owned?\n" +
+		"Primer,Ann Writer,,9780765326355,,to-read,,,,,,,,,,No\n"
+	if rec := do("POST", "/api/v1/import/storygraph", "text/csv", csv, cookie); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"works_updated":1`) {
+		t.Fatalf("import = %d: %s", rec.Code, rec.Body.String())
+	}
+	waitComplete()
+	mu.Lock()
+	hitsAfterImport := len(isbnHits)
+	mu.Unlock()
+	if hitsAfterImport < 2 {
+		t.Fatalf("import requeue not processed: %v", isbnHits)
+	}
+
+	if rec := do("PATCH", "/api/v1/works/"+work.ID, "application/json", `{"isbn":"9780316769488"}`, cookie); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enrichment_status":"pending"`) {
+		t.Fatalf("patch = %d: %s", rec.Code, rec.Body.String())
+	}
+	waitForHit("/isbn/9780316769488.json")
+	waitComplete()
 }

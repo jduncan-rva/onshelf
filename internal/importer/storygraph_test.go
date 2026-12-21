@@ -443,3 +443,42 @@ func TestStoryGraphImportPreservesDigitalFormatsIdempotently(t *testing.T) {
 		}
 	}
 }
+
+func TestStoryGraphImportSignalsEnrichment(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	user, err := auth.NewStore(conn).SetupAdmin(ctx, "reader@example.test", "Reader", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := library.NewStore(conn, filepath.Join(dir, "covers"))
+	settle := func() {
+		t.Helper()
+		pending, err := store.ListPendingEnrichment(ctx, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range pending {
+			if ok, err := store.ApplyEnrichment(ctx, p, &library.CandidateBook{Description: "Desc"}, "c.png", ""); !ok || err != nil {
+				t.Fatal(ok, err)
+			}
+		}
+	}
+	header := "Title,Authors,Contributors,ISBN/UID,Format,Read Status,Date Added,Last Date Read,Dates Read,Read Count,Moods,Pace,Star Rating,Review,Tags,Owned?\n"
+	for _, step := range []struct {
+		isbn string
+		want bool
+	}{{"", true}, {"", false}, {"9780441172719", true}, {"9780441172719", false}} {
+		sum, err := ImportStoryGraphCSV(ctx, store, user.ID, strings.NewReader(header+"Dune,Frank Herbert,,"+step.isbn+",,to-read,,,,,,,,,,No\n"))
+		if err != nil || len(sum.Errors) != 0 || sum.EnrichmentPending != step.want {
+			t.Fatalf("isbn %q: sum=%+v err=%v want pending=%v", step.isbn, sum, err, step.want)
+		}
+		settle()
+	}
+}
