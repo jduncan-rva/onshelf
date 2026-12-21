@@ -118,6 +118,32 @@ ONSHELF_SSO_ISSUER_URL=https://auth.example.com/application/o/onshelf/
 ONSHELF_SSO_ALLOW_EMAIL_LINKING=1
 ```
 
+### Production Host-Local Environment (Podman Quadlet)
+
+Because `deploy/deploy.sh` replaces `/etc/containers/systemd/onshelf.container` with the tracked `deploy/onshelf.container` on every production deploy, host-local secrets and operator overrides live outside the repository and Quadlet unit at `/etc/onshelf/onshelf.env`.
+
+- **Setup (root-owned, mode `0600`):**
+
+  ```bash
+  sudo install -d -o root -g root -m 0700 /etc/onshelf
+  sudo install -o root -g root -m 0600 /dev/null /etc/onshelf/onshelf.env
+  # Edit /etc/onshelf/onshelf.env as root (for example: sudoedit /etc/onshelf/onshelf.env)
+  sudo systemctl restart onshelf.service
+  ```
+
+- **File syntax:** systemd `EnvironmentFile` format — one `KEY=VALUE` per line, blank lines and `#`/`;` comments ignored, optional single or double quotes for values containing spaces. Do **not** use `export`, shell expansion, command substitution, `source`, or `eval`. Because `[Service] EnvironmentFile=` loads entries into the `podman` service process environment, keep the file root-only (`0600`) and include only the allowed `ONSHELF_*` keys below (avoid unrelated host/process variables such as `PATH` or `LD_PRELOAD`).
+- **Optional at startup:** `deploy/onshelf.container` uses `[Service] EnvironmentFile=-/etc/onshelf/onshelf.env` so a missing file is ignored normally at startup. It intentionally does not use `[Container] EnvironmentFile=` (which maps to `podman --env-file` and rejects systemd's optional `-` prefix) or `EnvironmentHost=true`.
+- **Allowed forwarded settings:** Only the following host-local variables are forwarded into the container (via scoped `podman run --env` rules, including prefix matching for SSO):
+  - `ONSHELF_SSO_*`
+  - `ONSHELF_GOOGLE_BOOKS_KEY`
+  - `ONSHELF_HARDCOVER_TOKEN`
+  - `ONSHELF_AUDIOBOOKSHELF_URLS`
+  - `ONSHELF_DISABLE_ENRICHMENT`
+
+  Deployment-critical defaults (`ONSHELF_DATA_DIR=/data`, `ONSHELF_ADDR=:8089`, `ONSHELF_COOKIE_SECURE=1`, `TZ=America/New_York`, `Network=host`, `Volume=/home/jduncan/onshelf-data:/data`, and the health check) remain fixed in the Quadlet and are not forwarded from `/etc/onshelf/onshelf.env`.
+- **Applying & removing overrides:** Changes take effect on `sudo systemctl restart onshelf.service` (no `daemon-reload` needed unless the Quadlet unit itself changed). To remove overrides, delete those lines or delete `/etc/onshelf/onshelf.env` and restart `onshelf.service`. Secret values stay host-local and are never written into the Quadlet unit, SSH payload, or rollout logs.
+- **Deploy & rollback behavior:** `deploy/deploy.sh` never creates, reads, modifies, or deletes `/etc/onshelf/onshelf.env`, leaving it intact across both deploys and rollbacks. Rollbacks restore the exact predecessor Quadlet unit verbatim; if a rollout rolls back to a unit predating this feature, `/etc/onshelf/onshelf.env` remains preserved on disk, but that older unit cannot load or forward its settings until a supporting unit is deployed again.
+
 ## MCP Server
 
 OnShelf exposes a [Model Context Protocol](https://modelcontextprotocol.io) server on the same listener as the REST API:
