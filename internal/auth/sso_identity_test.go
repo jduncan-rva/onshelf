@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -104,27 +105,43 @@ func TestResolveSSOIdentityLinksExistingAccountOnce(t *testing.T) {
 	}
 }
 
-// Group mapping flows into provisioning: admin membership with the trust
-// opt-in becomes admin; everything else is member.
+// Group mapping flows into provisioning only with the trust opt-in; when
+// untrusted, malformed or oversized groups are ignored and never confer admin.
 func TestSSOProvisioningMapsProviderGroups(t *testing.T) {
 	t.Parallel()
 	store, _, _, _ := newSSOHousehold(t)
 	ctx := context.Background()
-	for i, claim := range []string{`["admin","family"]`, `["family","readers"]`, "", "null"} {
+	for i, tc := range []struct {
+		claim       string
+		wantTrusted string
+	}{
+		{`["admin","family"]`, "admin"},
+		{`["family","readers"]`, "member"},
+		{"", "member"},
+		{"null", "member"},
+		{`"not-a-list"`, ""},
+		{`["admin","` + strings.Repeat("g", ssoMaxClaimLength+1) + `"]`, ""},
+	} {
 		for _, trust := range []bool{false, true} {
 			sub := fmt.Sprintf("role-%d-%t", i, trust)
-			c := ssoClaims{Subject: sub, Email: sub + "@example.test", EmailVerified: true, Name: "R", Groups: json.RawMessage(claim)}
-			id, err := c.identity("idp", defaultAdminGroup)
+			c := ssoClaims{Subject: sub, Email: sub + "@example.test", EmailVerified: true, Name: "R", Groups: json.RawMessage(tc.claim)}
+			id, err := c.identity("idp", defaultAdminGroup, trust)
+			if trust && tc.wantTrusted == "" {
+				if !errors.Is(err, ErrSSOInvalidIdentity) {
+					t.Fatalf("groups %q trust=true: got %+v %v, want ErrSSOInvalidIdentity", tc.claim, id, err)
+				}
+				continue
+			}
 			if err != nil {
-				t.Fatalf("groups %q: identity: %v", claim, err)
+				t.Fatalf("groups %q trust=%t: identity: %v", tc.claim, trust, err)
 			}
 			u, err := store.ResolveSSOIdentity(ctx, id, SSOPolicy{AllowProvisioning: true, TrustAdminRole: trust})
 			want := "member"
-			if trust && i == 0 {
-				want = "admin"
+			if trust {
+				want = tc.wantTrusted
 			}
 			if err != nil || u.Role != want {
-				t.Fatalf("groups %q trust=%t: %+v %v, want %s", claim, trust, u, err, want)
+				t.Fatalf("groups %q trust=%t: %+v %v, want %s", tc.claim, trust, u, err, want)
 			}
 		}
 	}

@@ -15,8 +15,9 @@ var ErrSSONotPermitted = errors.New("sso sign-in not permitted")
 
 // SSOIdentity is a validated identity asserted by the configured provider.
 // Email is normalized and provider-verified; Role is "admin" for membership in
-// the configured admin group, and "member" otherwise. Provisioning honors
-// the mapped admin role only when explicitly trusted.
+// the configured admin group when role trust is enabled, and "member"
+// otherwise. Provisioning honors the mapped admin role only when explicitly
+// trusted.
 type SSOIdentity struct {
 	Provider    string
 	Subject     string
