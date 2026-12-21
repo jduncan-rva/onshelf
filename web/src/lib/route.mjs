@@ -128,10 +128,8 @@ function appendShelfFilterParams(params, rawFilters) {
 
 /**
  * Parse a location-like `{ pathname, search }` object into a canonical Route.
- * Pass `{ isAdmin: false }` when the current user is known not to be an admin.
  */
-export function parseRoute(location, options = {}) {
-  const isAdmin = options.isAdmin !== false;
+export function parseRoute(location) {
   const path = normalizePath(location?.pathname);
 
   let view = 'shelf';
@@ -163,7 +161,7 @@ export function parseRoute(location, options = {}) {
       break;
     case '/settings/household':
       view = 'settings';
-      settingsSection = isAdmin ? 'household' : 'personal';
+      settingsSection = 'household';
       break;
     default:
       view = 'shelf';
@@ -181,14 +179,8 @@ export function parseRoute(location, options = {}) {
   return { view, filters, book };
 }
 
-/**
- * Enforce role-based access on a parsed route (non-admins fall back from
- * /settings/household to /settings). Returns the same object if allowed.
- */
-export function enforceRouteAccess(route, isAdmin) {
-  if (route?.view === 'settings' && route.settingsSection === 'household' && !isAdmin) {
-    return { ...route, settingsSection: 'personal' };
-  }
+/** Preserve the route for every household member. */
+export function enforceRouteAccess(route) {
   return route;
 }
 

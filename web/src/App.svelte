@@ -581,6 +581,7 @@
             paused={Boolean(route.book)}
             onSelectWork={openBook}
             onLibraryChanged={bump}
+            onOpenAdd={() => { addPrefill = null; addOpen = true; }}
           />
         {:else if route.view === 'series'}
           <SeriesView
