@@ -148,6 +148,14 @@ func (s *Store) ApplyEnrichment(ctx context.Context, pending PendingWork, cand *
 		return tx.Commit()
 	}
 
+	if err := s.applyCatalogEnrichmentTx(ctx, tx, workID, cand, coverFile); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) applyCatalogEnrichmentTx(ctx context.Context, tx *sql.Tx, workID string, cand *CandidateBook, coverFile string) error {
+
 	work, err := loadCatalogTx(ctx, tx, workID)
 	if err != nil {
 		return err
@@ -172,8 +180,5 @@ func (s *Store) ApplyEnrichment(ctx context.Context, pending PendingWork, cand *
 	if err != nil {
 		return err
 	}
-	if err := s.rebuildFTSTx(ctx, tx, workID); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.rebuildFTSTx(ctx, tx, workID)
 }
