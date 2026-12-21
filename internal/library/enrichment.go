@@ -69,17 +69,15 @@ func resolveCoverPath(coversDir, clean string) (string, error) {
 
 // PendingWork holds the minimal work snapshot needed by the metadata enricher.
 type PendingWork struct {
-	ID                 string
-	Generation         int64
-	EditionID          string // edition looked up and filled; "" when the work has no editions
-	Title              string
-	PrimaryAuthor      string
-	ISBN13             string
-	ISBN10             string
-	OpenLibraryWorkKey string
-	CoverSourceURL     string
-	HasCover           bool
-	Overrides          []string
+	ID             string
+	Generation     int64
+	EditionID      string // edition looked up and filled; "" when the work has no editions
+	Title          string
+	PrimaryAuthor  string
+	ISBN13         string
+	ISBN10         string
+	CoverSourceURL string
+	HasCover       bool
 }
 
 func (s *Store) ListPendingEnrichment(ctx context.Context, limit int) ([]PendingWork, error) {
@@ -98,7 +96,7 @@ func (s *Store) ListPendingEnrichment(ctx context.Context, limit int) ([]Pending
 		return nil, fmt.Errorf("list pending enrichment: promote due rows: %w", err)
 	}
 	rows, err := tx.QueryContext(ctx, `
-		SELECT w.id, w.enrichment_generation, w.title, w.openlibrary_work_key, w.cover_path, w.cover_source_url, w.metadata_overrides_json
+		SELECT w.id, w.enrichment_generation, w.title, w.cover_path, w.cover_source_url
 		FROM works w
 		WHERE w.enrichment_status = 'pending'
 		ORDER BY w.updated_at ASC
@@ -111,12 +109,11 @@ func (s *Store) ListPendingEnrichment(ctx context.Context, limit int) ([]Pending
 	var out []PendingWork
 	for rows.Next() {
 		var p PendingWork
-		var coverPath, overridesJSON string
-		if err := rows.Scan(&p.ID, &p.Generation, &p.Title, &p.OpenLibraryWorkKey, &coverPath, &p.CoverSourceURL, &overridesJSON); err != nil {
+		var coverPath string
+		if err := rows.Scan(&p.ID, &p.Generation, &p.Title, &coverPath, &p.CoverSourceURL); err != nil {
 			return nil, fmt.Errorf("list pending enrichment: %w", err)
 		}
 		p.HasCover = coverPath != ""
-		p.Overrides = decodeStringSlice(overridesJSON)
 		out = append(out, p)
 	}
 	if err := rows.Err(); err != nil {
