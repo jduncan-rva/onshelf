@@ -56,7 +56,7 @@
   </div>
   <span class="font-mono-meta ml-1 min-w-[3.5rem] text-sm tabular-nums" style="color: var(--ink-muted);" aria-hidden="true">{value ? formatRating(value) : 'Unrated'}</span>
   <!-- Quiet quarter-step controls keep exact precision on touch without bordered boxes. -->
-  <button type="button" class="touch-target min-h-11 min-w-11 rounded-md text-base" style="color: var(--ink-muted);" aria-label="Decrease rating by a quarter star" onclick={() => change(stepQuarterRating(value, -0.25))}>−</button>
-  <button type="button" class="touch-target min-h-11 min-w-11 rounded-md text-base" style="color: var(--ink-muted);" aria-label="Increase rating by a quarter star" onclick={() => change(stepQuarterRating(value, 0.25))}>+</button>
-  <button type="button" class="touch-target min-h-11 rounded-md px-2 text-xs font-medium hover:underline" style="color: var(--ink-muted);" aria-disabled={!value} onclick={() => change(null)}>Clear rating</button>
+  <button type="button" class="btn-quiet px-2 text-base" aria-label="Decrease rating by a quarter star" onclick={() => change(stepQuarterRating(value, -0.25))}>−</button>
+  <button type="button" class="btn-quiet px-2 text-base" aria-label="Increase rating by a quarter star" onclick={() => change(stepQuarterRating(value, 0.25))}>+</button>
+  <button type="button" class="btn-quiet text-xs aria-disabled:opacity-55" aria-disabled={!value} onclick={() => change(null)}>Clear rating</button>
 </div>

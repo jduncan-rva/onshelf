@@ -483,10 +483,10 @@
         </div>
       </div>
       <div class="flex gap-2">
-        <button type="button" onclick={() => void init()} class="btn-secondary touch-target min-h-11 rounded-lg px-3.5 text-xs font-semibold">
+        <button type="button" onclick={() => void init()} class="btn-secondary">
           Retry connection
         </button>
-        <button type="button" onclick={logout} class="btn-secondary touch-target min-h-11 rounded-lg px-3.5 text-xs font-medium" style="color: var(--danger);">
+        <button type="button" onclick={logout} class="btn-destructive">
           Sign out
         </button>
       </div>

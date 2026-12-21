@@ -314,18 +314,18 @@
         <span class="font-mono-meta text-[11px] uppercase tracking-wider" style="color: var(--ink-muted);">Book record</span>
         <div class="flex items-center gap-2">
           {#if detail}
-            <button type="button" onclick={toggleMeta} aria-expanded={editingMeta} class="btn-secondary touch-target rounded-lg px-3 py-1 text-xs">
+            <button type="button" onclick={toggleMeta} aria-expanded={editingMeta} class="btn-secondary text-xs">
               {editingMeta ? 'Cancel edit' : 'Edit'}
             </button>
           {/if}
-          <button type="button" onclick={onClose} class="touch-target rounded-lg p-1.5" style="color: var(--ink-muted);" aria-label="Close">
+          <button type="button" onclick={onClose} class="btn-quiet shrink-0 px-2" aria-label="Close">
             <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18L18 6M6 6l12 12" /></svg>
           </button>
         </div>
       </div>
 
       {#if s.error}
-        <div role="alert" class="mb-3 rounded-lg px-3 py-2 text-xs" style="background-color: var(--danger-soft); color: var(--danger);">{s.error}</div>
+        <div role="alert" class="alert alert-error mb-3">{s.error}</div>
       {/if}
       {#if s.loading && !detail}
         <div class="flex gap-5" aria-busy="true">
@@ -387,10 +387,10 @@
                 </span>
               {/if}
             </div>
-            <div class="mt-2 flex flex-wrap items-center gap-x-4">
+            <div class="mt-2 flex flex-wrap items-center gap-1">
               <ExternalSearchLinks title={detail.title} author={detail.authors?.[0]?.name ?? ''} isbn={detail.primary_isbn || preferredBuyBackIsbn} />
               {#if topAbsUrl}
-                <a href={topAbsUrl} target="_blank" rel="noopener noreferrer" class="inline-flex min-h-11 items-center gap-1 text-sm font-medium hover:underline" style="color: var(--ink-muted);">
+                <a href={topAbsUrl} target="_blank" rel="noopener noreferrer" class="btn-quiet">
                   Open in Audiobookshelf <span aria-hidden="true">↗</span><span class="sr-only">(opens in new tab)</span>
                 </a>
               {/if}
@@ -400,51 +400,53 @@
         </div>
 
         {#if editingMeta}
-          <form onsubmit={saveMeta} class="mt-5 space-y-2.5 rounded-lg border p-4" style="border-color: var(--border); background: var(--panel);">
+          <form onsubmit={saveMeta} class="mt-5 space-y-3.5 border-y py-4" style="border-color: var(--border);">
             {#if metaError}
-              <div role="alert" class="rounded-lg px-3 py-2 text-xs" style="background-color: var(--danger-soft); color: var(--danger);">{metaError}</div>
+              <div role="alert" class="alert alert-error">{metaError}</div>
             {/if}
             <div>
-              <label for="meta-title" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Title</label>
-              <input id="meta-title" type="text" bind:value={editTitle} placeholder="Title" class="input-field w-full px-3 py-1.5 text-sm" />
+              <label for="meta-title" class="field-label">Title</label>
+              <input id="meta-title" type="text" bind:value={editTitle} placeholder="Title" class="input-field mt-1.5 w-full" />
             </div>
             <div>
-              <label for="meta-authors" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Authors</label>
-              <input id="meta-authors" type="text" bind:value={editAuthors} placeholder="Author(s), comma-separated" class="input-field w-full px-3 py-1.5 text-sm" />
+              <label for="meta-authors" class="field-label">Authors</label>
+              <input id="meta-authors" type="text" bind:value={editAuthors} placeholder="Author(s), comma-separated" class="input-field mt-1.5 w-full" />
             </div>
             <div>
-              <label for="meta-isbn" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">ISBN</label>
-              <input id="meta-isbn" type="text" bind:value={editIsbn} placeholder="ISBN-10 or ISBN-13 (leave blank to clear)" class="input-field font-mono-meta w-full px-3 py-1.5 text-sm" />
+              <label for="meta-isbn" class="field-label">ISBN</label>
+              <input id="meta-isbn" type="text" bind:value={editIsbn} placeholder="ISBN-10 or ISBN-13 (leave blank to clear)" class="input-field font-mono-meta mt-1.5 w-full" />
             </div>
-            <div class="grid grid-cols-3 gap-2">
-              <div class="col-span-2">
-                <label for="meta-series" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Series</label>
-                <input id="meta-series" type="text" bind:value={editSeriesName} placeholder="Series" class="input-field w-full px-3 py-1.5 text-sm" />
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div class="sm:col-span-2">
+                <label for="meta-series" class="field-label">Series</label>
+                <input id="meta-series" type="text" bind:value={editSeriesName} placeholder="Series" class="input-field mt-1.5 w-full" />
               </div>
               <div>
-                <label for="meta-position" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Series position</label>
-                <input id="meta-position" type="number" step="0.1" bind:value={editSeriesPos} placeholder="#" class="input-field font-mono-meta w-full px-3 py-1.5 text-sm" />
+                <label for="meta-position" class="field-label">Series position</label>
+                <input id="meta-position" type="number" step="0.1" bind:value={editSeriesPos} placeholder="#" class="input-field font-mono-meta mt-1.5 w-full" />
               </div>
             </div>
-            <div class="grid grid-cols-2 gap-2">
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label for="meta-year" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">First published year</label>
-                <input id="meta-year" type="number" min="1" step="1" bind:value={editYear} placeholder="Year" class="input-field font-mono-meta w-full px-3 py-1.5 text-sm" />
+                <label for="meta-year" class="field-label">First published year</label>
+                <input id="meta-year" type="number" min="1" step="1" bind:value={editYear} placeholder="Year" class="input-field font-mono-meta mt-1.5 w-full" />
               </div>
               <div>
-                <label for="meta-pages" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Page count</label>
-                <input id="meta-pages" type="number" min="1" step="1" bind:value={editPages} placeholder="Pages" class="input-field font-mono-meta w-full px-3 py-1.5 text-sm" />
+                <label for="meta-pages" class="field-label">Page count</label>
+                <input id="meta-pages" type="number" min="1" step="1" bind:value={editPages} placeholder="Pages" class="input-field font-mono-meta mt-1.5 w-full" />
               </div>
             </div>
             <div>
-              <label for="meta-genres" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Genres</label>
-              <input id="meta-genres" type="text" bind:value={editGenres} placeholder="Genres: fantasy, cozy mystery" class="input-field w-full px-3 py-1.5 text-sm" />
+              <label for="meta-genres" class="field-label">Genres</label>
+              <input id="meta-genres" type="text" bind:value={editGenres} placeholder="Genres: fantasy, cozy mystery" class="input-field mt-1.5 w-full" />
             </div>
             <div>
-              <label for="meta-desc" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Synopsis</label>
-              <textarea id="meta-desc" rows="3" bind:value={editDesc} placeholder="Synopsis" class="input-field w-full px-3 py-1.5 text-sm"></textarea>
+              <label for="meta-desc" class="field-label">Synopsis</label>
+              <textarea id="meta-desc" rows="3" bind:value={editDesc} placeholder="Synopsis" class="input-field font-serif-editorial mt-1.5 w-full"></textarea>
             </div>
-            <button type="submit" class="btn-primary touch-target rounded-lg px-3 py-1.5 text-xs font-semibold">Save metadata</button>
+            <div class="pt-1">
+              <button type="submit" class="btn-primary">Save metadata</button>
+            </div>
           </form>
         {:else if detail.description}
           <p class="font-serif-editorial mt-5 text-sm leading-relaxed" style="color: var(--ink-body);">
@@ -456,7 +458,7 @@
         {#if detail.genres.length > 0}
           <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
             <div class="mb-2.5 flex items-center gap-2">
-              <h3 class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Genres</h3>
+              <h3 class="subsection-heading">Genres</h3>
               <span class="text-[11px]" style="color: var(--ink-muted);">Shared household catalog</span>
             </div>
             <p class="text-sm" style="color: var(--ink-body);">{detail.genres.join(' · ')}</p>
@@ -465,17 +467,16 @@
 
         <!-- Personal reading state: one hairline strip, inline Up Next, immediate rating, collapsed notes -->
         <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
-          <h3 id="reading-state-label" class="mb-2 text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Your reading state</h3>
-          <div class="flex flex-wrap items-center justify-between gap-x-4">
-            <div role="group" aria-labelledby="reading-state-label" class="flex flex-wrap border-b" style="border-color: var(--border);">
+          <h3 id="reading-state-label" class="subsection-heading mb-2.5">Your reading state</h3>
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div role="group" aria-labelledby="reading-state-label" class="segmented flex-wrap">
               {#each (['tbr', 'reading', 'read', 'dnf', 'none'] as const) as st}
                 {@const selected = s.status === st}
                 <button
                   type="button"
                   aria-pressed={selected}
                   onclick={() => session.setStatus(st)}
-                  class="-mb-px min-h-11 border-b-2 px-3 text-sm transition-colors duration-150 {selected ? 'font-semibold' : 'font-medium hover:underline'}"
-                  style={selected ? 'border-color: var(--pine); color: var(--pine-ink);' : 'border-color: transparent; color: var(--ink-muted);'}
+                  class="segment-btn"
                 >
                   {statusLabel(st)}
                 </button>
@@ -486,7 +487,7 @@
               onclick={toggleUpNext}
               disabled={upNextBusy}
               aria-pressed={Boolean(detail.up_next_position)}
-              class="min-h-11 text-sm font-medium hover:underline disabled:opacity-60"
+              class="btn-quiet"
               style="color: {detail.up_next_position ? 'var(--brass-ink)' : 'var(--pine-ink)'};"
             >
               {detail.up_next_position ? `${formatUpNextBadge(detail.up_next_position)} · Remove` : '+ Up Next'}
@@ -501,21 +502,21 @@
           {#if !showDetails && hasDetails}
             <dl class="mt-3 space-y-2 text-sm">
               {#if detail.user_book.tags?.length}
-                <div class="flex flex-wrap items-baseline gap-x-1"><dt class="mr-1 text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Tags</dt>
+                <div class="flex flex-wrap items-baseline gap-x-1"><dt class="subsection-heading mr-1">Tags</dt>
                   <dd class="contents">{#each detail.user_book.tags as tag}<button type="button" class="touch-target min-h-11 px-1 hover:underline" style="color: var(--pine-ink);" onclick={() => onFilterTag?.(tag)} aria-label="Filter shelf by tag {tag}">{tag}</button>{/each}</dd>
                 </div>
               {/if}
               {#if detail.user_book.moods?.length}
-                <div class="flex gap-2"><dt class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Moods</dt><dd style="color: var(--ink-body);">{detail.user_book.moods.join(' · ')}</dd></div>
+                <div class="flex gap-2"><dt class="subsection-heading">Moods</dt><dd style="color: var(--ink-body);">{detail.user_book.moods.join(' · ')}</dd></div>
               {/if}
               {#if detail.user_book.pace}
-                <div class="flex gap-2"><dt class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Pace</dt><dd class="capitalize" style="color: var(--ink-body);">{detail.user_book.pace}</dd></div>
+                <div class="flex gap-2"><dt class="subsection-heading">Pace</dt><dd class="capitalize" style="color: var(--ink-body);">{detail.user_book.pace}</dd></div>
               {/if}
               {#if detail.user_book.review}
-                <div><dt class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Review</dt><dd class="font-serif-editorial mt-1 whitespace-pre-line leading-relaxed" style="color: var(--ink-body);">{detail.user_book.review}</dd></div>
+                <div><dt class="subsection-heading">Review</dt><dd class="font-serif-editorial mt-1 whitespace-pre-line leading-relaxed" style="color: var(--ink-body);">{detail.user_book.review}</dd></div>
               {/if}
               {#if detail.user_book.private_notes}
-                <div><dt class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Private notes</dt><dd class="font-serif-editorial mt-1 whitespace-pre-line leading-relaxed" style="color: var(--ink-body);">{detail.user_book.private_notes}</dd></div>
+                <div><dt class="subsection-heading">Private notes</dt><dd class="font-serif-editorial mt-1 whitespace-pre-line leading-relaxed" style="color: var(--ink-body);">{detail.user_book.private_notes}</dd></div>
               {/if}
             </dl>
           {/if}
@@ -526,7 +527,7 @@
               aria-expanded={showDetails}
               aria-controls="personal-details-form"
               onclick={() => { showDetails = !showDetails; }}
-              class="min-h-11 text-sm font-medium hover:underline"
+              class="btn-quiet"
               style="color: var(--pine-ink);"
             >
               {showDetails ? 'Hide notes & details' : hasDetails ? 'Edit notes' : 'Add notes & details'}
@@ -537,15 +538,15 @@
           </div>
 
           {#if showDetails}
-            <form id="personal-details-form" onsubmit={saveNotes} class="mt-2 space-y-3">
-              <div><label for="tags-in" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Tags (comma-separated)</label><input id="tags-in" value={s.draft.tags} oninput={setDraft('tags')} class="input-field w-full px-3 py-2 text-sm" /></div>
-              <div><label for="moods-in" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Moods (comma-separated)</label><input id="moods-in" value={s.draft.moods} oninput={setDraft('moods')} class="input-field w-full px-3 py-2 text-sm" /></div>
-              <div><label for="pace-in" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Pace</label><select id="pace-in" value={s.draft.pace} onchange={setDraft('pace')} class="input-field w-full px-3 py-2 text-sm"><option value="">Unset</option><option value="slow">Slow</option><option value="medium">Medium</option><option value="fast">Fast</option>{#if s.draft.pace && !['slow','medium','fast'].includes(s.draft.pace)}<option value={s.draft.pace}>{s.draft.pace}</option>{/if}</select></div>
-              <div><label for="review-in" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Review</label><textarea id="review-in" rows="3" value={s.draft.review} oninput={setDraft('review')} class="input-field font-serif-editorial w-full px-3 py-2 text-sm"></textarea></div>
-              <div><label for="notes-in" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Private notes</label><textarea id="notes-in" rows="3" value={s.draft.notes} oninput={setDraft('notes')} class="input-field font-serif-editorial w-full px-3 py-2 text-sm"></textarea></div>
+            <form id="personal-details-form" onsubmit={saveNotes} class="mt-2 space-y-3.5">
+              <div><label for="tags-in" class="field-label">Tags (comma-separated)</label><input id="tags-in" value={s.draft.tags} oninput={setDraft('tags')} class="input-field mt-1.5 w-full" /></div>
+              <div><label for="moods-in" class="field-label">Moods (comma-separated)</label><input id="moods-in" value={s.draft.moods} oninput={setDraft('moods')} class="input-field mt-1.5 w-full" /></div>
+              <div><label for="pace-in" class="field-label">Pace</label><select id="pace-in" value={s.draft.pace} onchange={setDraft('pace')} class="input-field mt-1.5 w-full"><option value="">Unset</option><option value="slow">Slow</option><option value="medium">Medium</option><option value="fast">Fast</option>{#if s.draft.pace && !['slow','medium','fast'].includes(s.draft.pace)}<option value={s.draft.pace}>{s.draft.pace}</option>{/if}</select></div>
+              <div><label for="review-in" class="field-label">Review</label><textarea id="review-in" rows="3" value={s.draft.review} oninput={setDraft('review')} class="input-field font-serif-editorial mt-1.5 w-full"></textarea></div>
+              <div><label for="notes-in" class="field-label">Private notes</label><textarea id="notes-in" rows="3" value={s.draft.notes} oninput={setDraft('notes')} class="input-field font-serif-editorial mt-1.5 w-full"></textarea></div>
               {#if draftDirty}
-                <div class="flex items-center gap-3">
-                  <button type="submit" disabled={s.savingNotes} class="btn-primary touch-target rounded-lg px-4 py-2 text-sm font-semibold">{s.savingNotes ? 'Saving…' : 'Save notes & details'}</button>
+                <div class="flex flex-wrap items-center gap-3 pt-1">
+                  <button type="submit" disabled={s.savingNotes} class="btn-primary">{s.savingNotes ? 'Saving…' : 'Save notes & details'}</button>
                   <span class="text-xs" style="color: var(--ink-muted);" role="status">Unsaved changes</span>
                 </div>
               {/if}
@@ -556,19 +557,35 @@
         <!-- Household copies -->
         <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
           <div class="mb-2.5 flex items-center justify-between">
-            <h3 class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Household copies</h3>
-            <button type="button" aria-expanded={showAddCopy} onclick={() => { if (showAddCopy) showAddCopy = false; else editCopy(null); }} class="touch-target px-2 text-xs font-semibold" style="color: var(--pine-ink);">
+            <h3 class="subsection-heading">Household copies</h3>
+            <button type="button" aria-expanded={showAddCopy} onclick={() => { if (showAddCopy) showAddCopy = false; else editCopy(null); }} class="btn-quiet text-xs" style="color: {showAddCopy ? 'var(--ink-muted)' : 'var(--pine-ink)'};">
               {showAddCopy ? 'Cancel' : '+ Add copy'}
             </button>
           </div>
 
           {#if showAddCopy}
-            <form onsubmit={addCopy} class="mb-3 space-y-2 rounded-lg border p-3" style="background: var(--panel); border-color: var(--border)">
-              <label for="copy-format" class="block">Format</label><select id="copy-format" bind:value={copyFormat} class="input-field w-full p-2"><option value="hardcover">Hardcover</option><option value="paperback">Paperback</option><option value="ebook">Ebook</option><option value="audiobook">Audiobook</option>{#if copyFormat && !['hardcover', 'paperback', 'ebook', 'audiobook'].includes(copyFormat)}<option value={copyFormat}>{copyFormat}</option>{/if}</select>
-              <label for="copy-quantity" class="block">Quantity</label><input id="copy-quantity" type="number" min="1" bind:value={copyQuantity} class="input-field w-full p-2" />
-              <label for="copy-lent" class="block">Lent to</label><input id="copy-lent" bind:value={copyLentTo} class="input-field w-full p-2" />
-              <label for="copy-notes" class="block">Notes</label><textarea id="copy-notes" bind:value={copyNotes} class="input-field font-serif-editorial w-full p-2"></textarea>
-              <button type="submit" class="btn-primary touch-target px-3">{editingCopy ? 'Save copy' : 'Add copy'}</button>
+            <form onsubmit={addCopy} class="mb-4 space-y-3 border-b pb-4" style="border-color: var(--border);">
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label for="copy-format" class="field-label">Format</label>
+                  <select id="copy-format" bind:value={copyFormat} class="input-field mt-1.5 w-full"><option value="hardcover">Hardcover</option><option value="paperback">Paperback</option><option value="ebook">Ebook</option><option value="audiobook">Audiobook</option>{#if copyFormat && !['hardcover', 'paperback', 'ebook', 'audiobook'].includes(copyFormat)}<option value={copyFormat}>{copyFormat}</option>{/if}</select>
+                </div>
+                <div>
+                  <label for="copy-quantity" class="field-label">Quantity</label>
+                  <input id="copy-quantity" type="number" min="1" bind:value={copyQuantity} class="input-field font-mono-meta mt-1.5 w-full" />
+                </div>
+              </div>
+              <div>
+                <label for="copy-lent" class="field-label">Lent to</label>
+                <input id="copy-lent" bind:value={copyLentTo} class="input-field mt-1.5 w-full" />
+              </div>
+              <div>
+                <label for="copy-notes" class="field-label">Notes</label>
+                <textarea id="copy-notes" bind:value={copyNotes} class="input-field font-serif-editorial mt-1.5 w-full"></textarea>
+              </div>
+              <div class="pt-1">
+                <button type="submit" class="btn-primary">{editingCopy ? 'Save copy' : 'Add copy'}</button>
+              </div>
             </form>
           {/if}
 
@@ -588,10 +605,12 @@
                     {#if copyAbsUrl}<p class="text-xs" style="color: var(--ink-faint);">Managed by Audiobookshelf</p>{/if}
                   </div>
                   {#if copyAbsUrl}
-                    <a href={copyAbsUrl} target="_blank" rel="noopener noreferrer" class="touch-target px-2 text-xs font-semibold hover:underline" style="color: var(--pine-ink);">Open in Audiobookshelf</a>
+                    <a href={copyAbsUrl} target="_blank" rel="noopener noreferrer" class="btn-quiet shrink-0 text-xs" style="color: var(--pine-ink);">Open in Audiobookshelf</a>
                   {:else}
-                    <button type="button" class="touch-target px-2" onclick={() => editCopy(copy)}>Edit</button>
-                    <button type="button" onclick={() => deleteCopy(copy)} class="touch-target px-2 text-xs hover:underline" style="color: var(--danger);" aria-label="Remove {copy.format} copy">Remove</button>
+                    <div class="flex shrink-0 items-center gap-1">
+                      <button type="button" class="btn-quiet text-xs" onclick={() => editCopy(copy)}>Edit</button>
+                      <button type="button" onclick={() => deleteCopy(copy)} class="btn-quiet text-xs" style="color: var(--danger);" aria-label="Remove {copy.format} copy">Remove</button>
+                    </div>
                   {/if}
                 </li>
               {/each}
@@ -602,21 +621,50 @@
         <!-- Read runs -->
         <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
           <div class="mb-2.5 flex items-center justify-between">
-            <h3 class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Read history</h3>
-            <button type="button" aria-expanded={showAddRun} onclick={() => { if (showAddRun) showAddRun = false; else editRun(null); }} class="touch-target px-2 text-xs font-semibold" style="color: var(--pine-ink);">
+            <h3 class="subsection-heading">Read history</h3>
+            <button type="button" aria-expanded={showAddRun} onclick={() => { if (showAddRun) showAddRun = false; else editRun(null); }} class="btn-quiet text-xs" style="color: {showAddRun ? 'var(--ink-muted)' : 'var(--pine-ink)'};">
               {showAddRun ? 'Cancel' : detail.read_runs.length ? '+ Log another read' : '+ Log a dated read'}
             </button>
           </div>
           {#if showAddRun}
-            <form onsubmit={addRun} class="mb-3 space-y-2 rounded-lg border p-3" style="background: var(--panel); border-color: var(--border)">
-              <label for="run-status" class="block">Status</label><select id="run-status" bind:value={runStatus} class="input-field w-full p-2"><option value="finished">Finished</option><option value="reading">Reading</option><option value="dnf">DNF</option></select>
-              <label for="run-start" class="block">Started</label><input id="run-start" type="date" bind:value={runStart} class="input-field font-mono-meta w-full p-2" />
-              <label for="run-finish" class="block">Finished</label><input id="run-finish" type="date" bind:value={runFinish} class="input-field font-mono-meta w-full p-2" />
-              <label for="run-format" class="block">Format</label><select id="run-format" bind:value={runFormat} class="input-field w-full p-2"><option value="">Unspecified</option><option value="hardcover">Hardcover</option><option value="paperback">Paperback</option><option value="ebook">Ebook</option><option value="audiobook">Audiobook</option>{#if runFormat && !['hardcover', 'paperback', 'ebook', 'audiobook'].includes(runFormat)}<option value={runFormat}>{runFormat}</option>{/if}</select>
-              <label for="run-pages" class="block">Pages read</label><input id="run-pages" type="number" min="1" bind:value={runPages} class="input-field font-mono-meta w-full p-2" />
-              <label for="run-hours" class="block">Listening hours</label><input id="run-hours" type="number" min="0" bind:value={runHours} class="input-field font-mono-meta w-full p-2" />
-              <label for="run-minutes" class="block">Listening minutes</label><input id="run-minutes" type="number" min="0" bind:value={runMinutes} class="input-field font-mono-meta w-full p-2" />
-              <button type="submit" class="btn-primary touch-target px-3">Save read run</button>
+            <form onsubmit={addRun} class="mb-4 space-y-3 border-b pb-4" style="border-color: var(--border);">
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label for="run-status" class="field-label">Status</label>
+                  <select id="run-status" bind:value={runStatus} class="input-field mt-1.5 w-full"><option value="finished">Finished</option><option value="reading">Reading</option><option value="dnf">DNF</option></select>
+                </div>
+                <div>
+                  <label for="run-format" class="field-label">Format</label>
+                  <select id="run-format" bind:value={runFormat} class="input-field mt-1.5 w-full"><option value="">Unspecified</option><option value="hardcover">Hardcover</option><option value="paperback">Paperback</option><option value="ebook">Ebook</option><option value="audiobook">Audiobook</option>{#if runFormat && !['hardcover', 'paperback', 'ebook', 'audiobook'].includes(runFormat)}<option value={runFormat}>{runFormat}</option>{/if}</select>
+                </div>
+              </div>
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label for="run-start" class="field-label">Started</label>
+                  <input id="run-start" type="date" bind:value={runStart} class="input-field font-mono-meta mt-1.5 w-full" />
+                </div>
+                <div>
+                  <label for="run-finish" class="field-label">Finished</label>
+                  <input id="run-finish" type="date" bind:value={runFinish} class="input-field font-mono-meta mt-1.5 w-full" />
+                </div>
+              </div>
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label for="run-pages" class="field-label">Pages read</label>
+                  <input id="run-pages" type="number" min="1" bind:value={runPages} class="input-field font-mono-meta mt-1.5 w-full" />
+                </div>
+                <div>
+                  <label for="run-hours" class="field-label">Listening hours</label>
+                  <input id="run-hours" type="number" min="0" bind:value={runHours} class="input-field font-mono-meta mt-1.5 w-full" />
+                </div>
+                <div>
+                  <label for="run-minutes" class="field-label">Listening minutes</label>
+                  <input id="run-minutes" type="number" min="0" bind:value={runMinutes} class="input-field font-mono-meta mt-1.5 w-full" />
+                </div>
+              </div>
+              <div class="pt-1">
+                <button type="submit" class="btn-primary">Save read run</button>
+              </div>
             </form>
           {/if}
           {#if detail.read_runs.length === 0}
@@ -633,8 +681,10 @@
                     {#if run.format}<span style="color: var(--ink-faint);"> ({run.format})</span>{/if}
                     {#if run.pages_read} · {run.pages_read} pages{/if}{#if run.duration_seconds} · {formatDuration(run.duration_seconds)}{/if}
                   </div>
-                  <button type="button" class="touch-target px-2" onclick={() => editRun(run)}>Edit</button>
-                  <button type="button" onclick={() => deleteRun(run)} style="color: var(--ink-muted);" class="touch-target px-2 hover:underline" aria-label="Delete {run.status} read">Delete</button>
+                  <div class="flex shrink-0 items-center gap-1">
+                    <button type="button" class="btn-quiet text-xs" onclick={() => editRun(run)}>Edit</button>
+                    <button type="button" onclick={() => deleteRun(run)} class="btn-quiet text-xs" style="color: var(--danger);" aria-label="Delete {run.status} read">Delete</button>
+                  </div>
                 </li>
               {/each}
             </ul>
@@ -644,12 +694,12 @@
         <!-- Editions / ISBNs -->
         {#if detail.editions.length > 0}
           <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
-            <h3 class="mb-2 text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Editions</h3>
+            <h3 class="subsection-heading mb-2.5">Editions</h3>
             <ul class="divide-y text-xs font-mono-meta" style="border-color: var(--border); color: var(--ink-muted);">
               {#each detail.editions as ed}
                 {@const edIsbn = pickEditionISBN(ed)}
                 <li class="flex flex-wrap items-start justify-between gap-2 py-2" style="border-color: var(--border);">
-                  <div class="min-w-0 pt-2">
+                  <div class="min-w-0 pt-1.5">
                     <span class="select-all tabular-nums" style={edIsbn ? 'color: var(--ink-body);' : ''}>
                       {ed.isbn13 ? formatISBN(ed.isbn13) : ed.isbn10 ? formatISBN(ed.isbn10) : ed.asin || 'No ISBN'}
                     </span>
@@ -666,7 +716,7 @@
         {/if}
 
         <div class="mt-8 border-t pt-4" style="border-color: var(--border);">
-          <button type="button" onclick={deleteWork} class="touch-target text-xs font-medium hover:underline" style="color: var(--danger);">
+          <button type="button" onclick={deleteWork} class="btn-quiet" style="color: var(--danger);">
             Delete book from library
           </button>
         </div>
