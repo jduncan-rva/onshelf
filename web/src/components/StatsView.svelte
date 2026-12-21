@@ -2,7 +2,7 @@
   import Skeleton from './Skeleton.svelte';
   import { api } from '../lib/api';
   import { formatBookCount, formatHours, formatRating, monthShortLabel } from '../lib/format.mjs';
-  import { backlogComparison, createLatestRequest, formatRatingRows, labelCountRows, lengthDistributionRows, maxCount, proportionalPct, runLatest, yearComparisonRows, yearOptions } from '../lib/stats.mjs';
+  import { backlogComparison, createLatestRequest, formatRatingRows, labelCountRows, lengthDistributionRows, maxCount, proportionalPct, runLatest, unownedTbrShelfHref, yearComparisonRows, yearOptions } from '../lib/stats.mjs';
   import type { StatsResponse } from '../lib/types';
   import BookCover from './BookCover.svelte';
   import GoalsPanel from './GoalsPanel.svelte';
@@ -11,8 +11,9 @@
   interface Props {
     refreshTick: number;
     onSelectWork: (id: string) => void;
+    onOpenUnownedTbr: () => void;
   }
-  let { refreshTick, onSelectWork }: Props = $props();
+  let { refreshTick, onSelectWork, onOpenUnownedTbr }: Props = $props();
 
   const currentYear = String(new Date().getFullYear());
   let year = $state(currentYear);
@@ -96,6 +97,12 @@
   );
   // Same-year data kept on screen while a refresh runs or after it failed is marked as last loaded.
   let lastLoaded = $derived(Boolean(current) && (loading || Boolean(loadError)));
+
+  function openUnownedTbr(e: MouseEvent) {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    onOpenUnownedTbr();
+  }
 
   // Align left-column cells with the page edge (cols 0, 2, 4 in 2-col mobile; col 0 in 5-col desktop).
   function kpiCellClass(i: number): string {
@@ -235,11 +242,20 @@
                 <span class="inline-block h-2 w-2 rounded-full" style="background-color: var(--brass);" aria-hidden="true"></span>
                 Your TBR, no household copy
               </dt>
-              <dd class="font-mono-meta mt-1 text-2xl font-semibold tabular-nums" style="color: var(--ink);">
-                {backlog.unownedTbr}
-                {#if backlog.total > 0}
-                  <span class="ml-1 text-xs font-normal" style="color: var(--ink-faint);">{backlog.unownedPct}%</span>
-                {/if}
+              <dd class="m-0">
+                <a
+                  href={unownedTbrShelfHref()}
+                  onclick={openUnownedTbr}
+                  aria-label="View {backlog.unownedTbr} unowned TBR books on Your Shelf"
+                  class="font-mono-meta -ml-1.5 inline-flex min-h-11 min-w-11 items-baseline gap-1.5 rounded-md px-1.5 py-1 text-2xl font-semibold tabular-nums underline decoration-1 underline-offset-4 transition-colors hover:bg-[var(--panel)]"
+                  style="color: var(--ink); text-decoration-color: var(--border-strong);"
+                >
+                  <span>{backlog.unownedTbr}</span>
+                  {#if backlog.total > 0}
+                    <span class="text-xs font-normal" style="color: var(--ink-faint);">{backlog.unownedPct}%</span>
+                  {/if}
+                  <span class="font-sans text-xs font-medium" style="color: var(--pine-ink);" aria-hidden="true">Shelf →</span>
+                </a>
               </dd>
             </div>
           </dl>
