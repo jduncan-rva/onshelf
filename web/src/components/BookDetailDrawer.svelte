@@ -121,6 +121,9 @@
     editingMeta = !editingMeta;
   }
 
+  // Async form closes apply only while the same book is still displayed.
+  const stillShowing = (id: string | undefined) => Boolean(id) && s.detail?.id === id;
+
   let upNextBusy = $state(false);
 
   async function toggleUpNext() {
@@ -140,7 +143,9 @@
 
   async function saveNotes(e: SubmitEvent) {
     e.preventDefault();
-    if (await session.saveNotes()) showDetails = false;
+    const id = detail?.id;
+    // Collapse only if this book is still shown and nothing new was typed while saving.
+    if (await session.saveNotes() && stillShowing(id) && !isDraftDirty(s.draft, s.baseline)) showDetails = false;
   }
 
   function editCopy(copy: WorkDetail['copies'][number] | null) {
@@ -153,10 +158,11 @@
     if (!detail) return;
     const result = buildCopyPayload({ format: copyFormat, quantity: copyQuantity, lent_to: copyLentTo, notes: copyNotes }, editingCopy);
     if (result.error) { session.setError(result.error); return; }
-    const path = editingCopy ? `/api/v1/copies/${editingCopy.id}` : `/api/v1/works/${detail.id}/copies`;
+    const id = detail.id;
+    const path = editingCopy ? `/api/v1/copies/${editingCopy.id}` : `/api/v1/works/${id}/copies`;
     const method = editingCopy ? 'PATCH' : 'POST';
-    const err = await session.mutate(detail.id, () => api(path, { method, body: JSON.stringify(result.payload) }), editingCopy ? 'Copy updated' : 'Added copy');
-    if (!err) showAddCopy = false;
+    const err = await session.mutate(id, () => api(path, { method, body: JSON.stringify(result.payload) }), editingCopy ? 'Copy updated' : 'Added copy');
+    if (!err && stillShowing(id)) showAddCopy = false;
   }
   function editRun(run: WorkDetail['read_runs'][number] | null) {
     editingRun = run;
@@ -170,10 +176,11 @@
     if (!detail) return;
     const result = buildReadRunPayload({ status: runStatus, format: runFormat, started_at: runStart, finished_at: runFinish, pages_read: runPages, duration_hours: runHours, duration_minutes: runMinutes }, editingRun);
     if (result.error) { session.setError(result.error); return; }
-    const path = editingRun ? `/api/v1/read-runs/${editingRun.id}` : `/api/v1/works/${detail.id}/read-runs`;
+    const id = detail.id;
+    const path = editingRun ? `/api/v1/read-runs/${editingRun.id}` : `/api/v1/works/${id}/read-runs`;
     const method = editingRun ? 'PATCH' : 'POST';
-    const err = await session.mutate(detail.id, () => api(path, { method, body: JSON.stringify(result.payload) }), editingRun ? 'Read updated' : 'Logged read');
-    if (!err) showAddRun = false;
+    const err = await session.mutate(id, () => api(path, { method, body: JSON.stringify(result.payload) }), editingRun ? 'Read updated' : 'Logged read');
+    if (!err && stillShowing(id)) showAddRun = false;
   }
 
   async function saveMeta(e: SubmitEvent) {
@@ -192,7 +199,7 @@
       ...(genres ? { genres } : {})
     };
     const err = await session.mutate(d.id, () => api(`/api/v1/works/${d.id}`, { method: 'PATCH', body: JSON.stringify(body) }), 'Metadata updated');
-    if (!err) editingMeta = false;
+    if (!err && stillShowing(d.id)) editingMeta = false;
   }
 
   // Destructive actions confirm first. Record identity is captured before the dialog opens.
@@ -523,7 +530,7 @@
               <label for="run-status" class="block">Status</label><select id="run-status" bind:value={runStatus} class="input-field w-full p-2"><option value="finished">Finished</option><option value="reading">Reading</option><option value="dnf">DNF</option></select>
               <label for="run-start" class="block">Started</label><input id="run-start" type="date" bind:value={runStart} class="input-field font-mono-meta w-full p-2" />
               <label for="run-finish" class="block">Finished</label><input id="run-finish" type="date" bind:value={runFinish} class="input-field font-mono-meta w-full p-2" />
-              <label for="run-format" class="block">Format</label><select id="run-format" bind:value={runFormat} class="input-field w-full p-2"><option value="hardcover">Hardcover</option><option value="paperback">Paperback</option><option value="ebook">Ebook</option><option value="audiobook">Audiobook</option></select>
+              <label for="run-format" class="block">Format</label><select id="run-format" bind:value={runFormat} class="input-field w-full p-2"><option value="">Unspecified</option><option value="hardcover">Hardcover</option><option value="paperback">Paperback</option><option value="ebook">Ebook</option><option value="audiobook">Audiobook</option>{#if runFormat && !['hardcover', 'paperback', 'ebook', 'audiobook'].includes(runFormat)}<option value={runFormat}>{runFormat}</option>{/if}</select>
               <label for="run-pages" class="block">Pages read</label><input id="run-pages" type="number" min="1" bind:value={runPages} class="input-field font-mono-meta w-full p-2" />
               <label for="run-hours" class="block">Listening hours</label><input id="run-hours" type="number" min="0" bind:value={runHours} class="input-field font-mono-meta w-full p-2" />
               <label for="run-minutes" class="block">Listening minutes</label><input id="run-minutes" type="number" min="0" bind:value={runMinutes} class="input-field font-mono-meta w-full p-2" />

@@ -159,7 +159,11 @@ export function buildReadRunPayload(draft, existingRun = null) {
 
   let pagesRead = null;
   const pagesRaw = String(draft?.pages_read ?? '').trim();
-  if (pagesRaw !== '') {
+  const savedPages = existingRun?.pages_read;
+  if (savedPages !== null && savedPages !== undefined && pagesRaw === String(savedPages)) {
+    // An unchanged saved value (even an imported 0) is kept as stored.
+    pagesRead = savedPages;
+  } else if (pagesRaw !== '') {
     if (!/^\d+$/.test(pagesRaw) || Number(pagesRaw) < 1) {
       return { error: 'Pages read must be a positive whole number.' };
     }

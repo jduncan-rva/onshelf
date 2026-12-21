@@ -12,6 +12,7 @@ import {
   personalDraftFromUserBook,
   readRunFormValues
 } from './book_detail.mjs';
+import { buildReadRunPayload } from './book_workflows.mjs';
 
 function deferred() {
   let resolve, reject;
@@ -93,9 +94,15 @@ test('new read form defaults to local today and page count; edits keep saved val
   const lateEvening = new Date(2026, 11, 31, 23, 30);
   assert.equal(localDateString(lateEvening), '2026-12-31');
   assert.deepEqual(readRunFormValues(null, 412, lateEvening), {
-    status: 'finished', format: 'hardcover', started_at: '', finished_at: '2026-12-31', pages_read: '412'
+    status: 'finished', format: '', started_at: '', finished_at: '2026-12-31', pages_read: '412'
   });
   assert.equal(readRunFormValues(null, undefined, lateEvening).pages_read, '');
+  const completion = { status: 'finished', format: '', started_at: '', finished_at: '2026-12-01', pages_read: 0 };
+  const form = readRunFormValues(completion, 412, lateEvening);
+  assert.equal(form.format, '', 'auto-logged run keeps an unspecified format');
+  assert.equal(form.pages_read, '0');
+  const { payload } = buildReadRunPayload({ ...form, finished_at: '2026-11-30', duration_hours: '', duration_minutes: '' }, completion);
+  assert.deepEqual(payload, { status: 'finished', format: '', started_at: '', finished_at: '2026-11-30', pages_read: 0, duration_seconds: null });
   assert.deepEqual(readRunFormValues({ status: 'dnf', format: 'ebook', started_at: '2025-01-02', finished_at: '', pages_read: 40 }, 412, lateEvening), {
     status: 'dnf', format: 'ebook', started_at: '2025-01-02', finished_at: '', pages_read: '40'
   });
@@ -123,7 +130,7 @@ test('rating saves immediately, clears via clear_rating, and never touches dirty
   assert.deepEqual(h.calls.at(-1).body, { clear_rating: true });
 });
 
-test('rapid ratings are serialized so the newest value lands last', async () => {
+test('rapid ratings run in click order and only the last success toasts', async () => {
   const h = harness();
   h.session.open('w1');
   await h.answer('GET', undefined, work('w1'));
@@ -132,13 +139,54 @@ test('rapid ratings are serialized so the newest value lands last', async () => 
   h.session.setRating(3.5);
   assert.equal(h.calls.filter((c) => c.method === 'PUT').length, 1, 'later values wait for the in-flight save');
   await h.answer('PUT', undefined, {});
-  const puts = h.calls.filter((c) => c.method === 'PUT');
-  assert.deepEqual(puts.map((c) => c.body.rating), [1, 3.5], 'intermediate value is skipped');
-  assert.equal(h.calls.filter((c) => c.method === 'GET').length, 1, 'no refresh while a newer save is queued');
   await h.answer('PUT', undefined, {});
+  await h.answer('PUT', undefined, {});
+  assert.deepEqual(h.calls.filter((c) => c.method === 'PUT').map((c) => c.body.rating), [1, 2, 3.5]);
+  assert.equal(h.calls.filter((c) => c.method === 'GET').length, 2, 'one refresh after the queue drains');
   await h.answer('GET', undefined, work('w1', { rating: 3.5 }));
   assert.equal(h.state.rating, 3.5);
   assert.deepEqual(h.toasts, ['Rated 3.5']);
+});
+
+test('a rating or status chosen during the follow-up refresh is sent and not reverted', async () => {
+  const h = harness();
+  h.session.open('w1');
+  await h.answer('GET', undefined, work('w1'));
+  h.session.setRating(2);
+  await h.answer('PUT', undefined, {});
+  const followUp = h.calls.at(-1);
+  assert.equal(followUp.method, 'GET');
+
+  h.session.setRating(4);
+  h.session.setStatus('read');
+  await h.answer('GET', followUp.path, work('w1', { rating: 2 }));
+  assert.equal(h.state.rating, 4, 'stale follow-up refresh does not revert the newer choice');
+  assert.equal(h.state.status, 'read');
+  await h.answer('PUT', undefined, {});
+  await h.answer('PUT', undefined, {});
+  const puts = h.calls.filter((c) => c.method === 'PUT').map((c) => c.body);
+  assert.deepEqual(puts, [{ rating: 2 }, { rating: 4 }, { status: 'read', log_completion: true }]);
+  await h.answer('GET', undefined, work('w1', { rating: 4, status: 'read' }));
+  assert.equal(h.state.rating, 4);
+  assert.equal(h.state.status, 'read');
+});
+
+test('queued saves on one work and the load of another both survive', async () => {
+  const h = harness();
+  h.session.open('w1');
+  await h.answer('GET', '/api/v1/works/w1', work('w1'));
+  h.session.setRating(1);
+  h.session.setStatus('read');
+  h.session.open('w2');
+  await h.answer('PUT', '/api/v1/works/w1/user-state', {});
+  assert.deepEqual(h.calls.filter((c) => c.method === 'PUT').map((c) => c.body), [{ rating: 1 }, { status: 'read', log_completion: true }], 'queued Read on w1 still sent');
+  await h.answer('GET', '/api/v1/works/w2', work('w2', { rating: 5 }));
+  assert.equal(h.state.detail.id, 'w2', 'w1 queue activity does not invalidate the w2 load');
+  h.session.setRating(4.5);
+  await h.answer('PUT', '/api/v1/works/w1/user-state', {});
+  await h.answer('PUT', '/api/v1/works/w2/user-state', {});
+  assert.deepEqual(h.toasts, ['Rated 1.0', 'Marked Read', 'Rated 4.5']);
+  assert.equal(h.calls.filter((c) => c.path === '/api/v1/works/w1').length, 1, 'no refresh for the closed work');
 });
 
 test('failed rating reports inline and the refresh restores the saved value', async () => {
@@ -202,6 +250,45 @@ test('notes save omits rating, keeps typing done mid-request, and stays dirty on
   assert.equal(await failing, false);
   assert.equal(h.state.error, 'nope');
   assert.equal(h.state.draft.notes, 'typed while saving');
+});
+
+test('notes typed back to the old value while saving stay dirty; cross-work completion is ignored', async () => {
+  const h = harness();
+  h.session.open('w1');
+  await h.answer('GET', undefined, work('w1', { review: 'Old' }));
+  h.session.setDraftField('review', 'New');
+  const saving = h.session.saveNotes();
+  h.session.setDraftField('review', 'Old');
+  h.session.setRating(3); // keeps the work pending so the refresh is delayed
+  await h.answer('PUT', undefined, {});
+  assert.equal(h.state.baseline.review, 'New', 'submitted snapshot is acknowledged as saved');
+  assert.equal(isDraftDirty(h.state.draft, h.state.baseline), true);
+  await h.answer('PUT', undefined, {});
+  await h.answer('GET', undefined, work('w1', { review: 'New', rating: 3 }));
+  assert.equal(await saving, true);
+  assert.equal(h.state.draft.review, 'Old', 'later edit back to the former value survives');
+
+  h.session.setDraftField('notes', 'w1 note');
+  const other = h.session.saveNotes();
+  h.session.open('w2');
+  await h.answer('PUT', '/api/v1/works/w1/user-state', {});
+  await h.answer('GET', '/api/v1/works/w2', work('w2'));
+  assert.equal(await other, true);
+  assert.equal(h.state.detail.id, 'w2');
+  assert.deepEqual(h.state.baseline, personalDraftFromUserBook(work('w2').user_book), 'w1 acknowledgement does not touch w2');
+});
+
+test('failed notes save keeps the original baseline and draft', async () => {
+  const h = harness();
+  h.session.open('w1');
+  await h.answer('GET', undefined, work('w1', { review: 'Old' }));
+  h.session.setDraftField('review', 'New');
+  const saving = h.session.saveNotes();
+  await h.answer('PUT', undefined, new Error('nope'));
+  assert.equal(h.state.baseline.review, 'Old');
+  await h.answer('GET', undefined, work('w1', { review: 'Old' }));
+  assert.equal(await saving, false);
+  assert.equal(h.state.draft.review, 'New');
 });
 
 test('responses for a previous work never leak into the newly opened one', async () => {

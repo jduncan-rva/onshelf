@@ -84,37 +84,43 @@ export function localDateString(date = new Date()) {
 
 /**
  * Read-run form values. A new read defaults to a finished read today with the
- * book's known page count; editing keeps the run's saved values.
+ * book's known page count and an unspecified format; editing keeps the run's
+ * saved values, including an unspecified format.
  */
 export function readRunFormValues(run, pageCount, today = new Date()) {
   if (run) {
     return {
       status: run.status,
-      format: run.format || 'hardcover',
+      format: run.format ?? '',
       started_at: run.started_at ?? '',
       finished_at: run.finished_at ?? '',
-      pages_read: run.pages_read ? String(run.pages_read) : ''
+      pages_read: run.pages_read === null || run.pages_read === undefined ? '' : String(run.pages_read)
     };
   }
   return {
     status: 'finished',
-    format: 'hardcover',
+    format: '',
     started_at: '',
     finished_at: localDateString(today),
     pages_read: pageCount ? String(pageCount) : ''
   };
 }
 
-// Orders loads against mutations: a load result applies only when it is the newest
-// request, still for the displayed work, and no mutation for that work is in flight
-// (that mutation's follow-up refresh supersedes it).
+// Orders loads against mutations per work: a load result applies only when it is
+// that work's newest request, still for the displayed work, and no mutation for that
+// work is queued or in flight (its follow-up refresh supersedes it).
 function createDetailSync() {
-  let seq = 0;
+  const seqs = new Map();
   const pending = new Map();
+  const bump = (workId) => {
+    const n = (seqs.get(workId) ?? 0) + 1;
+    seqs.set(workId, n);
+    return n;
+  };
   return {
-    startLoad: (workId) => ({ seq: ++seq, workId }),
+    startLoad: (workId) => ({ seq: bump(workId), workId }),
     startMutation(workId) {
-      seq += 1;
+      bump(workId);
       pending.set(workId, (pending.get(workId) ?? 0) + 1);
     },
     endMutation(workId) {
@@ -124,35 +130,7 @@ function createDetailSync() {
     },
     isPending: (workId) => pending.has(workId),
     accepts: (token, currentWorkId) =>
-      token.seq === seq && token.workId === currentWorkId && !pending.has(token.workId)
-  };
-}
-
-// Serializes saves so rapid changes cannot land out of order: while one save is in
-// flight only the newest item is kept and sent next. onSettled(item, err, superseded).
-function createLatestSaver(send, onSettled) {
-  let running = false;
-  let queued = null;
-  return async function save(item) {
-    if (running) {
-      queued = item;
-      return;
-    }
-    running = true;
-    let current = item;
-    while (current) {
-      let err = null;
-      try {
-        await send(current);
-      } catch (e) {
-        err = e;
-      }
-      const next = queued;
-      queued = null;
-      await onSettled(current, err, Boolean(next));
-      current = next;
-    }
-    running = false;
+      token.workId === currentWorkId && token.seq === seqs.get(token.workId) && !pending.has(token.workId)
   };
 }
 
@@ -230,16 +208,38 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
     return failure;
   }
 
-  const latestUserState = () => createLatestSaver(
-    (item) => tracked(item.workId, () => putUserState(item.workId, item.body)),
-    async (item, err, superseded) => {
-      if (err) report(item.workId, err);
-      else if (!superseded) notify.success(item.success);
-      if (!superseded) await settle(item.workId);
-    }
-  );
-  const saveRating = latestUserState();
-  const saveStatus = latestUserState();
+  // Rating and status PUTs run in a per-work FIFO so they land in click order and an
+  // explicit Read is never coalesced away. Each counts as pending from the moment it is
+  // queued, so no refresh can restore an older value over a newer optimistic choice.
+  const queues = new Map();
+  const queuedKinds = new Map();
+  function enqueueUserState(id, kind, body, success) {
+    const kindKey = `${id}:${kind}`;
+    sync.startMutation(id);
+    queuedKinds.set(kindKey, (queuedKinds.get(kindKey) ?? 0) + 1);
+    const send = async () => {
+      let err = null;
+      try {
+        await putUserState(id, body);
+      } catch (e) {
+        err = e;
+      }
+      sync.endMutation(id);
+      const laterSameKind = queuedKinds.get(kindKey) - 1;
+      if (laterSameKind > 0) queuedKinds.set(kindKey, laterSameKind);
+      else queuedKinds.delete(kindKey);
+      if (err) report(id, err);
+      else if (!laterSameKind) notify.success(success);
+    };
+    // Send at once when idle; otherwise wait behind this work's earlier saves.
+    const prev = queues.get(id);
+    const run = prev ? prev.then(send) : send();
+    queues.set(id, run);
+    return run.then(() => {
+      if (queues.get(id) === run) queues.delete(id);
+      return settle(id);
+    });
+  }
 
   return {
     open(id) {
@@ -261,24 +261,29 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
       const id = state.detail?.id;
       if (!id) return;
       set({ rating: value, error: '' });
-      return saveRating({
-        workId: id,
-        body: buildRatingPayload(value),
-        success: value === null ? 'Rating cleared' : `Rated ${formatRating(value)}`
-      });
+      return enqueueUserState(id, 'rating', buildRatingPayload(value), value === null ? 'Rating cleared' : `Rated ${formatRating(value)}`);
     },
     setStatus(status) {
       const id = state.detail?.id;
       // Read always sends: the server is idempotent and backfills history for status-only Reads.
       if (!id || (status === state.status && status !== 'read')) return;
       set({ status, error: '' });
-      return saveStatus({ workId: id, body: buildStatusPayload(status), success: `Marked ${statusLabel(status)}` });
+      return enqueueUserState(id, 'status', buildStatusPayload(status), `Marked ${statusLabel(status)}`);
     },
+    /**
+     * Saves the current notes snapshot. On success that snapshot becomes the saved
+     * baseline, so edits typed during the request (even back to the old value) stay
+     * dirty; on failure baseline and draft are untouched. Returns true on success.
+     */
     async saveNotes() {
       const id = state.detail?.id;
       if (!id || state.savingNotes || !isDraftDirty(state.draft, state.baseline)) return false;
+      const submitted = { ...state.draft };
       set({ savingNotes: true });
-      const err = await mutate(id, () => putUserState(id, buildNotesPayload(state.draft)), 'Saved notes & details');
+      const err = await mutate(id, async () => {
+        await putUserState(id, buildNotesPayload(submitted));
+        if (state.detail?.id === id) set({ baseline: submitted });
+      }, 'Saved notes & details');
       if (id === state.workId) set({ savingNotes: false });
       return !err;
     },
