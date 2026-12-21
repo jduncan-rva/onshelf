@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -330,6 +331,17 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 	if d.ID != f.workA || len(d.ReadRuns) != 1 || len(d.Copies) != 1 || d.UserBook.Status != "read" {
 		t.Fatalf("get_work = %+v", d)
 	}
+
+	// Status-only Read stayed snapshot-only; log_completion records today's run once.
+	if w := f.restWork(key, f.workB); len(w.ReadRuns) != 0 {
+		t.Fatalf("status-only read invented history: %+v", w.ReadRuns)
+	}
+	for i := 0; i < 2; i++ {
+		f.ok(key, "set_reading_status", map[string]any{"work_id": f.workB, "status": "read", "log_completion": true}, &ub)
+	}
+	if w := f.restWork(key, f.workB); w.UserBook.Status != "read" || len(w.ReadRuns) != 1 || w.ReadRuns[0].Status != "finished" || w.ReadRuns[0].FinishedAt != time.Now().Format("2006-01-02") || w.ReadRuns[0].Source != "manual" {
+		t.Fatalf("log_completion: status=%q runs=%+v", w.UserBook.Status, w.ReadRuns)
+	}
 }
 
 func TestMCPHouseholdPrivacy(t *testing.T) {
@@ -494,6 +506,7 @@ func TestMCPInvalidCalls(t *testing.T) {
 	f.fails(key, "set_reading_status", map[string]any{"work_id": f.workA}, "status")
 	f.fails(key, "set_reading_status", map[string]any{"work_id": f.workA, "status": "finished"}, "status")
 	f.fails(key, "set_reading_status", map[string]any{"work_id": f.workA, "status": "read", "rating": 7}, "rating")
+	f.fails(key, "set_reading_status", map[string]any{"work_id": f.workA, "status": "tbr", "log_completion": true}, "log_completion")
 	f.fails(key, "log_read_run", map[string]any{"work_id": f.workA, "status": "read"}, "status")
 	f.fails(key, "log_read_run", map[string]any{"work_id": f.workA, "edition_id": "missing-edition"}, "edition")
 	f.fails(key, "log_read_run", map[string]any{"work_id": f.workA, "edition_id": f.restWork(key, f.workB).Editions[0].ID}, "does not belong to work")

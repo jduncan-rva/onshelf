@@ -7,10 +7,11 @@
   import { pickEditionISBN, pickPreferredISBN } from '../lib/buyback.mjs';
   import { trapTabKey, restoreFocus } from '../lib/dialog.mjs';
   import { buildCopyPayload, buildReadRunPayload, buildUpdateWorkPayload, formatDuration, secondsToDurationParts } from '../lib/book_workflows.mjs';
+  import { createDetailSession, hasPersonalDetails, isDraftDirty, readRunFormValues } from '../lib/book_detail.mjs';
   import { tick, untrack } from 'svelte';
   import { api } from '../lib/api';
   import { confirmer, feedback } from '../lib/feedback.mjs';
-  import { audiobookLinkUrl, formatISBN, formatRating, ownedFormatsLabel, parseCommaList, safeExternalUrl, statusLabel } from '../lib/format.mjs';
+  import { audiobookLinkUrl, formatISBN, ownedFormatsLabel, safeExternalUrl, statusLabel } from '../lib/format.mjs';
   import { formatUpNextBadge } from '../lib/upNext.mjs';
   import type { WorkDetail } from '../lib/types';
 
@@ -24,19 +25,41 @@
   }
   let { workId, onClose, onChanged, onFilterAuthor, onFilterSeries, onFilterTag }: Props = $props();
 
-  let detail = $state<WorkDetail | null>(null);
-  let loading = $state(false);
-  let error = $state('');
+  type DraftField = 'tags' | 'moods' | 'pace' | 'review' | 'notes';
+  type Status = WorkDetail['user_book']['status'];
+  type SessionState = {
+    workId: string | null;
+    detail: WorkDetail | null;
+    loading: boolean;
+    error: string;
+    savingNotes: boolean;
+    draft: Record<DraftField, string>;
+    baseline: Record<DraftField, string>;
+    rating: number | null;
+    status: Status;
+  };
 
-  // Editable personal state
-  let notesDraft = $state('');
-  let tagsDraft = $state('');
-  let ratingInput = $state<number | null>(null);
-  let reviewDraft = $state('');
-  let moodsDraft = $state('');
-  let paceDraft = $state('');
+  let s = $state<SessionState>({
+    workId: null, detail: null, loading: false, error: '', savingNotes: false,
+    draft: { tags: '', moods: '', pace: '', review: '', notes: '' },
+    baseline: { tags: '', moods: '', pace: '', review: '', notes: '' },
+    rating: null, status: 'none'
+  });
+  // Request ordering, draft preservation and immediate rating/status saves live in book_detail.mjs.
+  const session = createDetailSession({
+    request: (path: string, init?: RequestInit) => api(path, init),
+    onUpdate: (next: SessionState) => { s = next; },
+    onChanged: () => onChanged(),
+    notify: feedback
+  });
+  let detail = $derived(s.detail);
+  let draftDirty = $derived(isDraftDirty(s.draft, s.baseline));
+  let hasDetails = $derived(detail ? hasPersonalDetails(detail.user_book) : false);
+  const setDraft = (field: DraftField) => (e: Event) => session.setDraftField(field, (e.currentTarget as HTMLInputElement).value);
+
   let drawer: HTMLElement;
   let trigger: Element | null = null;
+  let showDetails = $state(false);
 
   // Add copy form
   let showAddCopy = $state(false);
@@ -49,7 +72,7 @@
   // Add read run form
   let showAddRun = $state(false);
   let runStart = $state('');
-  let runFinish = $state(new Date().toISOString().slice(0, 10));
+  let runFinish = $state('');
   let runFormat = $state('hardcover');
   let runPages = $state('');
   let runStatus = $state('finished');
@@ -57,7 +80,7 @@
   let runMinutes = $state('');
   let editingRun = $state<WorkDetail['read_runs'][number] | null>(null);
 
-  // Edit metadata form
+  // Edit metadata form (populated when Edit opens so refreshes never reset it)
   let editingMeta = $state(false);
   let editTitle = $state('');
   let editAuthors = $state('');
@@ -85,56 +108,6 @@
   let topAbsUrl = $derived(detail ? audiobookLinkUrl(detail) : '');
   let preferredBuyBackIsbn = $derived(detail ? pickPreferredISBN(detail) : '');
 
-  async function load(id: string) {
-    loading = true;
-    error = '';
-    if (detail?.id !== id) detail = null;
-    try {
-      const d = await api<WorkDetail>(`/api/v1/works/${id}`);
-      detail = d;
-      notesDraft = d.user_book.private_notes ?? '';
-      tagsDraft = (d.user_book.tags ?? []).join(', ');
-      ratingInput = d.user_book.rating ?? null;
-      reviewDraft = d.user_book.review ?? '';
-      moodsDraft = (d.user_book.moods ?? []).join(', ');
-      paceDraft = d.user_book.pace ?? '';
-      const authorsDraft = d.authors.map((a) => a.name).join(', ');
-      const isbnDraft = d.editions[0]?.isbn13 || d.editions[0]?.isbn10 || '';
-      const yearDraft = d.first_published_year ? String(d.first_published_year) : '';
-      const seriesNameDraft = d.series[0]?.name ?? '';
-      const seriesPosDraft = d.series[0]?.position !== undefined ? String(d.series[0].position) : '';
-      const pagesDraft = d.page_count ? String(d.page_count) : '';
-      const genresDraft = d.genres.join(', ');
-      editTitle = d.title;
-      editAuthors = authorsDraft;
-      editIsbn = isbnDraft;
-      editYear = yearDraft;
-      editDesc = d.description;
-      editSeriesName = seriesNameDraft;
-      editSeriesPos = seriesPosDraft;
-      editPages = pagesDraft;
-      editGenres = genresDraft;
-      initialMeta = {
-        title: d.title,
-        authors: authorsDraft,
-        isbn: isbnDraft,
-        first_published_year: yearDraft,
-        series_name: seriesNameDraft,
-        series_position: seriesPosDraft,
-        page_count: pagesDraft,
-        genres: genresDraft,
-        description: d.description,
-        genresList: d.genres
-      };
-      metaError = '';
-      runPages = pagesDraft;
-    } catch (err) {
-      error = err instanceof Error ? err.message : 'Could not load book';
-    } finally {
-      loading = false;
-    }
-  }
-
   $effect(() => {
     if (workId) {
       trigger = document.activeElement;
@@ -142,27 +115,44 @@
       editingMeta = false;
       showAddCopy = false;
       showAddRun = false;
-      untrack(() => void load(workId));
+      showDetails = false;
+      untrack(() => void session.open(workId));
     } else {
-      detail = null;
+      untrack(() => session.close());
       if (trigger) { restoreFocus(trigger); trigger = null; }
     }
   });
 
-  // Run a mutation: success toast, reload the record, notify parents; failures stay inline.
-  async function mutate(action: () => Promise<void>, success: string) {
-    if (!detail) return;
-    const id = detail.id;
-    error = '';
-    try {
-      await action();
-      feedback.success(success);
-      await load(id);
-      onChanged();
-    } catch (err) {
-      error = err instanceof Error ? err.message : 'Request failed';
+  function toggleMeta() {
+    metaError = '';
+    if (!editingMeta && detail) {
+      editTitle = detail.title;
+      editAuthors = detail.authors.map((a) => a.name).join(', ');
+      editIsbn = detail.editions[0]?.isbn13 || detail.editions[0]?.isbn10 || '';
+      editYear = detail.first_published_year ? String(detail.first_published_year) : '';
+      editDesc = detail.description;
+      editSeriesName = detail.series[0]?.name ?? '';
+      editSeriesPos = detail.series[0]?.position !== undefined ? String(detail.series[0].position) : '';
+      editPages = detail.page_count ? String(detail.page_count) : '';
+      editGenres = detail.genres.join(', ');
+      initialMeta = {
+        title: editTitle,
+        authors: editAuthors,
+        isbn: editIsbn,
+        first_published_year: editYear,
+        series_name: editSeriesName,
+        series_position: editSeriesPos,
+        page_count: editPages,
+        genres: editGenres,
+        description: editDesc,
+        genresList: detail.genres
+      };
     }
+    editingMeta = !editingMeta;
   }
+
+  // Async form closes apply only while the same book is still displayed.
+  const stillShowing = (id: string | undefined) => Boolean(id) && s.detail?.id === id;
 
   let upNextBusy = $state(false);
 
@@ -171,42 +161,21 @@
     const id = detail.id;
     const queued = Boolean(detail.up_next_position);
     upNextBusy = true;
-    try {
-      await mutate(
-        () => queued
-          ? api(`/api/v1/up-next/${id}`, { method: 'DELETE' })
-          : api('/api/v1/up-next', { method: 'POST', body: JSON.stringify({ work_id: id }) }),
-        queued ? 'Removed from Up Next' : 'Added to Up Next'
-      );
-    } finally {
-      upNextBusy = false;
-    }
+    await session.mutate(
+      id,
+      () => queued
+        ? api(`/api/v1/up-next/${id}`, { method: 'DELETE' })
+        : api('/api/v1/up-next', { method: 'POST', body: JSON.stringify({ work_id: id }) }),
+      queued ? 'Removed from Up Next' : 'Added to Up Next'
+    );
+    upNextBusy = false;
   }
 
-  const setStatus = (status: 'none' | 'tbr' | 'reading' | 'read' | 'dnf') =>
-    mutate(
-      () => api(`/api/v1/works/${detail!.id}/user-state`, { method: 'PUT', body: JSON.stringify({ status }) }),
-      `Marked ${statusLabel(status)}`
-    );
-
-  function savePersonalState() {
-    const clearRating = ratingInput === null;
-    return mutate(
-      () =>
-        api(`/api/v1/works/${detail!.id}/user-state`, {
-          method: 'PUT',
-          body: JSON.stringify({
-            rating: clearRating ? undefined : ratingInput,
-            review: reviewDraft,
-            moods: parseCommaList(moodsDraft),
-            pace: paceDraft,
-            clear_rating: clearRating,
-            private_notes: notesDraft,
-            tags: parseCommaList(tagsDraft)
-          })
-        }),
-      'Saved notes & rating'
-    );
+  async function saveNotes(e: SubmitEvent) {
+    e.preventDefault();
+    const id = detail?.id;
+    // Collapse only if this book is still shown and nothing new was typed while saving.
+    if (await session.saveNotes() && stillShowing(id) && !isDraftDirty(s.draft, s.baseline)) showDetails = false;
   }
 
   function editCopy(copy: WorkDetail['copies'][number] | null) {
@@ -216,28 +185,32 @@
   }
   async function addCopy(e: SubmitEvent) {
     e.preventDefault();
+    if (!detail) return;
     const result = buildCopyPayload({ format: copyFormat, quantity: copyQuantity, lent_to: copyLentTo, notes: copyNotes }, editingCopy);
-    if (result.error) { error = result.error; return; }
-    await mutate(async () => {
-      await api(editingCopy ? `/api/v1/copies/${editingCopy.id}` : `/api/v1/works/${detail!.id}/copies`, { method: editingCopy ? 'PATCH' : 'POST', body: JSON.stringify(result.payload) });
-      showAddCopy = false;
-    }, editingCopy ? 'Copy updated' : 'Added copy');
+    if (result.error) { session.setError(result.error); return; }
+    const id = detail.id;
+    const path = editingCopy ? `/api/v1/copies/${editingCopy.id}` : `/api/v1/works/${id}/copies`;
+    const method = editingCopy ? 'PATCH' : 'POST';
+    const err = await session.mutate(id, () => api(path, { method, body: JSON.stringify(result.payload) }), editingCopy ? 'Copy updated' : 'Added copy');
+    if (!err && stillShowing(id)) showAddCopy = false;
   }
   function editRun(run: WorkDetail['read_runs'][number] | null) {
-    editingRun = run; runStatus = run?.status ?? 'finished'; runFormat = run?.format ?? 'hardcover';
-    runStart = run?.started_at ?? ''; runFinish = run?.finished_at ?? '';
-    runPages = run?.pages_read ? String(run.pages_read) : '';
+    editingRun = run;
+    const v = readRunFormValues(run, detail?.page_count);
+    runStatus = v.status; runFormat = v.format; runStart = v.started_at; runFinish = v.finished_at; runPages = v.pages_read;
     const duration = secondsToDurationParts(run?.duration_seconds); runHours = duration.hours; runMinutes = duration.minutes;
     showAddRun = true;
   }
   async function addRun(e: SubmitEvent) {
     e.preventDefault();
+    if (!detail) return;
     const result = buildReadRunPayload({ status: runStatus, format: runFormat, started_at: runStart, finished_at: runFinish, pages_read: runPages, duration_hours: runHours, duration_minutes: runMinutes }, editingRun);
-    if (result.error) { error = result.error; return; }
-    await mutate(async () => {
-      await api(editingRun ? `/api/v1/read-runs/${editingRun.id}` : `/api/v1/works/${detail!.id}/read-runs`, { method: editingRun ? 'PATCH' : 'POST', body: JSON.stringify(result.payload) });
-      showAddRun = false;
-    }, editingRun ? 'Read updated' : 'Logged read');
+    if (result.error) { session.setError(result.error); return; }
+    const id = detail.id;
+    const path = editingRun ? `/api/v1/read-runs/${editingRun.id}` : `/api/v1/works/${id}/read-runs`;
+    const method = editingRun ? 'PATCH' : 'POST';
+    const err = await session.mutate(id, () => api(path, { method, body: JSON.stringify(result.payload) }), editingRun ? 'Read updated' : 'Logged read');
+    if (!err && stillShowing(id)) showAddRun = false;
   }
 
   async function saveMeta(e: SubmitEvent) {
@@ -264,18 +237,15 @@
       return;
     }
     const id = detail.id;
-    try {
-      await api(`/api/v1/works/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify(result.payload)
-      });
-      editingMeta = false;
-      feedback.success('Metadata updated');
-      await load(id);
-      onChanged();
-    } catch (err) {
-      // Keep the edit form open and preserve all typed edits on error (e.g. 400 invalid ISBN).
-      metaError = err instanceof Error ? err.message : 'Could not update metadata';
+    const err = await session.mutate(id, () => api(`/api/v1/works/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(result.payload)
+    }), 'Metadata updated', { report: false });
+    if (stillShowing(id)) {
+      if (!err) editingMeta = false;
+      else metaError = err instanceof Error ? err.message : 'Could not update metadata';
+    } else if (err) {
+      feedback.error(err);
     }
   }
 
@@ -288,10 +258,8 @@
       message: `The ${label} copy of “${detail!.title}” will be removed from the household library.`,
       confirmLabel: 'Remove copy',
       run: async () => {
-        await api(`/api/v1/copies/${copy.id}`, { method: 'DELETE' });
-        feedback.success('Copy removed');
-        await load(workId);
-        onChanged();
+        const err = await session.mutate(workId, () => api(`/api/v1/copies/${copy.id}`, { method: 'DELETE' }), 'Copy removed', { report: false });
+        if (err) throw err;
       }
     });
   }
@@ -304,10 +272,8 @@
       message: `The ${run.status} read (${when}) of “${detail!.title}” will be removed from your read history.`,
       confirmLabel: 'Delete read',
       run: async () => {
-        await api(`/api/v1/read-runs/${run.id}`, { method: 'DELETE' });
-        feedback.success('Read deleted');
-        await load(workId);
-        onChanged();
+        const err = await session.mutate(workId, () => api(`/api/v1/read-runs/${run.id}`, { method: 'DELETE' }), 'Read deleted', { report: false });
+        if (err) throw err;
       }
     });
   }
@@ -348,7 +314,7 @@
         <span class="font-mono-meta text-[11px] uppercase tracking-wider" style="color: var(--ink-muted);">Book record</span>
         <div class="flex items-center gap-2">
           {#if detail}
-            <button type="button" onclick={() => { editingMeta = !editingMeta; metaError = ''; }} class="btn-secondary touch-target rounded-lg px-3 py-1 text-xs">
+            <button type="button" onclick={toggleMeta} aria-expanded={editingMeta} class="btn-secondary touch-target rounded-lg px-3 py-1 text-xs">
               {editingMeta ? 'Cancel edit' : 'Edit'}
             </button>
           {/if}
@@ -358,10 +324,10 @@
         </div>
       </div>
 
-      {#if error}
-        <div role="alert" class="mb-3 rounded-lg px-3 py-2 text-xs" style="background-color: var(--danger-soft); color: var(--danger);">{error}</div>
+      {#if s.error}
+        <div role="alert" class="mb-3 rounded-lg px-3 py-2 text-xs" style="background-color: var(--danger-soft); color: var(--danger);">{s.error}</div>
       {/if}
-      {#if loading && !detail}
+      {#if s.loading && !detail}
         <div class="flex gap-5" aria-busy="true">
           <span class="sr-only" role="status">Loading book record…</span>
           <Skeleton class="aspect-[2/3] w-28 shrink-0" />
@@ -410,11 +376,6 @@
                   {formatUpNextBadge(detail.up_next_position)}
                 </span>
               {/if}
-              {#if detail.user_rating}
-                <span class="font-mono-meta rounded-full px-2.5 py-0.5 text-xs font-semibold" style="background-color: var(--brass-soft); color: var(--brass-ink);">
-                  ★ {formatRating(detail.user_rating)}
-                </span>
-              {/if}
               {#if detail.page_count}
                 <span class="font-mono-meta rounded-full px-2.5 py-0.5 text-xs" style="background-color: var(--panel); color: var(--ink-muted);">
                   {detail.page_count} pp.
@@ -426,30 +387,15 @@
                 </span>
               {/if}
             </div>
-            <ExternalSearchLinks title={detail.title} author={detail.authors?.[0]?.name ?? ''} isbn={detail.primary_isbn || preferredBuyBackIsbn} />
-            {#if topAbsUrl || preferredBuyBackIsbn}
-              <div class="mt-3 flex flex-wrap items-start gap-2">
-                {#if topAbsUrl}
-                  <a
-                    href={topAbsUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="btn-secondary inline-flex min-h-11 items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold"
-                    style="color: var(--pine-ink);"
-                  >
-                    <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M4 13.5V12a8 8 0 0 1 16 0v1.5" />
-                      <path d="M4 13.5a2 2 0 0 1 2-2h1a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H6a2 2 0 0 1-2-2v-3Zm16 0a2 2 0 0 0-2-2h-1a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h1a2 2 0 0 0 2-2v-3Z" />
-                    </svg>
-                    <span>Open in Audiobookshelf</span>
-                    <svg class="h-3.5 w-3.5 shrink-0 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
-                    </svg>
-                  </a>
-                {/if}
-                <BuyBackAction isbn={preferredBuyBackIsbn} label="Check BuyBack" />
-              </div>
-            {/if}
+            <div class="mt-2 flex flex-wrap items-center gap-x-4">
+              <ExternalSearchLinks title={detail.title} author={detail.authors?.[0]?.name ?? ''} isbn={detail.primary_isbn || preferredBuyBackIsbn} />
+              {#if topAbsUrl}
+                <a href={topAbsUrl} target="_blank" rel="noopener noreferrer" class="inline-flex min-h-11 items-center gap-1 text-sm font-medium hover:underline" style="color: var(--ink-muted);">
+                  Open in Audiobookshelf <span aria-hidden="true">↗</span><span class="sr-only">(opens in new tab)</span>
+                </a>
+              {/if}
+              <BuyBackAction isbn={preferredBuyBackIsbn} label="Check BuyBack" />
+            </div>
           </div>
         </div>
 
@@ -506,73 +452,112 @@
           </p>
         {/if}
 
-        <!-- Shared catalog genres (household-wide, not personal tags) -->
+        <!-- Shared catalog genres (household-wide, not personal tags); edited via Edit -->
+        {#if detail.genres.length > 0}
+          <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
+            <div class="mb-2.5 flex items-center gap-2">
+              <h3 class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Genres</h3>
+              <span class="text-[11px]" style="color: var(--ink-muted);">Shared household catalog</span>
+            </div>
+            <p class="text-sm" style="color: var(--ink-body);">{detail.genres.join(' · ')}</p>
+          </section>
+        {/if}
+
+        <!-- Personal reading state: one hairline strip, inline Up Next, immediate rating, collapsed notes -->
         <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
-          <div class="mb-2.5 flex items-center gap-2">
-            <h3 class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Genres</h3>
-            <span class="text-[11px]" style="color: var(--ink-faint);">Shared household catalog</span>
-          </div>
-          {#if detail.genres.length === 0}
-            <p class="text-xs" style="color: var(--ink-faint);">No genres yet. Add them with Edit.</p>
-          {:else}
-            <div class="flex flex-wrap gap-1.5">
-              {#each detail.genres as g}
-                <span class="rounded-full px-2.5 py-0.5 text-xs" style="background-color: var(--panel); color: var(--ink-body);">{g}</span>
+          <h3 id="reading-state-label" class="mb-2 text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Your reading state</h3>
+          <div class="flex flex-wrap items-center justify-between gap-x-4">
+            <div role="group" aria-labelledby="reading-state-label" class="flex flex-wrap border-b" style="border-color: var(--border);">
+              {#each (['tbr', 'reading', 'read', 'dnf', 'none'] as const) as st}
+                {@const selected = s.status === st}
+                <button
+                  type="button"
+                  aria-pressed={selected}
+                  onclick={() => session.setStatus(st)}
+                  class="-mb-px min-h-11 border-b-2 px-3 text-sm transition-colors duration-150 {selected ? 'font-semibold' : 'font-medium hover:underline'}"
+                  style={selected ? 'border-color: var(--pine); color: var(--pine-ink);' : 'border-color: transparent; color: var(--ink-muted);'}
+                >
+                  {statusLabel(st)}
+                </button>
               {/each}
             </div>
-          {/if}
-        </section>
-
-        <!-- Personal reading status -->
-        <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
-          <h3 class="mb-2.5 text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Your reading state</h3>
-          <div class="flex flex-wrap gap-1.5">
-            {#each (['tbr', 'reading', 'read', 'dnf', 'none'] as const) as st}
-              <button
-                type="button"
-                onclick={() => setStatus(st)}
-                class="touch-target rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors duration-150"
-                style={detail.user_book.status === st
-                  ? 'background-color: var(--pine); color: var(--pine-on); border-color: var(--pine);'
-                  : 'background-color: var(--surface); color: var(--ink-body); border-color: var(--border-strong);'}
-              >
-                {statusLabel(st)}
-              </button>
-            {/each}
-          </div>
-
-          <div class="mt-3 flex flex-wrap items-center gap-3">
             <button
               type="button"
               onclick={toggleUpNext}
               disabled={upNextBusy}
-              class="btn-secondary min-h-[44px] rounded-lg px-4 text-sm font-medium disabled:opacity-60"
+              aria-pressed={Boolean(detail.up_next_position)}
+              class="min-h-11 text-sm font-medium hover:underline disabled:opacity-60"
+              style="color: {detail.up_next_position ? 'var(--brass-ink)' : 'var(--pine-ink)'};"
             >
-              {detail.up_next_position ? 'Remove from Up Next' : 'Add to Up Next'}
+              {detail.up_next_position ? `${formatUpNextBadge(detail.up_next_position)} · Remove` : '+ Up Next'}
             </button>
-            {#if detail.up_next_position}
-              <span class="font-mono-meta text-xs font-semibold" style="color: var(--brass-ink);">{formatUpNextBadge(detail.up_next_position)}</span>
+          </div>
+
+          <div class="mt-3">
+            <span id="rating-label" class="sr-only">Your rating</span>
+            <QuarterStarPicker value={s.rating} labelledby="rating-label" onchange={(v) => session.setRating(v)} />
+          </div>
+
+          {#if !showDetails && hasDetails}
+            <dl class="mt-3 space-y-2 text-sm">
+              {#if detail.user_book.tags?.length}
+                <div class="flex flex-wrap items-baseline gap-x-1"><dt class="mr-1 text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Tags</dt>
+                  <dd class="contents">{#each detail.user_book.tags as tag}<button type="button" class="touch-target min-h-11 px-1 hover:underline" style="color: var(--pine-ink);" onclick={() => onFilterTag?.(tag)} aria-label="Filter shelf by tag {tag}">{tag}</button>{/each}</dd>
+                </div>
+              {/if}
+              {#if detail.user_book.moods?.length}
+                <div class="flex gap-2"><dt class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Moods</dt><dd style="color: var(--ink-body);">{detail.user_book.moods.join(' · ')}</dd></div>
+              {/if}
+              {#if detail.user_book.pace}
+                <div class="flex gap-2"><dt class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Pace</dt><dd class="capitalize" style="color: var(--ink-body);">{detail.user_book.pace}</dd></div>
+              {/if}
+              {#if detail.user_book.review}
+                <div><dt class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Review</dt><dd class="font-serif-editorial mt-1 whitespace-pre-line leading-relaxed" style="color: var(--ink-body);">{detail.user_book.review}</dd></div>
+              {/if}
+              {#if detail.user_book.private_notes}
+                <div><dt class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Private notes</dt><dd class="font-serif-editorial mt-1 whitespace-pre-line leading-relaxed" style="color: var(--ink-body);">{detail.user_book.private_notes}</dd></div>
+              {/if}
+            </dl>
+          {/if}
+
+          <div class="mt-2 flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              aria-expanded={showDetails}
+              aria-controls="personal-details-form"
+              onclick={() => { showDetails = !showDetails; }}
+              class="min-h-11 text-sm font-medium hover:underline"
+              style="color: var(--pine-ink);"
+            >
+              {showDetails ? 'Hide notes & details' : hasDetails ? 'Edit notes' : 'Add notes & details'}
+            </button>
+            {#if draftDirty && !showDetails}
+              <span class="text-xs" style="color: var(--brass-ink);">Unsaved changes</span>
             {/if}
           </div>
 
-          <div class="mt-3 space-y-2">
-            <span id="rating-label">Rating</span><QuarterStarPicker bind:value={ratingInput} />
-            <label for="tags-in" class="block">Tags</label><input id="tags-in" bind:value={tagsDraft} class="input-field w-full p-2" />
-            <div>{#each detail.user_book.tags ?? [] as tag}<button type="button" class="touch-target px-2 hover:underline" onclick={() => onFilterTag?.(tag)}>{tag}</button>{/each}</div>
-            <label for="moods-in" class="block">Moods (comma-separated)</label><input id="moods-in" bind:value={moodsDraft} class="input-field w-full p-2" />
-            <div>{#each detail.user_book.moods ?? [] as mood}<span class="rounded-full px-2 text-xs" style="background: var(--panel)">{mood}</span>{/each}</div>
-            <label for="pace-in" class="block">Pace</label><select id="pace-in" bind:value={paceDraft} class="input-field w-full p-2"><option value="">Unset</option><option value="slow">Slow</option><option value="medium">Medium</option><option value="fast">Fast</option>{#if paceDraft && !['slow','medium','fast'].includes(paceDraft)}<option value={paceDraft}>{paceDraft}</option>{/if}</select>
-            <label for="review-in" class="block">Review</label><textarea id="review-in" rows="3" bind:value={reviewDraft} class="input-field font-serif-editorial w-full p-2"></textarea>
-            <label for="notes-in" class="block">Personal notes</label><textarea id="notes-in" rows="2" bind:value={notesDraft} class="input-field font-serif-editorial w-full p-2"></textarea>
-            <button type="button" onclick={savePersonalState} class="btn-secondary touch-target rounded-lg px-3">Save reading state</button>
-          </div>
+          {#if showDetails}
+            <form id="personal-details-form" onsubmit={saveNotes} class="mt-2 space-y-3">
+              <div><label for="tags-in" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Tags (comma-separated)</label><input id="tags-in" value={s.draft.tags} oninput={setDraft('tags')} class="input-field w-full px-3 py-2 text-sm" /></div>
+              <div><label for="moods-in" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Moods (comma-separated)</label><input id="moods-in" value={s.draft.moods} oninput={setDraft('moods')} class="input-field w-full px-3 py-2 text-sm" /></div>
+              <div><label for="pace-in" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Pace</label><select id="pace-in" value={s.draft.pace} onchange={setDraft('pace')} class="input-field w-full px-3 py-2 text-sm"><option value="">Unset</option><option value="slow">Slow</option><option value="medium">Medium</option><option value="fast">Fast</option>{#if s.draft.pace && !['slow','medium','fast'].includes(s.draft.pace)}<option value={s.draft.pace}>{s.draft.pace}</option>{/if}</select></div>
+              <div><label for="review-in" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Review</label><textarea id="review-in" rows="3" value={s.draft.review} oninput={setDraft('review')} class="input-field font-serif-editorial w-full px-3 py-2 text-sm"></textarea></div>
+              <div><label for="notes-in" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Private notes</label><textarea id="notes-in" rows="3" value={s.draft.notes} oninput={setDraft('notes')} class="input-field font-serif-editorial w-full px-3 py-2 text-sm"></textarea></div>
+              {#if draftDirty}
+                <div class="flex items-center gap-3">
+                  <button type="submit" disabled={s.savingNotes} class="btn-primary touch-target rounded-lg px-4 py-2 text-sm font-semibold">{s.savingNotes ? 'Saving…' : 'Save notes & details'}</button>
+                  <span class="text-xs" style="color: var(--ink-muted);" role="status">Unsaved changes</span>
+                </div>
+              {/if}
+            </form>
+          {/if}
         </section>
 
         <!-- Household copies -->
         <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
           <div class="mb-2.5 flex items-center justify-between">
             <h3 class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Household copies</h3>
-            <button type="button" onclick={() => { if (showAddCopy) showAddCopy = false; else editCopy(null); }} class="touch-target px-2 text-xs font-semibold" style="color: var(--pine-ink);">
+            <button type="button" aria-expanded={showAddCopy} onclick={() => { if (showAddCopy) showAddCopy = false; else editCopy(null); }} class="touch-target px-2 text-xs font-semibold" style="color: var(--pine-ink);">
               {showAddCopy ? 'Cancel' : '+ Add copy'}
             </button>
           </div>
@@ -618,8 +603,8 @@
         <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
           <div class="mb-2.5 flex items-center justify-between">
             <h3 class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Read history</h3>
-            <button type="button" onclick={() => { if (showAddRun) showAddRun = false; else editRun(null); }} class="touch-target px-2 text-xs font-semibold" style="color: var(--pine-ink);">
-              {showAddRun ? 'Cancel' : '+ Log read'}
+            <button type="button" aria-expanded={showAddRun} onclick={() => { if (showAddRun) showAddRun = false; else editRun(null); }} class="touch-target px-2 text-xs font-semibold" style="color: var(--pine-ink);">
+              {showAddRun ? 'Cancel' : detail.read_runs.length ? '+ Log another read' : '+ Log a dated read'}
             </button>
           </div>
           {#if showAddRun}
@@ -627,7 +612,7 @@
               <label for="run-status" class="block">Status</label><select id="run-status" bind:value={runStatus} class="input-field w-full p-2"><option value="finished">Finished</option><option value="reading">Reading</option><option value="dnf">DNF</option></select>
               <label for="run-start" class="block">Started</label><input id="run-start" type="date" bind:value={runStart} class="input-field font-mono-meta w-full p-2" />
               <label for="run-finish" class="block">Finished</label><input id="run-finish" type="date" bind:value={runFinish} class="input-field font-mono-meta w-full p-2" />
-              <label for="run-format" class="block">Format</label><select id="run-format" bind:value={runFormat} class="input-field w-full p-2"><option value="hardcover">Hardcover</option><option value="paperback">Paperback</option><option value="ebook">Ebook</option><option value="audiobook">Audiobook</option></select>
+              <label for="run-format" class="block">Format</label><select id="run-format" bind:value={runFormat} class="input-field w-full p-2"><option value="">Unspecified</option><option value="hardcover">Hardcover</option><option value="paperback">Paperback</option><option value="ebook">Ebook</option><option value="audiobook">Audiobook</option>{#if runFormat && !['hardcover', 'paperback', 'ebook', 'audiobook'].includes(runFormat)}<option value={runFormat}>{runFormat}</option>{/if}</select>
               <label for="run-pages" class="block">Pages read</label><input id="run-pages" type="number" min="1" bind:value={runPages} class="input-field font-mono-meta w-full p-2" />
               <label for="run-hours" class="block">Listening hours</label><input id="run-hours" type="number" min="0" bind:value={runHours} class="input-field font-mono-meta w-full p-2" />
               <label for="run-minutes" class="block">Listening minutes</label><input id="run-minutes" type="number" min="0" bind:value={runMinutes} class="input-field font-mono-meta w-full p-2" />
