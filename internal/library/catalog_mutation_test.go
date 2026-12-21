@@ -40,7 +40,7 @@ func TestCatalogNewEditionPageOverride(t *testing.T) {
 		t.Fatalf("new edition override: %+v, err=%v", work, err)
 	}
 	other := 250
-	if err := store.ApplyEnrichment(ctx, work.ID, &CandidateBook{PageCount: &other}, "", ""); err != nil {
+	if err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, work.ID), &CandidateBook{PageCount: &other}, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	work, err = store.GetWork(ctx, user, work.ID)
@@ -82,7 +82,7 @@ func assertEnrichmentRelationships(t *testing.T, store *Store, user, title, auth
 	}
 	pos := 2.5
 	candidate := &CandidateBook{Authors: []string{"Enriched author"}, SeriesName: "Enriched series", SeriesPosition: &pos}
-	if err := store.ApplyEnrichment(ctx, work.ID, candidate, "", ""); err != nil {
+	if err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, work.ID), candidate, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	work, err = store.GetWork(ctx, user, work.ID)
@@ -146,7 +146,7 @@ func TestCatalogEnrichmentRollsBackFailedRelationship(t *testing.T) {
 		t.Fatal(err)
 	}
 	candidate := &CandidateBook{Authors: []string{"Candidate writer"}, SeriesName: "Candidate series"}
-	if err := store.ApplyEnrichment(ctx, work.ID, candidate, "", ""); err == nil {
+	if err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, work.ID), candidate, "", ""); err == nil {
 		t.Fatal("expected series insert error")
 	}
 	work, err = store.GetWork(ctx, user, work.ID)
@@ -165,7 +165,7 @@ func TestCatalogGenresEnrichmentAndLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	// First enrichment fills genres even when a series is also attached in the same pass.
-	if err := store.ApplyEnrichment(ctx, unlocked.ID, &CandidateBook{
+	if err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, unlocked.ID), &CandidateBook{
 		SeriesName: "Saga",
 		Genres:     []string{"  Sci-Fi ", "sci-fi", "Adventure"},
 	}, "", ""); err != nil {
@@ -176,7 +176,7 @@ func TestCatalogGenresEnrichmentAndLock(t *testing.T) {
 		t.Fatalf("first enrichment genres = %+v, err=%v", unlocked, err)
 	}
 	// Unlocked work gets genres replaced on refresh.
-	if err := store.ApplyEnrichment(ctx, unlocked.ID, &CandidateBook{
+	if err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, unlocked.ID), &CandidateBook{
 		Genres: []string{"Space Opera", "Classic"},
 	}, "", ""); err != nil {
 		t.Fatal(err)
@@ -198,7 +198,7 @@ func TestCatalogGenresEnrichmentAndLock(t *testing.T) {
 	if err != nil || !slices.Equal(unlocked.Genres, []string{"Weird Fiction"}) || !slices.Contains(unlocked.MetadataOverrides, "genres") {
 		t.Fatalf("manual genres patch: %+v err=%v", unlocked, err)
 	}
-	if err := store.ApplyEnrichment(ctx, unlocked.ID, &CandidateBook{
+	if err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, unlocked.ID), &CandidateBook{
 		Genres: []string{"Romance"},
 	}, "", ""); err != nil {
 		t.Fatal(err)
@@ -214,7 +214,7 @@ func TestCatalogGenresEnrichmentAndLock(t *testing.T) {
 	if err != nil || unlocked.Genres == nil || len(unlocked.Genres) != 0 {
 		t.Fatalf("clear genres patch: %+v err=%v", unlocked, err)
 	}
-	if err := store.ApplyEnrichment(ctx, unlocked.ID, &CandidateBook{
+	if err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, unlocked.ID), &CandidateBook{
 		Genres: []string{"Mystery"},
 	}, "", ""); err != nil {
 		t.Fatal(err)

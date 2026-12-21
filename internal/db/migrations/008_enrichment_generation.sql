@@ -1,0 +1,1 @@
+ALTER TABLE works ADD COLUMN enrichment_generation INTEGER NOT NULL DEFAULT 0;

@@ -199,7 +199,11 @@ func TestEnricherProcessOnce(t *testing.T) {
 		if cand != nil || errStr == "" {
 			t.Fatalf("cand=%+v err=%q", cand, errStr)
 		}
-		if err := store.ApplyEnrichment(ctx, w.ID, cand, "", errStr); err != nil {
+		pending, err := store.ListPendingEnrichment(ctx, 1)
+		if err != nil || len(pending) != 1 || pending[0].ID != w.ID {
+			t.Fatalf("pending=%+v err=%v", pending, err)
+		}
+		if err := store.ApplyEnrichment(ctx, pending[0], cand, "", errStr); err != nil {
 			t.Fatal(err)
 		}
 		got, _ := store.GetWork(ctx, user, w.ID)
@@ -241,14 +245,14 @@ func TestEnricherProcessOnce(t *testing.T) {
 		if f := e.fetchCover(ctx, library.PendingWork{ID: "w1", HasCover: true, CoverSourceURL: srvURL + "/cover.png"}, cand); f != "" {
 			t.Fatalf("existing cover must skip download, got %q", f)
 		}
-		if f := e.fetchCover(ctx, library.PendingWork{ID: "w1", CoverSourceURL: srvURL + "/cover.png"}, cand); f != "w1.png" {
+		if f := e.fetchCover(ctx, library.PendingWork{ID: "w1", CoverSourceURL: srvURL + "/cover.png"}, cand); f != "w1-0.png" {
 			t.Fatalf("CoverSourceURL should win, got %q", f)
 		}
 		if slices.Contains(*hits, "/missing.png") {
 			t.Fatal("candidate cover fetched despite CoverSourceURL")
 		}
 		cand.CoverURL = srvURL + "/cover.png"
-		if f := e.fetchCover(ctx, library.PendingWork{ID: "w2"}, cand); f != "w2.png" {
+		if f := e.fetchCover(ctx, library.PendingWork{ID: "w2"}, cand); f != "w2-0.png" {
 			t.Fatalf("candidate cover fallback, got %q", f)
 		}
 	})
@@ -288,4 +292,59 @@ func TestEnricherProcessOnce(t *testing.T) {
 			t.Fatalf("stopped enricher touched work: %+v hits=%v", got, *hits)
 		}
 	})
+}
+
+func TestEnricherFailureKeepsSourceCover(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e, store, user, hits := enricherFixture(t, nil)
+	e.resolver.cfg.CoversDir = store.CoversDir()
+	w, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Failed lookup", CoverSourceURL: e.resolver.cfg.OpenLibraryBase + "/cover.png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.processOnce()
+	got, err := store.GetWork(ctx, user, w.ID)
+	if err != nil || got.EnrichmentStatus != "failed" || !strings.Contains(got.EnrichmentError, "upstream 404") || !got.HasCover {
+		t.Fatalf("got %+v err=%v", got, err)
+	}
+	if !slices.Contains(*hits, "/cover.png") {
+		t.Fatal("source cover not downloaded")
+	}
+	if _, err := store.GetCoverPath(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEnricherAbortsBatchOnSnapshotFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	user, err := auth.NewStore(conn).SetupAdmin(ctx, "reader@example.test", "Reader", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := library.NewStore(conn, dir)
+	for _, title := range []string{"First", "Second"} {
+		if _, err := store.CreateWork(ctx, user.ID, library.CreateWorkInput{Title: title}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := conn.Exec("ALTER TABLE editions RENAME TO broken_editions"); err != nil {
+		t.Fatal(err)
+	}
+	res, hits := olServer(t, nil)
+	NewEnricher(store, res).processOnce()
+	if len(*hits) != 0 {
+		t.Fatalf("unexpected upstream hits %v", *hits)
+	}
+	var n int
+	if err := conn.QueryRow("SELECT COUNT(*) FROM works WHERE enrichment_status='pending'").Scan(&n); err != nil || n != 2 {
+		t.Fatalf("pending=%d err=%v", n, err)
+	}
 }

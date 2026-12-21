@@ -554,7 +554,7 @@ func (e *Enricher) processOnce() {
 func (e *Enricher) enrichWork(ctx context.Context, p library.PendingWork) {
 	cand, lookupErr := e.lookupCandidate(ctx, p)
 	coverFile := e.fetchCover(ctx, p, cand)
-	if err := e.store.ApplyEnrichment(ctx, p.ID, cand, coverFile, lookupErr); err != nil {
+	if err := e.store.ApplyEnrichment(ctx, p, cand, coverFile, lookupErr); err != nil {
 		log.Printf("enricher: apply failed for %s: %v", p.ID, err)
 	}
 }
@@ -601,7 +601,7 @@ func (e *Enricher) fetchCover(ctx context.Context, p library.PendingWork, cand *
 	if coverURL == "" {
 		return ""
 	}
-	f, err := e.resolver.DownloadCover(ctx, p.ID, coverURL)
+	f, err := e.resolver.DownloadCover(ctx, fmt.Sprintf("%s-%d", p.ID, p.Generation), coverURL)
 	if err != nil {
 		return ""
 	}
