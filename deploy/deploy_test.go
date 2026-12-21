@@ -4,9 +4,41 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 )
+
+const (
+	operatorEnvFile       = "/etc/onshelf/onshelf.env"
+	expectedProdImageLine = "Image=apps.tail73a9d1.ts.net:5000/onshelf/onshelf:latest"
+)
+
+func parseQuadletSections(raw string) map[string][]string {
+	sections := map[string][]string{}
+	current := ""
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			current = trimmed[1 : len(trimmed)-1]
+			continue
+		}
+		sections[current] = append(sections[current], trimmed)
+	}
+	return sections
+}
+
+func containsLine(lines []string, want string) bool {
+	for _, line := range lines {
+		if line == want {
+			return true
+		}
+	}
+	return false
+}
 
 func TestWedgwoodAndDeployConfig(t *testing.T) {
 	t.Parallel()
@@ -67,5 +99,98 @@ func TestWedgwoodAndDeployConfig(t *testing.T) {
 		if out, err := exec.Command("bash", "-n", script).CombinedOutput(); err != nil {
 			t.Fatalf("bash -n %s failed: %v\n%s", script, err, out)
 		}
+	}
+}
+
+func TestProductionQuadletOperatorEnvContract(t *testing.T) {
+	t.Parallel()
+
+	rawBytes, err := os.ReadFile("onshelf.container")
+	if err != nil {
+		t.Fatalf("read onshelf.container: %v", err)
+	}
+	raw := string(rawBytes)
+	sections := parseQuadletSections(raw)
+
+	// Optional systemd host environment loading must live in [Service] with "-".
+	var serviceEnvFiles []string
+	for _, line := range sections["Service"] {
+		if strings.HasPrefix(line, "EnvironmentFile=") {
+			serviceEnvFiles = append(serviceEnvFiles, line)
+		}
+	}
+	wantServiceEnvFile := []string{"EnvironmentFile=-" + operatorEnvFile}
+	if !reflect.DeepEqual(serviceEnvFiles, wantServiceEnvFile) {
+		t.Fatalf("[Service] EnvironmentFile=%v, want %v", serviceEnvFiles, wantServiceEnvFile)
+	}
+
+	// [Container] must never use EnvironmentFile (maps to podman --env-file)
+	// or EnvironmentHost (forwards the entire host environment).
+	var podmanArgs []string
+	for _, line := range sections["Container"] {
+		if strings.HasPrefix(line, "EnvironmentFile=") {
+			t.Fatalf("[Container] must not declare %q (not optional in Podman Quadlet)", line)
+		}
+		if strings.HasPrefix(line, "EnvironmentHost=") {
+			t.Fatalf("[Container] must not declare %q (must scope forwarded env vars)", line)
+		}
+		if strings.HasPrefix(line, "PodmanArgs=") {
+			podmanArgs = append(podmanArgs, strings.TrimPrefix(line, "PodmanArgs="))
+		}
+		if strings.HasPrefix(line, "Environment=") {
+			key := strings.SplitN(strings.TrimPrefix(line, "Environment="), "=", 2)[0]
+			if strings.HasPrefix(key, "ONSHELF_SSO_") ||
+				key == "ONSHELF_GOOGLE_BOOKS_KEY" ||
+				key == "ONSHELF_HARDCOVER_TOKEN" ||
+				key == "ONSHELF_AUDIOBOOKSHELF_URLS" ||
+				key == "ONSHELF_DISABLE_ENRICHMENT" {
+				t.Fatalf("operator setting %q must not be hardcoded in Quadlet", line)
+			}
+		}
+	}
+
+	wantPodmanArgs := []string{
+		"--env=ONSHELF_SSO_*",
+		"--env=ONSHELF_GOOGLE_BOOKS_KEY",
+		"--env=ONSHELF_HARDCOVER_TOKEN",
+		"--env=ONSHELF_AUDIOBOOKSHELF_URLS",
+		"--env=ONSHELF_DISABLE_ENRICHMENT",
+	}
+	if !reflect.DeepEqual(podmanArgs, wantPodmanArgs) {
+		t.Fatalf("[Container] PodmanArgs=%v, want %v", podmanArgs, wantPodmanArgs)
+	}
+
+	// Guard retained production defaults.
+	if !containsLine(sections["Unit"], "RequiresMountsFor=/home/jduncan/onshelf-data") {
+		t.Fatalf("[Unit] missing RequiresMountsFor=/home/jduncan/onshelf-data: %v", sections["Unit"])
+	}
+	wantDefaults := []string{
+		expectedProdImageLine,
+		"Network=host",
+		"Volume=/home/jduncan/onshelf-data:/data",
+		"Environment=ONSHELF_DATA_DIR=/data",
+		"Environment=ONSHELF_ADDR=:8089",
+		"Environment=ONSHELF_COOKIE_SECURE=1",
+		"Environment=TZ=America/New_York",
+		"HealthCmd=curl -fsS -m 5 http://127.0.0.1:8089/api/v1/health",
+		"HealthInterval=30s",
+		"HealthRetries=3",
+	}
+	for _, want := range wantDefaults {
+		if !containsLine(sections["Container"], want) {
+			t.Fatalf("[Container] missing retained default %q", want)
+		}
+	}
+
+	// Quadlet comments and README must agree on path and root-only permissions.
+	if !strings.Contains(raw, operatorEnvFile) || !strings.Contains(raw, "0600") {
+		t.Fatalf("onshelf.container comments must document %s and mode 0600", operatorEnvFile)
+	}
+	readme, err := os.ReadFile("../README.md")
+	if err != nil {
+		t.Fatalf("read README.md: %v", err)
+	}
+	if !strings.Contains(string(readme), operatorEnvFile) || !strings.Contains(string(readme), "0600") {
+		t.Fatalf("README.md must document %s and mode 0600", operatorEnvFile)
 	}
 }
