@@ -228,10 +228,16 @@ const FILTER_LABELS = {
   owned_unread: 'Owned & Unread',
   up_next: 'Up Next',
   tbr: 'TBR',
+  unowned_tbr: 'Unowned TBR',
   reading: 'Reading',
   read: 'Read',
   dnf: 'DNF'
 };
+
+/** Human-readable label for a shelf filter enum value. */
+export function shelfFilterLabel(filter) {
+  return FILTER_LABELS[filter] ?? filter;
+}
 
 const FORMAT_LABELS = {
   physical: 'Physical',
