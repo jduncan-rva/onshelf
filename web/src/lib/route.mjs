@@ -179,11 +179,6 @@ export function parseRoute(location) {
   return { view, filters, book };
 }
 
-/** Preserve the route for every household member. */
-export function enforceRouteAccess(route) {
-  return route;
-}
-
 /**
  * Format a Route back into its canonical path + query string.
  * Default shelf filter values and empty parameters are omitted.

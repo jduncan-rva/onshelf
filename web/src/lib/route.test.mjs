@@ -7,7 +7,6 @@ import {
   SHELF_FORMAT_FILTERS,
   SHELF_SORTS,
   defaultRoute,
-  enforceRouteAccess,
   formatRoute,
   isEditableTarget,
   parseRoute,
@@ -66,11 +65,9 @@ test('parseRoute and formatRoute round-trip all settings sections and enforce ad
     assert.deepEqual(fromHref(formatRoute(parsed)), parsed);
   }
 
-  const household = parseRoute({ pathname: '/settings/household', search: '?book=wrk_42' }, { isAdmin: false });
+  const household = parseRoute({ pathname: '/settings/household', search: '?book=wrk_42' });
   assert.equal(household.settingsSection, 'household');
   assert.equal(formatRoute(household), '/settings/household?book=wrk_42');
-  assert.equal(enforceRouteAccess(household, false), household);
-  assert.equal(enforceRouteAccess(household, true), household);
 });
 
 test('shelf filters parse, normalize, omit defaults, and round-trip', () => {
