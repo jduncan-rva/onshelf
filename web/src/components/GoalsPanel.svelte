@@ -80,30 +80,30 @@
     onsubmit={save}
     class="border-t pt-5" style="border-color: var(--border);"
   >
-    <h2 class="font-serif-editorial mb-4 text-lg font-semibold" style="color: var(--ink);">{year} reading goal</h2>
+    <h2 class="section-heading mb-4">{year} reading goal</h2>
     <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
-      <label class="text-xs font-medium" style="color: var(--ink-muted);">
+      <label class="field-label">
         Books
-        <input type="number" min="1" step="1" bind:value={form.books} class="input-field mt-1.5 block min-h-11 w-full px-3 text-sm" />
+        <input type="number" min="1" step="1" bind:value={form.books} class="input-field font-mono-meta mt-1.5 block w-full" />
       </label>
-      <label class="text-xs font-medium" style="color: var(--ink-muted);">
+      <label class="field-label">
         Pages
-        <input type="number" min="1" step="1" bind:value={form.pages} class="input-field mt-1.5 block min-h-11 w-full px-3 text-sm" />
+        <input type="number" min="1" step="1" bind:value={form.pages} class="input-field font-mono-meta mt-1.5 block w-full" />
       </label>
-      <label class="text-xs font-medium" style="color: var(--ink-muted);">
+      <label class="field-label">
         Listening hours
-        <input type="number" min="1" step="1" bind:value={form.listening_hours} class="input-field mt-1.5 block min-h-11 w-full px-3 text-sm" />
+        <input type="number" min="1" step="1" bind:value={form.listening_hours} class="input-field font-mono-meta mt-1.5 block w-full" />
       </label>
     </div>
     {#if formError}
-      <p role="alert" class="mt-3 text-xs" style="color: var(--danger);">{formError}</p>
+      <p role="alert" class="alert alert-error mt-3 text-xs">{formError}</p>
     {/if}
     <div class="mt-4 flex flex-wrap items-center gap-2">
-      <button type="submit" disabled={saving} class="btn-primary touch-target min-h-11 rounded-lg px-4 text-sm font-medium">Save</button>
+      <button type="submit" disabled={saving} class="btn-primary">Save</button>
       {#if goal}
-        <button type="button" onclick={clearGoal} class="btn-secondary touch-target min-h-11 rounded-lg px-4 text-sm font-medium">Clear goal</button>
+        <button type="button" onclick={clearGoal} class="btn-secondary">Clear goal</button>
       {/if}
-      <button type="button" onclick={cancel} class="touch-target min-h-11 px-3 text-sm hover:underline" style="color: var(--ink-muted);">Cancel</button>
+      <button type="button" onclick={cancel} class="btn-quiet">Cancel</button>
     </div>
   </form>
 {:else if goal && rows.length > 0}
@@ -111,8 +111,8 @@
     class="border-t pt-5" style="border-color: var(--border);"
   >
     <div class="mb-3 flex items-center justify-between">
-      <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Your {year} goals</h2>
-      <button type="button" onclick={startEdit} class="touch-target min-h-11 px-3 text-xs hover:underline" style="color: var(--ink-muted);">Edit</button>
+      <h2 class="section-heading">Your {year} goals</h2>
+      <button type="button" onclick={startEdit} class="btn-quiet text-xs">Edit</button>
     </div>
     <div class="space-y-3">
       {#each rows as row}
@@ -127,6 +127,6 @@
   </section>
 {:else}
   <div>
-    <button type="button" onclick={startEdit} class="touch-target min-h-11 px-1 text-xs hover:underline" style="color: var(--ink-muted);">Set a reading goal</button>
+    <button type="button" onclick={startEdit} class="btn-quiet text-xs">Set a reading goal</button>
   </div>
 {/if}

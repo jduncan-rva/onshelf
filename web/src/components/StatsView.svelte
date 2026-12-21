@@ -105,13 +105,13 @@
 </script>
 
 <div class="space-y-6">
-  <header class="flex flex-wrap items-end justify-between gap-4">
+  <header class="page-header">
     <div>
-      <h1 class="font-serif-editorial text-3xl font-semibold tracking-tight" style="color: var(--ink);">Reading Stats</h1>
-      <p class="mt-1 text-sm" style="color: var(--ink-muted);">Time-series history and shelf overview — zero streaks or gamification.</p>
+      <h1 class="page-title">Reading Stats</h1>
+      <p class="page-subtitle">Time-series history and shelf overview — zero streaks or gamification.</p>
     </div>
     <div class="flex items-center gap-2">
-      <select id="stats-year" name="year" aria-label="Stats year" bind:value={year} class="input-field font-mono-meta min-h-11 pl-3 pr-7 py-1.5 text-sm">
+      <select id="stats-year" name="year" aria-label="Stats year" bind:value={year} class="input-field font-mono-meta">
         {#each options as yr (yr)}
           <option value={yr}>{yr}</option>
         {/each}
@@ -120,9 +120,9 @@
   </header>
 
   {#if loadError}
-    <div role="alert" class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 text-sm" style="border-color: var(--border); background-color: var(--panel); color: var(--ink);">
+    <div role="alert" class="alert alert-error">
       <span>Couldn't load stats for {year}: {loadError}{#if current} Showing the last loaded {year} numbers below, which may be out of date.{/if}</span>
-      <button type="button" onclick={() => void load()} class="btn-secondary touch-target min-h-11 rounded-lg px-4 text-sm font-medium">Retry</button>
+      <button type="button" onclick={() => void load()} class="btn-secondary">Retry</button>
     </div>
   {/if}
 
@@ -159,8 +159,8 @@
     <section class="border-t pt-5" style="border-color: var(--border);">
       <div class="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
         <div class="max-w-prose">
-          <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Completed audiobooks</h2>
-          <p class="mt-1 text-xs" style="color: var(--ink-muted);">
+          <h2 class="section-heading">Completed audiobooks</h2>
+          <p class="section-subtitle">
             Total length of audiobooks you finished. This is not measured listening time: unfinished or abandoned listens are not counted, and runs without a known length add nothing.
           </p>
         </div>
@@ -181,8 +181,8 @@
     <section class="border-t pt-5" style="border-color: var(--border);">
       <div class="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
         <div class="max-w-prose">
-          <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Did not finish (DNF)</h2>
-          <p class="mt-1 text-xs" style="color: var(--ink-muted);">
+          <h2 class="section-heading">Did not finish (DNF)</h2>
+          <p class="section-subtitle">
             Historical counts use logged DNF runs (all time includes undated runs). Current works marked DNF are a separate snapshot and are not added to those totals.
           </p>
         </div>
@@ -212,8 +212,8 @@
       <section class="border-t pt-5" style="border-color: var(--border);">
         <div class="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
           <div class="max-w-prose">
-            <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Unread backlog</h2>
-            <p class="mt-1 text-xs" style="color: var(--ink-muted);">
+            <h2 class="section-heading">Unread backlog</h2>
+            <p class="section-subtitle">
               Today's counts — not tied to {stats.year}. Ownership history isn't tracked. “Owned &amp; unread” counts household works you haven't marked reading, read, or DNF (none or TBR); “Wanted, not owned” counts your TBR works with no household copy.
             </p>
           </div>
@@ -276,17 +276,16 @@
     <section class="border-t pt-6" style="border-color: var(--border);">
       <div class="mb-5 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Finished by month · {stats.year}</h2>
-          <p class="text-xs" style="color: var(--ink-muted);">Comparing completed reading runs across the calendar year.</p>
+          <h2 class="section-heading">Finished by month · {stats.year}</h2>
+          <p class="section-subtitle">Comparing completed reading runs across the calendar year.</p>
         </div>
-        <div role="group" aria-label="Monthly metric" class="inline-flex rounded-lg border p-0.5" style="border-color: var(--border); background-color: var(--panel);">
+        <div role="group" aria-label="Monthly metric" class="segmented">
           {#each [['books', 'Books'], ['pages', 'Pages']] as [key, label]}
             <button
               type="button"
               aria-pressed={metric === key}
               onclick={() => { metric = key as 'books' | 'pages'; }}
-              class="touch-target min-h-11 min-w-11 rounded-md px-3 text-xs font-medium"
-              style={metric === key ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
+              class="segment-btn"
             >{label}</button>
           {/each}
         </div>
@@ -303,24 +302,22 @@
     <section aria-labelledby="book-lengths-heading" class="border-t pt-5" style="border-color: var(--border);">
       <div class="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div class="max-w-prose">
-          <h2 id="book-lengths-heading" class="text-lg font-semibold tracking-tight" style="color: var(--ink);">Book lengths</h2>
-          <p class="mt-1 text-xs" style="color: var(--ink-muted);">
+          <h2 id="book-lengths-heading" class="section-heading">Book lengths</h2>
+          <p class="section-subtitle">
             Completed runs (including rereads) grouped by page count. Uses the linked edition, then recorded run pages, then another edition of the same book; otherwise shown as unknown length.
           </p>
         </div>
         <div
           role="group"
           aria-label="Book lengths time range"
-          class="inline-flex rounded-lg border p-0.5"
-          style="border-color: var(--border); background-color: var(--panel);"
+          class="segmented"
         >
           {#each [['year', stats.year], ['all_time', 'All time']] as [key, label]}
             <button
               type="button"
               aria-pressed={lengthScope === key}
               onclick={() => { lengthScope = key as 'year' | 'all_time'; }}
-              class="touch-target min-h-11 min-w-11 rounded-md px-3 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pine)]"
-              style={lengthScope === key ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
+              class="segment-btn"
             >{label}</button>
           {/each}
         </div>
@@ -349,24 +346,22 @@
     <section aria-labelledby="genres-tags-heading" class="border-t pt-5" style="border-color: var(--border);">
       <div class="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div class="max-w-prose">
-          <h2 id="genres-tags-heading" class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Genres &amp; tags</h2>
-          <p class="mt-1 text-xs" style="color: var(--ink-muted);">
+          <h2 id="genres-tags-heading" class="section-heading">Genres &amp; tags</h2>
+          <p class="section-subtitle">
             Counts finished runs (including rereads) using each book's current catalog genres and your own current private tags. Unlabeled runs do not appear.
           </p>
         </div>
         <div
           role="group"
           aria-label="Genres and tags time range"
-          class="inline-flex rounded-lg border p-0.5"
-          style="border-color: var(--border); background-color: var(--panel);"
+          class="segmented"
         >
           {#each [['year', stats.year], ['all_time', 'All time']] as [key, label]}
             <button
               type="button"
               aria-pressed={labelScope === key}
               onclick={() => { labelScope = key as 'year' | 'all_time'; }}
-              class="touch-target min-h-11 min-w-11 rounded-md px-3 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pine)]"
-              style={labelScope === key ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
+              class="segment-btn"
             >{label}</button>
           {/each}
         </div>
@@ -374,7 +369,7 @@
       <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
         {#each labelLists as list (list.id)}
           <div>
-            <h3 id={list.id} class="mb-2.5 text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">{list.title}</h3>
+            <h3 id={list.id} class="subsection-heading mb-2.5">{list.title}</h3>
             {#if list.rows.length === 0}
               <p class="text-sm" style="color: var(--ink-muted);">No {list.noun} on finished runs {labelScope === 'year' ? `in ${stats.year}` : 'yet'}.</p>
             {:else}
@@ -402,19 +397,18 @@
     <section class="border-t pt-5" style="border-color: var(--border);">
       <div class="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div class="max-w-prose">
-          <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Ratings by format</h2>
-          <p class="mt-1 text-xs" style="color: var(--ink-muted);">
+          <h2 class="section-heading">Ratings by format</h2>
+          <p class="section-subtitle">
             Average rating per format. Uses each book's current rating, private to you.
           </p>
         </div>
-        <div role="group" aria-label="Ratings by format time range" class="inline-flex rounded-lg border p-0.5" style="border-color: var(--border); background-color: var(--panel);">
+        <div role="group" aria-label="Ratings by format time range" class="segmented">
           {#each [['year', stats.year], ['all_time', 'All time']] as [key, label]}
             <button
               type="button"
               aria-pressed={ratingScope === key}
               onclick={() => { ratingScope = key as 'year' | 'all_time'; }}
-              class="touch-target min-h-11 min-w-11 rounded-md px-3 text-xs font-medium"
-              style={ratingScope === key ? 'background-color: var(--surface); color: var(--ink);' : 'color: var(--ink-muted);'}
+              class="segment-btn"
             >{label}</button>
           {/each}
         </div>
@@ -442,8 +436,8 @@
     <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
       <!-- Rating distribution -->
       <section class="border-t pt-5" style="border-color: var(--border);">
-        <h2 class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Rating distribution</h2>
-        <p class="mb-4 mt-1 text-xs" style="color: var(--ink-muted);">Your current ratings across all years — not filtered by {stats.year}.</p>
+        <h2 class="section-heading">Rating distribution</h2>
+        <p class="section-subtitle mb-4">Your current ratings across all years — not filtered by {stats.year}.</p>
         {#if ratingMax === 0}
           <p class="text-sm" style="color: var(--ink-muted);">No rated books yet.</p>
         {:else}
@@ -454,7 +448,7 @@
       <!-- Yearly & Format summary -->
       <section class="border-t pt-5 space-y-5" style="border-color: var(--border);">
         <div>
-          <h2 class="font-serif-editorial mb-1 text-lg font-semibold" style="color: var(--ink);">By year</h2>
+          <h2 class="section-heading mb-1">By year</h2>
           {#if comparison.length === 0}
             <p class="text-xs" style="color: var(--ink-faint);">No dated reading history yet.</p>
           {:else}
@@ -484,7 +478,7 @@
           {/if}
         </div>
         <div class="border-t pt-4" style="border-color: var(--border);">
-          <h3 class="mb-2 text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Formats read</h3>
+          <h3 class="subsection-heading mb-2">Formats read</h3>
           {#if stats.format_breakdown.length === 0}
             <p class="text-xs" style="color: var(--ink-faint);">No formats recorded on reading runs yet.</p>
           {/if}
@@ -501,8 +495,8 @@
 
     <!-- Recent runs (latest 15 across all years) -->
     <section aria-labelledby="recent-log-heading" class="border-t pt-5" style="border-color: var(--border);">
-      <h2 id="recent-log-heading" class="font-serif-editorial text-lg font-semibold" style="color: var(--ink);">Recent reading log</h2>
-      <p class="mb-3 mt-1 text-xs" style="color: var(--ink-muted);">Your latest 15 runs across all years — not filtered by {stats.year}.</p>
+      <h2 id="recent-log-heading" class="section-heading">Recent reading log</h2>
+      <p class="section-subtitle mb-3">Your latest 15 runs across all years — not filtered by {stats.year}.</p>
       {#if stats.recent_runs.length === 0}
         <p class="text-sm" style="color: var(--ink-muted);">No reading runs logged yet.</p>
       {:else}
