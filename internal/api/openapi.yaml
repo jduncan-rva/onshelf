@@ -1072,6 +1072,36 @@ paths:
                       properties:
                         label: { type: string }
                         count: { type: integer }
+  /tags:
+    get:
+      summary: List the authenticated user's personal tags
+      description: >-
+        Counts distinct works across the caller's entire library, including unowned
+        works. Labels are trimmed and grouped using SQLite ASCII case folding;
+        the smallest spelling is displayed. Ordered by count descending then label
+        ascending. Independent of Shelf filters and pagination.
+      responses:
+        "200":
+          description: Personal tag counts (empty array when none)
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tags]
+                properties:
+                  tags:
+                    type: array
+                    items:
+                      type: object
+                      required: [label, count]
+                      properties:
+                        label: { type: string }
+                        count: { type: integer }
+        "401": { description: Authentication required }
+        "500": { description: Store error }
   /series:
     get:
       summary: List series with caller-visible works and gap positions

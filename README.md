@@ -271,3 +271,5 @@ make test
 ```
 
 Runs `gofmt`, `go vet ./...`, `go test -timeout 15m ./...`, `web` unit tests, `web` production build, and the `web/dist/.keep` check.
+
+The Shelf personal-tag selector is URL-synced via `?tag=` (browser back/forward restores it). `GET /api/v1/tags` returns only the authenticated user’s current tag labels and distinct-work counts across their entire library, including unowned works, independent of Shelf filters and pagination; responses are `Cache-Control: no-store`.
