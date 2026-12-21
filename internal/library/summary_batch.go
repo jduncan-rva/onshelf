@@ -106,7 +106,7 @@ func (s *Store) hydrateGenresAndEditions(ctx context.Context, in string, args []
 		SELECT work_id, isbn, page_count FROM (
 			SELECT work_id, COALESCE(NULLIF(isbn13, ''), isbn10, '') AS isbn, page_count,
 			       ROW_NUMBER() OVER (PARTITION BY work_id ORDER BY
-			           (CASE WHEN isbn13 != '' THEN 0 ELSE 1 END),
+			           (CASE WHEN isbn13 != '' THEN 0 WHEN isbn10 != '' THEN 1 ELSE 2 END),
 			           (CASE WHEN page_count IS NOT NULL THEN 0 ELSE 1 END), created_at ASC, id ASC) AS rn
 			FROM editions WHERE work_id IN (`+in+`)
 		) WHERE rn = 1
