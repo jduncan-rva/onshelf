@@ -142,11 +142,12 @@ func (s *Store) QueueEnrichment(ctx context.Context, workID string) error {
 }
 
 // ApplyEnrichment merges fetched metadata into a work without overwriting locked manual overrides.
-func (s *Store) ApplyEnrichment(ctx context.Context, pending PendingWork, cand *CandidateBook, coverFile string, enrichErr string) error {
+// It returns true only if the matching pending generation was committed.
+func (s *Store) ApplyEnrichment(ctx context.Context, pending PendingWork, cand *CandidateBook, coverFile string, enrichErr string) (bool, error) {
 	workID := pending.ID
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 
@@ -159,31 +160,32 @@ func (s *Store) ApplyEnrichment(ctx context.Context, pending PendingWork, cand *
 		WHERE id = ? AND enrichment_status = 'pending' AND enrichment_generation = ?`,
 		status, enrichErr, s.now().UnixMilli(), workID, pending.Generation)
 	if err != nil {
-		return fmt.Errorf("claim enrichment result for %s: %w", workID, err)
+		return false, fmt.Errorf("claim enrichment result for %s: %w", workID, err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if n == 0 {
 		var exists int
 		err := tx.QueryRowContext(ctx, `SELECT 1 FROM works WHERE id = ?`, workID).Scan(&exists)
 		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
+			return false, ErrNotFound
 		}
 		if err != nil {
-			return fmt.Errorf("check enrichment target %s: %w", workID, err)
+			return false, fmt.Errorf("check enrichment target %s: %w", workID, err)
 		}
-		return nil
+		return false, nil
 	}
-	if cand == nil && coverFile == "" {
-		return tx.Commit()
+	if cand != nil || coverFile != "" {
+		if err := s.applyCatalogEnrichmentTx(ctx, tx, workID, cand, coverFile); err != nil {
+			return false, err
+		}
 	}
-
-	if err := s.applyCatalogEnrichmentTx(ctx, tx, workID, cand, coverFile); err != nil {
-		return err
+	if err := tx.Commit(); err != nil {
+		return false, err
 	}
-	return tx.Commit()
+	return true, nil
 }
 
 func (s *Store) applyCatalogEnrichmentTx(ctx context.Context, tx *sql.Tx, workID string, cand *CandidateBook, coverFile string) error {

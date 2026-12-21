@@ -306,8 +306,6 @@ func (s *Store) UpdateWork(ctx context.Context, userID, workID string, in Update
 }
 
 func (s *Store) DeleteWork(ctx context.Context, userID, workID string) error {
-	var coverPath string
-	_ = s.db.QueryRowContext(ctx, `SELECT cover_path FROM works WHERE id = ?`, workID).Scan(&coverPath)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -316,13 +314,13 @@ func (s *Store) DeleteWork(ctx context.Context, userID, workID string) error {
 	if err := checkOtherWorkRefs(ctx, tx, userID, workID); err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM works WHERE id = ?`, workID)
+	var coverPath string
+	err = tx.QueryRowContext(ctx, `DELETE FROM works WHERE id = ? RETURNING cover_path`, workID).Scan(&coverPath)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
 	if err != nil {
 		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM works_fts WHERE work_id = ?`, workID); err != nil {
 		return err
