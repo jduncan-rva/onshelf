@@ -2,7 +2,7 @@
   import { api } from '../lib/api';
   import BookCover from './BookCover.svelte';
   import { trapTabKey, restoreFocus } from '../lib/dialog.mjs';
-  import { buildCreateWorkPayload, defaultOwnedForFormat } from '../lib/book_workflows.mjs';
+  import { buildCreateWorkPayload, defaultOwnedForStatus } from '../lib/book_workflows.mjs';
   import { tick, untrack } from 'svelte';
   import { confirmer, feedback } from '../lib/feedback.mjs';
   import type { CandidateBook, WorkDetail } from '../lib/types';
@@ -21,8 +21,8 @@
   let format = $state('hardcover');
   let seriesName = $state('');
   let seriesPos = $state('');
-  let owned = $state(true);
   let status = $state<'tbr' | 'reading' | 'read' | 'dnf' | 'none'>('tbr');
+  let owned = $state(defaultOwnedForStatus('tbr', false, false));
   let pageCount = $state('');
   let busy = $state(false);
   let looking = $state(false);
@@ -47,7 +47,7 @@
   function reset() {
     lookupVersion++; looking = false;
     title = ''; authors = ''; isbn = ''; format = 'hardcover'; seriesName = ''; seriesPos = '';
-    owned = true; ownedTouched = false; status = 'tbr'; pageCount = ''; error = ''; candidates = []; selected = null;
+    status = 'tbr'; ownedTouched = false; owned = defaultOwnedForStatus(status, false, false); pageCount = ''; error = ''; candidates = []; selected = null;
   }
   function close() { if (!busy) onClose(); }
   function selectCandidate(c: CandidateBook) {
@@ -56,7 +56,7 @@
     seriesName = c.series_name || prefill?.seriesName || '';
     seriesPos = c.series_position !== undefined ? String(c.series_position) : prefill ? String(prefill.seriesPosition) : '';
     if (c.format && ['hardcover', 'paperback', 'ebook', 'audiobook'].includes(c.format)) {
-      format = c.format; owned = defaultOwnedForFormat(format, owned, ownedTouched);
+      format = c.format;
     }
   }
   function keydown(e: KeyboardEvent) {
@@ -168,13 +168,13 @@
         </div>
 
         <div class="grid grid-cols-3 gap-3">
-          <div><label for="add-format">Format</label><select id="add-format" bind:value={format} onchange={(e) => owned = defaultOwnedForFormat(e.currentTarget.value, owned, ownedTouched)} class="input-field px-3 py-2 text-sm">
+          <div><label for="add-format">Format</label><select id="add-format" bind:value={format} class="input-field px-3 py-2 text-sm">
             <option value="hardcover">Hardcover</option>
             <option value="paperback">Paperback</option>
             <option value="ebook">Ebook</option>
             <option value="audiobook">Audiobook</option>
           </select></div>
-          <div><label for="add-status">Status</label><select id="add-status" bind:value={status} class="input-field px-3 py-2 text-sm">
+          <div><label for="add-status">Status</label><select id="add-status" bind:value={status} onchange={(e) => owned = defaultOwnedForStatus(e.currentTarget.value, owned, ownedTouched)} class="input-field px-3 py-2 text-sm">
             <option value="tbr">TBR</option>
             <option value="reading">Reading</option>
             <option value="read">Read</option>
