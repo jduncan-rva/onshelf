@@ -27,7 +27,7 @@
 
   type ShelfFilter = 'all' | 'owned' | 'owned_unread' | 'up_next' | 'tbr' | 'unowned_tbr' | 'reading' | 'read' | 'dnf';
   type ShelfFormatFilter = 'all' | 'physical' | 'audiobook';
-  type ShelfSort = '' | 'updated' | 'title' | 'author' | 'rating' | 'finished';
+  type ShelfSort = '' | 'updated' | 'added' | 'title' | 'author' | 'rating' | 'finished';
 
   interface ShelfFilters {
     q: string;
@@ -553,6 +553,7 @@
                 {#if q || sort === 'updated'}
                   <option value="updated">Recently updated</option>
                 {/if}
+                <option value="added">Date added</option>
                 <option value="title">Title (A–Z)</option>
                 <option value="author">Author (A–Z)</option>
                 <option value="rating">Highest rated</option>
