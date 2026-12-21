@@ -12,6 +12,9 @@ import {
   buildReadRunPayload,
   isPhysicalFormat,
   defaultOwnedForFormat,
+  normalizeISBNKey,
+  isValidISBN,
+  buildUpdateWorkPayload,
   buildCreateWorkPayload,
   computeWorkVerdict
 } from './book_workflows.mjs';
@@ -114,16 +117,101 @@ test('buildReadRunPayload validates status, pages, and duration', () => {
   });
 });
 
-test('format and ownership helpers handle physical vs digital formats', () => {
+test('format and ownership helpers keep ownership checked across formats and respect user choice', () => {
   assert.equal(isPhysicalFormat('hardcover'), true);
   assert.equal(isPhysicalFormat('Paperback'), true);
   assert.equal(isPhysicalFormat('ebook'), false);
   assert.equal(isPhysicalFormat('audiobook'), false);
 
-  assert.equal(defaultOwnedForFormat('ebook', true, false), false);
-  assert.equal(defaultOwnedForFormat('audiobook', true, true), false);
+  assert.equal(defaultOwnedForFormat('ebook', true, false), true);
+  assert.equal(defaultOwnedForFormat('audiobook', true, false), true);
+  assert.equal(defaultOwnedForFormat('ebook', false, true), false);
+  assert.equal(defaultOwnedForFormat('audiobook', true, true), true);
   assert.equal(defaultOwnedForFormat('hardcover', false, false), true);
   assert.equal(defaultOwnedForFormat('hardcover', false, true), false);
+});
+
+test('isValidISBN validates ISBN-10 and ISBN-13 checksums', () => {
+  assert.equal(normalizeISBNKey(' 978-0-441-17271-9 '), '9780441172719');
+  assert.equal(isValidISBN('978-0-441-17271-9'), true);
+  assert.equal(isValidISBN('9780441172719'), true);
+  assert.equal(isValidISBN('0-441-17271-7'), true);
+  assert.equal(isValidISBN('080442957X'), true);
+  assert.equal(isValidISBN('0-8044-2957-x'), true);
+  assert.equal(isValidISBN('9780441172710'), false);
+  assert.equal(isValidISBN('0441172718'), false);
+  assert.equal(isValidISBN('not-an-isbn'), false);
+  assert.equal(isValidISBN(''), false);
+});
+
+test('buildUpdateWorkPayload sends only changed fields and validates inputs', () => {
+  const initial = {
+    title: 'Dune',
+    authors: 'Frank Herbert',
+    isbn: '9780441172719',
+    first_published_year: '1965',
+    series_name: 'Dune',
+    series_position: '1',
+    page_count: '412',
+    genres: 'Science fiction, American',
+    description: 'Desert planet.',
+    genresList: ['Science fiction, American']
+  };
+
+  assert.deepEqual(buildUpdateWorkPayload({ ...initial }, initial), {
+    payload: {},
+    changed: false
+  });
+
+  // Hyphenation-only ISBN change is a no-op
+  assert.deepEqual(buildUpdateWorkPayload({ ...initial, isbn: '978-0-441-17271-9' }, initial), {
+    payload: {},
+    changed: false
+  });
+
+  // Only changed fields: authors (with set_authors), isbn, first_published_year
+  assert.deepEqual(
+    buildUpdateWorkPayload({
+      ...initial,
+      authors: 'Frank Herbert, Brian Herbert',
+      isbn: '0-441-17271-7',
+      first_published_year: '1966'
+    }, initial),
+    {
+      payload: {
+        authors: ['Frank Herbert', 'Brian Herbert'],
+        set_authors: true,
+        isbn: '0-441-17271-7',
+        first_published_year: 1966
+      },
+      changed: true
+    }
+  );
+
+  // Clearing ISBN sends empty string ""
+  assert.deepEqual(buildUpdateWorkPayload({ ...initial, isbn: '   ' }, initial), {
+    payload: { isbn: '' },
+    changed: true
+  });
+
+  // Clearing series sends clear_series: true
+  assert.deepEqual(buildUpdateWorkPayload({ ...initial, series_name: '' }, initial), {
+    payload: { clear_series: true },
+    changed: true
+  });
+
+  // Changing genres sends parsed list
+  assert.deepEqual(buildUpdateWorkPayload({ ...initial, genres: 'Sci-Fi, Classic' }, initial), {
+    payload: { genres: ['Sci-Fi', 'Classic'] },
+    changed: true
+  });
+
+  // Validation errors
+  assert.ok(buildUpdateWorkPayload({ ...initial, isbn: 'not-an-isbn' }, initial).error);
+  assert.ok(buildUpdateWorkPayload({ ...initial, first_published_year: '0' }, initial).error);
+  assert.ok(buildUpdateWorkPayload({ ...initial, first_published_year: 'abc' }, initial).error);
+  assert.ok(buildUpdateWorkPayload({ ...initial, title: '   ' }, initial).error);
+  assert.ok(buildUpdateWorkPayload({ ...initial, page_count: '-5' }, initial).error);
 });
 
 test('buildCreateWorkPayload emits only allowed CreateWorkInput keys', () => {
@@ -178,4 +266,21 @@ test('computeWorkVerdict mirrors backend verdict rules', () => {
   assert.deepEqual(computeWorkVerdict({ owned: false, user_book: { status: 'read' } }), { verdict: 'not_owned_read', headline: 'Not owned · Already read' });
   assert.deepEqual(computeWorkVerdict({ owned: false, user_book: { status: 'dnf' } }), { verdict: 'not_owned_read', headline: 'Not owned · Marked DNF' });
   assert.deepEqual(computeWorkVerdict({ owned: false, user_book: { status: 'none' } }), { verdict: 'not_in_library', headline: 'Not owned · Not on your shelf' });
+});
+
+test('quarter-star keyboard and pick helpers step, jump, clear and toggle', async () => {
+  const { ratingForKey, pickStarRating } = await import('./book_workflows.mjs');
+  assert.equal(ratingForKey(null, 'ArrowRight'), 0.25);
+  assert.equal(ratingForKey(3, 'ArrowUp'), 3.25);
+  assert.equal(ratingForKey(3, 'ArrowLeft'), 2.75);
+  assert.equal(ratingForKey(0.25, 'ArrowDown'), null);
+  assert.equal(ratingForKey(5, 'ArrowRight'), 5);
+  assert.equal(ratingForKey(2, 'End'), 5);
+  assert.equal(ratingForKey(2, 'Home'), null);
+  assert.equal(ratingForKey(2, 'Backspace'), null);
+  assert.equal(ratingForKey(2, 'Tab'), undefined);
+
+  assert.equal(pickStarRating(null, 3.75), 3.75);
+  assert.equal(pickStarRating(2, 3.75), 3.75);
+  assert.equal(pickStarRating(3.75, 3.75), null);
 });

@@ -7,7 +7,6 @@ import {
   SHELF_FORMAT_FILTERS,
   SHELF_SORTS,
   defaultRoute,
-  enforceRouteAccess,
   formatRoute,
   isEditableTarget,
   parseRoute,
@@ -66,18 +65,9 @@ test('parseRoute and formatRoute round-trip all settings sections and enforce ad
     assert.deepEqual(fromHref(formatRoute(parsed)), parsed);
   }
 
-  // Non-admins fall back from /settings/household to /settings (preserving ?book).
-  const blocked = parseRoute({ pathname: '/settings/household', search: '?book=wrk_42' }, { isAdmin: false });
-  assert.equal(blocked.view, 'settings');
-  assert.equal(blocked.settingsSection, 'personal');
-  assert.equal(blocked.book, 'wrk_42');
-  assert.equal(formatRoute(blocked), '/settings?book=wrk_42');
-
   const household = parseRoute({ pathname: '/settings/household', search: '?book=wrk_42' });
-  const enforced = enforceRouteAccess(household, false);
-  assert.equal(enforced.settingsSection, 'personal');
-  assert.equal(formatRoute(enforced), '/settings?book=wrk_42');
-  assert.equal(enforceRouteAccess(household, true), household);
+  assert.equal(household.settingsSection, 'household');
+  assert.equal(formatRoute(household), '/settings/household?book=wrk_42');
 });
 
 test('shelf filters parse, normalize, omit defaults, and round-trip', () => {

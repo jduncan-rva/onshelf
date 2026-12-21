@@ -35,11 +35,12 @@ type workIDArgs struct {
 }
 
 type readingStatusArgs struct {
-	WorkID       string   `json:"work_id" jsonschema:"existing OnShelf work ID"`
-	Status       string   `json:"status" jsonschema:"your reading status for the work"`
-	Rating       *float64 `json:"rating,omitempty" jsonschema:"your rating, 0.25 to 5 in quarter steps; omit to keep current"`
-	Review       *string  `json:"review,omitempty" jsonschema:"your review text; omit to keep current"`
-	PrivateNotes *string  `json:"private_notes,omitempty" jsonschema:"your private notes; omit to keep current"`
+	WorkID        string   `json:"work_id" jsonschema:"existing OnShelf work ID"`
+	Status        string   `json:"status" jsonschema:"your reading status for the work"`
+	Rating        *float64 `json:"rating,omitempty" jsonschema:"your rating, 0.25 to 5 in quarter steps; omit to keep current"`
+	Review        *string  `json:"review,omitempty" jsonschema:"your review text; omit to keep current"`
+	PrivateNotes  *string  `json:"private_notes,omitempty" jsonschema:"your private notes; omit to keep current"`
+	LogCompletion bool     `json:"log_completion,omitempty" jsonschema:"only with status read: also log one manual finished read run dated today if you have no finished run for the work yet (never logs a reread); omit or false to change status only"`
 }
 
 type copyArgs struct {
@@ -71,9 +72,9 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	}, s.mcpCheckBook)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "search_library",
-		Description: "Search household-owned works and works you personally track with optional filters (including owned copy format: all, physical, or audiobook) and pagination. Returns {works, total} with owned_formats and optional read-only audiobookshelf_url; links do not grant Audiobookshelf access, and status and rating fields are yours only.",
+		Description: "Search household-owned works and works you personally track with optional filters (including unowned_tbr, your tbr works with no household copy, matching Stats unowned_tbr; and owned copy format: all, physical, or audiobook) and pagination. Returns {works, total} with owned_formats and optional read-only audiobookshelf_url; links do not grant Audiobookshelf access, and status and rating fields are yours only.",
 		InputSchema: mcpSchema[searchLibraryArgs](map[string][]any{
-			"filter": {"all", "owned", "owned_unread", "tbr", "reading", "read", "dnf", "up_next"},
+			"filter": {"all", "owned", "owned_unread", "unowned_tbr", "tbr", "reading", "read", "dnf", "up_next"},
 			"format": {"all", "physical", "audiobook"},
 			"sort":   {"updated", "title", "year", "author", "rating", "finished", "up_next"},
 		}),
@@ -85,7 +86,7 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	}, s.mcpGetWork)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "set_reading_status",
-		Description: "Set your reading status on an existing work (creates your personal entry if needed). Omitted rating/review/notes keep their current values.",
+		Description: "Set your reading status on an existing work (creates your personal entry if needed). Omitted rating/review/notes keep their current values. Status changes alone never create read history; pass log_completion=true with status read to also record today's finished run when you have none (removes the work from Up Next).",
 		InputSchema: mcpSchema[readingStatusArgs](map[string][]any{"status": {"tbr", "reading", "read", "dnf"}}),
 	}, s.mcpSetReadingStatus)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -201,6 +202,7 @@ func (s *Server) mcpSetReadingStatus(ctx context.Context, _ *mcp.CallToolRequest
 	}
 	ub, err := s.cfg.Library.UpsertUserState(ctx, uid, id, library.UserStateInput{
 		Status: &in.Status, Rating: in.Rating, Review: in.Review, PrivateNotes: in.PrivateNotes,
+		LogCompletion: in.LogCompletion,
 	})
 	if err != nil {
 		return nil, nil, toolErr("set_reading_status", err)

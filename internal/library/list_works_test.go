@@ -113,3 +113,49 @@ func TestListWorksISBNSearchMatchesOnlyExactIdentifiers(t *testing.T) {
 		}
 	}
 }
+
+func TestListWorksUnownedTBRMatchesStats(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, alice, bob := audiobookFixture(t)
+	add := func(userID, title, status string, owned bool, tags ...string) {
+		t.Helper()
+		w, err := s.CreateWork(ctx, userID, CreateWorkInput{Title: title, Owned: owned, Tags: tags})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.UpsertUserState(ctx, userID, w.ID, UserStateInput{Status: &status}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(alice, "Alpha wish", "tbr", false)
+	add(alice, "Bravo wish", "tbr", false, "Focus")
+	add(alice, "Charlie owned", "tbr", true)
+	add(alice, "Delta reading", "reading", false)
+	add(alice, "Echo owned", "none", true)
+	add(bob, "Foxtrot bob", "tbr", false)
+
+	stats, err := s.Stats(ctx, alice, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, total, err := s.ListWorks(ctx, alice, ListFilter{Filter: "unowned_tbr", Sort: "title", Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, w := range page {
+		got = append(got, w.Title)
+	}
+	if want := []string{"Alpha wish", "Bravo wish"}; !reflect.DeepEqual(got, want) || total != stats.Summary.UnownedTBR {
+		t.Fatalf("unowned_tbr = %v total=%d; want %v total=stats %d", got, total, want, stats.Summary.UnownedTBR)
+	}
+	page, total, err = s.ListWorks(ctx, alice, ListFilter{Filter: "unowned_tbr", Tag: "focus", Sort: "title", Limit: 50})
+	if err != nil || total != 1 || len(page) != 1 || page[0].Title != "Bravo wish" {
+		t.Fatalf("unowned_tbr with tag: %+v total=%d err=%v", page, total, err)
+	}
+	page, total, err = s.ListWorks(ctx, alice, ListFilter{Filter: "unowned_tbr", Sort: "title", Limit: 1, Offset: 1})
+	if err != nil || total != 2 || len(page) != 1 || page[0].Title != "Bravo wish" {
+		t.Fatalf("unowned_tbr page 2: %+v total=%d err=%v", page, total, err)
+	}
+}

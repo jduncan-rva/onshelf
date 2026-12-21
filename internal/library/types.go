@@ -178,7 +178,7 @@ type SeriesDetail struct {
 
 type ListFilter struct {
 	Query    string
-	Filter   string // all, owned, owned_unread, tbr, reading, read, dnf
+	Filter   string // all, owned, owned_unread, unowned_tbr, tbr, reading, read, dnf, up_next
 	Format   string // all, physical, audiobook
 	AuthorID string
 	SeriesID string
