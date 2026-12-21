@@ -105,3 +105,192 @@ func TestOfflineWorksNoPaginationLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestOfflineWorksProjectionAndParity(t *testing.T) {
+	t.Parallel()
+	s, alice, bob := audiobookFixture(t)
+	ctx := t.Context()
+
+	// Up-next-only work (no copy, no user_books, no read_runs): visible to alice only, empty non-nil arrays.
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO works(id,title,sort_title,normalized_key,created_at,updated_at) VALUES('up-next-only','Up Next Only','alpha','up-next-only',0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO user_up_next(user_id,work_id,position,added_at) VALUES(?,'up-next-only',1,0)`, alice); err != nil {
+		t.Fatal(err)
+	}
+
+	// Same sort_title ordering tie-break by id ASC.
+	for i, id := range []string{"tie-b", "tie-a"} {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO works(id,title,sort_title,normalized_key,created_at,updated_at) VALUES(?,'Same','same',?,0,0)`, id, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO user_up_next(user_id,work_id,position,added_at) VALUES(?,?,?,0)`, alice, id, i+2); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Household-owned work with multiple authors, series, editions, and copies (no fan-out).
+	// Bob has read status; alice has NO user_books row so caller status must default to "none".
+	rich, err := s.CreateWork(ctx, bob, CreateWorkInput{
+		Title: "Rich Work", Format: "paperback", Owned: true, Status: "read",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE works SET sort_title = 'zeta' WHERE id = ?`, rich.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Multiple authors in non-alphabetical position order with roles.
+	for _, a := range []struct {
+		id, name, role string
+		pos            int
+	}{
+		{"a-zed", "Zed Author", "author", 0},
+		{"a-amy", "Amy Editor", "editor", 1},
+		{"a-mid", "Mid Translator", "translator", 2},
+	} {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO authors(id,name,normalized_name,created_at) VALUES(?,?,?,0)`, a.id, a.name, strings.ToLower(a.name)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO work_authors(work_id,author_id,role,position) VALUES(?,?,?,?)`, rich.ID, a.id, a.role, a.pos); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Multiple series in non-insertion name order covering null position, float fallback label, and explicit label.
+	for _, sr := range []struct {
+		id, name string
+		pos      any
+		label    string
+	}{
+		{"s-gamma", "Gamma Series", 2.0, "Book Two"},
+		{"s-alpha", "Alpha Series", nil, ""},
+		{"s-beta", "Beta Series", 1.5, ""},
+	} {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO series(id,name,normalized_name,created_at) VALUES(?,?,?,0)`, sr.id, sr.name, strings.ToLower(sr.name)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO work_series(work_id,series_id,position,position_label) VALUES(?,?,?,?)`, rich.ID, sr.id, sr.pos, sr.label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Multiple editions: overlapping ISBN-10/13, empty ISBN edition, equivalent normalization.
+	for _, ed := range []struct{ id, i10, i13 string }{
+		{"ed-1", "", "9780441172719"},
+		{"ed-2", "0441478123", ""},
+		{"ed-3", "", ""},
+		{"ed-4", "0441172717", "9780140449136"},
+	} {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO editions(id,work_id,isbn10,isbn13,created_at) VALUES(?,?,?,?,0)`, ed.id, rich.ID, ed.i10, ed.i13); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Mixed format copies + valid/invalid Audiobookshelf URLs.
+	const earlierURL = "https://abs.example/item/li_aaa"
+	const laterURL = "https://abs.example/item/li_zzz"
+	for _, c := range []struct {
+		id, format string
+		qty        int
+		url        string
+	}{
+		{"c-hc", "hardcover", 2, ""},
+		{"c-eb", "ebook", 1, ""},
+		{"c-ab-late", "audiobook", 1, laterURL},
+		{"c-ab-early", "audiobook", 1, earlierURL},
+		{"c-ab-bad", "audiobook", 1, "javascript:alert(1)/item/bad"},
+		{"c-hc-badurl", "hardcover", 1, "https://abs.example/item/li_000"},
+	} {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO copies(id,work_id,format,quantity,audiobookshelf_url,created_at,updated_at) VALUES(?,?,?,?,?,0,0)`, c.id, rich.ID, c.format, c.qty, c.url); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Bob sees only the household-owned work (not alice's up-next works).
+	bobWorks, err := s.OfflineWorks(ctx, bob)
+	if err != nil || len(bobWorks) != 1 || bobWorks[0].ID != rich.ID || bobWorks[0].UserStatus != "read" || bobWorks[0].Verdict != "owned_read" {
+		t.Fatalf("bob offline works=%+v err=%v", bobWorks, err)
+	}
+
+	// Alice sees all 4 works in sort_title ASC, id ASC order.
+	aliceWorks, err := s.OfflineWorks(ctx, alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantIDs := []string{"up-next-only", "tie-a", "tie-b", rich.ID}
+	gotIDs := make([]string, len(aliceWorks))
+	for i, w := range aliceWorks {
+		gotIDs[i] = w.ID
+	}
+	if !reflect.DeepEqual(gotIDs, wantIDs) {
+		t.Fatalf("order got=%v want=%v", gotIDs, wantIDs)
+	}
+
+	// Up-next-only work has empty non-nil arrays and default none/not_in_library state.
+	upNext := aliceWorks[0]
+	if upNext.UserStatus != "none" || upNext.OwnedCopies != 0 || upNext.Verdict != "not_in_library" || upNext.Headline != "Not owned · Not on your shelf" {
+		t.Fatalf("up-next-only=%+v", upNext)
+	}
+	rawUpNext, err := json.Marshal(upNext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawUpNext), "null") {
+		t.Fatalf("up-next-only contained null array: %s", rawUpNext)
+	}
+
+	// Rich work matches GetWork and CheckBook exactly without fan-out.
+	gotRich := aliceWorks[3]
+	detail, err := s.GetWork(ctx, alice, rich.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chk, err := s.CheckBook(ctx, alice, "9780441172719", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotRich.UserStatus != "none" || gotRich.OwnedCopies != 8 || gotRich.OwnedCopies != detail.OwnedCopies {
+		t.Fatalf("rich counts/status mismatch: off=%+v detail=%+v", gotRich, detail.WorkSummary)
+	}
+	if !reflect.DeepEqual(gotRich.OwnedFormats, detail.OwnedFormats) || gotRich.AudiobookshelfURL != earlierURL || gotRich.AudiobookshelfURL != detail.AudiobookshelfURL {
+		t.Fatalf("rich ownership mismatch: off=%+v detail=%+v", gotRich, detail.WorkSummary)
+	}
+	if gotRich.Verdict != chk.Verdict || gotRich.Headline != chk.Headline || gotRich.Verdict != "owned_unread" {
+		t.Fatalf("rich verdict mismatch: off=%+v chk=%+v", gotRich, chk)
+	}
+	if !reflect.DeepEqual(gotRich.Authors, detail.Authors) || len(gotRich.Authors) != 3 || gotRich.Authors[0].ID != "a-zed" || gotRich.Authors[1].ID != "a-amy" || gotRich.Authors[2].ID != "a-mid" {
+		t.Fatalf("rich authors mismatch: off=%+v detail=%+v", gotRich.Authors, detail.Authors)
+	}
+	if !reflect.DeepEqual(gotRich.Series, detail.Series) || len(gotRich.Series) != 3 {
+		t.Fatalf("rich series mismatch: off=%+v detail=%+v", gotRich.Series, detail.Series)
+	}
+	if gotRich.Series[0].Name != "Alpha Series" || gotRich.Series[0].Position != nil || gotRich.Series[0].PositionLabel != "" ||
+		gotRich.Series[1].Name != "Beta Series" || gotRich.Series[1].PositionLabel != "1.5" ||
+		gotRich.Series[2].Name != "Gamma Series" || gotRich.Series[2].PositionLabel != "Book Two" {
+		t.Fatalf("rich series labels/positions unexpected: %+v", gotRich.Series)
+	}
+	wantISBN10 := []string{"0140449132", "0441172717", "0441478123"}
+	wantISBN13 := []string{"9780140449136", "9780441172719", "9780441478125"}
+	if !reflect.DeepEqual(gotRich.ISBN10s, wantISBN10) || !reflect.DeepEqual(gotRich.ISBN13s, wantISBN13) {
+		t.Fatalf("rich ISBNs got10=%v got13=%v", gotRich.ISBN10s, gotRich.ISBN13s)
+	}
+}
+
+func TestOfflineWorksQueryError(t *testing.T) {
+	t.Parallel()
+	s, alice, _ := audiobookFixture(t)
+	ctx := t.Context()
+	if _, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Error Test", Owned: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"user_books", "work_authors", "work_series", "editions", "copies"} {
+		if _, err := s.db.ExecContext(ctx, "ALTER TABLE "+table+" RENAME TO broken_"+table); err != nil {
+			t.Fatal(err)
+		}
+		works, err := s.OfflineWorks(ctx, alice)
+		if err == nil || works != nil || !strings.Contains(err.Error(), table) {
+			t.Fatalf("table %s: got works=%+v err=%v", table, works, err)
+		}
+		if _, err := s.db.ExecContext(ctx, "ALTER TABLE broken_"+table+" RENAME TO "+table); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
