@@ -168,25 +168,48 @@ func (s *Store) listWorks(ctx context.Context, userID string, f ListFilter) ([]W
 		return nil, 0, err
 	}
 	f.Format = formatFilter
-	if f.Filter == "up_next" && f.Sort == "" {
-		f.Sort = "up_next"
+	m := newSearchMatch(userID, f.Query)
+	if f.Sort == "" {
+		switch {
+		case f.Filter == "up_next":
+			f.Sort = "up_next"
+		case m.text != "":
+			f.Sort = "relevance"
+		}
 	}
-	whereSQL, args := listWorksWhere(userID, f)
+	items, total, err := s.queryWorks(ctx, userID, f, m)
+	if err != nil || total > 0 || m.text == "" {
+		return items, total, err
+	}
+	// Strict prefix matching found nothing eligible: retry with conservative typo tolerance.
+	fuzzy, err := s.typoMatch(ctx, userID, f, m.text)
+	if err != nil || fuzzy == nil {
+		return items, total, err
+	}
+	return s.queryWorks(ctx, userID, f, *fuzzy)
+}
+
+func (s *Store) queryWorks(ctx context.Context, userID string, f ListFilter, m searchMatch) ([]WorkSummary, int, error) {
+	whereSQL, args := listWorksWhere(userID, f, m)
 
 	var total int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM works w WHERE `+whereSQL, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count works: %w", err)
 	}
 
-	orderSQL, orderArgs := listWorksOrder(userID, f.Sort)
+	orderSQL, orderArgs := listWorksOrder(userID, f.Sort, m)
+	join, joinArgs := "", []any{}
+	if f.Sort == "relevance" {
+		join, joinArgs = m.join, m.joinArgs
+	}
 	querySQL := `
 		SELECT ` + workSummaryColumns + `
-		FROM works w
+		FROM works w ` + join + `
 		WHERE ` + whereSQL + `
 		ORDER BY ` + orderSQL + `, w.id ASC
 		LIMIT ? OFFSET ?
 	`
-	qArgs := append(append(args, orderArgs...), f.Limit, f.Offset)
+	qArgs := append(append(append(joinArgs, args...), orderArgs...), f.Limit, f.Offset)
 	rows, err := s.db.QueryContext(ctx, querySQL, qArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list works: %w", err)
@@ -237,21 +260,12 @@ func scanWorkSummary(row rowScanner, ws *WorkSummary, extra ...any) error {
 	return nil
 }
 
-func listWorksWhere(userID string, f ListFilter) (string, []any) {
+func listWorksWhere(userID string, f ListFilter, m searchMatch) (string, []any) {
 	where := []string{visibleWork}
 	args := []any{userID, userID, userID}
 
-	if q := strings.TrimSpace(f.Query); q != "" {
-		if i10, i13, ok := NormalizeISBN(q); ok {
-			// A 979 ISBN-13 has no ISBN-10; never let '' match identifierless editions.
-			where = append(where, `EXISTS (SELECT 1 FROM editions e WHERE e.work_id = w.id AND (e.isbn13 = ? OR (? != '' AND e.isbn10 = ?)))`)
-			args = append(args, i13, i10, i10)
-		} else {
-			termWhere, termArgs := textSearchClauses(userID, q)
-			where = append(where, termWhere...)
-			args = append(args, termArgs...)
-		}
-	}
+	where = append(where, m.where...)
+	args = append(args, m.args...)
 
 	switch f.Filter {
 	case "up_next":
@@ -293,8 +307,13 @@ func listWorksWhere(userID string, f ListFilter) (string, []any) {
 	return strings.Join(where, " AND "), args
 }
 
-func listWorksOrder(userID, sortBy string) (string, []any) {
+func listWorksOrder(userID, sortBy string, m searchMatch) (string, []any) {
 	switch sortBy {
+	case "relevance":
+		if m.order != "" {
+			return m.order + ", w.sort_title ASC", m.orderArgs
+		}
+		return "w.updated_at DESC, w.sort_title ASC", nil
 	case "up_next":
 		return `(SELECT position FROM user_up_next WHERE work_id = w.id AND user_id = ?) ASC NULLS LAST, w.sort_title ASC`, []any{userID}
 	case "title":
@@ -329,12 +348,7 @@ func (s *Store) CheckBook(ctx context.Context, userID, query string, resolver Re
 	if q == "" {
 		return nil, fmt.Errorf("%w: query q is required", ErrInvalidInput)
 	}
-	res := &CheckResult{
-		Query:     q,
-		MatchedBy: "none",
-		Verdict:   "not_in_library",
-		Headline:  "Not in your library",
-	}
+	res := &CheckResult{Query: q}
 	var (
 		detail *WorkDetail
 		by     string
@@ -343,12 +357,12 @@ func (s *Store) CheckBook(ctx context.Context, userID, query string, resolver Re
 	if i10, i13, ok := ParseISBNInput(q); ok {
 		detail, by, err = s.resolveISBNCheck(ctx, userID, i10, i13, resolver, res)
 	} else {
-		detail, by, err = s.resolveTextCheck(ctx, userID, q, res)
+		detail, by, err = s.resolveTextCheck(ctx, userID, q, resolver, res)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := s.attachCheckMatch(ctx, userID, detail, by, res); err != nil {
+	if err := s.fillVerdict(ctx, userID, detail, by, res.Candidate, &res.CheckVerdict); err != nil {
 		return nil, err
 	}
 	return res, nil
@@ -395,18 +409,47 @@ func (s *Store) matchCandidate(ctx context.Context, userID string, cand *Candida
 }
 
 // resolveTextCheck runs the visibility-filtered title/author search and
-// selects the top match.
-func (s *Store) resolveTextCheck(ctx context.Context, userID, q string, res *CheckResult) (*WorkDetail, string, error) {
+// selects the top match. Only on a local miss does it ask the resolver's
+// catalog search, returning each candidate with its own Work-level verdict and
+// the first candidate as the initial choice.
+func (s *Store) resolveTextCheck(ctx context.Context, userID, q string, resolver Resolver, res *CheckResult) (*WorkDetail, string, error) {
 	matches, _, err := s.ListWorks(ctx, userID, ListFilter{Query: q, Limit: 8})
 	if err != nil {
 		return nil, "", err
 	}
 	res.Matches = matches
-	if len(matches) == 0 {
+	if len(matches) > 0 {
+		detail, err := s.visibleCheckWork(ctx, userID, matches[0].ID)
+		return detail, "search", err
+	}
+	if resolver == nil {
 		return nil, "", nil
 	}
-	detail, err := s.visibleCheckWork(ctx, userID, matches[0].ID)
-	return detail, "search", err
+	found, err := resolver.Search(ctx, q)
+	if err != nil {
+		res.LookupError = err.Error()
+		return nil, "", nil
+	}
+	var first *WorkDetail
+	firstBy := ""
+	for i, cand := range found {
+		detail, by, err := s.matchCandidate(ctx, userID, &cand)
+		if err != nil {
+			return nil, "", err
+		}
+		cc := CheckCandidate{Candidate: cand}
+		if err := s.fillVerdict(ctx, userID, detail, by, &cand, &cc.CheckVerdict); err != nil {
+			return nil, "", err
+		}
+		res.Candidates = append(res.Candidates, cc)
+		if i == 0 {
+			first, firstBy = detail, by
+		}
+	}
+	if len(res.Candidates) > 0 {
+		res.Candidate = &res.Candidates[0].Candidate
+	}
+	return first, firstBy, nil
 }
 
 func (s *Store) ListAuthors(ctx context.Context, userID string) ([]AuthorListItem, error) {

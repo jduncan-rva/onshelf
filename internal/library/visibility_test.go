@@ -112,9 +112,16 @@ func TestCallerCatalogVisibility(t *testing.T) {
 }
 
 type recordingResolver struct {
-	calls int
-	cand  *CandidateBook
-	err   error
+	calls, searches int
+	cand            *CandidateBook
+	err             error
+	found           []CandidateBook
+	searchErr       error
+}
+
+func (r *recordingResolver) Search(context.Context, string) ([]CandidateBook, error) {
+	r.searches++
+	return r.found, r.searchErr
 }
 
 func (r *recordingResolver) LookupISBN(context.Context, string) (*CandidateBook, error) {
