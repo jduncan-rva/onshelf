@@ -204,6 +204,19 @@ test('encoded, case-variant, and unavailable tags round-trip while preserving ot
   assert.equal(fromHref(formatRoute(updatedFilter)).filters.tag, 'COMFORT READ');
   assert.equal(fromHref(formatRoute(updatedFilter)).filters.format, 'audiobook');
   assert.equal(fromHref(formatRoute(updatedFilter)).filters.sort, 'title');
+
+  // Clearing series, format, or sort individually preserves all other Shelf filters including Up Next.
+  const clearedSeries = { ...parsed, filters: { ...parsed.filters, series: '' } };
+  assert.deepEqual(fromHref(formatRoute(clearedSeries)).filters, { ...parsed.filters, series: '' });
+
+  const clearedFormat = { ...parsed, filters: { ...parsed.filters, format: 'all' } };
+  assert.deepEqual(fromHref(formatRoute(clearedFormat)).filters, { ...parsed.filters, format: 'all' });
+
+  const clearedSort = { ...parsed, filters: { ...parsed.filters, sort: '' } };
+  assert.deepEqual(fromHref(formatRoute(clearedSort)).filters, { ...parsed.filters, sort: '' });
+
+  // Resetting all filters clears sort too and returns canonical /shelf.
+  assert.equal(formatRoute({ view: 'shelf', filters: { ...DEFAULT_SHELF_FILTERS }, book: null }), '/shelf');
 });
 
 test('?book works on top of any view and round-trips cleanly', () => {

@@ -4,6 +4,7 @@ import {
   MAX_SHELF_PAGE_SIZE,
   SEARCH_DEBOUNCE_MS,
   SHELF_PAGE_SIZE,
+  buildShelfFilterState,
   buildTagSelectorState,
   buildWorksUrl,
   createDebouncer,
@@ -153,6 +154,136 @@ test('hasActiveShelfFilters detects any active constraint', () => {
   assert.equal(hasActiveShelfFilters({ genre: 'Fantasy' }), true);
   assert.equal(hasActiveShelfFilters({ author: 'auth_1' }), true);
   assert.equal(hasActiveShelfFilters({ tag: 'favorites' }), true);
+  assert.equal(hasActiveShelfFilters({ series: 'ser_1' }), true);
+  assert.equal(hasActiveShelfFilters({ sort: 'title' }), false);
+});
+
+test('buildShelfFilterState tracks secondary counts, chips, Series, Format, Sort, Up Next, and full reset', () => {
+  // Unfiltered default: zero counts, no chips, no Clear all.
+  const empty = buildShelfFilterState();
+  assert.equal(empty.secondaryActiveCount, 0);
+  assert.equal(empty.activeCount, 0);
+  assert.equal(empty.hasChips, false);
+  assert.equal(empty.showClearAll, false);
+  assert.deepEqual(empty.chips, []);
+  assert.deepEqual(empty.resetPatch, {
+    q: '',
+    filter: 'all',
+    format: 'all',
+    sort: '',
+    genre: '',
+    author: '',
+    tag: '',
+    series: ''
+  });
+
+  // Status-only: counted in activeCount, not in secondaryActiveCount, no chip row needed.
+  const statusOnly = buildShelfFilterState({ filter: 'unowned_tbr' });
+  assert.equal(statusOnly.secondaryActiveCount, 0);
+  assert.equal(statusOnly.activeCount, 1);
+  assert.equal(statusOnly.hasChips, false);
+  assert.equal(statusOnly.showClearAll, false);
+
+  // Format alone counts in disclosure badge and produces a dismissible chip.
+  const formatOnly = buildShelfFilterState({ format: 'PHYSICAL' });
+  assert.equal(formatOnly.secondaryActiveCount, 1);
+  assert.equal(formatOnly.activeCount, 1);
+  assert.equal(formatOnly.hasChips, true);
+  assert.equal(formatOnly.showClearAll, false);
+  assert.equal(formatOnly.chips.length, 1);
+  assert.equal(formatOnly.chips[0].key, 'format');
+  assert.equal(formatOnly.chips[0].value, 'Physical');
+  assert.deepEqual(formatOnly.chips[0].clearPatch, { format: 'all' });
+
+  // Invalid format is ignored.
+  const badFormat = buildShelfFilterState({ format: 'ebook' });
+  assert.equal(badFormat.secondaryActiveCount, 0);
+  assert.equal(badFormat.activeCount, 0);
+  assert.equal(badFormat.hasChips, false);
+
+  // Explicit sort=added and sort=updated during search count and chip cleanly.
+  const addedSort = buildShelfFilterState({ sort: 'added' });
+  assert.equal(addedSort.secondaryActiveCount, 1);
+  assert.equal(addedSort.activeCount, 1);
+  assert.equal(addedSort.chips[0].key, 'sort');
+  assert.equal(addedSort.chips[0].value, 'Date added');
+  assert.deepEqual(addedSort.chips[0].clearPatch, { sort: '' });
+
+  const searchRelevance = buildShelfFilterState({ q: 'dune', sort: '' });
+  assert.equal(searchRelevance.secondaryActiveCount, 0);
+  assert.equal(searchRelevance.activeCount, 1);
+  assert.equal(searchRelevance.chips[0].key, 'q');
+
+  const searchUpdated = buildShelfFilterState({ q: 'dune', sort: 'updated' });
+  assert.equal(searchUpdated.secondaryActiveCount, 1);
+  assert.equal(searchUpdated.activeCount, 2);
+  assert.equal(searchUpdated.showClearAll, true);
+  assert.deepEqual(
+    searchUpdated.chips.map((c) => [c.key, c.label, c.value]),
+    [
+      ['q', 'Search', '“dune”'],
+      ['sort', 'Sort', 'Recently updated']
+    ]
+  );
+  assert.equal(searchUpdated.chips[0].mode, 'replace');
+  assert.equal(searchUpdated.chips[1].mode, 'push');
+
+  // Combined filters including Series, Author, Format, Genre, unavailable Tag, and Sort.
+  const full = buildShelfFilterState({
+    q: 'dune',
+    filter: 'owned_unread',
+    format: 'audiobook',
+    sort: 'rating',
+    genre: 'Science Fiction',
+    authorId: 'auth_1',
+    authorLabel: 'Frank Herbert',
+    seriesId: 'ser_9',
+    seriesLabel: 'Dune Chronicles',
+    tag: 'gone',
+    tagLabel: 'gone',
+    tagUnavailable: true
+  });
+  assert.equal(full.secondaryActiveCount, 4);
+  assert.equal(full.activeCount, 8);
+  assert.equal(full.hasChips, true);
+  assert.equal(full.showClearAll, true);
+  assert.deepEqual(
+    full.chips.map((c) => [c.key, c.value, c.serif, c.unavailable, c.clearPatch]),
+    [
+      ['q', '“dune”', false, false, { q: '' }],
+      ['author', 'Frank Herbert', true, false, { author: '' }],
+      ['series', 'Dune Chronicles', true, false, { series: '' }],
+      ['format', 'Audio', false, false, { format: 'all' }],
+      ['genre', 'Science Fiction', false, false, { genre: '' }],
+      ['tag', 'gone', false, true, { tag: '' }],
+      ['sort', 'Highest rated', false, false, { sort: '' }]
+    ]
+  );
+  assert.equal(full.chips.find((c) => c.key === 'tag').ariaLabel, 'Clear unavailable tag filter gone');
+  assert.equal(full.chips.find((c) => c.key === 'series').ariaLabel, 'Clear series filter Dune Chronicles');
+
+  // In Up Next, queue order overrides sort so explicit sort is neither counted nor chipped.
+  const upNextWithSort = buildShelfFilterState({
+    filter: 'up_next',
+    format: 'physical',
+    sort: 'title',
+    seriesId: 'ser_9'
+  });
+  assert.equal(upNextWithSort.secondaryActiveCount, 1);
+  assert.equal(upNextWithSort.activeCount, 3);
+  assert.equal(upNextWithSort.showClearAll, true);
+  assert.deepEqual(
+    upNextWithSort.chips.map((c) => c.key),
+    ['series', 'format']
+  );
+  assert.equal(upNextWithSort.chips.find((c) => c.key === 'series').value, 'ser_9');
+
+  // Up Next with only explicit sort (no other filters) stays count 1 with no chips.
+  const upNextOnlySort = buildShelfFilterState({ filter: 'up_next', sort: 'added' });
+  assert.equal(upNextOnlySort.secondaryActiveCount, 0);
+  assert.equal(upNextOnlySort.activeCount, 1);
+  assert.equal(upNextOnlySort.hasChips, false);
+  assert.equal(upNextOnlySort.showClearAll, false);
 });
 
 test('createDebouncer delays, supersedes, and cancels cleanly', () => {
