@@ -414,25 +414,35 @@ func (c ssoClaims) identity(namespace, adminGroup string) (SSOIdentity, error) {
 	if name == "" || len(name) > ssoMaxClaimLength {
 		return reject("missing or oversized name claim")
 	}
+	role, err := c.groupRole(adminGroup)
+	if err != nil {
+		return SSOIdentity{}, err
+	}
+	return SSOIdentity{Provider: namespace, Subject: c.Subject, Email: email, DisplayName: name, Role: role}, nil
+}
+
+// groupRole maps exact group membership, rejecting malformed claims without
+// including their content in errors.
+func (c ssoClaims) groupRole(adminGroup string) (string, error) {
 	// Decode independently so malformed groups reject the identity rather than
 	// being treated as an upstream failure. Null array elements are not strings.
 	var groups []*string
 	if len(c.Groups) != 0 {
 		if err := json.Unmarshal(c.Groups, &groups); err != nil {
-			return reject("invalid groups claim")
+			return "", fmt.Errorf("%w: invalid groups claim", ErrSSOInvalidIdentity)
 		}
 	}
 	if len(groups) > ssoMaxGroups {
-		return reject("too many groups")
+		return "", fmt.Errorf("%w: too many groups", ErrSSOInvalidIdentity)
 	}
 	role := "member"
 	for _, group := range groups {
 		if group == nil || len(*group) > ssoMaxClaimLength {
-			return reject("invalid or oversized group")
+			return "", fmt.Errorf("%w: invalid or oversized group", ErrSSOInvalidIdentity)
 		}
 		if *group == adminGroup {
 			role = "admin"
 		}
 	}
-	return SSOIdentity{Provider: namespace, Subject: c.Subject, Email: email, DisplayName: name, Role: role}, nil
+	return role, nil
 }
