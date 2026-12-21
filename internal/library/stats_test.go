@@ -758,3 +758,53 @@ func TestStatsUnownedTBR(t *testing.T) {
 		}
 	}
 }
+
+func TestStatsReadingFormatsRemainRunDerivedWithMismatchedCopies(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user := catalogFixture(t)
+
+	rating := 4.5
+	dur := 3600
+	work, err := store.CreateWork(ctx, user, CreateWorkInput{
+		Title: "Mismatched Format", Authors: []string{"Writer"}, Rating: &rating, Status: "read",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddReadRun(ctx, user, work.ID, ReadRunInput{
+		Format: "audiobook", Status: "finished", FinishedAt: "2026-05-01", DurationSeconds: &dur,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	before, err := store.Stats(ctx, user, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Add physical and ebook copies that disagree with the audiobook read run.
+	if _, err := store.AddCopy(ctx, user, work.ID, CopyInput{Format: "hardcover", Quantity: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddCopy(ctx, user, work.ID, CopyInput{Format: "ebook", Quantity: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	after, err := store.Stats(ctx, user, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(after.FormatBreakdown, before.FormatBreakdown) ||
+		!reflect.DeepEqual(after.RatingByFormat, before.RatingByFormat) ||
+		after.Summary.ListeningSecondsThisYear != before.Summary.ListeningSecondsThisYear ||
+		after.Summary.ListeningSecondsTotal != before.Summary.ListeningSecondsTotal {
+		t.Fatalf("copy formats changed run-derived stats:\nbefore=%+v\nafter=%+v", before, after)
+	}
+	if len(after.FormatBreakdown) != 1 || after.FormatBreakdown[0].Label != "audiobook" || after.FormatBreakdown[0].Count != 1 {
+		t.Fatalf("unexpected format breakdown: %+v", after.FormatBreakdown)
+	}
+	if after.Summary.ListeningSecondsThisYear != dur || after.Summary.OwnedCopies != 3 {
+		t.Fatalf("unexpected summary: %+v", after.Summary)
+	}
+}

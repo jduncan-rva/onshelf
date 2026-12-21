@@ -175,9 +175,13 @@ func TestStoryGraphImportEffects(t *testing.T) {
 		if err != nil || len(detail.Copies) != 1 {
 			t.Fatalf("detail = %+v, err=%v", detail, err)
 		}
-		want := "paperback"
+		want := map[string]string{
+			"Blocked":    "hardcover",
+			"Rejected":   "paperback",
+			"Unreadable": "ebook",
+			"Later":      "audiobook",
+		}[work.Title]
 		if work.Title == "Blocked" {
-			want = "hardcover"
 			if len(detail.ReadRuns) != 2 || detail.UserBook.Review != "blocked" {
 				t.Fatalf("retry didn't restore effects: %+v", detail)
 			}
@@ -408,5 +412,34 @@ func TestStoryGraphImportCopyEditionAttachment(t *testing.T) {
 	newEd := foundation.Editions[1]
 	if newEd.ISBN13 != "9780140449136" || foundation.Copies[0].EditionID != newEd.ID {
 		t.Fatalf("foundation copy EditionID=%q, want new edition %+v (oldest=%q)", foundation.Copies[0].EditionID, newEd, oldOnlyRes.EditionID)
+	}
+}
+
+func TestStoryGraphImportPreservesDigitalFormatsIdempotently(t *testing.T) {
+	t.Parallel()
+	_, store, userID := importFixture(t)
+	ctx := context.Background()
+	data := "Title,Authors,Format,Read Status,Owned?\n" +
+		"Audio Book,Writer,audiobook,to-read,Yes\n" +
+		"Digital Book,Writer,ebook,read,Yes\n" +
+		"Blank Format,Writer,,to-read,Yes\n"
+
+	first, err := ImportStoryGraphCSV(ctx, store, userID, strings.NewReader(data))
+	if err != nil || first.WorksCreated != 3 || first.CopiesAdded != 3 || len(first.Errors) != 0 {
+		t.Fatalf("first import = %+v, err=%v", first, err)
+	}
+	second, err := ImportStoryGraphCSV(ctx, store, userID, strings.NewReader(data))
+	if err != nil || second.WorksCreated != 0 || second.CopiesAdded != 0 || len(second.Errors) != 0 {
+		t.Fatalf("second import = %+v, err=%v", second, err)
+	}
+	for title, want := range map[string]string{
+		"Audio Book":   "audiobook",
+		"Digital Book": "ebook",
+		"Blank Format": "paperback",
+	} {
+		detail := findWork(t, store, userID, title)
+		if len(detail.Copies) != 1 || detail.Copies[0].Format != want || !reflect.DeepEqual(detail.OwnedFormats, []string{want}) {
+			t.Errorf("%s copies=%+v owned_formats=%v, want %q", title, detail.Copies, detail.OwnedFormats, want)
+		}
 	}
 }

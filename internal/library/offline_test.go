@@ -52,7 +52,7 @@ func TestOfflineWorksVisibilityAndVerdict(t *testing.T) {
 	byID := map[string]OfflineWork{}
 	for _, w := range works {
 		byID[w.ID] = w
-		if w.Authors == nil || w.Series == nil || w.ISBN10s == nil || w.ISBN13s == nil {
+		if w.Authors == nil || w.Series == nil || w.ISBN10s == nil || w.ISBN13s == nil || w.OwnedFormats == nil {
 			t.Fatalf("null lists: %+v", w)
 		}
 	}

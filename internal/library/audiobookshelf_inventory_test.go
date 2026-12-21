@@ -186,15 +186,20 @@ func TestAudiobookInventoryHouseholdVisibilityWithoutPersonalRows(t *testing.T) 
 
 	// Unlinked household member Bob sees the owned audiobook in ListWorks, GetWork, and CheckBook.
 	works, total, err := s.ListWorks(ctx, bob, ListFilter{Filter: "owned"})
-	if err != nil || total != 1 || len(works) != 1 || !works[0].Owned || works[0].OwnedCopies != 1 || works[0].UserStatus != "none" {
+	if err != nil || total != 1 || len(works) != 1 || !works[0].Owned || works[0].OwnedCopies != 1 || works[0].UserStatus != "none" ||
+		!reflect.DeepEqual(works[0].OwnedFormats, []string{"audiobook"}) || works[0].AudiobookshelfURL != server+"/item/li_silver" {
 		t.Fatalf("bob owned list: total=%d works=%+v err=%v", total, works, err)
 	}
 	detail, err := s.GetWork(ctx, bob, works[0].ID)
-	if err != nil || len(detail.Copies) != 1 || detail.Copies[0].AudiobookshelfURL != server+"/item/li_silver" || detail.UserBook.Status != "none" || len(detail.ReadRuns) != 0 {
+	if err != nil || len(detail.Copies) != 1 || detail.Copies[0].AudiobookshelfURL != server+"/item/li_silver" ||
+		!reflect.DeepEqual(detail.OwnedFormats, []string{"audiobook"}) || detail.AudiobookshelfURL != server+"/item/li_silver" ||
+		detail.UserBook.Status != "none" || len(detail.ReadRuns) != 0 {
 		t.Fatalf("bob work detail: %+v (err=%v)", detail, err)
 	}
 	verdict, err := s.CheckBook(ctx, bob, "Spinning Silver", nil)
-	if err != nil || verdict.Verdict != "owned_unread" || verdict.Work == nil || verdict.Work.ID != works[0].ID {
+	if err != nil || verdict.Verdict != "owned_unread" || verdict.Headline != "Owned (audiobook only) · Unread" ||
+		verdict.Work == nil || verdict.Work.ID != works[0].ID ||
+		!reflect.DeepEqual(verdict.Work.OwnedFormats, []string{"audiobook"}) || verdict.Work.AudiobookshelfURL != server+"/item/li_silver" {
 		t.Fatalf("bob check book: %+v (err=%v)", verdict, err)
 	}
 }

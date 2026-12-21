@@ -12,8 +12,10 @@ type OfflineWork struct {
 	Title       string      `json:"title"`
 	Authors     []AuthorRef `json:"authors"`
 	Series      []SeriesRef `json:"series"`
-	OwnedCopies int         `json:"owned_copies"`
-	UserStatus  string      `json:"user_status"`
+	OwnedCopies       int         `json:"owned_copies"`
+	OwnedFormats      []string    `json:"owned_formats"`
+	AudiobookshelfURL string      `json:"audiobookshelf_url,omitempty"`
+	UserStatus        string      `json:"user_status"`
 	ISBN10s     []string    `json:"isbn10s"`
 	ISBN13s     []string    `json:"isbn13s"`
 	Verdict     string      `json:"verdict"`
@@ -52,7 +54,8 @@ func (s *Store) OfflineWorks(ctx context.Context, userID string) ([]OfflineWork,
 		i10, i13 := offlineISBNs(w.Editions)
 		out = append(out, OfflineWork{
 			ID: w.ID, Title: w.Title, Authors: w.Authors, Series: w.Series,
-			OwnedCopies: w.OwnedCopies, UserStatus: w.UserStatus,
+			OwnedCopies: w.OwnedCopies, OwnedFormats: w.OwnedFormats,
+			AudiobookshelfURL: w.AudiobookshelfURL, UserStatus: w.UserStatus,
 			ISBN10s: i10, ISBN13s: i13, Verdict: verdict, Headline: headline,
 		})
 	}

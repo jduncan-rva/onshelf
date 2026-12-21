@@ -16,6 +16,8 @@ type WorkSummary struct {
 	Series             []SeriesRef `json:"series"`
 	OwnedCopies        int         `json:"owned_copies"`
 	Owned              bool        `json:"owned"`
+	OwnedFormats       []string    `json:"owned_formats"`
+	AudiobookshelfURL  string      `json:"audiobookshelf_url,omitempty"`
 	UserStatus         string      `json:"user_status"`
 	UserRating         *float64    `json:"user_rating,omitempty"`
 	Tags               []string    `json:"tags"`
@@ -177,6 +179,7 @@ type SeriesDetail struct {
 type ListFilter struct {
 	Query    string
 	Filter   string // all, owned, owned_unread, tbr, reading, read, dnf
+	Format   string // all, physical, audiobook
 	AuthorID string
 	SeriesID string
 	Tag      string

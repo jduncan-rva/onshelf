@@ -197,7 +197,7 @@ func persistRow(ctx context.Context, store *library.Store, userID string, rowNum
 // single quantity-bearing copy; existing copies are never changed.
 func addImportedCopy(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, editionID, source string, in importRow) (bool, error) {
 	format := in.work.Format
-	if format == "unknown" || format == "ebook" || format == "audiobook" {
+	if format == "unknown" || format == "" {
 		format = "paperback"
 	}
 	if editionID == "" && len(detail.Editions) > 0 {
