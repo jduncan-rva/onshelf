@@ -11,7 +11,7 @@ import {
   buildCopyPayload,
   buildReadRunPayload,
   isPhysicalFormat,
-  defaultOwnedForFormat,
+  defaultOwnedForStatus,
   normalizeISBNKey,
   isValidISBN,
   buildUpdateWorkPayload,
@@ -117,18 +117,50 @@ test('buildReadRunPayload validates status, pages, and duration', () => {
   });
 });
 
-test('format and ownership helpers keep ownership checked across formats and respect user choice', () => {
+test('format and ownership helpers default TBR to unowned and respect explicit choice', () => {
   assert.equal(isPhysicalFormat('hardcover'), true);
   assert.equal(isPhysicalFormat('Paperback'), true);
   assert.equal(isPhysicalFormat('ebook'), false);
   assert.equal(isPhysicalFormat('audiobook'), false);
 
-  assert.equal(defaultOwnedForFormat('ebook', true, false), true);
-  assert.equal(defaultOwnedForFormat('audiobook', true, false), true);
-  assert.equal(defaultOwnedForFormat('ebook', false, true), false);
-  assert.equal(defaultOwnedForFormat('audiobook', true, true), true);
-  assert.equal(defaultOwnedForFormat('hardcover', false, false), true);
-  assert.equal(defaultOwnedForFormat('hardcover', false, true), false);
+  // Untouched TBR defaults to unowned (including switching back from a checked status)
+  assert.equal(defaultOwnedForStatus('tbr', false, false), false);
+  assert.equal(defaultOwnedForStatus('tbr', true, false), false);
+  assert.equal(defaultOwnedForStatus(' TBR ', true, false), false);
+
+  // Untouched non-TBR statuses default to owned
+  for (const status of ['reading', 'read', 'dnf', 'none']) {
+    assert.equal(defaultOwnedForStatus(status, false, false), true);
+    assert.equal(defaultOwnedForStatus(status, true, false), true);
+  }
+
+  // Explicit user choice wins across all status changes
+  for (const status of ['tbr', 'reading', 'read', 'dnf', 'none']) {
+    assert.equal(defaultOwnedForStatus(status, true, true), true);
+    assert.equal(defaultOwnedForStatus(status, false, true), false);
+  }
+
+  // Payloads match ownership choice across all formats
+  for (const format of ['hardcover', 'paperback', 'ebook', 'audiobook']) {
+    const untouchedTbr = buildCreateWorkPayload(
+      { title: 'Dune', format, status: 'tbr', owned: defaultOwnedForStatus('tbr', false, false) }
+    );
+    assert.equal(untouchedTbr.owned, false);
+    assert.equal(untouchedTbr.status, 'tbr');
+    assert.equal(untouchedTbr.format, format);
+
+    const checkedTbr = buildCreateWorkPayload(
+      { title: 'Dune', format, status: 'tbr', owned: defaultOwnedForStatus('tbr', true, true) }
+    );
+    assert.equal(checkedTbr.owned, true);
+    assert.equal(checkedTbr.status, 'tbr');
+
+    const uncheckedRead = buildCreateWorkPayload(
+      { title: 'Dune', format, status: 'read', owned: defaultOwnedForStatus('read', false, true) }
+    );
+    assert.equal(uncheckedRead.owned, false);
+    assert.equal(uncheckedRead.status, 'read');
+  }
 });
 
 test('isValidISBN validates ISBN-10 and ISBN-13 checksums', () => {

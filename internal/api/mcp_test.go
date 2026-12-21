@@ -697,3 +697,27 @@ func TestMCPGenreFilter(t *testing.T) {
 		t.Fatalf("member hidden genre search = %+v", out)
 	}
 }
+
+func TestMCPUnownedTBRFilter(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	workC := f.createWork(map[string]any{"title": "Unowned Wish", "authors": []string{"Anon"}, "status": "tbr"})
+	f.ok(f.adminKey, "set_reading_status", map[string]any{"work_id": f.workB, "status": "tbr"}, &struct{}{})
+	f.ok(f.memberKey, "set_reading_status", map[string]any{"work_id": f.workB, "status": "tbr"}, &struct{}{})
+
+	var admin searchOut
+	f.ok(f.adminKey, "search_library", map[string]any{"filter": "unowned_tbr"}, &admin)
+	if admin.Total != 2 || len(admin.Works) != 2 || admin.Works[0].ID == f.workA || admin.Works[1].ID == f.workA {
+		t.Fatalf("admin unowned_tbr = %+v", admin)
+	}
+	var member searchOut
+	f.ok(f.memberKey, "search_library", map[string]any{"filter": "unowned_tbr"}, &member)
+	if member.Total != 1 || len(member.Works) != 1 || member.Works[0].ID != f.workB {
+		t.Fatalf("member unowned_tbr = %+v", member)
+	}
+	var narrowed searchOut
+	f.ok(f.adminKey, "search_library", map[string]any{"filter": "unowned_tbr", "q": "Unowned Wish"}, &narrowed)
+	if narrowed.Total != 1 || narrowed.Works[0].ID != workC {
+		t.Fatalf("admin unowned_tbr with q = %+v", narrowed)
+	}
+}
