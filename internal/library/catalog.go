@@ -297,15 +297,15 @@ func (s *Store) UpdateWork(ctx context.Context, userID, workID string, in Update
 	if err := s.editRelationshipsTx(ctx, tx, workID, work.overrides, in); err != nil {
 		return nil, err
 	}
-	isbnChanged, err := s.editEditionTx(ctx, tx, workID, work, in)
+	isbnEditionID, err := s.editEditionTx(ctx, tx, workID, work, in)
 	if err != nil {
 		return nil, err
 	}
 	if err := s.saveOverridesTx(ctx, tx, workID, work.overrides); err != nil {
 		return nil, err
 	}
-	if isbnChanged {
-		if err := s.requeueEnrichmentTx(ctx, tx, workID); err != nil {
+	if isbnEditionID != "" {
+		if err := s.requeueEnrichmentTx(ctx, tx, workID, isbnEditionID); err != nil {
 			return nil, err
 		}
 	}
@@ -417,7 +417,7 @@ func (s *Store) matchOrCreateWorkTx(ctx context.Context, tx *sql.Tx, in CreateWo
 		return "", "", false, err
 	}
 	catalogChanged = catalogChanged || editionAdded
-	if err := s.requeueForNewISBNTx(ctx, tx, match.workID, editionAdded, i10, i13); err != nil {
+	if err := s.requeueForNewISBNTx(ctx, tx, match.workID, editionID, editionAdded, i10, i13); err != nil {
 		return "", "", false, err
 	}
 
@@ -430,12 +430,12 @@ func (s *Store) matchOrCreateWorkTx(ctx context.Context, tx *sql.Tx, in CreateWo
 }
 
 // requeueForNewISBNTx requeues enrichment when a new ISBN edition was attached
-// to an existing (matched) work, since it gives enrichment a better key.
-func (s *Store) requeueForNewISBNTx(ctx context.Context, tx *sql.Tx, matchedWorkID string, editionAdded bool, i10, i13 string) error {
+// to an existing (matched) work, targeting that edition's ISBN for the lookup.
+func (s *Store) requeueForNewISBNTx(ctx context.Context, tx *sql.Tx, matchedWorkID, editionID string, editionAdded bool, i10, i13 string) error {
 	if matchedWorkID == "" || !editionAdded || (i10 == "" && i13 == "") {
 		return nil
 	}
-	return s.requeueEnrichmentTx(ctx, tx, matchedWorkID)
+	return s.requeueEnrichmentTx(ctx, tx, matchedWorkID, editionID)
 }
 
 func (s *Store) insertWorkTx(ctx context.Context, tx *sql.Tx, workID, title, primaryAuthor string, in CreateWorkInput, enrichStatus string, now int64) error {

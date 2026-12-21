@@ -961,17 +961,13 @@ func TestAPIEnrichmentRequeueWakesEnricher(t *testing.T) {
 	if rec := do("POST", "/api/v1/import/storygraph", "text/csv", csv, cookie); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"works_updated":1`) {
 		t.Fatalf("import = %d: %s", rec.Code, rec.Body.String())
 	}
+	waitForHit("/isbn/9780765326355.json")
 	waitComplete()
-	mu.Lock()
-	hitsAfterImport := len(isbnHits)
-	mu.Unlock()
-	if hitsAfterImport < 2 {
-		t.Fatalf("import requeue not processed: %v", isbnHits)
-	}
 
 	if rec := do("PATCH", "/api/v1/works/"+work.ID, "application/json", `{"isbn":"9780316769488"}`, cookie); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enrichment_status":"pending"`) {
 		t.Fatalf("patch = %d: %s", rec.Code, rec.Body.String())
 	}
+	// The PATCH edits the oldest edition of the now multi-edition work.
 	waitForHit("/isbn/9780316769488.json")
 	waitComplete()
 }

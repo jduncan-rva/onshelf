@@ -171,11 +171,11 @@ func normalizeEditedISBN(raw string) (isbn10, isbn13 string, err error) {
 	return i10, i13, nil
 }
 
-// editEditionTx edits the primary edition and reports whether it now carries a
-// non-empty ISBN different from the stored one.
-func (s *Store) editEditionTx(ctx context.Context, tx *sql.Tx, workID string, work catalogWork, in UpdateWorkInput) (bool, error) {
+// editEditionTx edits the primary edition and returns its ID when it now carries
+// a non-empty ISBN different from the stored one ("" otherwise).
+func (s *Store) editEditionTx(ctx context.Context, tx *sql.Tx, workID string, work catalogWork, in UpdateWorkInput) (string, error) {
 	if in.PageCount == nil && in.ISBN == nil && in.Format == nil {
-		return false, nil
+		return "", nil
 	}
 	if in.PageCount != nil {
 		work.overrides["page_count"] = true
@@ -186,14 +186,14 @@ func (s *Store) editEditionTx(ctx context.Context, tx *sql.Tx, workID string, wo
 		return s.insertEditedEditionTx(ctx, tx, workID, work.title, in)
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	var i10, i13, format *string
 	changed := false
 	if in.ISBN != nil {
 		a, b, err := normalizeEditedISBN(*in.ISBN)
 		if err != nil {
-			return false, err
+			return "", err
 		}
 		i10, i13 = &a, &b
 		changed = (a != "" || b != "") && (a != old10 || b != old13)
@@ -205,27 +205,34 @@ func (s *Store) editEditionTx(ctx context.Context, tx *sql.Tx, workID string, wo
 	_, err = tx.ExecContext(ctx, `UPDATE editions SET page_count = COALESCE(?, page_count),
 		isbn10 = COALESCE(?, isbn10), isbn13 = COALESCE(?, isbn13), format = COALESCE(?, format) WHERE id = ?`,
 		in.PageCount, i10, i13, format, edID)
-	return changed, err
+	if err != nil || !changed {
+		return "", err
+	}
+	return edID, nil
 }
 
-func (s *Store) insertEditedEditionTx(ctx context.Context, tx *sql.Tx, workID, title string, in UpdateWorkInput) (bool, error) {
+func (s *Store) insertEditedEditionTx(ctx context.Context, tx *sql.Tx, workID, title string, in UpdateWorkInput) (string, error) {
 	var i10, i13 string
 	if in.ISBN != nil {
 		var err error
 		i10, i13, err = normalizeEditedISBN(*in.ISBN)
 		if err != nil {
-			return false, err
+			return "", err
 		}
 	}
 	format := "unknown"
 	if in.Format != nil {
 		format = NormalizeFormat(*in.Format)
 	}
+	edID := db.NewID()
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO editions (id, work_id, isbn10, isbn13, format, title, page_count, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`, db.NewID(), workID, i10, i13, format, title, in.PageCount, s.now().UnixMilli())
-	return i10 != "" || i13 != "", err
+	`, edID, workID, i10, i13, format, title, in.PageCount, s.now().UnixMilli())
+	if err != nil || (i10 == "" && i13 == "") {
+		return "", err
+	}
+	return edID, nil
 }
 
 func (work *catalogWork) fillFields(cand *CandidateBook) {

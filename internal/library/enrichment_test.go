@@ -517,3 +517,65 @@ func TestEnrichmentLegacyRowsUnscheduled(t *testing.T) {
 		}
 	}
 }
+
+// TestEnrichmentTargetsRequeuedEdition proves enrichment looks up the ISBN that
+// triggered each requeue (attach or PATCH of the oldest edition), keeps that
+// target across retries and manual refresh, and rejects stale generations.
+func TestEnrichmentTargetsRequeuedEdition(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user, advance := clockStore(t)
+	attach := func(isbn string) {
+		t.Helper()
+		advance(time.Second)
+		if _, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Primer", Authors: []string{"Ann Writer"}, ISBN: isbn}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lookup := func(id, want string) PendingWork {
+		t.Helper()
+		p := pendingSnapshot(t, store, id)
+		if p.ISBN13 != want {
+			t.Fatalf("lookup ISBN = %q, want %q", p.ISBN13, want)
+		}
+		return p
+	}
+	w, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Primer", Authors: []string{"Ann Writer"}, ISBN: "9780441172719"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if committed, err := store.ApplyEnrichment(ctx, lookup(w.ID, "9780441172719"), nil, "", ""); !committed || err != nil {
+		t.Fatalf("initial apply committed=%v err=%v", committed, err)
+	}
+
+	// Successive attaches each retarget; the older generation's result is stale.
+	attach("9780765326355")
+	first := lookup(w.ID, "9780765326355")
+	attach("9780553293357")
+	second := lookup(w.ID, "9780553293357")
+	if committed, err := store.ApplyEnrichment(ctx, first, nil, "", ""); committed || err != nil {
+		t.Fatalf("stale apply committed=%v err=%v", committed, err)
+	}
+
+	// A failed lookup retries the same target, and manual refresh keeps it.
+	if committed, err := store.ApplyEnrichment(ctx, second, nil, "", "upstream 503"); !committed || err != nil {
+		t.Fatalf("failed apply committed=%v err=%v", committed, err)
+	}
+	advance(failureBackoff[0])
+	lookup(w.ID, "9780553293357")
+	if err := store.QueueEnrichment(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	lookup(w.ID, "9780553293357")
+
+	// PATCH edits the oldest edition, which becomes the target.
+	isbn := "9780316769488"
+	if _, err := store.UpdateWork(ctx, user, w.ID, UpdateWorkInput{ISBN: &isbn}); err != nil {
+		t.Fatal(err)
+	}
+	lookup(w.ID, "9780316769488")
+	var editions int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM editions WHERE work_id = ?`, w.ID).Scan(&editions); err != nil || editions != 3 {
+		t.Fatalf("editions = %d err=%v, want 3", editions, err)
+	}
+}

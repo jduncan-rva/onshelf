@@ -694,3 +694,53 @@ func queryScalarInt(t *testing.T, ctx context.Context, conn *sql.DB, query strin
 	}
 	return n
 }
+
+func TestMigration010EnrichmentTarget(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "pre010.db")
+	raw, err := sql.Open("sqlite", sqliteDSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = raw.Close() })
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations(name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := migrationsFS.ReadDir("migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if name := entry.Name(); name < "010" {
+			script, err := migrationsFS.ReadFile("migrations/" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := applyMigration(ctx, raw, name, script); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := raw.Exec(`
+		INSERT INTO works(id,title,sort_title,normalized_key,enrichment_status,enrichment_generation,enrichment_attempts,enrichment_next_at,created_at,updated_at)
+			VALUES ('w1','Dune','dune','dune','failed',4,2,99,1,1);
+		INSERT INTO editions(id,work_id,isbn13,created_at) VALUES ('e1','w1','9780441172719',1);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := Open(path)
+	if err != nil {
+		t.Fatalf("open upgraded db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if got := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM works w JOIN editions e ON e.work_id = w.id
+		WHERE w.id = 'w1' AND w.enrichment_status = 'failed' AND w.enrichment_generation = 4 AND w.enrichment_attempts = 2
+		AND w.enrichment_next_at = 99 AND w.enrichment_edition_id = '' AND e.isbn13 = '9780441172719'`); got != 1 {
+		t.Fatal("legacy work/edition not preserved with empty enrichment target")
+	}
+}
