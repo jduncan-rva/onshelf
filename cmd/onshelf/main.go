@@ -186,9 +186,16 @@ func runUser(args []string) {
 	case "create":
 		runUserCreate(args[1:])
 	case "set-password":
+		email, err := parseSetPasswordArgs(args[1:], os.Stderr)
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
 		_, _, store, _, _, closeDB := openStores()
 		defer closeDB()
-		if err := setUserPassword(context.Background(), store, args[1:], os.Stdin, os.Stderr); err != nil {
+		if err := setUserPassword(context.Background(), store, email, os.Stdin, os.Stderr); err != nil {
 			log.Fatal(err)
 		}
 	default:

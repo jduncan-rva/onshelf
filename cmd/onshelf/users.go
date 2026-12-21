@@ -35,17 +35,21 @@ func resolveUser(ctx context.Context, users userLister, email string) (auth.User
 	return auth.User{}, fmt.Errorf("user %q not found", email)
 }
 
-func setUserPassword(ctx context.Context, store *auth.Store, args []string, stdin io.Reader, stderr io.Writer) error {
+func parseSetPasswordArgs(args []string, stderr io.Writer) (string, error) {
 	fs := flag.NewFlagSet("user set-password", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	email := fs.String("email", "", "user email")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return "", err
 	}
-	if *email == "" || fs.NArg() != 0 {
-		return errors.New("usage: onshelf user set-password --email <email>")
+	if strings.TrimSpace(*email) == "" || fs.NArg() != 0 {
+		return "", errors.New("usage: onshelf user set-password --email <email>")
 	}
-	u, err := resolveUser(ctx, store, *email)
+	return *email, nil
+}
+
+func setUserPassword(ctx context.Context, store *auth.Store, email string, stdin io.Reader, stderr io.Writer) error {
+	u, err := resolveUser(ctx, store, email)
 	if err != nil {
 		return err
 	}
