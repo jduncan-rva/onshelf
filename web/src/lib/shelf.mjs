@@ -116,6 +116,141 @@ export function hasActiveShelfFilters({ q = '', filter = 'all', format = 'all', 
 }
 
 /**
+ * Returns a clean, immutable snapshot of all committed Shelf filters and sort.
+ * Filtered or unfiltered Up Next views always use sort=up_next.
+ */
+export function snapshotShelfFilters({
+  q = '',
+  filter = 'all',
+  format = 'all',
+  sort = 'updated',
+  genre = '',
+  authorId = '',
+  seriesId = '',
+  tag = ''
+} = {}) {
+  const safeFilter = String(filter ?? 'all').trim() || 'all';
+  const safeFormat = String(format ?? 'all').trim().toLowerCase();
+  return Object.freeze({
+    q: String(q ?? '').trim(),
+    filter: safeFilter,
+    format: safeFormat === 'physical' || safeFormat === 'audiobook' ? safeFormat : 'all',
+    sort: safeFilter === 'up_next' ? 'up_next' : (String(sort ?? 'updated').trim() || 'updated'),
+    genre: String(genre ?? '').trim(),
+    authorId: String(authorId ?? '').trim(),
+    seriesId: String(seriesId ?? '').trim(),
+    tag: String(tag ?? '').trim()
+  });
+}
+
+function abortError() {
+  const err = new Error('Loading cancelled');
+  err.name = 'AbortError';
+  return err;
+}
+
+/**
+ * Fetches every page matching `filters` from /api/v1/works using the caller-scoped `fetchPage(url, { signal })`.
+ * Rejects loudly on invalid payloads, empty mid-stream pages, or total drift so partial loads are never presented as complete.
+ */
+export async function fetchAllWorksPages(
+  filters,
+  fetchPage,
+  { signal, pageSize = MAX_SHELF_PAGE_SIZE, onProgress } = {}
+) {
+  if (typeof fetchPage !== 'function') {
+    throw new Error('fetchAllWorksPages requires a fetchPage function');
+  }
+  const snapshot = snapshotShelfFilters(filters);
+  const limit = clampPageLimit(pageSize);
+  let all = [];
+  let offset = 0;
+  let expectedTotal = null;
+  let pagesFetched = 0;
+
+  while (expectedTotal === null || offset < expectedTotal) {
+    if (signal?.aborted) throw abortError();
+    const url = buildWorksUrl({ ...snapshot, limit, offset });
+    const res = await fetchPage(url, { signal });
+    if (signal?.aborted) throw abortError();
+
+    if (!res || !Array.isArray(res.works) || !Number.isFinite(res.total) || res.total < 0) {
+      throw new Error('Received an incomplete response while loading shelf books. Try again.');
+    }
+    pagesFetched += 1;
+
+    const pageTotal = Math.floor(res.total);
+    if (expectedTotal === null) {
+      expectedTotal = pageTotal;
+    } else if (pageTotal !== expectedTotal) {
+      throw new Error(`The shelf changed while loading (${expectedTotal} → ${pageTotal} books). Retry to load a complete snapshot.`);
+    }
+
+    if (res.works.length === 0) {
+      if (offset < expectedTotal) {
+        throw new Error(`Loaded ${all.length} of ${expectedTotal} matching books before the server stopped returning pages. Try again.`);
+      }
+      break;
+    }
+
+    all = mergeWorksPage(all, res.works, offset);
+    offset += res.works.length;
+    onProgress?.({ loaded: all.length, expectedTotal, page: pagesFetched });
+
+    if (expectedTotal === 0) break;
+  }
+
+  return {
+    works: all,
+    total: expectedTotal ?? 0,
+    filters: snapshot,
+    pagesFetched
+  };
+}
+
+const FILTER_LABELS = {
+  all: 'All books',
+  owned: 'Owned',
+  owned_unread: 'Owned & Unread',
+  up_next: 'Up Next',
+  tbr: 'TBR',
+  reading: 'Reading',
+  read: 'Read',
+  dnf: 'DNF'
+};
+
+const FORMAT_LABELS = {
+  physical: 'Physical',
+  audiobook: 'Audio'
+};
+
+const SORT_LABELS = {
+  updated: 'Recently updated',
+  title: 'Title (A–Z)',
+  author: 'Author (A–Z)',
+  rating: 'Highest rated',
+  finished: 'Recently finished',
+  up_next: 'Queue order'
+};
+
+/** Concise human-readable description of a committed shelf filter snapshot. */
+export function describeShelfFilters(snapshot, { authorName = '', seriesName = '' } = {}) {
+  const s = snapshotShelfFilters(snapshot);
+  const parts = [];
+  parts.push(FILTER_LABELS[s.filter] ?? s.filter);
+  if (s.format !== 'all') parts.push(FORMAT_LABELS[s.format] ?? s.format);
+  if (s.q) parts.push(`Search: “${s.q}”`);
+  if (s.authorId) parts.push(`Author: ${authorName || s.authorId}`);
+  if (s.seriesId) parts.push(`Series: ${seriesName || s.seriesId}`);
+  if (s.genre) parts.push(`Genre: ${s.genre}`);
+  if (s.tag) parts.push(`Tag: ${s.tag}`);
+  if (s.sort && s.sort !== 'updated' && s.filter !== 'up_next') {
+    parts.push(`Sort: ${SORT_LABELS[s.sort] ?? s.sort}`);
+  }
+  return parts.join(' · ');
+}
+
+/**
  * Single-slot debouncer for live search input.
  * Accepts optional `{ setTimeout, clearTimeout }` for deterministic unit testing.
  */

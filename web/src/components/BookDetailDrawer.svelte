@@ -1,7 +1,9 @@
 <script lang="ts">
   import BookCover from './BookCover.svelte';
+  import BuyBackAction from './BuyBackAction.svelte';
   import Skeleton from './Skeleton.svelte';
   import QuarterStarPicker from './QuarterStarPicker.svelte';
+  import { pickEditionISBN, pickPreferredISBN } from '../lib/buyback.mjs';
   import { trapTabKey, restoreFocus } from '../lib/dialog.mjs';
   import { buildCopyPayload, buildReadRunPayload, formatDuration, secondsToDurationParts, enrichmentStatusInfo, overrideFieldLabel } from '../lib/book_workflows.mjs';
   import { tick, untrack } from 'svelte';
@@ -65,6 +67,7 @@
   let initialGenresDraft = '';
 
   let topAbsUrl = $derived(detail ? audiobookLinkUrl(detail) : '');
+  let preferredBuyBackIsbn = $derived(detail ? pickPreferredISBN(detail) : '');
 
   async function load(id: string) {
     loading = true;
@@ -371,24 +374,27 @@
                 </span>
               {/if}
             </div>
-            {#if topAbsUrl}
-              <div class="mt-3">
-                <a
-                  href={topAbsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="btn-secondary inline-flex min-h-11 items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold"
-                  style="color: var(--pine-ink);"
-                >
-                  <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M4 13.5V12a8 8 0 0 1 16 0v1.5" />
-                    <path d="M4 13.5a2 2 0 0 1 2-2h1a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H6a2 2 0 0 1-2-2v-3Zm16 0a2 2 0 0 0-2-2h-1a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h1a2 2 0 0 0 2-2v-3Z" />
-                  </svg>
-                  <span>Open in Audiobookshelf</span>
-                  <svg class="h-3.5 w-3.5 shrink-0 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
-                  </svg>
-                </a>
+            {#if topAbsUrl || preferredBuyBackIsbn}
+              <div class="mt-3 flex flex-wrap items-start gap-2">
+                {#if topAbsUrl}
+                  <a
+                    href={topAbsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="btn-secondary inline-flex min-h-11 items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold"
+                    style="color: var(--pine-ink);"
+                  >
+                    <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M4 13.5V12a8 8 0 0 1 16 0v1.5" />
+                      <path d="M4 13.5a2 2 0 0 1 2-2h1a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H6a2 2 0 0 1-2-2v-3Zm16 0a2 2 0 0 0-2-2h-1a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h1a2 2 0 0 0 2-2v-3Z" />
+                    </svg>
+                    <span>Open in Audiobookshelf</span>
+                    <svg class="h-3.5 w-3.5 shrink-0 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
+                    </svg>
+                  </a>
+                {/if}
+                <BuyBackAction isbn={preferredBuyBackIsbn} label="Check BuyBack" />
               </div>
             {/if}
           </div>
@@ -578,12 +584,20 @@
         {#if detail.editions.length > 0}
           <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
             <h3 class="mb-2 text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Editions</h3>
-            <ul class="space-y-1 text-xs font-mono-meta" style="color: var(--ink-muted);">
+            <ul class="divide-y text-xs font-mono-meta" style="border-color: var(--border); color: var(--ink-muted);">
               {#each detail.editions as ed}
-                <li>
-                  {ed.isbn13 ? formatISBN(ed.isbn13) : ed.isbn10 ? formatISBN(ed.isbn10) : ed.asin || 'No ISBN'}
-                  {#if ed.format && ed.format !== 'unknown'} · {ed.format}{/if}
-                  {#if ed.publisher} · {ed.publisher}{/if}
+                {@const edIsbn = pickEditionISBN(ed)}
+                <li class="flex flex-wrap items-start justify-between gap-2 py-2" style="border-color: var(--border);">
+                  <div class="min-w-0 pt-2">
+                    <span class="select-all tabular-nums" style={edIsbn ? 'color: var(--ink-body);' : ''}>
+                      {ed.isbn13 ? formatISBN(ed.isbn13) : ed.isbn10 ? formatISBN(ed.isbn10) : ed.asin || 'No ISBN'}
+                    </span>
+                    {#if ed.format && ed.format !== 'unknown'} · {ed.format}{/if}
+                    {#if ed.publisher} · {ed.publisher}{/if}
+                  </div>
+                  {#if edIsbn}
+                    <BuyBackAction isbn={edIsbn} compact />
+                  {/if}
                 </li>
               {/each}
             </ul>

@@ -6,11 +6,14 @@ import {
   SHELF_PAGE_SIZE,
   buildWorksUrl,
   createDebouncer,
+  describeShelfFilters,
+  fetchAllWorksPages,
   formatShelfCount,
   hasActiveShelfFilters,
   hasMoreWorks,
   mergeWorksPage,
-  resolveAuthorName
+  resolveAuthorName,
+  snapshotShelfFilters
 } from './shelf.mjs';
 import { createLatestRequest, runLatest } from './stats.mjs';
 
@@ -192,4 +195,178 @@ test('delayed load-more response cannot overwrite a newer filter reset', async (
 
   assert.deepEqual(works, [{ id: 'filtered1' }]);
   assert.equal(total, 1);
+});
+
+test('snapshotShelfFilters freezes committed filters and forces up_next sort', () => {
+  const raw = {
+    q: ' dune ',
+    filter: 'up_next',
+    format: 'AUDIOBOOK',
+    sort: 'title',
+    genre: ' Sci-Fi ',
+    authorId: ' a1 ',
+    seriesId: ' s1 ',
+    tag: ' to-sell '
+  };
+  const snap = snapshotShelfFilters(raw);
+  raw.q = 'mutated';
+  assert.deepEqual(snap, {
+    q: 'dune',
+    filter: 'up_next',
+    format: 'audiobook',
+    sort: 'up_next',
+    genre: 'Sci-Fi',
+    authorId: 'a1',
+    seriesId: 's1',
+    tag: 'to-sell'
+  });
+  assert.equal(Object.isFrozen(snap), true);
+  assert.equal(snapshotShelfFilters({ format: 'ebook' }).format, 'all');
+  assert.equal(
+    describeShelfFilters(snap, { authorName: 'Frank Herbert', seriesName: 'Dune' }),
+    'Up Next · Audio · Search: “dune” · Author: Frank Herbert · Series: Dune · Genre: Sci-Fi · Tag: to-sell'
+  );
+  assert.equal(
+    describeShelfFilters({ filter: 'owned', sort: 'author' }),
+    'Owned · Sort: Author (A–Z)'
+  );
+});
+
+test('fetchAllWorksPages carries every filter across pages beyond 60 and API cap of 500', async () => {
+  const totalWorks = 1120;
+  const dataset = Array.from({ length: totalWorks }, (_, i) => ({ id: `w${i}`, title: `Book ${i}` }));
+  const calls = [];
+  const progress = [];
+
+  const result = await fetchAllWorksPages(
+    {
+      q: 'herbert',
+      filter: 'owned_unread',
+      format: 'physical',
+      sort: 'author',
+      genre: 'Science Fiction',
+      authorId: 'auth_7',
+      seriesId: 'ser_3',
+      tag: 'to-sell'
+    },
+    async (url) => {
+      calls.push(url);
+      const parsed = new URL(url, 'https://onshelf.local');
+      assert.equal(parsed.searchParams.get('q'), 'herbert');
+      assert.equal(parsed.searchParams.get('filter'), 'owned_unread');
+      assert.equal(parsed.searchParams.get('format'), 'physical');
+      assert.equal(parsed.searchParams.get('sort'), 'author');
+      assert.equal(parsed.searchParams.get('genre'), 'Science Fiction');
+      assert.equal(parsed.searchParams.get('author_id'), 'auth_7');
+      assert.equal(parsed.searchParams.get('series_id'), 'ser_3');
+      assert.equal(parsed.searchParams.get('tag'), 'to-sell');
+      const limit = Number(parsed.searchParams.get('limit'));
+      const offset = Number(parsed.searchParams.get('offset'));
+      assert.equal(limit, MAX_SHELF_PAGE_SIZE);
+      return { works: dataset.slice(offset, offset + limit), total: totalWorks };
+    },
+    { pageSize: 999, onProgress: (p) => progress.push(p) }
+  );
+
+  assert.equal(calls.length, 3);
+  assert.equal(result.pagesFetched, 3);
+  assert.equal(result.total, totalWorks);
+  assert.equal(result.works.length, totalWorks);
+  assert.equal(result.works[0].id, 'w0');
+  assert.equal(result.works[60].id, 'w60');
+  assert.equal(result.works[1119].id, 'w1119');
+  assert.deepEqual(progress, [
+    { loaded: 500, expectedTotal: 1120, page: 1 },
+    { loaded: 1000, expectedTotal: 1120, page: 2 },
+    { loaded: 1120, expectedTotal: 1120, page: 3 }
+  ]);
+});
+
+test('fetchAllWorksPages also handles page sizes smaller than 60, Up Next sort, and empty totals', async () => {
+  const calls = [];
+  const dataset = Array.from({ length: 125 }, (_, i) => ({ id: `u${i}` }));
+  const res = await fetchAllWorksPages(
+    { filter: 'up_next', sort: 'title', tag: 'summer' },
+    async (url) => {
+      calls.push(url);
+      const parsed = new URL(url, 'https://onshelf.local');
+      assert.equal(parsed.searchParams.get('filter'), 'up_next');
+      assert.equal(parsed.searchParams.get('sort'), 'up_next');
+      assert.equal(parsed.searchParams.get('tag'), 'summer');
+      const limit = Number(parsed.searchParams.get('limit'));
+      const offset = Number(parsed.searchParams.get('offset'));
+      return { works: dataset.slice(offset, offset + limit), total: dataset.length };
+    },
+    { pageSize: 60 }
+  );
+  assert.equal(calls.length, 3);
+  assert.equal(res.works.length, 125);
+
+  const empty = await fetchAllWorksPages(
+    { tag: 'none' },
+    async () => ({ works: [], total: 0 })
+  );
+  assert.deepEqual(empty.works, []);
+  assert.equal(empty.total, 0);
+  assert.equal(empty.pagesFetched, 1);
+});
+
+test('fetchAllWorksPages rejects loudly on partial failure, empty mid-stream page, total drift, bad payload, and abort', async () => {
+  // Page 2 fails -> never returns page 1 as complete
+  await assert.rejects(
+    fetchAllWorksPages(
+      { filter: 'owned' },
+      async (url) => {
+        const offset = Number(new URL(url, 'https://onshelf.local').searchParams.get('offset'));
+        if (offset > 0) throw new Error('network down');
+        return { works: Array.from({ length: 60 }, (_, i) => ({ id: `w${i}` })), total: 120 };
+      },
+      { pageSize: 60 }
+    ),
+    /network down/
+  );
+
+  // Empty page before reaching expectedTotal
+  await assert.rejects(
+    fetchAllWorksPages(
+      {},
+      async (url) => {
+        const offset = Number(new URL(url, 'https://onshelf.local').searchParams.get('offset'));
+        return offset === 0
+          ? { works: Array.from({ length: 60 }, (_, i) => ({ id: `w${i}` })), total: 120 }
+          : { works: [], total: 120 };
+      },
+      { pageSize: 60 }
+    ),
+    /Loaded 60 of 120/
+  );
+
+  // Total changed mid-stream
+  await assert.rejects(
+    fetchAllWorksPages(
+      {},
+      async (url) => {
+        const offset = Number(new URL(url, 'https://onshelf.local').searchParams.get('offset'));
+        return offset === 0
+          ? { works: Array.from({ length: 60 }, (_, i) => ({ id: `w${i}` })), total: 120 }
+          : { works: Array.from({ length: 59 }, (_, i) => ({ id: `w${60 + i}` })), total: 119 };
+      },
+      { pageSize: 60 }
+    ),
+    /changed while loading/
+  );
+
+  // Invalid payload
+  await assert.rejects(
+    fetchAllWorksPages({}, async () => ({ works: null, total: 5 })),
+    /incomplete response/
+  );
+
+  // Aborted signal stops immediately
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(
+    fetchAllWorksPages({}, async () => ({ works: [], total: 0 }), { signal: ac.signal }),
+    (err) => err.name === 'AbortError'
+  );
 });
