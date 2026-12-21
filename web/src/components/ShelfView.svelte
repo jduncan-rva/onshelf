@@ -4,6 +4,7 @@
   import BookCover from './BookCover.svelte';
   import AudiobookIndicator from './AudiobookIndicator.svelte';
   import BuyBackStepper from './BuyBackStepper.svelte';
+  import ShelfActionsMenu from './ShelfActionsMenu.svelte';
   import UpNextQueue from './UpNextQueue.svelte';
   import { api } from '../lib/api';
   import { formatRating, statusLabel } from '../lib/format.mjs';
@@ -396,20 +397,12 @@
       </p>
       {#if seriesId}<button type="button" class="touch-target px-2" onclick={() => updateFilters({ series: '' })}>Series: {seriesName || seriesId} ×</button>{/if}
     </div>
-    <div class="flex flex-wrap items-center gap-2">
-      <button
-        type="button"
-        bind:this={buybackTrigger}
-        onclick={openBuyBack}
-        disabled={loading || Boolean(loadError) || works.length === 0}
-        class="btn-secondary touch-target min-h-11 rounded-xl px-4 py-2 text-sm font-semibold"
-      >
-        BuyBack check
-      </button>
-      <button type="button" onclick={onOpenAdd} class="btn-primary touch-target min-h-11 rounded-xl px-4 py-2 text-sm font-semibold">
-        + Add book
-      </button>
-    </div>
+    <ShelfActionsMenu
+      bind:triggerEl={buybackTrigger}
+      buybackAvailable={!loading && !loadError && works.length > 0}
+      onAdd={onOpenAdd}
+      onBuyBack={openBuyBack}
+    />
   </header>
 
   <!-- Sticky translucent filter toolbar -->
