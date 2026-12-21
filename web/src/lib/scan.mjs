@@ -3,7 +3,7 @@
  * formatting for the camera-first Scan & Check workflow.
  */
 import { buildCreateWorkPayload, computeWorkVerdict } from './book_workflows.mjs';
-import { formatISBN, formatRating, statusLabel } from './format.mjs';
+import { formatISBN, formatRating, isDigitalOnlyOwned, ownedFormatsLabel, statusLabel } from './format.mjs';
 
 export const DEFAULT_LOCK_COOLDOWN_MS = 2000;
 
@@ -196,14 +196,140 @@ function candidateOrQueryISBN(result) {
 }
 
 /**
- * Plans the REST writes for "Add to library" given a CheckResult, chosen format,
- * and optional Read checkbox state. Returns null when the work is already owned.
+ * True when the sheet should offer adding a physical copy (unowned work,
+ * new catalog candidate/miss, or a work owned exclusively in audio/ebook formats).
+ */
+export function canAddToLibraryForResult(result, { cachedOnly = false } = {}) {
+  if (cachedOnly || !result) return false;
+  if (!result.work || !result.work.owned) return true;
+  return isDigitalOnlyOwned(result.work);
+}
+
+/**
+ * True when the sheet should offer adding the book to the caller's TBR.
+ */
+export function canAddToTBRForResult(result, { cachedOnly = false } = {}) {
+  return Boolean(!cachedOnly && result && !result.work?.owned && result.work?.user_status !== 'tbr');
+}
+
+/**
+ * Selects one upstream CheckCandidate without carrying over stale verdict,
+ * work, household_activity, or series_context fields from the previous choice.
+ */
+export function selectCheckCandidate(result, index) {
+  if (!result || !Array.isArray(result.candidates)) return result;
+  const idx = Number(index);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= result.candidates.length) return result;
+  const entry = result.candidates[idx];
+  if (!entry || !entry.candidate) return result;
+  return {
+    query: result.query,
+    matched_by: entry.matched_by,
+    verdict: entry.verdict,
+    headline: entry.headline,
+    work: entry.work,
+    household_activity: entry.household_activity,
+    series_context: entry.series_context,
+    candidate: entry.candidate,
+    candidates: result.candidates,
+    lookup_error: result.lookup_error
+  };
+}
+
+/**
+ * Key for resetting per-result form controls when the selected book changes,
+ * including switches between candidates that share no ISBN.
+ */
+export function resultSelectionKey(result, candidateIndex = 0) {
+  if (!result) return '';
+  const hasCandidates = Array.isArray(result.candidates) && result.candidates.length > 0;
+  const candPart = hasCandidates
+    ? `idx:${candidateIndex}`
+    : (result.candidate?.openlibrary_work_key || result.candidate?.isbn13 || result.candidate?.isbn10 || result.candidate?.title || '');
+  return `${result.work?.id ?? ''}|${candPart}|${result.query}`;
+}
+
+/**
+ * Builds display fields for one selectable upstream candidate row.
+ */
+export function buildCandidateSummary(entry) {
+  const c = entry?.candidate ?? {};
+  const authors = Array.isArray(c.authors)
+    ? c.authors.map((a) => String(a ?? '').trim()).filter(Boolean)
+    : [];
+  const rawISBN = String(c.isbn13 || c.isbn10 || '').trim();
+  const yearNum = Number(c.first_published_year);
+  const year = Number.isFinite(yearNum) && yearNum > 0 ? Math.trunc(yearNum) : null;
+  let ownershipLabel = 'Not in library';
+  if (entry?.work?.owned) {
+    ownershipLabel = ownedFormatsLabel(entry.work.owned_formats);
+  } else if (entry?.verdict === 'not_owned_tbr') {
+    ownershipLabel = 'TBR';
+  } else if (entry?.verdict === 'not_owned_read') {
+    ownershipLabel = 'Read · not owned';
+  }
+  return {
+    title: String(c.title ?? '').trim() || 'Untitled',
+    authors,
+    authorText: authors.join(', '),
+    coverUrl: String(c.cover_url ?? '').trim(),
+    year,
+    isbn: rawISBN ? formatISBN(rawISBN) : '',
+    ownershipLabel
+  };
+}
+
+/**
+ * Updates one entry in a CheckResult's candidate list so switching away and
+ * back after a committed write never revives stale ownership or gap state.
+ */
+export function reconcileCandidateList(targetResult, candidates, candidateIndex, selectedCandidate = undefined) {
+  if (!targetResult || !Array.isArray(candidates) || candidates.length === 0) return targetResult;
+  const idx = Number(candidateIndex);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= candidates.length) {
+    return { ...targetResult, candidates };
+  }
+  const current = candidates[idx];
+  const updatedCandidates = candidates.map((entry, i) =>
+    i !== idx
+      ? entry
+      : {
+          candidate: selectedCandidate ?? current.candidate,
+          matched_by: targetResult.matched_by,
+          verdict: targetResult.verdict,
+          headline: targetResult.headline,
+          work: targetResult.work,
+          household_activity: targetResult.household_activity,
+          series_context: targetResult.series_context
+        }
+  );
+  return {
+    ...targetResult,
+    candidate: selectedCandidate ?? targetResult.candidate ?? current.candidate,
+    candidates: updatedCandidates
+  };
+}
+
+function resolveCandidateIndex(result, candidateIndex) {
+  if (!Array.isArray(result?.candidates) || result.candidates.length === 0) return -1;
+  if (Number.isInteger(candidateIndex) && candidateIndex >= 0 && candidateIndex < result.candidates.length) {
+    return candidateIndex;
+  }
+  if (!result.candidate) return -1;
+  return result.candidates.findIndex((entry) => entry?.candidate === result.candidate);
+}
+
+/**
+ * Plans the REST writes for "Add to library" / "Add physical copy" given a
+ * CheckResult, chosen format, and optional Read checkbox state. Returns null
+ * when the work is already owned in a physical or non-digital-only format.
  */
 export function planAddToLibrary(result, { format, markRead = false } = {}) {
-  if (!result || result.work?.owned) return null;
+  if (!canAddToLibraryForResult(result)) return null;
 
   const copyFormat = normalizeCopyFormat(format ?? defaultCopyFormat(result));
   const read = Boolean(markRead);
+  const addingPhysicalToDigital = Boolean(result.work && isDigitalOnlyOwned(result.work));
 
   if (result.work) {
     const requests = [
@@ -220,10 +346,13 @@ export function planAddToLibrary(result, { format, markRead = false } = {}) {
         body: { status: 'read' }
       });
     }
+    const toast = addingPhysicalToDigital
+      ? (read ? 'Physical copy added and marked read' : 'Physical copy added')
+      : (read ? 'Added to library and marked read' : 'Added to library');
     return {
       kind: 'add_copy',
       requests,
-      toast: read ? 'Added to library and marked read' : 'Added to library'
+      toast
     };
   }
 
@@ -415,17 +544,22 @@ function mergeOwnedFormats(prevFormats, copies) {
  * Reconciles a CheckResult with a single committed REST write response so partial
  * successes and refresh failures never leave a stale unowned verdict on screen.
  */
-export function applyCommittedMutation(result, { method, path, response } = {}) {
+export function applyCommittedMutation(result, { method, path, response, candidateIndex } = {}) {
   if (!result || !response || typeof response !== 'object') return result;
+
+  const candIdx = resolveCandidateIndex(result, candidateIndex);
+  const finalize = (next) =>
+    candIdx >= 0 ? reconcileCandidateList(next, result.candidates, candIdx, next.candidate) : next;
 
   if (method === 'POST' && path === '/api/v1/works') {
     const work = response;
-    return {
+    return finalize({
       ...result,
       matched_by: 'selection',
       work,
+      series_context: undefined,
       ...computeWorkVerdict(work)
-    };
+    });
   }
 
   if (!result.work) return result;
@@ -450,11 +584,16 @@ export function applyCommittedMutation(result, { method, path, response } = {}) 
       owned: ownedCopies > 0,
       owned_formats: ownedFormats
     };
-    return {
+    const seriesContext =
+      result.series_context && work.owned && result.series_context.fills_gap
+        ? { ...result.series_context, fills_gap: false }
+        : result.series_context;
+    return finalize({
       ...result,
       work,
+      series_context: seriesContext,
       ...computeWorkVerdict(work)
-    };
+    });
   }
 
   if (method === 'PUT' && /^\/api\/v1\/works\/[^/]+\/user-state$/.test(String(path ?? ''))) {
@@ -465,11 +604,11 @@ export function applyCommittedMutation(result, { method, path, response } = {}) 
       user_book: userBook,
       user_status: status
     };
-    return {
+    return finalize({
       ...result,
       work,
       ...computeWorkVerdict(work)
-    };
+    });
   }
 
   return result;
@@ -479,7 +618,7 @@ export function applyCommittedMutation(result, { method, path, response } = {}) 
  * Executes a write plan sequentially and reconciles every committed mutation,
  * reporting partial success distinctly when a later step fails.
  */
-export async function executeWriteRequests(plan, { result, callApi }) {
+export async function executeWriteRequests(plan, { result, candidateIndex, callApi }) {
   let latestResult = result;
   let committedCount = 0;
   let copySaved = false;
@@ -489,7 +628,7 @@ export async function executeWriteRequests(plan, { result, callApi }) {
     try {
       const response = await callApi(req);
       committedCount += 1;
-      latestResult = applyCommittedMutation(latestResult, { ...req, response });
+      latestResult = applyCommittedMutation(latestResult, { ...req, response, candidateIndex });
       if (req.method === 'POST' && req.path === '/api/v1/works' && response?.id) {
         targetWorkId = response.id;
       }

@@ -22,6 +22,28 @@ export function expandSearchLinks(links, { title = '', author = '', isbn = '', q
   });
 }
 
+export function scanSearchLinkInput(result) {
+  if (!result) return { title: '', author: '', isbn: '', query: '' };
+  const query = String(result.query ?? '').trim();
+  if (result.work) {
+    return {
+      title: String(result.work.title ?? '').trim(),
+      author: String(result.work.authors?.[0]?.name ?? '').trim(),
+      isbn: String(result.work.primary_isbn ?? '').trim(),
+      query
+    };
+  }
+  if (result.candidate) {
+    return {
+      title: String(result.candidate.title ?? '').trim(),
+      author: String(result.candidate.authors?.[0] ?? '').trim(),
+      isbn: String(result.candidate.isbn13 ?? result.candidate.isbn10 ?? '').trim(),
+      query
+    };
+  }
+  return { title: '', author: '', isbn: '', query };
+}
+
 export function showScanSearchLinks({ cachedOnly, view, result }) {
   return Boolean(!cachedOnly && view === 'result' && result && !result.work?.owned && (result.work || result.candidate));
 }

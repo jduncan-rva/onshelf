@@ -10,7 +10,9 @@ import {
   formatISBN,
   formatOfflineOwnership,
   formatRating,
+  formatSeriesContext,
   hasOwnedAudiobook,
+  isDigitalOnlyOwned,
   monthShortLabel,
   ownedFormatsLabel,
   parseCommaList,
@@ -150,4 +152,50 @@ test('verdictActionHint distinguishes physical, audiobook, ebook, mixed, and unk
   assert.doesNotMatch(verdictActionHint('not_owned_read'), /physical copy/i);
   assert.match(verdictActionHint('not_owned_tbr'), /TBR/i);
   assert.match(verdictActionHint('not_in_library'), /Not in your library/i);
+});
+
+test('isDigitalOnlyOwned allows only audio/ebook-only owned works', () => {
+  assert.equal(isDigitalOnlyOwned(null), false);
+  assert.equal(isDigitalOnlyOwned({ owned: false, owned_formats: ['audiobook'] }), false);
+  assert.equal(isDigitalOnlyOwned({ owned: true, owned_formats: ['audiobook'] }), true);
+  assert.equal(isDigitalOnlyOwned({ owned: true, owned_formats: ['ebook'] }), true);
+  assert.equal(isDigitalOnlyOwned({ owned: true, owned_formats: ['audiobook', 'ebook'] }), true);
+  assert.equal(isDigitalOnlyOwned({ owned: true, owned_formats: ['paperback'] }), false);
+  assert.equal(isDigitalOnlyOwned({ owned: true, owned_formats: ['hardcover', 'audiobook'] }), false);
+  assert.equal(isDigitalOnlyOwned({ owned: true, owned_formats: ['audiobook', 'cassette'] }), false);
+  assert.equal(isDigitalOnlyOwned({ owned: true, owned_formats: [] }), false);
+  assert.equal(isDigitalOnlyOwned({ owned: true, copies: [{ format: 'audiobook' }] }), true);
+  assert.equal(isDigitalOnlyOwned({ owned: true, copies: [{ format: 'audiobook' }, { format: 'paperback' }] }), false);
+});
+
+test('formatSeriesContext formats owned counts and truthful integer gaps only', () => {
+  assert.equal(formatSeriesContext(null), '');
+  assert.equal(formatSeriesContext({ series_id: 's1', name: 'Dune', owned_volumes: 0, fills_gap: true }), '');
+  assert.equal(formatSeriesContext({ series_id: 's1', name: '', owned_volumes: 2, fills_gap: true }), '');
+
+  assert.equal(
+    formatSeriesContext({ series_id: 's1', name: 'Dune', position: 2, position_label: '2', owned_volumes: 2, fills_gap: true }),
+    'Dune #2 · 2 other volumes owned · Fills gap'
+  );
+  assert.equal(
+    formatSeriesContext({ series_id: 's1', name: 'Dune', position: 1, owned_volumes: 1, fills_gap: false }),
+    'Dune #1 · 1 other volume owned'
+  );
+  assert.equal(
+    formatSeriesContext({ series_id: 's1', name: 'Dune', owned_volumes: 3, fills_gap: false }),
+    'Dune · 3 other volumes owned'
+  );
+  // Fractional, unknown, and out-of-range positions must never be labeled as gaps
+  assert.equal(
+    formatSeriesContext({ series_id: 's1', name: 'Dune', position: 2.5, owned_volumes: 2, fills_gap: true }),
+    'Dune #2.5 · 2 other volumes owned'
+  );
+  assert.equal(
+    formatSeriesContext({ series_id: 's1', name: 'Dune', owned_volumes: 2, fills_gap: true }),
+    'Dune · 2 other volumes owned'
+  );
+  assert.equal(
+    formatSeriesContext({ series_id: 's1', name: 'Dune', position: 1001, owned_volumes: 2, fills_gap: true }),
+    'Dune #1001 · 2 other volumes owned'
+  );
 });

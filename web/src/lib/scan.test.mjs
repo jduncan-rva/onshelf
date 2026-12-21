@@ -13,6 +13,12 @@ import {
   classifyCameraError,
   isISBNLike,
   defaultCopyFormat,
+  canAddToLibraryForResult,
+  canAddToTBRForResult,
+  selectCheckCandidate,
+  resultSelectionKey,
+  buildCandidateSummary,
+  reconcileCandidateList,
   planAddToLibrary,
   planAddToTBR,
   applyCommittedMutation,
@@ -400,4 +406,201 @@ test('executeWriteRequests reconciles partial failure, refresh-safe state, and c
   assert.equal(withPrint.work.owned_copies, 2);
   assert.equal(withPrint.work.audiobookshelf_url, 'https://abs.example/item/li_1');
   assert.equal(withPrint.headline, 'Owned (print + audiobook) · Unread');
+});
+
+test('selecting a non-first candidate drives payloads, clears stale fields, and handles missing ISBN', async () => {
+  const cand0 = {
+    candidate: {
+      title: 'Dune',
+      authors: ['Frank Herbert'],
+      isbn13: '9780441172719',
+      first_published_year: 1965,
+      openlibrary_work_key: '/works/OL1W'
+    },
+    matched_by: 'openlibrary_work_key',
+    verdict: 'owned_read',
+    headline: 'Owned (print) · Already read',
+    work: { id: 'w_dune', title: 'Dune', owned: true, owned_formats: ['hardcover'], user_status: 'read' },
+    household_activity: [{ user_id: 'u2', display_name: 'Sam', status: 'read' }],
+    series_context: { series_id: 's1', name: 'Dune', position: 1, owned_volumes: 1, fills_gap: false }
+  };
+  const cand1 = {
+    candidate: {
+      title: 'Dune Messiah',
+      authors: ['Frank Herbert'],
+      first_published_year: 1969,
+      openlibrary_work_key: '/works/OL2W',
+      cover_url: 'https://covers.openlibrary.org/b/id/2-M.jpg',
+      series_name: 'Dune',
+      series_position: 2
+    },
+    matched_by: 'none',
+    verdict: 'not_in_library',
+    headline: 'Not in your library',
+    series_context: { series_id: 's1', name: 'Dune', position: 2, position_label: '2', owned_volumes: 2, fills_gap: true }
+  };
+  const cand2 = {
+    candidate: {
+      title: 'Children of Dune',
+      authors: ['Frank Herbert']
+    },
+    matched_by: 'none',
+    verdict: 'not_in_library',
+    headline: 'Not in your library'
+  };
+
+  const initial = {
+    query: 'dune sequel',
+    matched_by: cand0.matched_by,
+    verdict: cand0.verdict,
+    headline: cand0.headline,
+    work: cand0.work,
+    household_activity: cand0.household_activity,
+    series_context: cand0.series_context,
+    candidate: cand0.candidate,
+    candidates: [cand0, cand1, cand2]
+  };
+
+  // Switch to candidate 1 (no ISBN): stale work and household_activity are cleared
+  const selected1 = selectCheckCandidate(initial, 1);
+  assert.equal(selected1.work, undefined);
+  assert.equal(selected1.household_activity, undefined);
+  assert.equal(selected1.verdict, 'not_in_library');
+  assert.equal(selected1.candidate.title, 'Dune Messiah');
+  assert.equal(selected1.series_context.fills_gap, true);
+
+  // Selection key changes between two candidates that both lack ISBN
+  assert.notEqual(resultSelectionKey(selected1, 1), resultSelectionKey(selectCheckCandidate(initial, 2), 2));
+
+  // Build summaries for rows
+  const row1 = buildCandidateSummary(cand1);
+  assert.equal(row1.title, 'Dune Messiah');
+  assert.equal(row1.authorText, 'Frank Herbert');
+  assert.equal(row1.year, 1969);
+  assert.equal(row1.isbn, '');
+  assert.equal(row1.coverUrl, 'https://covers.openlibrary.org/b/id/2-M.jpg');
+  assert.equal(row1.ownershipLabel, 'Not in library');
+
+  // Add to TBR uses candidate 1 metadata, not raw query or candidate 0
+  const tbrPlan = planAddToTBR(selected1, { format: 'paperback' });
+  assert.equal(tbrPlan.requests[0].body.title, 'Dune Messiah');
+  assert.deepEqual(tbrPlan.requests[0].body.authors, ['Frank Herbert']);
+  assert.equal(tbrPlan.requests[0].body.isbn, '');
+  assert.equal(tbrPlan.requests[0].body.openlibrary_work_key, '/works/OL2W');
+  assert.equal(tbrPlan.requests[0].body.series_name, 'Dune');
+  assert.equal(tbrPlan.requests[0].body.series_position, 2);
+  assert.equal(tbrPlan.requests[0].body.owned, false);
+  assert.equal(tbrPlan.requests[0].body.status, 'tbr');
+
+  // Add to library creates work, clears stale gap cue, and reconciles candidate list entry
+  const libPlan = planAddToLibrary(selected1, { format: 'hardcover', markRead: false });
+  assert.equal(libPlan.requests[0].body.title, 'Dune Messiah');
+  assert.equal(libPlan.requests[0].body.isbn, '');
+  assert.equal(libPlan.requests[0].body.owned, true);
+  assert.equal(libPlan.requests[0].body.status, 'none');
+
+  const outcome = await executeWriteRequests(libPlan, {
+    result: selected1,
+    candidateIndex: 1,
+    callApi: async () => ({
+      id: 'w_messiah',
+      title: 'Dune Messiah',
+      owned: true,
+      owned_copies: 1,
+      owned_formats: ['hardcover'],
+      copies: [{ id: 'c_m1', format: 'hardcover', quantity: 1 }],
+      user_status: 'none',
+      user_book: { status: 'none' }
+    })
+  });
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.result.series_context, undefined);
+  assert.equal(outcome.result.candidates[1].work.id, 'w_messiah');
+  assert.equal(outcome.result.candidates[1].series_context, undefined);
+  // Candidate 2 remains unowned when switching away; candidate 1 stays owned when switching back
+  assert.equal(selectCheckCandidate(outcome.result, 2).work, undefined);
+  assert.equal(selectCheckCandidate(outcome.result, 1).work.owned, true);
+  assert.equal(canAddToLibraryForResult(selectCheckCandidate(outcome.result, 1)), false);
+
+  // Follow-up refresh updates candidate entry cleanly without losing sibling candidates
+  const refreshed = {
+    query: 'dune sequel',
+    matched_by: 'openlibrary_work_key',
+    verdict: 'owned_unread',
+    headline: 'Owned (print) · Unread',
+    work: { id: 'w_messiah', title: 'Dune Messiah', owned: true, owned_formats: ['hardcover'], user_status: 'none' },
+    series_context: { series_id: 's1', name: 'Dune', position: 2, owned_volumes: 2, fills_gap: false }
+  };
+  const merged = reconcileCandidateList(refreshed, outcome.result.candidates, 1, outcome.result.candidate);
+  assert.equal(merged.candidates.length, 3);
+  assert.equal(merged.candidates[1].series_context.fills_gap, false);
+  assert.equal(merged.candidates[2].verdict, 'not_in_library');
+});
+
+test('audio/ebook-only action gating, manual copy writes, partial failure, and cachedOnly guards', async () => {
+  const audioWork = {
+    query: 'Dune',
+    verdict: 'owned_unread',
+    headline: 'Owned (audiobook only) · Unread',
+    series_context: { series_id: 's1', name: 'Dune', position: 1, owned_volumes: 2, fills_gap: false },
+    work: {
+      id: 'w_abs',
+      title: 'Dune',
+      owned: true,
+      owned_copies: 1,
+      owned_formats: ['audiobook'],
+      audiobookshelf_url: 'https://abs.example/item/1',
+      copies: [{ id: 'c_abs', format: 'audiobook', quantity: 1, source: 'audiobookshelf', audiobookshelf_url: 'https://abs.example/item/1' }],
+      user_status: 'none',
+      user_book: { status: 'none' }
+    }
+  };
+  const ebookWork = { ...audioWork, work: { ...audioWork.work, owned_formats: ['ebook'] } };
+  const bothDigital = { ...audioWork, work: { ...audioWork.work, owned_formats: ['audiobook', 'ebook'] } };
+  const mixedWork = { ...audioWork, work: { ...audioWork.work, owned_formats: ['audiobook', 'paperback'] } };
+  const printWork = { ...audioWork, work: { ...audioWork.work, owned_formats: ['hardcover'] } };
+  const unknownWork = { ...audioWork, work: { ...audioWork.work, owned_formats: [] } };
+
+  assert.equal(canAddToLibraryForResult(audioWork), true);
+  assert.equal(canAddToLibraryForResult(ebookWork), true);
+  assert.equal(canAddToLibraryForResult(bothDigital), true);
+  assert.equal(canAddToLibraryForResult(mixedWork), false);
+  assert.equal(canAddToLibraryForResult(printWork), false);
+  assert.equal(canAddToLibraryForResult(unknownWork), false);
+
+  // TBR stays hidden for already-owned digital-only works, and cachedOnly disables all writes
+  assert.equal(canAddToTBRForResult(audioWork), false);
+  assert.equal(planAddToTBR(audioWork), null);
+  assert.equal(canAddToLibraryForResult(audioWork, { cachedOnly: true }), false);
+  assert.equal(canAddToTBRForResult({ query: 'New', candidate: { title: 'New' } }, { cachedOnly: true }), false);
+
+  // Unchecked Read -> POST manual copy only, leaving managed copy and user_status untouched
+  const copyOnly = planAddToLibrary(audioWork, { format: 'hardcover', markRead: false });
+  assert.equal(copyOnly.kind, 'add_copy');
+  assert.equal(copyOnly.toast, 'Physical copy added');
+  assert.deepEqual(copyOnly.requests, [
+    { method: 'POST', path: '/api/v1/works/w_abs/copies', body: { format: 'hardcover', quantity: 1 } }
+  ]);
+
+  // Checked Read -> POST manual copy + PUT user-state read; partial failure reconciles copy and blocks duplicate adds
+  const copyAndRead = planAddToLibrary(audioWork, { format: 'paperback', markRead: true });
+  assert.equal(copyAndRead.requests.length, 2);
+  const partial = await executeWriteRequests(copyAndRead, {
+    result: audioWork,
+    callApi: async (req) => {
+      if (req.method === 'POST') return { id: 'c_pb', work_id: 'w_abs', format: 'paperback', quantity: 1, source: 'manual' };
+      throw new Error('timeout');
+    }
+  });
+  assert.equal(partial.ok, false);
+  assert.equal(partial.copySaved, true);
+  assert.equal(partial.toast, '');
+  assert.match(partial.error, /Copy was saved/i);
+  assert.deepEqual(partial.result.work.owned_formats, ['audiobook', 'paperback']);
+  assert.equal(partial.result.work.copies.length, 2);
+  assert.equal(partial.result.work.copies[0].source, 'audiobookshelf');
+  assert.equal(partial.result.work.audiobookshelf_url, 'https://abs.example/item/1');
+  assert.equal(partial.result.work.user_status, 'none');
+  assert.equal(canAddToLibraryForResult(partial.result), false);
+  assert.equal(planAddToLibrary(partial.result, { format: 'paperback', markRead: false }), null);
 });
