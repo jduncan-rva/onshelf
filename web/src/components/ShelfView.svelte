@@ -1,14 +1,17 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import Skeleton from './Skeleton.svelte';
   import BookCover from './BookCover.svelte';
   import AudiobookIndicator from './AudiobookIndicator.svelte';
   import UpNextQueue from './UpNextQueue.svelte';
   import { api } from '../lib/api';
+  import { confirmer } from '../lib/feedback.mjs';
   import { formatRating, statusLabel } from '../lib/format.mjs';
+  import { scrollFadeState } from '../lib/series.mjs';
   import {
     SEARCH_DEBOUNCE_MS,
     SHELF_PAGE_SIZE,
+    buildShelfFilterState,
     buildTagSelectorState,
     buildWorksUrl,
     createDebouncer,
@@ -65,7 +68,10 @@
   let loadMoreError = $state('');
 
   let searchDraft = $state('');
-  let mobileFiltersOpen = $state(false);
+  let filtersOpen = $state(false);
+  let filtersContainerEl = $state<HTMLDivElement | null>(null);
+  let filtersTriggerEl = $state<HTMLButtonElement | null>(null);
+  let filtersPanelEl = $state<HTMLDivElement | null>(null);
   let genres = $state<GenreCount[]>([]);
   let genreError = $state('');
   let authors = $state<AuthorListItem[]>([]);
@@ -94,18 +100,27 @@
   let queueMode = $derived(canReorderUpNext({ filter, format, query: q, authorId, genre, tag, seriesId }));
   let queueFiltered = $derived(filter === 'up_next' && !queueMode);
   let hasActiveFilters = $derived(hasActiveShelfFilters({ q, filter, format, genre, author: authorId, tag, series: seriesId }));
-  let hasChipFilters = $derived(Boolean(q || genre || authorId || tag || seriesId));
-  let activeChipCount = $derived(
-    (q ? 1 : 0) + (genre ? 1 : 0) + (authorId ? 1 : 0) + (tag ? 1 : 0) + (seriesId ? 1 : 0) + (filter !== 'all' ? 1 : 0) + (format !== 'all' ? 1 : 0)
-  );
-  let secondaryActiveCount = $derived(
-    (genre ? 1 : 0) + (tag ? 1 : 0) + (filter !== 'up_next' && Boolean(sort) ? 1 : 0)
-  );
   let activeAuthorName = $derived(resolveAuthorName(authors, authorId));
   let authorChipLabel = $derived(
     activeAuthorName || (authorsLoading ? 'Loading…' : 'Selected author')
   );
   let tagView = $derived(buildTagSelectorState({ ...tagState, activeTag: tag }));
+  let filterState = $derived(
+    buildShelfFilterState({
+      q,
+      filter,
+      format,
+      sort,
+      genre,
+      authorId,
+      authorLabel: authorChipLabel,
+      seriesId,
+      seriesLabel: seriesName || seriesId,
+      tag,
+      tagLabel: tagView.activeChipLabel,
+      tagUnavailable: tagView.activeUnavailable
+    })
+  );
   let countLabel = $derived(formatShelfCount(works.length, total, { queueMode, loading, error: loadError }));
   let canLoadMore = $derived(!queueMode && !loading && !loadError && hasMoreWorks(works.length, total));
   let remainingCount = $derived(Math.max(0, total - works.length));
@@ -166,22 +181,89 @@
     }
   }
 
-  function clearTag() {
-    if (tag !== '') {
-      updateFilters({ tag: '' }, 'push');
+  function dismissChip(chip: (typeof filterState.chips)[number]) {
+    if (chip.key === 'q') {
+      clearSearch();
+      return;
     }
+    updateFilters(chip.clearPatch as Partial<ShelfFilters>, chip.mode as 'push' | 'replace');
+  }
+
+  function resetSecondaryFilters() {
+    updateFilters(
+      filter === 'up_next'
+        ? { format: 'all', genre: '', tag: '' }
+        : { format: 'all', genre: '', tag: '', sort: '' },
+      'push'
+    );
   }
 
   function clearAllFilters() {
     searchDebouncer.cancel();
     searchDraft = '';
-    commitFilters({ q: '', filter: 'all', format: 'all', genre: '', author: '', tag: '', series: '' }, 'push');
+    commitFilters(filterState.resetPatch as ShelfFilters, 'push');
   }
 
   function clearQueueFilters() {
     searchDebouncer.cancel();
     searchDraft = '';
     commitFilters({ q: '', filter: 'up_next', format: 'all', genre: '', author: '', tag: '', series: '' }, 'push');
+  }
+
+  async function toggleFilters(e: MouseEvent) {
+    filtersOpen = !filtersOpen;
+    if (filtersOpen) {
+      await tick();
+      if (e.detail === 0) {
+        filtersPanelEl?.querySelector<HTMLElement>('[data-filters-first]')?.focus();
+      } else {
+        filtersPanelEl?.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  function closeFilters(restoreFocus = false) {
+    if (!filtersOpen) return;
+    filtersOpen = false;
+    if (restoreFocus) {
+      filtersTriggerEl?.focus();
+    }
+  }
+
+  function onFiltersFocusOut(e: FocusEvent) {
+    if (filtersOpen && filtersContainerEl && e.relatedTarget instanceof Node && !filtersContainerEl.contains(e.relatedTarget)) {
+      closeFilters(false);
+    }
+  }
+
+  function onWindowKeydownCapture(e: KeyboardEvent) {
+    if (e.key === 'Escape' && filtersOpen && !e.defaultPrevented && !confirmer.current()) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeFilters(true);
+    }
+  }
+
+  function onWindowPointerDown(e: PointerEvent) {
+    if (filtersOpen && filtersContainerEl && !filtersContainerEl.contains(e.target as Node)) {
+      closeFilters(false);
+    }
+  }
+
+  function statusFades(node: HTMLElement) {
+    const update = () => {
+      const state = scrollFadeState(node);
+      node.parentElement?.classList.toggle('fade-left', state.left);
+      node.parentElement?.classList.toggle('fade-right', state.right);
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    node.addEventListener('scroll', update, { passive: true });
+    update();
+    return () => {
+      observer.disconnect();
+      node.removeEventListener('scroll', update);
+    };
   }
 
   function loadWorks(offset: number) {
@@ -295,7 +377,7 @@
 
   // Cancel pending live search drafts and sync inputs whenever the route changes (including back/forward).
   $effect(() => {
-    const routeKey = JSON.stringify([q, filter, format, sort, genre, authorId, tag]);
+    const routeKey = JSON.stringify([q, filter, format, sort, genre, authorId, tag, seriesId]);
     if (routeKey !== prevRouteKey) {
       const isFirst = prevRouteKey === '';
       prevRouteKey = routeKey;
@@ -375,7 +457,9 @@
   ];
 </script>
 
-<div class="space-y-6">
+<svelte:window onkeydowncapture={onWindowKeydownCapture} onpointerdown={onWindowPointerDown} />
+
+<div class="space-y-4">
   <header class="page-header">
     <div>
       <h1 class="page-title">
@@ -384,16 +468,15 @@
       <p class="page-subtitle tabular-nums" aria-live="polite">
         <span class={loading || loadError ? '' : 'font-mono-meta'}>{countLabel}</span>
       </p>
-      {#if seriesId}<button type="button" class="btn-quiet" onclick={() => updateFilters({ series: '' })}>Series: {seriesName || seriesId} ×</button>{/if}
     </div>
   </header>
 
-  <!-- Sticky translucent filter toolbar -->
+  <!-- Compact sticky editorial browsing toolbar -->
   <section
     aria-label="Shelf filters"
-    class="shelf-toolbar sticky -mx-5 border-b px-5 py-3 sm:-mx-8 sm:px-8"
+    class="shelf-toolbar sticky -mx-5 border-b px-5 pt-2 pb-1 sm:-mx-8 sm:px-8"
   >
-    <div class="space-y-2.5">
+    <div class="space-y-1.5">
       {#if genreError}
         <div role="alert" class="alert alert-error">
           <span>Could not load genres: {genreError}</span>
@@ -413,187 +496,247 @@
         </div>
       {/if}
 
-      <div class="flex flex-col gap-2.5 md:flex-row md:items-end">
-        <!-- Search + mobile Filters toggle -->
-        <div class="flex min-w-0 flex-1 items-end gap-2">
-          <form onsubmit={submitSearch} class="min-w-0 flex-1">
-            <label for="shelf-search" class="field-label mb-1">
-              Search
-            </label>
-            <div class="relative flex items-center">
-              <svg class="pointer-events-none absolute left-3 h-4 w-4" style="color: var(--ink-faint);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" d="m21 21-4.35-4.35m0 0A7.5 7.5 0 1 0 6.05 6.05a7.5 7.5 0 0 0 10.6 10.6Z" />
-              </svg>
-              <input
-                id="shelf-search"
-                name="q"
-                type="search"
-                bind:value={searchDraft}
-                oninput={onSearchInput}
-                placeholder="Title, author, series, ISBN…"
-                class="input-field search-input min-h-11 w-full py-2 pl-9 text-sm {searchDraft ? 'pr-11' : 'pr-3'}"
-              />
-              {#if searchDraft}
-                <button
-                  type="button"
-                  onclick={clearSearch}
-                  aria-label="Clear search"
-                  class="absolute right-0 flex h-11 w-11 items-center justify-center rounded-r-[10px]"
-                  style="color: var(--ink-muted);"
-                >
-                  <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M6 18 18 6M6 6l12 12" />
-                  </svg>
-                </button>
-              {/if}
-            </div>
-          </form>
+      <!-- Row 1: Inline labeled search + progressive Filters disclosure (all widths) -->
+      <div class="flex items-center gap-2 sm:gap-2.5">
+        <form onsubmit={submitSearch} class="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
+          <label for="shelf-search" class="field-label shrink-0">
+            Search
+          </label>
+          <div class="relative flex min-w-0 flex-1 items-center">
+            <svg class="pointer-events-none absolute left-3 h-4 w-4" style="color: var(--ink-faint);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="m21 21-4.35-4.35m0 0A7.5 7.5 0 1 0 6.05 6.05a7.5 7.5 0 0 0 10.6 10.6Z" />
+            </svg>
+            <input
+              id="shelf-search"
+              name="q"
+              type="search"
+              bind:value={searchDraft}
+              oninput={onSearchInput}
+              placeholder="Title, author, series, ISBN…"
+              class="input-field search-input w-full pl-9 text-sm {searchDraft ? 'pr-11' : 'pr-3 sm:pr-9'}"
+            />
+            {#if searchDraft}
+              <button
+                type="button"
+                onclick={clearSearch}
+                aria-label="Clear search"
+                class="touch-target absolute right-0 flex h-full w-9 items-center justify-center rounded-r-[10px]"
+                style="color: var(--ink-muted);"
+              >
+                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M6 18 18 6M6 6l12 12" />
+                </svg>
+              </button>
+            {:else}
+              <kbd
+                aria-hidden="true"
+                class="font-mono-meta pointer-events-none absolute right-2.5 hidden rounded border px-1.5 py-0.5 text-[10px] leading-none sm:inline-flex"
+                style="border-color: var(--border); background-color: var(--bg); color: var(--ink-faint);"
+              >/</kbd>
+            {/if}
+          </div>
+        </form>
 
+        <div
+          bind:this={filtersContainerEl}
+          onfocusout={onFiltersFocusOut}
+          class="relative shrink-0"
+        >
           <button
+            bind:this={filtersTriggerEl}
             type="button"
-            onclick={() => { mobileFiltersOpen = !mobileFiltersOpen; }}
-            aria-expanded={mobileFiltersOpen}
-            aria-controls="shelf-secondary-filters"
-            class="btn-secondary flex min-h-11 shrink-0 items-center gap-1.5 md:hidden"
+            onclick={toggleFilters}
+            aria-expanded={filtersOpen}
+            aria-controls="shelf-filters-panel"
+            aria-haspopup="dialog"
+            class="btn-secondary shrink-0 px-2.5 sm:px-3.5"
           >
-            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M10.5 6h9.75M10.5 6a1.5 1.5 0 1 1-3 0m3 0a1.5 1.5 0 1 0-3 0M3.75 6H7.5m3 12h9.75m-9.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-3.75 0H7.5m9-6h3.75m-3.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-9.75 0h9.75" />
             </svg>
             <span>Filters</span>
-            {#if secondaryActiveCount > 0}
-              <span class="font-mono-meta rounded-full px-1.5 py-0.5 text-[10px]" style="background-color: var(--pine-soft); color: var(--pine-ink);">
-                {secondaryActiveCount}
+            {#if filterState.secondaryActiveCount > 0}
+              <span
+                class="font-mono-meta rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums"
+                style="background-color: var(--pine-soft); color: var(--pine-ink);"
+              >
+                {filterState.secondaryActiveCount}<span class="sr-only"> active</span>
               </span>
             {/if}
           </button>
-        </div>
 
-        <!-- Secondary controls: Genre, Tag, Sort -->
-        <div
-          id="shelf-secondary-filters"
-          class="{mobileFiltersOpen ? 'grid grid-cols-1 gap-2.5 sm:grid-cols-2' : 'hidden'} md:flex md:flex-wrap md:items-end md:gap-2"
-        >
-          {#if genres.length > 0 || genre}
-            <div class="min-w-[140px]">
-              <label for="shelf-genre" class="field-label mb-1">
-                Genre
-              </label>
-              <select
-                id="shelf-genre"
-                name="genre"
-                value={genre}
-                onchange={(e) => updateFilters({ genre: e.currentTarget.value }, 'push')}
-                class="input-field min-h-11 w-full"
-              >
-                <option value="">All genres</option>
-                {#if genre && !genres.some((g) => g.label === genre)}
-                  <option value={genre}>{genre}</option>
-                {/if}
-                {#each genres as g (g.label)}
-                  <option value={g.label}>{g.label} ({g.count})</option>
-                {/each}
-              </select>
-            </div>
-          {/if}
-
-          <div class="min-w-[160px] md:w-48">
-            <div class="mb-1 flex items-baseline justify-between gap-2">
-              <label for="shelf-tag" class="field-label">
-                Tag
-              </label>
-              {#if tagView.statusMessage}
-                <span
-                  id="shelf-tag-status"
-                  class="truncate text-[11px]"
-                  style={tagView.status === 'error' ? 'color: var(--danger);' : 'color: var(--ink-muted);'}
-                  aria-live="polite"
-                >
-                  {tagView.statusMessage}
-                </span>
-              {/if}
-            </div>
-            <select
-              id="shelf-tag"
-              name="tag"
-              value={tagView.selectValue}
-              aria-describedby={tagView.statusMessage ? 'shelf-tag-status' : undefined}
-              onchange={(e) => {
-                const nextTag = e.currentTarget.value;
-                if (nextTag !== tag) {
-                  updateFilters({ tag: nextTag }, 'push');
-                }
-              }}
-              class="input-field min-h-11 w-full"
+          {#if filtersOpen}
+            <div
+              bind:this={filtersPanelEl}
+              id="shelf-filters-panel"
+              role="dialog"
+              aria-label="Filters and sort"
+              tabindex="-1"
+              class="elevated absolute right-0 top-[calc(100%+0.5rem)] z-30 max-h-[calc(100dvh-var(--mobile-header-h)-5rem)] w-[min(21rem,calc(100vw-2.5rem))] overflow-y-auto rounded-xl p-4 focus:outline-none"
             >
-              <option value={tagView.clearOption.value}>{tagView.clearOption.text}</option>
-              {#if tagView.unavailableOption}
-                <option value={tagView.unavailableOption.value} disabled>
-                  {tagView.unavailableOption.text}
-                </option>
-              {/if}
-              {#each tagView.options as opt (opt.value)}
-                <option value={opt.value}>{opt.text}</option>
-              {/each}
-            </select>
-          </div>
+              <div class="mb-3 flex items-center justify-between gap-2 border-b pb-2" style="border-color: var(--border);">
+                <h2 class="subsection-heading">Filters &amp; sort</h2>
+                <div class="flex items-center gap-1">
+                  {#if filterState.secondaryActiveCount > 0}
+                    <button
+                      type="button"
+                      onclick={resetSecondaryFilters}
+                      class="btn-quiet px-2 py-1 text-xs"
+                    >
+                      Reset
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    onclick={() => closeFilters(true)}
+                    aria-label="Close filters"
+                    class="btn-quiet h-8 w-8 p-0"
+                  >
+                    <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M6 18 18 6M6 6l12 12" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
 
-          {#if filter !== 'up_next'}
-            <div class="min-w-[155px]">
-              <label for="shelf-sort" class="field-label mb-1">
-                Sort
-              </label>
-              <select
-                id="shelf-sort"
-                name="sort"
-                value={sort}
-                onchange={(e) => updateFilters({ sort: e.currentTarget.value as ShelfSort }, 'push')}
-                class="input-field min-h-11 w-full"
-              >
-                <option value="">{defaultSortLabel(q)}</option>
-                {#if q || sort === 'updated'}
-                  <option value="updated">Recently updated</option>
+              <div class="space-y-3.5">
+                <!-- Format -->
+                <div>
+                  <span id="shelf-format-label" class="field-label mb-1.5">Format</span>
+                  <div
+                    role="group"
+                    aria-labelledby="shelf-format-label"
+                    class="segmented flex w-full"
+                  >
+                    {#each formatOptions as opt, idx (opt.value)}
+                      <button
+                        type="button"
+                        data-filters-first={idx === 0 ? '' : undefined}
+                        onclick={() => updateFilters({ format: opt.value }, 'push')}
+                        aria-pressed={format === opt.value}
+                        class="segment-btn flex-1"
+                      >
+                        {opt.label}
+                      </button>
+                    {/each}
+                  </div>
+                </div>
+
+                <!-- Genre -->
+                {#if genres.length > 0 || genre}
+                  <div>
+                    <label for="shelf-genre" class="field-label mb-1">
+                      Genre
+                    </label>
+                    <select
+                      id="shelf-genre"
+                      name="genre"
+                      value={genre}
+                      onchange={(e) => updateFilters({ genre: e.currentTarget.value }, 'push')}
+                      class="input-field w-full"
+                    >
+                      <option value="">All genres</option>
+                      {#if genre && !genres.some((g) => g.label === genre)}
+                        <option value={genre}>{genre}</option>
+                      {/if}
+                      {#each genres as g (g.label)}
+                        <option value={g.label}>{g.label} ({g.count})</option>
+                      {/each}
+                    </select>
+                  </div>
                 {/if}
-                <option value="added">Date added</option>
-                <option value="title">Title (A–Z)</option>
-                <option value="author">Author (A–Z)</option>
-                <option value="rating">Highest rated</option>
-                <option value="finished">Recently finished</option>
-              </select>
+
+                <!-- Personal tag -->
+                <div>
+                  <div class="mb-1 flex items-baseline justify-between gap-2">
+                    <label for="shelf-tag" class="field-label">
+                      Tag
+                    </label>
+                    {#if tagView.statusMessage}
+                      <span
+                        id="shelf-tag-status"
+                        class="truncate text-[11px]"
+                        style={tagView.status === 'error' ? 'color: var(--danger);' : 'color: var(--ink-muted);'}
+                        aria-live="polite"
+                      >
+                        {tagView.statusMessage}
+                      </span>
+                    {/if}
+                  </div>
+                  <select
+                    id="shelf-tag"
+                    name="tag"
+                    value={tagView.selectValue}
+                    aria-describedby={tagView.statusMessage ? 'shelf-tag-status' : undefined}
+                    onchange={(e) => {
+                      const nextTag = e.currentTarget.value;
+                      if (nextTag !== tag) {
+                        updateFilters({ tag: nextTag }, 'push');
+                      }
+                    }}
+                    class="input-field w-full"
+                  >
+                    <option value={tagView.clearOption.value}>{tagView.clearOption.text}</option>
+                    {#if tagView.unavailableOption}
+                      <option value={tagView.unavailableOption.value} disabled>
+                        {tagView.unavailableOption.text}
+                      </option>
+                    {/if}
+                    {#each tagView.options as opt (opt.value)}
+                      <option value={opt.value}>{opt.text}</option>
+                    {/each}
+                  </select>
+                </div>
+
+                <!-- Sort -->
+                {#if filter !== 'up_next'}
+                  <div>
+                    <label for="shelf-sort" class="field-label mb-1">
+                      Sort
+                    </label>
+                    <select
+                      id="shelf-sort"
+                      name="sort"
+                      value={sort}
+                      onchange={(e) => updateFilters({ sort: e.currentTarget.value as ShelfSort }, 'push')}
+                      class="input-field w-full"
+                    >
+                      <option value="">{defaultSortLabel(q)}</option>
+                      {#if q || sort === 'updated'}
+                        <option value="updated">Recently updated</option>
+                      {/if}
+                      <option value="added">Date added</option>
+                      <option value="title">Title (A–Z)</option>
+                      <option value="author">Author (A–Z)</option>
+                      <option value="rating">Highest rated</option>
+                      <option value="finished">Recently finished</option>
+                    </select>
+                  </div>
+                {:else}
+                  <p class="text-xs" style="color: var(--ink-muted);">
+                    Queue order applies while viewing Up Next.
+                  </p>
+                {/if}
+              </div>
             </div>
           {/if}
         </div>
       </div>
 
-      <!-- Status and format filter pills -->
-      <div class="flex flex-wrap items-center justify-between gap-2">
+      <!-- Row 2: Single non-wrapping horizontally scrollable hairline status strip -->
+      <div class="shelf-status-wrap">
         <div
           role="group"
           aria-label="Reading and ownership status"
-          class="segmented max-w-full overflow-x-auto p-1.5 md:flex-wrap md:overflow-visible"
+          class="shelf-status-strip"
+          {@attach statusFades}
         >
           {#each filterOptions as opt (opt.value)}
             <button
               type="button"
               onclick={() => updateFilters({ filter: opt.value }, 'push')}
               aria-pressed={filter === opt.value}
-              class="segment-btn shrink-0"
-            >
-              {opt.label}
-            </button>
-          {/each}
-        </div>
-
-        <div
-          role="group"
-          aria-label="Owned copy format"
-          class="segmented shrink-0"
-        >
-          {#each formatOptions as opt (opt.value)}
-            <button
-              type="button"
-              onclick={() => updateFilters({ format: opt.value }, 'push')}
-              aria-pressed={format === opt.value}
-              class="segment-btn shrink-0"
+              class="shelf-status-tab"
             >
               {opt.label}
             </button>
@@ -601,66 +744,27 @@
         </div>
       </div>
 
-      <!-- Active named filter chips -->
-      {#if hasChipFilters}
-        <div class="flex flex-wrap items-center gap-1.5 pt-0.5" aria-label="Active filters">
-          {#if q}
+      <!-- Row 3: Consistent quiet dismissible active filter chips -->
+      {#if filterState.hasChips}
+        <div class="flex flex-wrap items-center gap-1.5 pb-1.5" aria-label="Active filters">
+          {#each filterState.chips as chip (chip.key)}
             <button
               type="button"
-              onclick={clearSearch}
-              class="touch-target inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium"
-              style="border-color: var(--border-strong); color: var(--ink-body);"
-              aria-label={`Clear search filter ${q}`}
-            >
-              <span>Search: “{q}”</span>
-              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M6 6l12 12" /></svg>
-            </button>
-          {/if}
-          {#if authorId}
-            <button
-              type="button"
-              onclick={() => updateFilters({ author: '' }, 'push')}
-              class="touch-target inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium"
-              style="border-color: var(--border-strong); color: var(--ink-body);"
-              aria-label={`Clear author filter ${authorChipLabel}`}
-            >
-              <span>Author: <span class="font-serif-editorial">{authorChipLabel}</span></span>
-              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M6 6l12 12" /></svg>
-            </button>
-          {/if}
-          {#if genre}
-            <button
-              type="button"
-              onclick={() => updateFilters({ genre: '' }, 'push')}
-              class="touch-target inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium"
-              style="border-color: var(--border-strong); color: var(--ink-body);"
-              aria-label={`Clear genre filter ${genre}`}
-            >
-              <span>Genre: {genre}</span>
-              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M6 6l12 12" /></svg>
-            </button>
-          {/if}
-          {#if tag}
-            <button
-              type="button"
-              onclick={clearTag}
-              class="touch-target inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium"
-              style="border-color: var(--border-strong); color: var(--ink-body);"
-              aria-label={tagView.activeUnavailable
-                ? `Clear unavailable tag filter ${tagView.activeChipLabel}`
-                : `Clear tag filter ${tagView.activeChipLabel}`}
+              onclick={() => dismissChip(chip)}
+              class="filter-chip"
+              aria-label={chip.ariaLabel}
             >
               <span>
-                Tag: {tagView.activeChipLabel}{#if tagView.activeUnavailable} <span style="color: var(--ink-muted);">(unavailable)</span>{/if}
+                {chip.label}: <span class={chip.serif ? 'font-serif-editorial' : ''}>{chip.value}</span>{#if chip.unavailable} <span style="color: var(--ink-muted);">(unavailable)</span>{/if}
               </span>
-              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M6 6l12 12" /></svg>
+              <svg class="h-3.5 w-3.5 shrink-0" style="color: var(--ink-muted);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M6 6l12 12" /></svg>
             </button>
-          {/if}
-          {#if activeChipCount > 1}
+          {/each}
+          {#if filterState.showClearAll}
             <button
               type="button"
               onclick={clearAllFilters}
-              class="btn-quiet min-h-11"
+              class="btn-quiet px-2 py-1 text-xs"
             >
               Clear all
             </button>
@@ -672,8 +776,8 @@
 
   {#if queueFiltered}
     <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-3 text-xs" style="border-color: var(--border); color: var(--ink-muted);">
-      <p>Showing a read-only filtered Up Next view. Clear the search, format, author, genre, or tag filter to reorder your full queue.</p>
-      <button type="button" onclick={clearQueueFilters} class="btn-quiet min-h-11">
+      <p>Showing a read-only filtered Up Next view. Clear the search, format, author, series, genre, or tag filter to reorder your full queue.</p>
+      <button type="button" onclick={clearQueueFilters} class="btn-quiet">
         Clear filters to reorder
       </button>
     </div>
@@ -730,7 +834,7 @@
   {:else if works.length === 0 && hasActiveFilters}
     <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong);">
       <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">No books match these filters</p>
-      <p class="mt-1 text-sm" style="color: var(--ink-muted);">Try adjusting or clearing your search, status, format, genre, author, or tag filters.</p>
+      <p class="mt-1 text-sm" style="color: var(--ink-muted);">Try adjusting or clearing your search, status, format, genre, author, series, or tag filters.</p>
       <button type="button" onclick={clearAllFilters} class="btn-secondary touch-target mt-4 min-h-11">
         Clear all filters
       </button>

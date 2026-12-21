@@ -190,7 +190,7 @@ test('focus-visible, coarse-pointer 44px targets, and reduced-motion rules are i
 
   const coarseBlock = componentBlocks.find((b) => b.prelude === '@media (pointer: coarse)' && b.body !== null);
   assert.ok(coarseBlock, 'missing @media (pointer: coarse)');
-  for (const sel of ['.touch-target', '.btn-primary', '.btn-secondary', '.btn-quiet', '.btn-destructive', '.segment-btn', '.input-field']) {
+  for (const sel of ['.touch-target', '.btn-primary', '.btn-secondary', '.btn-quiet', '.btn-destructive', '.segment-btn', '.shelf-status-tab', '.filter-chip', '.input-field']) {
     assert.ok(coarseBlock.body.includes(sel), `coarse-pointer block must include ${sel}`);
   }
   assert.match(coarseBlock.body, /min-height\s*:\s*2\.75rem/);
@@ -288,4 +288,69 @@ test('GoalsPanel adopts shared headings, field labels, inputs, alerts, and actio
   assert.match(goals, /class="btn-quiet">Cancel<\/button>/);
   assert.match(goals, /class="btn-quiet\b[^"]*">Edit<\/button>/);
   assert.match(goals, /class="btn-quiet\b[^"]*">Set a reading goal<\/button>/);
+});
+
+test('Shelf toolbar CSS stays non-wrapping hairline tabs and quiet chips with semantic tokens', () => {
+  const stripBody = componentBlocks[findRuleIndex(componentBlocks, '.shelf-status-strip')].body;
+  assert.match(stripBody, /flex-wrap\s*:\s*nowrap/);
+  assert.match(stripBody, /overflow-x\s*:\s*auto/);
+
+  const tabBody = componentBlocks[findRuleIndex(componentBlocks, '.shelf-status-tab')].body;
+  assert.match(tabBody, /flex-shrink\s*:\s*0/);
+  assert.match(tabBody, /white-space\s*:\s*nowrap/);
+  assert.match(tabBody, /border-bottom\s*:\s*2px solid transparent/);
+
+  const activeTabBody = componentBlocks[findRuleIndex(componentBlocks, '.shelf-status-tab[aria-pressed="true"]')].body;
+  assert.match(activeTabBody, /border-bottom-color\s*:\s*var\(--pine\)/);
+  assert.match(activeTabBody, /color\s*:\s*var\(--pine-ink\)/);
+
+  const chipBody = componentBlocks[findRuleIndex(componentBlocks, '.filter-chip')].body;
+  assert.match(chipBody, /border\s*:\s*1px solid var\(--border\)/);
+  assert.doesNotMatch(chipBody, /--border-strong/);
+  assert.match(chipBody, /background-color\s*:\s*var\(--panel\)/);
+});
+
+test('ShelfView uses compact editorial toolbar, progressive disclosure, unified chips, and Escape focus restore', () => {
+  const shelf = readSrc('components/ShelfView.svelte');
+
+  // Header shows only title and count (no stray unstyled Series button or action menu).
+  const headerMatch = shelf.match(/<header\s+class="page-header">([\s\S]*?)<\/header>/);
+  assert.ok(headerMatch, 'ShelfView must render .page-header');
+  assert.doesNotMatch(headerMatch[1], /<button\b/);
+
+  // Explicit visible Search label paired with #shelf-search.
+  assert.match(shelf, /<label\s+for="shelf-search"\s+class="field-label\b[^"]*">[\s\S]*?Search[\s\S]*?<\/label>/);
+  assert.match(shelf, /id="shelf-search"/);
+
+  // Filters disclosure button and overlay panel exist on all widths (no md:hidden split).
+  assert.match(shelf, /aria-expanded=\{filtersOpen\}/);
+  assert.match(shelf, /aria-controls="shelf-filters-panel"/);
+  assert.match(shelf, /aria-haspopup="dialog"/);
+  assert.doesNotMatch(shelf, /aria-controls="shelf-secondary-filters"/);
+  assert.match(shelf, /id="shelf-filters-panel"[\s\S]*?role="dialog"/);
+
+  // Escape handler restores focus to trigger while respecting confirmer.
+  assert.match(shelf, /e\.key === 'Escape' && filtersOpen && !e\.defaultPrevented && !confirmer\.current\(\)/);
+  assert.match(shelf, /closeFilters\(true\)/);
+  assert.match(shelf, /filtersTriggerEl\?\.focus\(\)/);
+
+  // Status strip uses hairline tabs, not framed segmented pills.
+  assert.match(shelf, /class="shelf-status-strip"/);
+  assert.match(shelf, /class="shelf-status-tab"/);
+
+  // Format, Genre, Tag (no-store), and Sort live inside the disclosure panel.
+  const panelStart = shelf.indexOf('id="shelf-filters-panel"');
+  const stripStart = shelf.indexOf('class="shelf-status-strip"');
+  assert.ok(panelStart !== -1 && stripStart !== -1 && panelStart < stripStart);
+  const panelSrc = shelf.slice(panelStart, stripStart);
+  for (const id of ['shelf-format-label', 'shelf-genre', 'shelf-tag', 'shelf-sort']) {
+    assert.ok(panelSrc.includes(id), `expected ${id} inside Filters disclosure panel`);
+  }
+  assert.match(shelf, /cache:\s*'no-store'/);
+
+  // Unified chip rendering uses .filter-chip from buildShelfFilterState and includes seriesId in routeKey.
+  assert.match(shelf, /buildShelfFilterState\(/);
+  assert.match(shelf, /class="filter-chip"/);
+  assert.match(shelf, /const routeKey = JSON\.stringify\(\[q, filter, format, sort, genre, authorId, tag, seriesId\]\)/);
+  assert.match(shelf, /commitFilters\(filterState\.resetPatch/);
 });

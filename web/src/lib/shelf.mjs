@@ -3,6 +3,7 @@
  * Shared by ShelfView.svelte and node:test unit tests.
  */
 import { runLatest } from './stats.mjs';
+import { DEFAULT_SHELF_FILTERS } from './route.mjs';
 
 export const SHELF_PAGE_SIZE = 60;
 export const MAX_SHELF_PAGE_SIZE = 500;
@@ -384,6 +385,147 @@ const SORT_LABELS = {
   finished: 'Recently finished',
   up_next: 'Queue order'
 };
+
+/**
+ * Derive unified active-chip descriptors, Filters disclosure badge count, total active count,
+ * and clean reset patch for Shelf's toolbar.
+ * Queue order always overrides sort in Up Next, so explicit sort is neither counted nor chipped there.
+ */
+export function buildShelfFilterState({
+  q = '',
+  filter = 'all',
+  format = 'all',
+  sort = '',
+  genre = '',
+  authorId = '',
+  authorLabel = '',
+  seriesId = '',
+  seriesLabel = '',
+  tag = '',
+  tagLabel = '',
+  tagUnavailable = false
+} = {}) {
+  const safeFilter = String(filter ?? 'all').trim() || 'all';
+  const rawFormat = String(format ?? 'all').trim().toLowerCase();
+  const safeFormat = rawFormat === 'physical' || rawFormat === 'audiobook' ? rawFormat : 'all';
+  const safeQ = String(q ?? '').trim();
+  const safeGenre = String(genre ?? '').trim();
+  const safeAuthorId = String(authorId ?? '').trim();
+  const safeSeriesId = String(seriesId ?? '').trim();
+  const safeTag = String(tag ?? '').trim();
+  const safeSort = safeFilter === 'up_next' ? '' : String(sort ?? '').trim();
+
+  const chips = [];
+  if (safeQ) {
+    chips.push({
+      key: 'q',
+      label: 'Search',
+      value: `“${safeQ}”`,
+      ariaLabel: `Clear search filter ${safeQ}`,
+      clearPatch: { q: '' },
+      mode: 'replace',
+      serif: false,
+      unavailable: false
+    });
+  }
+  if (safeAuthorId) {
+    const value = String(authorLabel ?? '').trim() || safeAuthorId;
+    chips.push({
+      key: 'author',
+      label: 'Author',
+      value,
+      ariaLabel: `Clear author filter ${value}`,
+      clearPatch: { author: '' },
+      mode: 'push',
+      serif: true,
+      unavailable: false
+    });
+  }
+  if (safeSeriesId) {
+    const value = String(seriesLabel ?? '').trim() || safeSeriesId;
+    chips.push({
+      key: 'series',
+      label: 'Series',
+      value,
+      ariaLabel: `Clear series filter ${value}`,
+      clearPatch: { series: '' },
+      mode: 'push',
+      serif: true,
+      unavailable: false
+    });
+  }
+  if (safeFormat !== 'all') {
+    const value = FORMAT_LABELS[safeFormat] ?? safeFormat;
+    chips.push({
+      key: 'format',
+      label: 'Format',
+      value,
+      ariaLabel: `Clear format filter ${value}`,
+      clearPatch: { format: 'all' },
+      mode: 'push',
+      serif: false,
+      unavailable: false
+    });
+  }
+  if (safeGenre) {
+    chips.push({
+      key: 'genre',
+      label: 'Genre',
+      value: safeGenre,
+      ariaLabel: `Clear genre filter ${safeGenre}`,
+      clearPatch: { genre: '' },
+      mode: 'push',
+      serif: false,
+      unavailable: false
+    });
+  }
+  if (safeTag) {
+    const value = String(tagLabel ?? '').trim() || safeTag;
+    const isUnavailable = Boolean(tagUnavailable);
+    chips.push({
+      key: 'tag',
+      label: 'Tag',
+      value,
+      ariaLabel: isUnavailable
+        ? `Clear unavailable tag filter ${value}`
+        : `Clear tag filter ${value}`,
+      clearPatch: { tag: '' },
+      mode: 'push',
+      serif: false,
+      unavailable: isUnavailable
+    });
+  }
+  if (safeSort) {
+    const value = SORT_LABELS[safeSort] ?? safeSort;
+    chips.push({
+      key: 'sort',
+      label: 'Sort',
+      value,
+      ariaLabel: `Clear sort ${value}`,
+      clearPatch: { sort: '' },
+      mode: 'push',
+      serif: false,
+      unavailable: false
+    });
+  }
+
+  const secondaryActiveCount =
+    (safeFormat !== 'all' ? 1 : 0) +
+    (safeGenre ? 1 : 0) +
+    (safeTag ? 1 : 0) +
+    (safeSort ? 1 : 0);
+
+  const activeCount = (safeFilter !== 'all' ? 1 : 0) + chips.length;
+
+  return {
+    chips,
+    secondaryActiveCount,
+    activeCount,
+    hasChips: chips.length > 0,
+    showClearAll: activeCount > 1,
+    resetPatch: { ...DEFAULT_SHELF_FILTERS }
+  };
+}
 
 /** Label for the automatic (omitted-param) sort option depending on whether a text search is active. */
 export function defaultSortLabel(query = '') {
