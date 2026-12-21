@@ -273,8 +273,9 @@ func (s *Store) applyCatalogEnrichmentTx(ctx context.Context, tx *sql.Tx, workID
 	if err != nil {
 		return err
 	}
+	titleChanged := false
 	if cand != nil {
-		work.fillFields(cand)
+		titleChanged = work.fillFields(cand)
 		if err := s.fillRelationshipsTx(ctx, tx, workID, work.overrides, cand); err != nil {
 			return err
 		}
@@ -286,12 +287,17 @@ func (s *Store) applyCatalogEnrichmentTx(ctx context.Context, tx *sql.Tx, workID
 		work.cover = filepath.Base(coverFile)
 	}
 	_, err = tx.ExecContext(ctx, `
-		UPDATE works SET description = ?, first_published_year = ?, openlibrary_work_key = ?, hardcover_book_id = ?,
+		UPDATE works SET title = ?, sort_title = ?, description = ?, first_published_year = ?, openlibrary_work_key = ?, hardcover_book_id = ?,
 			cover_path = ?
 		WHERE id = ?
-	`, work.description, work.year, work.olKey, work.hcID, work.cover, workID)
+	`, work.title, SortTitle(work.title), work.description, work.year, work.olKey, work.hcID, work.cover, workID)
 	if err != nil {
 		return err
+	}
+	if titleChanged {
+		if err := s.recomputeNormalizedKeyTx(ctx, tx, workID); err != nil {
+			return err
+		}
 	}
 	return s.rebuildFTSTx(ctx, tx, workID)
 }

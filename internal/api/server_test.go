@@ -634,6 +634,53 @@ func TestAPIReadRunContracts(t *testing.T) {
 	}
 }
 
+func TestAPIMarkReadLogCompletion(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	admin := actor{cookie: f.adminCookie}
+	member := actor{key: f.memberKey}
+	path := "/api/v1/works/" + f.workA + "/user-state"
+	if res, body := f.send("POST", "/api/v1/up-next", admin, map[string]any{"work_id": f.workA}); res.StatusCode != http.StatusOK {
+		t.Fatalf("add up next = %d: %s", res.StatusCode, body)
+	}
+	for _, bad := range []map[string]any{{"log_completion": true}, {"status": "reading", "log_completion": true}} {
+		if res, body := f.send("PUT", path, admin, bad); res.StatusCode != http.StatusBadRequest {
+			t.Fatalf("PUT %v = %d: %s", bad, res.StatusCode, body)
+		}
+	}
+	// Member's status-only Read stays snapshot-only and is isolated from admin.
+	if res, body := f.send("PUT", path, member, map[string]any{"status": "read", "log_completion": false}); res.StatusCode != http.StatusOK {
+		t.Fatalf("member PUT = %d: %s", res.StatusCode, body)
+	}
+	for i := 0; i < 2; i++ {
+		res, body := f.send("PUT", path, admin, map[string]any{"status": "read", "log_completion": true})
+		var ub library.UserBook
+		if res.StatusCode != http.StatusOK || json.Unmarshal(body, &ub) != nil || ub.Status != "read" || ub.WorkID != f.workA {
+			t.Fatalf("PUT completion = %d: %s", res.StatusCode, body)
+		}
+	}
+	w := f.restWork(f.adminKey, f.workA)
+	if w.UserBook.Status != "read" || w.UpNextPosition != nil || len(w.ReadRuns) != 1 ||
+		w.ReadRuns[0].Status != "finished" || w.ReadRuns[0].FinishedAt != time.Now().Format("2006-01-02") || w.ReadRuns[0].Source != "manual" {
+		t.Fatalf("after completion: status=%q pos=%v runs=%+v", w.UserBook.Status, w.UpNextPosition, w.ReadRuns)
+	}
+	if mw := f.restWork(f.memberKey, f.workA); mw.UserBook.Status != "read" || len(mw.ReadRuns) != 0 {
+		t.Fatalf("member state: status=%q runs=%+v", mw.UserBook.Status, mw.ReadRuns)
+	}
+	if res, body := f.send("DELETE", "/api/v1/read-runs/"+w.ReadRuns[0].ID, member, nil); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("member DELETE = %d: %s", res.StatusCode, body)
+	}
+	if res, body := f.send("DELETE", "/api/v1/read-runs/"+w.ReadRuns[0].ID, admin, nil); res.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE last finished run = %d: %s", res.StatusCode, body)
+	}
+	if w := f.restWork(f.adminKey, f.workA); w.UserBook.Status != "none" || len(w.ReadRuns) != 0 {
+		t.Fatalf("after delete: status=%q runs=%+v", w.UserBook.Status, w.ReadRuns)
+	}
+	if mw := f.restWork(f.memberKey, f.workA); mw.UserBook.Status != "read" {
+		t.Fatalf("member status changed to %q", mw.UserBook.Status)
+	}
+}
+
 func sessionCookieValue(cookies []*http.Cookie) string {
 	for _, c := range cookies {
 		if c.Name == auth.SessionCookieName && c.Value != "" {
@@ -970,4 +1017,59 @@ func TestAPIEnrichmentRequeueWakesEnricher(t *testing.T) {
 	// The PATCH edits the oldest edition of the now multi-edition work.
 	waitForHit("/isbn/9780316769488.json")
 	waitComplete()
+}
+
+func TestAPIUnownedTBRFilter(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	workC := f.createWork(map[string]any{"title": "Unowned Wish", "authors": []string{"Anon"}, "status": "tbr"})
+	if res, body := f.restAs(f.adminKey, "PUT", "/api/v1/works/"+f.workB+"/user-state", map[string]any{"status": "tbr"}); res.StatusCode != http.StatusOK {
+		t.Fatalf("admin tbr workB = %d: %s", res.StatusCode, body)
+	}
+	if res, body := f.restAs(f.memberKey, "PUT", "/api/v1/works/"+f.workB+"/user-state", map[string]any{"status": "tbr"}); res.StatusCode != http.StatusOK {
+		t.Fatalf("member tbr workB = %d: %s", res.StatusCode, body)
+	}
+
+	filtered := func(key string) (ids []string, total int) {
+		t.Helper()
+		res, body := f.restAs(key, "GET", "/api/v1/works?filter=unowned_tbr", nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("list unowned_tbr = %d: %s", res.StatusCode, body)
+		}
+		var out struct {
+			Works []library.WorkSummary `json:"works"`
+			Total int                   `json:"total"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatalf("decode list: %v: %s", err, body)
+		}
+		for _, w := range out.Works {
+			ids = append(ids, w.ID)
+		}
+		return ids, out.Total
+	}
+	stats := func(key string) int {
+		t.Helper()
+		res, body := f.restAs(key, "GET", "/api/v1/stats", nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("stats = %d: %s", res.StatusCode, body)
+		}
+		var out library.StatsResponse
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatalf("decode stats: %v: %s", err, body)
+		}
+		return out.Summary.UnownedTBR
+	}
+
+	// workA is owned by the household, so only the unowned tbr works count.
+	ids, total := filtered(f.adminKey)
+	want := []string{f.workB, workC}
+	slices.Sort(ids)
+	slices.Sort(want)
+	if !slices.Equal(ids, want) || total != 2 || stats(f.adminKey) != total {
+		t.Fatalf("admin unowned_tbr ids=%v total=%d stats=%d", ids, total, stats(f.adminKey))
+	}
+	if ids, total := filtered(f.memberKey); !slices.Equal(ids, []string{f.workB}) || total != 1 || stats(f.memberKey) != total {
+		t.Fatalf("member unowned_tbr ids=%v total=%d", ids, total)
+	}
 }

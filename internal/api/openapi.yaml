@@ -45,6 +45,19 @@ components:
           type: array
           items: { type: string }
 
+    ISBNImportSummary:
+      type: object
+      required: [added, matched, invalid]
+      properties:
+        added: { type: integer }
+        matched: { type: integer }
+        invalid:
+          type: array
+          items: { type: string }
+        errors:
+          type: array
+          items: { type: string }
+
     AuthorRef:
       type: object
       required: [id, name]
@@ -268,6 +281,28 @@ components:
         source: { type: string }
         source_key: { type: string }
         created_at: { type: integer, format: int64 }
+    UserStateInput:
+      type: object
+      additionalProperties: false
+      description: >-
+        Partial update of the caller's personal state; omitted fields keep their
+        current values. Changing `status` alone (including to `read`) never
+        creates read history. `log_completion: true` is the explicit completion
+        action: valid only with `status: read`, it atomically sets Read, evicts
+        Up Next, and inserts one manual finished run dated today (pages from the
+        primary edition when known; no format or listening duration inferred)
+        only when the caller has no finished run, dated or undated, for the work.
+      properties:
+        status: { type: string, enum: [none, tbr, reading, read, dnf] }
+        rating: { type: number, minimum: 0.25, maximum: 5, multipleOf: 0.25 }
+        clear_rating: { type: boolean }
+        review: { type: string }
+        private_notes: { type: string }
+        tags: { type: array, items: { type: string } }
+        moods: { type: array, items: { type: string } }
+        pace: { type: string }
+        date_added: { type: string, description: Date YYYY-MM-DD. }
+        log_completion: { type: boolean, default: false, description: "Only with `status: read`; otherwise 400. Omitted or false keeps snapshot-only behavior." }
     ReadRunInput:
       type: object
       additionalProperties: false
@@ -834,7 +869,10 @@ paths:
         updated order. If strict prefix matching finds no eligible work, a
         conservative typo fallback matches each term within one edit (4-7
         letters) or two edits (8+) of a title or author word; it never consults
-        tags. Explicit sorts always win.
+        tags. Explicit sorts always win. The unowned_tbr filter returns the
+        caller's tbr works with no household copy, the same set counted by Stats
+        summary.unowned_tbr, and composes with search, format, author, series,
+        tag, genre, sort, and pagination like other filters.
         The format filter narrows by household copy format (physical matches
         hardcover or paperback; audiobook matches any audiobook copy;
         mixed-format works match both; ebook-only and unknown formats appear
@@ -842,7 +880,7 @@ paths:
         tag, and pagination.
       parameters:
         - { name: q, in: query, schema: { type: string } }
-        - { name: filter, in: query, schema: { type: string, enum: [all, owned, owned_unread, tbr, reading, read, dnf, up_next] } }
+        - { name: filter, in: query, schema: { type: string, enum: [all, owned, owned_unread, unowned_tbr, tbr, reading, read, dnf, up_next] } }
         - { name: format, in: query, schema: { type: string, enum: [all, physical, audiobook], default: all }, description: Household copy format filter (omitted or empty means all; unsupported nonempty values return 400) }
         - { name: author_id, in: query, schema: { type: string } }
         - { name: series_id, in: query, schema: { type: string } }
@@ -992,8 +1030,28 @@ paths:
   /works/{id}/user-state:
     put:
       summary: Update caller reading status, quarter-star rating, review, notes, tags
+      description: Snapshot update of the caller's state. Pass `log_completion` with `status` `read` to also record today's finished run when the caller has none; omitted or false never creates history.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UserStateInput" }
       responses:
-        "200": { description: UserBook updated }
+        "200":
+          description: UserBook updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserBook" }
+        "400":
+          description: Invalid JSON, unknown field, invalid status/rating, or `log_completion` without `status` `read`
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "404":
+          description: Work not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /works/{id}/read-runs:
     post:
       summary: Log a read run for the caller
@@ -1017,7 +1075,7 @@ paths:
   /read-runs/{id}:
     patch:
       summary: Update a caller-owned read run
-      description: Presence-aware partial update preserving omitted history, clearing dates on `""` and nullable metrics on `null`, persisting `0`, rejecting immutable/unknown fields with 400, and returning the committed run including its original `edition_id` and nullable metrics.
+      description: Presence-aware partial update preserving omitted history, clearing dates on `""` and nullable metrics on `null`, persisting `0`, rejecting immutable/unknown fields with 400, and returning the committed run including its original `edition_id` and nullable metrics. Changing the caller's last finished run to another status reconciles a current `read` status to `none`.
       requestBody:
         required: true
         content:
@@ -1041,6 +1099,7 @@ paths:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
     delete:
       summary: Delete a read run
+      description: Deletes a caller-owned run. Removing the caller's last finished run for the work (or patching it away from `finished`) changes a current `read` status to `none`; other statuses, personal fields, and other users' state are unchanged.
       responses:
         "204": { description: Deleted }
         "404":
@@ -1260,6 +1319,40 @@ paths:
               schema: { $ref: "#/components/schemas/ImportSummary" }
         "400": { description: Malformed upload or CSV }
         "401": { description: Authentication required }
+        "413": { description: Request exceeds 25 MiB }
+  /import/isbns:
+    post:
+      summary: Admin-only idempotent bulk ISBN import
+      description: Accepts a raw text/plain ISBN list or multipart file upload (25 MiB max total request body, including multipart framing and epilogue). Strips UTF-8 BOM, splits on newlines/whitespace/commas/semicolons, unwraps quotes and Excel ="..." wrappers, normalizes and deduplicates valid ISBN-10/13 values, and ensures one household copy per matched or created work without touching personal reading state. Newly created works receive a placeholder title replaced asynchronously by background enrichment.
+      parameters:
+        - name: format
+          in: query
+          required: false
+          description: Copy format for newly added household copies (defaults to paperback when omitted)
+          schema:
+            type: string
+            enum: [paperback, hardcover]
+            default: paperback
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema: { type: string }
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        "200":
+          description: Bulk ISBN import summary
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ISBNImportSummary" }
+        "400": { description: Invalid format or malformed upload }
+        "401": { description: Authentication required }
+        "403": { description: Admin access required }
         "413": { description: Request exceeds 25 MiB }
   /export/storygraph:
     get:

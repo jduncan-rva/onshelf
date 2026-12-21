@@ -352,3 +352,10 @@ export interface SearchLink {
   label: string;
   url_template: string;
 }
+
+export interface IsbnImportSummary {
+  added: number;
+  matched: number;
+  invalid: string[];
+  errors?: string[];
+}

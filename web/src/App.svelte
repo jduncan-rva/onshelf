@@ -33,7 +33,6 @@
   import {
     defaultRoute,
     defaultShelfFilters,
-    enforceRouteAccess,
     formatRoute,
     isEditableTarget,
     parseRoute,
@@ -42,11 +41,12 @@
     viewTitle
   } from './lib/route.mjs';
   import { clearSSOGuards, markSSOAttempt, markSSOLogout, ssoErrorFromSearch, tryStartAutoSSO } from './lib/sso.mjs';
+  import { unownedTbrShelfRoute } from './lib/stats.mjs';
   import type { OfflineSnapshot, ShellStatus, User } from './lib/types';
 
   type PrimaryView = 'shelf' | 'scan' | 'series' | 'authors' | 'stats';
   type SettingsSection = 'personal' | 'data' | 'household';
-  type ShelfFilter = 'all' | 'owned' | 'owned_unread' | 'up_next' | 'tbr' | 'reading' | 'read' | 'dnf';
+  type ShelfFilter = 'all' | 'owned' | 'owned_unread' | 'up_next' | 'tbr' | 'unowned_tbr' | 'reading' | 'read' | 'dnf';
   type ShelfFormatFilter = 'all' | 'physical' | 'audiobook';
   type ShelfSort = '' | 'updated' | 'title' | 'author' | 'rating' | 'finished';
 
@@ -162,21 +162,11 @@
     railCollapsed = !railCollapsed;
   }
 
-  function enforceAccess(u: User | null) {
-    if (!u) return;
-    const allowed = enforceRouteAccess(route, u.role === 'admin') as Route;
-    if (allowed !== route) {
-      route = allowed;
-      window.history.replaceState(window.history.state, '', formatRoute(allowed));
-    }
-  }
-
   function commitRoute(next: Route, historyMode: 'push' | 'replace' = 'push', historyState: unknown = null) {
-    const resolved = user ? (enforceRouteAccess(next, user.role === 'admin') as Route) : next;
-    const changed = !sameRoute(route, resolved);
-    route = resolved;
+    const changed = !sameRoute(route, next);
+    route = next;
     if (!changed) return;
-    const href = formatRoute(resolved);
+    const href = formatRoute(next);
     if (historyMode === 'push') {
       window.history.pushState(historyState, '', href);
     } else {
@@ -247,7 +237,6 @@
   function onPopState() {
     if (mode === 'offline') return;
     route = parseRoute(window.location) as Route;
-    enforceAccess(user);
   }
 
   function onGlobalKeydown(e: KeyboardEvent) {
@@ -343,8 +332,7 @@
         mode = 'online';
         authNotice = '';
         retryable = false;
-        enforceAccess(user);
-        void syncSnapshot();
+            void syncSnapshot();
       } else if (r.mode === 'offline') {
         user = null;
         snapshot = r.snapshot;
@@ -464,7 +452,6 @@
     authNotice = '';
     retryable = false;
     snapshot = store.current();
-    enforceAccess(u);
     bump();
   }
 
@@ -581,6 +568,7 @@
             paused={Boolean(route.book)}
             onSelectWork={openBook}
             onLibraryChanged={bump}
+            onOpenAdd={() => { addPrefill = null; addOpen = true; }}
           />
         {:else if route.view === 'series'}
           <SeriesView
@@ -597,6 +585,7 @@
           <StatsView
             {refreshTick}
             onSelectWork={openBook}
+            onOpenUnownedTbr={() => commitRoute(unownedTbrShelfRoute() as Route, 'push')}
           />
         {:else if route.view === 'settings'}
           <SettingsView

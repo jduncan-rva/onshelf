@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { backlogComparison, yearOptions, yearComparisonRows, createLatestRequest, runLatest, lengthDistributionRows, labelCountRows, formatRatingRows, proportionalPct, maxCount } from './stats.mjs';
+import { backlogComparison, yearOptions, yearComparisonRows, createLatestRequest, runLatest, lengthDistributionRows, labelCountRows, formatRatingRows, proportionalPct, maxCount, unownedTbrShelfHref, unownedTbrShelfRoute } from './stats.mjs';
+import { DEFAULT_SHELF_FILTERS, parseRoute } from './route.mjs';
 
 test('yearOptions merges discovered, selected and current years newest first', () => {
   assert.deepEqual(yearOptions(['2019', '2026'], '2031', '2026'), ['2031', '2026', '2019']);
@@ -285,4 +286,17 @@ test('monthly books/pages and rating counts scale against one common maximum in 
   const max = maxCount(ratings.map((r) => r.count));
   assert.deepEqual(ratings.map((r) => r.label), ['0.5', '4', '5']);
   assert.deepEqual(ratings.map((r) => proportionalPct(r.count, max)), [0, 100, (1 / 3) * 100]);
+});
+
+test('unownedTbrShelfRoute and unownedTbrShelfHref build the Stats to Shelf unowned_tbr link', () => {
+  const route = unownedTbrShelfRoute();
+  assert.deepEqual(route, {
+    view: 'shelf',
+    filters: { ...DEFAULT_SHELF_FILTERS, filter: 'unowned_tbr' },
+    book: null
+  });
+  const href = unownedTbrShelfHref();
+  assert.equal(href, '/shelf?filter=unowned_tbr');
+  const parsed = new URL(href, 'https://onshelf.local');
+  assert.deepEqual(parseRoute({ pathname: parsed.pathname, search: parsed.search }), route);
 });

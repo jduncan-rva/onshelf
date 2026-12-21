@@ -3,13 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
+	"github.com/jduncan-rva/onshelf/internal/importer"
 	"github.com/jduncan-rva/onshelf/internal/library"
 )
 
@@ -70,6 +74,46 @@ func TestImportFile(t *testing.T) {
 	}
 	for _, tc := range []struct{ email, path string }{{"missing@example.test", path}, {user.Email, path + "missing"}} {
 		if err := importFile(context.Background(), importHandler("goodreads"), as, store, tc.email, tc.path, &out); err == nil {
+			t.Fatalf("expected error: %+v", tc)
+		}
+	}
+}
+
+func TestImportISBNFile(t *testing.T) {
+	t.Parallel()
+	as, store, user := newCLITestStores(t)
+	path := filepath.Join(t.TempDir(), "isbns.csv")
+	if err := os.WriteFile(path, []byte("\xEF\xBB\xBFISBN,=\"9780441172719\",not-an-isbn\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := importISBNFile(context.Background(), as, store, user.Email, "", path, &out); err != nil {
+		t.Fatal(err)
+	}
+	var sum importer.ISBNSummary
+	if err := json.Unmarshal(out.Bytes(), &sum); err != nil {
+		t.Fatalf("decode output %q: %v", out.String(), err)
+	}
+	if sum.Added != 1 || sum.Matched != 0 || !reflect.DeepEqual(sum.Invalid, []string{"ISBN", "not-an-isbn"}) {
+		t.Fatalf("first summary = %+v", sum)
+	}
+
+	out.Reset()
+	if err := importISBNFile(context.Background(), as, store, user.Email, "hardcover", path, &out); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(out.Bytes(), &sum); err != nil {
+		t.Fatalf("decode retry %q: %v", out.String(), err)
+	}
+	if sum.Added != 0 || sum.Matched != 1 || !reflect.DeepEqual(sum.Invalid, []string{"ISBN", "not-an-isbn"}) {
+		t.Fatalf("retry summary = %+v", sum)
+	}
+
+	if err := importISBNFile(context.Background(), as, store, user.Email, "ebook", path, &out); !errors.Is(err, importer.ErrInvalidFormat) {
+		t.Fatalf("invalid format err=%v, want ErrInvalidFormat", err)
+	}
+	for _, tc := range []struct{ email, path string }{{"missing@example.test", path}, {user.Email, path + "missing"}} {
+		if err := importISBNFile(context.Background(), as, store, tc.email, "paperback", tc.path, &out); err == nil {
 			t.Fatalf("expected error: %+v", tc)
 		}
 	}

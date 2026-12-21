@@ -187,7 +187,7 @@
         <div class="flex items-center gap-4 pt-1">
           <label class="flex cursor-pointer items-center gap-2 text-sm" style="color: var(--ink);">
             <input type="checkbox" bind:checked={owned} onchange={() => ownedTouched = true} class="h-4 w-4 accent-[var(--pine)]" />
-            We own a physical copy
+            We own a copy ({format})
           </label>
         </div>
 

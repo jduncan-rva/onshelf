@@ -41,10 +41,11 @@
     snapshot: OfflineSnapshot | null;
     /** Read-only cached mode: never call the server. */
     cachedOnly?: boolean;
+    onOpenAdd?: () => void;
     /** External overlay pause (for example, BookDetailDrawer open over ScanView). */
     paused?: boolean;
   }
-  let { onSelectWork, onLibraryChanged, snapshot, cachedOnly = false, paused = false }: Props = $props();
+  let { onSelectWork, onLibraryChanged, snapshot, cachedOnly = false, paused = false, onOpenAdd }: Props = $props();
 
   let query = $state('');
   let scanState = $state(createScanState());
@@ -589,6 +590,13 @@
         : 'Scan a barcode or search by ISBN or title to check your shelf.'}
     </p>
   </header>
+
+  {#if !cachedOnly}
+    <button type="button" class="btn-secondary min-h-11 rounded-xl px-4 py-2 text-sm font-semibold" onclick={onOpenAdd}>
+      Add a book manually
+    </button>
+    <p class="text-sm" style="color: var(--ink-muted);">For books without a barcode or catalog match.</p>
+  {/if}
 
   <!-- Camera-first viewfinder (Tier 1 recessed container) -->
   <section

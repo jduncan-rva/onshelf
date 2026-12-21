@@ -14,6 +14,7 @@ import {
   hasMoreWorks,
   mergeWorksPage,
   resolveAuthorName,
+  shelfFilterLabel,
   snapshotShelfFilters
 } from './shelf.mjs';
 import { createLatestRequest, runLatest } from './stats.mjs';
@@ -133,6 +134,7 @@ test('hasActiveShelfFilters detects any active constraint', () => {
   assert.equal(hasActiveShelfFilters({}), false);
   assert.equal(hasActiveShelfFilters({ q: '  ', filter: 'all', format: 'all', genre: '', author: '', tag: '' }), false);
   assert.equal(hasActiveShelfFilters({ filter: 'tbr' }), true);
+  assert.equal(hasActiveShelfFilters({ filter: 'unowned_tbr' }), true);
   assert.equal(hasActiveShelfFilters({ format: 'physical' }), true);
   assert.equal(hasActiveShelfFilters({ format: 'audiobook' }), true);
   assert.equal(hasActiveShelfFilters({ q: 'dune' }), true);
@@ -255,6 +257,15 @@ test('snapshotShelfFilters freezes committed filters and forces up_next sort', (
   );
   assert.equal(snapshotShelfFilters({ q: 'dune' }).sort, '');
   assert.equal(snapshotShelfFilters({ q: 'dune', sort: 'updated' }).sort, 'updated');
+  assert.equal(shelfFilterLabel('unowned_tbr'), 'Unowned TBR');
+  assert.equal(
+    describeShelfFilters({ filter: 'unowned_tbr', sort: 'title' }),
+    'Unowned TBR · Sort: Title (A–Z)'
+  );
+  assert.equal(
+    new URL(buildWorksUrl({ filter: 'unowned_tbr' }), 'https://onshelf.local').searchParams.get('filter'),
+    'unowned_tbr'
+  );
 });
 
 test('fetchAllWorksPages carries every filter across pages beyond 60 and API cap of 500', async () => {
