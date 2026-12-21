@@ -338,6 +338,8 @@ func listWorksOrder(userID, sortBy string, m searchMatch) (string, []any) {
 	case "author":
 		return `COALESCE((SELECT lower(a.name) FROM work_authors wa JOIN authors a ON a.id = wa.author_id
 			WHERE wa.work_id = w.id ORDER BY wa.position ASC LIMIT 1), '') ASC, w.sort_title ASC`, nil
+	case "added":
+		return `(SELECT NULLIF(ub.date_added, '') FROM user_books ub WHERE ub.user_id = ? AND ub.work_id = w.id) DESC NULLS LAST, w.sort_title ASC`, []any{userID}
 	case "rating":
 		return `COALESCE((SELECT ub.rating FROM user_books ub WHERE ub.user_id = ? AND ub.work_id = w.id), 0) DESC, w.sort_title ASC`, []any{userID}
 	case "finished":
