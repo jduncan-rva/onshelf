@@ -632,3 +632,100 @@ func TestEnrichmentFillsLookedUpEditionPages(t *testing.T) {
 		t.Fatalf("no-ISBN edition pages = %v, want 412", got)
 	}
 }
+
+func TestEnrichmentReplacesOnlyPlaceholderTitle(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user := catalogFixture(t)
+
+	// Placeholder title is replaced with candidate title, keeping sort/normalized keys and FTS consistent.
+	ph, err := store.CreateWork(ctx, user, CreateWorkInput{Title: ISBNPlaceholderTitle("9780441172719"), ISBN: "9780441172719"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, ph.ID), &CandidateBook{
+		Title:   "The Dune",
+		Authors: []string{"Frank Herbert"},
+	}, "", ""); !committed || err != nil {
+		t.Fatalf("placeholder apply committed=%v err=%v", committed, err)
+	}
+	var sortTitle, normKey string
+	if err := store.db.QueryRow(`SELECT sort_title, normalized_key FROM works WHERE id = ?`, ph.ID).Scan(&sortTitle, &normKey); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetWork(ctx, user, ph.ID)
+	if err != nil || got.Title != "The Dune" || sortTitle != "dune" || normKey != "dune::frank herbert" {
+		t.Fatalf("title=%q sort=%q norm=%q err=%v", got.Title, sortTitle, normKey, err)
+	}
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{
+		{"Dune", 1},
+		{"9780441172719", 1},
+		{"Herbert", 1},
+		{"ISBN", 0},
+	} {
+		_, total, err := store.ListWorks(ctx, user, ListFilter{Query: tc.query})
+		if err != nil || total != tc.want {
+			t.Fatalf("FTS query %q hits=%d err=%v, want %d", tc.query, total, err, tc.want)
+		}
+	}
+
+	// Placeholder title with empty candidate title is preserved.
+	emptyCand, err := store.CreateWork(ctx, user, CreateWorkInput{Title: ISBNPlaceholderTitle("9780553293357"), ISBN: "9780553293357"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, emptyCand.ID), &CandidateBook{Title: "   "}, "", ""); !committed || err != nil {
+		t.Fatalf("empty candidate apply committed=%v err=%v", committed, err)
+	}
+	if got, err := store.GetWork(ctx, user, emptyCand.ID); err != nil || got.Title != ISBNPlaceholderTitle("9780553293357") {
+		t.Fatalf("empty candidate replaced placeholder: %q err=%v", got.Title, err)
+	}
+
+	// Explicitly locked placeholder title is never replaced.
+	lockedTitle := ISBNPlaceholderTitle("9780316769488")
+	locked, err := store.CreateWork(ctx, user, CreateWorkInput{Title: lockedTitle, ISBN: "9780316769488"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpdateWork(ctx, user, locked.ID, UpdateWorkInput{Title: &lockedTitle}); err != nil {
+		t.Fatal(err)
+	}
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, locked.ID), &CandidateBook{Title: "The Catcher in the Rye"}, "", ""); !committed || err != nil {
+		t.Fatalf("locked apply committed=%v err=%v", committed, err)
+	}
+	if got, err := store.GetWork(ctx, user, locked.ID); err != nil || got.Title != lockedTitle {
+		t.Fatalf("locked placeholder changed: %q err=%v", got.Title, err)
+	}
+
+	// Real titles (even starting with "ISBN ") are never replaced.
+	for _, realTitle := range []string{"Foundation", "ISBN Handbook"} {
+		w, err := store.CreateWork(ctx, user, CreateWorkInput{Title: realTitle})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, w.ID), &CandidateBook{Title: "Wrong Upstream Title"}, "", ""); !committed || err != nil {
+			t.Fatalf("real title apply committed=%v err=%v", committed, err)
+		}
+		if got, err := store.GetWork(ctx, user, w.ID); err != nil || got.Title != realTitle {
+			t.Fatalf("real title %q changed to %q err=%v", realTitle, got.Title, err)
+		}
+	}
+
+	// Placeholder replacement without authors still updates sort_title and normalized_key.
+	noAuthor, err := store.CreateWork(ctx, user, CreateWorkInput{Title: ISBNPlaceholderTitle("9780547928227"), ISBN: "9780547928227"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, noAuthor.ID), &CandidateBook{Title: "The Hobbit"}, "", ""); !committed || err != nil {
+		t.Fatalf("no-author apply committed=%v err=%v", committed, err)
+	}
+	if err := store.db.QueryRow(`SELECT sort_title, normalized_key FROM works WHERE id = ?`, noAuthor.ID).Scan(&sortTitle, &normKey); err != nil {
+		t.Fatal(err)
+	}
+	if sortTitle != "hobbit" || normKey != "hobbit" {
+		t.Fatalf("no-author keys sort=%q norm=%q, want hobbit/hobbit", sortTitle, normKey)
+	}
+}

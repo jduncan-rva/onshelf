@@ -634,6 +634,53 @@ func TestAPIReadRunContracts(t *testing.T) {
 	}
 }
 
+func TestAPIMarkReadLogCompletion(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	admin := actor{cookie: f.adminCookie}
+	member := actor{key: f.memberKey}
+	path := "/api/v1/works/" + f.workA + "/user-state"
+	if res, body := f.send("POST", "/api/v1/up-next", admin, map[string]any{"work_id": f.workA}); res.StatusCode != http.StatusOK {
+		t.Fatalf("add up next = %d: %s", res.StatusCode, body)
+	}
+	for _, bad := range []map[string]any{{"log_completion": true}, {"status": "reading", "log_completion": true}} {
+		if res, body := f.send("PUT", path, admin, bad); res.StatusCode != http.StatusBadRequest {
+			t.Fatalf("PUT %v = %d: %s", bad, res.StatusCode, body)
+		}
+	}
+	// Member's status-only Read stays snapshot-only and is isolated from admin.
+	if res, body := f.send("PUT", path, member, map[string]any{"status": "read", "log_completion": false}); res.StatusCode != http.StatusOK {
+		t.Fatalf("member PUT = %d: %s", res.StatusCode, body)
+	}
+	for i := 0; i < 2; i++ {
+		res, body := f.send("PUT", path, admin, map[string]any{"status": "read", "log_completion": true})
+		var ub library.UserBook
+		if res.StatusCode != http.StatusOK || json.Unmarshal(body, &ub) != nil || ub.Status != "read" || ub.WorkID != f.workA {
+			t.Fatalf("PUT completion = %d: %s", res.StatusCode, body)
+		}
+	}
+	w := f.restWork(f.adminKey, f.workA)
+	if w.UserBook.Status != "read" || w.UpNextPosition != nil || len(w.ReadRuns) != 1 ||
+		w.ReadRuns[0].Status != "finished" || w.ReadRuns[0].FinishedAt != time.Now().Format("2006-01-02") || w.ReadRuns[0].Source != "manual" {
+		t.Fatalf("after completion: status=%q pos=%v runs=%+v", w.UserBook.Status, w.UpNextPosition, w.ReadRuns)
+	}
+	if mw := f.restWork(f.memberKey, f.workA); mw.UserBook.Status != "read" || len(mw.ReadRuns) != 0 {
+		t.Fatalf("member state: status=%q runs=%+v", mw.UserBook.Status, mw.ReadRuns)
+	}
+	if res, body := f.send("DELETE", "/api/v1/read-runs/"+w.ReadRuns[0].ID, member, nil); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("member DELETE = %d: %s", res.StatusCode, body)
+	}
+	if res, body := f.send("DELETE", "/api/v1/read-runs/"+w.ReadRuns[0].ID, admin, nil); res.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE last finished run = %d: %s", res.StatusCode, body)
+	}
+	if w := f.restWork(f.adminKey, f.workA); w.UserBook.Status != "none" || len(w.ReadRuns) != 0 {
+		t.Fatalf("after delete: status=%q runs=%+v", w.UserBook.Status, w.ReadRuns)
+	}
+	if mw := f.restWork(f.memberKey, f.workA); mw.UserBook.Status != "read" {
+		t.Fatalf("member status changed to %q", mw.UserBook.Status)
+	}
+}
+
 func sessionCookieValue(cookies []*http.Cookie) string {
 	for _, c := range cookies {
 		if c.Name == auth.SessionCookieName && c.Value != "" {
