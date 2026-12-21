@@ -44,6 +44,19 @@ func TestSSOConfigValidation(t *testing.T) {
 		if p.Label() != defaultSSOLabel {
 			t.Fatalf("%s default label = %q, want %q", name, p.Label(), defaultSSOLabel)
 		}
+		if p.AutoRedirect() {
+			t.Fatalf("%s default AutoRedirect() = true, want false", name)
+		}
+	}
+
+	autoCfg := validDiscoveryConfig()
+	autoCfg.AutoRedirect = true
+	autoProvider, err := NewSSOProvider(autoCfg)
+	if err != nil {
+		t.Fatalf("auto-redirect config rejected: %v", err)
+	}
+	if !autoProvider.AutoRedirect() {
+		t.Fatal("AutoRedirect() = false, want true")
 	}
 
 	for name, tc := range map[string]struct {

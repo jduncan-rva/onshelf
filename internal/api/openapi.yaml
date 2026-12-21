@@ -229,6 +229,9 @@ paths:
             configured and the initial local admin account exists. `sso_label`
             is the configured provider label (defaulting to `SSO`) when
             `sso_enabled` is true, and empty string otherwise.
+            `sso_auto_redirect` is true only when `sso_enabled` is true and the
+            operator opted in via `ONSHELF_SSO_AUTO_REDIRECT=1`, and false
+            otherwise.
           content:
             application/json:
               schema:
@@ -243,6 +246,7 @@ paths:
                   enrichment_enabled: { type: boolean }
                   sso_enabled: { type: boolean }
                   sso_label: { type: string }
+                  sso_auto_redirect: { type: boolean }
   /auth/setup:
     post:
       summary: Create the initial admin account (only when 0 users exist)

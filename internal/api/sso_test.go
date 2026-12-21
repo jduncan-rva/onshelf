@@ -483,7 +483,7 @@ func TestSSODiscoveryProvisionsAndKeepsIdentityAcrossEmailChange(t *testing.T) {
 func TestSSOPreSetupCannotSignIn(t *testing.T) {
 	t.Parallel()
 	e := newSSOEnv(t, true, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true})
-	if st := e.status(); st["sso_enabled"] != false || st["sso_label"] != "" {
+	if st := e.status(); st["sso_enabled"] != false || st["sso_label"] != "" || st["sso_auto_redirect"] != false {
 		t.Fatalf("status before setup: %v", st)
 	}
 	e.expectRejected(e.do("GET", "/api/v1/auth/sso/start", "", nil), "setup_required", 0)
@@ -493,7 +493,7 @@ func TestSSOPreSetupCannotSignIn(t *testing.T) {
 	}
 
 	e.setupAdmin()
-	if st := e.status(); st["sso_enabled"] != true || st["sso_label"] != "SSO" {
+	if st := e.status(); st["sso_enabled"] != true || st["sso_label"] != "SSO" || st["sso_auto_redirect"] != false {
 		t.Fatalf("status after setup: %v", st)
 	}
 }
@@ -773,7 +773,7 @@ func TestSSODisabledRejectsAndKeepsLocalAuth(t *testing.T) {
 
 	check := func() {
 		t.Helper()
-		if st := e.status(); st["sso_enabled"] != false || st["sso_label"] != "" {
+		if st := e.status(); st["sso_enabled"] != false || st["sso_label"] != "" || st["sso_auto_redirect"] != false {
 			t.Fatalf("status with sso disabled: %v", st)
 		}
 		e.expectRejected(e.do("GET", "/api/v1/auth/sso/start", "", nil), "disabled", e.count("sessions"))
@@ -818,11 +818,11 @@ func TestSSOStartFailuresAndLabel(t *testing.T) {
 	}
 	e.srv = e.serverWith(provider)
 
-	if st := e.status(); st["sso_enabled"] != false || st["sso_label"] != "" {
+	if st := e.status(); st["sso_enabled"] != false || st["sso_label"] != "" || st["sso_auto_redirect"] != false {
 		t.Fatalf("status before setup: %v", st)
 	}
 	e.setupAdmin()
-	if st := e.status(); st["sso_enabled"] != true || st["sso_label"] != "Sadie" {
+	if st := e.status(); st["sso_enabled"] != true || st["sso_label"] != "Sadie" || st["sso_auto_redirect"] != false {
 		t.Fatalf("status after setup: %v", st)
 	}
 
@@ -882,5 +882,68 @@ func TestSSORollsBackProvisioningOnIdentityInsertFailure(t *testing.T) {
 	}
 	if users, identities, sessions := e.count("users"), e.count("sso_identities"), e.count("sessions"); users != 2 || identities != 1 || sessions != 1 {
 		t.Fatalf("after retry: users=%d identities=%d sessions=%d, want 2, 1, 1", users, identities, sessions)
+	}
+}
+
+func TestSSOAutoRedirectStatusGatingAndFallbackAuth(t *testing.T) {
+	t.Parallel()
+	e := newSSOEnv(t, true, auth.SSOPolicy{})
+	newProvider := func(autoRedirect bool) *auth.SSOProvider {
+		t.Helper()
+		p, err := auth.NewSSOProvider(auth.SSOConfig{
+			ClientID:     mockClientID,
+			ClientSecret: mockClientSecret,
+			RedirectURL:  mockRedirectURL,
+			IssuerURL:    e.idp.srv.URL,
+			AutoRedirect: autoRedirect,
+			Transport:    e.idp.srv.Client().Transport,
+		})
+		if err != nil {
+			t.Fatalf("new sso provider: %v", err)
+		}
+		return p
+	}
+
+	// Pre-setup: sso_auto_redirect must stay false even when opted in.
+	e.srv = e.serverWith(newProvider(true))
+	if st := e.status(); st["needs_setup"] != true || st["sso_enabled"] != false || st["sso_auto_redirect"] != false || st["sso_label"] != "" {
+		t.Fatalf("pre-setup status with auto-redirect: %v", st)
+	}
+
+	// After local admin setup: sso_auto_redirect turns true when opted in.
+	setup := e.do("POST", "/api/v1/auth/setup",
+		`{"email":"admin@example.test","display_name":"Admin","password":"password123"}`, nil)
+	if setup.Code != http.StatusCreated {
+		t.Fatalf("setup = %d: %s", setup.Code, setup.Body.String())
+	}
+	admin := e.signedInLocal(setup)
+	if st := e.status(); st["needs_setup"] != false || st["sso_enabled"] != true || st["sso_auto_redirect"] != true || st["sso_label"] != "SSO" {
+		t.Fatalf("post-setup status with auto-redirect: %v", st)
+	}
+
+	// Local password login and Bearer API keys remain usable.
+	login := e.do("POST", "/api/v1/auth/login", `{"email":"admin@example.test","password":"password123"}`, nil)
+	if login.Code != http.StatusOK || findCookie(login, auth.SessionCookieName) == nil {
+		t.Fatalf("password login with auto-redirect = %d: %s", login.Code, login.Body.String())
+	}
+	_, apiKey, err := e.store.CreateAPIKey(t.Context(), admin.ID, "CLI")
+	if err != nil {
+		t.Fatalf("create api key: %v", err)
+	}
+	me := e.do("GET", "/api/v1/auth/me", "", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+apiKey) })
+	if me.Code != http.StatusOK {
+		t.Fatalf("api key auth/me with auto-redirect = %d: %s", me.Code, me.Body.String())
+	}
+
+	// Opt-in disabled (default): sso_enabled is true, sso_auto_redirect is false.
+	e.srv = e.serverWith(newProvider(false))
+	if st := e.status(); st["sso_enabled"] != true || st["sso_auto_redirect"] != false {
+		t.Fatalf("post-setup status with default auto-redirect: %v", st)
+	}
+
+	// SSO disabled: both are false.
+	e.srv = e.serverWith(nil)
+	if st := e.status(); st["sso_enabled"] != false || st["sso_auto_redirect"] != false {
+		t.Fatalf("post-setup status with sso disabled: %v", st)
 	}
 }

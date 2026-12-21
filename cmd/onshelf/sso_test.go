@@ -57,8 +57,19 @@ func TestSSOProviderFromEnv(t *testing.T) {
 	if p.Label() != "SSO" {
 		t.Fatalf("default label = %q, want SSO", p.Label())
 	}
+	if p.AutoRedirect() {
+		t.Fatal("unset AUTO_REDIRECT must default to false")
+	}
 	if pol := p.Policy(); pol != (auth.SSOPolicy{}) {
 		t.Fatalf("unset policy must default to false: %+v", pol)
+	}
+	p, err = ssoProviderFromEnv(envFrom(withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_AUTO_REDIRECT", "0")))
+	if err != nil || p == nil || p.AutoRedirect() {
+		t.Fatalf("AUTO_REDIRECT=0: provider=%v err=%v", p, err)
+	}
+	p, err = ssoProviderFromEnv(envFrom(withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_AUTO_REDIRECT", "1")))
+	if err != nil || p == nil || !p.AutoRedirect() {
+		t.Fatalf("AUTO_REDIRECT=1: provider=%v err=%v", p, err)
 	}
 	p, err = ssoProviderFromEnv(envFrom(withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_LABEL", "   ")))
 	if err != nil || p == nil || p.Label() != "SSO" {
@@ -79,19 +90,21 @@ func TestSSOProviderFromEnv(t *testing.T) {
 func TestSSOProviderFromEnvRejectsPartialOrInvalid(t *testing.T) {
 	t.Parallel()
 	for name, env := range map[string]map[string]string{
-		"policy only":           {"ONSHELF_SSO_ALLOW_PROVISIONING": "1"},
-		"label only":            {"ONSHELF_SSO_LABEL": "Sadie"},
-		"client only":           {"ONSHELF_SSO_CLIENT_ID": "client", "ONSHELF_SSO_CLIENT_SECRET": "secret"},
-		"missing secret":        withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_CLIENT_SECRET", ""),
-		"missing redirect":      withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_REDIRECT_URL", " "),
-		"bad redirect path":     withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_REDIRECT_URL", "https://onshelf.example.test/"),
-		"http issuer":           withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_ISSUER_URL", "http://idp.example.test"),
-		"issuer and explicit":   withEnv(ssoExplicitEnv, "ONSHELF_SSO_ISSUER_URL", "https://idp.example.test"),
-		"partial explicit":      withEnv(ssoExplicitEnv, "ONSHELF_SSO_TOKEN_URL", ""),
-		"explicit no namespace": withEnv(ssoExplicitEnv, "ONSHELF_SSO_NAMESPACE", ""),
-		"non-boolean policy":    withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_ALLOW_PROVISIONING", "true"),
-		"oversized label":       withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_LABEL", strings.Repeat("a", 65)),
-		"control char label":    withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_LABEL", "Sadie\x00Auth"),
+		"policy only":               {"ONSHELF_SSO_ALLOW_PROVISIONING": "1"},
+		"auto-redirect only":        {"ONSHELF_SSO_AUTO_REDIRECT": "1"},
+		"label only":                {"ONSHELF_SSO_LABEL": "Sadie"},
+		"client only":               {"ONSHELF_SSO_CLIENT_ID": "client", "ONSHELF_SSO_CLIENT_SECRET": "secret"},
+		"missing secret":            withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_CLIENT_SECRET", ""),
+		"missing redirect":          withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_REDIRECT_URL", " "),
+		"bad redirect path":         withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_REDIRECT_URL", "https://onshelf.example.test/"),
+		"http issuer":               withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_ISSUER_URL", "http://idp.example.test"),
+		"issuer and explicit":       withEnv(ssoExplicitEnv, "ONSHELF_SSO_ISSUER_URL", "https://idp.example.test"),
+		"partial explicit":          withEnv(ssoExplicitEnv, "ONSHELF_SSO_TOKEN_URL", ""),
+		"explicit no namespace":     withEnv(ssoExplicitEnv, "ONSHELF_SSO_NAMESPACE", ""),
+		"non-boolean policy":        withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_ALLOW_PROVISIONING", "true"),
+		"non-boolean auto-redirect": withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_AUTO_REDIRECT", "true"),
+		"oversized label":           withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_LABEL", strings.Repeat("a", 65)),
+		"control char label":        withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_LABEL", "Sadie\x00Auth"),
 	} {
 		p, err := ssoProviderFromEnv(envFrom(env))
 		if err == nil || p != nil {

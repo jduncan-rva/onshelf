@@ -55,16 +55,18 @@ OnShelf can sign users in through **one** external OAuth2/OIDC provider using th
 | `ONSHELF_SSO_NAMESPACE` | *(unset)* | **Explicit mode:** stable name for this provider's identities (required). Changing it later orphans existing links |
 | `ONSHELF_SSO_SCOPES` | `openid profile email` | Space-separated scopes to request; discovery mode must include `openid` |
 | `ONSHELF_SSO_LABEL` | `SSO` | Optional display label for the sign-in button (trimmed, up to 64 characters, no control characters; setting it alone does not enable SSO) |
+| `ONSHELF_SSO_AUTO_REDIRECT` | `0` | Set to `1` to automatically redirect unauthenticated online browser visits to the SSO provider once initial setup is complete (non-`0`/`1` values or setting it alone fails startup) |
 | `ONSHELF_SSO_ALLOW_EMAIL_LINKING` | `0` | Set to `1` to let a first-time SSO identity sign in as the existing local account with the same verified email |
 | `ONSHELF_SSO_ALLOW_PROVISIONING` | `0` | Set to `1` to create a new member account for a first-time SSO identity with no matching local account |
 | `ONSHELF_SSO_TRUST_ADMIN_ROLE` | `0` | Set to `1` to create newly provisioned accounts as `admin` when the provider reports `role: admin`; any other or missing provider role (e.g. `member`, `family`, `extended_family`) is provisioned as `member`, and existing linked accounts keep their role |
 
 Set either the issuer URL **or** the explicit endpoints plus namespace, never both. In discovery mode the identity namespace is the issuer URL exactly as configured.
 
-- **Provider trust and claims:** provider URLs must be HTTPS with a certificate trusted by the host; provider requests are time- and size-bounded and redirects are never followed. The identity is read server-side from the UserInfo endpoint and must contain a stable non-empty `sub`, a valid `email` with `email_verified: true` (JSON boolean), and a non-empty `name`. An optional `role` must be `admin` or `member`. In discovery mode the ID token's issuer, signature, audience, expiry and nonce are verified and its `sub` must equal the UserInfo `sub`. In explicit mode OnShelf trusts whatever the configured UserInfo endpoint returns for the exchanged access token.
-- **Local bootstrap:** the first admin account is always created locally (`/api/v1/auth/setup`). Until it exists, SSO cannot sign anyone in and `sso_enabled` in `GET /api/v1/auth/status` is `false` (`sso_label` is `""`).
+- **Provider trust and claims:** provider URLs must be HTTPS with a certificate trusted by the host; provider requests are time- and size-bounded and redirects are never followed. The identity is read server-side from the UserInfo endpoint and must contain a stable non-empty `sub`, a valid `email` with `email_verified: true` (JSON boolean), and a non-empty `name`. An optional `role` claim is matched case-insensitively: `admin` is recognized as an asserted admin, while any other or missing value (e.g. `member`, `family`, `extended_family`) is treated as `member` (and `admin` is honored only for newly provisioned accounts when `ONSHELF_SSO_TRUST_ADMIN_ROLE=1`). In discovery mode the ID token's issuer, signature, audience, expiry and nonce are verified and its `sub` must equal the UserInfo `sub`. In explicit mode OnShelf trusts whatever the configured UserInfo endpoint returns for the exchanged access token.
+- **Local bootstrap:** the first admin account is always created locally (`/api/v1/auth/setup`). Until it exists, SSO cannot sign anyone in and `GET /api/v1/auth/status` reports `sso_enabled: false`, `sso_label: ""`, and `sso_auto_redirect: false`.
+- **Automatic SSO sign-in (opt-in):** with the default `ONSHELF_SSO_AUTO_REDIRECT=0`, visitors always see the sign-in screen and click `Sign in with <ONSHELF_SSO_LABEL>`. When `ONSHELF_SSO_AUTO_REDIRECT=1`, `GET /api/v1/auth/status` reports `sso_auto_redirect: true` (only when `sso_enabled` is `true` and initial setup is complete), and an unauthenticated online browser visit navigates automatically to `/api/v1/auth/sso/start` using `location.replace` while showing a calm redirecting state (no password-form flash). To prevent redirect loops and preserve recovery and offline access, the browser never auto-redirects when initial setup is incomplete, when the URL arrives with `?sso_error=...`, on repeat visits/reloads/Back navigation in the same tab after an attempt (guarded in `sessionStorage`; fails safe to the manual sign-in screen if storage throws), after an explicit sign-out including offline sign-out (suppressed in `localStorage` across reloads and tabs until a user successfully signs in), or when the device or server is offline (preserving read-only offline Bookstore Check mode). In all fallback cases the standard sign-in screen remains available with both local email/password login and the manual SSO button, and Bearer API keys are unaffected.
 - **Password recovery:** On the host with access to the same OnShelf database, run `onshelf user set-password --email reader@example.com`. Enter and confirm the new password at the hidden terminal prompts (scripted stdin reads the first line). This revokes every session for that user without changing API keys or SSO links. Signed-in users can change their own password via `PUT /api/v1/auth/password`; admins can reset another user's via `PUT /api/v1/users/{id}/password`.
-- **Account linking vs. provisioning:** with both `ALLOW_EMAIL_LINKING` and `ALLOW_PROVISIONING` set to `0` (the default), only identities that are already linked to an OnShelf user can sign in. Turn on `ONSHELF_SSO_ALLOW_EMAIL_LINKING=1` when household members already have local OnShelf accounts: on their first SSO sign-in, OnShelf matches their verified email to the existing local account and links them permanently (without changing their password, role or library data). Turn on `ONSHELF_SSO_ALLOW_PROVISIONING=1` when you want new household members who do not yet have an OnShelf account to get a passwordless `member` account automatically on first sign-in. Once linked, an identity is recognised by provider namespace + `sub` alone, so a later email change at the provider never moves it to a different account, and each local account can be linked to one SSO identity only.
+- **Account linking vs. provisioning:** with both `ALLOW_EMAIL_LINKING` and `ALLOW_PROVISIONING` set to `0` (the default), only identities that are already linked to an OnShelf user can sign in. For a household, you can enable **both** `ONSHELF_SSO_ALLOW_EMAIL_LINKING=1` and `ONSHELF_SSO_ALLOW_PROVISIONING=1` together: existing local members match on their first SSO sign-in by verified email and are linked permanently (without changing their password, role, or library data), while new household members with no matching local account automatically receive a passwordless `member` account. Once linked, an identity is recognised by provider namespace + `sub` alone, so a later email change at the provider never moves it to a different account, and each local account can be linked to one SSO identity only.
 - **Endpoints and errors:** `GET /api/v1/auth/sso/start` redirects (`302`) the browser to the provider; `GET /api/v1/auth/sso/callback` finishes sign-in, sets the normal session cookie and redirects (`303`) to `/`. Browser-facing failures never render raw JSON or leak provider payloads, codes or tokens: every failure clears the attempt cookie, sets `Cache-Control: no-store`, creates no session, writes details to the server log only, and redirects (`303`) to `/?sso_error=<code>`. When `sso_enabled` is `true`, the sign-in screen shows a `Sign in with <ONSHELF_SSO_LABEL>` button (defaulting to `Sign in with SSO`) and translates `sso_error` codes into plain, actionable messages:
   - `cancelled` — sign-in was cancelled or denied at the provider
   - `expired` — sign-in attempt expired, was replayed, came from another browser or lacked a code
@@ -80,18 +82,20 @@ Set either the issuer URL **or** the explicit endpoints plus namespace, never bo
 
 Register the exact `ONSHELF_SSO_REDIRECT_URL` (`https://<your-onshelf-host>/api/v1/auth/sso/callback`) as an allowed redirect URI at the provider.
 
-**Sadie's OAuth server (explicit mode):**
+**Sadie (OIDC discovery mode):**
+
+Uses standard OIDC discovery with the default `openid profile email` scopes (omit `ONSHELF_SSO_SCOPES`). Set `ONSHELF_SSO_ALLOW_EMAIL_LINKING=1` and `ONSHELF_SSO_ALLOW_PROVISIONING=1` so existing local accounts link by verified email and new household members are auto-provisioned as `member`. Add `ONSHELF_SSO_AUTO_REDIRECT=1` if you want unauthenticated online visits to jump straight into SSO sign-in:
 
 ```bash
 ONSHELF_SSO_LABEL=Sadie
 ONSHELF_SSO_CLIENT_ID=your-client-id
 ONSHELF_SSO_CLIENT_SECRET=your-client-secret
 ONSHELF_SSO_REDIRECT_URL=https://onshelf.example.com/api/v1/auth/sso/callback
-ONSHELF_SSO_AUTH_URL=https://auth.example.com/oauth/authorize
-ONSHELF_SSO_TOKEN_URL=https://auth.example.com/oauth/token
-ONSHELF_SSO_USERINFO_URL=https://auth.example.com/oauth/userinfo
-ONSHELF_SSO_NAMESPACE=sadie
+ONSHELF_SSO_ISSUER_URL=https://auth.example.com
 ONSHELF_SSO_ALLOW_EMAIL_LINKING=1
+ONSHELF_SSO_ALLOW_PROVISIONING=1
+# Optional: automatically redirect unauthenticated online visits to SSO
+# ONSHELF_SSO_AUTO_REDIRECT=1
 ```
 
 **PocketID (OIDC discovery mode):**
@@ -103,6 +107,7 @@ ONSHELF_SSO_CLIENT_SECRET=your-client-secret
 ONSHELF_SSO_REDIRECT_URL=https://onshelf.example.com/api/v1/auth/sso/callback
 ONSHELF_SSO_ISSUER_URL=https://id.example.com
 ONSHELF_SSO_ALLOW_EMAIL_LINKING=1
+ONSHELF_SSO_ALLOW_PROVISIONING=1
 ```
 
 **Authentik (OIDC discovery mode):**
@@ -116,6 +121,7 @@ ONSHELF_SSO_CLIENT_SECRET=your-client-secret
 ONSHELF_SSO_REDIRECT_URL=https://onshelf.example.com/api/v1/auth/sso/callback
 ONSHELF_SSO_ISSUER_URL=https://auth.example.com/application/o/onshelf/
 ONSHELF_SSO_ALLOW_EMAIL_LINKING=1
+ONSHELF_SSO_ALLOW_PROVISIONING=1
 ```
 
 ## MCP Server

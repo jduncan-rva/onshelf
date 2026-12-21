@@ -63,8 +63,11 @@ type SSOConfig struct {
 	// Scopes defaults to "openid profile email".
 	Scopes []string
 	// Label is the operator-configured provider display label (defaults to "SSO").
-	Label  string
-	Policy SSOPolicy
+	Label string
+	// AutoRedirect opts unauthenticated browser visits into automatically
+	// starting SSO sign-in once initial local setup is complete.
+	AutoRedirect bool
+	Policy       SSOPolicy
 
 	// Transport overrides the base HTTP transport (tests trust a mock CA with
 	// it). HTTPS-only, timeout, size and redirect limits always apply on top.
@@ -224,6 +227,10 @@ func NewSSOProvider(cfg SSOConfig) (*SSOProvider, error) {
 
 // Label returns the operator-configured provider display label.
 func (p *SSOProvider) Label() string { return p.cfg.Label }
+
+// AutoRedirect reports whether unauthenticated browser visits should
+// automatically initiate SSO sign-in.
+func (p *SSOProvider) AutoRedirect() bool { return p.cfg.AutoRedirect }
 
 // Policy returns the operator's linking and provisioning permissions.
 func (p *SSOProvider) Policy() SSOPolicy { return p.cfg.Policy }
