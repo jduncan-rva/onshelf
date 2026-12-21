@@ -130,7 +130,7 @@ func (s *Store) loadEditions(ctx context.Context, workID string) ([]Edition, err
 
 func (s *Store) loadCopies(ctx context.Context, workID string) ([]Copy, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, work_id, COALESCE(edition_id, ''), format, quantity, COALESCE(owner_user_id, ''), lent_to, notes, acquired_at, source, created_at, updated_at
+		SELECT id, work_id, COALESCE(edition_id, ''), format, quantity, COALESCE(owner_user_id, ''), lent_to, notes, acquired_at, source, audiobookshelf_url, created_at, updated_at
 		FROM copies WHERE work_id = ? ORDER BY created_at ASC
 	`, workID)
 	if err != nil {
@@ -140,7 +140,7 @@ func (s *Store) loadCopies(ctx context.Context, workID string) ([]Copy, error) {
 	out := make([]Copy, 0)
 	for rows.Next() {
 		var c Copy
-		if err := rows.Scan(&c.ID, &c.WorkID, &c.EditionID, &c.Format, &c.Quantity, &c.OwnerUserID, &c.LentTo, &c.Notes, &c.AcquiredAt, &c.Source, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.WorkID, &c.EditionID, &c.Format, &c.Quantity, &c.OwnerUserID, &c.LentTo, &c.Notes, &c.AcquiredAt, &c.Source, &c.AudiobookshelfURL, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

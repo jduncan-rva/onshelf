@@ -2,8 +2,10 @@ package library
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,5 +147,106 @@ func TestUpdateAndDeleteCopyNotFound(t *testing.T) {
 	}
 	if _, err := store.UpdateCopy(ctx, initial.ID, CopyInput{Format: "hardcover", Quantity: 2}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("update deleted copy: got err=%v, want ErrNotFound", err)
+	}
+}
+
+func TestManagedVsManualCopyMutations(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, userID, manualCopy, _ := copiesFixture(t)
+
+	// A manual copy whose caller-supplied source says "audiobookshelf" remains manually mutable.
+	manualABS, err := store.AddCopy(ctx, userID, manualCopy.WorkID, CopyInput{
+		Format:   "audiobook",
+		Quantity: 1,
+		Notes:    "manual audio note",
+		Source:   "audiobookshelf",
+	})
+	if err != nil {
+		t.Fatalf("add manual audiobookshelf-sourced copy: %v", err)
+	}
+	if manualABS.AudiobookshelfURL != "" {
+		t.Fatalf("manual copy unexpectedly has audiobookshelf_url=%q", manualABS.AudiobookshelfURL)
+	}
+	updatedManual, err := store.UpdateCopy(ctx, manualABS.ID, CopyInput{
+		Format:   "audiobook",
+		Quantity: 2,
+		Notes:    "edited manual audio",
+	})
+	if err != nil {
+		t.Fatalf("update manual audiobookshelf-sourced copy: %v", err)
+	}
+	if updatedManual.Quantity != 2 || updatedManual.Notes != "edited manual audio" || updatedManual.Source != "audiobookshelf" {
+		t.Fatalf("unexpected updated manual copy: %+v", updatedManual)
+	}
+	if err := store.DeleteCopy(ctx, manualABS.ID); err != nil {
+		t.Fatalf("delete manual audiobookshelf-sourced copy: %v", err)
+	}
+
+	// Link connection and sync one provider-managed copy.
+	const serverURL = "https://abs.example"
+	const itemURL = "https://abs.example/item/li_dune"
+	if _, err := store.db.ExecContext(ctx, `
+		INSERT INTO audiobookshelf_connections(user_id,server_url,encrypted_token,created_at,updated_at)
+		VALUES (?, ?, X'0102', 1, 1)
+	`, userID, serverURL); err != nil {
+		t.Fatalf("link abs: %v", err)
+	}
+	changed, err := store.ReconcileAudiobookInventory(ctx, userID, serverURL, []AudiobookInventoryItem{
+		{Title: "Dune", Author: "Frank Herbert", ISBN: "9780441172719", ItemURL: itemURL},
+	})
+	if err != nil || !changed {
+		t.Fatalf("reconcile managed copy: changed=%v err=%v", changed, err)
+	}
+
+	detail, err := store.GetWork(ctx, userID, manualCopy.WorkID)
+	if err != nil {
+		t.Fatalf("get work: %v", err)
+	}
+	var managed Copy
+	for _, c := range detail.Copies {
+		if c.AudiobookshelfURL != "" {
+			managed = c
+		}
+	}
+	if managed.ID == "" || managed.AudiobookshelfURL != itemURL {
+		t.Fatalf("managed copy not found in detail: %+v", detail.Copies)
+	}
+
+	// Manual copy JSON omits audiobookshelf_url; managed copy JSON includes it.
+	manualJSON, err := json.Marshal(manualCopy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(manualJSON), "audiobookshelf_url") {
+		t.Fatalf("manual copy JSON exposed audiobookshelf_url: %s", manualJSON)
+	}
+	managedJSON, err := json.Marshal(managed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(managedJSON), `"audiobookshelf_url":"`+itemURL+`"`) {
+		t.Fatalf("managed copy JSON missing audiobookshelf_url: %s", managedJSON)
+	}
+
+	// Managed copies reject manual edit and delete with ErrConflict and remain untouched.
+	if _, err := store.UpdateCopy(ctx, managed.ID, CopyInput{Notes: "blocked", Quantity: 3}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("update managed copy err = %v, want ErrConflict", err)
+	}
+	if err := store.DeleteCopy(ctx, managed.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("delete managed copy err = %v, want ErrConflict", err)
+	}
+	after, err := store.GetWork(ctx, userID, manualCopy.WorkID)
+	if err != nil {
+		t.Fatalf("get work after rejected mutations: %v", err)
+	}
+	var afterManaged Copy
+	for _, c := range after.Copies {
+		if c.ID == managed.ID {
+			afterManaged = c
+		}
+	}
+	if afterManaged != managed {
+		t.Fatalf("managed copy mutated after conflict: got %+v, want %+v", afterManaged, managed)
 	}
 }

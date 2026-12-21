@@ -129,15 +129,45 @@ func (s *Store) EnsureHouseholdCopies(ctx context.Context, userID, workID string
 	return c, true, nil
 }
 
+type conflictError string
+
+func (e conflictError) Error() string { return string(e) }
+func (e conflictError) Unwrap() error { return ErrConflict }
+
+const errManagedCopyConflict = conflictError("audiobookshelf-managed copies cannot be modified or deleted manually")
+
+func ensureManualCopyTx(ctx context.Context, tx *sql.Tx, copyID string) error {
+	var absURL string
+	err := tx.QueryRowContext(ctx, `SELECT audiobookshelf_url FROM copies WHERE id = ?`, copyID).Scan(&absURL)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if absURL != "" {
+		return errManagedCopyConflict
+	}
+	return nil
+}
+
 func (s *Store) UpdateCopy(ctx context.Context, copyID string, in CopyInput) (*Copy, error) {
 	var format string
 	if in.Format != "" {
 		format = NormalizeFormat(in.Format)
 	}
 	updatedAt := s.now().UnixMilli()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := ensureManualCopyTx(ctx, tx, copyID); err != nil {
+		return nil, err
+	}
 	var c Copy
 	var edNull, ownerNull sql.NullString
-	err := s.db.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		UPDATE copies
 		SET format = COALESCE(NULLIF(?, ''), format),
 			quantity = CASE WHEN ? > 0 THEN ? ELSE quantity END,
@@ -145,10 +175,10 @@ func (s *Store) UpdateCopy(ctx context.Context, copyID string, in CopyInput) (*C
 			notes = ?,
 			acquired_at = ?,
 			updated_at = ?
-		WHERE id = ?
-		RETURNING id, work_id, edition_id, format, quantity, owner_user_id, lent_to, notes, acquired_at, source, created_at, updated_at
+		WHERE id = ? AND audiobookshelf_url = ''
+		RETURNING id, work_id, edition_id, format, quantity, owner_user_id, lent_to, notes, acquired_at, source, audiobookshelf_url, created_at, updated_at
 	`, format, in.Quantity, in.Quantity, strings.TrimSpace(in.LentTo), strings.TrimSpace(in.Notes), strings.TrimSpace(in.AcquiredAt), updatedAt, copyID).
-		Scan(&c.ID, &c.WorkID, &edNull, &c.Format, &c.Quantity, &ownerNull, &c.LentTo, &c.Notes, &c.AcquiredAt, &c.Source, &c.CreatedAt, &c.UpdatedAt)
+		Scan(&c.ID, &c.WorkID, &edNull, &c.Format, &c.Quantity, &ownerNull, &c.LentTo, &c.Notes, &c.AcquiredAt, &c.Source, &c.AudiobookshelfURL, &c.CreatedAt, &c.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -161,11 +191,22 @@ func (s *Store) UpdateCopy(ctx context.Context, copyID string, in CopyInput) (*C
 	if edNull.Valid {
 		c.EditionID = edNull.String
 	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
 	return &c, nil
 }
 
 func (s *Store) DeleteCopy(ctx context.Context, copyID string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM copies WHERE id = ?`, copyID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := ensureManualCopyTx(ctx, tx, copyID); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM copies WHERE id = ? AND audiobookshelf_url = ''`, copyID)
 	if err != nil {
 		return err
 	}
@@ -176,5 +217,5 @@ func (s *Store) DeleteCopy(ctx context.Context, copyID string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }

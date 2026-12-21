@@ -516,6 +516,176 @@ func assertForeignKeysEnabled(t *testing.T, ctx context.Context, conn *sql.DB) {
 	}
 }
 
+func TestMigration007AudiobookshelfInventory(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "pre007.db")
+	raw, err := sql.Open("sqlite", sqliteDSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = raw.Close() })
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations(name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := migrationsFS.ReadDir("migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if name := entry.Name(); name < "007" {
+			script, err := migrationsFS.ReadFile("migrations/" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := applyMigration(ctx, raw, name, script); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := raw.Exec(`
+		INSERT INTO users(id,email,display_name,password_hash,role,created_at,updated_at) VALUES
+			('u1','a@example.test','A','h','admin',1,1),
+			('u2','b@example.test','B','h','member',1,1);
+		INSERT INTO works(id,title,sort_title,normalized_key,created_at,updated_at) VALUES
+			('w1','Dune','dune','dune',1,1),
+			('w2','Foundation','foundation','foundation',1,1);
+		INSERT INTO copies(id,work_id,format,quantity,owner_user_id,notes,source,created_at,updated_at) VALUES
+			('c_manual','w1','hardcover',1,'u1','shelf','manual',1,1),
+			('c_manual_abs','w1','audiobook',1,'u1','manual audio','audiobookshelf',2,2);
+		INSERT INTO read_runs(id,user_id,work_id,format,status,source,source_key,created_at) VALUES
+			('r1','u1','w1','audiobook','finished','audiobookshelf','k1',3);
+		INSERT INTO audiobookshelf_connections(user_id,server_url,encrypted_token,created_at,updated_at) VALUES
+			('u1','https://abs1.example',X'0102',1,1),
+			('u2','https://abs1.example',X'0304',1,1);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := Open(path)
+	if err != nil {
+		t.Fatalf("open upgraded db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	// Manual copies and runs survive upgrade with empty audiobookshelf_url.
+	if got := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM copies WHERE id IN ('c_manual','c_manual_abs') AND audiobookshelf_url = ''`); got != 2 {
+		t.Fatalf("preserved manual copies = %d, want 2", got)
+	}
+	if got := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM read_runs WHERE id = 'r1'`); got != 1 {
+		t.Fatalf("preserved read_runs = %d, want 1", got)
+	}
+
+	// Managed copies enforce unique non-empty audiobookshelf_url while manual empty URLs remain unrestricted.
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO copies(id,work_id,format,quantity,owner_user_id,source,audiobookshelf_url,created_at,updated_at) VALUES
+			('c_shared','w1','audiobook',1,NULL,'audiobookshelf','https://abs1.example/item/1',10,10),
+			('c_u1_only','w2','audiobook',1,NULL,'audiobookshelf','https://abs1.example/item/2',11,11);
+		INSERT INTO audiobookshelf_copy_observations(user_id,copy_id) VALUES
+			('u1','c_shared'),('u2','c_shared'),('u1','c_u1_only');
+	`); err != nil {
+		t.Fatalf("seed managed copies: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO copies(id,work_id,format,quantity,source,audiobookshelf_url,created_at,updated_at)
+		VALUES ('c_dup','w1','audiobook',1,'audiobookshelf','https://abs1.example/item/1',12,12)
+	`); err == nil {
+		t.Fatal("duplicate audiobookshelf_url was accepted")
+	}
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO audiobookshelf_copy_observations(user_id,copy_id) VALUES ('unlinked','c_shared')
+	`); err == nil {
+		t.Fatal("observation for unlinked user was accepted")
+	}
+
+	// Same-server token rotation (UPSERT keeping server_url identical) preserves observations and copies.
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO audiobookshelf_connections(user_id,server_url,encrypted_token,last_sync_at,last_error,created_at,updated_at)
+		VALUES ('u1','https://abs1.example',X'0909',NULL,'',1,20)
+		ON CONFLICT(user_id) DO UPDATE SET
+			server_url = excluded.server_url,
+			encrypted_token = excluded.encrypted_token,
+			last_sync_at = NULL,
+			last_error = '',
+			updated_at = excluded.updated_at
+	`); err != nil {
+		t.Fatalf("same-server token rotation: %v", err)
+	}
+	if got := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM audiobookshelf_copy_observations WHERE user_id = 'u1'`); got != 2 {
+		t.Fatalf("u1 observations after same-server token rotation = %d, want 2", got)
+	}
+	if got := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM copies WHERE id IN ('c_shared','c_u1_only')`); got != 2 {
+		t.Fatalf("managed copies after token rotation = %d, want 2", got)
+	}
+
+	// Changing canonical server_url retires u1's claims: c_u1_only is pruned, c_shared stays for u2.
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO audiobookshelf_connections(user_id,server_url,encrypted_token,last_sync_at,last_error,created_at,updated_at)
+		VALUES ('u1','https://abs2.example',X'0808',NULL,'',1,30)
+		ON CONFLICT(user_id) DO UPDATE SET
+			server_url = excluded.server_url,
+			encrypted_token = excluded.encrypted_token,
+			last_sync_at = NULL,
+			last_error = '',
+			updated_at = excluded.updated_at
+	`); err != nil {
+		t.Fatalf("server switch: %v", err)
+	}
+	if got := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM audiobookshelf_copy_observations WHERE user_id = 'u1'`); got != 0 {
+		t.Fatalf("u1 observations after server switch = %d, want 0", got)
+	}
+	if got := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM copies WHERE id = 'c_u1_only'`); got != 0 {
+		t.Fatalf("c_u1_only survived server switch")
+	}
+	if got := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM copies WHERE id = 'c_shared'`); got != 1 {
+		t.Fatalf("c_shared should remain for u2")
+	}
+
+	// User deletion cascades through audiobookshelf_connections -> observations -> prunes last-claim managed copy.
+	if _, err := conn.ExecContext(ctx, `DELETE FROM users WHERE id = 'u2'`); err != nil {
+		t.Fatalf("delete u2: %v", err)
+	}
+	if got := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM copies WHERE id = 'c_shared'`); got != 0 {
+		t.Fatalf("c_shared survived u2 cascade delete")
+	}
+	// Works, manual copies (including source='audiobookshelf'), and read_runs survive.
+	if got := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM works WHERE id IN ('w1','w2')`); got != 2 {
+		t.Fatalf("works after pruning = %d, want 2", got)
+	}
+	if got := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM copies WHERE id IN ('c_manual','c_manual_abs')`); got != 2 {
+		t.Fatalf("manual copies after pruning = %d, want 2", got)
+	}
+	if got := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM read_runs WHERE id = 'r1'`); got != 1 {
+		t.Fatalf("read_runs after pruning = %d, want 1", got)
+	}
+
+	// Deleting a work with an observed managed copy cascades cleanly.
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO copies(id,work_id,format,quantity,owner_user_id,source,audiobookshelf_url,created_at,updated_at)
+		VALUES ('c_abs2','w2','audiobook',1,NULL,'audiobookshelf','https://abs2.example/item/9',40,40);
+		INSERT INTO audiobookshelf_copy_observations(user_id,copy_id) VALUES ('u1','c_abs2');
+		DELETE FROM works WHERE id = 'w2';
+	`); err != nil {
+		t.Fatalf("work cascade delete: %v", err)
+	}
+	if got := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM audiobookshelf_copy_observations`); got != 0 {
+		t.Fatalf("observations after work delete = %d, want 0", got)
+	}
+
+	rows, err := conn.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if rows.Next() || rows.Err() != nil {
+		t.Fatalf("foreign key violation: %v", rows.Err())
+	}
+}
+
 func queryScalarInt(t *testing.T, ctx context.Context, conn *sql.DB, query string, args ...any) int {
 	t.Helper()
 	var n int
