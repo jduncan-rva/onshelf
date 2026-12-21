@@ -111,7 +111,7 @@
 <div class={embedded ? 'space-y-8' : 'mx-auto max-w-4xl space-y-8'}>
   {#if !embedded}
     <header>
-      <h1 class="text-2xl font-semibold tracking-tight" style="color: var(--ink);">Import &amp; Export</h1>
+      <h1 class="page-title">Import &amp; Export</h1>
       <p class="mt-1 text-sm" style="color: var(--ink-muted);">
         Bring your reading history in from StoryGraph or Goodreads, or take it out again.
       </p>
@@ -120,7 +120,7 @@
 
   <section class="grid grid-cols-1 gap-6 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10 {embedded ? 'pt-2' : 'border-t pt-6'}" style="border-color: var(--border);">
     <div>
-      <h2 class="text-base font-semibold" style="color: var(--ink);">Export your library</h2>
+      <h2 class="section-heading">Export your library</h2>
       <p class="mt-1 text-xs leading-relaxed" style="color: var(--ink-muted);">
         Download your own reading data as a StoryGraph CSV or a full JSON backup including private notes.
       </p>
@@ -130,10 +130,10 @@
         The StoryGraph CSV re-imports into StoryGraph or OnShelf. The JSON backup is the complete copy, including private notes. Exports include only your own reading data.
       </p>
       <div class="flex flex-wrap gap-3">
-        <a href="/api/v1/export/storygraph" download class="btn-primary touch-target inline-flex min-h-11 items-center rounded-xl px-5 py-2.5 text-sm font-semibold">
+        <a href="/api/v1/export/storygraph" download class="btn-primary">
           Download StoryGraph CSV
         </a>
-        <a href="/api/v1/export/json" download class="btn-secondary touch-target inline-flex min-h-11 items-center rounded-xl px-5 py-2.5 text-sm font-semibold">
+        <a href="/api/v1/export/json" download class="btn-secondary">
           Download OnShelf backup (JSON)
         </a>
       </div>
@@ -142,7 +142,7 @@
 
   <section class="grid grid-cols-1 gap-6 border-t pt-6 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10" style="border-color: var(--border);">
     <div>
-      <h2 class="text-base font-semibold" style="color: var(--ink);">Import {activeSource.label}</h2>
+      <h2 class="section-heading">Import {activeSource.label}</h2>
       <p class="mt-1 text-xs leading-relaxed" style="color: var(--ink-muted);">
         {activeSource.description}
       </p>
@@ -151,18 +151,15 @@
     <div class="space-y-4">
       <form onsubmit={upload} class="space-y-4">
         <fieldset disabled={busy} class="space-y-2">
-          <legend class="text-xs font-semibold" style="color: var(--ink);">Import source</legend>
-          <div class="flex flex-wrap gap-2">
+          <legend class="field-label">Import source</legend>
+          <div class="segmented flex-wrap">
             {#each IMPORT_SOURCES as option (option.id)}
               <button
                 type="button"
                 onclick={() => selectSource(option.id as ImportSource)}
                 aria-pressed={source === option.id}
                 disabled={busy}
-                class="touch-target min-h-11 rounded-full border px-4 py-1 text-xs font-semibold transition-colors"
-                style={source === option.id
-                  ? 'background-color: var(--pine); color: var(--pine-on); border-color: var(--pine);'
-                  : 'background-color: transparent; color: var(--ink-body); border-color: var(--border);'}
+                class="segment-btn"
               >
                 {option.label}
               </button>
@@ -179,7 +176,7 @@
           class="rounded-xl border border-dashed p-6 transition-colors"
           style="border-color: {dragging ? 'var(--pine)' : 'var(--border-strong)'}; background-color: var(--panel); {dragging ? 'box-shadow: inset 0 0 0 1px var(--pine);' : ''}"
         >
-          <label for="import-csv-file" class="block text-xs font-semibold" style="color: var(--ink);">
+          <label for="import-csv-file" class="field-label">
             {activeSource.label} CSV file
           </label>
           <p class="mt-1 text-xs" style="color: var(--ink-muted);">
@@ -192,8 +189,7 @@
             accept=".csv,text/csv"
             disabled={busy}
             onchange={(e) => selectFile((e.currentTarget as HTMLInputElement).files?.[0] ?? null)}
-            class="mt-3 block w-full text-sm"
-            style="color: var(--ink-body);"
+            class="input-field mt-3 block w-full"
           />
 
           {#if file}
@@ -202,7 +198,7 @@
                 {file.name}
                 <span class="font-mono-meta ml-2 text-xs" style="color: var(--ink-muted);">{formatFileSize(file.size)}</span>
               </p>
-              <button type="button" onclick={clearFile} disabled={busy} class="btn-secondary touch-target min-h-11 shrink-0 rounded-lg px-3 text-xs font-semibold">
+              <button type="button" onclick={clearFile} disabled={busy} class="btn-secondary shrink-0">
                 Clear file
               </button>
             </div>
@@ -214,10 +210,10 @@
         </div>
 
         {#if error}
-          <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{error}</div>
+          <div role="alert" class="alert alert-error">{error}</div>
         {/if}
 
-        <button type="submit" disabled={!file || busy} class="btn-primary touch-target min-h-11 rounded-xl px-5 py-2.5 text-sm font-semibold">
+        <button type="submit" disabled={!file || busy} class="btn-primary">
           {busy ? 'Importing…' : `Import ${activeSource.label} CSV`}
         </button>
       </form>

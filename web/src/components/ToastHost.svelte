@@ -13,7 +13,7 @@
       style="color: {toast.kind === 'error' ? 'var(--danger)' : 'var(--ink)'};"
     >
       <span>{toast.kind === 'error' ? 'Error: ' : ''}{toast.message}</span>
-      <button type="button" onclick={() => feedback.dismiss(toast!.id)} class="touch-target -my-1 -mr-2 rounded-lg px-2 text-xs font-medium" style="color: var(--ink-muted);" aria-label="Dismiss message">
+      <button type="button" onclick={() => feedback.dismiss(toast!.id)} class="btn-quiet -my-1 -mr-2" aria-label="Dismiss message">
         Dismiss
       </button>
     </div>
