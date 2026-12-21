@@ -30,30 +30,30 @@
 
 <section class="grid grid-cols-1 gap-6 border-t pt-6 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10" style="border-color: var(--border);">
   <div>
-    <h2 class="text-base font-semibold" style="color: var(--ink);">Bulk ISBN import</h2>
+    <h2 class="section-heading">Bulk ISBN import</h2>
     <p class="mt-1 text-xs leading-relaxed" style="color: var(--ink-muted);">Add physical books to the household shelf from pasted ISBNs or a text or CSV file.</p>
   </div>
   <div class="space-y-4">
     <form onsubmit={submit} class="space-y-4">
       <div>
-        <label for="isbn-text" class="block text-xs font-medium" style="color: var(--ink-muted);">ISBNs</label>
-        <textarea id="isbn-text" bind:value={text} disabled={busy} rows="5" class="input-field mt-1 w-full px-3 py-2 text-sm" placeholder="Paste ISBNs here"></textarea>
+        <label for="isbn-text" class="field-label">ISBNs</label>
+        <textarea id="isbn-text" bind:value={text} disabled={busy} rows="5" class="input-field mt-1 w-full" placeholder="Paste ISBNs here"></textarea>
       </div>
       <div>
-        <label for="isbn-file" class="block text-xs font-medium" style="color: var(--ink-muted);">Or choose a .txt or .csv file</label>
-        <input id="isbn-file" type="file" accept=".txt,.csv,text/plain,text/csv" bind:files disabled={busy} class="input-field mt-1 min-h-11 w-full px-3 py-2 text-sm" />
+        <label for="isbn-file" class="field-label">Or choose a .txt or .csv file</label>
+        <input id="isbn-file" type="file" accept=".txt,.csv,text/plain,text/csv" bind:files disabled={busy} class="input-field mt-1 w-full" />
       </div>
       <div>
-        <label for="isbn-format" class="block text-xs font-medium" style="color: var(--ink-muted);">Book format</label>
-        <select id="isbn-format" bind:value={format} disabled={busy} class="input-field mt-1 min-h-11 w-full px-3 py-2 text-sm">
+        <label for="isbn-format" class="field-label">Book format</label>
+        <select id="isbn-format" bind:value={format} disabled={busy} class="input-field mt-1 w-full">
           <option value="paperback">Paperback</option>
           <option value="hardcover">Hardcover</option>
         </select>
       </div>
-      <button type="submit" disabled={busy} class="btn-primary touch-target min-h-11 rounded-lg px-4 py-2 text-sm font-semibold">{busy ? 'Importing…' : 'Import ISBNs'}</button>
+      <button type="submit" disabled={busy} class="btn-primary">{busy ? 'Importing…' : 'Import ISBNs'}</button>
     </form>
     {#if busy}<p role="status" class="text-sm" style="color: var(--ink-muted);">Importing ISBNs…</p>{/if}
-    {#if error}<p role="alert" class="text-sm" style="color: var(--danger);">{error}</p>{/if}
+    {#if error}<p role="alert" class="alert alert-error">{error}</p>{/if}
     {#if result}
       <div aria-live="polite" class="space-y-2 text-sm" style="color: var(--ink-body);">
         <p class="font-mono-meta">Added: {result.added} · Already owned: {result.matched} · Invalid: {result.invalid?.length ?? 0}</p>

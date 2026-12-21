@@ -80,8 +80,7 @@
                 href={singleAbsUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                class="touch-target inline-flex items-center gap-1.5 text-xs font-semibold hover:underline"
-                style="color: var(--pine-ink);"
+                class="btn-quiet"
               >
                 Open in Audiobookshelf
               </a>

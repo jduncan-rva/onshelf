@@ -68,27 +68,27 @@
 </script>
 
 <div class="space-y-6">
-  <header class="flex flex-wrap items-end justify-between gap-4">
+  <header class="page-header">
     <div>
-      <h1 class="font-serif-editorial text-3xl font-semibold tracking-tight" style="color: var(--ink);">Authors</h1>
-      <p class="mt-1 text-sm" style="color: var(--ink-muted);">
+      <h1 class="page-title">Authors</h1>
+      <p class="page-subtitle">
         <span class="font-mono-meta">{authors.length}</span> authors across your library · Owned counts household copies; Read counts your reads.
       </p>
     </div>
 
     <div class="flex flex-wrap items-end gap-3">
       <div class="flex flex-col gap-1">
-        <label for="authors-filter" class="text-xs font-medium" style="color: var(--ink-muted);">Filter</label>
+        <label for="authors-filter" class="field-label mb-1">Filter</label>
         <input
           id="authors-filter"
           type="search"
           bind:value={q}
           placeholder="Author name…"
-          class="input-field min-h-11 w-56 px-3 py-2 text-sm sm:w-64"
+          class="input-field min-h-11 w-56 sm:w-64"
         />
       </div>
       <div class="flex flex-col gap-1">
-        <label for="authors-sort" class="text-xs font-medium" style="color: var(--ink-muted);">Sort by</label>
+        <label for="authors-sort" class="field-label mb-1">Sort by</label>
         <div class="flex items-center gap-1.5">
           <select
             id="authors-sort"
@@ -97,7 +97,7 @@
               const key = (e.currentTarget as HTMLSelectElement).value as SortKey;
               if (key !== sortKey) toggleSort(key);
             }}
-            class="input-field min-h-11 py-2 pl-3 pr-7 text-sm"
+            class="input-field min-h-11"
           >
             {#each columns as col (col.key)}
               <option value={col.key}>{col.label}</option>
@@ -108,7 +108,7 @@
             onclick={() => { sortDir = sortDir === 'asc' ? 'desc' : 'asc'; }}
             aria-label={sortDir === 'asc' ? 'Sort ascending (switch to descending)' : 'Sort descending (switch to ascending)'}
             title={sortDir === 'asc' ? 'Ascending' : 'Descending'}
-            class="btn-secondary inline-flex min-h-11 min-w-11 items-center justify-center rounded-[0.625rem]"
+            class="btn-secondary inline-flex min-h-11 min-w-11 items-center justify-center"
           >
             <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               {#if sortDir === 'asc'}
@@ -124,7 +124,7 @@
   </header>
 
   {#if loadError}
-    <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{loadError}</div>
+    <div role="alert" class="alert alert-error"><span>{loadError}</span><button type="button" onclick={load} class="btn-quiet">Retry</button></div>
   {:else if loading && authors.length === 0}
     <div class="overflow-x-auto" aria-busy="true">
       <span class="sr-only" role="status">Loading authors…</span>
