@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import Skeleton from './Skeleton.svelte';
   import BookCover from './BookCover.svelte';
+  import AudiobookIndicator from './AudiobookIndicator.svelte';
   import UpNextQueue from './UpNextQueue.svelte';
   import { api } from '../lib/api';
   import { formatRating, statusLabel } from '../lib/format.mjs';
@@ -21,11 +22,13 @@
   import type { AuthorListItem, GenreCount, UpNextResponse, WorkSummary } from '../lib/types';
 
   type ShelfFilter = 'all' | 'owned' | 'owned_unread' | 'up_next' | 'tbr' | 'reading' | 'read' | 'dnf';
+  type ShelfFormatFilter = 'all' | 'physical' | 'audiobook';
   type ShelfSort = 'updated' | 'title' | 'author' | 'rating' | 'finished';
 
   interface ShelfFilters {
     q: string;
     filter: ShelfFilter;
+    format: ShelfFormatFilter;
     sort: ShelfSort;
     genre: string;
     author: string;
@@ -36,6 +39,7 @@
   interface Props {
     q: string;
     filter: ShelfFilter;
+    format: ShelfFormatFilter;
     sort: ShelfSort;
     genre: string;
     authorId: string;
@@ -47,7 +51,7 @@
     onSelectWork: (id: string) => void;
     onOpenAdd: () => void;
   }
-  let { q, filter, sort, genre, authorId, tag, seriesId, seriesName, refreshTick, onFiltersChange, onSelectWork, onOpenAdd }: Props = $props();
+  let { q, filter, format, sort, genre, authorId, tag, seriesId, seriesName, refreshTick, onFiltersChange, onSelectWork, onOpenAdd }: Props = $props();
 
   let works = $state<WorkSummary[]>([]);
   let total = $state(0);
@@ -78,12 +82,12 @@
     }
   }, SEARCH_DEBOUNCE_MS);
 
-  let queueMode = $derived(canReorderUpNext({ filter, query: q, authorId, genre, tag, seriesId }));
+  let queueMode = $derived(canReorderUpNext({ filter, format, query: q, authorId, genre, tag, seriesId }));
   let queueFiltered = $derived(filter === 'up_next' && !queueMode);
-  let hasActiveFilters = $derived(hasActiveShelfFilters({ q, filter, genre, author: authorId, tag, series: seriesId }));
+  let hasActiveFilters = $derived(hasActiveShelfFilters({ q, filter, format, genre, author: authorId, tag, series: seriesId }));
   let hasChipFilters = $derived(Boolean(q || genre || authorId || tag || seriesId));
   let activeChipCount = $derived(
-    (q ? 1 : 0) + (genre ? 1 : 0) + (authorId ? 1 : 0) + (tag ? 1 : 0) + (seriesId ? 1 : 0) + (filter !== 'all' ? 1 : 0)
+    (q ? 1 : 0) + (genre ? 1 : 0) + (authorId ? 1 : 0) + (tag ? 1 : 0) + (seriesId ? 1 : 0) + (filter !== 'all' ? 1 : 0) + (format !== 'all' ? 1 : 0)
   );
   let secondaryActiveCount = $derived(
     (genre ? 1 : 0) + (tag ? 1 : 0) + (filter !== 'up_next' && sort !== 'updated' ? 1 : 0)
@@ -101,6 +105,7 @@
       {
         q: patch.q !== undefined ? patch.q : searchDraft.trim(),
         filter: patch.filter !== undefined ? patch.filter : filter,
+        format: patch.format !== undefined ? patch.format : format,
         sort: patch.sort !== undefined ? patch.sort : sort,
         genre: patch.genre !== undefined ? patch.genre : genre,
         author: patch.author !== undefined ? patch.author : authorId,
@@ -176,19 +181,19 @@
     searchDebouncer.cancel();
     searchDraft = '';
     tagDraft = '';
-    commitFilters({ q: '', filter: 'all', genre: '', author: '', tag: '', series: '' }, 'push');
+    commitFilters({ q: '', filter: 'all', format: 'all', genre: '', author: '', tag: '', series: '' }, 'push');
   }
 
   function clearQueueFilters() {
     searchDebouncer.cancel();
     searchDraft = '';
     tagDraft = '';
-    commitFilters({ q: '', filter: 'up_next', genre: '', author: '', tag: '', series: '' }, 'push');
+    commitFilters({ q: '', filter: 'up_next', format: 'all', genre: '', author: '', tag: '', series: '' }, 'push');
   }
 
   function loadWorks(offset: number) {
     const isReset = offset <= 0;
-    const isQueue = canReorderUpNext({ filter, query: q, authorId, genre, tag, seriesId });
+    const isQueue = canReorderUpNext({ filter, format, query: q, authorId, genre, tag, seriesId });
 
     return runLatest(
       worksLatest,
@@ -199,6 +204,7 @@
         const url = buildWorksUrl({
           q,
           filter,
+          format,
           sort,
           genre,
           authorId,
@@ -286,7 +292,7 @@
 
   // Cancel pending live search drafts and sync inputs whenever the route changes (including back/forward).
   $effect(() => {
-    const routeKey = JSON.stringify([q, filter, sort, genre, authorId, tag]);
+    const routeKey = JSON.stringify([q, filter, format, sort, genre, authorId, tag]);
     if (routeKey !== prevRouteKey) {
       const isFirst = prevRouteKey === '';
       prevRouteKey = routeKey;
@@ -325,6 +331,7 @@
     void refreshTick;
     void q;
     void filter;
+    void format;
     void sort;
     void genre;
     void authorId;
@@ -355,6 +362,12 @@
     { value: 'reading', label: 'Reading' },
     { value: 'read', label: 'Read' },
     { value: 'dnf', label: 'DNF' }
+  ];
+
+  const formatOptions: { value: ShelfFormatFilter; label: string }[] = [
+    { value: 'all', label: 'All' },
+    { value: 'physical', label: 'Physical' },
+    { value: 'audiobook', label: 'Audio' }
   ];
 </script>
 
@@ -537,25 +550,48 @@
         </div>
       </div>
 
-      <!-- Status filter pills -->
-      <div
-        role="group"
-        aria-label="Reading and ownership status"
-        class="flex gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap md:overflow-visible"
-      >
-        {#each filterOptions as opt (opt.value)}
-          <button
-            type="button"
-            onclick={() => updateFilters({ filter: opt.value }, 'push')}
-            aria-pressed={filter === opt.value}
-            class="min-h-11 shrink-0 rounded-full border px-4 py-1 text-xs font-medium transition-colors"
-            style={filter === opt.value
-              ? 'background-color: var(--pine); color: var(--pine-on); border-color: var(--pine);'
-              : 'background-color: transparent; color: var(--ink-body); border-color: var(--border);'}
-          >
-            {opt.label}
-          </button>
-        {/each}
+      <!-- Status and format filter pills -->
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div
+          role="group"
+          aria-label="Reading and ownership status"
+          class="flex gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap md:overflow-visible"
+        >
+          {#each filterOptions as opt (opt.value)}
+            <button
+              type="button"
+              onclick={() => updateFilters({ filter: opt.value }, 'push')}
+              aria-pressed={filter === opt.value}
+              class="min-h-11 shrink-0 rounded-full border px-4 py-1 text-xs font-medium transition-colors"
+              style={filter === opt.value
+                ? 'background-color: var(--pine); color: var(--pine-on); border-color: var(--pine);'
+                : 'background-color: transparent; color: var(--ink-body); border-color: var(--border);'}
+            >
+              {opt.label}
+            </button>
+          {/each}
+        </div>
+
+        <div
+          role="group"
+          aria-label="Owned copy format"
+          class="flex shrink-0 items-center gap-1 rounded-full border p-0.5"
+          style="border-color: var(--border); background-color: var(--panel);"
+        >
+          {#each formatOptions as opt (opt.value)}
+            <button
+              type="button"
+              onclick={() => updateFilters({ format: opt.value }, 'push')}
+              aria-pressed={format === opt.value}
+              class="min-h-11 shrink-0 rounded-full px-3.5 text-xs font-medium transition-colors"
+              style={format === opt.value
+                ? 'background-color: var(--pine); color: var(--pine-on);'
+                : 'background-color: transparent; color: var(--ink-body);'}
+            >
+              {opt.label}
+            </button>
+          {/each}
+        </div>
       </div>
 
       <!-- Active named filter chips -->
@@ -626,7 +662,7 @@
 
   {#if queueFiltered}
     <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-3 text-xs" style="border-color: var(--border); color: var(--ink-muted);">
-      <p>Showing a read-only filtered Up Next view. Clear the search, author, genre, or tag filter to reorder your full queue.</p>
+      <p>Showing a read-only filtered Up Next view. Clear the search, format, author, genre, or tag filter to reorder your full queue.</p>
       <button type="button" onclick={clearQueueFilters} class="touch-target min-h-11 font-semibold underline" style="color: var(--pine-ink);">
         Clear filters to reorder
       </button>
@@ -684,7 +720,7 @@
   {:else if works.length === 0 && hasActiveFilters}
     <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong);">
       <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">No books match these filters</p>
-      <p class="mt-1 text-sm" style="color: var(--ink-muted);">Try adjusting or clearing your search, status, genre, author, or tag filters.</p>
+      <p class="mt-1 text-sm" style="color: var(--ink-muted);">Try adjusting or clearing your search, status, format, genre, author, or tag filters.</p>
       <button type="button" onclick={clearAllFilters} class="btn-secondary touch-target mt-4 min-h-11 rounded-xl px-4 py-2 text-sm font-semibold">
         Clear all filters
       </button>
@@ -698,50 +734,57 @@
   {:else}
     <div class="grid grid-cols-2 gap-x-5 gap-y-8 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
       {#each works as work (work.id)}
-        <button
-          type="button"
-          onclick={() => onSelectWork(work.id)}
-          class="group flex flex-col text-left"
-        >
-          <div class="relative w-full">
-            <BookCover title={work.title} author={work.authors[0]?.name ?? ''} coverUrl={work.cover_url} />
-          </div>
-          <div class="mt-2.5 space-y-1">
-            <div class="font-serif-editorial text-sm font-semibold leading-snug line-clamp-2 group-hover:underline" style="color: var(--ink);">
-              {work.title}
+        <article class="group relative flex flex-col">
+          <button
+            type="button"
+            onclick={() => onSelectWork(work.id)}
+            class="flex w-full flex-col rounded-[6px] text-left"
+          >
+            <div class="relative w-full">
+              <BookCover title={work.title} author={work.authors[0]?.name ?? ''} coverUrl={work.cover_url} />
             </div>
-            <div class="font-serif-editorial text-xs line-clamp-1" style="color: var(--ink-muted);">
-              {work.authors.map((a) => a.name).join(', ') || 'Unknown author'}
+            <div class="mt-2.5 space-y-1">
+              <div class="font-serif-editorial text-sm font-semibold leading-snug line-clamp-2 group-hover:underline" style="color: var(--ink);">
+                {work.title}
+              </div>
+              <div class="font-serif-editorial text-xs line-clamp-1" style="color: var(--ink-muted);">
+                {work.authors.map((a) => a.name).join(', ') || 'Unknown author'}
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+                {#if work.up_next_position}
+                  <span class="font-mono-meta rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums" style="background-color: var(--brass-soft); color: var(--brass-ink);">
+                    {formatUpNextBadge(work.up_next_position)}
+                  </span>
+                {/if}
+                {#if work.owned}
+                  <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold" style="background-color: var(--pine-soft); color: var(--pine-ink);">Owned</span>
+                {/if}
+                {#if work.user_status !== 'none'}
+                  <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold" style={statusStyle(work.user_status)}>
+                    {statusLabel(work.user_status)}
+                  </span>
+                {/if}
+                {#if work.user_rating}
+                  <span
+                    class="font-mono-meta inline-flex items-center gap-0.5 text-[11px] font-semibold tabular-nums"
+                    style="color: var(--brass-ink);"
+                    aria-label={`Rated ${formatRating(work.user_rating)} out of 5`}
+                  >
+                    <svg class="h-3 w-3 shrink-0" style="color: var(--brass);" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M11.48 3.499a.562.562 0 0 1 1.04 0l2.125 5.111a.563.563 0 0 0 .475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 0 0-.182.557l1.285 5.385a.562.562 0 0 1-.84.61l-4.725-2.885a.562.562 0 0 0-.586 0L6.982 20.54a.562.562 0 0 1-.84-.61l1.285-5.386a.562.562 0 0 0-.182-.557l-4.204-3.602a.562.562 0 0 1 .321-.988l5.518-.442a.563.563 0 0 0 .475-.345L11.48 3.5Z" />
+                    </svg>
+                    {formatRating(work.user_rating)}
+                  </span>
+                {/if}
+              </div>
             </div>
-            <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
-              {#if work.up_next_position}
-                <span class="font-mono-meta rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums" style="background-color: var(--brass-soft); color: var(--brass-ink);">
-                  {formatUpNextBadge(work.up_next_position)}
-                </span>
-              {/if}
-              {#if work.owned}
-                <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold" style="background-color: var(--pine-soft); color: var(--pine-ink);">Owned</span>
-              {/if}
-              {#if work.user_status !== 'none'}
-                <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold" style={statusStyle(work.user_status)}>
-                  {statusLabel(work.user_status)}
-                </span>
-              {/if}
-              {#if work.user_rating}
-                <span
-                  class="font-mono-meta inline-flex items-center gap-0.5 text-[11px] font-semibold tabular-nums"
-                  style="color: var(--brass-ink);"
-                  aria-label={`Rated ${formatRating(work.user_rating)} out of 5`}
-                >
-                  <svg class="h-3 w-3 shrink-0" style="color: var(--brass);" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <path d="M11.48 3.499a.562.562 0 0 1 1.04 0l2.125 5.111a.563.563 0 0 0 .475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 0 0-.182.557l1.285 5.385a.562.562 0 0 1-.84.61l-4.725-2.885a.562.562 0 0 0-.586 0L6.982 20.54a.562.562 0 0 1-.84-.61l1.285-5.386a.562.562 0 0 0-.182-.557l-4.204-3.602a.562.562 0 0 1 .321-.988l5.518-.442a.563.563 0 0 0 .475-.345L11.48 3.5Z" />
-                  </svg>
-                  {formatRating(work.user_rating)}
-                </span>
-              {/if}
-            </div>
-          </div>
-        </button>
+          </button>
+          <AudiobookIndicator
+            title={work.title}
+            ownedFormats={work.owned_formats}
+            audiobookshelfUrl={work.audiobookshelf_url}
+          />
+        </article>
       {/each}
     </div>
 

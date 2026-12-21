@@ -20,6 +20,7 @@ function clampPageLimit(limit) {
 export function buildWorksUrl({
   q = '',
   filter = 'all',
+  format = 'all',
   sort = 'updated',
   genre = '',
   authorId = '',
@@ -30,12 +31,14 @@ export function buildWorksUrl({
 } = {}) {
   const p = new URLSearchParams();
   const trimmedQ = String(q ?? '').trim();
+  const trimmedFormat = String(format ?? '').trim().toLowerCase();
   const trimmedGenre = String(genre ?? '').trim();
   const trimmedAuthor = String(authorId ?? '').trim();
   const trimmedTag = String(tag ?? '').trim();
 
   if (trimmedQ) p.set('q', trimmedQ);
   if (filter && filter !== 'all') p.set('filter', filter);
+  if (trimmedFormat === 'physical' || trimmedFormat === 'audiobook') p.set('format', trimmedFormat);
   if (trimmedAuthor) p.set('author_id', trimmedAuthor);
   if (seriesId) p.set('series_id', seriesId);
   if (trimmedGenre) p.set('genre', trimmedGenre);
@@ -99,10 +102,12 @@ export function resolveAuthorName(authors, authorId) {
   return typeof match?.name === 'string' ? match.name : '';
 }
 
-export function hasActiveShelfFilters({ q = '', filter = 'all', genre = '', author = '', tag = '', series = '' } = {}) {
+export function hasActiveShelfFilters({ q = '', filter = 'all', format = 'all', genre = '', author = '', tag = '', series = '' } = {}) {
+  const trimmedFormat = String(format ?? '').trim().toLowerCase();
   return Boolean(
     String(q ?? '').trim() ||
     (filter && filter !== 'all') ||
+    (trimmedFormat && trimmedFormat !== 'all') ||
     String(genre ?? '').trim() ||
     String(author ?? '').trim() ||
     String(series ?? '').trim() ||

@@ -182,6 +182,11 @@ test('computeWorkVerdict mirrors backend verdict rules', () => {
   assert.deepEqual(computeWorkVerdict({ owned: true, user_status: 'tbr' }), { verdict: 'owned_unread', headline: 'Owned · Unread (on your TBR)' });
   assert.deepEqual(computeWorkVerdict({ owned: true, user_status: 'dnf' }), { verdict: 'owned_unread', headline: 'Owned · Marked DNF' });
   assert.deepEqual(computeWorkVerdict({ owned: true, user_status: 'none' }), { verdict: 'owned_unread', headline: 'Owned · Unread' });
+  assert.deepEqual(computeWorkVerdict({ owned: true, owned_formats: ['audiobook'], user_status: 'none' }), { verdict: 'owned_unread', headline: 'Owned (audiobook only) · Unread' });
+  assert.deepEqual(computeWorkVerdict({ owned: true, owned_formats: ['audiobook'], user_status: 'reading' }), { verdict: 'owned_reading', headline: 'Owned (audiobook only) · Currently reading' });
+  assert.deepEqual(computeWorkVerdict({ owned: true, owned_formats: ['hardcover'], user_status: 'tbr' }), { verdict: 'owned_unread', headline: 'Owned (print) · Unread (on your TBR)' });
+  assert.deepEqual(computeWorkVerdict({ owned: true, owned_formats: ['audiobook', 'paperback'], user_status: 'read' }), { verdict: 'owned_read', headline: 'Owned (print + audiobook) · Already read' });
+  assert.deepEqual(computeWorkVerdict({ owned: true, copies: [{ format: 'ebook' }], user_status: 'none' }), { verdict: 'owned_unread', headline: 'Owned (ebook) · Unread' });
   assert.deepEqual(computeWorkVerdict({ owned: false, user_book: { status: 'tbr' } }), { verdict: 'not_owned_tbr', headline: 'Not owned · On your TBR' });
   assert.deepEqual(computeWorkVerdict({ owned: false, user_book: { status: 'reading' } }), { verdict: 'not_owned_tbr', headline: 'Not owned · Currently reading' });
   assert.deepEqual(computeWorkVerdict({ owned: false, user_book: { status: 'read' } }), { verdict: 'not_owned_read', headline: 'Not owned · Already read' });

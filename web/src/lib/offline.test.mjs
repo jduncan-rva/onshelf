@@ -12,7 +12,8 @@ import {
   refreshSnapshot,
   registerShellWorker,
   searchSnapshot,
-  signOut
+  signOut,
+  validSnapshot
 } from './offline.mjs';
 
 function memoryStorage() {
@@ -262,4 +263,26 @@ test('registerShellWorker reports unsupported, failed and installed states hones
   const threw = await registerShellWorker({ production: true, win: win(() => { throw new Error('SecurityError'); }) });
   assert.match(threw.detail, /SecurityError/);
   assert.deepEqual(calls[0], ['/sw.js', '/']);
+});
+
+test('validSnapshot accepts legacy snapshots without owned_formats/audiobookshelf_url and validates types when present', () => {
+  // Pre-upgrade snapshot omitting both fields stays valid.
+  assert.equal(validSnapshot(snapshot({ works: [work()] }), NOW), true);
+
+  // Current snapshot with valid optional fields is valid.
+  assert.equal(
+    validSnapshot(
+      snapshot({
+        works: [work({ owned_formats: ['audiobook'], audiobookshelf_url: 'https://abs.example/item/1' })]
+      }),
+      NOW
+    ),
+    true
+  );
+
+  // Invalid types are rejected.
+  assert.equal(validSnapshot(snapshot({ works: [work({ owned_formats: 'audiobook' })] }), NOW), false);
+  assert.equal(validSnapshot(snapshot({ works: [work({ owned_formats: ['audiobook', 123] })] }), NOW), false);
+  assert.equal(validSnapshot(snapshot({ works: [work({ audiobookshelf_url: 42 })] }), NOW), false);
+  assert.equal(validSnapshot(snapshot({ works: [work({ audiobookshelf_url: null })] }), NOW), false);
 });

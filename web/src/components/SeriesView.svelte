@@ -1,6 +1,7 @@
 <script lang="ts">
   import Skeleton from './Skeleton.svelte';
   import BookCover from './BookCover.svelte';
+  import AudiobookIndicator from './AudiobookIndicator.svelte';
   import { api } from '../lib/api';
   import { statusLabel } from '../lib/format.mjs';
   import { buildSeriesStrip, filterSeries, seriesGapPrefill, scrollFadeState } from '../lib/series.mjs';
@@ -122,24 +123,31 @@
                   </div>
                 </button>
               {:else}
-                <button
-                  type="button"
-                  onclick={() => onSelectWork(slot.entry.work.id)}
-                  class="flex w-32 shrink-0 flex-col text-left transition-transform hover:-translate-y-0.5"
-                >
-                  <BookCover
+                <div class="relative w-32 shrink-0">
+                  <button
+                    type="button"
+                    onclick={() => onSelectWork(slot.entry.work.id)}
+                    class="flex w-full flex-col rounded-[6px] text-left"
+                  >
+                    <BookCover
+                      title={slot.entry.work.title}
+                      author={slot.entry.work.authors[0]?.name ?? ''}
+                      coverUrl={slot.entry.work.cover_url}
+                    />
+                    <span class="font-mono-meta mt-2 text-xs" style="color: var(--ink-muted);">#{slot.label}{slot.entry.work.owned ? ' · OWN' : ''}</span>
+                    <span class="font-serif-editorial mt-2 text-xs font-semibold line-clamp-2" style="color: var(--ink);">
+                      {slot.entry.work.title}
+                    </span>
+                    <span class="text-[10px]" style="color: var(--ink-muted);">
+                      {statusLabel(slot.entry.work.user_status)}
+                    </span>
+                  </button>
+                  <AudiobookIndicator
                     title={slot.entry.work.title}
-                    author={slot.entry.work.authors[0]?.name ?? ''}
-                    coverUrl={slot.entry.work.cover_url}
+                    ownedFormats={slot.entry.work.owned_formats}
+                    audiobookshelfUrl={slot.entry.work.audiobookshelf_url}
                   />
-                  <span class="font-mono-meta mt-2 text-xs" style="color: var(--ink-muted);">#{slot.label}{slot.entry.work.owned ? ' · OWN' : ''}</span>
-                  <span class="font-serif-editorial mt-2 text-xs font-semibold line-clamp-2" style="color: var(--ink);">
-                    {slot.entry.work.title}
-                  </span>
-                  <span class="text-[10px]" style="color: var(--ink-muted);">
-                    {statusLabel(slot.entry.work.user_status)}
-                  </span>
-                </button>
+                </div>
               {/if}
             {/each}
             </div>

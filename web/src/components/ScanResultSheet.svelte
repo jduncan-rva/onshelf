@@ -5,7 +5,7 @@
   import Skeleton from './Skeleton.svelte';
   import { restoreFocus, trapTabKey } from '../lib/dialog.mjs';
   import { confirmer } from '../lib/feedback.mjs';
-  import { verdictActionHint, verdictTone } from '../lib/format.mjs';
+  import { ownedFormatsLabel, safeExternalUrl, verdictActionHint, verdictTone } from '../lib/format.mjs';
   import {
     buildCallerReadSummary,
     buildResultMetadata,
@@ -208,7 +208,7 @@
             <div class="font-serif-editorial mt-1 text-2xl font-semibold">
               {result.headline}
             </div>
-            <p class="mt-1 text-sm opacity-90">{verdictActionHint(result.verdict)}</p>
+            <p class="mt-1 text-sm opacity-90">{verdictActionHint(result.verdict, result.work?.owned_formats)}</p>
           </div>
 
           <div class="space-y-5 p-6">
@@ -264,11 +264,19 @@
                     <ul class="mt-1 divide-y text-sm" style="border-color: var(--border);">
                       {#each result.work.copies as copy (copy.id)}
                         {@const summary = formatCopySummary(copy)}
+                        {@const copyAbsUrl = safeExternalUrl(copy.audiobookshelf_url)}
                         <li class="py-1.5">
-                          <span class="font-medium" style="color: var(--ink);">{summary.label}</span>
-                          {#if summary.lentTo}
-                            <span class="ml-2 text-xs" style="color: var(--ink-muted);">Lent to {summary.lentTo}</span>
-                          {/if}
+                          <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <span class="font-medium" style="color: var(--ink);">{summary.label}</span>
+                              {#if summary.lentTo}
+                                <span class="ml-2 text-xs" style="color: var(--ink-muted);">Lent to {summary.lentTo}</span>
+                              {/if}
+                            </div>
+                            {#if copyAbsUrl}
+                              <a href={copyAbsUrl} target="_blank" rel="noopener noreferrer" class="touch-target text-xs font-semibold hover:underline" style="color: var(--pine-ink);">Open in Audiobookshelf</a>
+                            {/if}
+                          </div>
                           {#if summary.notes}
                             <p class="font-serif-editorial mt-0.5 text-xs" style="color: var(--ink-muted);">{summary.notes}</p>
                           {/if}
@@ -337,7 +345,7 @@
                         {/if}
                       </span>
                       <span class="font-mono-meta shrink-0 text-[11px] uppercase" style="color: {active ? 'var(--pine-ink)' : 'var(--ink-faint)'};">
-                        {match.owned ? 'Owned' : 'Not owned'}
+                        {match.owned ? ownedFormatsLabel(match.owned_formats) : 'Not owned'}
                       </span>
                     </button>
                   {/each}

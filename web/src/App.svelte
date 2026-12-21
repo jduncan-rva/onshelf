@@ -47,11 +47,13 @@
   type PrimaryView = 'shelf' | 'scan' | 'series' | 'authors' | 'stats';
   type SettingsSection = 'personal' | 'data' | 'household';
   type ShelfFilter = 'all' | 'owned' | 'owned_unread' | 'up_next' | 'tbr' | 'reading' | 'read' | 'dnf';
+  type ShelfFormatFilter = 'all' | 'physical' | 'audiobook';
   type ShelfSort = 'updated' | 'title' | 'author' | 'rating' | 'finished';
 
   interface ShelfFilters {
     q: string;
     filter: ShelfFilter;
+    format: ShelfFormatFilter;
     sort: ShelfSort;
     genre: string;
     author: string;
@@ -561,6 +563,7 @@
           <ShelfView
             q={route.filters.q}
             filter={route.filters.filter}
+            format={route.filters.format}
             sort={route.filters.sort}
             genre={route.filters.genre}
             authorId={route.filters.author}

@@ -1,6 +1,6 @@
 <script lang="ts">
   import BookCover from './BookCover.svelte';
-  import { formatISBN, statusLabel, verdictTone } from '../lib/format.mjs';
+  import { audiobookLinkUrl, formatISBN, formatOfflineOwnership, statusLabel, verdictActionHint, verdictTone } from '../lib/format.mjs';
   import type { OfflineMatch, OfflineWork } from '../lib/types';
 
   interface Props {
@@ -13,6 +13,7 @@
 
   const LIST_LIMIT = 8;
   let single = $derived(match.matches.length === 1 ? match.matches[0] : null);
+  let singleAbsUrl = $derived(single ? audiobookLinkUrl(single) : '');
   let syncedLabel = $derived(new Date(syncedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }));
 
   function palette(work: OfflineWork | null) {
@@ -24,8 +25,7 @@
   }
 
   function ownership(w: OfflineWork) {
-    if (w.owned_copies === 0) return 'No household copy';
-    return w.owned_copies === 1 ? 'Household owns 1 copy' : `Household owns ${w.owned_copies} copies`;
+    return formatOfflineOwnership(w);
   }
 
   function seriesLine(w: OfflineWork) {
@@ -72,7 +72,21 @@
             <p class="text-xs" style="color: var(--ink-muted);">{seriesLine(single)}</p>
           {/if}
           <p class="pt-1 text-sm font-semibold" style="color: {single.owned_copies > 0 ? 'var(--pine-ink)' : 'var(--ink)'};">{ownership(single)}</p>
+          <p class="text-sm" style="color: var(--ink-body);">{verdictActionHint(single.verdict, single.owned_formats)}</p>
           <p class="text-sm" style="color: var(--ink-body);">Your status: {statusLabel(single.user_status)}</p>
+          {#if singleAbsUrl}
+            <p class="pt-1">
+              <a
+                href={singleAbsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="touch-target inline-flex items-center gap-1.5 text-xs font-semibold hover:underline"
+                style="color: var(--pine-ink);"
+              >
+                Open in Audiobookshelf
+              </a>
+            </p>
+          {/if}
         </div>
       </div>
     {:else if match.matches.length > 1}

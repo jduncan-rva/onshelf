@@ -53,6 +53,18 @@ export function isConnectivityFailure(err) {
 
 /* ---------- Snapshot store ---------- */
 
+function validOptionalOwnership(w) {
+  if (w.owned_formats !== undefined) {
+    if (!Array.isArray(w.owned_formats) || !w.owned_formats.every((f) => typeof f === 'string')) {
+      return false;
+    }
+  }
+  if (w.audiobookshelf_url !== undefined && typeof w.audiobookshelf_url !== 'string') {
+    return false;
+  }
+  return true;
+}
+
 function validWork(w) {
   return (
     w &&
@@ -65,7 +77,8 @@ function validWork(w) {
     typeof w.owned_copies === 'number' &&
     typeof w.user_status === 'string' &&
     typeof w.verdict === 'string' &&
-    typeof w.headline === 'string'
+    typeof w.headline === 'string' &&
+    validOptionalOwnership(w)
   );
 }
 

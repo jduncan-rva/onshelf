@@ -49,18 +49,152 @@ export function verdictTone(verdict) {
   }
 }
 
-export function verdictActionHint(verdict) {
+/**
+ * Validates that raw is an http: or https: URL and returns the trimmed string, else ''.
+ */
+export function safeExternalUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Mirrors Go classifyOwnedFormats in internal/library/ownership.go.
+ */
+export function classifyOwnedFormats(formats) {
+  let physical = false;
+  let audio = false;
+  let ebook = false;
+  let other = false;
+  if (!Array.isArray(formats)) {
+    return { physical, audio, ebook, other };
+  }
+  for (const f of formats) {
+    switch (f) {
+      case 'hardcover':
+      case 'paperback':
+        physical = true;
+        break;
+      case 'audiobook':
+        audio = true;
+        break;
+      case 'ebook':
+        ebook = true;
+        break;
+      default:
+        if (typeof f === 'string' && f !== '') other = true;
+        break;
+    }
+  }
+  return { physical, audio, ebook, other };
+}
+
+export function hasOwnedAudiobook(ownedFormats) {
+  return classifyOwnedFormats(ownedFormats).audio;
+}
+
+/**
+ * Returns the validated external Audiobookshelf URL only when the work has an owned audiobook.
+ */
+export function audiobookLinkUrl(work) {
+  if (!work || !hasOwnedAudiobook(work.owned_formats)) return '';
+  return safeExternalUrl(work.audiobookshelf_url);
+}
+
+function ownedFormatParts(formats) {
+  const { physical, audio, ebook, other } = classifyOwnedFormats(formats);
+  const parts = [];
+  if (physical) parts.push('print');
+  if (audio) parts.push('audiobook');
+  if (ebook) parts.push('ebook');
+  if (parts.length > 0 && other) parts.push('other');
+  return { parts, audioOnly: audio && !physical && !ebook && !other };
+}
+
+function joinFormatParts(parts) {
+  if (parts.length === 1) return parts[0];
+  return `${parts.slice(0, -1).join(', ')} + ${parts[parts.length - 1]}`;
+}
+
+/**
+ * Mirrors Go ownedLabel in internal/library/ownership.go.
+ */
+export function ownedFormatsLabel(formats) {
+  const { parts, audioOnly } = ownedFormatParts(formats);
+  if (audioOnly) return 'Owned (audiobook only)';
+  if (parts.length === 0) return 'Owned';
+  return `Owned (${joinFormatParts(parts)})`;
+}
+
+export function formatOfflineOwnership(work) {
+  const copies = Number(work?.owned_copies ?? 0);
+  if (copies <= 0) return 'No household copy';
+  const base = copies === 1 ? 'Household owns 1 copy' : `Household owns ${copies} copies`;
+  const { parts, audioOnly } = ownedFormatParts(work?.owned_formats);
+  if (audioOnly) return `${base} (audiobook only)`;
+  if (parts.length === 0) return base;
+  return `${base} (${joinFormatParts(parts)})`;
+}
+
+function ownedFormatCategory(formats) {
+  const { physical, audio, ebook, other } = classifyOwnedFormats(formats);
+  if (physical) return 'physical';
+  if (other) return 'other';
+  if (audio && ebook) return 'digital_only';
+  if (audio) return 'audio_only';
+  if (ebook) return 'ebook_only';
+  return 'unknown';
+}
+
+function ownedUnreadHint(category) {
+  if (category === 'audio_only') {
+    return 'Owned as an audiobook (not in print) — skip buying a duplicate unless you want a physical copy.';
+  }
+  if (category === 'ebook_only') {
+    return 'Owned as an ebook (not in print) — skip buying a duplicate unless you want a physical copy.';
+  }
+  if (category === 'digital_only') {
+    return 'Owned digitally (not in print) — skip buying a duplicate unless you want a physical copy.';
+  }
+  if (category === 'physical') {
+    return 'Already on your shelf at home — skip buying a duplicate.';
+  }
+  return 'Already in your household library — skip buying a duplicate.';
+}
+
+function ownedReadingHint(category) {
+  if (category === 'audio_only') return 'You own the audiobook and are currently reading or listening to it.';
+  if (category === 'ebook_only') return 'You own the ebook and are currently reading it.';
+  if (category === 'digital_only') return 'You own a digital copy and are currently reading it.';
+  return 'You own a copy and are currently reading it.';
+}
+
+function ownedReadHint(category) {
+  if (category === 'audio_only') return 'You own the audiobook and have already finished it.';
+  if (category === 'ebook_only') return 'You own the ebook and have already read it.';
+  if (category === 'digital_only') return 'You own a digital copy and have already read it.';
+  return 'Already owned and read.';
+}
+
+export function verdictActionHint(verdict, ownedFormats = []) {
+  const category = ownedFormatCategory(ownedFormats);
   switch (verdict) {
     case 'owned_unread':
-      return 'Already on your shelf at home — skip buying a duplicate.';
+      return ownedUnreadHint(category);
     case 'owned_reading':
-      return 'You own a copy and are currently reading it.';
+      return ownedReadingHint(category);
     case 'owned_read':
-      return 'Already owned and read.';
+      return ownedReadHint(category);
     case 'not_owned_tbr':
       return 'On your TBR list, and you do not own a copy yet.';
     case 'not_owned_read':
-      return 'You have read this before, but do not own a physical copy.';
+      return 'You have read this before, but do not own a copy.';
     default:
       return 'Not in your library yet — safe to bring home if it catches your eye.';
   }

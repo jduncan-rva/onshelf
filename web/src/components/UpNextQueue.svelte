@@ -1,5 +1,6 @@
 <script lang="ts">
   import BookCover from './BookCover.svelte';
+  import AudiobookIndicator from './AudiobookIndicator.svelte';
   import { api } from '../lib/api';
   import { formatRating, statusLabel } from '../lib/format.mjs';
   import {
@@ -161,8 +162,14 @@
         >
           <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.75 9h16.5m-16.5 6.75h16.5" /></svg>
         </button>
-        <div class="w-10 shrink-0">
+        <div class="relative w-10 shrink-0">
           <BookCover title={work.title} author={work.authors[0]?.name ?? ''} coverUrl={work.cover_url} size="sm" />
+          <AudiobookIndicator
+            title={work.title}
+            ownedFormats={work.owned_formats}
+            audiobookshelfUrl={work.audiobookshelf_url}
+            size="sm"
+          />
         </div>
         <button
           type="button"
