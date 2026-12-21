@@ -366,3 +366,74 @@ func assertUpdateAudiobookProgressErrorsAndFallback(t *testing.T, s *Store, alic
 		t.Fatalf("invalid status err = %v, want ErrInvalidInput", err)
 	}
 }
+
+func TestAudiobookProgressTransitionRollsBackOnQueueFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	transitions := map[string]func(s *Store, alice string, in AudiobookRunInput) error{
+		"update": func(s *Store, alice string, in AudiobookRunInput) error {
+			_, err := s.UpdateAudiobookRunProgress(ctx, alice, in)
+			return err
+		},
+		"upsert": func(s *Store, alice string, in AudiobookRunInput) error {
+			return s.UpsertAudiobookRun(ctx, alice, in)
+		},
+	}
+	for name, transition := range transitions {
+		t.Run(name, func(t *testing.T) {
+			s, alice, _ := audiobookFixture(t)
+			key := "k_" + name
+			const title = "Transition Book"
+			if err := s.UpsertAudiobookRun(ctx, alice, AudiobookRunInput{
+				Title: title, Author: "T. Writer", SourceKey: key, Status: "reading", StartedAt: "2026-02-01T00:00:00Z",
+			}); err != nil {
+				t.Fatalf("seed reading run: %v", err)
+			}
+			workID, runID := mustFindSingleRunWork(t, s, alice, title)
+			next, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Next Book"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{workID, next.ID} {
+				if err := s.AddToUpNext(ctx, alice, id, nil); err != nil {
+					t.Fatalf("add up next: %v", err)
+				}
+			}
+			assertUpNextIDs(t, s, alice, workID, next.ID)
+
+			// Fail the queue eviction that runs after the read_runs and user_books writes.
+			if _, err := s.db.ExecContext(ctx, `CREATE TRIGGER reject_queue_delete BEFORE DELETE ON user_up_next
+				BEGIN SELECT RAISE(ABORT, 'queue write rejected'); END`); err != nil {
+				t.Fatal(err)
+			}
+			finish := AudiobookRunInput{
+				Title: title, Author: "T. Writer", SourceKey: key, Status: "finished",
+				StartedAt: "2026-02-01T00:00:00Z", FinishedAt: "2026-02-03T00:00:00Z",
+			}
+			if err := transition(s, alice, finish); err == nil {
+				t.Fatal("expected transition to fail on queue write")
+			}
+			snaps, err := s.ListAudiobookRunSnapshots(ctx, alice)
+			if err != nil || !reflect.DeepEqual(snaps[key], AudiobookRunSnapshot{Status: "reading", StartedAt: "2026-02-01T00:00:00Z"}) {
+				t.Fatalf("snapshot after failure = %+v (err=%v), want unchanged reading run", snaps[key], err)
+			}
+			w, err := s.GetWork(ctx, alice, workID)
+			if err != nil || w.UserStatus != "reading" || len(w.ReadRuns) != 1 || w.ReadRuns[0].ID != runID {
+				t.Fatalf("work after failure: %+v (err=%v)", w, err)
+			}
+			assertUpNextIDs(t, s, alice, workID, next.ID)
+
+			if _, err := s.db.ExecContext(ctx, `DROP TRIGGER reject_queue_delete`); err != nil {
+				t.Fatal(err)
+			}
+			if err := transition(s, alice, finish); err != nil {
+				t.Fatalf("retry transition: %v", err)
+			}
+			w, err = s.GetWork(ctx, alice, workID)
+			if err != nil || w.UserStatus != "read" || len(w.ReadRuns) != 1 || w.ReadRuns[0].ID != runID || w.ReadRuns[0].Status != "finished" || w.ReadRuns[0].FinishedAt != finish.FinishedAt {
+				t.Fatalf("work after retry: %+v (err=%v)", w, err)
+			}
+			assertUpNextIDs(t, s, alice, next.ID)
+		})
+	}
+}
