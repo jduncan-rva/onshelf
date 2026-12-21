@@ -171,6 +171,118 @@ func seedHydrationCatalog(tb testing.TB, s *Store, alice, bob string, n int) []s
 	return ids
 }
 
+func TestWorkSummaryPrimaryISBNPreference(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, alice, bob := hydrationStore(t)
+
+	type editionSpec struct {
+		id        string
+		isbn10    string
+		isbn13    string
+		pages     *int
+		createdAt int64
+	}
+	intPtr := func(v int) *int { return &v }
+	cases := []struct {
+		title     string
+		editions  []editionSpec
+		wantISBN  string
+		wantPages *int
+	}{
+		{
+			title: "ISBN-10-only beats earlier ISBN-less with page count",
+			editions: []editionSpec{
+				{id: "ed-no-isbn-pages", pages: intPtr(320), createdAt: 1},
+				{id: "ed-isbn10-nopages", isbn10: "0140449132", createdAt: 2},
+			},
+			wantISBN:  "0140449132",
+			wantPages: nil,
+		},
+		{
+			title: "ISBN-13 beats earlier ISBN-10 and ISBN-less with page counts",
+			editions: []editionSpec{
+				{id: "ed-mixed-none", pages: intPtr(200), createdAt: 1},
+				{id: "ed-mixed-10", isbn10: "0306406152", pages: intPtr(250), createdAt: 2},
+				{id: "ed-mixed-13", isbn13: "9780441172719", createdAt: 3},
+			},
+			wantISBN:  "9780441172719",
+			wantPages: nil,
+		},
+		{
+			title: "ISBN-10 tier prefers edition with page count",
+			editions: []editionSpec{
+				{id: "ed-10-nopages", isbn10: "0451524934", createdAt: 1},
+				{id: "ed-10-pages", isbn10: "0451526341", pages: intPtr(328), createdAt: 2},
+			},
+			wantISBN:  "0451526341",
+			wantPages: intPtr(328),
+		},
+		{
+			title: "ISBN-13 tier prefers edition with page count",
+			editions: []editionSpec{
+				{id: "ed-13-nopages", isbn13: "9780141439518", createdAt: 1},
+				{id: "ed-13-pages", isbn13: "9780141439556", pages: intPtr(432), createdAt: 2},
+			},
+			wantISBN:  "9780141439556",
+			wantPages: intPtr(432),
+		},
+		{
+			title: "No ISBN selects ISBN-less edition with page count",
+			editions: []editionSpec{
+				{id: "ed-none-nopages", createdAt: 1},
+				{id: "ed-none-pages", pages: intPtr(180), createdAt: 2},
+			},
+			wantISBN:  "",
+			wantPages: intPtr(180),
+		},
+	}
+
+	wantByID := make(map[string]struct {
+		isbn  string
+		pages *int
+	}, len(cases))
+	for _, tc := range cases {
+		w, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: tc.title, Owned: true})
+		if err != nil {
+			t.Fatalf("%s: CreateWork: %v", tc.title, err)
+		}
+		for _, ed := range tc.editions {
+			if _, err := s.db.ExecContext(ctx,
+				`INSERT INTO editions (id, work_id, isbn10, isbn13, page_count, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+				ed.id, w.ID, ed.isbn10, ed.isbn13, ed.pages, ed.createdAt,
+			); err != nil {
+				t.Fatalf("%s: insert edition %s: %v", tc.title, ed.id, err)
+			}
+		}
+		wantByID[w.ID] = struct {
+			isbn  string
+			pages *int
+		}{isbn: tc.wantISBN, pages: tc.wantPages}
+	}
+
+	for _, userID := range []string{alice, bob, ""} {
+		list, total, err := s.ListWorks(ctx, userID, ListFilter{Sort: "title", Limit: 50})
+		if err != nil || total != len(cases) || len(list) != len(cases) {
+			t.Fatalf("user %q: ListWorks total=%d len=%d err=%v", userID, total, len(list), err)
+		}
+		for _, ws := range list {
+			want := wantByID[ws.ID]
+			if ws.PrimaryISBN != want.isbn || !reflect.DeepEqual(ws.PageCount, want.pages) {
+				t.Fatalf("user %q work %q: got isbn=%q pages=%v, want isbn=%q pages=%v",
+					userID, ws.Title, ws.PrimaryISBN, ws.PageCount, want.isbn, want.pages)
+			}
+			d, err := s.GetWork(ctx, userID, ws.ID)
+			if err != nil {
+				t.Fatalf("user %q GetWork %q: %v", userID, ws.Title, err)
+			}
+			if !reflect.DeepEqual(ws, d.WorkSummary) {
+				t.Fatalf("user %q work %q: list %+v != detail %+v", userID, ws.Title, ws, d.WorkSummary)
+			}
+		}
+	}
+}
+
 func TestWorkHydrationMatchesDetailAcrossBatches(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
