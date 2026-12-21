@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -253,20 +254,26 @@ func TestDeleteWorkGuardsOtherUsersHistory(t *testing.T) {
 		t.Fatalf("run delete err=%v count=%d", err, count(rr))
 	}
 
-	// Other user's private_notes, review, or rating alone (status='none', no tags/runs/queue) each block and stay intact.
+	// Other user's private_notes, review, rating, moods, or pace alone (status='none', no tags/runs/queue) each block and stay intact.
 	note := "Keep this private note"
 	review := "Keep this review"
 	rating := 4.5
+	moods := []string{"adventurous", "hopeful"}
+	pace := "fast"
 	for _, tc := range []struct {
 		name   string
 		input  UserStateInput
 		notes  string
 		review string
 		rating *float64
+		moods  []string
+		pace   string
 	}{
 		{name: "NotesOnly", input: UserStateInput{PrivateNotes: &note}, notes: note},
 		{name: "ReviewOnly", input: UserStateInput{Review: &review}, review: review},
 		{name: "RatingOnly", input: UserStateInput{Rating: &rating}, rating: &rating},
+		{name: "MoodsOnly", input: UserStateInput{Moods: moods}, moods: moods},
+		{name: "PaceOnly", input: UserStateInput{Pace: &pace}, pace: pace},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := mk(tc.name)
@@ -280,7 +287,7 @@ func TestDeleteWorkGuardsOtherUsersHistory(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s get work: %v", tc.name, err)
 			}
-			if got.UserBook.Status != "none" || got.UserBook.PrivateNotes != tc.notes || got.UserBook.Review != tc.review || len(got.UserBook.Tags) != 0 {
+			if got.UserBook.Status != "none" || got.UserBook.PrivateNotes != tc.notes || got.UserBook.Review != tc.review || len(got.UserBook.Tags) != 0 || !slices.Equal(got.UserBook.Moods, tc.moods) || got.UserBook.Pace != tc.pace {
 				t.Fatalf("%s state altered: user_book=%+v", tc.name, got.UserBook)
 			}
 			if (got.UserBook.Rating == nil) != (tc.rating == nil) || (tc.rating != nil && *got.UserBook.Rating != *tc.rating) {
