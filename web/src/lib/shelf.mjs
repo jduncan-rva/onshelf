@@ -377,6 +377,7 @@ const FORMAT_LABELS = {
 
 const SORT_LABELS = {
   updated: 'Recently updated',
+  added: 'Date added',
   title: 'Title (A–Z)',
   author: 'Author (A–Z)',
   rating: 'Highest rated',

@@ -40,6 +40,10 @@ test('buildWorksUrl sets explicit limit and offset and omits empty defaults incl
     buildWorksUrl({ q: '   ', filter: 'all', sort: 'title', genre: ' ', authorId: '', tag: '  ' }),
     `/api/v1/works?sort=title&limit=${SHELF_PAGE_SIZE}&offset=0`
   );
+  assert.equal(
+    buildWorksUrl({ q: 'Dune', sort: 'added' }),
+    `/api/v1/works?q=Dune&sort=added&limit=${SHELF_PAGE_SIZE}&offset=0`
+  );
 });
 
 test('defaultSortLabel distinguishes search relevance from browsing recency', () => {
@@ -91,6 +95,10 @@ test('buildWorksUrl forces sort=up_next for filtered Up Next and clamps limit/of
   const fallbackLimit = new URL(buildWorksUrl({ limit: 0, offset: 200 }), 'https://onshelf.local');
   assert.equal(fallbackLimit.searchParams.get('limit'), String(SHELF_PAGE_SIZE));
   assert.equal(fallbackLimit.searchParams.get('offset'), '200');
+
+  const upNextAdded = new URL(buildWorksUrl({ filter: 'up_next', sort: 'added' }), 'https://onshelf.local');
+  assert.equal(upNextAdded.searchParams.get('filter'), 'up_next');
+  assert.equal(upNextAdded.searchParams.get('sort'), 'up_next');
 });
 
 test('mergeWorksPage resets on offset 0 and appends without duplicates beyond 200', () => {
@@ -252,6 +260,18 @@ test('snapshotShelfFilters freezes committed filters and forces up_next sort', (
     'Owned · Sort: Author (A–Z)'
   );
   assert.equal(
+    describeShelfFilters({ filter: 'owned', sort: 'added' }),
+    'Owned · Sort: Date added'
+  );
+  assert.equal(
+    describeShelfFilters({ q: 'dune', sort: 'added' }),
+    'All books · Search: “dune” · Sort: Date added'
+  );
+  assert.equal(
+    describeShelfFilters({ filter: 'up_next', sort: 'added' }),
+    'Up Next'
+  );
+  assert.equal(
     describeShelfFilters({ q: 'dune', sort: '' }),
     'All books · Search: “dune”'
   );
@@ -372,6 +392,28 @@ test('fetchAllWorksPages also handles page sizes smaller than 60, Up Next sort, 
     }
   );
   assert.equal(new URL(explicitUrls[0], 'https://onshelf.local').searchParams.get('sort'), 'updated');
+
+  const addedUrls = [];
+  const addedDataset = Array.from({ length: 125 }, (_, i) => ({ id: `a${i}` }));
+  const addedRes = await fetchAllWorksPages(
+    { q: 'dune', filter: 'owned', format: 'physical', sort: 'added', genre: 'Sci-Fi', tag: 'fav' },
+    async (url) => {
+      addedUrls.push(url);
+      const parsed = new URL(url, 'https://onshelf.local');
+      assert.equal(parsed.searchParams.get('sort'), 'added');
+      assert.equal(parsed.searchParams.get('q'), 'dune');
+      assert.equal(parsed.searchParams.get('filter'), 'owned');
+      assert.equal(parsed.searchParams.get('format'), 'physical');
+      assert.equal(parsed.searchParams.get('genre'), 'Sci-Fi');
+      assert.equal(parsed.searchParams.get('tag'), 'fav');
+      const limit = Number(parsed.searchParams.get('limit'));
+      const offset = Number(parsed.searchParams.get('offset'));
+      return { works: addedDataset.slice(offset, offset + limit), total: addedDataset.length };
+    },
+    { pageSize: 60 }
+  );
+  assert.equal(addedUrls.length, 3);
+  assert.equal(addedRes.works.length, 125);
 });
 
 test('fetchAllWorksPages rejects loudly on partial failure, empty mid-stream page, total drift, bad payload, and abort', async () => {

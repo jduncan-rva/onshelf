@@ -120,6 +120,23 @@ test('shelf filters parse, normalize, omit defaults, and round-trip', () => {
     formatRoute({ view: 'shelf', filters: { q: '  ', filter: 'all', sort: '', genre: '', author: '', tag: '   ' }, book: null }),
     '/shelf'
   );
+  // Explicit sort=added round-trips alone and alongside other filters/search.
+  const explicitAdded = parseRoute({
+    pathname: '/shelf',
+    search: '?q=Dune&filter=owned&format=physical&sort=added&genre=Sci-Fi&author=auth_7&tag=re-read&series=ser_1&book=wrk_3'
+  });
+  assert.equal(explicitAdded.filters.sort, 'added');
+  assert.equal(
+    formatRoute(explicitAdded),
+    '/shelf?q=Dune&filter=owned&format=physical&sort=added&genre=Sci-Fi&author=auth_7&tag=re-read&series=ser_1&book=wrk_3'
+  );
+  assert.deepEqual(fromHref(formatRoute(explicitAdded)), explicitAdded);
+  assert.equal(
+    formatRoute({ view: 'shelf', filters: { ...DEFAULT_SHELF_FILTERS, sort: 'added' }, book: null }),
+    '/shelf?sort=added'
+  );
+  assert.equal(parseRoute({ pathname: '/stats', search: '?sort=added' }).filters.sort, '');
+
   // Explicit sort=updated round-trips so it overrides relevance during text search.
   const explicitUpdated = parseRoute({ pathname: '/shelf', search: '?q=Dune&sort=updated' });
   assert.equal(explicitUpdated.filters.sort, 'updated');
