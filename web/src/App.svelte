@@ -41,7 +41,7 @@
     viewLabel,
     viewTitle
   } from './lib/route.mjs';
-  import { ssoErrorFromSearch } from './lib/sso.mjs';
+  import { clearSSOGuards, markSSOAttempt, markSSOLogout, ssoErrorFromSearch, tryStartAutoSSO } from './lib/sso.mjs';
   import type { OfflineSnapshot, ShellStatus, User } from './lib/types';
 
   type PrimaryView = 'shelf' | 'scan' | 'series' | 'authors' | 'stats';
@@ -66,7 +66,7 @@
     book: string | null;
   }
 
-  type AuthStatus = { needs_setup: boolean; authenticated: boolean; user: User | null; sso_enabled: boolean; sso_label: string };
+  type AuthStatus = { needs_setup: boolean; authenticated: boolean; user: User | null; sso_enabled: boolean; sso_auto_redirect: boolean; sso_label: string };
 
   interface Props {
     shell: Promise<ShellStatus>;
@@ -87,6 +87,7 @@
   let ssoEnabled = $state(false);
   let ssoLabel = $state('');
   let ssoError = $state('');
+  let ssoRedirecting = $state(false);
   let user = $state<User | null>(null);
   let snapshot = $state.raw<OfflineSnapshot | null>(null);
   let syncBusy = $state(false);
@@ -270,6 +271,7 @@
 
   function signedOut(notice: string, canRetry: boolean) {
     resetTransient();
+    ssoRedirecting = false;
     user = null;
     snapshot = store.current();
     mode = 'signed_out';
@@ -287,11 +289,32 @@
     confirmer.reset();
   }
 
+  function handleSignedOut(r: { status: AuthStatus | null; pending?: boolean }) {
+    if (mode === 'loading' && !r.pending) {
+      const redirected = tryStartAutoSSO({
+        status: r.status,
+        ssoError,
+        online: navigator.onLine,
+        sessionStorage,
+        localStorage,
+        navigate: (url) => {
+          ssoRedirecting = true;
+          window.location.replace(url);
+        }
+      });
+      if (redirected) return;
+    }
+    const ended = mode === 'online' || mode === 'offline';
+    const notice = r.pending ? PENDING_NOTICE : ended ? 'Your session has ended. Sign in again.' : '';
+    signedOut(notice, Boolean(r.pending));
+  }
+
   async function init() {
     if (initializing) return;
     initializing = true;
     const code = ssoErrorFromSearch(window.location.search);
     if (code) {
+      markSSOAttempt(sessionStorage);
       const url = new URL(window.location.href);
       url.searchParams.delete('sso_error');
       window.history.replaceState(window.history.state, '', url);
@@ -310,6 +333,9 @@
         ssoLabel = r.status.sso_label;
       }
       if (r.mode === 'online') {
+        clearSSOGuards(sessionStorage, localStorage);
+        ssoError = '';
+        ssoRedirecting = false;
         user = r.status.user;
         snapshot = store.current();
         mode = 'online';
@@ -324,8 +350,7 @@
       } else if (r.mode === 'unavailable') {
         signedOut("Can't reach OnShelf, and no offline library is saved on this device. Sign in online first to enable offline checks.", true);
       } else {
-        const ended = mode === 'online' || mode === 'offline';
-        signedOut(r.pending ? PENDING_NOTICE : ended ? 'Your session has ended. Sign in again.' : '', Boolean(r.pending));
+        handleSignedOut(r);
       }
     } catch (err) {
       signedOut(err instanceof Error ? err.message : 'Could not check your session.', true);
@@ -412,6 +437,7 @@
   });
 
   async function logout() {
+    markSSOLogout(localStorage);
     const done = signOut({ store, storage: localStorage, postLogout });
     signedOut('Signing out…', false);
     const r = await done;
@@ -426,6 +452,9 @@
 
   function signedIn(u: User) {
     resetTransient();
+    clearSSOGuards(sessionStorage, localStorage);
+    ssoError = '';
+    ssoRedirecting = false;
     adoptUser(store, u.id);
     user = u;
     needsSetup = false;
@@ -444,8 +473,13 @@
 </script>
 
 {#if mode === 'loading'}
-  <div class="canvas-bg flex min-h-screen items-center justify-center">
+  <div class="canvas-bg flex min-h-screen flex-col items-center justify-center gap-3 p-6 text-center">
     <BrandMark size={48} />
+    {#if ssoRedirecting}
+      <p role="status" aria-live="polite" class="text-sm" style="color: var(--ink-muted);">
+        Redirecting to {ssoLabel || 'SSO'}…
+      </p>
+    {/if}
   </div>
 {:else if mode === 'offline' && snapshot}
   <div class="canvas-bg min-h-screen">
