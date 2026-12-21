@@ -5,16 +5,6 @@ import { ownedFormatsLabel, parseCommaList } from './format.mjs';
 
 const ALLOWED_RUN_STATUSES = new Set(['reading', 'finished', 'dnf']);
 
-const OVERRIDE_FIELD_LABELS = {
-  title: 'Title',
-  description: 'Synopsis',
-  first_published_year: 'First published year',
-  authors: 'Authors',
-  series: 'Series',
-  page_count: 'Page count',
-  genres: 'Genres'
-};
-
 /**
  * Rounds a rating value to the nearest 0.25 step inside [0.25, 5].
  * Returns null when empty, non-numeric, or <= 0.
@@ -174,31 +164,6 @@ export function buildReadRunPayload(draft, existingRun = null) {
       duration_seconds: durationUnchanged ? (existingRun.duration_seconds ?? null) : dur.seconds
     }
   };
-}
-
-/**
- * Human label, tone, and detail for work enrichment_status.
- */
-export function enrichmentStatusInfo(status, error = '') {
-  const detail = String(error ?? '').trim();
-  switch (status) {
-    case 'complete':
-    case 'enriched':
-      return { label: 'Enriched', tone: 'pine', detail };
-    case 'pending':
-      return { label: 'Pending enrichment', tone: 'brass', detail };
-    case 'failed':
-      return { label: 'Enrichment failed', tone: 'danger', detail };
-    default:
-      return { label: status ? String(status) : 'Not enriched', tone: 'neutral', detail };
-  }
-}
-
-/**
- * Human-readable label for a key in metadata_overrides.
- */
-export function overrideFieldLabel(key) {
-  return OVERRIDE_FIELD_LABELS[key] ?? String(key ?? '');
 }
 
 /**

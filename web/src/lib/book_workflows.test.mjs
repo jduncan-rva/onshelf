@@ -10,8 +10,6 @@ import {
   parseDurationParts,
   buildCopyPayload,
   buildReadRunPayload,
-  enrichmentStatusInfo,
-  overrideFieldLabel,
   isPhysicalFormat,
   defaultOwnedForFormat,
   buildCreateWorkPayload,
@@ -114,18 +112,6 @@ test('buildReadRunPayload validates status, pages, and duration', () => {
       duration_seconds: 33300
     }
   });
-});
-
-test('enrichmentStatusInfo and overrideFieldLabel map statuses and keys', () => {
-  assert.deepEqual(enrichmentStatusInfo('complete'), { label: 'Enriched', tone: 'pine', detail: '' });
-  assert.deepEqual(enrichmentStatusInfo('enriched'), { label: 'Enriched', tone: 'pine', detail: '' });
-  assert.deepEqual(enrichmentStatusInfo('pending'), { label: 'Pending enrichment', tone: 'brass', detail: '' });
-  assert.deepEqual(enrichmentStatusInfo('failed', 'timeout'), { label: 'Enrichment failed', tone: 'danger', detail: 'timeout' });
-  assert.equal(enrichmentStatusInfo('').tone, 'neutral');
-
-  assert.equal(overrideFieldLabel('description'), 'Synopsis');
-  assert.equal(overrideFieldLabel('first_published_year'), 'First published year');
-  assert.equal(overrideFieldLabel('custom_key'), 'custom_key');
 });
 
 test('format and ownership helpers handle physical vs digital formats', () => {

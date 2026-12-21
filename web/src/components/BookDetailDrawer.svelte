@@ -5,7 +5,7 @@
   import QuarterStarPicker from './QuarterStarPicker.svelte';
   import { pickEditionISBN, pickPreferredISBN } from '../lib/buyback.mjs';
   import { trapTabKey, restoreFocus } from '../lib/dialog.mjs';
-  import { buildCopyPayload, buildReadRunPayload, formatDuration, secondsToDurationParts, enrichmentStatusInfo, overrideFieldLabel } from '../lib/book_workflows.mjs';
+  import { buildCopyPayload, buildReadRunPayload, formatDuration, secondsToDurationParts } from '../lib/book_workflows.mjs';
   import { tick, untrack } from 'svelte';
   import { api } from '../lib/api';
   import { confirmer, feedback } from '../lib/feedback.mjs';
@@ -215,16 +215,13 @@
           series_position: String(editSeriesPos ?? '').trim() ? Number(editSeriesPos) : null,
           clear_series: !editSeriesName.trim(),
           page_count: String(editPages ?? '').trim() ? Number(editPages) : null,
-          // Sending genres locks them against enrichment, so only send when the user changed them.
+          // Send genres only when the user changed them, so untouched genres are left as stored.
           ...(genres ? { genres } : {})
         })
       });
       editingMeta = false;
-    }, 'Metadata updated (locked against overwrite)');
+    }, 'Metadata updated');
   }
-
-  const triggerEnrich = () =>
-    mutate(() => api(`/api/v1/works/${detail!.id}/enrich`, { method: 'POST' }), 'Queued for metadata enrichment');
 
   // Destructive actions confirm first. Record identity is captured before the dialog opens.
   function deleteCopy(copy: WorkDetail['copies'][number]) {
@@ -298,7 +295,6 @@
             <button type="button" onclick={() => { editingMeta = !editingMeta; }} class="btn-secondary touch-target rounded-lg px-3 py-1 text-xs">
               {editingMeta ? 'Cancel edit' : 'Edit'}
             </button>
-            <button type="button" onclick={triggerEnrich} class="btn-secondary touch-target rounded-lg px-3 py-1 text-xs">Enrich</button>
           {/if}
           <button type="button" onclick={onClose} class="touch-target rounded-lg p-1.5" style="color: var(--ink-muted);" aria-label="Close">
             <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18L18 6M6 6l12 12" /></svg>
@@ -400,19 +396,16 @@
           </div>
         </div>
 
-        {@const enrichment = enrichmentStatusInfo(detail.enrichment_status, detail.enrichment_error)}
-        <p class="mt-3 text-xs" style:color={enrichment.tone === 'danger' ? 'var(--danger)' : 'var(--ink-muted)'}>{enrichment.label}{#if enrichment.detail}: {enrichment.detail}{/if}</p>
-        {#if detail.metadata_overrides.length}<p class="mt-2 text-xs">Locked: {detail.metadata_overrides.map(overrideFieldLabel).join(', ')}</p>{/if}
         {#if editingMeta}
           <form onsubmit={saveMeta} class="mt-5 space-y-2.5 rounded-lg border p-4" style="border-color: var(--border); background: var(--panel);">
-            <label for="meta-title">Title {#if detail.metadata_overrides.includes('title')}· Locked{/if}</label><input id="meta-title" type="text" bind:value={editTitle} placeholder="Title" class="input-field w-full px-3 py-1.5 text-sm" />
+            <label for="meta-title">Title</label><input id="meta-title" type="text" bind:value={editTitle} placeholder="Title" class="input-field w-full px-3 py-1.5 text-sm" />
             <div class="grid grid-cols-3 gap-2">
-              <label for="meta-series">Series {#if detail.metadata_overrides.includes('series')}· Locked{/if}</label><input id="meta-series" type="text" bind:value={editSeriesName} placeholder="Series" class="input-field col-span-2 px-3 py-1.5 text-sm" />
-              <label for="meta-position">Series position {#if detail.metadata_overrides.includes('series')}· Locked{/if}</label><input id="meta-position" type="number" step="0.1" bind:value={editSeriesPos} placeholder="#" class="input-field font-mono-meta px-3 py-1.5 text-sm" />
+              <label for="meta-series">Series</label><input id="meta-series" type="text" bind:value={editSeriesName} placeholder="Series" class="input-field col-span-2 px-3 py-1.5 text-sm" />
+              <label for="meta-position">Series position</label><input id="meta-position" type="number" step="0.1" bind:value={editSeriesPos} placeholder="#" class="input-field font-mono-meta px-3 py-1.5 text-sm" />
             </div>
-            <label for="meta-pages">Page count {#if detail.metadata_overrides.includes('page_count')}· Locked{/if}</label><input id="meta-pages" type="number" bind:value={editPages} placeholder="Pages" class="input-field font-mono-meta w-32 px-3 py-1.5 text-sm" />
-            <label for="meta-genres">Genres {#if detail.metadata_overrides.includes('genres')}· Locked{/if}</label><input id="meta-genres" type="text" bind:value={editGenres} aria-label="Genres" placeholder="Genres: fantasy, cozy mystery" class="input-field w-full px-3 py-1.5 text-sm" />
-            <label for="meta-desc">Synopsis {#if detail.metadata_overrides.includes('description')}· Locked{/if}</label><textarea id="meta-desc" rows="3" bind:value={editDesc} placeholder="Synopsis" class="input-field w-full px-3 py-1.5 text-sm"></textarea>
+            <label for="meta-pages">Page count</label><input id="meta-pages" type="number" bind:value={editPages} placeholder="Pages" class="input-field font-mono-meta w-32 px-3 py-1.5 text-sm" />
+            <label for="meta-genres">Genres</label><input id="meta-genres" type="text" bind:value={editGenres} placeholder="Genres: fantasy, cozy mystery" class="input-field w-full px-3 py-1.5 text-sm" />
+            <label for="meta-desc">Synopsis</label><textarea id="meta-desc" rows="3" bind:value={editDesc} placeholder="Synopsis" class="input-field w-full px-3 py-1.5 text-sm"></textarea>
             <button type="submit" class="btn-primary touch-target rounded-lg px-3 py-1.5 text-xs font-semibold">Save metadata</button>
           </form>
         {:else if detail.description}
@@ -426,18 +419,9 @@
           <div class="mb-2.5 flex items-center gap-2">
             <h3 class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">Genres</h3>
             <span class="text-[11px]" style="color: var(--ink-faint);">Shared household catalog</span>
-            {#if detail.metadata_overrides.includes('genres')}
-              <span
-                class="rounded-full px-2 py-0.5 text-[10px] font-semibold"
-                style="background-color: var(--brass-soft); color: var(--brass-ink);"
-                title="Set by hand. Enrichment will not overwrite genres."
-              >
-                Locked
-              </span>
-            {/if}
           </div>
           {#if detail.genres.length === 0}
-            <p class="text-xs" style="color: var(--ink-faint);">No genres yet. Add them with Edit, or refresh metadata.</p>
+            <p class="text-xs" style="color: var(--ink-faint);">No genres yet. Add them with Edit.</p>
           {:else}
             <div class="flex flex-wrap gap-1.5">
               {#each detail.genres as g}
