@@ -17,9 +17,9 @@
 </script>
 
 {#if expanded.length}
-  <div class="flex flex-wrap gap-x-4" aria-label="External search links">
+  <div class="flex flex-wrap gap-1" aria-label="External search links">
     {#each expanded as link}
-      <a href={link.url} target="_blank" rel="noopener noreferrer" class="inline-flex min-h-11 items-center gap-1 text-sm font-medium hover:underline" style="color: var(--ink-muted);">{link.label} <span aria-hidden="true">↗</span></a>
+      <a href={link.url} target="_blank" rel="noopener noreferrer" class="btn-quiet">{link.label} <span aria-hidden="true">↗</span></a>
     {/each}
   </div>
 {/if}

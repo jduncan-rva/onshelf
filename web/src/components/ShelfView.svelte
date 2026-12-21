@@ -374,15 +374,15 @@
 </script>
 
 <div class="space-y-6">
-  <header class="flex flex-wrap items-end justify-between gap-4">
+  <header class="page-header">
     <div>
-      <h1 class="text-2xl font-semibold tracking-tight sm:text-3xl" style="color: var(--ink);">
+      <h1 class="page-title">
         Your Shelf
       </h1>
-      <p class="mt-1 text-sm tabular-nums" style="color: var(--ink-muted);" aria-live="polite">
+      <p class="page-subtitle tabular-nums" aria-live="polite">
         <span class={loading || loadError ? '' : 'font-mono-meta'}>{countLabel}</span>
       </p>
-      {#if seriesId}<button type="button" class="touch-target px-2" onclick={() => updateFilters({ series: '' })}>Series: {seriesName || seriesId} ×</button>{/if}
+      {#if seriesId}<button type="button" class="btn-quiet" onclick={() => updateFilters({ series: '' })}>Series: {seriesName || seriesId} ×</button>{/if}
     </div>
   </header>
 
@@ -393,15 +393,15 @@
   >
     <div class="space-y-2.5">
       {#if genreError}
-        <div role="alert" class="flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs" style="background-color: var(--danger-soft); color: var(--danger);">
+        <div role="alert" class="alert alert-error">
           <span>Could not load genres: {genreError}</span>
-          <button type="button" onclick={() => void fetchGenres()} class="touch-target font-semibold underline">Retry</button>
+          <button type="button" onclick={() => void fetchGenres()} class="btn-quiet">Retry</button>
         </div>
       {/if}
       {#if authorError && authorId}
-        <div role="alert" class="flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs" style="background-color: var(--danger-soft); color: var(--danger);">
+        <div role="alert" class="alert alert-error">
           <span>Could not resolve author name: {authorError}</span>
-          <button type="button" onclick={() => void fetchAuthors()} class="touch-target font-semibold underline">Retry</button>
+          <button type="button" onclick={() => void fetchAuthors()} class="btn-quiet">Retry</button>
         </div>
       {/if}
 
@@ -409,7 +409,7 @@
         <!-- Search + mobile Filters toggle -->
         <div class="flex min-w-0 flex-1 items-end gap-2">
           <form onsubmit={submitSearch} class="min-w-0 flex-1">
-            <label for="shelf-search" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">
+            <label for="shelf-search" class="field-label mb-1">
               Search
             </label>
             <div class="relative flex items-center">
@@ -446,7 +446,7 @@
             onclick={() => { mobileFiltersOpen = !mobileFiltersOpen; }}
             aria-expanded={mobileFiltersOpen}
             aria-controls="shelf-secondary-filters"
-            class="btn-secondary flex min-h-11 shrink-0 items-center gap-1.5 rounded-[10px] px-3 text-xs font-semibold md:hidden"
+            class="btn-secondary flex min-h-11 shrink-0 items-center gap-1.5 md:hidden"
           >
             <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M10.5 6h9.75M10.5 6a1.5 1.5 0 1 1-3 0m3 0a1.5 1.5 0 1 0-3 0M3.75 6H7.5m3 12h9.75m-9.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-3.75 0H7.5m9-6h3.75m-3.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-9.75 0h9.75" />
@@ -467,7 +467,7 @@
         >
           {#if genres.length > 0 || genre}
             <div class="min-w-[140px]">
-              <label for="shelf-genre" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">
+              <label for="shelf-genre" class="field-label mb-1">
                 Genre
               </label>
               <select
@@ -475,7 +475,7 @@
                 name="genre"
                 value={genre}
                 onchange={(e) => updateFilters({ genre: e.currentTarget.value }, 'push')}
-                class="input-field min-h-11 w-full py-2 pl-3 pr-7 text-xs"
+                class="input-field min-h-11 w-full"
               >
                 <option value="">All genres</option>
                 {#if genre && !genres.some((g) => g.label === genre)}
@@ -489,7 +489,7 @@
           {/if}
 
           <form onsubmit={submitTag} class="min-w-[170px] sm:col-span-2 md:w-52 md:col-span-1">
-            <label for="shelf-tag" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">
+            <label for="shelf-tag" class="field-label mb-1">
               Tag (exact)
             </label>
             <div class="flex items-center gap-1.5">
@@ -501,7 +501,7 @@
                   bind:value={tagDraft}
                   oninput={onTagInput}
                   placeholder="Exact tag…"
-                  class="input-field min-h-11 w-full py-2 pl-3 text-xs {tagDraft || tag ? 'pr-11' : 'pr-3'}"
+                  class="input-field min-h-11 w-full {tagDraft || tag ? 'pr-11' : 'pr-3'}"
                 />
                 {#if tagDraft || tag}
                   <button
@@ -519,7 +519,7 @@
               </div>
               <button
                 type="submit"
-                class="btn-secondary min-h-11 shrink-0 rounded-[10px] px-3 text-xs font-semibold"
+                class="btn-secondary min-h-11 shrink-0"
               >
                 Apply
               </button>
@@ -528,7 +528,7 @@
 
           {#if filter !== 'up_next'}
             <div class="min-w-[155px]">
-              <label for="shelf-sort" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">
+              <label for="shelf-sort" class="field-label mb-1">
                 Sort
               </label>
               <select
@@ -536,7 +536,7 @@
                 name="sort"
                 value={sort}
                 onchange={(e) => updateFilters({ sort: e.currentTarget.value as ShelfSort }, 'push')}
-                class="input-field min-h-11 w-full py-2 pl-3 pr-7 text-xs"
+                class="input-field min-h-11 w-full"
               >
                 <option value="">{defaultSortLabel(q)}</option>
                 {#if q || sort === 'updated'}
@@ -557,17 +557,14 @@
         <div
           role="group"
           aria-label="Reading and ownership status"
-          class="flex gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap md:overflow-visible"
+          class="segmented max-w-full overflow-x-auto p-1.5 md:flex-wrap md:overflow-visible"
         >
           {#each filterOptions as opt (opt.value)}
             <button
               type="button"
               onclick={() => updateFilters({ filter: opt.value }, 'push')}
               aria-pressed={filter === opt.value}
-              class="min-h-11 shrink-0 rounded-full border px-4 py-1 text-xs font-medium transition-colors"
-              style={filter === opt.value
-                ? 'background-color: var(--pine); color: var(--pine-on); border-color: var(--pine);'
-                : 'background-color: transparent; color: var(--ink-body); border-color: var(--border);'}
+              class="segment-btn shrink-0"
             >
               {opt.label}
             </button>
@@ -577,18 +574,14 @@
         <div
           role="group"
           aria-label="Owned copy format"
-          class="flex shrink-0 items-center gap-1 rounded-full border p-0.5"
-          style="border-color: var(--border); background-color: var(--panel);"
+          class="segmented shrink-0"
         >
           {#each formatOptions as opt (opt.value)}
             <button
               type="button"
               onclick={() => updateFilters({ format: opt.value }, 'push')}
               aria-pressed={format === opt.value}
-              class="min-h-11 shrink-0 rounded-full px-3.5 text-xs font-medium transition-colors"
-              style={format === opt.value
-                ? 'background-color: var(--pine); color: var(--pine-on);'
-                : 'background-color: transparent; color: var(--ink-body);'}
+              class="segment-btn shrink-0"
             >
               {opt.label}
             </button>
@@ -651,8 +644,7 @@
             <button
               type="button"
               onclick={clearAllFilters}
-              class="touch-target min-h-11 px-2 text-xs font-semibold underline"
-              style="color: var(--pine-ink);"
+              class="btn-quiet min-h-11"
             >
               Clear all
             </button>
@@ -665,7 +657,7 @@
   {#if queueFiltered}
     <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-3 text-xs" style="border-color: var(--border); color: var(--ink-muted);">
       <p>Showing a read-only filtered Up Next view. Clear the search, format, author, genre, or tag filter to reorder your full queue.</p>
-      <button type="button" onclick={clearQueueFilters} class="touch-target min-h-11 font-semibold underline" style="color: var(--pine-ink);">
+      <button type="button" onclick={clearQueueFilters} class="btn-quiet min-h-11">
         Clear filters to reorder
       </button>
     </div>
@@ -673,10 +665,10 @@
 
   <!-- Cover wall / Up Next queue -->
   {#if loadError}
-    <div role="alert" class="rounded-xl border px-4 py-5" style="background-color: var(--danger-soft); border-color: var(--danger); color: var(--danger);">
+    <div role="alert" class="alert alert-error block">
       <p class="text-sm font-semibold">Could not load your shelf</p>
       <p class="mt-1 text-xs">{loadError}</p>
-      <button type="button" onclick={() => void loadWorks(0)} class="btn-secondary touch-target mt-3 min-h-11 rounded-lg px-4 py-2 text-xs font-semibold">
+      <button type="button" onclick={() => void loadWorks(0)} class="btn-secondary touch-target mt-3 min-h-11">
         Retry
       </button>
     </div>
@@ -713,8 +705,8 @@
       <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">Your Up Next queue is empty</p>
       <p class="mt-1 text-sm" style="color: var(--ink-muted);">Browse TBR or All books and add a title to Up Next from its details.</p>
       <div class="mt-4 flex flex-wrap justify-center gap-2">
-        <button type="button" onclick={() => updateFilters({ filter: 'tbr' }, 'push')} class="btn-secondary min-h-11 rounded-xl px-4 py-2 text-sm font-medium">Browse TBR</button>
-        <button type="button" onclick={() => updateFilters({ filter: 'all' }, 'push')} class="btn-secondary min-h-11 rounded-xl px-4 py-2 text-sm font-medium">Browse all books</button>
+        <button type="button" onclick={() => updateFilters({ filter: 'tbr' }, 'push')} class="btn-secondary min-h-11">Browse TBR</button>
+        <button type="button" onclick={() => updateFilters({ filter: 'all' }, 'push')} class="btn-secondary min-h-11">Browse all books</button>
       </div>
     </div>
   {:else if queueMode}
@@ -723,7 +715,7 @@
     <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong);">
       <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">No books match these filters</p>
       <p class="mt-1 text-sm" style="color: var(--ink-muted);">Try adjusting or clearing your search, status, format, genre, author, or tag filters.</p>
-      <button type="button" onclick={clearAllFilters} class="btn-secondary touch-target mt-4 min-h-11 rounded-xl px-4 py-2 text-sm font-semibold">
+      <button type="button" onclick={clearAllFilters} class="btn-secondary touch-target mt-4 min-h-11">
         Clear all filters
       </button>
     </div>
@@ -731,7 +723,7 @@
     <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong);">
       <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">Nothing on this shelf yet</p>
       <p class="mt-1 text-sm" style="color: var(--ink-muted);">Add a book manually or import a StoryGraph or Goodreads CSV export to populate your cover wall.</p>
-      <button type="button" onclick={onOpenAdd} class="btn-primary touch-target mt-4 min-h-11 rounded-xl px-4 py-2 text-sm font-semibold">+ Add your first book</button>
+      <button type="button" onclick={onOpenAdd} class="btn-primary touch-target mt-4 min-h-11">+ Add your first book</button>
     </div>
   {:else}
     <div class="grid grid-cols-2 gap-x-5 gap-y-8 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
@@ -794,9 +786,9 @@
     {#if canLoadMore || loadMoreError}
       <div class="flex flex-col items-center gap-3 border-t pt-6" style="border-color: var(--border);">
         {#if loadMoreError}
-          <div role="alert" class="flex flex-wrap items-center justify-center gap-3 rounded-xl border px-4 py-3 text-xs" style="background-color: var(--danger-soft); border-color: var(--danger); color: var(--danger);">
+          <div role="alert" class="alert alert-error justify-center">
             <span>Could not load more books: {loadMoreError}</span>
-            <button type="button" onclick={() => void loadWorks(works.length)} class="btn-secondary touch-target min-h-11 rounded-lg px-3.5 text-xs font-semibold">
+            <button type="button" onclick={() => void loadWorks(works.length)} class="btn-secondary touch-target min-h-11">
               Retry
             </button>
           </div>
@@ -809,7 +801,7 @@
             type="button"
             disabled={loadingMore}
             onclick={() => void loadWorks(works.length)}
-            class="btn-secondary touch-target min-h-11 rounded-xl px-5 py-2.5 text-sm font-semibold"
+            class="btn-secondary touch-target min-h-11"
           >
             {loadingMore ? 'Loading more…' : `Load more (${remainingCount} remaining)`}
           </button>

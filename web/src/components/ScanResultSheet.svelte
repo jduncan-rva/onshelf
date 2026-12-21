@@ -204,7 +204,7 @@
           {:else}
             <div class="p-6 pr-14">
               <p class="text-sm font-semibold" style="color: var(--ink);">Offline library unavailable</p>
-              <p role="alert" class="mt-1.5 text-sm" style="color: var(--ink-muted);">
+              <p role="alert" class="alert alert-warning mt-1.5">
                 {error || 'No offline library is saved on this device.'}
               </p>
             </div>
@@ -231,7 +231,7 @@
 
           <div class="space-y-5 p-6">
             {#if result.lookup_error}
-              <p role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">
+              <p role="alert" class="alert alert-error">
                 Catalog lookup warning: {result.lookup_error}
               </p>
             {/if}
@@ -294,7 +294,7 @@
                               {/if}
                             </div>
                             {#if copyAbsUrl}
-                              <a href={copyAbsUrl} target="_blank" rel="noopener noreferrer" class="touch-target text-xs font-semibold hover:underline" style="color: var(--pine-ink);">Open in Audiobookshelf</a>
+                              <a href={copyAbsUrl} target="_blank" rel="noopener noreferrer" class="btn-quiet">Open in Audiobookshelf</a>
                             {/if}
                           </div>
                           {#if summary.notes}
@@ -427,7 +427,7 @@
             {/if}
 
             {#if error}
-              <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">
+              <div role="alert" class="alert alert-error">
                 {error}
               </div>
             {/if}
@@ -437,12 +437,12 @@
               <div class="space-y-3 border-t pt-4" style="border-color: var(--border);">
                 <div class="flex flex-wrap items-end gap-3">
                   <div class="min-w-[140px] flex-1 sm:flex-none">
-                    <label for="scan-copy-format" class="block text-xs font-medium" style="color: var(--ink-muted);">Copy format</label>
+                    <label for="scan-copy-format" class="field-label mb-1">Copy format</label>
                     <select
                       id="scan-copy-format"
                       bind:value={selectedFormat}
                       disabled={actionsDisabled}
-                      class="input-field mt-1 min-h-11 w-full px-3 py-2 text-sm disabled:opacity-55"
+                      class="input-field mt-1 min-h-11 w-full disabled:opacity-55"
                     >
                       <option value="paperback">Paperback</option>
                       <option value="hardcover">Hardcover</option>
@@ -471,7 +471,7 @@
                   onclick={() => {
                     if (!actionsDisabled) onAddToLibrary({ format: selectedFormat, markRead });
                   }}
-                  class="btn-primary min-h-11 w-full rounded-xl px-5 py-2.5 text-sm font-semibold sm:w-auto"
+                  class="btn-primary min-h-11 w-full sm:w-auto"
                 >
                   {busy ? 'Saving…' : addingPhysicalCopy ? 'Add physical copy' : 'Add to library'}
                 </button>
@@ -481,7 +481,7 @@
         {:else}
           <div class="space-y-2 p-6 pr-14">
             <h2 class="text-base font-semibold" style="color: var(--ink);">Couldn't check “{query}”</h2>
-            <p role="alert" class="text-sm" style="color: var(--danger);">
+            <p role="alert" class="alert alert-error">
               {error || 'Check failed. Try again or enter a different ISBN or title.'}
             </p>
           </div>
@@ -501,7 +501,7 @@
               onclick={() => {
                 if (!actionsDisabled) onAddToTBR({ format: selectedFormat });
               }}
-              class="btn-secondary min-h-11 rounded-lg px-4 py-2 text-sm font-medium"
+              class="btn-secondary min-h-11"
             >
               Add to TBR
             </button>
@@ -513,7 +513,7 @@
               onclick={() => {
                 if (!actionsDisabled && result?.work) onSelectWork(result.work.id);
               }}
-              class="btn-secondary min-h-11 rounded-lg px-4 py-2 text-sm font-medium"
+              class="btn-secondary min-h-11"
             >
               Open record
             </button>
@@ -524,7 +524,7 @@
           type="button"
           disabled={busy}
           onclick={close}
-          class="btn-secondary min-h-11 rounded-lg px-4 py-2 text-sm font-semibold"
+          class="btn-secondary min-h-11"
         >
           {cameraActive ? 'Scan next' : 'Close'}
         </button>

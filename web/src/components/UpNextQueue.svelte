@@ -134,7 +134,7 @@
 
 <div class="space-y-3">
   {#if error}
-    <div role="alert" class="rounded-lg px-3 py-2 text-xs" style="background-color: var(--danger-soft); color: var(--danger);">{error}</div>
+    <div role="alert" class="alert alert-error">{error}</div>
   {/if}
   <p class="text-xs" style="color: var(--ink-muted);">
     Drag the handle, or focus it and press <kbd class="font-mono-meta">↑</kbd> / <kbd class="font-mono-meta">↓</kbd>, to reorder.
@@ -197,7 +197,7 @@
         <div class="flex shrink-0 items-center gap-1">
           <button
             type="button"
-            class="btn-secondary flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg disabled:opacity-40"
+            class="btn-secondary flex min-h-[44px] min-w-[44px] items-center justify-center disabled:opacity-40"
             disabled={i === 0 || saving}
             onclick={() => moveBy(work.id, -1)}
             aria-label={`Move ${work.title} up`}
@@ -207,7 +207,7 @@
           </button>
           <button
             type="button"
-            class="btn-secondary flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg disabled:opacity-40"
+            class="btn-secondary flex min-h-[44px] min-w-[44px] items-center justify-center disabled:opacity-40"
             disabled={i === items.length - 1 || saving}
             onclick={() => moveBy(work.id, 1)}
             aria-label={`Move ${work.title} down`}

@@ -267,7 +267,7 @@
 <div class="mx-auto max-w-4xl space-y-6">
   <header class="space-y-4">
     <div>
-      <h1 class="text-2xl font-semibold tracking-tight" style="color: var(--ink);">Settings</h1>
+      <h1 class="page-title">Settings</h1>
       <p class="mt-1 text-sm" style="color: var(--ink-muted);">
         Signed in as <strong style="color: var(--ink);">{user.display_name}</strong> ({user.email}) · <span class="font-mono-meta text-xs">{user.role}</span>
       </p>
@@ -291,31 +291,31 @@
   </header>
 
   {#if error}
-    <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{error}</div>
+    <div role="alert" class="alert alert-error">{error}</div>
   {/if}
 
   {#if section === 'data'}
     <ImportView {onImported} embedded />
   {:else if section === 'household'}
     <section class="grid grid-cols-1 gap-6 pt-2 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10">
-      <div><h2 class="text-base font-semibold" style="color: var(--ink);">ThriftBooks BuyBack</h2>
+      <div><h2 class="section-heading">ThriftBooks BuyBack</h2>
         <p class="mt-1 text-xs" style="color: var(--ink-muted);">Check owned physical copies against ThriftBooks.</p></div>
       <div class="space-y-3">
         <label class="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" bind:checked={buybackUnread} /> Only unread books</label>
-        <div><label for="buyback-tag" class="block text-sm">Your tag (optional)</label>
-          <input id="buyback-tag" class="input-field mt-1 min-h-11 w-full px-3 py-2 text-sm" bind:value={buybackTag} /></div>
-        <button bind:this={buybackTrigger} type="button" class="btn-secondary min-h-11 rounded-lg px-4 py-2 text-sm font-semibold" onclick={openBuyBack}>Start BuyBack check</button>
+        <div><label for="buyback-tag" class="field-label">Your tag (optional)</label>
+          <input id="buyback-tag" class="input-field mt-1 w-full" bind:value={buybackTag} /></div>
+        <button bind:this={buybackTrigger} type="button" class="btn-secondary" onclick={openBuyBack}>Start BuyBack check</button>
       </div>
     </section>
     <BuyBackStepper open={buybackOpen} filters={buybackSnapshot} filterSummary={buybackSummary} triggerEl={buybackTrigger} onClose={() => { buybackOpen = false; }} />
     {#if user.role === 'admin'}
     {#if usersError}
-      <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{usersError}</div>
+      <div role="alert" class="alert alert-error">{usersError}</div>
     {/if}
 
     <section class="grid grid-cols-1 gap-6 pt-2 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10">
       <div>
-        <h2 class="text-base font-semibold" style="color: var(--ink);">Household members</h2>
+        <h2 class="section-heading">Household members</h2>
         <p class="mt-1 text-xs leading-relaxed" style="color: var(--ink-muted);">
           Everyone shares physical copies; each member keeps their own TBR, ratings, private notes, and read history.
         </p>
@@ -346,7 +346,7 @@
                     <button
                       type="button"
                       onclick={() => resetMemberPassword(u)}
-                      class="btn-secondary touch-target min-h-11 rounded-lg px-3 py-1.5 text-xs font-medium"
+                      class="btn-secondary"
                       aria-label="Reset password for {u.display_name}"
                     >
                       Reset password
@@ -359,22 +359,22 @@
         {/if}
 
         <form onsubmit={createUser} class="space-y-3 border-t pt-5" style="border-color: var(--border);">
-          <h3 class="text-sm font-semibold" style="color: var(--ink);">Add a household member</h3>
+          <h3 class="subsection-heading">Add a household member</h3>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
-              <label for="member-name" class="block text-xs font-medium" style="color: var(--ink-muted);">Name</label>
-              <input id="member-name" type="text" required bind:value={newName} placeholder="Display name" class="input-field mt-1 w-full px-3 py-2 text-sm" />
+              <label for="member-name" class="field-label">Name</label>
+              <input id="member-name" type="text" required bind:value={newName} placeholder="Display name" class="input-field mt-1 w-full" />
             </div>
             <div>
-              <label for="member-email" class="block text-xs font-medium" style="color: var(--ink-muted);">Email</label>
-              <input id="member-email" type="email" required bind:value={newEmail} placeholder="name@example.com" class="input-field mt-1 w-full px-3 py-2 text-sm" />
+              <label for="member-email" class="field-label">Email</label>
+              <input id="member-email" type="email" required bind:value={newEmail} placeholder="name@example.com" class="input-field mt-1 w-full" />
             </div>
             <div>
-              <label for="member-password" class="block text-xs font-medium" style="color: var(--ink-muted);">Password</label>
-              <input id="member-password" type="password" required minlength="8" bind:value={newPass} placeholder="At least 8 characters" class="input-field mt-1 w-full px-3 py-2 text-sm" />
+              <label for="member-password" class="field-label">Password</label>
+              <input id="member-password" type="password" required minlength="8" bind:value={newPass} placeholder="At least 8 characters" class="input-field mt-1 w-full" />
             </div>
           </div>
-          <button type="submit" class="btn-primary touch-target min-h-11 rounded-lg px-4 py-2 text-sm font-semibold">Add member</button>
+          <button type="submit" class="btn-primary">Add member</button>
         </form>
       </div>
     </section>
@@ -383,13 +383,13 @@
     {/if}
   {:else}
     {#if loadError}
-      <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{loadError}</div>
+      <div role="alert" class="alert alert-error">{loadError}</div>
     {/if}
 
     <!-- Offline bookstore check -->
     <section class="grid grid-cols-1 gap-6 pt-2 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10">
       <div>
-        <h2 class="text-base font-semibold" style="color: var(--ink);">Offline bookstore check</h2>
+        <h2 class="section-heading">Offline bookstore check</h2>
         <p class="mt-1 text-xs leading-relaxed" style="color: var(--ink-muted);">
           Keeps a read-only copy of your library on this device for Scan &amp; Check without a connection.
         </p>
@@ -398,7 +398,7 @@
       <div class="space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <p class="text-sm" style="color: {shellStatus.state === 'failed' ? 'var(--danger)' : 'var(--ink-body)'};">{shellLine}</p>
-          <button type="button" onclick={onSync} disabled={syncBusy} class="btn-secondary touch-target min-h-11 shrink-0 rounded-lg px-3.5 text-xs font-semibold">
+          <button type="button" onclick={onSync} disabled={syncBusy} class="btn-secondary shrink-0">
             {syncBusy ? 'Syncing…' : 'Sync now'}
           </button>
         </div>
@@ -410,7 +410,7 @@
           {/if}
         </p>
         {#if syncError}
-          <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">
+          <div role="alert" class="alert alert-error">
             Offline sync failed: {syncError}
           </div>
         {/if}
@@ -425,7 +425,7 @@
     <!-- API keys & MCP -->
     <section class="grid grid-cols-1 gap-6 border-t pt-6 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10" style="border-color: var(--border);">
       <div>
-        <h2 class="text-base font-semibold" style="color: var(--ink);">API Keys &amp; MCP</h2>
+        <h2 class="section-heading">API Keys &amp; MCP</h2>
         <p class="mt-1 text-xs leading-relaxed" style="color: var(--ink-muted);">
           Connect scripts, assistants, or agents to <span class="font-mono-meta">/api/v1/</span> (<a href="/api/v1/openapi.yaml" target="_blank" class="underline" style="color: var(--pine-ink);">OpenAPI 3.1</a>).
         </p>
@@ -433,10 +433,10 @@
 
       <div class="space-y-4">
         <form onsubmit={createKey} class="space-y-1.5">
-          <label for="api-key-name" class="block text-xs font-medium" style="color: var(--ink-muted);">New key label</label>
+          <label for="api-key-name" class="field-label">New key label</label>
           <div class="flex gap-2">
-            <input id="api-key-name" type="text" required bind:value={keyName} placeholder="e.g. Home Assistant script" class="input-field flex-1 px-3 py-2 text-sm" />
-            <button type="submit" class="btn-primary touch-target min-h-11 rounded-lg px-4 py-2 text-sm font-semibold">Create key</button>
+            <input id="api-key-name" type="text" required bind:value={keyName} placeholder="e.g. Home Assistant script" class="input-field flex-1" />
+            <button type="submit" class="btn-primary">Create key</button>
           </div>
         </form>
 
@@ -468,7 +468,7 @@
                     {apiKeyUsageLabel(k.last_used_at)} · {apiKeyCreatedLabel(k.created_at)}
                   </p>
                 </div>
-                <button type="button" onclick={() => revokeKey(k)} class="touch-target px-2 text-xs font-medium hover:underline" style="color: var(--danger);" aria-label="Revoke {k.name}">Revoke</button>
+                <button type="button" onclick={() => revokeKey(k)} class="btn-destructive" aria-label="Revoke {k.name}">Revoke</button>
               </li>
             {/each}
           </ul>
@@ -476,7 +476,7 @@
 
         <div class="space-y-3 border-t pt-4" style="border-color: var(--border);">
           <div>
-            <h3 class="text-sm font-semibold" style="color: var(--ink);">MCP connection</h3>
+            <h3 class="subsection-heading">MCP connection</h3>
             <p class="text-xs" style="color: var(--ink-muted);">
               MCP uses a Bearer API key, not your session cookie, and acts as your account.
             </p>
@@ -484,7 +484,7 @@
 
           <div class="flex items-center justify-between gap-2">
             <code class="font-mono-meta min-w-0 break-all text-xs" style="color: var(--ink);">{mcpURL}</code>
-            <button type="button" onclick={() => copy('MCP URL', mcpURL)} class="btn-secondary touch-target shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium">
+            <button type="button" onclick={() => copy('MCP URL', mcpURL)} class="btn-secondary shrink-0">
               Copy URL
             </button>
           </div>
@@ -497,7 +497,7 @@
                   Replace <span class="font-mono-meta">onshelf_your_key_here</span> with a key you create above.
                 </p>
               {/if}
-              <button type="button" onclick={() => copy('MCP config snippet', mcpSnippet)} class="btn-secondary touch-target shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium">
+              <button type="button" onclick={() => copy('MCP config snippet', mcpSnippet)} class="btn-secondary shrink-0">
                 Copy snippet
               </button>
             </div>
@@ -509,7 +509,7 @@
     <!-- Audiobookshelf -->
     <section class="grid grid-cols-1 gap-6 border-t pt-6 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10" style="border-color: var(--border);">
       <div>
-        <h2 class="text-base font-semibold" style="color: var(--ink);">Audiobookshelf</h2>
+        <h2 class="section-heading">Audiobookshelf</h2>
         <p class="mt-1 text-xs leading-relaxed" style="color: var(--ink-muted);">
           Keep the household audiobook shelf in sync with your Audiobookshelf server, and import your finished listens into your personal read history.
         </p>
@@ -517,7 +517,7 @@
 
       <div class="space-y-4">
         {#if abError}
-          <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{abError}</div>
+          <div role="alert" class="alert alert-error">{abError}</div>
         {/if}
 
         {#if abStatus === null}
@@ -548,29 +548,29 @@
 
           <form onsubmit={saveAudiobookshelf} class="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:items-end">
             <div>
-              <label for="ab-server-url" class="block text-xs font-medium" style="color: var(--ink-muted);">Server URL</label>
-              <select id="ab-server-url" bind:value={abServerURL} disabled={abBusy} class="input-field mt-1 w-full px-3 py-2 text-sm">
+              <label for="ab-server-url" class="field-label">Server URL</label>
+              <select id="ab-server-url" bind:value={abServerURL} disabled={abBusy} class="input-field mt-1 w-full">
                 {#each abStatus.allowed_server_urls as url (url)}
                   <option value={url}>{url}</option>
                 {/each}
               </select>
             </div>
             <div>
-              <label for="ab-api-token" class="flex items-center justify-between text-xs font-medium" style="color: var(--ink-muted);">
+              <label for="ab-api-token" class="field-label flex items-center justify-between">
                 <span>API token</span>
                 {#if abStatus.linked}
                   <span style="color: var(--pine-ink);">Saved</span>
                 {/if}
               </label>
-              <input id="ab-api-token" type="password" autocomplete="new-password" bind:value={abToken} disabled={abBusy} placeholder={tokenPlaceholder(abStatus.linked)} class="input-field mt-1 w-full px-3 py-2 text-sm" />
+              <input id="ab-api-token" type="password" autocomplete="new-password" bind:value={abToken} disabled={abBusy} placeholder={tokenPlaceholder(abStatus.linked)} class="input-field mt-1 w-full" />
             </div>
-            <button type="submit" disabled={!canSaveCredentials(abServerURL, abToken, abBusy)} class="btn-primary touch-target min-h-11 rounded-lg px-3 py-2 text-sm font-semibold">Save</button>
+            <button type="submit" disabled={!canSaveCredentials(abServerURL, abToken, abBusy)} class="btn-primary">Save</button>
           </form>
 
           <div class="flex flex-wrap items-center gap-2">
-            <button type="button" onclick={testAudiobookshelf} disabled={!canRunAction(abStatus, abBusy)} class="btn-secondary touch-target min-h-11 rounded-lg px-3.5 py-2 text-xs font-medium">Test connection</button>
-            <button type="button" onclick={syncAudiobookshelf} disabled={!canRunAction(abStatus, abBusy)} class="btn-primary touch-target min-h-11 rounded-lg px-3.5 py-2 text-xs font-semibold">Sync now</button>
-            <button type="button" onclick={disconnectAudiobookshelf} disabled={!canRunAction(abStatus, abBusy)} class="btn-secondary touch-target min-h-11 rounded-lg px-3.5 py-2 text-xs font-medium" style="color: var(--danger);">Disconnect</button>
+            <button type="button" onclick={testAudiobookshelf} disabled={!canRunAction(abStatus, abBusy)} class="btn-secondary">Test connection</button>
+            <button type="button" onclick={syncAudiobookshelf} disabled={!canRunAction(abStatus, abBusy)} class="btn-primary">Sync now</button>
+            <button type="button" onclick={disconnectAudiobookshelf} disabled={!canRunAction(abStatus, abBusy)} class="btn-destructive">Disconnect</button>
           </div>
           {#if abStatus.linked}
             <p class="text-xs" style="color: var(--ink-faint);">Disconnecting removes the saved token. Audiobookshelf copies seen only through this account are removed from the household shelf; manual copies and reading history are kept.</p>
