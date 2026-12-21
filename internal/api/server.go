@@ -139,7 +139,7 @@ func mapErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusUnauthorized, "authentication required")
 	case errors.Is(err, auth.ErrNotFound), errors.Is(err, library.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not found")
-	case errors.Is(err, library.ErrConflict):
+	case errors.Is(err, library.ErrConflict), errors.Is(err, auth.ErrPasswordChanged):
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, auth.ErrAlreadySetUp):
 		writeErr(w, http.StatusConflict, err.Error())

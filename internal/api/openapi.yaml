@@ -327,6 +327,7 @@ paths:
         "401": { description: Authentication required }
         "403": { description: Current password is incorrect }
         "404": { description: User not found }
+        "409": { description: Password changed concurrently }
   /api-keys:
     get:
       summary: List caller API keys

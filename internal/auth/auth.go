@@ -24,13 +24,14 @@ const (
 )
 
 var (
-	ErrUnauthorized  = errors.New("unauthorized")
-	ErrNotFound      = errors.New("not found")
-	ErrAlreadySetUp  = errors.New("initial admin account already exists")
-	ErrEmailTaken    = errors.New("email already in use")
-	ErrInvalidInput  = errors.New("invalid input")
-	ErrWrongPassword = errors.New("current password is incorrect")
-	ErrInvalidCreds  = errors.New("invalid email or password")
+	ErrUnauthorized    = errors.New("unauthorized")
+	ErrNotFound        = errors.New("not found")
+	ErrAlreadySetUp    = errors.New("initial admin account already exists")
+	ErrEmailTaken      = errors.New("email already in use")
+	ErrInvalidInput    = errors.New("invalid input")
+	ErrWrongPassword   = errors.New("current password is incorrect")
+	ErrPasswordChanged = errors.New("password changed concurrently")
+	ErrInvalidCreds    = errors.New("invalid email or password")
 )
 
 type User struct {
@@ -51,12 +52,13 @@ type APIKey struct {
 }
 
 type Store struct {
-	db  *sql.DB
-	now func() time.Time
+	db              *sql.DB
+	now             func() time.Time
+	comparePassword func(hashedPassword, password []byte) error
 }
 
 func NewStore(conn *sql.DB) *Store {
-	return &Store{db: conn, now: time.Now}
+	return &Store{db: conn, now: time.Now, comparePassword: bcrypt.CompareHashAndPassword}
 }
 
 func hashToken(raw string) string {
@@ -218,22 +220,23 @@ func (s *Store) ChangePassword(ctx context.Context, userID, currentPassword, new
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin password change: %w", err)
-	}
-	defer tx.Rollback()
+	// Scan releases the connection before the CPU-bound password comparison.
 	var oldHash string
-	err = tx.QueryRowContext(ctx, `SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&oldHash)
+	err = s.db.QueryRowContext(ctx, `SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&oldHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return fmt.Errorf("read password hash: %w", err)
 	}
-	if oldHash != "" && bcrypt.CompareHashAndPassword([]byte(oldHash), []byte(currentPassword)) != nil {
+	if oldHash != "" && s.comparePassword([]byte(oldHash), []byte(currentPassword)) != nil {
 		return ErrWrongPassword
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin password change: %w", err)
+	}
+	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ? AND password_hash = ?`, hash, s.now().UnixMilli(), userID, oldHash)
 	return finishPasswordUpdate(ctx, tx, res, err, userID, keepSessionToken)
 }
@@ -262,6 +265,14 @@ func finishPasswordUpdate(ctx context.Context, tx *sql.Tx, res sql.Result, err e
 		return fmt.Errorf("password update rows affected: %w", err)
 	}
 	if n == 0 {
+		// A conditional password update may have lost a race with another change.
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = ?)`, userID).Scan(&exists); err != nil {
+			return fmt.Errorf("check password update user: %w", err)
+		}
+		if exists {
+			return ErrPasswordChanged
+		}
 		return ErrNotFound
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND token_hash != ?`, userID, hashToken(keepSessionToken)); err != nil {

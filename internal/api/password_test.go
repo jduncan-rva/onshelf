@@ -45,15 +45,15 @@ func TestPasswordRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := NewServer(Config{Auth: store})
-	request := func(method, path, body, cookie, bearer string, want int) string {
+	request := func(method, path, body, cookie, authorization string, want int) string {
 		t.Helper()
 		req := httptest.NewRequest(method, "/api/v1/"+path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		if cookie != "" {
 			req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: cookie})
 		}
-		if bearer != "" {
-			req.Header.Set("Authorization", "Bearer "+bearer)
+		if authorization != "" {
+			req.Header.Set("Authorization", authorization)
 		}
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, req)
@@ -62,9 +62,9 @@ func TestPasswordRoutes(t *testing.T) {
 		}
 		return rec.Body.String()
 	}
-	me := func(cookie, bearer string, hasPassword bool) {
+	me := func(cookie, authorization string, hasPassword bool) {
 		t.Helper()
-		body := request("GET", "auth/me", "", cookie, bearer, 200)
+		body := request("GET", "auth/me", "", cookie, authorization, 200)
 		var user auth.User
 		if err := json.Unmarshal([]byte(body), &user); err != nil || user.HasPassword != hasPassword || !strings.Contains(body, "has_password") {
 			t.Fatalf("me: %s err=%v", body, err)
@@ -82,9 +82,14 @@ func TestPasswordRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	request("PUT", "auth/password", `{"current_password":"first password","new_password":"second password"}`, caller, key, 200)
+	other = session(member.ID)
+	request("PUT", "auth/password", `{"current_password":"first password","new_password":"second password"}`, caller, "  \t  ", 200)
+	me(caller, "", true)
+	request("GET", "auth/me", "", other, "", 401)
+
+	request("PUT", "auth/password", `{"current_password":"second password","new_password":"third password"}`, caller, "Bearer "+key, 200)
 	request("GET", "auth/me", "", caller, "", 401)
-	me("", key, true)
+	me("", "Bearer "+key, true)
 
 	reset := "users/" + member.ID + "/password"
 	target := session(member.ID)
@@ -94,12 +99,29 @@ func TestPasswordRoutes(t *testing.T) {
 	request("PUT", reset, `{"password":"reset password"}`, adminSession, "", 200)
 	request("GET", "auth/me", "", target, "", 401)
 	me(adminSession, "", true)
-	me("", key, true)
+	me("", "Bearer "+key, true)
 	u, err := store.ResolveSSOIdentity(ctx, identity, auth.SSOPolicy{})
 	if err != nil || u.ID != member.ID || u.Role != "member" || !u.HasPassword {
 		t.Fatalf("SSO link: %v %v", u, err)
 	}
 	if _, err := store.AuthenticatePassword(ctx, member.Email, "reset password"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPasswordRoutesErrorMapping(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{
+		{auth.ErrPasswordChanged, http.StatusConflict},
+		{auth.ErrNotFound, http.StatusNotFound},
+	} {
+		rec := httptest.NewRecorder()
+		mapErr(rec, tc.err)
+		if rec.Code != tc.status {
+			t.Errorf("mapErr(%v) status=%d want=%d: %s", tc.err, rec.Code, tc.status, rec.Body.String())
+		}
 	}
 }
