@@ -6,11 +6,11 @@
   import QuarterStarPicker from './QuarterStarPicker.svelte';
   import { pickEditionISBN, pickPreferredISBN } from '../lib/buyback.mjs';
   import { trapTabKey, restoreFocus } from '../lib/dialog.mjs';
-  import { buildCopyPayload, buildReadRunPayload, formatDuration, secondsToDurationParts } from '../lib/book_workflows.mjs';
+  import { buildCopyPayload, buildReadRunPayload, buildUpdateWorkPayload, formatDuration, secondsToDurationParts } from '../lib/book_workflows.mjs';
   import { tick, untrack } from 'svelte';
   import { api } from '../lib/api';
   import { confirmer, feedback } from '../lib/feedback.mjs';
-  import { audiobookLinkUrl, changedGenres, formatISBN, formatRating, ownedFormatsLabel, parseCommaList, safeExternalUrl, statusLabel } from '../lib/format.mjs';
+  import { audiobookLinkUrl, formatISBN, formatRating, ownedFormatsLabel, parseCommaList, safeExternalUrl, statusLabel } from '../lib/format.mjs';
   import { formatUpNextBadge } from '../lib/upNext.mjs';
   import type { WorkDetail } from '../lib/types';
 
@@ -60,12 +60,27 @@
   // Edit metadata form
   let editingMeta = $state(false);
   let editTitle = $state('');
+  let editAuthors = $state('');
+  let editIsbn = $state('');
+  let editYear = $state('');
   let editDesc = $state('');
   let editSeriesName = $state('');
   let editSeriesPos = $state('');
   let editPages = $state('');
   let editGenres = $state('');
-  let initialGenresDraft = '';
+  let metaError = $state('');
+  let initialMeta = {
+    title: '',
+    authors: '',
+    isbn: '',
+    first_published_year: '',
+    series_name: '',
+    series_position: '',
+    page_count: '',
+    genres: '',
+    description: '',
+    genresList: [] as string[]
+  };
 
   let topAbsUrl = $derived(detail ? audiobookLinkUrl(detail) : '');
   let preferredBuyBackIsbn = $derived(detail ? pickPreferredISBN(detail) : '');
@@ -83,14 +98,36 @@
       reviewDraft = d.user_book.review ?? '';
       moodsDraft = (d.user_book.moods ?? []).join(', ');
       paceDraft = d.user_book.pace ?? '';
+      const authorsDraft = d.authors.map((a) => a.name).join(', ');
+      const isbnDraft = d.editions[0]?.isbn13 || d.editions[0]?.isbn10 || '';
+      const yearDraft = d.first_published_year ? String(d.first_published_year) : '';
+      const seriesNameDraft = d.series[0]?.name ?? '';
+      const seriesPosDraft = d.series[0]?.position !== undefined ? String(d.series[0].position) : '';
+      const pagesDraft = d.page_count ? String(d.page_count) : '';
+      const genresDraft = d.genres.join(', ');
       editTitle = d.title;
+      editAuthors = authorsDraft;
+      editIsbn = isbnDraft;
+      editYear = yearDraft;
       editDesc = d.description;
-      editSeriesName = d.series[0]?.name ?? '';
-      editSeriesPos = d.series[0]?.position !== undefined ? String(d.series[0].position) : '';
-      editPages = d.page_count ? String(d.page_count) : '';
-      initialGenresDraft = d.genres.join(', ');
-      editGenres = initialGenresDraft;
-      runPages = d.page_count ? String(d.page_count) : '';
+      editSeriesName = seriesNameDraft;
+      editSeriesPos = seriesPosDraft;
+      editPages = pagesDraft;
+      editGenres = genresDraft;
+      initialMeta = {
+        title: d.title,
+        authors: authorsDraft,
+        isbn: isbnDraft,
+        first_published_year: yearDraft,
+        series_name: seriesNameDraft,
+        series_position: seriesPosDraft,
+        page_count: pagesDraft,
+        genres: genresDraft,
+        description: d.description,
+        genresList: d.genres
+      };
+      metaError = '';
+      runPages = pagesDraft;
     } catch (err) {
       error = err instanceof Error ? err.message : 'Could not load book';
     } finally {
@@ -205,23 +242,41 @@
 
   async function saveMeta(e: SubmitEvent) {
     e.preventDefault();
-    await mutate(async () => {
-      const genres = changedGenres(editGenres, initialGenresDraft, detail!.genres);
-      await api(`/api/v1/works/${detail!.id}`, {
+    if (!detail) return;
+    metaError = '';
+    const result = buildUpdateWorkPayload({
+      title: editTitle,
+      authors: editAuthors,
+      isbn: editIsbn,
+      first_published_year: editYear,
+      series_name: editSeriesName,
+      series_position: editSeriesPos,
+      page_count: editPages,
+      genres: editGenres,
+      description: editDesc
+    }, initialMeta);
+    if (result.error) {
+      metaError = result.error;
+      return;
+    }
+    if (!result.changed) {
+      editingMeta = false;
+      return;
+    }
+    const id = detail.id;
+    try {
+      await api(`/api/v1/works/${id}`, {
         method: 'PATCH',
-        body: JSON.stringify({
-          title: editTitle,
-          description: editDesc,
-          series_name: editSeriesName,
-          series_position: String(editSeriesPos ?? '').trim() ? Number(editSeriesPos) : null,
-          clear_series: !editSeriesName.trim(),
-          page_count: String(editPages ?? '').trim() ? Number(editPages) : null,
-          // Send genres only when the user changed them, so untouched genres are left as stored.
-          ...(genres ? { genres } : {})
-        })
+        body: JSON.stringify(result.payload)
       });
       editingMeta = false;
-    }, 'Metadata updated');
+      feedback.success('Metadata updated');
+      await load(id);
+      onChanged();
+    } catch (err) {
+      // Keep the edit form open and preserve all typed edits on error (e.g. 400 invalid ISBN).
+      metaError = err instanceof Error ? err.message : 'Could not update metadata';
+    }
   }
 
   // Destructive actions confirm first. Record identity is captured before the dialog opens.
@@ -293,7 +348,7 @@
         <span class="font-mono-meta text-[11px] uppercase tracking-wider" style="color: var(--ink-muted);">Book record</span>
         <div class="flex items-center gap-2">
           {#if detail}
-            <button type="button" onclick={() => { editingMeta = !editingMeta; }} class="btn-secondary touch-target rounded-lg px-3 py-1 text-xs">
+            <button type="button" onclick={() => { editingMeta = !editingMeta; metaError = ''; }} class="btn-secondary touch-target rounded-lg px-3 py-1 text-xs">
               {editingMeta ? 'Cancel edit' : 'Edit'}
             </button>
           {/if}
@@ -400,14 +455,49 @@
 
         {#if editingMeta}
           <form onsubmit={saveMeta} class="mt-5 space-y-2.5 rounded-lg border p-4" style="border-color: var(--border); background: var(--panel);">
-            <label for="meta-title">Title</label><input id="meta-title" type="text" bind:value={editTitle} placeholder="Title" class="input-field w-full px-3 py-1.5 text-sm" />
-            <div class="grid grid-cols-3 gap-2">
-              <label for="meta-series">Series</label><input id="meta-series" type="text" bind:value={editSeriesName} placeholder="Series" class="input-field col-span-2 px-3 py-1.5 text-sm" />
-              <label for="meta-position">Series position</label><input id="meta-position" type="number" step="0.1" bind:value={editSeriesPos} placeholder="#" class="input-field font-mono-meta px-3 py-1.5 text-sm" />
+            {#if metaError}
+              <div role="alert" class="rounded-lg px-3 py-2 text-xs" style="background-color: var(--danger-soft); color: var(--danger);">{metaError}</div>
+            {/if}
+            <div>
+              <label for="meta-title" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Title</label>
+              <input id="meta-title" type="text" bind:value={editTitle} placeholder="Title" class="input-field w-full px-3 py-1.5 text-sm" />
             </div>
-            <label for="meta-pages">Page count</label><input id="meta-pages" type="number" bind:value={editPages} placeholder="Pages" class="input-field font-mono-meta w-32 px-3 py-1.5 text-sm" />
-            <label for="meta-genres">Genres</label><input id="meta-genres" type="text" bind:value={editGenres} placeholder="Genres: fantasy, cozy mystery" class="input-field w-full px-3 py-1.5 text-sm" />
-            <label for="meta-desc">Synopsis</label><textarea id="meta-desc" rows="3" bind:value={editDesc} placeholder="Synopsis" class="input-field w-full px-3 py-1.5 text-sm"></textarea>
+            <div>
+              <label for="meta-authors" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Authors</label>
+              <input id="meta-authors" type="text" bind:value={editAuthors} placeholder="Author(s), comma-separated" class="input-field w-full px-3 py-1.5 text-sm" />
+            </div>
+            <div>
+              <label for="meta-isbn" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">ISBN</label>
+              <input id="meta-isbn" type="text" bind:value={editIsbn} placeholder="ISBN-10 or ISBN-13 (leave blank to clear)" class="input-field font-mono-meta w-full px-3 py-1.5 text-sm" />
+            </div>
+            <div class="grid grid-cols-3 gap-2">
+              <div class="col-span-2">
+                <label for="meta-series" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Series</label>
+                <input id="meta-series" type="text" bind:value={editSeriesName} placeholder="Series" class="input-field w-full px-3 py-1.5 text-sm" />
+              </div>
+              <div>
+                <label for="meta-position" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Series position</label>
+                <input id="meta-position" type="number" step="0.1" bind:value={editSeriesPos} placeholder="#" class="input-field font-mono-meta w-full px-3 py-1.5 text-sm" />
+              </div>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label for="meta-year" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">First published year</label>
+                <input id="meta-year" type="number" min="1" step="1" bind:value={editYear} placeholder="Year" class="input-field font-mono-meta w-full px-3 py-1.5 text-sm" />
+              </div>
+              <div>
+                <label for="meta-pages" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Page count</label>
+                <input id="meta-pages" type="number" min="1" step="1" bind:value={editPages} placeholder="Pages" class="input-field font-mono-meta w-full px-3 py-1.5 text-sm" />
+              </div>
+            </div>
+            <div>
+              <label for="meta-genres" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Genres</label>
+              <input id="meta-genres" type="text" bind:value={editGenres} placeholder="Genres: fantasy, cozy mystery" class="input-field w-full px-3 py-1.5 text-sm" />
+            </div>
+            <div>
+              <label for="meta-desc" class="mb-1 block text-xs font-medium" style="color: var(--ink-muted);">Synopsis</label>
+              <textarea id="meta-desc" rows="3" bind:value={editDesc} placeholder="Synopsis" class="input-field w-full px-3 py-1.5 text-sm"></textarea>
+            </div>
             <button type="submit" class="btn-primary touch-target rounded-lg px-3 py-1.5 text-xs font-semibold">Save metadata</button>
           </form>
         {:else if detail.description}

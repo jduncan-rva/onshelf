@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BulkIsbnImport from './BulkIsbnImport.svelte';
   import HouseholdSearchLinks from './HouseholdSearchLinks.svelte';
   import ImportView from './ImportView.svelte';
   import PasswordSettings from './PasswordSettings.svelte';
@@ -360,6 +361,7 @@
       </div>
     </section>
     <HouseholdSearchLinks />
+    <BulkIsbnImport />
   {:else}
     {#if loadError}
       <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{loadError}</div>

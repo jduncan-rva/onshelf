@@ -1,7 +1,7 @@
 /**
  * Shared pure helpers for BookDetailDrawer, QuarterStarPicker, ScanView, and AddBookModal.
  */
-import { ownedFormatsLabel, parseCommaList } from './format.mjs';
+import { changedGenres, ownedFormatsLabel, parseCommaList } from './format.mjs';
 
 const ALLOWED_RUN_STATUSES = new Set(['reading', 'finished', 'dnf']);
 
@@ -175,12 +175,140 @@ export function isPhysicalFormat(format) {
 }
 
 /**
- * Computes the default value of "We own a physical copy" when changing format.
- * Digital formats always return false; physical formats respect user choice or default to true.
+ * Keeps ownership checked by default across all formats; once the user toggles
+ * the checkbox, their explicit choice always wins across format switches.
  */
-export function defaultOwnedForFormat(format, currentOwned, userTouchedOwned) {
-  if (!isPhysicalFormat(format)) return false;
+export function defaultOwnedForFormat(_format, currentOwned, userTouchedOwned) {
   return userTouchedOwned ? Boolean(currentOwned) : true;
+}
+
+/**
+ * Strips spaces and hyphens and uppercases an ISBN candidate for comparison.
+ */
+export function normalizeISBNKey(raw) {
+  return String(raw ?? '').trim().replace(/[\s-]+/g, '').toUpperCase();
+}
+
+/**
+ * Validates an ISBN-10 or ISBN-13 checksum (matching Go library.NormalizeISBN).
+ */
+export function isValidISBN(raw) {
+  const s = normalizeISBNKey(raw);
+  if (s.length === 10) {
+    let sum = 0;
+    for (let i = 0; i < 10; i++) {
+      const c = s[i];
+      let val;
+      if (c >= '0' && c <= '9') val = Number(c);
+      else if (i === 9 && c === 'X') val = 10;
+      else return false;
+      sum += val * (10 - i);
+    }
+    return sum % 11 === 0;
+  }
+  if (s.length === 13) {
+    let sum = 0;
+    for (let i = 0; i < 13; i++) {
+      const c = s[i];
+      if (c < '0' || c > '9') return false;
+      sum += Number(c) * (i % 2 === 1 ? 3 : 1);
+    }
+    return sum % 10 === 0;
+  }
+  return false;
+}
+
+function sameStringList(a, b) {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/**
+ * Validates and builds a sparse PATCH /api/v1/works/{id} payload containing only changed fields.
+ * Sending isbn: "" clears the primary edition's ISBN. Authors changes include set_authors: true.
+ */
+export function buildUpdateWorkPayload(draft, initial) {
+  const d = draft ?? {};
+  const init = initial ?? {};
+  const payload = {};
+
+  const title = String(d.title ?? '').trim();
+  const initTitle = String(init.title ?? '').trim();
+  if (title !== initTitle) {
+    if (!title) return { error: 'Title cannot be empty.' };
+    payload.title = title;
+  }
+
+  const authorsRaw = String(d.authors ?? '');
+  const initAuthorsRaw = String(init.authors ?? '');
+  if (authorsRaw !== initAuthorsRaw) {
+    const nextAuthors = parseCommaList(authorsRaw);
+    const initAuthors = parseCommaList(initAuthorsRaw);
+    if (!sameStringList(nextAuthors, initAuthors)) {
+      payload.authors = nextAuthors;
+      payload.set_authors = true;
+    }
+  }
+
+  const isbnRaw = String(d.isbn ?? '').trim();
+  const initIsbnKey = normalizeISBNKey(init.isbn);
+  const nextIsbnKey = normalizeISBNKey(isbnRaw);
+  if (nextIsbnKey !== initIsbnKey) {
+    if (isbnRaw === '') {
+      payload.isbn = '';
+    } else if (!isValidISBN(isbnRaw)) {
+      return { error: 'Invalid ISBN. Enter a valid ISBN-10 or ISBN-13, or leave blank to clear.' };
+    } else {
+      payload.isbn = isbnRaw;
+    }
+  }
+
+  const yearRaw = String(d.first_published_year ?? '').trim();
+  const initYearRaw = String(init.first_published_year ?? '').trim();
+  if (yearRaw !== initYearRaw && yearRaw !== '') {
+    if (!/^\d+$/.test(yearRaw) || Number(yearRaw) < 1) {
+      return { error: 'First published year must be a positive whole number.' };
+    }
+    payload.first_published_year = Number(yearRaw);
+  }
+
+  const seriesName = String(d.series_name ?? '').trim();
+  const initSeriesName = String(init.series_name ?? '').trim();
+  const seriesPosRaw = String(d.series_position ?? '').trim();
+  const initSeriesPosRaw = String(init.series_position ?? '').trim();
+  if (seriesName !== initSeriesName || seriesPosRaw !== initSeriesPosRaw) {
+    if (!seriesName) {
+      payload.clear_series = true;
+    } else {
+      if (seriesPosRaw !== '' && !Number.isFinite(Number(seriesPosRaw))) {
+        return { error: 'Series position must be a number.' };
+      }
+      payload.series_name = seriesName;
+      payload.series_position = seriesPosRaw !== '' ? Number(seriesPosRaw) : null;
+      payload.clear_series = false;
+    }
+  }
+
+  const pagesRaw = String(d.page_count ?? '').trim();
+  const initPagesRaw = String(init.page_count ?? '').trim();
+  if (pagesRaw !== initPagesRaw && pagesRaw !== '') {
+    if (!/^\d+$/.test(pagesRaw) || Number(pagesRaw) < 1) {
+      return { error: 'Page count must be a positive whole number.' };
+    }
+    payload.page_count = Number(pagesRaw);
+  }
+
+  const genres = changedGenres(String(d.genres ?? ''), String(init.genres ?? ''), init.genresList ?? []);
+  if (genres !== undefined) {
+    payload.genres = genres;
+  }
+
+  const desc = String(d.description ?? '');
+  const initDesc = String(init.description ?? '');
+  if (desc.trim() !== initDesc.trim()) {
+    payload.description = desc;
+  }
+
+  return { payload, changed: Object.keys(payload).length > 0 };
 }
 
 function parseOptionalInt(raw) {
