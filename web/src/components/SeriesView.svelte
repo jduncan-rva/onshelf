@@ -55,14 +55,16 @@
 </script>
 
 <div class="space-y-8">
-  <header>
-    <h1 class="font-serif-editorial text-3xl font-semibold tracking-tight" style="color: var(--ink);">Series</h1>
-    <p class="mt-1 text-sm" style="color: var(--ink-muted);">Reading order with decimal slots and missing-volume gap detection.</p>
+  <header class="page-header">
+    <div>
+    <h1 class="page-title">Series</h1>
+    <p class="page-subtitle">Reading order with decimal slots and missing-volume gap detection.</p>
+    </div>
   </header>
 
   <div class="flex flex-wrap items-end gap-4">
-    <label class="text-sm" style="color: var(--ink);">Search series
-      <input type="search" bind:value={q} class="input-field mt-1 block px-3 py-2" />
+    <label class="field-label">Search series
+      <input type="search" bind:value={q} class="input-field mt-1 block" />
     </label>
     <label class="flex min-h-11 items-center gap-2 text-sm" style="color: var(--ink);">
       <input type="checkbox" bind:checked={missingOnly} class="accent-[var(--pine)]" /> Missing volumes only
@@ -70,7 +72,7 @@
   </div>
 
   {#if loadError}
-    <div role="alert" class="rounded-lg px-3.5 py-2.5 text-sm" style="background-color: var(--danger-soft); color: var(--danger);">{loadError} <button type="button" onclick={load} class="ml-2 underline">Retry</button></div>
+    <div role="alert" class="alert alert-error">{loadError} <button type="button" onclick={load} class="btn-quiet">Retry</button></div>
   {:else if loading && seriesList.length === 0}
     <div class="space-y-6" aria-busy="true">
       <span class="sr-only" role="status">Loading series…</span>
@@ -98,7 +100,7 @@
         <section class="border-t pt-5" style="border-color: var(--border);">
           <div class="mb-4 flex flex-wrap items-baseline justify-between gap-2">
             <div>
-              <h2 class="font-serif-editorial text-xl font-semibold" style="color: var(--ink);">{s.name}</h2>
+              <h2 class="section-heading">{s.name}</h2>
               <p class="font-mono-meta mt-0.5 text-xs" style="color: var(--ink-muted);">
                 {s.owned_books}/{s.total_books} owned · {s.read_books}/{s.total_books} read
                 {#if s.missing_positions.length > 0}
