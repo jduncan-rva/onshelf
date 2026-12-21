@@ -86,7 +86,12 @@ func (s *Store) hydrateCatalogBatch(ctx context.Context, ids []string, byID map[
 	if err != nil {
 		return err
 	}
-	err = s.eachRow(ctx, `SELECT id, genres_json FROM works WHERE id IN (`+in+`)`, args, func(rows *sql.Rows) error {
+	return s.hydrateGenresAndEditions(ctx, in, args, byID)
+}
+
+// hydrateGenresAndEditions fills genres and the primary edition's ISBN and page count.
+func (s *Store) hydrateGenresAndEditions(ctx context.Context, in string, args []any, byID map[string]*WorkSummary) error {
+	err := s.eachRow(ctx, `SELECT id, genres_json FROM works WHERE id IN (`+in+`)`, args, func(rows *sql.Rows) error {
 		var workID, raw string
 		if err := rows.Scan(&workID, &raw); err != nil {
 			return err
