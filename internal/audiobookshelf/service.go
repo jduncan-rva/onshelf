@@ -426,7 +426,16 @@ func (s *Service) syncSnapshot(syncCtx context.Context, userID, canonicalURL, to
 		return persisted, err
 	}
 	newPersisted, err := s.syncUnimportedRuns(syncCtx, userID, canonicalURL, token, upstreamUserID, pending, snapshots)
-	return persisted || newPersisted, err
+	persisted = persisted || newPersisted
+	if err != nil {
+		return persisted, err
+	}
+	items, err := s.client.FetchInventory(syncCtx, canonicalURL, token)
+	if err != nil {
+		return persisted, err
+	}
+	changed, err := s.library.ReconcileAudiobookInventory(syncCtx, userID, canonicalURL, items)
+	return persisted || changed, err
 }
 
 func (s *Service) syncExistingRuns(

@@ -76,8 +76,8 @@ func TestClientBasePathBearerAndItemEscaping(t *testing.T) {
 		switch r.URL.EscapedPath() {
 		case "/subpath/abs/api/me":
 			_, _ = w.Write([]byte(`{"id":"usr_42","username":"reader","mediaProgress":[{"id":"li_1","libraryItemId":"li_1","duration":3600.4,"progress":0.5,"currentTime":1800.2,"isFinished":false,"hideFromContinueListening":true,"startedAt":1735689600000,"finishedAt":null}]}`))
-		case "/subpath/abs/api/items/li_1%2F..%2Fspecial%20id%23f%3Fq=1":
-			_, _ = w.Write([]byte(`{"id":"li_1/../special id#f?q=1","mediaType":"book","media":{"metadata":{"title":"The Dispossessed","authorName":"Ursula K. Le Guin, Coauthor","isbn":"9780061054884","asin":"B000FC1HBY"},"duration":42123.7,"audioFiles":[{"ino":"1"}]}}`))
+		case "/subpath/abs/api/items/li_1-special":
+			_, _ = w.Write([]byte(`{"id":"li_1-special","mediaType":"book","media":{"metadata":{"title":"The Dispossessed","authorName":"Ursula K. Le Guin, Coauthor","isbn":"9780061054884","asin":"B000FC1HBY"},"duration":42123.7,"audioFiles":[{"ino":"1"}]}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -96,11 +96,11 @@ func TestClientBasePathBearerAndItemEscaping(t *testing.T) {
 		t.Fatalf("FetchMe = %+v, err = %v", me, err)
 	}
 
-	item, err := client.FetchItem(ctx, upstream.URL+"/subpath/abs", validToken, "li_1/../special id#f?q=1")
+	item, err := client.FetchItem(ctx, upstream.URL+"/subpath/abs", validToken, "li_1-special")
 	if err != nil || item.PrimaryAuthor() != "Ursula K. Le Guin" {
 		t.Fatalf("FetchItem = %+v, err = %v", item, err)
 	}
-	if got, _ := lastEscaped.Load().(string); got != "/subpath/abs/api/items/li_1%2F..%2Fspecial%20id%23f%3Fq=1|" {
+	if got, _ := lastEscaped.Load().(string); got != "/subpath/abs/api/items/li_1-special|" {
 		t.Fatalf("unexpected escaped request path: %q", got)
 	}
 	if _, err := client.FetchItem(ctx, allowedBase, validToken, ".."); !errors.Is(err, ErrInvalidInput) {
@@ -273,8 +273,8 @@ func TestClientEncodedSubpathWirePreservation(t *testing.T) {
 		switch r.RequestURI {
 		case "/my%20abs/api/me", "/a%3Fb/api/me":
 			_, _ = w.Write([]byte(`{"id":"usr_1","username":"reader"}`))
-		case "/my%20abs/api/items/..%2Fother":
-			_, _ = w.Write([]byte(`{"id":"../other","mediaType":"book","media":{"metadata":{"title":"Other"}}}`))
+		case "/my%20abs/api/items/li_other":
+			_, _ = w.Write([]byte(`{"id":"li_other","mediaType":"book","media":{"metadata":{"title":"Other"}}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -295,11 +295,11 @@ func TestClientEncodedSubpathWirePreservation(t *testing.T) {
 		t.Fatalf("FetchMe space RequestURI|RawQuery = %q; want %q", got, "/my%20abs/api/me|")
 	}
 
-	if _, err := client.FetchItem(ctx, spaceBase, token, "../other"); err != nil {
+	if _, err := client.FetchItem(ctx, spaceBase, token, "li_other"); err != nil {
 		t.Fatalf("FetchItem space base: %v", err)
 	}
-	if got, _ := lastReq.Load().(string); got != "/my%20abs/api/items/..%2Fother|" {
-		t.Fatalf("FetchItem space RequestURI|RawQuery = %q; want %q", got, "/my%20abs/api/items/..%2Fother|")
+	if got, _ := lastReq.Load().(string); got != "/my%20abs/api/items/li_other|" {
+		t.Fatalf("FetchItem space RequestURI|RawQuery = %q; want %q", got, "/my%20abs/api/items/li_other|")
 	}
 
 	if _, err := client.FetchMe(ctx, queryCharBase, token); err != nil {

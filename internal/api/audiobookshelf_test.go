@@ -210,7 +210,7 @@ func TestAudiobookshelfDisabledAllowlist(t *testing.T) {
 
 type mockAPIABS struct {
 	srv         *httptest.Server
-	mode        atomic.Int32 // 0=ok, 1=401, 2=500, 3=block
+	mode        atomic.Int32 // 0=ok, 1=401, 2=500, 3=block, 4=inventory
 	syncEntered chan struct{}
 	releaseSync chan struct{}
 }
@@ -261,6 +261,14 @@ func isAcceptedABSToken(authHeader string) bool {
 
 func (m *mockAPIABS) serveOK(w http.ResponseWriter, path string) {
 	switch path {
+	case "/api/libraries":
+		if m.mode.Load() == 4 {
+			_, _ = w.Write([]byte(`{"libraries":[{"id":"books","mediaType":"book"}]}`))
+		} else {
+			_, _ = w.Write([]byte(`{"libraries":[]}`))
+		}
+	case "/api/libraries/books/items":
+		_, _ = w.Write([]byte(`{"page":0,"limit":100,"total":1,"results":[{"id":"li_1","mediaType":"book","media":{"metadata":{"title":"Earthsea","authorName":"Ursula K. Le Guin","isbn":"9780547773742"},"numAudioFiles":1}}]}`))
 	case "/api/me":
 		_, _ = w.Write([]byte(`{"id":"abs_u_alice","mediaProgress":[{"id":"mp1","libraryItemId":"li_1","progress":1,"currentTime":32000,"isFinished":true,"startedAt":1735689600000,"finishedAt":1735776000000}]}`))
 	case "/api/items/li_1":
@@ -632,6 +640,8 @@ func (m *mockPreemptAPIABS) handle(w http.ResponseWriter, r *http.Request) {
 
 func (m *mockPreemptAPIABS) serveItem(w http.ResponseWriter, path, itemID, title string) {
 	switch path {
+	case "/api/libraries":
+		_, _ = w.Write([]byte(`{"libraries":[]}`))
 	case "/api/me":
 		_, _ = fmt.Fprintf(w, `{"id":"abs_u_alice","mediaProgress":[{"id":"mp_%s","libraryItemId":"%s","progress":1,"currentTime":32000,"isFinished":true,"startedAt":1735689600000,"finishedAt":1735776000000}]}`, itemID, itemID)
 	case "/api/items/" + itemID:
@@ -791,5 +801,46 @@ func doJSONPromptly(t *testing.T, h *apiTestHarness, method, path string, body a
 	case <-time.After(2 * time.Second):
 		t.Fatalf("%s %s did not preempt blocked background poll promptly", method, path)
 		return nil
+	}
+}
+
+func TestAudiobookshelfAPIManagedInventoryCopy(t *testing.T) {
+	t.Parallel()
+	h, mock, aliceKey, bobKey := setupEnabledAPIHarness(t)
+	mock.mode.Store(4)
+	r := h.doJSON("PUT", "/api/v1/audiobookshelf", map[string]string{
+		"server_url": mock.srv.URL, "token": testAliceSecret,
+	}, aliceKey)
+	if r.Code != http.StatusOK {
+		t.Fatalf("link: %d %s", r.Code, r.Body.String())
+	}
+	r = h.doJSON("POST", "/api/v1/audiobookshelf/sync", nil, aliceKey)
+	if r.Code != http.StatusOK {
+		t.Fatalf("sync: %d %s", r.Code, r.Body.String())
+	}
+	var workID string
+	if err := h.db.QueryRow("SELECT id FROM works WHERE title = 'Earthsea'").Scan(&workID); err != nil {
+		t.Fatal(err)
+	}
+	r = h.doJSON("GET", "/api/v1/works/"+workID, nil, bobKey)
+	var work library.WorkDetail
+	if err := json.Unmarshal(r.Body.Bytes(), &work); r.Code != http.StatusOK || err != nil || len(work.Copies) != 1 {
+		t.Fatalf("household detail: %d %s (%v)", r.Code, r.Body.String(), err)
+	}
+	copy := work.Copies[0]
+	link := mock.srv.URL + "/item/li_1"
+	if copy.AudiobookshelfURL != link || len(work.ReadRuns) != 0 {
+		t.Fatalf("household managed copy or private runs: %+v", work)
+	}
+	r = h.doJSON("GET", "/api/v1/export/json", nil, bobKey)
+	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), link) {
+		t.Fatalf("backup: %d %s", r.Code, r.Body.String())
+	}
+	h.assertNoLeak(r)
+	for _, method := range []string{"PATCH", "DELETE"} {
+		r = h.doJSON(method, "/api/v1/copies/"+copy.ID, map[string]any{"format": "audiobook", "quantity": 2}, aliceKey)
+		if r.Code != http.StatusConflict {
+			t.Fatalf("%s managed copy: %d %s", method, r.Code, r.Body.String())
+		}
 	}
 }
