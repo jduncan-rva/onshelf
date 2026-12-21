@@ -3,6 +3,7 @@ export function validateSearchLink(link) {
   if (!link.label.trim()) errors.label = 'Enter a label.';
   const template = link.url_template.trim();
   try {
+    if (!/^https?:\/\/[^\/?#\s]+/i.test(template) || /%(?![0-9a-f]{2})/i.test(template)) throw new Error();
     const url = new URL(template.replace(/\{(?:query|title|author|isbn)\}/g, 'value'));
     if (!/^https?:$/.test(url.protocol) || !url.hostname) throw new Error();
   } catch {

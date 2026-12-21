@@ -13,8 +13,8 @@ test('omits isbn-only templates without an ISBN', () => {
 });
 test('validates labels and URL schemes', () => {
   equal(Boolean(validateSearchLink({ label: '  ', url_template: 'https://example.com' }).label), true);
-  for (const url_template of ['bad', 'javascript:alert(1)', 'data:text/plain,hello']) equal(Boolean(validateSearchLink({ label: 'x', url_template }).url_template), true);
-  deepEqual(validateSearchLink({ label: ' x ', url_template: 'https://example.com/?q={query}' }), { label: '', url_template: '' });
+  for (const url_template of ['bad', 'javascript:alert(1)', 'data:text/plain,hello', 'https:example.com', 'http:///example.com', 'https://example.com/%zz', 'https://example.com/%2']) equal(Boolean(validateSearchLink({ label: 'x', url_template }).url_template), true);
+  deepEqual(validateSearchLink({ label: ' x ', url_template: 'https://example.com/a%20b?q={query}%26x' }), { label: '', url_template: '' });
 });
 test('scan links only for online unowned resolved results', () => {
   const result = { work: { owned: false } };

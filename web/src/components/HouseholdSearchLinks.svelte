@@ -46,10 +46,10 @@
         {#each links as link, i}
           <div class="space-y-2 border-b pb-4" style="border-color: var(--border);">
             <label for="search-label-{i}" class="block text-xs font-medium">Label</label>
-            <input id="search-label-{i}" bind:value={link.label} class="input-field min-h-11 w-full px-3 text-sm" />
+            <input id="search-label-{i}" bind:value={link.label} disabled={busy} class="input-field min-h-11 w-full px-3 text-sm" />
             {#if submitted && errors[i].label}<p role="alert" class="text-xs" style="color: var(--danger);">{errors[i].label}</p>{/if}
             <label for="search-url-{i}" class="block text-xs font-medium">URL template</label>
-            <input id="search-url-{i}" bind:value={link.url_template} class="input-field min-h-11 w-full px-3 text-sm" />
+            <input id="search-url-{i}" bind:value={link.url_template} disabled={busy} class="input-field min-h-11 w-full px-3 text-sm" />
             {#if submitted && errors[i].url_template}<p role="alert" class="text-xs" style="color: var(--danger);">{errors[i].url_template}</p>{/if}
             <button type="button" disabled={busy} onclick={() => remove(i)} class="min-h-11 text-sm hover:underline" style="color: var(--danger);">Remove {link.label || 'link'}</button>
           </div>
