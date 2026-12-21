@@ -542,19 +542,24 @@ func extractYear(raw string) int {
 
 // Enricher runs a lightweight background loop enriching pending works.
 type Enricher struct {
-	store    *library.Store
-	resolver *Resolver
-	wake     chan struct{}
-	stop     chan struct{}
-	wg       sync.WaitGroup
+	store       *library.Store
+	resolver    *Resolver
+	wake        chan struct{}
+	ctx         context.Context
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
+	workTimeout time.Duration
 }
 
 func NewEnricher(store *library.Store, resolver *Resolver) *Enricher {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Enricher{
-		store:    store,
-		resolver: resolver,
-		wake:     make(chan struct{}, 1),
-		stop:     make(chan struct{}),
+		ctx:         ctx,
+		cancel:      cancel,
+		workTimeout: 8 * time.Second,
+		store:       store,
+		resolver:    resolver,
+		wake:        make(chan struct{}, 1),
 	}
 }
 
@@ -567,12 +572,7 @@ func (e *Enricher) Start() {
 }
 
 func (e *Enricher) Stop() {
-	select {
-	case <-e.stop:
-		return
-	default:
-		close(e.stop)
-	}
+	e.cancel()
 	e.wg.Wait()
 }
 
@@ -591,7 +591,7 @@ func (e *Enricher) loop() {
 	e.processOnce()
 	for {
 		select {
-		case <-e.stop:
+		case <-e.ctx.Done():
 			return
 		case <-e.wake:
 			e.processOnce()
@@ -602,7 +602,7 @@ func (e *Enricher) loop() {
 }
 
 func (e *Enricher) processOnce() {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
 	defer cancel()
 	pending, err := e.store.ListPendingEnrichment(ctx, 10)
 	if err != nil {
@@ -610,10 +610,8 @@ func (e *Enricher) processOnce() {
 		return
 	}
 	for _, p := range pending {
-		select {
-		case <-e.stop:
+		if ctx.Err() != nil {
 			return
-		default:
 		}
 		e.enrichWork(ctx, p)
 	}
@@ -621,10 +619,28 @@ func (e *Enricher) processOnce() {
 
 // enrichWork resolves one pending work and persists the outcome.
 func (e *Enricher) enrichWork(ctx context.Context, p library.PendingWork) {
-	cand, lookupErr := e.lookupCandidate(ctx, p)
-	coverFile := e.fetchCover(ctx, p, cand)
-	if err := e.store.ApplyEnrichment(ctx, p, cand, coverFile, lookupErr); err != nil {
+	networkCtx, cancel := context.WithTimeout(ctx, e.workTimeout)
+	cand, lookupErr := e.lookupCandidate(networkCtx, p)
+	coverFile := e.fetchCover(networkCtx, p, cand)
+	if errors.Is(networkCtx.Err(), context.DeadlineExceeded) {
+		lookupErr = "enrichment network timeout"
+	}
+	cancel()
+	e.persistResult(p, cand, coverFile, lookupErr)
+}
+
+// Persist even when the network deadline expired, but never record shutdown as a failure.
+func (e *Enricher) persistResult(p library.PendingWork, cand *library.CandidateBook, coverFile, lookupErr string) {
+	dbCtx, cancel := context.WithTimeout(e.ctx, 5*time.Second)
+	defer cancel()
+	committed, err := e.store.ApplyEnrichment(dbCtx, p, cand, coverFile, lookupErr)
+	if err != nil && e.ctx.Err() == nil {
 		log.Printf("enricher: apply failed for %s: %v", p.ID, err)
+	}
+	if !committed && coverFile != "" {
+		if err := os.Remove(filepath.Join(e.resolver.cfg.CoversDir, coverFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("enricher: remove uncommitted cover for %s: %v", p.ID, err)
+		}
 	}
 }
 

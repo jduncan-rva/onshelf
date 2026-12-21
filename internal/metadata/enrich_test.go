@@ -3,14 +3,18 @@ package metadata
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -62,7 +66,24 @@ func olServer(t *testing.T, routes map[string]string) (*Resolver, *[]string) {
 		HTTPClient:      srv.Client(),
 	})
 	allowLoopbackCovers(res)
+	transport := res.coverClient.Transport
+	res.coverClient.Transport = coverTestTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "covers.openlibrary.org" {
+			local, err := http.NewRequestWithContext(req.Context(), req.Method, srv.URL+"/cover.png", nil)
+			if err != nil {
+				return nil, err
+			}
+			req = local
+		}
+		return transport.RoundTrip(req)
+	})
 	return res, &hits
+}
+
+type coverTestTransport func(*http.Request) (*http.Response, error)
+
+func (f coverTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }
 
 // allowLoopbackCovers lets tests fetch covers from httptest servers while keeping every other policy check.
@@ -160,6 +181,7 @@ func enricherFixture(t *testing.T, routes map[string]string) (*Enricher, *librar
 	}
 	store := library.NewStore(conn, filepath.Join(dir, "covers"))
 	res, hits := olServer(t, routes)
+	res.cfg.CoversDir = store.CoversDir()
 	return NewEnricher(store, res), store, user.ID, hits
 }
 
@@ -182,7 +204,7 @@ func TestEnricherProcessOnce(t *testing.T) {
 			t.Fatal("title search must not run when ISBN exists")
 		}
 		got, err := store.GetWork(ctx, user, w.ID)
-		if err != nil || got.EnrichmentStatus != "complete" {
+		if err != nil || got.EnrichmentStatus != "complete" || !got.HasCover {
 			t.Fatalf("got %+v err=%v", got, err)
 		}
 	})
@@ -215,7 +237,7 @@ func TestEnricherProcessOnce(t *testing.T) {
 		if err != nil || len(pending) != 1 || pending[0].ID != w.ID {
 			t.Fatalf("pending=%+v err=%v", pending, err)
 		}
-		if err := store.ApplyEnrichment(ctx, pending[0], cand, "", errStr); err != nil {
+		if committed, err := store.ApplyEnrichment(ctx, pending[0], cand, "", errStr); !committed || err != nil {
 			t.Fatal(err)
 		}
 		got, _ := store.GetWork(ctx, user, w.ID)
@@ -398,5 +420,140 @@ func TestEnricherPersistsUnresolvedOutageAsFailed(t *testing.T) {
 	got, err := store.GetWork(ctx, user.ID, w.ID)
 	if err != nil || got.EnrichmentStatus != "failed" || !strings.Contains(got.EnrichmentError, "upstream 503") || strings.Contains(got.EnrichmentError, key) {
 		t.Fatalf("got status=%q error=%q err=%v", got.EnrichmentStatus, got.EnrichmentError, err)
+	}
+}
+
+func TestEnricherTimeoutAndStop(t *testing.T) {
+	t.Parallel()
+	for _, shutdown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shutdown=%t", shutdown), func(t *testing.T) {
+			ctx := context.Background()
+			e, store, user, _ := enricherFixture(t, nil)
+			first, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Slow"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			second, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Fast"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := db.Open(filepath.Join(filepath.Dir(store.CoversDir()), "onshelf.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			if _, err := conn.Exec("UPDATE works SET updated_at = CASE WHEN id = ? THEN 1 ELSE 2 END", first.ID); err != nil {
+				t.Fatal(err)
+			}
+			started := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("q") == "Slow" {
+					close(started)
+					<-r.Context().Done()
+					return
+				}
+				_, _ = w.Write([]byte(`{"docs":[]}`))
+			}))
+			t.Cleanup(srv.Close)
+			e.resolver.cfg.OpenLibraryBase = srv.URL
+			if shutdown {
+				e.workTimeout = 15 * time.Second
+				e.Start()
+				t.Cleanup(e.Stop)
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					t.Fatal("slow lookup never started")
+				}
+				stopped := make(chan struct{})
+				go func() { e.Stop(); close(stopped) }()
+				select {
+				case <-stopped:
+				case <-time.After(3 * time.Second):
+					t.Fatal("Stop did not cancel active lookup")
+				}
+			} else {
+				e.workTimeout = time.Second
+				e.processOnce()
+			}
+			for _, tc := range []struct{ id, status string }{{first.ID, "failed"}, {second.ID, "complete"}} {
+				want := tc.status
+				if shutdown {
+					want = "pending"
+				}
+				got, err := store.GetWork(ctx, user, tc.id)
+				if err != nil || got.EnrichmentStatus != want {
+					t.Fatalf("work %s: want %s, got %+v err=%v", tc.id, want, got, err)
+				}
+				if (want == "failed" && !strings.Contains(got.EnrichmentError, "timeout")) || (want != "failed" && got.EnrichmentError != "") {
+					t.Fatalf("status %s error %q", want, got.EnrichmentError)
+				}
+			}
+		})
+	}
+}
+
+func TestEnricherReclaimsUncommittedCovers(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []string{"stale", "deleted", "rollback", "shutdown", "committed"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx := context.Background()
+			e, store, user, _ := enricherFixture(t, nil)
+			w, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Cover"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pending, err := store.ListPendingEnrichment(ctx, 1)
+			if err != nil || len(pending) != 1 {
+				t.Fatalf("pending=%v err=%v", pending, err)
+			}
+			p := pending[0]
+			p.CoverSourceURL = e.resolver.cfg.OpenLibraryBase + "/cover.png"
+			file := e.fetchCover(ctx, p, nil)
+			path := filepath.Join(store.CoversDir(), file)
+			if file == "" {
+				t.Fatal("cover download failed")
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Fatal(err)
+			}
+			switch outcome {
+			case "stale":
+				err = store.QueueEnrichment(ctx, w.ID)
+			case "deleted":
+				err = store.DeleteWork(ctx, user, w.ID)
+			case "rollback":
+				conn, openErr := db.Open(filepath.Join(filepath.Dir(store.CoversDir()), "onshelf.db"))
+				if openErr != nil {
+					t.Fatal(openErr)
+				}
+				t.Cleanup(func() { _ = conn.Close() })
+				_, err = conn.Exec(`CREATE TRIGGER reject_cover BEFORE UPDATE OF cover_path ON works
+					BEGIN SELECT RAISE(ABORT, 'cover write rejected'); END`)
+			case "shutdown":
+				e.Stop()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.persistResult(p, nil, file, "")
+			if outcome == "committed" {
+				got, err := store.GetCoverPath(ctx, w.ID)
+				if err != nil || got != path {
+					t.Fatalf("committed cover = %q, err=%v", got, err)
+				}
+				if err := store.DeleteWork(ctx, user, w.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else if outcome != "deleted" {
+				got, err := store.GetWork(ctx, user, w.ID)
+				if err != nil || got.EnrichmentStatus != "pending" || got.HasCover {
+					t.Fatalf("uncommitted work %+v err=%v", got, err)
+				}
+			}
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unreclaimed cover %s: %v", path, err)
+			}
+		})
 	}
 }

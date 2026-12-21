@@ -74,7 +74,7 @@ func TestEnrichmentGeneration(t *testing.T) {
 			}{
 				{cand, "stale.png", ""}, {nil, "", "stale lookup failure"}, {nil, "stale.png", "stale lookup failure"},
 			} {
-				if err := store.ApplyEnrichment(ctx, old, result.candidate, result.cover, result.failure); err != nil {
+				if committed, err := store.ApplyEnrichment(ctx, old, result.candidate, result.cover, result.failure); committed || err != nil {
 					t.Fatal(err)
 				}
 				after, err := store.GetWork(ctx, user, w.ID)
@@ -89,7 +89,7 @@ func TestEnrichmentGeneration(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := store.ApplyEnrichment(ctx, fresh, &CandidateBook{Description: "Fresh", Authors: []string{"Freshwriter"}}, "", ""); err != nil {
+			if committed, err := store.ApplyEnrichment(ctx, fresh, &CandidateBook{Description: "Fresh", Authors: []string{"Freshwriter"}}, "", ""); !committed || err != nil {
 				t.Fatal(err)
 			}
 			after, err := store.GetWork(ctx, user, w.ID)
@@ -227,7 +227,7 @@ func TestApplyEnrichmentCoverAndDeletedTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := queuedSnapshot(t, store, w.ID)
-	if err := store.ApplyEnrichment(ctx, snap, &CandidateBook{Description: "Upstream description"}, "nested/dir/cover.png", "partial lookup error"); err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, snap, &CandidateBook{Description: "Upstream description"}, "nested/dir/cover.png", "partial lookup error"); !committed || err != nil {
 		t.Fatal(err)
 	}
 	var storedCover, status, enrichErr, desc string
@@ -244,7 +244,7 @@ func TestApplyEnrichmentCoverAndDeletedTarget(t *testing.T) {
 	}
 
 	// Non-pending existing work remains a no-op.
-	if err := store.ApplyEnrichment(ctx, snap, &CandidateBook{Description: "Should ignore"}, "ignored.png", ""); err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, snap, &CandidateBook{Description: "Should ignore"}, "ignored.png", ""); committed || err != nil {
 		t.Fatalf("non-pending apply err=%v", err)
 	}
 	if err := store.db.QueryRowContext(ctx, `SELECT cover_path, enrichment_status FROM works WHERE id = ?`, w.ID).
@@ -259,10 +259,10 @@ func TestApplyEnrichmentCoverAndDeletedTarget(t *testing.T) {
 	if err := store.DeleteWork(ctx, user, w.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.ApplyEnrichment(ctx, snap, &CandidateBook{Description: "Ghost"}, "ghost.png", ""); !errors.Is(err, ErrNotFound) {
+	if committed, err := store.ApplyEnrichment(ctx, snap, &CandidateBook{Description: "Ghost"}, "ghost.png", ""); committed || !errors.Is(err, ErrNotFound) {
 		t.Fatalf("deleted work apply err=%v, want ErrNotFound", err)
 	}
-	if err := store.ApplyEnrichment(ctx, PendingWork{ID: "unknown", Generation: 1}, nil, "", ""); !errors.Is(err, ErrNotFound) {
+	if committed, err := store.ApplyEnrichment(ctx, PendingWork{ID: "unknown", Generation: 1}, nil, "", ""); committed || !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown work apply err=%v, want ErrNotFound", err)
 	}
 }
@@ -279,7 +279,7 @@ func TestQueueEnrichmentRecoveryAndNotFound(t *testing.T) {
 		t.Fatal(err)
 	}
 	initial := pendingSnapshot(t, store, w.ID)
-	if err := store.ApplyEnrichment(ctx, initial, nil, "", "timeout"); err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, initial, nil, "", "timeout"); !committed || err != nil {
 		t.Fatal(err)
 	}
 	if err := store.QueueEnrichment(ctx, w.ID); err != nil {
