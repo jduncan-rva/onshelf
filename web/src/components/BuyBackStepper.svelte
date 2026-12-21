@@ -6,8 +6,8 @@
   import {
     THRIFTBOOKS_BUYBACK_URL,
     buildBuyBackQueue,
-    copyISBN,
     createStepperGuard,
+    executeCopyStep,
     stepBounds
   } from '../lib/buyback.mjs';
   import { restoreFocus, trapTabKey } from '../lib/dialog.mjs';
@@ -174,21 +174,26 @@
 
     const targetIsbn = current.isbn;
     const targetIndex = bounds.index;
-    const token = guard.beginCopy();
+    const targetTotal = items.length;
 
     copyError = '';
     copyBusy = true;
-    const pending = copyISBN(targetIsbn);
-    void pending.then((res) => {
-      if (!token.isCurrent()) return;
+    void executeCopyStep({
+      isbn: targetIsbn,
+      index: targetIndex,
+      total: targetTotal,
+      advance,
+      guard
+    }).then((outcome) => {
+      if (!outcome) return;
       copyBusy = false;
-      if (res.ok) {
-        feedback.success(`Copied ISBN ${res.value}`);
-        if (advance && targetIndex < items.length - 1) {
-          stepIndex = targetIndex + 1;
+      if (outcome.ok) {
+        feedback.success(`Copied ISBN ${outcome.value}`);
+        if (outcome.advanced) {
+          stepIndex = outcome.nextIndex;
         }
       } else {
-        copyError = res.error;
+        copyError = outcome.error;
       }
     });
   }
@@ -237,6 +242,7 @@
     role="dialog"
     aria-modal="true"
     aria-labelledby="buyback-stepper-title"
+    data-modal-search-lock=""
   >
     <button
       type="button"

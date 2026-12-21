@@ -10,6 +10,7 @@ import {
   copyISBN,
   createStepperGuard,
   encodeEAN13,
+  executeCopyStep,
   isValidISBN10,
   isValidISBN13,
   normalizeBuyBackISBN,
@@ -235,7 +236,7 @@ test('stepBounds handles empty, single-item, start, middle, and end boundaries h
   });
 });
 
-test('createStepperGuard invalidates stale loads and clipboard completions across reopen or navigation', async () => {
+test('createStepperGuard invalidates stale loads and clipboard completions across reopen or navigation', () => {
   const guard = createStepperGuard();
   const s1 = guard.beginSession();
   const c1 = guard.beginCopy();
@@ -254,12 +255,100 @@ test('createStepperGuard invalidates stale loads and clipboard completions acros
   const s2 = guard.beginSession();
   assert.equal(s1.isCurrent(), false);
   assert.equal(s2.isCurrent(), true);
+});
 
-  // Copy failure must not advance step
-  let index = 0;
-  const badCopy = await copyISBN('9780441172719', {
-    clipboard: { writeText: async () => { throw new Error('denied'); } }
+test('executeCopyStep guards advancement, boundaries, and stale completions', async () => {
+  const guard = createStepperGuard();
+  guard.beginSession();
+
+  // Rejected copy leaves index unchanged
+  const rejected = await executeCopyStep({
+    isbn: '9780441172719',
+    index: 0,
+    total: 3,
+    advance: true,
+    guard,
+    copy: (raw) => copyISBN(raw, { clipboard: { writeText: async () => { throw new Error('denied'); } } })
   });
-  if (badCopy.ok) index += 1;
-  assert.equal(index, 0);
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.nextIndex, 0);
+  assert.equal(rejected.advanced, false);
+  assert.match(rejected.error, /Could not copy/i);
+
+  // Unavailable clipboard leaves index unchanged
+  const unavailable = await executeCopyStep({
+    isbn: '9780441172719',
+    index: 1,
+    total: 3,
+    advance: true,
+    guard,
+    copy: (raw) => copyISBN(raw, {})
+  });
+  assert.equal(unavailable.ok, false);
+  assert.equal(unavailable.nextIndex, 1);
+  assert.equal(unavailable.advanced, false);
+
+  // Successful Copy ISBN (no advance) keeps index unchanged
+  const copyOnly = await executeCopyStep({
+    isbn: '0-8044-2957-x',
+    index: 1,
+    total: 3,
+    advance: false,
+    guard,
+    copy: (raw) => copyISBN(raw, { clipboard: { writeText: async () => {} } })
+  });
+  assert.deepEqual(copyOnly, { ok: true, value: '080442957X', nextIndex: 1, advanced: false });
+
+  // Successful Copy ISBN & Next advances within bounds
+  const copyAdvance = await executeCopyStep({
+    isbn: '0-8044-2957-x',
+    index: 1,
+    total: 3,
+    advance: true,
+    guard,
+    copy: (raw) => copyISBN(raw, { clipboard: { writeText: async () => {} } })
+  });
+  assert.deepEqual(copyAdvance, { ok: true, value: '080442957X', nextIndex: 2, advanced: true });
+
+  // Boundary: advance on last item is rejected cleanly without wrapping
+  assert.equal(
+    await executeCopyStep({
+      isbn: '9780441172719',
+      index: 2,
+      total: 3,
+      advance: true,
+      guard,
+      copy: () => assert.fail('must not copy when cannot advance past last item')
+    }),
+    null
+  );
+
+  // Stale completion after navigation returns null
+  let resolveNavCopy;
+  const pendingNav = executeCopyStep({
+    isbn: '9780441172719',
+    index: 0,
+    total: 3,
+    advance: true,
+    guard,
+    copy: () => new Promise((resolve) => { resolveNavCopy = resolve; })
+  });
+  guard.invalidateCopy();
+  resolveNavCopy({ ok: true, value: '9780441172719' });
+  assert.equal(await pendingNav, null);
+
+  // Stale completion after close/reopen returns null
+  let resolveReopenCopy;
+  const pendingReopen = executeCopyStep({
+    isbn: '9780441172719',
+    index: 0,
+    total: 3,
+    advance: true,
+    guard,
+    copy: () => new Promise((resolve) => { resolveReopenCopy = resolve; })
+  });
+  guard.closeSession();
+  guard.beginSession();
+  resolveReopenCopy({ ok: false, error: 'stale error' });
+  assert.equal(await pendingReopen, null);
 });

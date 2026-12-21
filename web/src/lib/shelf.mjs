@@ -193,11 +193,25 @@ export async function fetchAllWorksPages(
       break;
     }
 
+    const existingIds = new Set(all.map((w) => w.id));
+    const pageIds = new Set();
+    for (const w of res.works) {
+      const id = w?.id;
+      if (existingIds.has(id) || pageIds.has(id)) {
+        throw new Error('The shelf order changed while loading (overlapping books detected). Retry to load a complete snapshot.');
+      }
+      pageIds.add(id);
+    }
+
     all = mergeWorksPage(all, res.works, offset);
     offset += res.works.length;
     onProgress?.({ loaded: all.length, expectedTotal, page: pagesFetched });
 
     if (expectedTotal === 0) break;
+  }
+
+  if (all.length !== (expectedTotal ?? 0)) {
+    throw new Error(`Loaded ${all.length} of ${expectedTotal ?? 0} unique matching books. Retry to load a complete snapshot.`);
   }
 
   return {

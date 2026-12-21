@@ -227,7 +227,7 @@
   }
 
   async function focusGlobalSearch() {
-    if (mode !== 'online' || !user) return;
+    if (mode !== 'online' || !user || document.querySelector('[data-modal-search-lock]')) return;
     if (route.view === 'scan' && !route.book) {
       document.getElementById('scan-manual-input')?.focus();
       return;
@@ -251,7 +251,7 @@
   }
 
   function onGlobalKeydown(e: KeyboardEvent) {
-    if (mode !== 'online' || !user || addOpen || confirmer.current() || e.defaultPrevented) return;
+    if (mode !== 'online' || !user || addOpen || confirmer.current() || document.querySelector('[data-modal-search-lock]') || e.defaultPrevented) return;
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       void focusGlobalSearch();

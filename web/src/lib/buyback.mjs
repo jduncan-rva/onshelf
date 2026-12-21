@@ -304,3 +304,40 @@ export function createStepperGuard() {
     }
   };
 }
+
+/**
+ * Shared BuyBackStepper copy (and optional advance) transition.
+ * Calls `copy(isbn)` synchronously before awaiting so browser clipboard gestures stay intact.
+ * Returns null when out of bounds or superseded by navigation/session close/reopen.
+ */
+export async function executeCopyStep({
+  isbn,
+  index,
+  total,
+  advance = false,
+  guard,
+  copy = copyISBN
+}) {
+  const bounds = stepBounds(index, total);
+  if (total <= 0 || (advance && !bounds.canNext)) return null;
+
+  const token = guard.beginCopy();
+  const res = await copy(isbn);
+  if (!token.isCurrent()) return null;
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: res.error,
+      nextIndex: bounds.index,
+      advanced: false
+    };
+  }
+  const advanced = Boolean(advance && bounds.canNext);
+  return {
+    ok: true,
+    value: res.value,
+    nextIndex: advanced ? bounds.index + 1 : bounds.index,
+    advanced
+  };
+}

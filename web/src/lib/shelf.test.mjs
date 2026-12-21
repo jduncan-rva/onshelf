@@ -356,6 +356,31 @@ test('fetchAllWorksPages rejects loudly on partial failure, empty mid-stream pag
     /changed while loading/
   );
 
+  // Unchanged total with overlapping pages (e.g. background enrichment reordering sort=updated)
+  await assert.rejects(
+    fetchAllWorksPages(
+      { sort: 'updated' },
+      async (url) => {
+        const offset = Number(new URL(url, 'https://onshelf.local').searchParams.get('offset'));
+        return offset === 0
+          ? { works: [{ id: 'A' }, { id: 'B' }], total: 4 }
+          : { works: [{ id: 'B' }, { id: 'C' }], total: 4 };
+      },
+      { pageSize: 2 }
+    ),
+    /overlapping books/
+  );
+
+  // Duplicate ID within the first page (total unchanged)
+  await assert.rejects(
+    fetchAllWorksPages(
+      {},
+      async () => ({ works: [{ id: 'A' }, { id: 'A' }], total: 2 }),
+      { pageSize: 2 }
+    ),
+    /overlapping books/
+  );
+
   // Invalid payload
   await assert.rejects(
     fetchAllWorksPages({}, async () => ({ works: null, total: 5 })),
