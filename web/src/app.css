@@ -90,6 +90,7 @@
   --shadow-drawer: -12px 0 40px oklch(0.06 0.01 175 / 0.65);
 }
 
+@layer base {
 html,
 body {
   height: 100%;
@@ -100,6 +101,9 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+}
+
+@layer components {
 /* Tier 0: solid canvas. No texture, no gradient. */
 .canvas-bg {
   background-color: var(--bg);
@@ -245,13 +249,6 @@ dialog.confirm-dialog::backdrop {
   font-variant-numeric: tabular-nums;
 }
 
-button,
-input,
-select,
-textarea {
-  font: inherit;
-}
-
 /* Universal keyboard focus: 2px pine ring, 2px offset. */
 :focus-visible {
   outline: 2px solid var(--pine);
@@ -274,11 +271,12 @@ textarea {
 .btn-secondary {
   background-color: var(--panel);
   color: var(--ink);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border);
   transition: background-color 150ms ease, border-color 150ms ease;
 }
 .btn-secondary:hover:not(:disabled) {
   background-color: var(--panel-hover);
+  border-color: var(--pine);
 }
 .btn-secondary:disabled {
   opacity: 0.55;
@@ -289,10 +287,11 @@ textarea {
 .input-field {
   background-color: var(--panel);
   color: var(--ink);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border);
   border-radius: 0.625rem;
   transition: border-color 150ms ease;
 }
+.input-field:hover,
 .input-field:focus {
   border-color: var(--pine);
 }
@@ -381,4 +380,6 @@ a:hover .cover-edge {
 .audiobook-link:focus-visible .audiobook-tip {
   opacity: 1;
   visibility: visible;
+}
+
 }
