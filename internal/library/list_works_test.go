@@ -67,3 +67,49 @@ func TestListWorksFiltersAndSortsBeforePagination(t *testing.T) {
 		})
 	}
 }
+
+func TestListWorksISBNSearchMatchesOnlyExactIdentifiers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, alice, _ := audiobookFixture(t)
+	create := func(title, isbn string) string {
+		t.Helper()
+		w, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: title, ISBN: isbn, Owned: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w.ID
+	}
+	target := create("Target 979", "979-1-03230-569-0")
+	create("Other 979", "9791000000015")
+	bare := create("Identifierless", "")
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO editions(id, work_id, created_at) VALUES ('bare-edition', ?, 1)`, bare); err != nil {
+		t.Fatal(err)
+	}
+	classic := create("Classic 978", "9780306406157")
+
+	for _, tc := range []struct {
+		query  string
+		offset int
+		want   []string
+		total  int
+	}{
+		{"9791032305690", 0, []string{target}, 1},
+		{"979-1-03230-569-0", 1, []string{}, 1},
+		{"9791000000022", 0, []string{}, 0},
+		{"9780306406157", 0, []string{classic}, 1},
+		{"0-306-40615-2", 0, []string{classic}, 1},
+	} {
+		page, total, err := s.ListWorks(ctx, alice, ListFilter{Query: tc.query, Limit: 1, Offset: tc.offset})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.query, err)
+		}
+		got := make([]string, 0)
+		for _, w := range page {
+			got = append(got, w.ID)
+		}
+		if page == nil || total != tc.total || !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("%s offset %d: got %v total %d; want %v total %d", tc.query, tc.offset, got, total, tc.want, tc.total)
+		}
+	}
+}

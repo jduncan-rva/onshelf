@@ -42,14 +42,6 @@ func encodeGenres(items []string) string {
 	return string(b)
 }
 
-func (s *Store) loadGenres(ctx context.Context, workID string) ([]string, error) {
-	var raw string
-	if err := s.db.QueryRowContext(ctx, `SELECT genres_json FROM works WHERE id = ?`, workID).Scan(&raw); err != nil {
-		return nil, err
-	}
-	return decodeStringSlice(raw), nil
-}
-
 func (s *Store) editGenresTx(ctx context.Context, tx *sql.Tx, workID string, overrides map[string]bool, genres *[]string) error {
 	if genres == nil {
 		return nil
