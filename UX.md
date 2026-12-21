@@ -59,3 +59,5 @@ OnShelf is built for **households and avid readers** tracking the books they own
 - **Forms:** every input has a visible, explicit label. Placeholder text is never the only label.
 - **Targets:** all interactive targets are at least 44px on touch layouts.
 - **Keyboard:** every view, rail item, tab, and overlay is reachable and operable by keyboard alone, with the focus ring from BRAND.md §7.
+
+The Shelf personal-tag selector is URL-synced via `?tag=` (browser back/forward restores it). `GET /api/v1/tags` returns only the authenticated user’s current tag labels and distinct-work counts across their entire library, including unowned works, independent of Shelf filters and pagination; responses are `Cache-Control: no-store`.
