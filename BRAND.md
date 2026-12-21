@@ -130,7 +130,8 @@ Bundled directly into the Vite build as variable `.woff2` fonts via `@fontsource
 
 ## 6. Cover Presentation
 
-- **Art is unobstructed.** No text, badges, or chips are overlaid on the cover image.
+- **Art is unobstructed.** No text pills, badges, or stacked format chips are overlaid on the cover image.
+- **Sole permitted cover-corner mark (owned audiobooks):** A single restrained Heroicons-outline headphones icon (`24×24`, `1.5px` stroke) in the top corner of book tiles marks works with an owned audiobook copy. When synced with Audiobookshelf, clicking it opens the audiobook in Audiobookshelf in a new tab (`noopener noreferrer`), with an accessible label/tooltip, `44px` touch target, and the §7 focus ring in both Rag Paper and Midnight Cloth themes. When unsynced, it renders as a non-interactive mark that does not intercept tile clicks.
 - **Metadata sits below the cover:** ownership verdict, reading status, and Gilded Brass quarter-star rating.
 - **Physical depth:** a soft shadow beneath the cover, plus a 1px inner edge highlight in dark mode so covers do not sink into the Midnight Cloth canvas.
 - **Fallback covers** are typeset in Literata on a solid cloth field. Subtle clothbound shading is their only gradient; they never use textures.
