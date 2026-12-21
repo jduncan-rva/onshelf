@@ -28,6 +28,8 @@ const (
 	ssoHTTPTimeout     = 15 * time.Second
 	ssoMaxResponseSize = 1 << 20
 	ssoMaxClaimLength  = 255
+	ssoMaxGroups       = 255
+	defaultAdminGroup  = "admin"
 	ssoMaxLabelLength  = 64
 	defaultSSOLabel    = "SSO"
 )
@@ -60,7 +62,7 @@ type SSOConfig struct {
 	// Discovery mode always uses the issuer URL.
 	Namespace string
 
-	// Scopes defaults to "openid profile email".
+	// Scopes defaults to "openid profile email", plus "groups" when TrustAdminRole is enabled.
 	Scopes []string
 	// Label is the operator-configured provider display label (defaults to "SSO").
 	Label string
@@ -68,6 +70,8 @@ type SSOConfig struct {
 	// starting SSO sign-in once initial local setup is complete.
 	AutoRedirect bool
 	Policy       SSOPolicy
+	// AdminGroup is the exact group name mapped to admin (defaults to "admin").
+	AdminGroup string
 
 	// Transport overrides the base HTTP transport (tests trust a mock CA with
 	// it). HTTPS-only, timeout, size and redirect limits always apply on top.
@@ -85,6 +89,9 @@ func (c SSOConfig) validate() error {
 	}
 	if err := validateSSOLabel(c.Label); err != nil {
 		return err
+	}
+	if len(c.AdminGroup) > ssoMaxClaimLength {
+		return errors.New("sso: admin group is oversized")
 	}
 	if c.discovery() {
 		return c.validateDiscovery()
@@ -133,6 +140,9 @@ func (c SSOConfig) validateExplicit() error {
 
 func (c SSOConfig) scopes() []string {
 	if len(c.Scopes) == 0 {
+		if c.Policy.TrustAdminRole {
+			return append(slices.Clone(defaultSSOScopes), "groups")
+		}
 		return defaultSSOScopes
 	}
 	return c.Scopes
@@ -199,6 +209,9 @@ func NewSSOProvider(cfg SSOConfig) (*SSOProvider, error) {
 	cfg.Label = strings.TrimSpace(cfg.Label)
 	if cfg.Label == "" {
 		cfg.Label = defaultSSOLabel
+	}
+	if cfg.AdminGroup == "" {
+		cfg.AdminGroup = defaultAdminGroup
 	}
 	base := cfg.Transport
 	if base == nil {
@@ -324,7 +337,7 @@ func (p *SSOProvider) Exchange(ctx context.Context, code, pkceVerifier, nonce st
 	if ep.verifier != nil && claims.Subject != idTokenSubject {
 		return SSOIdentity{}, fmt.Errorf("%w: userinfo subject does not match ID token subject", ErrSSOInvalidIdentity)
 	}
-	return claims.identity(p.namespace())
+	return claims.identity(p.namespace(), p.cfg.AdminGroup)
 }
 
 // tokenExchangeError drops the provider's response body from the error.
@@ -352,11 +365,11 @@ func verifyIDToken(ctx context.Context, verifier *oidc.IDTokenVerifier, tok *oau
 }
 
 type ssoClaims struct {
-	Subject       string `json:"sub"`
-	Email         string `json:"email"`
-	EmailVerified bool   `json:"email_verified"`
-	Name          string `json:"name"`
-	Role          string `json:"role"`
+	Subject       string          `json:"sub"`
+	Email         string          `json:"email"`
+	EmailVerified bool            `json:"email_verified"`
+	Name          string          `json:"name"`
+	Groups        json.RawMessage `json:"groups"`
 }
 
 func (p *SSOProvider) fetchUserInfo(ctx context.Context, userInfoURL, accessToken string) (ssoClaims, error) {
@@ -383,7 +396,7 @@ func (p *SSOProvider) fetchUserInfo(ctx context.Context, userInfoURL, accessToke
 
 // identity validates the claims OnShelf relies on, independently of whatever
 // checks the provider or ID token verification already performed.
-func (c ssoClaims) identity(namespace string) (SSOIdentity, error) {
+func (c ssoClaims) identity(namespace, adminGroup string) (SSOIdentity, error) {
 	reject := func(reason string) (SSOIdentity, error) {
 		return SSOIdentity{}, fmt.Errorf("%w: %s", ErrSSOInvalidIdentity, reason)
 	}
@@ -401,14 +414,25 @@ func (c ssoClaims) identity(namespace string) (SSOIdentity, error) {
 	if name == "" || len(name) > ssoMaxClaimLength {
 		return reject("missing or oversized name claim")
 	}
-	if len(c.Role) > ssoMaxClaimLength {
-		return reject("oversized role claim")
+	// Decode independently so malformed groups reject the identity rather than
+	// being treated as an upstream failure. Null array elements are not strings.
+	var groups []*string
+	if len(c.Groups) != 0 {
+		if err := json.Unmarshal(c.Groups, &groups); err != nil {
+			return reject("invalid groups claim")
+		}
 	}
-	// Only an asserted admin is recognized; any other provider role (including
-	// none) is a member. Whether admin is honored is operator policy.
+	if len(groups) > ssoMaxGroups {
+		return reject("too many groups")
+	}
 	role := "member"
-	if strings.EqualFold(strings.TrimSpace(c.Role), "admin") {
-		role = "admin"
+	for _, group := range groups {
+		if group == nil || len(*group) > ssoMaxClaimLength {
+			return reject("invalid or oversized group")
+		}
+		if *group == adminGroup {
+			role = "admin"
+		}
 	}
 	return SSOIdentity{Provider: namespace, Subject: c.Subject, Email: email, DisplayName: name, Role: role}, nil
 }

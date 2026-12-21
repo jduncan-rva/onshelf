@@ -515,7 +515,7 @@ func TestSSOExplicitEndpointsLinkExistingAccount(t *testing.T) {
 	}
 
 	e.idp.set(func(m *mockIDP) {
-		m.claims = map[string]any{"sub": "legacy-42", "email": "ADMIN@example.test", "email_verified": true, "name": "Provider Name", "role": "member"}
+		m.claims = map[string]any{"sub": "legacy-42", "email": "ADMIN@example.test", "email_verified": true, "name": "Provider Name", "groups": []string{"family"}}
 	})
 	s := e.start()
 	if s.authURL.Query().Has("nonce") {
@@ -699,8 +699,11 @@ func TestSSOCallbackFailuresCreateNoSession(t *testing.T) {
 		{name: "email_verified absent", want: "rejected", wantToken: true, mock: claim("email_verified", nil)},
 		{name: "missing name", want: "rejected", wantToken: true, mock: claim("name", nil)},
 		{name: "blank name", want: "rejected", wantToken: true, mock: claim("name", " ")},
-		// One byte past auth's 255-byte claim bound; other role values are members.
-		{name: "oversized role", want: "rejected", wantToken: true, mock: claim("role", strings.Repeat("r", 256))},
+		{name: "oversized group", want: "rejected", wantToken: true, mock: claim("groups", []string{strings.Repeat("g", 256)})},
+		{name: "string groups", want: "rejected", wantToken: true, mock: claim("groups", mockSecretPayload)},
+		{name: "numeric groups", want: "rejected", wantToken: true, mock: claim("groups", 42)},
+		{name: "mixed groups", want: "rejected", wantToken: true, mock: claim("groups", []any{"admin", 42})},
+		{name: "null group element", want: "rejected", wantToken: true, mock: claim("groups", []any{"admin", nil})},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -740,18 +743,17 @@ func TestSSOPolicyDefaultsAndRoleTrust(t *testing.T) {
 		t.Fatalf("users=%d identities=%d", e.count("users"), e.count("sso_identities"))
 	}
 
-	// Provisioning with the admin-role opt-in maps a known provider admin
-	// role; without the opt-in (or the role) new accounts are members.
+	// Provisioning maps membership in the admin group only with the trust opt-in.
 	strict := e.srv
 	e.idp.set(func(m *mockIDP) {
-		m.claims = map[string]any{"sub": "boss", "email": "boss@example.test", "email_verified": true, "name": "Boss", "role": "admin"}
+		m.claims = map[string]any{"sub": "boss", "email": "boss@example.test", "email_verified": true, "name": "Boss", "groups": []string{"admin", "family"}}
 	})
 	e.srv = e.newServer(true, auth.SSOPolicy{AllowProvisioning: true})
 	if u := e.signedInUser(e.signIn()); u.Role != "member" {
 		t.Fatalf("untrusted provider admin role produced %+v", u)
 	}
 	e.idp.set(func(m *mockIDP) {
-		m.claims = map[string]any{"sub": "boss-2", "email": "boss2@example.test", "email_verified": true, "name": "Boss Two", "role": "Admin"}
+		m.claims = map[string]any{"sub": "boss-2", "email": "boss2@example.test", "email_verified": true, "name": "Boss Two", "groups": []string{"admin", "family"}}
 	})
 	e.srv = e.newServer(true, auth.SSOPolicy{AllowProvisioning: true, TrustAdminRole: true})
 	trusted := e.signedInUser(e.signIn())
@@ -759,9 +761,19 @@ func TestSSOPolicyDefaultsAndRoleTrust(t *testing.T) {
 		t.Fatalf("trusted provider admin role produced %+v", trusted)
 	}
 
+	e.idp.set(func(m *mockIDP) {
+		m.claims = map[string]any{"sub": "legacy-role", "email": "legacy@example.test", "email_verified": true, "name": "Legacy", "role": "admin"}
+	})
+	if u := e.signedInUser(e.signIn()); u.Role != "member" {
+		t.Fatalf("bare role granted admin: %+v", u)
+	}
+	e.idp.set(func(m *mockIDP) {
+		m.claims = map[string]any{"sub": "boss-2", "email": "boss2@example.test", "email_verified": true, "name": "Boss Two", "groups": []string{"family"}}
+	})
+
 	// Identities that are already mapped keep signing in under the default policy.
 	e.srv = strict
-	if u := e.signedInUser(e.signIn()); u.ID != trusted.ID {
+	if u := e.signedInUser(e.signIn()); u.ID != trusted.ID || u.Role != "admin" {
 		t.Fatalf("mapped identity resolved to %+v, want %+v", u, trusted)
 	}
 }

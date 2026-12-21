@@ -111,19 +111,26 @@ func TestSSOConfigValidation(t *testing.T) {
 
 func TestSSOClaimsValidation(t *testing.T) {
 	t.Parallel()
-	valid := ssoClaims{Subject: "sub-1", Email: " Reader@Example.Test ", EmailVerified: true, Name: " Reader ", Role: "Admin"}
-	got, err := valid.identity("idp")
+	valid := ssoClaims{Subject: "sub-1", Email: " Reader@Example.Test ", EmailVerified: true, Name: " Reader ", Groups: json.RawMessage(`["admin","family"]`)}
+	got, err := valid.identity("idp", defaultAdminGroup)
 	want := SSOIdentity{Provider: "idp", Subject: "sub-1", Email: "reader@example.test", DisplayName: "Reader", Role: "admin"}
 	if err != nil || got != want {
 		t.Fatalf("identity = %+v (err=%v), want %+v", got, err, want)
 	}
-	for claim, wantRole := range map[string]string{
-		" ADMIN ": "admin", "member": "member", "": "member", "family": "member", "extended_family": "member",
+	for _, tc := range []struct {
+		groups, adminGroup, wantRole string
+	}{
+		{"", "admin", "member"},
+		{"null", "admin", "member"},
+		{`["family","readers"]`, "admin", "member"},
+		{`["Admin"," admin "]`, "admin", "member"},
+		{`["admin"]`, "owners", "member"},
+		{`["owners","family"]`, "owners", "admin"},
 	} {
 		c := valid
-		c.Role = claim
-		if got, err := c.identity("idp"); err != nil || got.Role != wantRole {
-			t.Fatalf("role %q: %+v %v, want %q", claim, got, err, wantRole)
+		c.Groups = json.RawMessage(tc.groups)
+		if got, err := c.identity("idp", tc.adminGroup); err != nil || got.Role != tc.wantRole {
+			t.Fatalf("groups %q: %+v %v, want %q", tc.groups, got, err, tc.wantRole)
 		}
 	}
 
@@ -137,12 +144,49 @@ func TestSSOClaimsValidation(t *testing.T) {
 		"blank name":       func(c *ssoClaims) { c.Name = "  " },
 		"oversized name":   func(c *ssoClaims) { c.Name = strings.Repeat("n", ssoMaxClaimLength+1) },
 		"oversized email":  func(c *ssoClaims) { c.Email = strings.Repeat("e", ssoMaxClaimLength) + "@example.test" },
-		"oversized role":   func(c *ssoClaims) { c.Role = strings.Repeat("r", ssoMaxClaimLength+1) },
+		"oversized group": func(c *ssoClaims) {
+			c.Groups = json.RawMessage(`["admin","` + strings.Repeat("g", ssoMaxClaimLength+1) + `"]`)
+		},
+		"too many groups": func(c *ssoClaims) {
+			c.Groups = json.RawMessage("[" + strings.Repeat(`"g",`, ssoMaxGroups) + `"admin"]`)
+		},
 	} {
 		c := valid
 		mutate(&c)
-		if _, err := c.identity("idp"); !errors.Is(err, ErrSSOInvalidIdentity) {
+		if _, err := c.identity("idp", defaultAdminGroup); !errors.Is(err, ErrSSOInvalidIdentity) {
 			t.Fatalf("%s: got %v, want ErrSSOInvalidIdentity", name, err)
+		}
+	}
+}
+
+func TestSSOProviderScopes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		trust  bool
+		scopes []string
+		want   string
+	}{
+		{false, nil, "openid profile email"},
+		{true, nil, "openid profile email groups"},
+		{true, []string{"profile", "email"}, "profile email"},
+	} {
+		cfg := validExplicitConfig()
+		cfg.Scopes = tc.scopes
+		cfg.Policy.TrustAdminRole = tc.trust
+		p, err := NewSSOProvider(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := p.AuthCodeURL("state", "verifier", "nonce")
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := u.Query().Get("scope"); got != tc.want {
+			t.Fatalf("trust=%t scopes=%v: got %q, want %q", tc.trust, tc.scopes, got, tc.want)
 		}
 	}
 }
