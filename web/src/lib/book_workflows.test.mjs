@@ -179,3 +179,20 @@ test('computeWorkVerdict mirrors backend verdict rules', () => {
   assert.deepEqual(computeWorkVerdict({ owned: false, user_book: { status: 'dnf' } }), { verdict: 'not_owned_read', headline: 'Not owned · Marked DNF' });
   assert.deepEqual(computeWorkVerdict({ owned: false, user_book: { status: 'none' } }), { verdict: 'not_in_library', headline: 'Not owned · Not on your shelf' });
 });
+
+test('quarter-star keyboard and pick helpers step, jump, clear and toggle', async () => {
+  const { ratingForKey, pickStarRating } = await import('./book_workflows.mjs');
+  assert.equal(ratingForKey(null, 'ArrowRight'), 0.25);
+  assert.equal(ratingForKey(3, 'ArrowUp'), 3.25);
+  assert.equal(ratingForKey(3, 'ArrowLeft'), 2.75);
+  assert.equal(ratingForKey(0.25, 'ArrowDown'), null);
+  assert.equal(ratingForKey(5, 'ArrowRight'), 5);
+  assert.equal(ratingForKey(2, 'End'), 5);
+  assert.equal(ratingForKey(2, 'Home'), null);
+  assert.equal(ratingForKey(2, 'Backspace'), null);
+  assert.equal(ratingForKey(2, 'Tab'), undefined);
+
+  assert.equal(pickStarRating(null, 3.75), 3.75);
+  assert.equal(pickStarRating(2, 3.75), 3.75);
+  assert.equal(pickStarRating(3.75, 3.75), null);
+});
