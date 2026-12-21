@@ -193,7 +193,7 @@ func TestLookupISBNOutagesFallbacksAndRedaction(t *testing.T) {
 		{"open library decode failure", map[string]http.HandlerFunc{isbnPath: body(200, "{"), "/books/v1/volumes": gbEmpty}, false, "", "decode"},
 		{"google outage unresolved", map[string]http.HandlerFunc{"/books/v1/volumes": body(500, "")}, false, "", "google books: upstream 500"},
 		{"google decode failure", map[string]http.HandlerFunc{"/books/v1/volumes": body(200, "nope")}, false, "", "google books: decode"},
-		{"hardcover graphql errors", map[string]http.HandlerFunc{"/books/v1/volumes": gbEmpty, "/graphql": body(200, `{"errors":[{"message":"invalid token ` + hcToken + `"}]}`)}, true, "", "hardcover graphql errors: invalid token [REDACTED]"},
+		{"hardcover graphql errors", map[string]http.HandlerFunc{"/books/v1/volumes": gbEmpty, "/graphql": body(200, `{"errors":[{"message":"invalid token `+hcToken+`"}]}`)}, true, "", "hardcover graphql errors: invalid token [REDACTED]"},
 		{"hardcover missing editions", map[string]http.HandlerFunc{"/books/v1/volumes": gbEmpty, "/graphql": body(200, `{"data":null}`)}, true, "", "missing editions"},
 	}
 	for _, tc := range cases {
