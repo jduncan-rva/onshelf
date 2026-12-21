@@ -47,7 +47,11 @@ export function shellVersion(files) {
 
 export function renderWorker(template, files) {
   const version = shellVersion(files);
-  const assets = files.map((f) => f.url);
+  // Integrity pins even the unhashed URLs to this build. A deployment racing
+  // installation must fail rather than populate a cache with mixed versions.
+  const assets = Object.fromEntries(files.map((f) => [
+    f.url, `sha256-${createHash('sha256').update(f.content).digest('base64')}`
+  ]));
   for (const token of ['__ONSHELF_SW_VERSION__', '__ONSHELF_SW_ASSETS__']) {
     if (!template.includes(token)) throw new Error(`service worker template is missing ${token}`);
   }
