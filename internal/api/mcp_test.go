@@ -726,3 +726,36 @@ func TestMCPUnownedTBRFilter(t *testing.T) {
 		t.Fatalf("admin unowned_tbr with q = %+v", narrowed)
 	}
 }
+
+func TestDateAddedRESTAndMCP(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	c := f.createWork(map[string]any{"title": "Darkness Alpha", "owned": true})
+	for _, x := range []struct{ key, id, date string }{
+		{f.adminKey, f.workA, "2024-01-01"}, {f.adminKey, c, "2025-01-01"},
+		{f.memberKey, f.workA, "2026-01-01"}, {f.memberKey, c, "2023-01-01"},
+	} {
+		if res, body := f.restAs(x.key, "PUT", "/api/v1/works/"+x.id+"/user-state", map[string]any{"date_added": x.date}); res.StatusCode != http.StatusOK {
+			t.Fatalf("set date: %d %s", res.StatusCode, body)
+		}
+	}
+	for _, tc := range []struct {
+		key  string
+		want []string
+	}{{f.adminKey, []string{c, f.workA}}, {f.memberKey, []string{f.workA, c}}} {
+		for offset, id := range tc.want {
+			var m searchOut
+			f.ok(tc.key, "search_library", map[string]any{"q": "darkness", "sort": "added", "limit": 1, "offset": offset}, &m)
+			if m.Total != 2 || len(m.Works) != 1 || m.Works[0].ID != id {
+				t.Fatalf("MCP page %d: %+v", offset, m)
+			}
+			req, _ := http.NewRequest("GET", f.url+"/api/v1/works?q=darkness&sort=added&limit=1&offset="+string(rune('0'+offset)), nil)
+			req.Header.Set("Authorization", "Bearer "+tc.key)
+			res, body := f.do(req)
+			var out searchOut
+			if res.StatusCode != http.StatusOK || json.Unmarshal(body, &out) != nil || out.Total != 2 || len(out.Works) != 1 || out.Works[0].ID != id {
+				t.Fatalf("REST page %d: %d %s", offset, res.StatusCode, body)
+			}
+		}
+	}
+}

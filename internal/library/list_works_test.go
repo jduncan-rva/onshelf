@@ -159,3 +159,54 @@ func TestListWorksUnownedTBRMatchesStats(t *testing.T) {
 		t.Fatalf("unowned_tbr page 2: %+v total=%d err=%v", page, total, err)
 	}
 }
+
+func TestListWorksDateAdded(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, alice, bob := audiobookFixture(t)
+	ids := make(map[string]string)
+	for _, title := range []string{"Match A", "Match B", "Match C", "Match D", "Match E"} {
+		w, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: title, Owned: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[title] = w.ID
+	}
+	set := func(user, title, date string) {
+		t.Helper()
+		if _, err := s.UpsertUserState(ctx, user, ids[title], UserStateInput{DateAdded: &date}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(alice, "Match A", "2024-01-01")
+	set(alice, "Match B", "2025-01-01")
+	set(alice, "Match C", "2025-01-01")
+	set(alice, "Match D", "")
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM user_books WHERE user_id = ? AND work_id = ?`, alice, ids["Match E"]); err != nil {
+		t.Fatal(err)
+	}
+	set(bob, "Match A", "2026-01-01")
+	set(bob, "Match B", "2023-01-01")
+	for _, tc := range []struct {
+		user, query string
+		want        []string
+	}{
+		{alice, "", []string{ids["Match B"], ids["Match C"], ids["Match A"], ids["Match D"], ids["Match E"]}},
+		{alice, "Match", []string{ids["Match B"], ids["Match C"], ids["Match A"], ids["Match D"], ids["Match E"]}},
+		{bob, "", []string{ids["Match A"], ids["Match B"], ids["Match C"], ids["Match D"], ids["Match E"]}},
+	} {
+		var got []string
+		for offset := 0; offset < len(tc.want); offset += 2 {
+			page, total, err := s.ListWorks(ctx, tc.user, ListFilter{Sort: "added", Query: tc.query, Limit: 2, Offset: offset})
+			if err != nil || total != len(tc.want) {
+				t.Fatalf("total=%d err=%v", total, err)
+			}
+			for _, w := range page {
+				got = append(got, w.ID)
+			}
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("user %s query %q: %v want %v", tc.user, tc.query, got, tc.want)
+		}
+	}
+}

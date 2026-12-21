@@ -869,7 +869,7 @@ paths:
         updated order. If strict prefix matching finds no eligible work, a
         conservative typo fallback matches each term within one edit (4-7
         letters) or two edits (8+) of a title or author word; it never consults
-        tags. Explicit sorts always win. The unowned_tbr filter returns the
+        tags. Explicit sorts always win. The added sort uses the caller’s date_added newest first; blank or missing dates come last, with sort title and work ID breaking ties. The unowned_tbr filter returns the
         caller's tbr works with no household copy, the same set counted by Stats
         summary.unowned_tbr, and composes with search, format, author, series,
         tag, genre, sort, and pagination like other filters.
@@ -886,7 +886,7 @@ paths:
         - { name: series_id, in: query, schema: { type: string } }
         - { name: tag, in: query, schema: { type: string } }
         - { name: genre, in: query, schema: { type: string }, description: Shared catalog genre (distinct from private tags) }
-        - { name: sort, in: query, schema: { type: string, enum: [updated, title, author, rating, finished, year, up_next] } }
+        - { name: sort, in: query, schema: { type: string, enum: [updated, title, author, rating, finished, year, added, up_next] } }
         - { name: limit, in: query, schema: { type: integer, default: 200, maximum: 500 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
       responses:

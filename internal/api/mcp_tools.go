@@ -25,7 +25,7 @@ type searchLibraryArgs struct {
 	SeriesID string `json:"series_id,omitempty" jsonschema:"only works in this series ID"`
 	Tag      string `json:"tag,omitempty" jsonschema:"only works carrying this tag of yours"`
 	Genre    string `json:"genre,omitempty" jsonschema:"only works carrying this catalog genre (shared across the household)"`
-	Sort     string `json:"sort,omitempty" jsonschema:"result order; omitted means queue order for the up_next filter, relevance for a text query, else updated"`
+	Sort     string `json:"sort,omitempty" jsonschema:"result order; added sorts your date added newest first, unknown dates last, then sort title and ID; omitted means queue order for the up_next filter, relevance for a text query, else updated"`
 	Limit    int    `json:"limit,omitempty" jsonschema:"page size (default 200, max 500)"`
 	Offset   int    `json:"offset,omitempty" jsonschema:"number of results to skip"`
 }
@@ -76,7 +76,7 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 		InputSchema: mcpSchema[searchLibraryArgs](map[string][]any{
 			"filter": {"all", "owned", "owned_unread", "unowned_tbr", "tbr", "reading", "read", "dnf", "up_next"},
 			"format": {"all", "physical", "audiobook"},
-			"sort":   {"updated", "title", "year", "author", "rating", "finished", "up_next"},
+			"sort":   {"updated", "title", "year", "author", "rating", "finished", "added", "up_next"},
 		}),
 	}, s.mcpSearchLibrary)
 	mcp.AddTool(srv, &mcp.Tool{
