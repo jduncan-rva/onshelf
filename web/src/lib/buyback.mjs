@@ -1,3 +1,5 @@
+import { snapshotShelfFilters } from './shelf.mjs';
+
 /**
  * Client-side ThriftBooks BuyBack helpers: ISBN normalization/selection,
  * safe clipboard writes, local GS1 EAN-13 barcode encoding, queue building,
@@ -340,4 +342,9 @@ export async function executeCopyStep({
     nextIndex: advanced ? bounds.index + 1 : bounds.index,
     advanced
   };
+}
+
+/** Build a caller-scoped snapshot for owned physical copies. */
+export function buyBackScopeSnapshot({ unread = false, tag = '' } = {}) {
+  return snapshotShelfFilters({ filter: unread ? 'owned_unread' : 'owned', format: 'physical', tag });
 }

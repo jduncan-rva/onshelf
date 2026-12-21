@@ -235,7 +235,27 @@ func (s *Store) insertEditedEditionTx(ctx context.Context, tx *sql.Tx, workID, t
 	return edID, nil
 }
 
-func (work *catalogWork) fillFields(cand *CandidateBook) {
+// ISBNPlaceholderTitle returns the temporary title assigned to a work created
+// from a bare ISBN until background enrichment supplies the real title.
+func ISBNPlaceholderTitle(isbn string) string {
+	return "ISBN " + strings.TrimSpace(isbn)
+}
+
+func isISBNPlaceholderTitle(title string) bool {
+	rest, ok := strings.CutPrefix(title, "ISBN ")
+	if !ok {
+		return false
+	}
+	i10, i13, valid := NormalizeISBN(rest)
+	return valid && (rest == i13 || (i10 != "" && rest == i10))
+}
+
+func (work *catalogWork) fillFields(cand *CandidateBook) bool {
+	titleChanged := false
+	if candTitle := strings.TrimSpace(cand.Title); candTitle != "" && !work.overrides["title"] && isISBNPlaceholderTitle(work.title) {
+		work.title = candTitle
+		titleChanged = true
+	}
 	if !work.overrides["description"] && work.description == "" {
 		work.description = cand.Description
 	}
@@ -248,6 +268,7 @@ func (work *catalogWork) fillFields(cand *CandidateBook) {
 	if !work.hcID.Valid && cand.HardcoverBookID != nil {
 		work.hcID = sql.NullInt64{Int64: int64(*cand.HardcoverBookID), Valid: true}
 	}
+	return titleChanged
 }
 
 func (s *Store) fillRelationshipsTx(ctx context.Context, tx *sql.Tx, workID string, overrides map[string]bool, cand *CandidateBook) error {

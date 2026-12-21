@@ -108,6 +108,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/stats", s.requireAuth(s.handleStats))
 	m.HandleFunc("POST /api/v1/import/storygraph", s.requireAuth(s.handleImportStoryGraph))
 	m.HandleFunc("POST /api/v1/import/goodreads", s.requireAuth(s.handleImportGoodreads))
+	m.HandleFunc("POST /api/v1/import/isbns", s.requireAdmin(s.handleImportISBNs))
 
 	s.registerAudiobookshelfRoutes(m)
 	s.registerUpNextRoutes(m)
