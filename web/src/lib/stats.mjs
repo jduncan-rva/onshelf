@@ -2,6 +2,21 @@
  * Stats view helpers: year discovery, multi-year comparison rows, and
  * latest-request-only async handling. Shared by StatsView and node unit tests.
  */
+import { defaultShelfFilters, formatRoute } from './route.mjs';
+
+/** Route object for opening Your Shelf filtered to Unowned TBR works. */
+export function unownedTbrShelfRoute() {
+  return {
+    view: 'shelf',
+    filters: { ...defaultShelfFilters(), filter: 'unowned_tbr' },
+    book: null
+  };
+}
+
+/** Canonical href for opening Your Shelf filtered to Unowned TBR works. */
+export function unownedTbrShelfHref() {
+  return formatRoute(unownedTbrShelfRoute());
+}
 
 /** Server-discovered years plus the selected/current ones, deduplicated, newest first. */
 export function yearOptions(availableYears, ...extra) {

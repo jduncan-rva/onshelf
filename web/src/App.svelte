@@ -42,11 +42,12 @@
     viewTitle
   } from './lib/route.mjs';
   import { clearSSOGuards, markSSOAttempt, markSSOLogout, ssoErrorFromSearch, tryStartAutoSSO } from './lib/sso.mjs';
+  import { unownedTbrShelfRoute } from './lib/stats.mjs';
   import type { OfflineSnapshot, ShellStatus, User } from './lib/types';
 
   type PrimaryView = 'shelf' | 'scan' | 'series' | 'authors' | 'stats';
   type SettingsSection = 'personal' | 'data' | 'household';
-  type ShelfFilter = 'all' | 'owned' | 'owned_unread' | 'up_next' | 'tbr' | 'reading' | 'read' | 'dnf';
+  type ShelfFilter = 'all' | 'owned' | 'owned_unread' | 'up_next' | 'tbr' | 'unowned_tbr' | 'reading' | 'read' | 'dnf';
   type ShelfFormatFilter = 'all' | 'physical' | 'audiobook';
   type ShelfSort = 'updated' | 'title' | 'author' | 'rating' | 'finished';
 
@@ -597,6 +598,7 @@
           <StatsView
             {refreshTick}
             onSelectWork={openBook}
+            onOpenUnownedTbr={() => commitRoute(unownedTbrShelfRoute() as Route, 'push')}
           />
         {:else if route.view === 'settings'}
           <SettingsView

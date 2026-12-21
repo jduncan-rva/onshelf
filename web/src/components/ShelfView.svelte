@@ -19,13 +19,14 @@
     hasMoreWorks,
     mergeWorksPage,
     resolveAuthorName,
+    shelfFilterLabel,
     snapshotShelfFilters
   } from '../lib/shelf.mjs';
   import { createLatestRequest, runLatest } from '../lib/stats.mjs';
   import { canReorderUpNext, formatUpNextBadge } from '../lib/upNext.mjs';
   import type { AuthorListItem, GenreCount, UpNextResponse, WorkSummary } from '../lib/types';
 
-  type ShelfFilter = 'all' | 'owned' | 'owned_unread' | 'up_next' | 'tbr' | 'reading' | 'read' | 'dnf';
+  type ShelfFilter = 'all' | 'owned' | 'owned_unread' | 'up_next' | 'tbr' | 'unowned_tbr' | 'reading' | 'read' | 'dnf';
   type ShelfFormatFilter = 'all' | 'physical' | 'audiobook';
   type ShelfSort = 'updated' | 'title' | 'author' | 'rating' | 'finished';
 
@@ -374,6 +375,7 @@
     { value: 'owned_unread', label: 'Owned & Unread' },
     { value: 'up_next', label: 'Up Next' },
     { value: 'tbr', label: 'TBR' },
+    { value: 'unowned_tbr', label: shelfFilterLabel('unowned_tbr') },
     { value: 'reading', label: 'Reading' },
     { value: 'read', label: 'Read' },
     { value: 'dnf', label: 'DNF' }

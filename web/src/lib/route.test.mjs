@@ -139,6 +139,15 @@ test('shelf filters parse, normalize, omit defaults, and round-trip', () => {
     '/shelf?filter=up_next'
   );
   assert.equal(
+    formatRoute(parseRoute({ pathname: '/shelf', search: '?filter=unowned_tbr' })),
+    '/shelf?filter=unowned_tbr'
+  );
+  assert.deepEqual(
+    parseRoute({ pathname: '/shelf', search: '?filter=unowned_tbr&sort=title' }).filters,
+    { ...DEFAULT_SHELF_FILTERS, filter: 'unowned_tbr', sort: 'title' }
+  );
+  assert.equal(parseRoute({ pathname: '/stats', search: '?filter=unowned_tbr' }).filters.filter, 'all');
+  assert.equal(
     formatRoute(parseRoute({ pathname: '/shelf', search: '?tag=+re-read+' })),
     '/shelf?tag=re-read'
   );
