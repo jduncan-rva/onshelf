@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -406,8 +407,9 @@ func TestEnricherPersistsUnresolvedOutageAsFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := library.NewStore(conn, filepath.Join(dir, "covers"))
+	var olHits atomic.Int32
 	base := providerServer(t, map[string]http.HandlerFunc{
-		"/isbn/9780441172719.json": body(503, ""),
+		"/isbn/9780441172719.json": func(w http.ResponseWriter, r *http.Request) { olHits.Add(1); body(503, "")(w, r) },
 		"/books/v1/volumes":        body(200, `{"totalItems":0}`),
 	})
 	const key = "gb-secret-key"
@@ -420,6 +422,11 @@ func TestEnricherPersistsUnresolvedOutageAsFailed(t *testing.T) {
 	got, err := store.GetWork(ctx, user.ID, w.ID)
 	if err != nil || got.EnrichmentStatus != "failed" || !strings.Contains(got.EnrichmentError, "upstream 503") || strings.Contains(got.EnrichmentError, key) {
 		t.Fatalf("got status=%q error=%q err=%v", got.EnrichmentStatus, got.EnrichmentError, err)
+	}
+	// The failed work waits on backoff, so the next pass stays polite.
+	NewEnricher(store, res).processOnce()
+	if n := olHits.Load(); n != 1 {
+		t.Fatalf("open library hits = %d, want 1 during backoff", n)
 	}
 }
 

@@ -5,9 +5,20 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+)
+
+// Self-healing schedule: a failed lookup is retried after each failureBackoff delay
+// and then given up (len(failureBackoff)+1 attempts total); a successful run that
+// still lacks a cover or an unlocked description is revisited after each
+// sparseRevisits delay. enrichment_next_at = 0 means unscheduled.
+var (
+	failureBackoff = []time.Duration{15 * time.Minute, time.Hour, 6 * time.Hour, 24 * time.Hour}
+	sparseRevisits = []time.Duration{7 * 24 * time.Hour, 30 * 24 * time.Hour}
 )
 
 func (s *Store) GetCoverPath(ctx context.Context, workID string) (string, error) {
@@ -79,6 +90,12 @@ func (s *Store) ListPendingEnrichment(ctx context.Context, limit int) ([]Pending
 		return nil, fmt.Errorf("begin pending enrichment snapshot: %w", err)
 	}
 	defer tx.Rollback()
+	// Scheduled retries and revisits that are due become pending (queued now).
+	if _, err := tx.ExecContext(ctx, `UPDATE works SET enrichment_status = 'pending', enrichment_error = '', enrichment_next_at = 0
+		WHERE enrichment_next_at > 0 AND enrichment_next_at <= ? AND enrichment_status IN ('complete', 'failed')`,
+		s.now().UnixMilli()); err != nil {
+		return nil, fmt.Errorf("list pending enrichment: promote due rows: %w", err)
+	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT w.id, w.enrichment_generation, w.title, w.openlibrary_work_key, w.cover_path, w.cover_source_url, w.metadata_overrides_json
 		FROM works w
@@ -113,7 +130,7 @@ func (s *Store) ListPendingEnrichment(ctx context.Context, limit int) ([]Pending
 			return nil, fmt.Errorf("pending enrichment author for %s: %w", out[i].ID, err)
 		}
 		err = tx.QueryRowContext(ctx, `
-			SELECT isbn13, isbn10 FROM editions WHERE work_id = ? AND (isbn13 != '' OR isbn10 != '') LIMIT 1
+			SELECT isbn13, isbn10 FROM editions WHERE work_id = ? AND (isbn13 != '' OR isbn10 != '') ORDER BY created_at ASC, id ASC LIMIT 1
 		`, out[i].ID).Scan(&out[i].ISBN13, &out[i].ISBN10)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("pending enrichment edition for %s: %w", out[i].ID, err)
@@ -125,11 +142,28 @@ func (s *Store) ListPendingEnrichment(ctx context.Context, limit int) ([]Pending
 	return out, nil
 }
 
-// QueueEnrichment sets a work back to pending so the worker refreshes upstream metadata.
+// QueueEnrichment sets a work back to pending so the worker refreshes upstream
+// metadata, resetting exhausted retry and revisit caps.
 func (s *Store) QueueEnrichment(ctx context.Context, workID string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE works SET enrichment_status = 'pending', enrichment_error = '', enrichment_generation = enrichment_generation + 1, updated_at = ? WHERE id = ?`, s.now().UnixMilli(), workID)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
+	}
+	defer tx.Rollback()
+	if err := s.requeueEnrichmentTx(ctx, tx, workID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// requeueEnrichmentTx makes a work due now with fresh counters and a new
+// generation so any in-flight result for the old identity is discarded.
+func (s *Store) requeueEnrichmentTx(ctx context.Context, tx *sql.Tx, workID string) error {
+	res, err := tx.ExecContext(ctx, `UPDATE works SET enrichment_status = 'pending', enrichment_error = '',
+		enrichment_attempts = 0, enrichment_revisits = 0, enrichment_next_at = 0,
+		enrichment_generation = enrichment_generation + 1, updated_at = ? WHERE id = ?`, s.now().UnixMilli(), workID)
+	if err != nil {
+		return fmt.Errorf("requeue enrichment for %s: %w", workID, err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
@@ -156,17 +190,13 @@ func (s *Store) ApplyEnrichment(ctx context.Context, pending PendingWork, cand *
 	if enrichErr != "" {
 		status = "failed"
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE works SET enrichment_status = ?, enrichment_error = ?, updated_at = ?
-		WHERE id = ? AND enrichment_status = 'pending' AND enrichment_generation = ?`,
-		status, enrichErr, s.now().UnixMilli(), workID, pending.Generation)
-	if err != nil {
-		return false, fmt.Errorf("claim enrichment result for %s: %w", workID, err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	if n == 0 {
+	now := s.now()
+	var attempts, revisits int
+	err = tx.QueryRowContext(ctx, `UPDATE works SET enrichment_status = ?, enrichment_error = ?, updated_at = ?
+		WHERE id = ? AND enrichment_status = 'pending' AND enrichment_generation = ?
+		RETURNING enrichment_attempts, enrichment_revisits`,
+		status, enrichErr, now.UnixMilli(), workID, pending.Generation).Scan(&attempts, &revisits)
+	if errors.Is(err, sql.ErrNoRows) {
 		var exists int
 		err := tx.QueryRowContext(ctx, `SELECT 1 FROM works WHERE id = ?`, workID).Scan(&exists)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -177,15 +207,51 @@ func (s *Store) ApplyEnrichment(ctx context.Context, pending PendingWork, cand *
 		}
 		return false, nil
 	}
+	if err != nil {
+		return false, fmt.Errorf("claim enrichment result for %s: %w", workID, err)
+	}
 	if cand != nil || coverFile != "" {
 		if err := s.applyCatalogEnrichmentTx(ctx, tx, workID, cand, coverFile); err != nil {
 			return false, err
 		}
 	}
+	if err := scheduleNextEnrichmentTx(ctx, tx, workID, now, attempts, revisits, enrichErr); err != nil {
+		return false, err
+	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// scheduleNextEnrichmentTx records the retry/revisit schedule after a claimed run.
+func scheduleNextEnrichmentTx(ctx context.Context, tx *sql.Tx, workID string, now time.Time, attempts, revisits int, enrichErr string) error {
+	var next int64
+	if enrichErr != "" {
+		attempts++
+		if attempts <= len(failureBackoff) {
+			next = now.Add(failureBackoff[attempts-1]).UnixMilli()
+		} else {
+			log.Printf("enrichment: giving up on work %s after %d failed attempts: %s", workID, attempts, enrichErr)
+		}
+	} else {
+		attempts = 0
+		work, err := loadCatalogTx(ctx, tx, workID)
+		if err != nil {
+			return fmt.Errorf("load enriched work %s: %w", workID, err)
+		}
+		sparse := work.cover == "" || (work.description == "" && !work.overrides["description"])
+		if sparse && revisits < len(sparseRevisits) {
+			next = now.Add(sparseRevisits[revisits]).UnixMilli()
+			revisits++
+		}
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE works SET enrichment_attempts = ?, enrichment_revisits = ?, enrichment_next_at = ? WHERE id = ?`,
+		attempts, revisits, next, workID)
+	if err != nil {
+		return fmt.Errorf("schedule enrichment for %s: %w", workID, err)
+	}
+	return nil
 }
 
 func (s *Store) applyCatalogEnrichmentTx(ctx context.Context, tx *sql.Tx, workID string, cand *CandidateBook, coverFile string) error {

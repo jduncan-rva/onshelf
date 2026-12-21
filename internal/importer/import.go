@@ -24,6 +24,9 @@ type Summary struct {
 	ReadRunsAdded int      `json:"read_runs_added"`
 	Skipped       int      `json:"skipped"`
 	Errors        []string `json:"errors,omitempty"`
+	// EnrichmentPending reports that some imported work is queued for enrichment
+	// (new works, or existing works that gained an ISBN edition).
+	EnrichmentPending bool `json:"-"`
 }
 
 // maxReadCount bounds undated run expansion from a single row.
@@ -163,6 +166,7 @@ func persistRow(ctx context.Context, store *library.Store, userID string, rowNum
 		sum.Skipped++
 		return
 	}
+	sum.EnrichmentPending = sum.EnrichmentPending || res.EnrichmentPending
 	if res.Created {
 		sum.WorksCreated++
 	} else {

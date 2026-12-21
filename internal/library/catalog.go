@@ -136,6 +136,9 @@ type CommitResult struct {
 	WorkID    string
 	EditionID string
 	Created   bool
+	// EnrichmentPending reports that the work is queued for enrichment now, so
+	// callers should wake the enricher.
+	EnrichmentPending bool
 }
 
 func (s *Store) CreateWork(ctx context.Context, userID string, in CreateWorkInput) (*WorkDetail, error) {
@@ -181,10 +184,14 @@ func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInpu
 	if err := syncUserStateQueue(ctx, tx, userID, workID, &status); err != nil {
 		return CommitResult{}, fmt.Errorf("sync work state: %w", err)
 	}
+	var pending bool
+	if err := tx.QueryRowContext(ctx, `SELECT enrichment_status = 'pending' FROM works WHERE id = ?`, workID).Scan(&pending); err != nil {
+		return CommitResult{}, fmt.Errorf("load enrichment status: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return CommitResult{}, err
 	}
-	return CommitResult{WorkID: workID, EditionID: editionID, Created: created}, nil
+	return CommitResult{WorkID: workID, EditionID: editionID, Created: created, EnrichmentPending: pending}, nil
 }
 
 func validateCreateWork(in CreateWorkInput) (string, string, error) {
@@ -290,11 +297,17 @@ func (s *Store) UpdateWork(ctx context.Context, userID, workID string, in Update
 	if err := s.editRelationshipsTx(ctx, tx, workID, work.overrides, in); err != nil {
 		return nil, err
 	}
-	if err := s.editEditionTx(ctx, tx, workID, work, in); err != nil {
+	isbnChanged, err := s.editEditionTx(ctx, tx, workID, work, in)
+	if err != nil {
 		return nil, err
 	}
 	if err := s.saveOverridesTx(ctx, tx, workID, work.overrides); err != nil {
 		return nil, err
+	}
+	if isbnChanged {
+		if err := s.requeueEnrichmentTx(ctx, tx, workID); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.rebuildFTSTx(ctx, tx, workID); err != nil {
 		return nil, err
@@ -404,6 +417,12 @@ func (s *Store) matchOrCreateWorkTx(ctx context.Context, tx *sql.Tx, in CreateWo
 		return "", "", false, err
 	}
 	catalogChanged = catalogChanged || editionAdded
+	// A new ISBN edition on an existing work gives enrichment a better key.
+	if match.workID != "" && editionAdded && (i10 != "" || i13 != "") {
+		if err := s.requeueEnrichmentTx(ctx, tx, workID); err != nil {
+			return "", "", false, err
+		}
+	}
 
 	if catalogChanged {
 		if err := s.rebuildFTSTx(ctx, tx, workID); err != nil {

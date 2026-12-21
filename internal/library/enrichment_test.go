@@ -295,3 +295,225 @@ func TestQueueEnrichmentRecoveryAndNotFound(t *testing.T) {
 		t.Fatalf("status=%q err=%q gen=%d want pending/''/%d", status, enrichErr, gen, initial.Generation+1)
 	}
 }
+
+type enrichRow struct {
+	status, err        string
+	attempts, revisits int
+	nextAt, generation int64
+}
+
+func readEnrichRow(t *testing.T, store *Store, id string) enrichRow {
+	t.Helper()
+	var r enrichRow
+	if err := store.db.QueryRow(`SELECT enrichment_status, enrichment_error, enrichment_attempts, enrichment_revisits, enrichment_next_at, enrichment_generation
+		FROM works WHERE id = ?`, id).Scan(&r.status, &r.err, &r.attempts, &r.revisits, &r.nextAt, &r.generation); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func isDue(t *testing.T, store *Store, id string) bool {
+	t.Helper()
+	pending, err := store.ListPendingEnrichment(context.Background(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range pending {
+		if p.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// clockStore returns a store with an injected, advanceable clock.
+func clockStore(t *testing.T) (*Store, string, func(time.Duration)) {
+	t.Helper()
+	store, user := catalogFixture(t)
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	store.now = func() time.Time { return now }
+	return store, user, func(d time.Duration) { now = now.Add(d) }
+}
+
+func TestEnrichmentFailureBackoffCapAndReset(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user, advance := clockStore(t)
+	w, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Flaky", ISBN: "9780441172719"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, wait := range failureBackoff {
+		p := pendingSnapshot(t, store, w.ID)
+		if committed, err := store.ApplyEnrichment(ctx, p, nil, "", "upstream 503"); !committed || err != nil {
+			t.Fatalf("failure %d: committed=%v err=%v", i+1, committed, err)
+		}
+		if r := readEnrichRow(t, store, w.ID); r.status != "failed" || r.err != "upstream 503" || r.attempts != i+1 {
+			t.Fatalf("failure %d row=%+v", i+1, r)
+		}
+		advance(wait - time.Millisecond)
+		if isDue(t, store, w.ID) || readEnrichRow(t, store, w.ID).status != "failed" {
+			t.Fatalf("failure %d: due before backoff elapsed", i+1)
+		}
+		advance(time.Millisecond)
+		if r := readEnrichRow(t, store, w.ID); !isDue(t, store, w.ID) || readEnrichRow(t, store, w.ID).status != "pending" {
+			t.Fatalf("failure %d: not due after backoff, row=%+v", i+1, r)
+		}
+	}
+	p := pendingSnapshot(t, store, w.ID)
+	if committed, err := store.ApplyEnrichment(ctx, p, nil, "", "upstream 503"); !committed || err != nil {
+		t.Fatal(committed, err)
+	}
+	advance(365 * 24 * time.Hour)
+	if r := readEnrichRow(t, store, w.ID); isDue(t, store, w.ID) || r.status != "failed" || r.nextAt != 0 || r.attempts != len(failureBackoff)+1 {
+		t.Fatalf("terminal failure still scheduled: %+v", r)
+	}
+
+	// Explicit enrich resets the exhausted caps and queues immediately.
+	if err := store.QueueEnrichment(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r := readEnrichRow(t, store, w.ID); r.status != "pending" || r.err != "" || r.attempts != 0 || r.revisits != 0 || r.generation != p.Generation+1 {
+		t.Fatalf("explicit enrich row=%+v", r)
+	}
+	p = pendingSnapshot(t, store, w.ID)
+	if committed, err := store.ApplyEnrichment(ctx, p, nil, "", "upstream 503"); !committed || err != nil {
+		t.Fatal(committed, err)
+	}
+	if r := readEnrichRow(t, store, w.ID); r.attempts != 1 || r.nextAt == 0 {
+		t.Fatalf("reset work not retrying: %+v", r)
+	}
+}
+
+func TestEnrichmentRecoversAndKeepsOverrides(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user, advance := clockStore(t)
+	w, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Recovering"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := "Mine"
+	if _, err := store.UpdateWork(ctx, user, w.ID, UpdateWorkInput{Description: &mine}); err != nil {
+		t.Fatal(err)
+	}
+	p := pendingSnapshot(t, store, w.ID)
+	if committed, err := store.ApplyEnrichment(ctx, p, nil, "", "timeout"); !committed || err != nil {
+		t.Fatal(committed, err)
+	}
+	advance(failureBackoff[0])
+	p = pendingSnapshot(t, store, w.ID)
+	year := 1999
+	cand := &CandidateBook{Description: "Upstream", FirstPublishedYear: &year, Genres: []string{"Fantasy"}}
+	if committed, err := store.ApplyEnrichment(ctx, p, cand, "cover.png", ""); !committed || err != nil {
+		t.Fatal(committed, err)
+	}
+	r := readEnrichRow(t, store, w.ID)
+	if r.status != "complete" || r.err != "" || r.attempts != 0 || r.nextAt != 0 || r.revisits != 0 {
+		t.Fatalf("recovered row=%+v", r)
+	}
+	got, err := store.GetWork(ctx, user, w.ID)
+	if err != nil || got.Description != "Mine" || got.FirstPublishedYear == nil || *got.FirstPublishedYear != 1999 || !got.HasCover {
+		t.Fatalf("recovered work=%+v err=%v", got, err)
+	}
+}
+
+func TestEnrichmentSparseRevisits(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user, advance := clockStore(t)
+	w, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Sparse"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, wait := range sparseRevisits {
+		p := pendingSnapshot(t, store, w.ID)
+		if committed, err := store.ApplyEnrichment(ctx, p, nil, "", ""); !committed || err != nil {
+			t.Fatal(committed, err)
+		}
+		if r := readEnrichRow(t, store, w.ID); r.status != "complete" || r.revisits != i+1 {
+			t.Fatalf("revisit %d row=%+v", i+1, r)
+		}
+		advance(wait - time.Millisecond)
+		if isDue(t, store, w.ID) {
+			t.Fatalf("revisit %d due early", i+1)
+		}
+		advance(time.Millisecond)
+		if !isDue(t, store, w.ID) {
+			t.Fatalf("revisit %d not due", i+1)
+		}
+	}
+	p := pendingSnapshot(t, store, w.ID)
+	if committed, err := store.ApplyEnrichment(ctx, p, nil, "", ""); !committed || err != nil {
+		t.Fatal(committed, err)
+	}
+	advance(365 * 24 * time.Hour)
+	if r := readEnrichRow(t, store, w.ID); isDue(t, store, w.ID) || r.status != "complete" || r.nextAt != 0 {
+		t.Fatalf("capped revisits still scheduled: %+v", r)
+	}
+
+	t.Run("stops once filled", func(t *testing.T) {
+		w, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Filled"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := pendingSnapshot(t, store, w.ID)
+		if committed, err := store.ApplyEnrichment(ctx, p, nil, "filled.png", ""); !committed || err != nil {
+			t.Fatal(committed, err)
+		}
+		advance(sparseRevisits[0])
+		p = pendingSnapshot(t, store, w.ID)
+		if committed, err := store.ApplyEnrichment(ctx, p, &CandidateBook{Description: "Now filled"}, "", ""); !committed || err != nil {
+			t.Fatal(committed, err)
+		}
+		if r := readEnrichRow(t, store, w.ID); r.status != "complete" || r.nextAt != 0 {
+			t.Fatalf("filled work still scheduled: %+v", r)
+		}
+	})
+
+	t.Run("stops once description locked", func(t *testing.T) {
+		w, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Locked"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := pendingSnapshot(t, store, w.ID)
+		if committed, err := store.ApplyEnrichment(ctx, p, nil, "locked.png", ""); !committed || err != nil {
+			t.Fatal(committed, err)
+		}
+		empty := ""
+		if _, err := store.UpdateWork(ctx, user, w.ID, UpdateWorkInput{Description: &empty}); err != nil {
+			t.Fatal(err)
+		}
+		advance(sparseRevisits[0])
+		p = pendingSnapshot(t, store, w.ID)
+		if committed, err := store.ApplyEnrichment(ctx, p, &CandidateBook{Description: "Upstream"}, "", ""); !committed || err != nil {
+			t.Fatal(committed, err)
+		}
+		got, err := store.GetWork(ctx, user, w.ID)
+		if r := readEnrichRow(t, store, w.ID); err != nil || r.nextAt != 0 || got.Description != "" {
+			t.Fatalf("locked work row=%+v description=%q err=%v", r, got.Description, err)
+		}
+	})
+}
+
+func TestEnrichmentLegacyRowsUnscheduled(t *testing.T) {
+	t.Parallel()
+	store, _, advance := clockStore(t)
+	// Rows inserted without the schedule columns get the migration defaults.
+	for _, row := range [][2]string{{"legacy-pending", "pending"}, {"legacy-complete", "complete"}, {"legacy-failed", "failed"}} {
+		if _, err := store.db.Exec(`INSERT INTO works (id, title, sort_title, normalized_key, enrichment_status, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, 0, 0)`, row[0], row[0], row[0], row[0], row[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	advance(365 * 24 * time.Hour)
+	pending, err := store.ListPendingEnrichment(context.Background(), 100)
+	if err != nil || len(pending) != 1 || pending[0].ID != "legacy-pending" {
+		t.Fatalf("pending=%+v err=%v", pending, err)
+	}
+	for _, id := range []string{"legacy-complete", "legacy-failed"} {
+		if r := readEnrichRow(t, store, id); r.nextAt != 0 || r.attempts != 0 || r.revisits != 0 || r.status == "pending" {
+			t.Fatalf("%s row=%+v", id, r)
+		}
+	}
+}

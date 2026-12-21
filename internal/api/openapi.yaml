@@ -763,6 +763,9 @@ paths:
         future enrichment. `genres` is shared catalog data, distinct from each
         user's private `user_books.tags`; supplying `genres` (including `[]`)
         normalizes the list and adds `genres` to `metadata_overrides`.
+        Setting a non-empty `isbn` different from the stored one requeues
+        enrichment (`enrichment_status` becomes `pending`, retry/revisit caps
+        reset); clearing it with an empty string does not.
       requestBody:
         required: true
         content:
@@ -798,6 +801,12 @@ paths:
   /works/{id}/enrich:
     post:
       summary: Queue a work for upstream metadata and cover enrichment
+      description: >-
+        Marks the work `pending` immediately and wakes the enricher, resetting
+        exhausted failure-retry and sparse-revisit caps. Background enrichment
+        otherwise retries upstream failures with backoff (status `failed` while
+        waiting) and revisits works lacking a cover or description (status
+        `complete` while waiting); locked override fields are never overwritten.
       responses:
         "202": { description: Queued }
   /works/{id}/copies:

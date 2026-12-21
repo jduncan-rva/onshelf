@@ -113,6 +113,9 @@ func (s *Server) handleUpdateWork(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
+	if s.cfg.Enricher != nil && detail.EnrichmentStatus == "pending" {
+		s.cfg.Enricher.Notify()
+	}
 	writeJSON(w, http.StatusOK, detail)
 }
 

@@ -49,7 +49,7 @@ func (s *Server) handleCSVImport(w http.ResponseWriter, r *http.Request, importC
 		writeCSVImportError(w, err)
 		return
 	}
-	if s.cfg.Enricher != nil && sum.WorksCreated > 0 {
+	if s.cfg.Enricher != nil && sum.EnrichmentPending {
 		s.cfg.Enricher.Notify()
 	}
 	writeJSON(w, http.StatusOK, sum)
