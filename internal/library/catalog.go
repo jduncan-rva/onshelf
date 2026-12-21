@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-
-	"github.com/jduncan-rva/onshelf/internal/db"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/jduncan-rva/onshelf/internal/db"
 )
 
 type CreateWorkInput struct {
@@ -200,6 +202,11 @@ func validateCreateWork(in CreateWorkInput) (string, string, error) {
 	if !validateStatus(status) {
 		return "", "", fmt.Errorf("%w: invalid status %q", ErrInvalidInput, status)
 	}
+	if raw := strings.TrimSpace(in.CoverSourceURL); raw != "" {
+		if _, err := CheckCoverURL(raw, PublicCoverAddr); err != nil {
+			return "", "", fmt.Errorf("%w: cover_source_url: %v", ErrInvalidInput, err)
+		}
+	}
 	enrichStatus := strings.TrimSpace(in.EnrichmentStatus)
 	if enrichStatus == "" {
 		enrichStatus = "pending"
@@ -209,6 +216,58 @@ func validateCreateWork(in CreateWorkInput) (string, string, error) {
 	}
 
 	return status, enrichStatus, nil
+}
+
+// blockedCoverPrefixes are non-public ranges not covered by netip.Addr predicates.
+var blockedCoverPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),     // "this network"
+	netip.MustParsePrefix("100.64.0.0/10"), // CGNAT shared address space
+	netip.MustParsePrefix("192.0.0.0/24"),  // IETF protocol assignments
+	netip.MustParsePrefix("198.18.0.0/15"), // benchmarking
+	netip.MustParsePrefix("240.0.0.0/4"),   // reserved + broadcast
+	netip.MustParsePrefix("64:ff9b::/96"),  // NAT64 can embed private IPv4
+}
+
+// PublicCoverAddr reports whether a cover fetch may connect to addr: it rejects loopback,
+// private, link-local, unspecified, multicast, CGNAT and reserved targets, including IPv4-mapped IPv6.
+func PublicCoverAddr(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	if !addr.IsValid() || addr.IsLoopback() || addr.IsPrivate() || addr.IsUnspecified() ||
+		addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsInterfaceLocalMulticast() || addr.IsMulticast() {
+		return false
+	}
+	for _, p := range blockedCoverPrefixes {
+		if p.Contains(addr) {
+			return false
+		}
+	}
+	return true
+}
+
+// CheckCoverURL statically validates a cover URL: http(s) only, no credentials, a host that is not
+// localhost, and literal IPs accepted by allowed. Hostnames must still be checked at dial time.
+func CheckCoverURL(raw string, allowed func(netip.Addr) bool) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid cover URL: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, fmt.Errorf("cover URL scheme %q not allowed", u.Scheme)
+	}
+	if u.User != nil {
+		return nil, errors.New("cover URL must not contain credentials")
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "" {
+		return nil, errors.New("cover URL host is required")
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return nil, fmt.Errorf("cover URL host %q not allowed", host)
+	}
+	if addr, err := netip.ParseAddr(host); err == nil && !allowed(addr) {
+		return nil, fmt.Errorf("cover URL address %s not allowed", addr)
+	}
+	return u, nil
 }
 
 func (s *Store) UpdateWork(ctx context.Context, userID, workID string, in UpdateWorkInput) (*WorkDetail, error) {

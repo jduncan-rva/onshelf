@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -34,8 +36,10 @@ type Config struct {
 }
 
 type Resolver struct {
-	cfg    Config
-	client *http.Client
+	cfg          Config
+	client       *http.Client
+	coverAllowed func(netip.Addr) bool
+	coverClient  *http.Client
 }
 
 func NewResolver(cfg Config) *Resolver {
@@ -55,7 +59,7 @@ func NewResolver(cfg Config) *Resolver {
 	if client == nil {
 		client = &http.Client{Timeout: 8 * time.Second}
 	}
-	return &Resolver{cfg: cfg, client: client}
+	return &Resolver{cfg: cfg, client: client, coverAllowed: library.PublicCoverAddr, coverClient: newCoverClient(library.PublicCoverAddr)}
 }
 
 func (r *Resolver) Enabled() bool { return !r.cfg.Disabled }
@@ -71,11 +75,14 @@ func (r *Resolver) getJSON(ctx context.Context, target string, dst any) (int, er
 		return 0, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return resp.StatusCode, fmt.Errorf("upstream 404 for %s: %w", req.URL.Redacted(), errNotFound)
+	}
 	if resp.StatusCode != http.StatusOK {
-		return resp.StatusCode, fmt.Errorf("upstream %d for %s", resp.StatusCode, target)
+		return resp.StatusCode, fmt.Errorf("upstream %d for %s", resp.StatusCode, req.URL.Redacted())
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(dst); err != nil {
-		return resp.StatusCode, err
+		return resp.StatusCode, fmt.Errorf("decode %s: %w", req.URL.Redacted(), err)
 	}
 	return resp.StatusCode, nil
 }
@@ -94,18 +101,63 @@ func (r *Resolver) LookupISBN(ctx context.Context, rawISBN string) (*library.Can
 		isbn = i10
 	}
 
-	cand, _ := r.lookupOpenLibraryISBN(ctx, isbn, i10, i13)
-	if cand == nil {
-		if gb, err := r.lookupGoogleBooksISBN(ctx, isbn, i10, i13); err == nil && gb != nil {
-			cand = gb
+	// Provider failures only matter when no provider produced a candidate; a genuine no-match
+	// (Open Library 404, empty Google items, empty Hardcover editions) is not an error.
+	var failures []error
+	cand, err := r.lookupOpenLibraryISBN(ctx, isbn, i10, i13)
+	if err != nil {
+		if !errors.Is(err, errNotFound) {
+			failures = append(failures, fmt.Errorf("open library: %w", err))
 		}
+		cand = nil
+	}
+	if cand == nil {
+		gb, err := r.lookupGoogleBooksISBN(ctx, isbn, i10, i13)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("google books: %w", err))
+		}
+		cand = gb
 	}
 	if r.cfg.HardcoverToken != "" {
-		if hc, err := r.lookupHardcoverISBN(ctx, isbn); err == nil && hc != nil {
+		hc, err := r.lookupHardcoverISBN(ctx, isbn)
+		switch {
+		case err != nil && cand != nil:
+			log.Printf("metadata: hardcover lookup failed for %s: %v", isbn, r.redact(err))
+		case err != nil:
+			failures = append(failures, fmt.Errorf("hardcover: %w", err))
+		case hc != nil:
 			cand = mergeHardcover(cand, hc)
 		}
 	}
+	if cand == nil && len(failures) > 0 {
+		return nil, r.redact(fmt.Errorf("isbn lookup %s: %w", isbn, errors.Join(failures...)))
+	}
 	return cand, nil
+}
+
+// errNotFound marks an upstream 404 (a genuine no-match for Open Library ISBN lookups).
+var errNotFound = errors.New("not found")
+
+// redactedError hides provider credentials in Error() while keeping the cause for errors.Is.
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.err }
+
+// redact strips configured provider credentials (raw and URL-escaped) from err's message.
+func (r *Resolver) redact(err error) error {
+	msg := err.Error()
+	for _, secret := range []string{r.cfg.GoogleBooksKey, r.cfg.HardcoverToken} {
+		if secret == "" {
+			continue
+		}
+		msg = strings.ReplaceAll(msg, secret, "[REDACTED]")
+		msg = strings.ReplaceAll(msg, url.QueryEscape(secret), "[REDACTED]")
+	}
+	return &redactedError{msg: msg, err: err}
 }
 
 func (r *Resolver) Search(ctx context.Context, query string) ([]library.CandidateBook, error) {
@@ -347,8 +399,11 @@ func (r *Resolver) lookupHardcoverISBN(ctx context.Context, isbn string) (*libra
 		return nil, fmt.Errorf("hardcover status %d", resp.StatusCode)
 	}
 	var payload struct {
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
 		Data struct {
-			Editions []struct {
+			Editions *[]struct {
 				Book struct {
 					ID          int             `json:"id"`
 					Title       string          `json:"title"`
@@ -370,12 +425,22 @@ func (r *Resolver) lookupHardcoverISBN(ctx context.Context, isbn string) (*libra
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&payload); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("decode hardcover response: %w", err)
 	}
-	if len(payload.Data.Editions) == 0 {
+	if len(payload.Errors) > 0 {
+		msgs := make([]string, 0, len(payload.Errors))
+		for _, e := range payload.Errors {
+			msgs = append(msgs, e.Message)
+		}
+		return nil, fmt.Errorf("hardcover graphql errors: %s", strings.Join(msgs, "; "))
+	}
+	if payload.Data.Editions == nil {
+		return nil, errors.New("hardcover response missing editions")
+	}
+	if len(*payload.Data.Editions) == 0 {
 		return nil, nil
 	}
-	b := payload.Data.Editions[0].Book
+	b := (*payload.Data.Editions)[0].Book
 	cand := &library.CandidateBook{
 		Title:           b.Title,
 		Description:     b.Description,
@@ -406,12 +471,16 @@ func (r *Resolver) DownloadCover(ctx context.Context, workID, coverURL string) (
 	if r.cfg.Disabled || strings.TrimSpace(coverURL) == "" || r.cfg.CoversDir == "" {
 		return "", nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, coverURL, nil)
+	u, err := library.CheckCoverURL(strings.TrimSpace(coverURL), r.coverAllowed)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("User-Agent", r.cfg.UserAgent)
-	resp, err := r.client.Do(req)
+	resp, err := r.coverClient.Do(req)
 	if err != nil {
 		return "", err
 	}

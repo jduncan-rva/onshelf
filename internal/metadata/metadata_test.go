@@ -2,8 +2,12 @@ package metadata
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -55,6 +59,7 @@ func TestOpenLibraryLookupAndCoverCache(t *testing.T) {
 		CoversDir:       coversDir,
 		HTTPClient:      srv.Client(),
 	})
+	allowLoopbackCovers(res)
 
 	cand, err := res.LookupISBN(context.Background(), "978-0-441-17271-9")
 	if err != nil {
@@ -139,5 +144,180 @@ func TestGenreExtractionSourcesAndHardcoverPrecedence(t *testing.T) {
 	wantGoogle := []string{"Fiction", "Science Fiction", "Space Opera"}
 	if !slices.Equal(cand.Genres, wantGoogle) {
 		t.Fatalf("Google genres = %#v, want %#v", cand.Genres, wantGoogle)
+	}
+}
+
+// providerServer serves Open Library, Google Books and Hardcover responses from per-path handlers.
+func providerServer(t *testing.T, routes map[string]http.HandlerFunc) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h, ok := routes[r.URL.Path]; ok {
+			h(w, r)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func body(code int, s string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte(s))
+	}
+}
+
+func TestLookupISBNOutagesFallbacksAndRedaction(t *testing.T) {
+	t.Parallel()
+	const isbnPath = "/isbn/9780441172719.json"
+	const gbKey, hcToken = "gb-secret/key+1", "hc-secret-token"
+	olHit := body(200, `{"title":"Dune"}`)
+	gbHit := body(200, `{"items":[{"volumeInfo":{"title":"Dune GB"}}]}`)
+	gbEmpty := body(200, `{"totalItems":0}`)
+	hcEmpty := body(200, `{"data":{"editions":[]}}`)
+	cases := []struct {
+		name      string
+		routes    map[string]http.HandlerFunc
+		hardcover bool
+		wantTitle string
+		wantErr   string
+	}{
+		{"open library hit", map[string]http.HandlerFunc{isbnPath: olHit}, false, "Dune", ""},
+		{"open library 404 is a no-match", map[string]http.HandlerFunc{"/books/v1/volumes": gbEmpty}, false, "", ""},
+		{"empty hardcover editions is a no-match", map[string]http.HandlerFunc{"/books/v1/volumes": gbEmpty, "/graphql": hcEmpty}, true, "", ""},
+		{"google fallback after open library outage", map[string]http.HandlerFunc{isbnPath: body(502, ""), "/books/v1/volumes": gbHit}, false, "Dune GB", ""},
+		{"hardcover outage with candidate", map[string]http.HandlerFunc{isbnPath: olHit, "/graphql": body(500, "")}, true, "Dune", ""},
+		{"open library outage unresolved", map[string]http.HandlerFunc{isbnPath: body(503, ""), "/books/v1/volumes": gbEmpty}, false, "", "upstream 503"},
+		{"open library decode failure", map[string]http.HandlerFunc{isbnPath: body(200, "{"), "/books/v1/volumes": gbEmpty}, false, "", "decode"},
+		{"google outage unresolved", map[string]http.HandlerFunc{"/books/v1/volumes": body(500, "")}, false, "", "google books: upstream 500"},
+		{"google decode failure", map[string]http.HandlerFunc{"/books/v1/volumes": body(200, "nope")}, false, "", "google books: decode"},
+		{"hardcover graphql errors", map[string]http.HandlerFunc{"/books/v1/volumes": gbEmpty, "/graphql": body(200, `{"errors":[{"message":"invalid token ` + hcToken + `"}]}`)}, true, "", "hardcover graphql errors: invalid token [REDACTED]"},
+		{"hardcover missing editions", map[string]http.HandlerFunc{"/books/v1/volumes": gbEmpty, "/graphql": body(200, `{"data":null}`)}, true, "", "missing editions"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base := providerServer(t, tc.routes)
+			cfg := Config{OpenLibraryBase: base, GoogleBooksBase: base, GoogleBooksKey: gbKey, HTTPClient: &http.Client{}}
+			if tc.hardcover {
+				cfg.HardcoverURL, cfg.HardcoverToken = base+"/graphql", hcToken
+			}
+			cand, err := NewResolver(cfg).LookupISBN(context.Background(), "9780441172719")
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if got := ""; cand != nil {
+					got = cand.Title
+					if got != tc.wantTitle {
+						t.Fatalf("title = %q, want %q", got, tc.wantTitle)
+					}
+				} else if tc.wantTitle != "" {
+					t.Fatalf("no candidate, want %q", tc.wantTitle)
+				}
+				return
+			}
+			if err == nil || cand != nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("cand=%+v err=%v, want error containing %q", cand, err, tc.wantErr)
+			}
+			assertNoSecrets(t, err.Error(), gbKey, hcToken)
+		})
+	}
+}
+
+func TestLookupISBNTransportFailureRedactsKey(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.NotFoundHandler())
+	base := srv.URL
+	srv.Close()
+	const key = "gb-secret-key"
+	res := NewResolver(Config{OpenLibraryBase: base, GoogleBooksBase: base, GoogleBooksKey: key, HTTPClient: &http.Client{}})
+	cand, err := res.LookupISBN(context.Background(), "9780441172719")
+	if err == nil || cand != nil || !strings.Contains(err.Error(), "open library") || !strings.Contains(err.Error(), "google books") {
+		t.Fatalf("cand=%+v err=%v", cand, err)
+	}
+	assertNoSecrets(t, err.Error(), key)
+}
+
+func assertNoSecrets(t *testing.T, msg string, secrets ...string) {
+	t.Helper()
+	for _, s := range secrets {
+		if strings.Contains(msg, s) || strings.Contains(msg, url.QueryEscape(s)) {
+			t.Fatalf("error leaks secret %q: %s", s, msg)
+		}
+	}
+}
+
+func TestDownloadCoverDestinationPolicy(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cover.png":
+			_, _ = w.Write(testPNG)
+		case "/moved":
+			http.Redirect(w, r, "/cover.png", http.StatusFound)
+		case "/to-metadata":
+			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data", http.StatusFound)
+		case "/to-localhost":
+			http.Redirect(w, r, "http://localhost:1/cover.png", http.StatusFound)
+		case "/to-file":
+			http.Redirect(w, r, "file:///etc/passwd", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+
+	// Default policy: the loopback test server itself is unreachable, literally or via DNS.
+	coversDir := filepath.Join(t.TempDir(), "covers")
+	strict := NewResolver(Config{CoversDir: coversDir})
+	for _, u := range []string{
+		"file:///etc/passwd",
+		"ftp://example.com/cover.png",
+		"gopher://example.com/",
+		"http://user:pw@example.com/cover.png",
+		srv.URL + "/cover.png",
+		fmt.Sprintf("http://localhost:%d/cover.png", port),
+		fmt.Sprintf("http://[::1]:%d/cover.png", port),
+		fmt.Sprintf("http://[::ffff:127.0.0.1]:%d/cover.png", port),
+		"http://10.1.2.3/cover.png",
+		"http://192.168.1.1/cover.png",
+		"http://169.254.169.254/latest/meta-data",
+		"http://100.64.0.1/cover.png",
+		"http://0.0.0.0/cover.png",
+		"http://224.0.0.1/cover.png",
+		"http://[fe80::1]/cover.png",
+		"http://[fd00::1]/cover.png",
+	} {
+		if name, err := strict.DownloadCover(ctx, "w", u); err == nil || name != "" {
+			t.Errorf("%s: expected rejection, got %q", u, name)
+		}
+	}
+	// A hostname resolving to loopback is refused at dial time, not just by static URL checks.
+	resp, err := strict.coverClient.Get(fmt.Sprintf("http://localhost:%d/cover.png", port))
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("expected DNS-resolved loopback to be refused")
+	}
+	if !strings.Contains(err.Error(), "not allowed") {
+		t.Fatalf("unexpected dial error: %v", err)
+	}
+
+	// Loopback allowed for the test server: legitimate fetches and redirects work, prohibited redirects do not.
+	allowLoopbackCovers(strict)
+	if name, err := strict.DownloadCover(ctx, "ok", srv.URL+"/moved"); err != nil || name != "ok.png" {
+		t.Fatalf("legit redirect: name=%q err=%v", name, err)
+	}
+	for _, p := range []string{"/to-metadata", "/to-localhost", "/to-file"} {
+		if name, err := strict.DownloadCover(ctx, "bad", srv.URL+p); err == nil || name != "" {
+			t.Errorf("%s: expected redirect rejection, got %q", p, name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(coversDir, "bad.png")); !os.IsNotExist(err) {
+		t.Fatalf("rejected cover written: %v", err)
 	}
 }
