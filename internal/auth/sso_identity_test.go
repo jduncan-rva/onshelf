@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -103,27 +104,27 @@ func TestResolveSSOIdentityLinksExistingAccountOnce(t *testing.T) {
 	}
 }
 
-// Provider roles flow through claim normalization into provisioning: only an
-// asserted admin with the trust opt-in becomes admin; everything else is member.
-func TestSSOProvisioningNormalizesProviderRoles(t *testing.T) {
+// Group mapping flows into provisioning: admin membership with the trust
+// opt-in becomes admin; everything else is member.
+func TestSSOProvisioningMapsProviderGroups(t *testing.T) {
 	t.Parallel()
 	store, _, _, _ := newSSOHousehold(t)
 	ctx := context.Background()
-	for i, claim := range []string{"Admin", "member", "", "family", "extended_family"} {
+	for i, claim := range []string{`["admin","family"]`, `["family","readers"]`, "", "null"} {
 		for _, trust := range []bool{false, true} {
 			sub := fmt.Sprintf("role-%d-%t", i, trust)
-			c := ssoClaims{Subject: sub, Email: sub + "@example.test", EmailVerified: true, Name: "R", Role: claim}
-			id, err := c.identity("idp")
+			c := ssoClaims{Subject: sub, Email: sub + "@example.test", EmailVerified: true, Name: "R", Groups: json.RawMessage(claim)}
+			id, err := c.identity("idp", defaultAdminGroup)
 			if err != nil {
-				t.Fatalf("role %q: identity: %v", claim, err)
+				t.Fatalf("groups %q: identity: %v", claim, err)
 			}
 			u, err := store.ResolveSSOIdentity(ctx, id, SSOPolicy{AllowProvisioning: true, TrustAdminRole: trust})
 			want := "member"
-			if trust && claim == "Admin" {
+			if trust && i == 0 {
 				want = "admin"
 			}
 			if err != nil || u.Role != want {
-				t.Fatalf("role %q trust=%t: %+v %v, want %s", claim, trust, u, err, want)
+				t.Fatalf("groups %q trust=%t: %+v %v, want %s", claim, trust, u, err, want)
 			}
 		}
 	}

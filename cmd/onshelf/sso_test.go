@@ -90,6 +90,8 @@ func TestSSOProviderFromEnv(t *testing.T) {
 func TestSSOProviderFromEnvRejectsPartialOrInvalid(t *testing.T) {
 	t.Parallel()
 	for name, env := range map[string]map[string]string{
+		"admin group only":          {"ONSHELF_SSO_ADMIN_GROUP": "owners"},
+		"oversized admin group":     withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_ADMIN_GROUP", strings.Repeat("g", 256)),
 		"policy only":               {"ONSHELF_SSO_ALLOW_PROVISIONING": "1"},
 		"auto-redirect only":        {"ONSHELF_SSO_AUTO_REDIRECT": "1"},
 		"label only":                {"ONSHELF_SSO_LABEL": "Sadie"},
