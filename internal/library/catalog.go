@@ -417,11 +417,8 @@ func (s *Store) matchOrCreateWorkTx(ctx context.Context, tx *sql.Tx, in CreateWo
 		return "", "", false, err
 	}
 	catalogChanged = catalogChanged || editionAdded
-	// A new ISBN edition on an existing work gives enrichment a better key.
-	if match.workID != "" && editionAdded && (i10 != "" || i13 != "") {
-		if err := s.requeueEnrichmentTx(ctx, tx, workID); err != nil {
-			return "", "", false, err
-		}
+	if err := s.requeueForNewISBNTx(ctx, tx, match.workID, editionAdded, i10, i13); err != nil {
+		return "", "", false, err
 	}
 
 	if catalogChanged {
@@ -430,6 +427,15 @@ func (s *Store) matchOrCreateWorkTx(ctx context.Context, tx *sql.Tx, in CreateWo
 		}
 	}
 	return workID, editionID, match.workID == "", nil
+}
+
+// requeueForNewISBNTx requeues enrichment when a new ISBN edition was attached
+// to an existing (matched) work, since it gives enrichment a better key.
+func (s *Store) requeueForNewISBNTx(ctx context.Context, tx *sql.Tx, matchedWorkID string, editionAdded bool, i10, i13 string) error {
+	if matchedWorkID == "" || !editionAdded || (i10 == "" && i13 == "") {
+		return nil
+	}
+	return s.requeueEnrichmentTx(ctx, tx, matchedWorkID)
 }
 
 func (s *Store) insertWorkTx(ctx context.Context, tx *sql.Tx, workID, title, primaryAuthor string, in CreateWorkInput, enrichStatus string, now int64) error {

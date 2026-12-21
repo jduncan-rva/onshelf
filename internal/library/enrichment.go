@@ -122,24 +122,32 @@ func (s *Store) ListPendingEnrichment(ctx context.Context, limit int) ([]Pending
 		return nil, fmt.Errorf("list pending enrichment: %w", err)
 	}
 	for i := range out {
-		err := tx.QueryRowContext(ctx, `
-			SELECT a.name FROM work_authors wa JOIN authors a ON a.id = wa.author_id
-			WHERE wa.work_id = ? ORDER BY wa.position ASC LIMIT 1
-		`, out[i].ID).Scan(&out[i].PrimaryAuthor)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("pending enrichment author for %s: %w", out[i].ID, err)
-		}
-		err = tx.QueryRowContext(ctx, `
-			SELECT isbn13, isbn10 FROM editions WHERE work_id = ? AND (isbn13 != '' OR isbn10 != '') ORDER BY created_at ASC, id ASC LIMIT 1
-		`, out[i].ID).Scan(&out[i].ISBN13, &out[i].ISBN10)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("pending enrichment edition for %s: %w", out[i].ID, err)
+		if err := loadPendingIdentityTx(ctx, tx, &out[i]); err != nil {
+			return nil, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit pending enrichment snapshot: %w", err)
 	}
 	return out, nil
+}
+
+// loadPendingIdentityTx fills the primary author and oldest ISBN edition of p.
+func loadPendingIdentityTx(ctx context.Context, tx *sql.Tx, p *PendingWork) error {
+	err := tx.QueryRowContext(ctx, `
+		SELECT a.name FROM work_authors wa JOIN authors a ON a.id = wa.author_id
+		WHERE wa.work_id = ? ORDER BY wa.position ASC LIMIT 1
+	`, p.ID).Scan(&p.PrimaryAuthor)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("pending enrichment author for %s: %w", p.ID, err)
+	}
+	err = tx.QueryRowContext(ctx, `
+		SELECT isbn13, isbn10 FROM editions WHERE work_id = ? AND (isbn13 != '' OR isbn10 != '') ORDER BY created_at ASC, id ASC LIMIT 1
+	`, p.ID).Scan(&p.ISBN13, &p.ISBN10)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("pending enrichment edition for %s: %w", p.ID, err)
+	}
+	return nil
 }
 
 // QueueEnrichment sets a work back to pending so the worker refreshes upstream
