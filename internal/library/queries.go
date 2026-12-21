@@ -8,106 +8,6 @@ import (
 	"strings"
 )
 
-func (s *Store) hydrateSummary(ctx context.Context, userID string, ws *WorkSummary) error {
-	if err := s.hydrateCatalogSummary(ctx, ws); err != nil {
-		return err
-	}
-	copies, err := s.loadCopies(ctx, ws.ID)
-	if err != nil {
-		return err
-	}
-	book, err := s.loadUserBook(ctx, userID, ws.ID)
-	if err != nil {
-		return err
-	}
-	applySummaryState(ws, copies, book)
-	if userID == "" {
-		return nil
-	}
-	return s.db.QueryRowContext(ctx, `
-		SELECT COUNT(1), COALESCE(MAX(finished_at), ''),
-		       (SELECT position FROM user_up_next WHERE user_id = ? AND work_id = ?) FROM read_runs
-		WHERE user_id = ? AND work_id = ? AND status = 'finished'
-	`, userID, ws.ID, userID, ws.ID).Scan(&ws.ReadCount, &ws.LastFinishedAt, &ws.UpNextPosition)
-}
-
-func (s *Store) hydrateCatalogSummary(ctx context.Context, ws *WorkSummary) error {
-	if ws.HasCover {
-		ws.CoverURL = "/api/v1/covers/" + ws.ID
-	}
-	var err error
-	ws.Authors, err = s.loadAuthors(ctx, ws.ID)
-	if err != nil {
-		return err
-	}
-	ws.Series, err = s.loadSeries(ctx, ws.ID)
-	if err != nil {
-		return err
-	}
-	ws.Genres, err = s.loadGenres(ctx, ws.ID)
-	if err != nil {
-		return err
-	}
-	return s.loadPrimaryEdition(ctx, ws)
-}
-
-func (s *Store) loadAuthors(ctx context.Context, workID string) ([]AuthorRef, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT a.id, a.name, wa.role FROM work_authors wa
-		JOIN authors a ON a.id = wa.author_id
-		WHERE wa.work_id = ? ORDER BY wa.position ASC
-	`, workID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]AuthorRef, 0)
-	for rows.Next() {
-		var a AuthorRef
-		if err := rows.Scan(&a.ID, &a.Name, &a.Role); err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) loadSeries(ctx context.Context, workID string) ([]SeriesRef, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT se.id, se.name, ws.position, ws.position_label
-		FROM work_series ws JOIN series se ON se.id = ws.series_id
-		WHERE ws.work_id = ? ORDER BY se.name ASC
-	`, workID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]SeriesRef, 0)
-	for rows.Next() {
-		var sr SeriesRef
-		if err := rows.Scan(&sr.ID, &sr.Name, &sr.Position, &sr.PositionLabel); err != nil {
-			return nil, err
-		}
-		if sr.PositionLabel == "" {
-			sr.PositionLabel = formatPositionLabel(sr.Position)
-		}
-		out = append(out, sr)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) loadPrimaryEdition(ctx context.Context, ws *WorkSummary) error {
-	err := s.db.QueryRowContext(ctx, `
-		SELECT COALESCE(NULLIF(isbn13, ''), isbn10, ''), page_count FROM editions
-		WHERE work_id = ? ORDER BY (CASE WHEN isbn13 != '' THEN 0 ELSE 1 END), (CASE WHEN page_count IS NOT NULL THEN 0 ELSE 1 END), created_at ASC
-		LIMIT 1
-	`, ws.ID).Scan(&ws.PrimaryISBN, &ws.PageCount)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	return err
-}
-
 func (s *Store) loadEditions(ctx context.Context, workID string) ([]Edition, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, work_id, isbn10, isbn13, asin, format, title, publisher, published_year, page_count, duration_seconds, language
@@ -222,7 +122,7 @@ func (s *Store) GetWork(ctx context.Context, userID, workID string) (*WorkDetail
 	d.HasCover = coverPath != ""
 	d.MetadataOverrides = decodeStringSlice(overridesJSON)
 
-	if err := s.hydrateCatalogSummary(ctx, &d.WorkSummary); err != nil {
+	if err := s.hydrateCatalogBatch(ctx, []string{d.ID}, map[string]*WorkSummary{d.ID: &d.WorkSummary}); err != nil {
 		return nil, err
 	}
 	d.Editions, err = s.loadEditions(ctx, workID)
@@ -305,10 +205,14 @@ func (s *Store) listWorks(ctx context.Context, userID string, f ListFilter) ([]W
 		return nil, 0, err
 	}
 
+	rows.Close()
+
+	summaries := make([]*WorkSummary, len(out))
 	for i := range out {
-		if err := s.hydrateSummary(ctx, userID, &out[i]); err != nil {
-			return nil, 0, fmt.Errorf("hydrate work %s: %w", out[i].ID, err)
-		}
+		summaries[i] = &out[i]
+	}
+	if err := s.hydrateSummaries(ctx, userID, summaries); err != nil {
+		return nil, 0, fmt.Errorf("hydrate works: %w", err)
 	}
 	return out, total, nil
 }
@@ -339,8 +243,9 @@ func listWorksWhere(userID string, f ListFilter) (string, []any) {
 
 	if q := strings.TrimSpace(f.Query); q != "" {
 		if i10, i13, ok := NormalizeISBN(q); ok {
-			where = append(where, `EXISTS (SELECT 1 FROM editions e WHERE e.work_id = w.id AND (e.isbn13 = ? OR e.isbn10 = ?))`)
-			args = append(args, i13, i10)
+			// A 979 ISBN-13 has no ISBN-10; never let '' match identifierless editions.
+			where = append(where, `EXISTS (SELECT 1 FROM editions e WHERE e.work_id = w.id AND (e.isbn13 = ? OR (? != '' AND e.isbn10 = ?)))`)
+			args = append(args, i13, i10, i10)
 		} else {
 			termWhere, termArgs := textSearchClauses(userID, q)
 			where = append(where, termWhere...)
@@ -530,82 +435,4 @@ func (s *Store) ListAuthors(ctx context.Context, userID string) ([]AuthorListIte
 		out = append(out, a)
 	}
 	return out, rows.Err()
-}
-
-func (s *Store) ListSeries(ctx context.Context, userID string) ([]SeriesDetail, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT se.id FROM series se
-		WHERE EXISTS (SELECT 1 FROM work_series ws JOIN works w ON w.id = ws.work_id
-			WHERE ws.series_id = se.id AND `+visibleWork+`)
-		ORDER BY se.name COLLATE NOCASE ASC`, userID, userID, userID)
-	if err != nil {
-		return nil, err
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	rows.Close()
-
-	out := make([]SeriesDetail, 0, len(ids))
-	for _, id := range ids {
-		sd, err := s.GetSeries(ctx, userID, id)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *sd)
-	}
-	return out, nil
-}
-
-func (s *Store) GetSeries(ctx context.Context, userID, seriesID string) (*SeriesDetail, error) {
-	var sd SeriesDetail
-	err := s.db.QueryRowContext(ctx, `SELECT id, name FROM series WHERE id = ?`, seriesID).Scan(&sd.ID, &sd.Name)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+workSummaryColumns+`, ws.position, ws.position_label
-		FROM work_series ws
-		JOIN works w ON w.id = ws.work_id
-		WHERE ws.series_id = ? AND `+visibleWork+`
-		ORDER BY (CASE WHEN ws.position IS NULL THEN 1 ELSE 0 END), ws.position ASC, w.sort_title ASC
-	`, seriesID, userID, userID, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	sd.Entries = make([]SeriesEntry, 0)
-	for rows.Next() {
-		var se SeriesEntry
-		if err := scanWorkSummary(rows, &se.Work, &se.Position, &se.PositionLabel); err != nil {
-			return nil, err
-		}
-		if se.PositionLabel == "" {
-			se.PositionLabel = formatPositionLabel(se.Position)
-		}
-		sd.Entries = append(sd.Entries, se)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(sd.Entries) == 0 {
-		return nil, ErrNotFound
-	}
-	if err := s.summarizeSeries(ctx, userID, &sd); err != nil {
-		return nil, err
-	}
-	return &sd, nil
 }

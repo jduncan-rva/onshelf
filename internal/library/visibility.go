@@ -79,25 +79,19 @@ func (s *Store) householdReadSummaries(ctx context.Context, userID, workID strin
 	return out, rows.Err()
 }
 
-// summarizeSeries derives counts and gap positions from the visibility-filtered
-// entries rather than from the shared series catalog.
-func (s *Store) summarizeSeries(ctx context.Context, userID string, sd *SeriesDetail) error {
-	for i := range sd.Entries {
-		entry := &sd.Entries[i]
-		if err := s.hydrateSummary(ctx, userID, &entry.Work); err != nil {
-			return err
-		}
+// summarizeSeries derives counts and gap positions from the hydrated,
+// visibility-filtered entries rather than from the shared series catalog.
+func summarizeSeries(sd *SeriesDetail) {
+	for _, entry := range sd.Entries {
 		if entry.Work.Owned {
 			sd.OwnedBooks++
 		}
 		if entry.Work.UserStatus == "read" {
 			sd.ReadBooks++
 		}
-
 	}
 	sd.TotalBooks = len(sd.Entries)
 	sd.MissingPositions = missingSeriesPositions(sd.Entries)
-	return nil
 }
 
 const maxGapPosition = 1000
