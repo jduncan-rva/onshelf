@@ -337,7 +337,7 @@ func (p *SSOProvider) Exchange(ctx context.Context, code, pkceVerifier, nonce st
 	if ep.verifier != nil && claims.Subject != idTokenSubject {
 		return SSOIdentity{}, fmt.Errorf("%w: userinfo subject does not match ID token subject", ErrSSOInvalidIdentity)
 	}
-	return claims.identity(p.namespace(), p.cfg.AdminGroup)
+	return claims.identity(p.namespace(), p.cfg.AdminGroup, p.cfg.Policy.TrustAdminRole)
 }
 
 // tokenExchangeError drops the provider's response body from the error.
@@ -395,8 +395,10 @@ func (p *SSOProvider) fetchUserInfo(ctx context.Context, userInfoURL, accessToke
 }
 
 // identity validates the claims OnShelf relies on, independently of whatever
-// checks the provider or ID token verification already performed.
-func (c ssoClaims) identity(namespace, adminGroup string) (SSOIdentity, error) {
+// checks the provider or ID token verification already performed. Groups are
+// parsed and mapped only when trustAdminRole is true; otherwise they are
+// ignored and Role is always "member".
+func (c ssoClaims) identity(namespace, adminGroup string, trustAdminRole bool) (SSOIdentity, error) {
 	reject := func(reason string) (SSOIdentity, error) {
 		return SSOIdentity{}, fmt.Errorf("%w: %s", ErrSSOInvalidIdentity, reason)
 	}
@@ -414,9 +416,12 @@ func (c ssoClaims) identity(namespace, adminGroup string) (SSOIdentity, error) {
 	if name == "" || len(name) > ssoMaxClaimLength {
 		return reject("missing or oversized name claim")
 	}
-	role, err := c.groupRole(adminGroup)
-	if err != nil {
-		return SSOIdentity{}, err
+	role := "member"
+	if trustAdminRole {
+		var err error
+		if role, err = c.groupRole(adminGroup); err != nil {
+			return SSOIdentity{}, err
+		}
 	}
 	return SSOIdentity{Provider: namespace, Subject: c.Subject, Email: email, DisplayName: name, Role: role}, nil
 }

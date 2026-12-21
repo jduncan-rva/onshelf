@@ -653,13 +653,19 @@ func TestSSOCallbackFailuresCreateNoSession(t *testing.T) {
 			m.claims[key] = value
 		}
 	}
+	tooManyGroups := make([]string, 256)
+	for i := range tooManyGroups {
+		tooManyGroups[i] = "g"
+	}
+	tooManyGroups[255] = "admin"
 	cases := []struct {
-		name      string
-		discovery bool
-		mock      func(*mockIDP)
-		query     func(ssoStart) url.Values // nil: normal state + code
-		want      string
-		wantToken bool // token endpoint must have been reached
+		name       string
+		discovery  bool
+		trustAdmin bool
+		mock       func(*mockIDP)
+		query      func(ssoStart) url.Values // nil: normal state + code
+		want       string
+		wantToken  bool // token endpoint must have been reached
 	}{
 		{name: "consent denied", discovery: true, want: "cancelled",
 			query: func(s ssoStart) url.Values {
@@ -699,17 +705,19 @@ func TestSSOCallbackFailuresCreateNoSession(t *testing.T) {
 		{name: "email_verified absent", want: "rejected", wantToken: true, mock: claim("email_verified", nil)},
 		{name: "missing name", want: "rejected", wantToken: true, mock: claim("name", nil)},
 		{name: "blank name", want: "rejected", wantToken: true, mock: claim("name", " ")},
-		{name: "oversized group", want: "rejected", wantToken: true, mock: claim("groups", []string{strings.Repeat("g", 256)})},
-		{name: "string groups", want: "rejected", wantToken: true, mock: claim("groups", mockSecretPayload)},
-		{name: "numeric groups", want: "rejected", wantToken: true, mock: claim("groups", 42)},
-		{name: "mixed groups", want: "rejected", wantToken: true, mock: claim("groups", []any{"admin", 42})},
-		{name: "null group element", want: "rejected", wantToken: true, mock: claim("groups", []any{"admin", nil})},
+		{name: "trusted oversized group", trustAdmin: true, want: "rejected", wantToken: true, mock: claim("groups", []string{strings.Repeat("g", 256)})},
+		{name: "trusted too many groups", trustAdmin: true, want: "rejected", wantToken: true, mock: claim("groups", tooManyGroups)},
+		{name: "trusted string groups", trustAdmin: true, want: "rejected", wantToken: true, mock: claim("groups", mockSecretPayload)},
+		{name: "trusted numeric groups", trustAdmin: true, want: "rejected", wantToken: true, mock: claim("groups", 42)},
+		{name: "trusted object groups", trustAdmin: true, want: "rejected", wantToken: true, mock: claim("groups", map[string]any{"admin": true})},
+		{name: "trusted mixed groups", trustAdmin: true, want: "rejected", wantToken: true, mock: claim("groups", []any{"admin", 42})},
+		{name: "trusted null group element", trustAdmin: true, want: "rejected", wantToken: true, mock: claim("groups", []any{"admin", nil})},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			// Permissive policy: every rejection below is due to the callback itself.
-			e := newSSOEnv(t, tc.discovery, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true})
+			e := newSSOEnv(t, tc.discovery, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true, TrustAdminRole: tc.trustAdmin})
 			e.setupAdmin()
 			if tc.mock != nil {
 				e.idp.set(tc.mock)
@@ -725,6 +733,43 @@ func TestSSOCallbackFailuresCreateNoSession(t *testing.T) {
 			}
 			if e.count("users") != 1 || e.count("sso_identities") != 0 {
 				t.Fatalf("users=%d identities=%d", e.count("users"), e.count("sso_identities"))
+			}
+		})
+	}
+}
+
+func TestSSOUntrustedMalformedGroupsAllowSignIn(t *testing.T) {
+	t.Parallel()
+	tooManyGroups := make([]string, 256)
+	for i := range tooManyGroups {
+		tooManyGroups[i] = "g"
+	}
+	tooManyGroups[255] = "admin"
+	cases := []struct {
+		name      string
+		discovery bool
+		groups    any
+	}{
+		{name: "oversized group", discovery: true, groups: []string{"admin", strings.Repeat("g", 256)}},
+		{name: "too many groups", discovery: false, groups: tooManyGroups},
+		{name: "string groups", discovery: true, groups: "admin"},
+		{name: "numeric groups", discovery: false, groups: 42},
+		{name: "object groups", discovery: true, groups: map[string]any{"admin": true}},
+		{name: "mixed groups", discovery: false, groups: []any{"admin", 42}},
+		{name: "null group element", discovery: true, groups: []any{"admin", nil}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newSSOEnv(t, tc.discovery, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true})
+			e.setupAdmin()
+			e.idp.set(func(m *mockIDP) { m.claims["groups"] = tc.groups })
+			u := e.signedInUser(e.signIn())
+			if u.Email != "reader@example.test" || u.Role != "member" {
+				t.Fatalf("untrusted %s produced %+v, want member reader@example.test", tc.name, u)
+			}
+			if e.count("users") != 2 || e.count("sso_identities") != 1 {
+				t.Fatalf("users=%d identities=%d, want 2 and 1", e.count("users"), e.count("sso_identities"))
 			}
 		})
 	}
