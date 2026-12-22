@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 )
@@ -209,4 +210,205 @@ func TestListWorksDateAdded(t *testing.T) {
 			t.Fatalf("user %s query %q: %v want %v", tc.user, tc.query, got, tc.want)
 		}
 	}
+}
+
+func TestListWorksComposableAxesAndStats(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, alice, bob := audiobookFixture(t)
+
+	create := func(userID, title, status string, owned bool, format string, genres, tags []string) string {
+		t.Helper()
+		w, err := s.CreateWork(ctx, userID, CreateWorkInput{
+			Title: title, Owned: owned, Format: format, Tags: tags,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(genres) > 0 {
+			if _, err := s.UpdateWork(ctx, userID, w.ID, UpdateWorkInput{Genres: &genres}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if status == "" {
+			if _, err := s.db.ExecContext(ctx, `DELETE FROM user_books WHERE user_id = ? AND work_id = ?`, userID, w.ID); err != nil {
+				t.Fatal(err)
+			}
+			return w.ID
+		}
+		if _, err := s.UpsertUserState(ctx, userID, w.ID, UserStateInput{Status: &status}); err != nil {
+			t.Fatal(err)
+		}
+		return w.ID
+	}
+
+	// Owned works for Alice across reading states and formats.
+	create(bob, "Owned MissingRow", "read", true, "paperback", []string{"Sci-Fi"}, nil) // Alice has no user_books row (unread)
+	create(alice, "Owned None", "none", true, "hardcover", nil, nil)
+	ownedTBR := create(alice, "Owned TBR", "tbr", true, "paperback", []string{"Sci-Fi"}, []string{"Focus"})
+	create(alice, "Owned Reading", "reading", true, "audiobook", []string{"Sci-Fi"}, nil)
+	create(alice, "Owned Read", "read", true, "paperback", nil, []string{"Focus"})
+	create(alice, "Owned DNF", "dnf", true, "ebook", nil, nil)
+
+	// Unowned works for Alice across reading states.
+	create(alice, "Unowned None", "none", false, "", nil, nil)
+	wish := create(alice, "Unowned TBR", "tbr", false, "", []string{"Sci-Fi"}, []string{"Focus"})
+	create(alice, "Unowned Reading", "reading", false, "", nil, nil)
+	create(alice, "Unowned Read", "read", false, "", nil, []string{"Focus"})
+	create(alice, "Unowned DNF", "dnf", false, "", nil, nil)
+
+	pos1, pos2 := 1, 2
+	// Invisible unowned work belonging only to Bob must never leak under ownership=not_owned.
+	bobSecret := create(bob, "Bob Secret Wish", "tbr", false, "", []string{"Sci-Fi"}, nil)
+	if err := s.AddToUpNext(ctx, bob, bobSecret, &pos1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Alice's Up Next queue: Wishlist book at position 1, Owned TBR at position 2.
+	if err := s.AddToUpNext(ctx, alice, wish, &pos1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddToUpNext(ctx, alice, ownedTBR, &pos2); err != nil {
+		t.Fatal(err)
+	}
+
+	titles := func(f ListFilter) ([]string, int) {
+		t.Helper()
+		rows, total, err := s.ListWorks(ctx, alice, f)
+		if err != nil {
+			t.Fatalf("ListWorks(%+v): %v", f, err)
+		}
+		out := make([]string, len(rows))
+		for i, w := range rows {
+			out[i] = w.Title
+		}
+		return out, total
+	}
+
+	// Cross-axis combinations (title sorted for determinism unless testing queue order).
+	for _, tc := range []struct {
+		name string
+		f    ListFilter
+		want []string
+	}{
+		{"owned_all", ListFilter{Ownership: "owned", Sort: "title"}, []string{"Owned DNF", "Owned MissingRow", "Owned None", "Owned Read", "Owned Reading", "Owned TBR"}},
+		{"not_owned_all", ListFilter{Ownership: "not_owned", Sort: "title"}, []string{"Unowned DNF", "Unowned None", "Unowned Read", "Unowned Reading", "Unowned TBR"}},
+		{"all_unread", ListFilter{ReadingState: "unread", Sort: "title"}, []string{"Owned MissingRow", "Owned None", "Owned TBR", "Unowned None", "Unowned TBR"}},
+		{"owned_unread", ListFilter{Ownership: "owned", ReadingState: "unread", Sort: "title"}, []string{"Owned MissingRow", "Owned None", "Owned TBR"}},
+		{"not_owned_unread", ListFilter{Ownership: "not_owned", ReadingState: "unread", Sort: "title"}, []string{"Unowned None", "Unowned TBR"}},
+		{"owned_tbr", ListFilter{Ownership: "owned", ReadingState: "tbr", Sort: "title"}, []string{"Owned TBR"}},
+		{"wishlist", ListFilter{Ownership: "not_owned", ReadingState: "tbr", Sort: "title"}, []string{"Unowned TBR"}},
+		{"all_tbr", ListFilter{ReadingState: "tbr", Sort: "title"}, []string{"Owned TBR", "Unowned TBR"}},
+		{"owned_reading", ListFilter{Ownership: "owned", ReadingState: "reading", Sort: "title"}, []string{"Owned Reading"}},
+		{"not_owned_reading", ListFilter{Ownership: "not_owned", ReadingState: "reading", Sort: "title"}, []string{"Unowned Reading"}},
+		{"owned_read", ListFilter{Ownership: "owned", ReadingState: "read", Sort: "title"}, []string{"Owned Read"}},
+		{"not_owned_read", ListFilter{Ownership: "not_owned", ReadingState: "read", Sort: "title"}, []string{"Unowned Read"}},
+		{"owned_dnf", ListFilter{Ownership: "owned", ReadingState: "dnf", Sort: "title"}, []string{"Owned DNF"}},
+		{"not_owned_dnf", ListFilter{Ownership: "not_owned", ReadingState: "dnf", Sort: "title"}, []string{"Unowned DNF"}},
+		{"up_next_queue_order", ListFilter{ReadingState: "up_next"}, []string{"Unowned TBR", "Owned TBR"}},
+		{"owned_up_next_queue_order", ListFilter{Ownership: "owned", ReadingState: "up_next"}, []string{"Owned TBR"}},
+		{"not_owned_up_next_queue_order", ListFilter{Ownership: "not_owned", ReadingState: "up_next"}, []string{"Unowned TBR"}},
+		{"up_next_explicit_sort_wins", ListFilter{ReadingState: "up_next", Sort: "title"}, []string{"Owned TBR", "Unowned TBR"}},
+		{"up_next_query_keeps_queue_order", ListFilter{ReadingState: "up_next", Query: "TBR"}, []string{"Unowned TBR", "Owned TBR"}},
+		{"owned_physical", ListFilter{Ownership: "owned", Format: "physical", Sort: "title"}, []string{"Owned MissingRow", "Owned None", "Owned Read", "Owned TBR"}},
+		{"owned_audiobook", ListFilter{Ownership: "owned", Format: "audiobook", Sort: "title"}, []string{"Owned Reading"}},
+		{"not_owned_physical_empty", ListFilter{Ownership: "not_owned", Format: "physical", Sort: "title"}, []string{}},
+		{"not_owned_audiobook_empty", ListFilter{Ownership: "not_owned", Format: "audiobook", Sort: "title"}, []string{}},
+		{"filter_all_with_axes", ListFilter{Filter: "all", Ownership: "owned", ReadingState: "read", Sort: "title"}, []string{"Owned Read"}},
+		{"axes_with_explicit_all_legacy", ListFilter{Filter: "owned_unread", Ownership: "all", ReadingState: "all", Sort: "title"}, []string{"Owned MissingRow", "Owned None", "Owned TBR"}},
+		{"compose_genre_tag_query", ListFilter{Ownership: "not_owned", ReadingState: "tbr", Genre: "sci-fi", Tag: "focus", Query: "unowned"}, []string{"Unowned TBR"}},
+		{"typo_respects_axes", ListFilter{Ownership: "not_owned", ReadingState: "read", Query: "unownd"}, []string{"Unowned Read"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, total := titles(tc.f)
+			if total != len(tc.want) || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %v total=%d; want %v total=%d", got, total, tc.want, len(tc.want))
+			}
+		})
+	}
+
+	// Legacy filter aliases must match their exact normalized axis pairs.
+	for _, tc := range []struct {
+		legacy string
+		axes   ListFilter
+	}{
+		{"all", ListFilter{Ownership: "all", ReadingState: "all"}},
+		{"owned", ListFilter{Ownership: "owned", ReadingState: "all"}},
+		{"owned_unread", ListFilter{Ownership: "owned", ReadingState: "unread"}},
+		{"unowned_tbr", ListFilter{Ownership: "not_owned", ReadingState: "tbr"}},
+		{"tbr", ListFilter{Ownership: "all", ReadingState: "tbr"}},
+		{"reading", ListFilter{Ownership: "all", ReadingState: "reading"}},
+		{"read", ListFilter{Ownership: "all", ReadingState: "read"}},
+		{"dnf", ListFilter{Ownership: "all", ReadingState: "dnf"}},
+		{"up_next", ListFilter{Ownership: "all", ReadingState: "up_next"}},
+	} {
+		gotLegacy, totalLegacy := titles(ListFilter{Filter: tc.legacy})
+		gotAxes, totalAxes := titles(tc.axes)
+		if totalLegacy != totalAxes || !reflect.DeepEqual(gotLegacy, gotAxes) {
+			t.Fatalf("legacy %q = (%v, %d); axes %+v = (%v, %d)", tc.legacy, gotLegacy, totalLegacy, tc.axes, gotAxes, totalAxes)
+		}
+	}
+
+	// Pagination total counts full filtered result.
+	page, total, err := s.ListWorks(ctx, alice, ListFilter{Ownership: "owned", ReadingState: "unread", Sort: "title", Limit: 1, Offset: 1})
+	if err != nil || total != 3 || len(page) != 1 || page[0].Title != "Owned None" {
+		t.Fatalf("paginated owned+unread: page=%+v total=%d err=%v", page, total, err)
+	}
+
+	// Invalid values and disallowed legacy+axis combinations fail explicitly.
+	for _, bad := range []ListFilter{
+		{Ownership: "borrowed"},
+		{Ownership: "   "},
+		{ReadingState: "someday"},
+		{ReadingState: "   "},
+		{Filter: "everything"},
+		{Filter: "   "},
+		{Filter: "owned_unread", Ownership: "owned"},
+		{Filter: "owned_unread", ReadingState: "unread"},
+		{Filter: "tbr", Ownership: "not_owned"},
+		{Filter: "owned", ReadingState: "read"},
+		{Filter: "up_next", Ownership: "owned"},
+	} {
+		if rows, total, err := s.ListWorks(ctx, alice, bad); !errors.Is(err, ErrInvalidInput) || rows != nil || total != 0 {
+			t.Fatalf("ListWorks(%+v) = (%v, %d, %v); want ErrInvalidInput", bad, rows, total, err)
+		}
+	}
+
+	// Stats snapshots match exact axis totals across years.
+	assertStatsParity := func(year string) {
+		t.Helper()
+		stats, err := s.Stats(ctx, alice, year)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, ownedTot := titles(ListFilter{Ownership: "owned"})
+		_, tbrTot := titles(ListFilter{ReadingState: "tbr"})
+		_, wishTot := titles(ListFilter{Ownership: "not_owned", ReadingState: "tbr"})
+		_, ownedUnreadTot := titles(ListFilter{Ownership: "owned", ReadingState: "unread"})
+		if stats.Summary.OwnedWorks != ownedTot || stats.Summary.TBRCount != tbrTot || stats.Summary.UnownedTBR != wishTot || stats.Summary.OwnedUnread != ownedUnreadTot {
+			t.Fatalf("year %s stats (%d,%d,%d,%d) != filter totals (%d,%d,%d,%d)",
+				year,
+				stats.Summary.OwnedWorks, stats.Summary.TBRCount, stats.Summary.UnownedTBR, stats.Summary.OwnedUnread,
+				ownedTot, tbrTot, wishTot, ownedUnreadTot)
+		}
+	}
+	assertStatsParity("2026")
+	assertStatsParity("2019")
+
+	// Acquiring a copy removes a work from Wishlist without changing its TBR status.
+	if _, err := s.AddCopy(ctx, alice, wish, CopyInput{Format: "hardcover", Quantity: 1}); err != nil {
+		t.Fatal(err)
+	}
+	ub, err := s.loadUserBook(ctx, alice, wish)
+	if err != nil || ub.Status != "tbr" {
+		t.Fatalf("wish status after copy = %q err=%v; want tbr", ub.Status, err)
+	}
+	if got, total := titles(ListFilter{Ownership: "not_owned", ReadingState: "tbr"}); total != 0 || len(got) != 0 {
+		t.Fatalf("wishlist after copy = %v total=%d; want empty", got, total)
+	}
+	if got, total := titles(ListFilter{Ownership: "owned", ReadingState: "tbr", Sort: "title"}); total != 2 || !reflect.DeepEqual(got, []string{"Owned TBR", "Unowned TBR"}) {
+		t.Fatalf("owned+tbr after copy = %v total=%d", got, total)
+	}
+	assertStatsParity("2026")
+	assertStatsParity("2019")
 }

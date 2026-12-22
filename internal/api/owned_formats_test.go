@@ -409,8 +409,21 @@ func TestOwnedFormatsOpenAPISpecParity(t *testing.T) {
 		t.Fatalf("CopyInput must forbid unknown fields and omit audiobookshelf_url property:\n%s", copyInput)
 	}
 	worksPath := yamlBlock(t, spec, "/works", 2)
-	if !strings.Contains(worksPath, "name: format") || !strings.Contains(worksPath, "enum: [all, physical, audiobook]") || !strings.Contains(worksPath, `"400":`) {
-		t.Fatalf("/works missing format filter enum or 400 response:\n%s", worksPath)
+	for _, want := range []string{
+		"name: ownership", "enum: [all, owned, not_owned]",
+		"name: reading_state", "enum: [all, unread, tbr, up_next, reading, read, dnf]",
+		"name: format", "enum: [all, physical, audiobook]",
+		`"400":`,
+	} {
+		if !strings.Contains(worksPath, want) {
+			t.Fatalf("/works missing %q:\n%s", want, worksPath)
+		}
+	}
+	statsPath := yamlBlock(t, spec, "/stats", 2)
+	for _, want := range []string{"owned_works:", "tbr_count:", "owned_unread:", "unowned_tbr:"} {
+		if !strings.Contains(statsPath, want) {
+			t.Fatalf("/stats missing %q:\n%s", want, statsPath)
+		}
 	}
 	for _, p := range []string{"/works/{id}/copies", "/copies/{id}"} {
 		blk := yamlBlock(t, spec, p, 2)
@@ -434,14 +447,16 @@ func TestOwnedFormatsOpenAPISpecParity(t *testing.T) {
 	if r.Error != nil || json.Unmarshal(r.Result, &list) != nil {
 		t.Fatalf("tools/list: %+v", r.Error)
 	}
-	foundFormat := false
+	foundFormat, foundOwnership, foundReadingState := false, false, false
 	for _, tl := range list.Tools {
 		if tl.Name == "search_library" {
 			foundFormat = slices.Equal(tl.InputSchema.Properties["format"].Enum, []string{"all", "physical", "audiobook"})
+			foundOwnership = slices.Equal(tl.InputSchema.Properties["ownership"].Enum, []string{"all", "owned", "not_owned"})
+			foundReadingState = slices.Equal(tl.InputSchema.Properties["reading_state"].Enum, []string{"all", "unread", "tbr", "up_next", "reading", "read", "dnf"})
 		}
 	}
-	if !foundFormat {
-		t.Fatal("MCP search_library format enum does not match OpenAPI [all, physical, audiobook]")
+	if !foundFormat || !foundOwnership || !foundReadingState {
+		t.Fatalf("MCP search_library enums mismatch: format=%v ownership=%v reading_state=%v", foundFormat, foundOwnership, foundReadingState)
 	}
 
 	// Verify live runtime payload keys for /works, /works/{id}, /check, and /offline-snapshot.

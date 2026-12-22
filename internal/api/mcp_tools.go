@@ -18,16 +18,18 @@ type checkBookArgs struct {
 }
 
 type searchLibraryArgs struct {
-	Q        string `json:"q,omitempty" jsonschema:"full-text title/author/series/tag query or an exact ISBN"`
-	Filter   string `json:"filter,omitempty" jsonschema:"restrict by household ownership or your reading status"`
-	Format   string `json:"format,omitempty" jsonschema:"restrict by household copy format: all, physical (hardcover or paperback), or audiobook (default all)"`
-	AuthorID string `json:"author_id,omitempty" jsonschema:"only works by this author ID"`
-	SeriesID string `json:"series_id,omitempty" jsonschema:"only works in this series ID"`
-	Tag      string `json:"tag,omitempty" jsonschema:"only works carrying this tag of yours"`
-	Genre    string `json:"genre,omitempty" jsonschema:"only works carrying this catalog genre (shared across the household)"`
-	Sort     string `json:"sort,omitempty" jsonschema:"result order; added sorts your date added newest first, unknown dates last, then sort title and ID; omitted means queue order for the up_next filter, relevance for a text query, else updated"`
-	Limit    int    `json:"limit,omitempty" jsonschema:"page size (default 200, max 500)"`
-	Offset   int    `json:"offset,omitempty" jsonschema:"number of results to skip"`
+	Q            string `json:"q,omitempty" jsonschema:"full-text title/author/series/tag query or an exact ISBN"`
+	Ownership    string `json:"ownership,omitempty" jsonschema:"restrict by household ownership: all, owned, or not_owned (default all)"`
+	ReadingState string `json:"reading_state,omitempty" jsonschema:"restrict by your reading state: all, unread (none/missing or tbr), tbr, up_next (your queue), reading, read, or dnf (default all)"`
+	Filter       string `json:"filter,omitempty" jsonschema:"legacy filter alias; non-default values cannot be combined with non-default ownership or reading_state"`
+	Format       string `json:"format,omitempty" jsonschema:"restrict by household copy format: all, physical (hardcover or paperback), or audiobook (default all); intersects ownership"`
+	AuthorID     string `json:"author_id,omitempty" jsonschema:"only works by this author ID"`
+	SeriesID     string `json:"series_id,omitempty" jsonschema:"only works in this series ID"`
+	Tag          string `json:"tag,omitempty" jsonschema:"only works carrying this tag of yours"`
+	Genre        string `json:"genre,omitempty" jsonschema:"only works carrying this catalog genre (shared across the household)"`
+	Sort         string `json:"sort,omitempty" jsonschema:"result order; added sorts your date added newest first, unknown dates last, then sort title and ID; omitted means queue order for reading_state/filter up_next, relevance for a text query, else updated"`
+	Limit        int    `json:"limit,omitempty" jsonschema:"page size (default 200, max 500)"`
+	Offset       int    `json:"offset,omitempty" jsonschema:"number of results to skip"`
 }
 
 type workIDArgs struct {
@@ -72,11 +74,13 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	}, s.mcpCheckBook)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "search_library",
-		Description: "Search household-owned works and works you personally track with optional filters (including unowned_tbr, your tbr works with no household copy, matching Stats unowned_tbr; and owned copy format: all, physical, or audiobook) and pagination. Text queries rank by relevance (with a conservative typo fallback) unless sort is given. Returns {works, total} with owned_formats and optional read-only audiobookshelf_url; links do not grant Audiobookshelf access, and status and rating fields are yours only.",
+		Description: "Search household-owned works and works you personally track with independent ownership (all, owned, not_owned) and reading_state (all, unread, tbr, up_next, reading, read, dnf) filters; Wishlist is ownership=not_owned with reading_state=tbr (matching Stats summary.unowned_tbr) and Owned & Unread is ownership=owned with reading_state=unread (matching summary.owned_unread). Legacy filter values remain supported as aliases, but non-default filter values cannot be combined with non-default ownership or reading_state. Owned copy format (all, physical, or audiobook) intersects ownership. Text queries rank by relevance (with a conservative typo fallback) unless sort is given; omitted sort with reading_state/filter up_next keeps queue order. Returns {works, total} with owned_formats and optional read-only audiobookshelf_url; links do not grant Audiobookshelf access, and status and rating fields are yours only.",
 		InputSchema: mcpSchema[searchLibraryArgs](map[string][]any{
-			"filter": {"all", "owned", "owned_unread", "unowned_tbr", "tbr", "reading", "read", "dnf", "up_next"},
-			"format": {"all", "physical", "audiobook"},
-			"sort":   {"updated", "title", "year", "author", "rating", "finished", "added", "up_next"},
+			"ownership":     {"all", "owned", "not_owned"},
+			"reading_state": {"all", "unread", "tbr", "up_next", "reading", "read", "dnf"},
+			"filter":        {"all", "owned", "owned_unread", "unowned_tbr", "tbr", "reading", "read", "dnf", "up_next"},
+			"format":        {"all", "physical", "audiobook"},
+			"sort":          {"updated", "title", "year", "author", "rating", "finished", "added", "up_next"},
 		}),
 	}, s.mcpSearchLibrary)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -166,8 +170,8 @@ func (s *Server) mcpSearchLibrary(ctx context.Context, _ *mcp.CallToolRequest, i
 		return nil, nil, errors.New("search_library: limit and offset must be non-negative")
 	}
 	works, total, err := s.cfg.Library.ListWorks(ctx, uid, library.ListFilter{
-		Query: in.Q, Filter: in.Filter, Format: in.Format, AuthorID: in.AuthorID, SeriesID: in.SeriesID,
-		Tag: in.Tag, Genre: in.Genre, Sort: in.Sort, Limit: in.Limit, Offset: in.Offset,
+		Query: in.Q, Filter: in.Filter, Ownership: in.Ownership, ReadingState: in.ReadingState, Format: in.Format,
+		AuthorID: in.AuthorID, SeriesID: in.SeriesID, Tag: in.Tag, Genre: in.Genre, Sort: in.Sort, Limit: in.Limit, Offset: in.Offset,
 	})
 	if err != nil {
 		return nil, nil, toolErr("search_library", err)
