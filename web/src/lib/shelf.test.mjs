@@ -5,19 +5,25 @@ import {
   SEARCH_DEBOUNCE_MS,
   SHELF_PAGE_SIZE,
   applyShelfFilterPatch,
+  buildImpressionSelectorState,
+  buildImpressionSelectorsState,
   buildShelfFilterState,
   buildTagSelectorState,
   buildWorksUrl,
   createDebouncer,
   defaultSortLabel,
   describeShelfFilters,
+  emptyImpressionFacets,
   fetchAllWorksPages,
+  formatImpressionLabel,
   formatShelfCount,
   hasActiveShelfFilters,
   hasMoreWorks,
+  loadImpressionFacets,
   loadPersonalTags,
   mergeWorksPage,
   normalizeTagKey,
+  parseImpressionFacetsResponse,
   parseTagsResponse,
   resolveAuthorName,
   shelfOwnershipLabel,
@@ -103,7 +109,23 @@ test('buildWorksUrl encodes two-axis filters, format scoping, tag, author_id, ge
 });
 
 test('applyShelfFilterPatch scopes format to Owned without stranded filters', () => {
-  const ownedPhysical = { q: '', ownership: 'owned', reading_state: 'read', format: 'physical', sort: '', genre: '', author: '', tag: '', series: '' };
+  const ownedPhysical = {
+    q: '',
+    ownership: 'owned',
+    reading_state: 'read',
+    format: 'physical',
+    sort: '',
+    genre: '',
+    author: '',
+    tag: '',
+    series: '',
+    mood: 'dark',
+    pace: 'slow',
+    worked: '',
+    dragged: '',
+    dnf_reason: '',
+    keep: ''
+  };
 
   // Switching Ownership to 'not_owned' or 'all' clears format.
   assert.deepEqual(applyShelfFilterPatch(ownedPhysical, { ownership: 'not_owned' }), {
@@ -234,7 +256,13 @@ test('buildShelfFilterState tracks secondary counts, chips, axes, Series, Format
     genre: '',
     author: '',
     tag: '',
-    series: ''
+    series: '',
+    mood: '',
+    pace: '',
+    worked: '',
+    dragged: '',
+    dnf_reason: '',
+    keep: ''
   });
 
   // Axis-only: counted in activeCount, not in secondaryActiveCount, no chip row needed.
@@ -446,7 +474,13 @@ test('snapshotShelfFilters freezes committed filters and forces up_next sort', (
     genre: 'Sci-Fi',
     authorId: 'a1',
     seriesId: 's1',
-    tag: 'to-sell'
+    tag: 'to-sell',
+    mood: '',
+    pace: '',
+    worked: '',
+    dragged: '',
+    dnf_reason: '',
+    keep: ''
   });
   assert.equal(Object.isFrozen(snap), true);
   assert.equal(snapshotShelfFilters({ format: 'ebook' }).format, 'all');
@@ -952,4 +986,204 @@ test('buildWorksUrl encodes special-character tags alongside other filters and U
   assert.equal(parsed.searchParams.get('author_id'), 'auth_1');
   assert.equal(parsed.searchParams.get('series_id'), 'ser_2');
   assert.equal(parsed.searchParams.get('q'), 'dune');
+});
+
+test('impression filters compose in buildWorksUrl, active counts, chips, removal, hasActiveShelfFilters, and describeShelfFilters', () => {
+  const impressionParams = {
+    mood: 'tense',
+    pace: 'slow',
+    worked: 'atmosphere',
+    dragged: 'pacing',
+    dnf_reason: 'wrong_time',
+    keep: 'one_and_done'
+  };
+
+  for (const [key, value] of Object.entries(impressionParams)) {
+    assert.equal(hasActiveShelfFilters({ [key]: value }), true);
+    const singleUrl = new URL(buildWorksUrl({ [key]: value }), 'https://onshelf.local');
+    assert.equal(singleUrl.searchParams.get(key), value);
+
+    const singleState = buildShelfFilterState({ [key]: value });
+    assert.equal(singleState.secondaryActiveCount, 1);
+    assert.equal(singleState.activeCount, 1);
+    assert.equal(singleState.chips.length, 1);
+    assert.equal(singleState.chips[0].key, key);
+    assert.deepEqual(singleState.chips[0].clearPatch, { [key]: '' });
+  }
+
+  // Invalid impression values are omitted from URLs, counts, and chips.
+  const badUrl = new URL(buildWorksUrl({ mood: 'bogus', pace: 'warp', keep: 'nope' }), 'https://onshelf.local');
+  assert.equal(badUrl.searchParams.has('mood'), false);
+  assert.equal(badUrl.searchParams.has('pace'), false);
+  assert.equal(badUrl.searchParams.has('keep'), false);
+  assert.equal(hasActiveShelfFilters({ mood: 'bogus' }), false);
+
+  // Full composition with every existing Shelf filter and sort.
+  const fullUrl = new URL(
+    buildWorksUrl({
+      q: 'dune',
+      ownership: 'owned',
+      reading_state: 'dnf',
+      format: 'physical',
+      sort: 'rating',
+      genre: 'Science Fiction',
+      authorId: 'auth_1',
+      seriesId: 'ser_2',
+      tag: 'favorites',
+      ...impressionParams
+    }),
+    'https://onshelf.local'
+  );
+  assert.equal(fullUrl.searchParams.get('q'), 'dune');
+  assert.equal(fullUrl.searchParams.get('ownership'), 'owned');
+  assert.equal(fullUrl.searchParams.get('reading_state'), 'dnf');
+  assert.equal(fullUrl.searchParams.get('format'), 'physical');
+  assert.equal(fullUrl.searchParams.get('sort'), 'rating');
+  assert.equal(fullUrl.searchParams.get('genre'), 'Science Fiction');
+  assert.equal(fullUrl.searchParams.get('author_id'), 'auth_1');
+  assert.equal(fullUrl.searchParams.get('series_id'), 'ser_2');
+  assert.equal(fullUrl.searchParams.get('tag'), 'favorites');
+  for (const [key, value] of Object.entries(impressionParams)) {
+    assert.equal(fullUrl.searchParams.get(key), value);
+  }
+
+  // Chip metadata, active counts, unavailable marking, and description.
+  const fullState = buildShelfFilterState({
+    ownership: 'owned',
+    reading_state: 'dnf',
+    format: 'audiobook',
+    sort: 'title',
+    ...impressionParams,
+    impressionUnavailable: { dnf_reason: true }
+  });
+  assert.equal(fullState.secondaryActiveCount, 8); // format + sort + 6 impressions
+  assert.equal(fullState.activeCount, 10); // 2 axes + 8 secondary
+  assert.equal(fullState.showClearAll, true);
+  assert.deepEqual(
+    fullState.chips.filter((c) => c.key in impressionParams).map((c) => [c.key, c.label, c.value, c.unavailable, c.clearPatch]),
+    [
+      ['mood', 'Mood', 'Tense', false, { mood: '' }],
+      ['pace', 'Pace', 'Slow', false, { pace: '' }],
+      ['worked', 'Worked', 'Atmosphere', false, { worked: '' }],
+      ['dragged', 'Dragged', 'Pacing', false, { dragged: '' }],
+      ['dnf_reason', 'DNF reason', 'Wrong time', true, { dnf_reason: '' }],
+      ['keep', 'Keep', 'One and done', false, { keep: '' }]
+    ]
+  );
+  assert.equal(
+    fullState.chips.find((c) => c.key === 'dnf_reason').ariaLabel,
+    'Clear unavailable dnf reason filter Wrong time'
+  );
+  assert.equal(formatImpressionLabel('one_and_done'), 'One and done');
+  assert.equal(
+    describeShelfFilters({ ownership: 'owned', reading_state: 'dnf', dnf_reason: 'wrong_time', keep: 'unhaul' }),
+    'Owned · DNF · DNF reason: Wrong time · Keep: Unhaul'
+  );
+
+  // Removing one impression filter via applyShelfFilterPatch preserves all other filters.
+  const removed = applyShelfFilterPatch(
+    { ownership: 'owned', reading_state: 'dnf', format: 'physical', tag: 'fav', ...impressionParams },
+    { worked: '' }
+  );
+  assert.equal(removed.worked, '');
+  assert.equal(removed.mood, 'tense');
+  assert.equal(removed.keep, 'one_and_done');
+  assert.equal(removed.format, 'physical');
+  assert.equal(removed.tag, 'fav');
+});
+
+test('parseImpressionFacetsResponse validates every dimension and rejects malformed payloads loudly', () => {
+  const valid = {
+    mood: [{ label: 'dark', count: 4 }],
+    pace: [{ label: 'slow', count: 2.8 }],
+    worked: [{ label: 'writing', count: 3 }],
+    dragged: [],
+    dnf_reason: [{ label: 'wrong_time', count: 1 }],
+    keep: [{ label: 'reread', count: 5 }]
+  };
+  const parsed = parseImpressionFacetsResponse(valid);
+  assert.deepEqual(parsed.pace, [{ label: 'slow', count: 2 }]);
+  assert.deepEqual(parsed.dragged, []);
+
+  for (const bad of [
+    null,
+    {},
+    { ...valid, mood: null },
+    { ...valid, keep: 'reread' },
+    { ...valid, dnf_reason: [{ label: '', count: 1 }] },
+    { ...valid, worked: [{ label: 'writing', count: -1 }] },
+    { ...valid, pace: [{ label: 'slow', count: '2' }] }
+  ]) {
+    assert.throws(() => parseImpressionFacetsResponse(bad), /invalid impression facets response/i);
+  }
+});
+
+test('buildImpressionSelectorState and loadImpressionFacets cover loading, empty, ready, error, unavailable, retry, and cancel', async () => {
+  const moodField = { key: 'mood', label: 'Mood', allText: 'All moods', emptyText: 'No moods recorded yet' };
+  const sampleFacets = {
+    mood: [{ label: 'dark', count: 4 }],
+    pace: [],
+    worked: [],
+    dragged: [],
+    dnf_reason: [],
+    keep: []
+  };
+
+  const loadingView = buildImpressionSelectorState(moodField, { loading: true, activeValue: 'dark' });
+  assert.equal(loadingView.status, 'loading');
+  assert.deepEqual(loadingView.options, []);
+  assert.equal(loadingView.unavailableOption.reason, 'loading');
+
+  const readyView = buildImpressionSelectorsState({
+    facets: sampleFacets,
+    filters: { mood: 'dark', dnf_reason: 'wrong_time' },
+    loaded: true
+  });
+  assert.equal(readyView.status, 'ready');
+  assert.equal(readyView.hasAny, true);
+  assert.equal(readyView.unavailable.mood, false);
+  assert.equal(readyView.unavailable.dnf_reason, true);
+  assert.deepEqual(readyView.selectors.find((s) => s.key === 'mood').options, [
+    { value: 'dark', label: 'Dark', count: 4, text: 'Dark (4)' }
+  ]);
+  assert.equal(readyView.selectors.find((s) => s.key === 'dnf_reason').status, 'empty');
+
+  const emptyAll = buildImpressionSelectorsState({ facets: emptyImpressionFacets(), loaded: true });
+  assert.equal(emptyAll.status, 'empty');
+  assert.equal(emptyAll.hasAny, false);
+
+  // Error clears prior options in loader and marks active filter unverified.
+  const latest = createLatestRequest();
+  let state = { facets: emptyImpressionFacets(), loading: true, loaded: false, error: '' };
+
+  await loadImpressionFacets(latest, async () => sampleFacets, (next) => { state = next; });
+  assert.equal(state.facets.mood.length, 1);
+
+  const failing = deferred();
+  const pFail = loadImpressionFacets(latest, () => failing.promise, (next) => { state = next; });
+  assert.deepEqual(state.facets, emptyImpressionFacets());
+  failing.reject(new Error('HTTP 500'));
+  await pFail;
+  const erroredView = buildImpressionSelectorsState({ ...state, filters: { mood: 'dark' } });
+  assert.equal(erroredView.status, 'error');
+  assert.equal(erroredView.error, 'HTTP 500');
+  assert.deepEqual(erroredView.selectors.find((s) => s.key === 'mood').options, []);
+  assert.equal(erroredView.selectors.find((s) => s.key === 'mood').unavailableOption.reason, 'error');
+
+  // Cancel prevents late response from leaking stale options.
+  let aborted = false;
+  const late = deferred();
+  const pLate = loadImpressionFacets(
+    latest,
+    (signal) => {
+      signal.addEventListener('abort', () => { aborted = true; });
+      return late.promise;
+    },
+    (next) => { state = next; }
+  );
+  latest.cancel();
+  assert.equal(aborted, true);
+  late.resolve(sampleFacets);
+  await pLate;
+  assert.deepEqual(state.facets, emptyImpressionFacets());
 });

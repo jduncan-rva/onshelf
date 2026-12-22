@@ -339,6 +339,26 @@ components:
           type: string
           description: Redacted failure reason (never the API key or upstream bodies); empty unless failed or skipped.
         updated_at: { type: integer, format: int64 }
+    ImpressionLabelCount:
+      type: object
+      required: [label, count]
+      properties:
+        label: { type: string }
+        count: { type: integer }
+    ImpressionRating:
+      type: object
+      required: [label, count, average_rating]
+      properties:
+        label: { type: string }
+        count: { type: integer }
+        average_rating: { type: [number, "null"] }
+    ScopedImpressionRatings:
+      type: object
+      description: Counts finished runs per current caller impression label. Rereads count individually but average_rating averages current ratings of distinct rated works, rounded to two decimals (null when no rated works). Null labels and legacy overflow are excluded. The year requires a valid finish month; all_time includes undated and year-only runs. Arrays are sorted by count descending then label and never null. Editing impressions or ratings changes historical attribution.
+      required: [year, all_time]
+      properties:
+        year: { type: array, items: { $ref: "#/components/schemas/ImpressionRating" } }
+        all_time: { type: array, items: { $ref: "#/components/schemas/ImpressionRating" } }
     Impression:
       type: object
       additionalProperties: false
@@ -399,7 +419,7 @@ components:
         tags: { type: array, items: { type: string } }
         impression:
           $ref: '#/components/schemas/Impression'
-          description: Manual write sets the impression lock. Omission preserves current impression.
+          description: A supplied impression object replaces the entire impression and sets the lock. Omission preserves current impression; legacy overflow is read-only.
         date_added: { type: string, description: Date YYYY-MM-DD. }
         log_completion: { type: boolean, default: false, description: "Only with `status: read`; otherwise 400. Omitted or false keeps snapshot-only behavior." }
     ReadRunInput:
@@ -1051,6 +1071,9 @@ paths:
         only under all) and intersects household-copy ownership (so
         `ownership=not_owned` with `format=physical|audiobook` returns empty),
         composing with visibility, search, reading state, genre, tag, and pagination.
+        Impression filters match the caller’s current canonical impression only;
+        all six dimensions intersect each other and every existing filter. Empty
+        or omitted values disable the filter; invalid nonempty values return 400.
       parameters:
         - { name: q, in: query, schema: { type: string } }
         - { name: ownership, in: query, schema: { type: string, enum: [all, owned, not_owned], default: all }, description: Household ownership filter (omitted or empty means all; invalid nonempty values return 400) }
@@ -1061,6 +1084,12 @@ paths:
         - { name: series_id, in: query, schema: { type: string } }
         - { name: tag, in: query, schema: { type: string } }
         - { name: genre, in: query, schema: { type: string }, description: Shared catalog genre (distinct from private tags) }
+        - { name: mood, in: query, schema: { type: string, enum: ["", adventurous, challenging, dark, emotional, funny, hopeful, informative, inspiring, lighthearted, mysterious, reflective, relaxing, sad, tense] }, description: Caller impression filter }
+        - { name: pace, in: query, schema: { type: string, enum: ["", slow, medium, fast] }, description: Caller impression filter }
+        - { name: worked, in: query, schema: { type: string, enum: ["", writing, characters, plot, pacing, atmosphere, ending, ideas, narration] }, description: Caller impression filter }
+        - { name: dragged, in: query, schema: { type: string, enum: ["", writing, characters, plot, pacing, atmosphere, ending, ideas, narration] }, description: Caller impression filter }
+        - { name: dnf_reason, in: query, schema: { type: string, enum: ["", wrong_time, pacing, writing, characters, narration, lost_interest, content] }, description: Caller impression filter }
+        - { name: keep, in: query, schema: { type: string, enum: ["", reread, one_and_done, unhaul] }, description: Caller impression filter }
         - { name: sort, in: query, schema: { type: string, enum: [updated, title, author, rating, finished, year, added, up_next] } }
         - { name: limit, in: query, schema: { type: integer, default: 200, maximum: 500 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
@@ -1071,7 +1100,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/WorkListResult" }
         "400":
-          description: Invalid ownership, reading_state, legacy filter, or format parameter, or disallowed combination of non-default legacy filter with ownership/reading_state
+          description: Invalid ownership, reading_state, legacy filter, format, or impression parameter, or disallowed combination of non-default legacy filter with ownership/reading_state
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
@@ -1339,6 +1368,26 @@ paths:
       summary: List authors and counts for caller-visible works
       responses:
         "200": { description: Author list }
+  /impression-facets:
+    get:
+      summary: Caller impression filter options and counts
+      description: Distinct visible works per current canonical impression label, independent of active filters. Only the caller's own impression counts; legacy overflow and null values are excluded. Arrays are sorted by count descending then label and are never null.
+      responses:
+        "200":
+          description: Impression facets
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mood, pace, worked, dragged, dnf_reason, keep]
+                properties:
+                  mood: { type: array, items: { $ref: "#/components/schemas/ImpressionLabelCount" } }
+                  pace: { type: array, items: { $ref: "#/components/schemas/ImpressionLabelCount" } }
+                  worked: { type: array, items: { $ref: "#/components/schemas/ImpressionLabelCount" } }
+                  dragged: { type: array, items: { $ref: "#/components/schemas/ImpressionLabelCount" } }
+                  dnf_reason: { type: array, items: { $ref: "#/components/schemas/ImpressionLabelCount" } }
+                  keep: { type: array, items: { $ref: "#/components/schemas/ImpressionLabelCount" } }
+        "401": { description: Authentication required }
   /genres:
     get:
       summary: List shared catalog genres and counts for caller-visible works
@@ -1501,6 +1550,18 @@ paths:
                     properties:
                       year: { type: array, description: Finished runs whose finish date has a valid YYYY-MM month in the selected year; year-only finish dates are excluded., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
                       all_time: { type: array, description: All finished runs including undated and year-only ones., items: { type: object, properties: { label: { type: string }, count: { type: integer } } } }
+                  mood_breakdown: { $ref: "#/components/schemas/ScopedImpressionRatings" }
+                  pace_breakdown: { $ref: "#/components/schemas/ScopedImpressionRatings" }
+                  worked_breakdown: { $ref: "#/components/schemas/ScopedImpressionRatings" }
+                  dragged_breakdown: { $ref: "#/components/schemas/ScopedImpressionRatings" }
+                  dnf_reason_breakdown:
+                    type: object
+                    description: Current caller DNF reasons attributed to logged DNF runs by year and all time (including undated), matching dnf_summary scoping. Current works marked DNF are counted separately regardless of logged attempts. Missing reasons are excluded; arrays are sorted by label and never null.
+                    required: [year, all_time, current_works]
+                    properties:
+                      year: { type: array, items: { $ref: "#/components/schemas/ImpressionLabelCount" } }
+                      all_time: { type: array, items: { $ref: "#/components/schemas/ImpressionLabelCount" } }
+                      current_works: { type: array, items: { $ref: "#/components/schemas/ImpressionLabelCount" } }
                   rating_by_format:
                     type: object
                     description: Average rating per run format over the caller's finished runs. Each run is attributed using the caller's current rating of its work (editing a rating changes history); unrated works are excluded. Count is the number of distinct rated works with a finished run in that format, so rereads do not double-weight; average is the mean of those ratings rounded to 2 decimals. Empty formats are labelled unknown. Each array is sorted by count descending then label ascending, never null, possibly empty. Other members' runs and ratings never contribute.

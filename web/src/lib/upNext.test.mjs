@@ -56,6 +56,12 @@ test('canReorderUpNext requires full, unfiltered up_next queue including ownersh
   assert.equal(canReorderUpNext({ reading_state: 'up_next', genre: 'Sci-Fi' }), false);
   assert.equal(canReorderUpNext({ reading_state: 'up_next', tag: 'favorites' }), false);
   assert.equal(canReorderUpNext({ reading_state: 'up_next', tag: '  comfort  ' }), false);
+  assert.equal(canReorderUpNext({ reading_state: 'up_next', mood: 'dark' }), false);
+  assert.equal(canReorderUpNext({ reading_state: 'up_next', pace: 'slow' }), false);
+  assert.equal(canReorderUpNext({ reading_state: 'up_next', worked: 'plot' }), false);
+  assert.equal(canReorderUpNext({ reading_state: 'up_next', dragged: 'pacing' }), false);
+  assert.equal(canReorderUpNext({ reading_state: 'up_next', dnf_reason: 'wrong_time' }), false);
+  assert.equal(canReorderUpNext({ reading_state: 'up_next', keep: 'reread' }), false);
   assert.equal(canReorderUpNext({ reading_state: 'all' }), false);
   assert.equal(canReorderUpNext({}), false);
 });

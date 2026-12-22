@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -272,7 +273,7 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 		names = append(names, tl.Name)
 	}
 	slices.Sort(names)
-	want := []string{"add_to_up_next", "check_book", "get_up_next", "get_work", "log_read_run", "mark_copy_owned", "remove_from_up_next", "reorder_up_next", "search_library", "set_reading_status"}
+	want := []string{"add_to_up_next", "check_book", "get_impression_stats", "get_up_next", "get_work", "log_read_run", "mark_copy_owned", "remove_from_up_next", "reorder_up_next", "search_library", "set_reading_status"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("tools = %v, want %v", names, want)
 	}
@@ -863,5 +864,84 @@ func TestPersonalReflectionContract(t *testing.T) {
 	res, body = f.rest("PUT", path, f.adminCookie, args)
 	if res.StatusCode != 400 || !strings.Contains(string(body), "disjoint") {
 		t.Fatalf("invalid impression: %d %s", res.StatusCode, body)
+	}
+}
+
+func TestImpressionFilterRESTAndMCPParity(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	var state library.UserBook
+	f.ok(f.adminKey, "set_reading_status", map[string]any{"work_id": f.workA, "status": "dnf", "reflection": "private reflection", "impression": map[string]any{"summary": "admin taste", "moods": []string{"dark"}, "pace": "slow", "worked": []string{"writing"}, "dragged": []string{"plot"}, "dnf_reason": "pacing", "keep": "unhaul"}}, &state)
+	f.ok(f.memberKey, "set_reading_status", map[string]any{"work_id": f.workA, "status": "dnf", "reflection": "member reflection secret", "impression": map[string]any{"summary": "member taste secret", "moods": []string{"funny"}, "pace": "fast", "worked": []string{"ending"}, "dragged": []string{"narration"}, "dnf_reason": "content", "keep": "one_and_done"}}, &state)
+	f.tagWork(f.adminKey, f.workA, "focus")
+	if res, body := f.restAs(f.adminKey, "PATCH", "/api/v1/works/"+f.workA, map[string]any{"genres": []string{"Sci-fi"}}); res.StatusCode != 200 {
+		t.Fatalf("genre: %d %s", res.StatusCode, body)
+	}
+	for _, tc := range []struct{ name, own, other string }{
+		{"mood", "dark", "funny"}, {"pace", "slow", "fast"}, {"worked", "writing", "ending"}, {"dragged", "plot", "narration"}, {"dnf_reason", "pacing", "content"}, {"keep", "unhaul", "one_and_done"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, label := range []string{tc.own, tc.other} {
+				want := 0
+				if label == tc.own {
+					want = 1
+				}
+				res, body := f.restAs(f.adminKey, "GET", "/api/v1/works?ownership=owned&reading_state=dnf&format=physical&genre=Sci-fi&tag=focus&q=darkness&sort=title&limit=1&"+tc.name+"="+label, nil)
+				var rest, mcp searchOut
+				if res.StatusCode != 200 || json.Unmarshal(body, &rest) != nil || rest.Total != want || len(rest.Works) != want {
+					t.Fatalf("REST %s: %d %s", label, res.StatusCode, body)
+				}
+				f.ok(f.adminKey, "search_library", map[string]any{"ownership": "owned", "reading_state": "dnf", "format": "physical", "genre": "Sci-fi", "tag": "focus", "q": "darkness", "sort": "title", "limit": 1, tc.name: label}, &mcp)
+				if mcp.Total != rest.Total || len(mcp.Works) != len(rest.Works) || (want == 1 && mcp.Works[0].ID != rest.Works[0].ID) {
+					t.Fatalf("MCP mismatch: %+v vs %+v", mcp, rest)
+				}
+			}
+			res, body := f.restAs(f.adminKey, "GET", "/api/v1/works?"+tc.name+"=unknown", nil)
+			if res.StatusCode != 400 {
+				t.Fatalf("invalid %s: %d %s", tc.name, res.StatusCode, body)
+			}
+			f.fails(f.adminKey, "search_library", map[string]any{tc.name: "unknown"}, tc.name)
+		})
+	}
+	res, body := f.restAs(f.adminKey, "GET", "/api/v1/impression-facets", nil)
+	var facets map[string][]library.LabelCount
+	if res.StatusCode != 200 || json.Unmarshal(body, &facets) != nil || len(facets) != 6 {
+		t.Fatalf("facets: %d %s", res.StatusCode, body)
+	}
+	for name, label := range map[string]string{"mood": "dark", "pace": "slow", "worked": "writing", "dragged": "plot", "dnf_reason": "pacing", "keep": "unhaul"} {
+		if !slices.Equal(facets[name], []library.LabelCount{{Label: label, Count: 1}}) {
+			t.Fatalf("%s facets: %+v", name, facets[name])
+		}
+	}
+	assertImpressionPrivacy(t, f)
+	assertImpressionStatsParity(t, f)
+}
+
+func assertImpressionPrivacy(t *testing.T, f *mcpFixture) {
+	t.Helper()
+	for _, path := range []string{"/api/v1/works/" + f.workA, "/api/v1/check?q=9780441478125", "/api/v1/export/json", "/api/v1/export/storygraph", "/api/v1/offline-snapshot"} {
+		res, body := f.rest("GET", path, f.adminCookie, nil)
+		if res.StatusCode != 200 || strings.Contains(string(body), "member taste secret") || strings.Contains(string(body), "member reflection secret") || strings.Contains(string(body), "funny") || strings.Contains(string(body), "one_and_done") {
+			t.Fatalf("privacy %s: %d %s", path, res.StatusCode, body)
+		}
+	}
+}
+
+func assertImpressionStatsParity(t *testing.T, f *mcpFixture) {
+	t.Helper()
+	f.fails(f.adminKey, "get_impression_stats", map[string]any{"user_id": "someone"}, "user_id")
+	f.fails(f.adminKey, "get_impression_stats", map[string]any{"year": "bad"}, "year")
+	var run library.ReadRun
+	f.ok(f.adminKey, "log_read_run", map[string]any{"work_id": f.workA, "status": "dnf", "finished_at": "2026-01-01"}, &run)
+	f.ok(f.memberKey, "log_read_run", map[string]any{"work_id": f.workA, "status": "dnf", "finished_at": "2026-01-01"}, &run)
+	res, body := f.restAs(f.adminKey, "GET", "/api/v1/stats?year=2026", nil)
+	var stats library.StatsResponse
+	if res.StatusCode != 200 || json.Unmarshal(body, &stats) != nil {
+		t.Fatalf("stats: %d %s", res.StatusCode, body)
+	}
+	var taste library.ImpressionStatsResponse
+	f.ok(f.adminKey, "get_impression_stats", map[string]any{"year": "2026"}, &taste)
+	if !reflect.DeepEqual(taste.ImpressionBreakdowns, stats.ImpressionBreakdowns) || !slices.Equal(taste.DNFReasonBreakdown.Year, []library.LabelCount{{Label: "pacing", Count: 1}}) {
+		t.Fatalf("stats parity: %+v vs %+v", taste, stats.ImpressionBreakdowns)
 	}
 }

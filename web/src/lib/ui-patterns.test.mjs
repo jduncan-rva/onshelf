@@ -371,12 +371,16 @@ test('ShelfView uses compact two-axis toolbar, Wishlist shortcut, progressive di
   assert.match(panelSrc, /Owned copies/);
   assert.match(shelf, /cache:\s*'no-store'/);
 
-  // Queue restriction mentions ownership alongside other filters.
-  assert.match(shelf, /Clear the search, ownership, format, author, series, genre, or tag filter to reorder your full queue\./);
+  // Queue restriction mentions ownership and impressions alongside other filters.
+  assert.match(shelf, /Clear the search, ownership, format, author, series, genre, tag, or impression filter to reorder your full queue\./);
 
-  // Unified chip rendering uses .filter-chip from buildShelfFilterState and includes both axes + seriesId in routeKey.
+  // Impression filter selectors live inside the Filters disclosure panel via impressionView.
+  assert.match(panelSrc, /Impressions/);
+  assert.match(panelSrc, /impressionView\.selectors/);
+
+  // Unified chip rendering uses .filter-chip from buildShelfFilterState and includes both axes, seriesId, and impression filters in routeKey.
   assert.match(shelf, /buildShelfFilterState\(/);
   assert.match(shelf, /class="filter-chip"/);
-  assert.match(shelf, /const routeKey = JSON\.stringify\(\[q, ownership, readingState, format, sort, genre, authorId, tag, seriesId\]\)/);
+  assert.match(shelf, /const routeKey = JSON\.stringify\(\[q, ownership, readingState, format, sort, genre, authorId, tag, seriesId, mood, pace, worked, dragged, dnfReason, keep\]\)/);
   assert.match(shelf, /commitFilters\(filterState\.resetPatch/);
 });

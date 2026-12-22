@@ -208,6 +208,12 @@ type SeriesDetail struct {
 }
 
 type ListFilter struct {
+	Mood         string
+	Pace         string
+	Worked       string
+	Dragged      string
+	DNFReason    string
+	Keep         string
 	Query        string
 	Filter       string // legacy: all, owned, owned_unread, unowned_tbr, tbr, reading, read, dnf, up_next
 	Ownership    string // all, owned, not_owned
@@ -276,6 +282,7 @@ type RecentRun struct {
 }
 
 type StatsResponse struct {
+	ImpressionBreakdowns
 	Goal               *ReadingGoal        `json:"goal,omitempty"`
 	Year               string              `json:"year"`
 	Summary            StatsSummary        `json:"summary"`

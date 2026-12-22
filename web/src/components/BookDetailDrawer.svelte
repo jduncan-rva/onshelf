@@ -69,9 +69,7 @@
     prompt = null;
   }
   async function saveImpression(impression: Impression): Promise<string> {
-    if (!detail) return 'Book is not loaded';
-    const id = detail.id;
-    const err = await session.mutate(id, () => api(`/api/v1/works/${id}/user-state`, { method: 'PUT', body: JSON.stringify({ impression }) }), 'Saved impression', { report: false });
+    const err = await session.saveImpression(impression);
     return err ? (err instanceof Error ? err.message : 'Could not save impression') : '';
   }
 

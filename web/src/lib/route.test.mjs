@@ -89,7 +89,13 @@ test('shelf two-axis filters parse, normalize, omit defaults, and round-trip', (
       genre: 'Sci-Fi',
       author: 'auth_7',
       tag: 'comfort read',
-      series: 'ser_1'
+      series: 'ser_1',
+      mood: '',
+      pace: '',
+      worked: '',
+      dragged: '',
+      dnf_reason: '',
+      keep: ''
     },
     book: null
   });
@@ -379,4 +385,62 @@ test('isEditableTarget detects form controls and contenteditable elements', () =
   assert.equal(isEditableTarget({ tagName: 'SPAN', closest: () => ({}) }), true);
   assert.equal(isEditableTarget({ tagName: 'BUTTON', isContentEditable: false, closest: () => null }), false);
   assert.equal(isEditableTarget(null), false);
+});
+
+test('impression filters round-trip, normalize, sanitize invalid values, stay shelf-scoped, and compose', () => {
+  const cases = [
+    ['mood', 'dark'],
+    ['pace', 'slow'],
+    ['worked', 'atmosphere'],
+    ['dragged', 'pacing'],
+    ['dnf_reason', 'wrong_time'],
+    ['keep', 'one_and_done']
+  ];
+
+  for (const [key, value] of cases) {
+    const route = parseRoute({ pathname: '/shelf', search: `?${key}=${value.toUpperCase()}` });
+    assert.equal(route.filters[key], value);
+    const href = formatRoute(route);
+    assert.equal(href, `/shelf?${key}=${value}`);
+    assert.deepEqual(fromHref(href), route);
+
+    // Non-shelf view ignores impression filters.
+    const statsRoute = parseRoute({ pathname: '/stats', search: `?${key}=${value}` });
+    assert.equal(statsRoute.filters[key], '');
+    assert.equal(formatRoute(statsRoute), '/stats');
+  }
+
+  // All six compose with Ownership, Reading State, Format, Genre, Tag, Author, Series, Search, Sort, and book.
+  const combined = parseRoute({
+    pathname: '/shelf',
+    search:
+      '?q=Dune&ownership=owned&reading_state=dnf&format=audiobook&sort=rating&genre=Sci-Fi&author=auth_7&tag=re-read&series=ser_1&mood=tense&pace=medium&worked=writing&dragged=ending&dnf_reason=lost_interest&keep=unhaul&book=wrk_9'
+  });
+  assert.equal(combined.filters.mood, 'tense');
+  assert.equal(combined.filters.pace, 'medium');
+  assert.equal(combined.filters.worked, 'writing');
+  assert.equal(combined.filters.dragged, 'ending');
+  assert.equal(combined.filters.dnf_reason, 'lost_interest');
+  assert.equal(combined.filters.keep, 'unhaul');
+  const combinedHref = formatRoute(combined);
+  assert.deepEqual(fromHref(combinedHref), combined);
+
+  // Removing a single impression filter preserves all others.
+  const withoutMood = { ...combined, filters: { ...combined.filters, mood: '' } };
+  const withoutMoodParsed = fromHref(formatRoute(withoutMood));
+  assert.equal(withoutMoodParsed.filters.mood, '');
+  assert.equal(withoutMoodParsed.filters.pace, 'medium');
+  assert.equal(withoutMoodParsed.filters.worked, 'writing');
+  assert.equal(withoutMoodParsed.filters.dragged, 'ending');
+  assert.equal(withoutMoodParsed.filters.dnf_reason, 'lost_interest');
+  assert.equal(withoutMoodParsed.filters.keep, 'unhaul');
+  assert.equal(withoutMoodParsed.filters.reading_state, 'dnf');
+
+  // Invalid impression values are sanitized cleanly.
+  const invalid = parseRoute({
+    pathname: '/shelf',
+    search: '?mood=bogus&pace=glacial&worked=font&dragged=cover&dnf_reason=aliens&keep=burn'
+  });
+  assert.deepEqual(invalid, defaultRoute());
+  assert.equal(formatRoute(invalid), '/shelf');
 });
