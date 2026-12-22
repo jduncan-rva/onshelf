@@ -179,7 +179,7 @@ func (s *Server) handleDeleteCopy(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpsertUserState(w http.ResponseWriter, r *http.Request) {
 	var in library.UserStateInput
 	if err := decodeJSON(r, &in); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid json body")
+		writeErr(w, http.StatusBadRequest, "invalid user state: "+err.Error()+"; use reflection and impression instead of review, private_notes, moods and pace")
 		return
 	}
 	ub, err := s.cfg.Library.UpsertUserState(r.Context(), currentUser(r).ID, r.PathValue("id"), in)

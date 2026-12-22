@@ -131,7 +131,7 @@ func TestStoryGraphImportEffects(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec(`CREATE TRIGGER fail_state BEFORE UPDATE ON user_books WHEN NEW.review = 'blocked'
+	exec(`CREATE TRIGGER fail_state BEFORE UPDATE ON user_books WHEN NEW.reflection = 'blocked'
 	BEGIN SELECT RAISE(ABORT, 'state blocked'); END`)
 	exec(`CREATE TRIGGER fail_copy BEFORE INSERT ON copies WHEN NEW.format = 'hardcover'
 	BEGIN SELECT RAISE(ABORT, 'copy blocked'); END`)
@@ -182,7 +182,7 @@ func TestStoryGraphImportEffects(t *testing.T) {
 			"Later":      "audiobook",
 		}[work.Title]
 		if work.Title == "Blocked" {
-			if len(detail.ReadRuns) != 2 || detail.UserBook.Review != "blocked" {
+			if len(detail.ReadRuns) != 2 || detail.UserBook.Reflection != "blocked" {
 				t.Fatalf("retry didn't restore effects: %+v", detail)
 			}
 		}

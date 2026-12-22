@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -79,16 +80,16 @@ func seed(t *testing.T) env {
 	}))
 	must(store.AddCopy(ctx, a.ID, tricky.ID, library.CopyInput{Format: "hardcover", Quantity: 1, LentTo: "Carol", Notes: "signed", AcquiredAt: "2024-05-01"}))
 	must(store.UpsertUserState(ctx, a.ID, tricky.ID, library.UserStateInput{
-		Status: sp("read"), Rating: fp(4.75), Review: sp("Great, \"really\"\nsecond line 日本語"), PrivateNotes: sp("A-SECRET-NOTE"),
-		Tags: []string{"sci-fi", "fav"}, Moods: []string{"adventurous", "reflective"}, Pace: sp("medium"), DateAdded: sp("2024-01-02"),
+		Status: sp("read"), Rating: fp(4.75), Reflection: sp("Great, \"really\"\nsecond line 日本語\n\nA-SECRET-NOTE"),
+		Tags: []string{"sci-fi", "fav"}, Impression: &library.Impression{Moods: []string{"adventurous", "reflective", "sad"}}, ImpressionOverflow: &library.ImpressionOverflow{Moods: []string{"Hopeful", "Custom"}, Pace: sp("Custom Pace")}, DateAdded: sp("2024-01-02"),
 	}))
 	must(store.AddReadRun(ctx, a.ID, tricky.ID, library.ReadRunInput{Format: "hardcover", Status: "finished", StartedAt: "2024-01-05", FinishedAt: "2024-01-28"}))
 	must(store.AddReadRun(ctx, a.ID, tricky.ID, library.ReadRunInput{Format: "hardcover", Status: "finished", StartedAt: "2025-01-15", FinishedAt: "2025-02-10"}))
 
 	// B's personal state on A's household book.
 	must(store.UpsertUserState(ctx, b.ID, tricky.ID, library.UserStateInput{
-		Status: sp("dnf"), Rating: fp(1), Review: sp("B-REVIEW"), PrivateNotes: sp("B-SECRET-NOTE"),
-		Tags: []string{"b-tag"}, Moods: []string{"b-mood"}, Pace: sp("b-pace"),
+		Status: sp("dnf"), Rating: fp(1), Reflection: sp("B-REVIEW\n\nB-SECRET-NOTE"),
+		Tags: []string{"b-tag"}, Impression: &library.Impression{}, ImpressionOverflow: &library.ImpressionOverflow{Moods: []string{"b-mood"}, Pace: sp("b-pace")},
 	}))
 	must(store.AddReadRun(ctx, b.ID, tricky.ID, library.ReadRunInput{Format: "ebook", Status: "finished", FinishedAt: "2023-03-03"}))
 	// B's unowned tracked book.
@@ -112,7 +113,7 @@ func TestStoryGraphCSVEscapingIsolationAndRoundTrip(t *testing.T) {
 	if !strings.HasPrefix(out, "\xEF\xBB\xBF") {
 		t.Fatal("missing BOM")
 	}
-	for _, leak := range []string{"B-REVIEW", "B-SECRET-NOTE", "A-SECRET-NOTE", "b-tag", "b-mood", "b-pace", "B Only Book"} {
+	for _, leak := range []string{"B-REVIEW", "B-SECRET-NOTE", "b-tag", "b-mood", "b-pace", "B Only Book"} {
 		if strings.Contains(out, leak) {
 			t.Fatalf("CSV leaked %q", leak)
 		}
@@ -138,7 +139,10 @@ func TestStoryGraphCSVEscapingIsolationAndRoundTrip(t *testing.T) {
 	if row == nil {
 		t.Fatal("tricky title not found")
 	}
-	if got := row[col["Review"]]; got != "Great, \"really\"\nsecond line 日本語" {
+	if row[col["Moods"]] != "adventurous, reflective, sad, Hopeful, Custom" || row[col["Pace"]] != "Custom Pace" {
+		t.Fatalf("legacy impression columns: %v", row)
+	}
+	if got := row[col["Review"]]; got != "Great, \"really\"\nsecond line 日本語\n\nA-SECRET-NOTE" {
 		t.Fatalf("review = %q", got)
 	}
 	if row[col["Authors"]] != "Ann Author, 日本語 Writer" || row[col["Star Rating"]] != "4.75" ||
@@ -153,6 +157,9 @@ func TestStoryGraphCSVEscapingIsolationAndRoundTrip(t *testing.T) {
 	if _, err := importer.ImportStoryGraphCSV(ctx, store2, u2.ID, strings.NewReader(out)); err != nil {
 		t.Fatal(err)
 	}
+	if summary, err := importer.ImportStoryGraphCSV(ctx, store2, u2.ID, strings.NewReader(out)); err != nil || summary.WorksCreated != 0 || summary.ReadRunsAdded != 0 || len(summary.Errors) != 0 {
+		t.Fatalf("repeat import: %+v %v", summary, err)
+	}
 	orig := must(e.store.ExportWorks(ctx, e.a.ID))
 	got := must(store2.ExportWorks(ctx, u2.ID))
 	if len(got) != len(orig) {
@@ -161,15 +168,14 @@ func TestStoryGraphCSVEscapingIsolationAndRoundTrip(t *testing.T) {
 	for i, o := range orig {
 		g := got[i]
 		if g.Title != o.Title || g.PrimaryISBN != o.PrimaryISBN || g.Owned != o.Owned ||
-			g.UserBook.Status != o.UserBook.Status || g.UserBook.Review != o.UserBook.Review ||
-			g.UserBook.Pace != o.UserBook.Pace || len(g.Authors) != len(o.Authors) {
+			g.UserBook.Status != o.UserBook.Status || g.UserBook.Reflection != o.UserBook.Reflection ||
+			!reflect.DeepEqual(g.UserBook.Impression, o.UserBook.Impression) || !reflect.DeepEqual(g.UserBook.ImpressionOverflow, o.UserBook.ImpressionOverflow) || g.UserBook.ImpressionLocked != o.UserBook.ImpressionLocked || len(g.Authors) != len(o.Authors) {
 			t.Fatalf("round trip mismatch:\n got %+v\nwant %+v", g, o)
 		}
 		if (g.UserBook.Rating == nil) != (o.UserBook.Rating == nil) || (o.UserBook.Rating != nil && *g.UserBook.Rating != *o.UserBook.Rating) {
 			t.Fatalf("rating mismatch for %q", o.Title)
 		}
-		if strings.Join(g.UserBook.Tags, ",") != strings.Join(o.UserBook.Tags, ",") ||
-			strings.Join(g.UserBook.Moods, ",") != strings.Join(o.UserBook.Moods, ",") {
+		if strings.Join(g.UserBook.Tags, ",") != strings.Join(o.UserBook.Tags, ",") {
 			t.Fatalf("tags/moods mismatch for %q", o.Title)
 		}
 		if len(g.ReadRuns) != len(o.ReadRuns) {

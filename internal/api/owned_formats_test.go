@@ -139,7 +139,7 @@ func newOwnedFormatsFixture(t *testing.T) *ownedFormatsFixture {
 	base.tagWork(base.adminKey, f.audioLinkID, "weekend")
 	// Member private note on dualID to confirm household isolation on check/get_work.
 	if res, b := base.restAs(base.adminKey, "PUT", "/api/v1/works/"+f.dualID+"/user-state", map[string]any{
-		"status": "read", "private_notes": "admin-only-secret",
+		"status": "read", "reflection": "admin-only-secret",
 	}); res.StatusCode != http.StatusOK {
 		t.Fatalf("admin note: %d %s", res.StatusCode, b)
 	}
@@ -292,7 +292,7 @@ func TestOwnedFormatsRESTAndMCPParity(t *testing.T) {
 			t.Fatalf("get_work %s ownership mismatch: rest=(%v,%q) mcp=(%v,%q)", tc.id, restWork.OwnedFormats, restWork.AudiobookshelfURL, mcpWork.OwnedFormats, mcpWork.AudiobookshelfURL)
 		}
 		if tc.id == f.dualID && (strings.Contains(string(wBody), "household_activity") || strings.Contains(string(wTR.StructuredContent), "household_activity") || strings.Contains(string(wBody), "admin-only-secret") || strings.Contains(string(wTR.StructuredContent), "admin-only-secret")) {
-			t.Fatalf("get_work leaked household_activity or private_notes")
+			t.Fatalf("get_work leaked household_activity or reflection")
 		}
 	}
 }

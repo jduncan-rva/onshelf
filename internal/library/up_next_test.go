@@ -97,7 +97,7 @@ func TestUpNextOrderingPrivacyAndCleanup(t *testing.T) {
 	check(s.RemoveFromUpNext(ctx, alice, c))
 	expect(alice, b, a)
 	note := "note"
-	_, err = s.UpsertUserState(ctx, alice, b, UserStateInput{PrivateNotes: &note})
+	_, err = s.UpsertUserState(ctx, alice, b, UserStateInput{Reflection: &note})
 	check(err)
 	expect(alice, b, a)
 	status := "reading"

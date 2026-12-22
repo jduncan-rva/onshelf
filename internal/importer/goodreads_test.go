@@ -122,7 +122,7 @@ func TestGoodreadsImport(t *testing.T) {
 	}
 	ub := dune.UserBook
 	if ub.Status != "read" || *ub.Rating != 5 || !reflect.DeepEqual(ub.Tags, []string{"sci-fi", "favorites"}) ||
-		ub.Review != "Great\nbook\n\nYes" || ub.PrivateNotes != "Signed\ncopy" || ub.DateAdded != "2023-12-01" {
+		ub.Reflection != "Great\nbook\n\nYes\n\nSigned\ncopy" || ub.DateAdded != "2023-12-01" {
 		t.Fatalf("Dune state = %+v", ub)
 	}
 	var finished []string
@@ -228,7 +228,7 @@ func TestGoodreadsImportHouseholdOwnership(t *testing.T) {
 		t.Fatalf("bob runs = %d, err=%v", bobRuns, err)
 	}
 	bobDetail, err := store.GetWork(ctx, bob.ID, manual.ID)
-	if err != nil || bobDetail.UserBook.Status != "read" || bobDetail.UserBook.PrivateNotes != "Signed\ncopy" {
+	if err != nil || bobDetail.UserBook.Status != "read" || bobDetail.UserBook.Reflection != "Great\nbook\n\nYes\n\nSigned\ncopy" {
 		t.Fatalf("bob state = %+v, err=%v", bobDetail.UserBook, err)
 	}
 }

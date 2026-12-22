@@ -63,7 +63,8 @@ func TestAudiobookMatchingAndSnapshot(t *testing.T) {
 	asin := create(CreateWorkInput{Title: "ASIN book", ASIN: "B123"})
 	title := create(CreateWorkInput{Title: "The Title!", Authors: []string{"A. Writer"}})
 	notes, review := "private", "good"
-	if _, err := s.UpsertUserState(ctx, a, isbn.ID, UserStateInput{PrivateNotes: &notes, Review: &review}); err != nil {
+	reflection := MergeReflection(review, notes)
+	if _, err := s.UpsertUserState(ctx, a, isbn.ID, UserStateInput{Reflection: &reflection}); err != nil {
 		t.Fatal(err)
 	}
 	manual, err := s.AddReadRun(ctx, a, isbn.ID, ReadRunInput{Status: "finished", Format: "paperback", FinishedAt: "2025-01-01"})
@@ -103,7 +104,7 @@ func TestAudiobookMatchingAndSnapshot(t *testing.T) {
 			t.Fatalf("snapshot not updated: %+v", r)
 		}
 	}
-	if after.UserBook.PrivateNotes != notes || after.UserBook.Review != review || after.UserBook.Rating == nil || *after.UserBook.Rating != rating || !reflect.DeepEqual(after.Tags, []string{"favorite"}) {
+	if after.UserBook.Reflection != reflection || after.UserBook.Rating == nil || *after.UserBook.Rating != rating || !reflect.DeepEqual(after.Tags, []string{"favorite"}) {
 		t.Fatalf("private state changed: %+v", after.UserBook)
 	}
 	in.SourceKey, in.Status, in.FinishedAt = "asin", "reading", ""
@@ -118,7 +119,7 @@ func TestAudiobookMatchingAndSnapshot(t *testing.T) {
 	}
 	in.SourceKey, in.ISBN = "item", "9780441172719"
 	upsert(b, in)
-	if w := get(b, isbn.ID); len(w.ReadRuns) != 1 || w.ReadRuns[0].ID == imported.ID || w.UserStatus != "reading" || w.UserBook.PrivateNotes != "" || w.UserBook.Rating != nil {
+	if w := get(b, isbn.ID); len(w.ReadRuns) != 1 || w.ReadRuns[0].ID == imported.ID || w.UserStatus != "reading" || w.UserBook.Reflection != "" || w.UserBook.Rating != nil {
 		t.Fatalf("user isolation failed: %+v", w)
 	}
 	if w := get(a, isbn.ID); w.UserStatus != "read" || len(w.ReadRuns) != 2 {

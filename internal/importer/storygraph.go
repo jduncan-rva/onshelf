@@ -30,7 +30,7 @@ func interpretStoryGraphRow(get func(string) string) importRow {
 	status := mapStoryGraphStatus(get("Read Status"))
 	rating := parseQuarterStar(get("Star Rating"))
 	tags := splitList(get("Tags"))
-	pace := get("Pace")
+	impression, overflow := library.LegacyImpression(splitList(get("Moods")), get("Pace"))
 	in := importRow{
 		work: library.CreateWorkInput{
 			Title: get("Title"), Authors: authors, ISBN: isbn,
@@ -39,7 +39,7 @@ func interpretStoryGraphRow(get func(string) string) importRow {
 		},
 		state: library.UserStateInput{
 			Status: &status, Rating: rating, Tags: tags,
-			Moods: splitList(get("Moods")), Pace: &pace,
+			Impression: impression, ImpressionOverflow: overflow,
 		},
 		runs: parseDatesRead(get("Dates Read"), normalizeDate(get("Last Date Read")), status),
 	}
@@ -48,7 +48,7 @@ func interpretStoryGraphRow(get func(string) string) importRow {
 	}
 	in.runs, in.runsErr = addUndatedRuns(in.runs, get("Read Count"), status)
 	if review := get("Review"); review != "" {
-		in.state.Review = &review
+		in.state.Reflection = &review
 	}
 	if dateAdded := normalizeDate(get("Date Added")); dateAdded != "" {
 		in.state.DateAdded = &dateAdded

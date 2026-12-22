@@ -163,8 +163,8 @@ func csvRowsByTitle(t *testing.T, body string) (header []string, rows map[string
 func TestExportTwoUserIsolation(t *testing.T) {
 	t.Parallel()
 	f := newExportFixture(t)
-	f.createWorkWithState(t, f.aliceKey, "Alice Book", `{"status":"read","rating":4.5,"review":"ALICE_REVIEW","private_notes":"ALICE_PRIVATE"}`)
-	f.createWorkWithState(t, f.bobKey, "Bob Book", `{"status":"tbr","rating":2,"review":"BOB_REVIEW","private_notes":"BOB_PRIVATE"}`)
+	f.createWorkWithState(t, f.aliceKey, "Alice Book", `{"status":"read","rating":4.5,"reflection":"ALICE_REVIEW\n\nALICE_PRIVATE"}`)
+	f.createWorkWithState(t, f.bobKey, "Bob Book", `{"status":"tbr","rating":2,"reflection":"BOB_REVIEW\n\nBOB_PRIVATE"}`)
 
 	for _, tc := range []struct {
 		name, key, otherTitle, ownNote, otherNote, otherReview, otherEmail string
@@ -187,13 +187,13 @@ func TestExportTwoUserIsolation(t *testing.T) {
 			}
 		}
 
-		// StoryGraph CSV: no private notes at all; the other user's status, rating and review never appear.
+		// StoryGraph CSV: own reflection included; the other user's status, rating and review never appear.
 		rec = f.bearerDo("GET", "/api/v1/export/storygraph", "", tc.key)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s csv = %d: %s", tc.name, rec.Code, rec.Body.String())
 		}
 		body = rec.Body.String()
-		for _, leak := range []string{tc.ownNote, tc.otherNote, tc.otherReview} {
+		for _, leak := range []string{tc.otherNote, tc.otherReview} {
 			if strings.Contains(body, leak) {
 				t.Fatalf("%s csv leaks %q", tc.name, leak)
 			}

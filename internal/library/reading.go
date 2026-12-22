@@ -14,15 +14,14 @@ import (
 )
 
 type UserStateInput struct {
-	Status       *string  `json:"status"`
-	Rating       *float64 `json:"rating"`
-	ClearRating  bool     `json:"clear_rating"`
-	Review       *string  `json:"review"`
-	PrivateNotes *string  `json:"private_notes"`
-	Tags         []string `json:"tags"`
-	Moods        []string `json:"moods"`
-	Pace         *string  `json:"pace"`
-	DateAdded    *string  `json:"date_added"`
+	Status             *string             `json:"status"`
+	Rating             *float64            `json:"rating"`
+	ClearRating        bool                `json:"clear_rating"`
+	Reflection         *string             `json:"reflection"`
+	Tags               []string            `json:"tags"`
+	Impression         *Impression         `json:"impression"`
+	ImpressionOverflow *ImpressionOverflow `json:"-"`
+	DateAdded          *string             `json:"date_added"`
 	// LogCompletion (valid only with status "read") also records one manual
 	// finished run dated today when the caller has no finished run for the work.
 	LogCompletion bool `json:"log_completion"`
@@ -176,27 +175,36 @@ func (s *Store) upsertUserStateTx(ctx context.Context, tx *sql.Tx, userID, workI
 		WorkID:    workID,
 		Status:    "none",
 		Tags:      []string{},
-		Moods:     []string{},
 		DateAdded: s.now().Format("2006-01-02"),
 	}
 	var ratingNull sql.NullFloat64
-	var tagsJSON, moodsJSON string
+	var tagsJSON string
+	var impressionJSON, overflowJSON sql.NullString
 	err := tx.QueryRowContext(ctx, `
-		SELECT status, rating, review, private_notes, tags_json, moods_json, pace, date_added, updated_at
+		SELECT status, rating, reflection, tags_json, impression_json, impression_locked, impression_overflow_json, date_added, updated_at
 		FROM user_books WHERE user_id = ? AND work_id = ?
-	`, userID, workID).Scan(&cur.Status, &ratingNull, &cur.Review, &cur.PrivateNotes, &tagsJSON, &moodsJSON, &cur.Pace, &cur.DateAdded, &cur.UpdatedAt)
+	`, userID, workID).Scan(&cur.Status, &ratingNull, &cur.Reflection, &tagsJSON, &impressionJSON, &cur.ImpressionLocked, &overflowJSON, &cur.DateAdded, &cur.UpdatedAt)
 	if err == nil {
 		if ratingNull.Valid {
 			v := ratingNull.Float64
 			cur.Rating = &v
 		}
 		cur.Tags = decodeStringSlice(tagsJSON)
-		cur.Moods = decodeStringSlice(moodsJSON)
+		if err := decodeImpression(&cur, impressionJSON, overflowJSON); err != nil {
+			return nil, err
+		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 
 	applyUserStateInput(&cur, in)
+	if err := ValidateImpression(cur.Impression, cur.Status); err != nil {
+		return nil, err
+	}
+	impressionJSON, overflowJSON, err = encodeImpression(cur)
+	if err != nil {
+		return nil, err
+	}
 	cur.UpdatedAt = s.now().UnixMilli()
 
 	var saveRating sql.NullFloat64
@@ -204,19 +212,19 @@ func (s *Store) upsertUserStateTx(ctx context.Context, tx *sql.Tx, userID, workI
 		saveRating = sql.NullFloat64{Float64: *cur.Rating, Valid: true}
 	}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO user_books (user_id, work_id, status, rating, review, private_notes, tags_json, moods_json, pace, date_added, updated_at)
+		INSERT INTO user_books (user_id, work_id, status, rating, reflection, tags_json, impression_json, impression_locked, impression_overflow_json, date_added, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(user_id, work_id) DO UPDATE SET
 			status = excluded.status,
 			rating = excluded.rating,
-			review = excluded.review,
-			private_notes = excluded.private_notes,
+			reflection = excluded.reflection,
 			tags_json = excluded.tags_json,
-			moods_json = excluded.moods_json,
-			pace = excluded.pace,
+			impression_json = excluded.impression_json,
+			impression_locked = excluded.impression_locked,
+			impression_overflow_json = excluded.impression_overflow_json,
 			date_added = excluded.date_added,
 			updated_at = excluded.updated_at
-	`, cur.UserID, cur.WorkID, cur.Status, saveRating, cur.Review, cur.PrivateNotes, encodeStringSlice(cur.Tags), encodeStringSlice(cur.Moods), cur.Pace, cur.DateAdded, cur.UpdatedAt)
+	`, cur.UserID, cur.WorkID, cur.Status, saveRating, cur.Reflection, encodeStringSlice(cur.Tags), impressionJSON, cur.ImpressionLocked, overflowJSON, cur.DateAdded, cur.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -284,23 +292,32 @@ func applyUserStateInput(cur *UserBook, in UserStateInput) {
 		v := *in.Rating
 		cur.Rating = &v
 	}
-	if in.Review != nil {
-		cur.Review = *in.Review
-	}
-	if in.PrivateNotes != nil {
-		cur.PrivateNotes = *in.PrivateNotes
+	if in.Reflection != nil {
+		cur.Reflection = *in.Reflection
 	}
 	if in.Tags != nil {
 		cur.Tags = in.Tags
 	}
-	if in.Moods != nil {
-		cur.Moods = in.Moods
-	}
-	if in.Pace != nil {
-		cur.Pace = strings.TrimSpace(*in.Pace)
-	}
+	applyImpressionInput(cur, in)
 	if in.DateAdded != nil {
 		cur.DateAdded = strings.TrimSpace(*in.DateAdded)
+	}
+}
+
+func applyImpressionInput(cur *UserBook, in UserStateInput) {
+	if in.Impression != nil {
+		cur.Impression = in.Impression
+		cur.ImpressionLocked = true
+		if in.ImpressionOverflow != nil {
+			cur.ImpressionOverflow = in.ImpressionOverflow
+		}
+	} else if cur.Impression != nil && in.Status != nil {
+		if cur.Status != "dnf" {
+			cur.Impression.DNFReason = nil
+		}
+		if cur.Status == "dnf" && cur.Impression.Keep != nil && *cur.Impression.Keep == "reread" {
+			cur.Impression.Keep = nil
+		}
 	}
 }
 

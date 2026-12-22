@@ -22,7 +22,7 @@ Canonical specs: [`BRAND.md`](BRAND.md), [`UX.md`](UX.md), [`DESIGN.md`](DESIGN.
 
 - **Zero-CGO dependency discipline:** Keep `CGO_ENABLED=0` compatibility intact (`modernc.org/sqlite`, standard library first).
 - **Simple design & fail loudly:** Every element earns its keep. One implementation per behavior, never two; avoid speculative abstractions, duplicate helpers, or dead knobs. Fail loudly with clear error context—never swallow errors or fall back silently.
-- **Privacy & scope boundaries:** Household `copies` and catalog `works`/`editions`/`series` are shared across household users. Personal `user_books` (`private_notes`, ratings, status), `read_runs`, and Audiobookshelf credentials belong to each user; other users' states are surfaced only as minimal read/unread summaries inside `CheckBook`.
+- **Privacy & scope boundaries:** Household `copies` and catalog `works`/`editions`/`series` are shared across household users. Personal `user_books` (`reflection`, `impression`, ratings, status), `read_runs`, and Audiobookshelf credentials belong to each user; other users' states are surfaced only as minimal read/unread summaries inside `CheckBook`.
 - **Contract & doc parity:** Keep REST routes, `internal/api/openapi.yaml`, MCP tools, CLI behavior, and canonical docs aligned in the same change.
 - **Go test parallelism & fixtures:** Place `t.Parallel()` at the entry of isolated top-level `Test*` functions. Give each test its own `t.TempDir()`, file-backed SQLite (never `db.Open(":memory:")`), and clean `t.Cleanup` teardown order. Do not parallelize tests mutating process-global state.
 - **Embedded assets invariant:** Keep `web/dist/.keep` tracked in git so `go build` / `go test` compile `web/embed.go` without running Vite first.

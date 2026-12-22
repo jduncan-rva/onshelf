@@ -129,7 +129,7 @@ func requireVisibleWork(ctx context.Context, q rowQuerier, userID, workID string
 func checkOtherWorkRefs(ctx context.Context, tx *sql.Tx, userID, workID string) error {
 	var others int
 	if err := tx.QueryRowContext(ctx, `SELECT
-  (SELECT COUNT(1) FROM user_books WHERE work_id = ? AND user_id <> ? AND (status <> 'none' OR rating IS NOT NULL OR review <> '' OR private_notes <> '' OR tags_json <> '[]' OR moods_json <> '[]' OR pace <> ''))
+  (SELECT COUNT(1) FROM user_books WHERE work_id = ? AND user_id <> ? AND (status <> 'none' OR rating IS NOT NULL OR reflection <> '' OR tags_json <> '[]' OR impression_json IS NOT NULL OR impression_overflow_json IS NOT NULL))
   + (SELECT COUNT(1) FROM read_runs WHERE work_id = ? AND user_id <> ?)
   + (SELECT COUNT(1) FROM user_up_next WHERE work_id = ? AND user_id <> ?)`, workID, userID, workID, userID, workID, userID).Scan(&others); err != nil {
 		return err

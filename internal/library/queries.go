@@ -49,15 +49,16 @@ func (s *Store) loadCopies(ctx context.Context, workID string) ([]Copy, error) {
 }
 
 func (s *Store) loadUserBook(ctx context.Context, userID, workID string) (UserBook, error) {
-	book := UserBook{UserID: userID, WorkID: workID, Status: "none", Tags: []string{}, Moods: []string{}}
+	book := UserBook{UserID: userID, WorkID: workID, Status: "none", Tags: []string{}}
 	if userID == "" {
 		return book, nil
 	}
-	var tagsJSON, moodsJSON string
+	var tagsJSON string
+	var impressionJSON, overflowJSON sql.NullString
 	err := s.db.QueryRowContext(ctx, `
-		SELECT status, rating, review, private_notes, tags_json, moods_json, pace, date_added, updated_at
+		SELECT status, rating, reflection, tags_json, impression_json, impression_locked, impression_overflow_json, date_added, updated_at
 		FROM user_books WHERE user_id = ? AND work_id = ?
-	`, userID, workID).Scan(&book.Status, &book.Rating, &book.Review, &book.PrivateNotes, &tagsJSON, &moodsJSON, &book.Pace, &book.DateAdded, &book.UpdatedAt)
+	`, userID, workID).Scan(&book.Status, &book.Rating, &book.Reflection, &tagsJSON, &impressionJSON, &book.ImpressionLocked, &overflowJSON, &book.DateAdded, &book.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return book, nil
 	}
@@ -65,8 +66,7 @@ func (s *Store) loadUserBook(ctx context.Context, userID, workID string) (UserBo
 		return book, err
 	}
 	book.Tags = decodeStringSlice(tagsJSON)
-	book.Moods = decodeStringSlice(moodsJSON)
-	return book, nil
+	return book, decodeImpression(&book, impressionJSON, overflowJSON)
 }
 
 func (s *Store) loadReadRuns(ctx context.Context, userID, workID string) ([]ReadRun, error) {

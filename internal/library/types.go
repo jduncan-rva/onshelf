@@ -85,17 +85,17 @@ type Copy struct {
 }
 
 type UserBook struct {
-	UserID       string   `json:"user_id"`
-	WorkID       string   `json:"work_id"`
-	Status       string   `json:"status"`
-	Rating       *float64 `json:"rating,omitempty"`
-	Review       string   `json:"review"`
-	PrivateNotes string   `json:"private_notes"`
-	Tags         []string `json:"tags"`
-	Moods        []string `json:"moods"`
-	Pace         string   `json:"pace"`
-	DateAdded    string   `json:"date_added"`
-	UpdatedAt    int64    `json:"updated_at"`
+	UserID             string              `json:"user_id"`
+	WorkID             string              `json:"work_id"`
+	Status             string              `json:"status"`
+	Rating             *float64            `json:"rating,omitempty"`
+	Reflection         string              `json:"reflection"`
+	Tags               []string            `json:"tags"`
+	Impression         *Impression         `json:"impression"`
+	ImpressionLocked   bool                `json:"impression_locked"`
+	ImpressionOverflow *ImpressionOverflow `json:"impression_overflow"`
+	DateAdded          string              `json:"date_added"`
+	UpdatedAt          int64               `json:"updated_at"`
 }
 
 type ReadRun struct {

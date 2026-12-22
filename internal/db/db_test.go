@@ -744,3 +744,79 @@ func TestMigration010EnrichmentTarget(t *testing.T) {
 		t.Fatal("legacy work/edition not preserved with empty enrichment target")
 	}
 }
+
+func TestMigration012PersonalReflection(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "pre012.db")
+	conn, err := sql.Open("sqlite", sqliteDSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err = conn.Exec("CREATE TABLE schema_migrations(name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := migrationsFS.ReadDir("migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, "012_") {
+			break
+		}
+		raw, err := migrationsFS.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = applyMigration(ctx, conn, name, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = conn.Exec(`
+ INSERT INTO users(id,email,display_name,password_hash,role,created_at,updated_at) VALUES('u','u@test','U','hash','admin',0,0);
+ INSERT INTO works(id,title,sort_title,normalized_key,created_at,updated_at) VALUES
+ ('a','A','a','a',0,0),('b','B','b','b',0,0),('c','C','c','c',0,0),('d','D','d','d',0,0);
+ INSERT INTO user_books(user_id,work_id,review,private_notes,moods_json,pace,updated_at) VALUES
+ ('u','a','review','notes','[" SAD ","Dark","sad","Hopeful","Funny","Custom"]','Custom Pace',0),
+ ('u','b','only review','','[]',' MEDIUM ',0),
+ ('u','c','','only notes','[]','',0),
+ ('u','d','same','same','[]','',0);`); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	conn, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	for _, tc := range []struct {
+		id, reflection, moods, pace, overflow, overflowPace string
+		locked                                              bool
+	}{
+		{"a", "review\n\nnotes", `["sad","dark","hopeful"]`, "", `["Funny","Custom"]`, "Custom Pace", true},
+		{"b", "only review", "[]", "medium", "", "", true},
+		{"c", "only notes", "", "", "", "", false},
+		{"d", "same", "", "", "", "", false},
+	} {
+		var reflection, moods, pace, overflow, overflowPace string
+		var locked bool
+		err = conn.QueryRow(`SELECT reflection,coalesce(json_extract(impression_json,'$.moods'),''),coalesce(json_extract(impression_json,'$.pace'),''),coalesce(json_extract(impression_overflow_json,'$.moods'),''),coalesce(json_extract(impression_overflow_json,'$.pace'),''),impression_locked FROM user_books WHERE work_id=?`, tc.id).Scan(&reflection, &moods, &pace, &overflow, &overflowPace, &locked)
+		if err != nil || reflection != tc.reflection || moods != tc.moods || pace != tc.pace || overflow != tc.overflow || overflowPace != tc.overflowPace || locked != tc.locked {
+			t.Fatalf("%s: %q %q %q %q %q %v: %v", tc.id, reflection, moods, pace, overflow, overflowPace, locked, err)
+		}
+	}
+	rows, err := conn.Query("PRAGMA foreign_key_check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if rows.Next() {
+		t.Fatal("foreign key violation after migration")
+	}
+	if err = rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
