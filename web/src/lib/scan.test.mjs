@@ -196,15 +196,48 @@ test('planAddToLibrary handles new candidate and existing unowned work with Read
   assert.equal(planAddToLibrary({ work: { id: 'w3', owned: true, user_status: 'none' } }), null);
 });
 
-test('planAddToTBR returns expected writes only when unowned and not already TBR', () => {
-  assert.equal(planAddToTBR({ work: { id: 'w1', owned: true, user_status: 'none' } }), null);
+test('planAddToTBR writes caller status only for owned and unowned works not already TBR', async () => {
   assert.equal(planAddToTBR({ work: { id: 'w1', owned: false, user_status: 'tbr' } }), null);
+  assert.equal(planAddToTBR({ work: { id: 'w1', owned: true, user_status: 'tbr' } }), null);
+  assert.equal(canAddToTBRForResult({ work: { id: 'w1', owned: true, user_status: 'tbr' } }), false);
 
-  const existing = planAddToTBR({ work: { id: 'w1', owned: false, user_status: 'none' } });
-  assert.deepEqual(existing.requests, [
+  const unownedPlan = planAddToTBR({ work: { id: 'w1', owned: false, user_status: 'none' } });
+  assert.deepEqual(unownedPlan.requests, [
     { method: 'PUT', path: '/api/v1/works/w1/user-state', body: { status: 'tbr' } }
   ]);
 
+  // Owned copies (print, audiobook, or mixed) get the same user-state-only write and keep their copies
+  const ownedWork = {
+    query: 'Dune',
+    verdict: 'owned_read',
+    headline: 'Owned (audiobook) · Already read',
+    work: {
+      id: 'w_abs',
+      title: 'Dune',
+      owned: true,
+      owned_copies: 1,
+      owned_formats: ['audiobook'],
+      copies: [{ id: 'c_abs', format: 'audiobook', quantity: 1, source: 'audiobookshelf' }],
+      user_status: 'read'
+    }
+  };
+  assert.equal(canAddToTBRForResult(ownedWork), true);
+  const ownedPlan = planAddToTBR(ownedWork);
+  assert.equal(ownedPlan.kind, 'update_status');
+  assert.deepEqual(ownedPlan.requests, [
+    { method: 'PUT', path: '/api/v1/works/w_abs/user-state', body: { status: 'tbr' } }
+  ]);
+  const ownedOutcome = await executeWriteRequests(ownedPlan, {
+    result: ownedWork,
+    callApi: async () => ({ status: 'tbr' })
+  });
+  assert.equal(ownedOutcome.ok, true);
+  assert.equal(ownedOutcome.result.work.user_status, 'tbr');
+  assert.equal(ownedOutcome.result.work.copies.length, 1);
+  assert.equal(ownedOutcome.result.work.copies[0].id, 'c_abs');
+  assert.equal(ownedOutcome.result.work.owned_copies, 1);
+
+  // Fresh unowned creation posts an unowned TBR work
   const fresh = planAddToTBR({ query: '9780441172719', candidate: { title: 'Dune', authors: ['Frank Herbert'], isbn13: '9780441172719' } });
   assert.equal(fresh.requests[0].method, 'POST');
   assert.equal(fresh.requests[0].body.owned, false);
@@ -568,9 +601,12 @@ test('audio/ebook-only action gating, manual copy writes, partial failure, and c
   assert.equal(canAddToLibraryForResult(printWork), false);
   assert.equal(canAddToLibraryForResult(unknownWork), false);
 
-  // TBR stays hidden for already-owned digital-only works, and cachedOnly disables all writes
-  assert.equal(canAddToTBRForResult(audioWork), false);
-  assert.equal(planAddToTBR(audioWork), null);
+  // TBR is offered for owned digital-only works (user state only), and cachedOnly disables all writes
+  assert.equal(canAddToTBRForResult(audioWork), true);
+  assert.deepEqual(planAddToTBR(audioWork).requests, [
+    { method: 'PUT', path: '/api/v1/works/w_abs/user-state', body: { status: 'tbr' } }
+  ]);
+  assert.equal(canAddToTBRForResult(audioWork, { cachedOnly: true }), false);
   assert.equal(canAddToLibraryForResult(audioWork, { cachedOnly: true }), false);
   assert.equal(canAddToTBRForResult({ query: 'New', candidate: { title: 'New' } }, { cachedOnly: true }), false);
 
