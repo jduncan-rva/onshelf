@@ -819,7 +819,7 @@ test('buildTagSelectorState distinguishes loading, empty, ready, error, equivale
   assert.deepEqual(emptyClean.options, []);
   assert.equal(emptyClean.unavailableOption, null);
   assert.equal(emptyClean.activeUnavailable, false);
-  assert.equal(emptyClean.statusMessage, 'No personal tags yet');
+  assert.equal(emptyClean.statusMessage, 'No tags indexed yet');
 
   const emptyWithTag = buildTagSelectorState({ tags: [], activeTag: 'gone', loading: false, loaded: true });
   assert.equal(emptyWithTag.status, 'empty');

@@ -24,7 +24,17 @@ func TestExtractorAppliesValidatedImpression(t *testing.T) {
 		`{"summary":"Slow but lovely","moods":["reflective"],"pace":"slow","worked":["writing"],"dragged":["pacing"],"dnf_reason":null,"keep":"reread"}`,
 		`{"summary":"x","moods":["not-a-mood"],"pace":null,"worked":[],"dragged":[],"dnf_reason":null,"keep":null}`,
 	}
-	srv, calls := mockLLM(t, func(n int, _ map[string]any, w http.ResponseWriter) { reply(w, replies[n-1]) })
+	impCount := 0
+	srv, calls := mockLLM(t, func(_ int, body map[string]any, w http.ResponseWriter) {
+		rf, _ := body["response_format"].(map[string]any)
+		js, _ := rf["json_schema"].(map[string]any)
+		if js["name"] == "work_index_tags" {
+			reply(w, `{"tags":["literary fiction","slow burn"]}`)
+			return
+		}
+		reply(w, replies[impCount])
+		impCount++
+	})
 	if _, err := settings.Save(ctx, Update{Enabled: true, BaseURL: srv.URL + "/v1", ModelID: "m", APIKey: ptr("sk-secret-key")}); err != nil {
 		t.Fatal(err)
 	}
@@ -43,10 +53,15 @@ func TestExtractorAppliesValidatedImpression(t *testing.T) {
 
 	x := NewExtractor(lib, settings)
 	x.ProcessPending()
-	if len(*calls) != 2 {
-		t.Fatalf("calls = %d", len(*calls))
+	if impCount != 2 {
+		t.Fatalf("impression calls = %d, want 2", impCount)
 	}
 	for _, c := range *calls {
+		rf, _ := c.body["response_format"].(map[string]any)
+		js, _ := rf["json_schema"].(map[string]any)
+		if js["name"] == "work_index_tags" {
+			continue
+		}
 		msgs := c.body["messages"].([]any)
 		user := msgs[1].(map[string]any)["content"].(string)
 		if !strings.Contains(user, `"disposition":"read"`) || !strings.Contains(user, "glacial middle") || strings.Contains(user, "Hidden") {

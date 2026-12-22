@@ -40,6 +40,9 @@ func (s *Server) handlePutLLMSettings(w http.ResponseWriter, r *http.Request) {
 		writeLLMErr(w, err)
 		return
 	}
+	if st.Enabled && s.cfg.Extractor != nil {
+		s.cfg.Extractor.Notify()
+	}
 	writeJSON(w, http.StatusOK, st)
 }
 

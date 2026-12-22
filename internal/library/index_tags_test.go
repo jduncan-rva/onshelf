@@ -1,0 +1,220 @@
+package library
+
+import (
+	"context"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/jduncan-rva/onshelf/internal/auth"
+	"github.com/jduncan-rva/onshelf/internal/db"
+)
+
+func TestNormalizeIndexTags(t *testing.T) {
+	t.Parallel()
+	got := NormalizeIndexTags([]string{
+		"  Haunted   House ",
+		"haunted house",
+		"",
+		"   ",
+		"cold war",
+		"this label is definitely much longer than forty runes total",
+		"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
+	})
+	want := []string{"haunted house", "cold war", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("NormalizeIndexTags = %v, want %v", got, want)
+	}
+	if empty := NormalizeIndexTags(nil); empty == nil || len(empty) != 0 {
+		t.Fatalf("NormalizeIndexTags(nil) = %#v, want empty non-nil slice", empty)
+	}
+}
+
+func TestWorkIndexTagsFTSAndPrivacy(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	users := auth.NewStore(conn)
+	alice, err := users.SetupAdmin(ctx, "alice@test.test", "Alice", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := users.CreateUser(ctx, "bob@test.test", "Bob", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(conn, filepath.Join(dir, "covers"))
+
+	// Create owned work with synopsis and genres, plus a private work owned only by Bob.
+	owned, err := s.CreateWork(ctx, alice.ID, CreateWorkInput{
+		Title:       "House of Echoes",
+		Description: "A Victorian mansion haunted by forgotten letters.",
+		Owned:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	genres := []string{"Gothic Fiction"}
+	if _, err := s.UpdateWork(ctx, alice.ID, owned.ID, UpdateWorkInput{Genres: &genres}); err != nil {
+		t.Fatal(err)
+	}
+	bobPrivate, err := s.CreateWork(ctx, bob.ID, CreateWorkInput{
+		Title: "Secret Diary",
+		Tags:  []string{"bob-only"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manualTags := []string{"manual-secret-theme"}
+	if _, err := s.UpdateWork(ctx, bob.ID, bobPrivate.ID, UpdateWorkInput{IndexTags: &manualTags}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Queue and apply LLM index tags for alice's visible work.
+	queued, err := s.BackfillWorkTagIndexing(ctx, alice.ID)
+	if err != nil || queued != 1 {
+		t.Fatalf("BackfillWorkTagIndexing = %d, %v; want 1", queued, err)
+	}
+	jobs, err := s.ListPendingWorkTagIndexing(ctx, 10, false)
+	if err != nil || len(jobs) != 1 || jobs[0].WorkID != owned.ID {
+		t.Fatalf("ListPendingWorkTagIndexing = %+v, %v", jobs, err)
+	}
+	if err := s.ApplyWorkIndexTags(ctx, jobs[0], []string{"Found Family", "haunted house", "found family"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Search matches genres, index_tags, and description via works_fts.
+	for _, q := range []string{"gothic", "haunted house", "victorian", "found family"} {
+		works, total, err := s.ListWorks(ctx, alice.ID, ListFilter{Query: q})
+		if err != nil || total != 1 || len(works) != 1 || works[0].ID != owned.ID {
+			t.Fatalf("search %q = %d %+v err=%v", q, total, works, err)
+		}
+	}
+
+	// Tag filter and ListTags include catalog index_tags without leaking Bob's private work or tags.
+	filtered, total, err := s.ListWorks(ctx, alice.ID, ListFilter{Tag: "HAUNTED HOUSE"})
+	if err != nil || total != 1 || filtered[0].ID != owned.ID {
+		t.Fatalf("tag filter = %d %+v err=%v", total, filtered, err)
+	}
+	aliceTags, err := s.ListTags(ctx, alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTags := []LabelCount{{Label: "found family", Count: 1}, {Label: "haunted house", Count: 1}}
+	if !reflect.DeepEqual(aliceTags, wantTags) {
+		t.Fatalf("alice ListTags = %v, want %v", aliceTags, wantTags)
+	}
+
+	// Manual edit locks index_tags so ApplyWorkIndexTags won't overwrite it.
+	override := []string{"epistolary"}
+	if _, err := s.UpdateWork(ctx, alice.ID, owned.ID, UpdateWorkInput{IndexTags: &override}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ApplyWorkIndexTags(ctx, jobs[0], []string{"should-not-apply"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetWork(ctx, alice.ID, owned.ID)
+	if err != nil || !reflect.DeepEqual(got.IndexTags, []string{"epistolary"}) {
+		t.Fatalf("after manual override got %v, err=%v", got.IndexTags, err)
+	}
+	if n, err := s.BackfillWorkTagIndexing(ctx, alice.ID); err != nil || n != 0 {
+		t.Fatalf("locked work queued by backfill: %d err=%v", n, err)
+	}
+}
+
+func TestWorkIndexTagsAutoBackfillAndRetryBackoff(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	users := auth.NewStore(conn)
+	alice, err := users.SetupAdmin(ctx, "alice@test.test", "Alice", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(conn, filepath.Join(dir, "covers"))
+	base := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	now := base
+	s.now = func() time.Time { return now }
+
+	// Seed an unindexed work, a placeholder ISBN work, and a locked work.
+	unindexed, err := s.CreateWork(ctx, alice.ID, CreateWorkInput{Title: "Legacy Book", Owned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	placeholder, err := s.CreateWork(ctx, alice.ID, CreateWorkInput{Title: ISBNPlaceholderTitle("9780441172719"), Owned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked, err := s.CreateWork(ctx, alice.ID, CreateWorkInput{Title: "Locked Book", Owned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := []string{}
+	if _, err := s.UpdateWork(ctx, alice.ID, locked.ID, UpdateWorkInput{IndexTags: &empty}); err != nil {
+		t.Fatal(err)
+	}
+
+	// autoBackfill=false never promotes unindexed '' rows.
+	if jobs, err := s.ListPendingWorkTagIndexing(ctx, 10, false); err != nil || len(jobs) != 0 {
+		t.Fatalf("autoBackfill=false promoted %+v, err=%v", jobs, err)
+	}
+
+	// autoBackfill=true promotes only unindexed unlocked non-placeholder works.
+	jobs, err := s.ListPendingWorkTagIndexing(ctx, 10, true)
+	if err != nil || len(jobs) != 1 || jobs[0].WorkID != unindexed.ID {
+		t.Fatalf("autoBackfill=true got %+v, err=%v", jobs, err)
+	}
+	_ = placeholder
+
+	// Fail through all backoff delays (len(failureBackoff) retries) then give up.
+	for attempt := 1; attempt <= len(failureBackoff)+1; attempt++ {
+		if err := s.FailWorkIndexTags(ctx, jobs[0], "upstream timeout"); err != nil {
+			t.Fatal(err)
+		}
+		var status string
+		var attempts int
+		var nextAt int64
+		if err := conn.QueryRowContext(ctx, `SELECT index_tags_status, index_tags_attempts, index_tags_next_at FROM works WHERE id = ?`, unindexed.ID).
+			Scan(&status, &attempts, &nextAt); err != nil {
+			t.Fatal(err)
+		}
+		if status != "failed" || attempts != attempt {
+			t.Fatalf("attempt %d: status=%q attempts=%d", attempt, status, attempts)
+		}
+		if attempt <= len(failureBackoff) {
+			wantNext := now.Add(failureBackoff[attempt-1]).UnixMilli()
+			if nextAt != wantNext {
+				t.Fatalf("attempt %d: nextAt=%d, want %d", attempt, nextAt, wantNext)
+			}
+			// Before due time: not promoted.
+			if due, err := s.ListPendingWorkTagIndexing(ctx, 10, true); err != nil || len(due) != 0 {
+				t.Fatalf("attempt %d promoted early: %+v err=%v", attempt, due, err)
+			}
+			// At due time: promoted back to pending.
+			now = now.Add(failureBackoff[attempt-1])
+			due, err := s.ListPendingWorkTagIndexing(ctx, 10, true)
+			if err != nil || len(due) != 1 || due[0].WorkID != unindexed.ID {
+				t.Fatalf("attempt %d not promoted at due time: %+v err=%v", attempt, due, err)
+			}
+		} else {
+			if nextAt != 0 {
+				t.Fatalf("final failure scheduled retry nextAt=%d, want 0", nextAt)
+			}
+			now = now.Add(48 * time.Hour)
+			if due, err := s.ListPendingWorkTagIndexing(ctx, 10, true); err != nil || len(due) != 0 {
+				t.Fatalf("exhausted work still promoted: %+v err=%v", due, err)
+			}
+		}
+	}
+}

@@ -24,8 +24,8 @@ type searchMatch struct {
 	orderArgs []any
 }
 
-// bm25 weights for works_fts columns: work_id, title, authors, series, isbns.
-const relevanceJoin = `LEFT JOIN (SELECT work_id, bm25(works_fts, 0.0, 10.0, 4.0, 2.0, 1.0) AS score
+// bm25 weights for works_fts columns: work_id, title, authors, series, isbns, genres, index_tags, description.
+const relevanceJoin = `LEFT JOIN (SELECT work_id, bm25(works_fts, 0.0, 10.0, 4.0, 2.0, 1.0, 2.0, 3.0, 1.0) AS score
 	FROM works_fts WHERE works_fts MATCH ?) rel ON rel.work_id = w.id`
 
 func newSearchMatch(userID, raw string) searchMatch {

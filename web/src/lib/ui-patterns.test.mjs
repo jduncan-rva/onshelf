@@ -371,7 +371,7 @@ test('mobile PWA viewport, toast clearance, and BookDetailDrawer sticky sheet in
   assert.match(drawer, /shrink-0[\s\S]*?aria-label="Close"/);
   const readingStateIdx = drawer.indexOf('id="reading-state-label"');
   const synopsisIdx = drawer.indexOf('<h3 class="subsection-heading mb-2.5">Synopsis</h3>');
-  const genresIdx = drawer.indexOf('<h3 class="subsection-heading">Genres</h3>');
+  const genresIdx = drawer.indexOf('<h3 class="subsection-heading">Genres &amp; tags</h3>');
   assert.ok(readingStateIdx !== -1 && synopsisIdx !== -1 && readingStateIdx < synopsisIdx, 'Reading state must precede Synopsis');
   assert.ok(genresIdx !== -1 && readingStateIdx < genresIdx, 'Reading state must precede Genres');
 });
@@ -444,14 +444,29 @@ test('WrapUpSheet is the sole impression editor with moods, modal accessibility,
   const display = readSrc('components/ImpressionDisplay.svelte');
 
   assert.equal(existsSync(join(srcDir, 'components/ImpressionEditor.svelte')), false, 'inline ImpressionEditor must be removed');
-  assert.doesNotMatch(drawer, /ImpressionEditor|saveImpression|impression-summary/);
+  assert.doesNotMatch(drawer, /ImpressionEditor|saveImpression|impression-summary|Add notes & details|personal-details-form/);
   assert.doesNotMatch(sheet, /impression-summary/);
   assert.doesNotMatch(display, /<button\b|<input\b|<textarea\b|<select\b/);
 
-  // Book Detail renders read-only saved impression (without empty container), extraction block, and one quiet trigger.
+  // Book Detail renders one unified Impression header + trigger, read-only saved impression, and divide-y lists (no double borders).
+  assert.match(drawer, /<h3 class="subsection-heading">Impression<\/h3>[\s\S]*?aria-haspopup="dialog"[\s\S]*?onclick=\{openImpressionSheet\}/);
   assert.match(drawer, /<ImpressionDisplay userBook=\{detail\.user_book\} \/>/);
+  assert.doesNotMatch(display, /<section\b|<h4\b|border-t/);
   assert.match(drawer, /Re-extract impression/);
-  assert.match(drawer, /aria-haspopup="dialog"[\s\S]*?onclick=\{openImpressionSheet\}/);
+  assert.match(drawer, /Genres &amp; tags/);
+  assert.match(drawer, /indexWorkTags/);
+  assert.match(drawer, /id="add-index-tag"/);
+  assert.match(drawer, /aria-label="Remove tag \{tag\}"/);
+  assert.match(drawer, /id="meta-index-tags"/);
+  assert.doesNotMatch(drawer, /#[0-9a-fA-F]{3,8}\b/, 'drawer must use semantic theme tokens');
+  assert.equal((drawer.match(/<ul class="divide-y" style="border-color: var\(--border\);">/g) ?? []).length, 2, 'Household copies and Read history use divide-y without double borders');
+  assert.doesNotMatch(drawer, /<li class="flex items-center justify-between gap-2 border-b/);
+  const llm = readSrc('components/LlmSettings.svelte');
+  const settings = readSrc('components/SettingsView.svelte');
+  assert.match(llm, /LLM Provider/);
+  assert.doesNotMatch(llm, /household llm/i);
+  assert.match(settings, /Index book tags/);
+  assert.doesNotMatch(settings, /household llm/i);
   assert.equal((drawer.match(/<WrapUpSheet\b/g) ?? []).length, 1);
   assert.match(drawer, /await chooseStatus\(session, st\)/);
   assert.match(drawer, /session\.saveWrapUp\(prompt, draft, openingImpression\)/);
@@ -468,6 +483,9 @@ test('WrapUpSheet is the sole impression editor with moods, modal accessibility,
   assert.match(sheet, /aria-modal="true"/);
   assert.match(sheet, /trapTabKey\(e, dialogEl\)/);
   assert.match(sheet, /impressionSheetTitle\(status\)/);
+  assert.match(sheet, /impressionSheetSubtitle\(status, mode\)/);
+  assert.match(sheet, /\{#if isAuto\}[\s\S]*?<QuarterStarPicker /);
+  assert.match(sheet, /\{#if isAuto && showRating\}[\s\S]*?<QuarterStarPicker /);
   assert.match(sheet, /keepOptionsForStatus\(status\)/);
   assert.match(sheet, /statusCleanedImpression\(impression, status\)/);
   assert.match(sheet, /\}, initial\);/);

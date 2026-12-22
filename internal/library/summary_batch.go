@@ -48,7 +48,7 @@ func (s *Store) hydrateCatalogBatch(ctx context.Context, ids []string, byID map[
 		if ws.HasCover {
 			ws.CoverURL = "/api/v1/covers/" + ws.ID
 		}
-		ws.Authors, ws.Series, ws.Genres = []AuthorRef{}, []SeriesRef{}, []string{}
+		ws.Authors, ws.Series, ws.Genres, ws.IndexTags = []AuthorRef{}, []SeriesRef{}, []string{}, []string{}
 		ws.PrimaryISBN, ws.PageCount = "", nil
 	}
 	err := s.eachRow(ctx, `
@@ -91,12 +91,13 @@ func (s *Store) hydrateCatalogBatch(ctx context.Context, ids []string, byID map[
 
 // hydrateGenresAndEditions fills genres and the primary edition's ISBN and page count.
 func (s *Store) hydrateGenresAndEditions(ctx context.Context, in string, args []any, byID map[string]*WorkSummary) error {
-	err := s.eachRow(ctx, `SELECT id, genres_json FROM works WHERE id IN (`+in+`)`, args, func(rows *sql.Rows) error {
-		var workID, raw string
-		if err := rows.Scan(&workID, &raw); err != nil {
+	err := s.eachRow(ctx, `SELECT id, genres_json, index_tags_json FROM works WHERE id IN (`+in+`)`, args, func(rows *sql.Rows) error {
+		var workID, rawGenres, rawIndexTags string
+		if err := rows.Scan(&workID, &rawGenres, &rawIndexTags); err != nil {
 			return err
 		}
-		byID[workID].Genres = decodeStringSlice(raw)
+		byID[workID].Genres = decodeStringSlice(rawGenres)
+		byID[workID].IndexTags = decodeStringSlice(rawIndexTags)
 		return nil
 	})
 	if err != nil {

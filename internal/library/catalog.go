@@ -53,6 +53,7 @@ type UpdateWorkInput struct {
 	ISBN               *string   `json:"isbn"`
 	Format             *string   `json:"format"`
 	Genres             *[]string `json:"genres"`
+	IndexTags          *[]string `json:"index_tags"`
 }
 
 func (s *Store) FindWorkByMatch(ctx context.Context, isbn10, isbn13, olWorkKey, title, primaryAuthor string) (workID string, matchedBy string, err error) {
@@ -117,7 +118,7 @@ func (s *Store) rebuildFTSTx(ctx context.Context, tx *sql.Tx, workID string) err
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `
-		INSERT INTO works_fts (work_id, title, authors, series, isbns)
+		INSERT INTO works_fts (work_id, title, authors, series, isbns, genres, index_tags, description)
 		SELECT w.id, w.title,
 			COALESCE((SELECT group_concat(name, ' ') FROM (
 				SELECT a.name FROM work_authors wa JOIN authors a ON a.id = wa.author_id
@@ -126,7 +127,12 @@ func (s *Store) rebuildFTSTx(ctx context.Context, tx *sql.Tx, workID string) err
 			COALESCE((SELECT group_concat(se.name, ' ') FROM work_series ws
 				JOIN series se ON se.id = ws.series_id WHERE ws.work_id = w.id), ''),
 			COALESCE((SELECT group_concat(trim(isbn10 || ' ' || isbn13 || ' ' || asin), ' ')
-				FROM editions WHERE work_id = w.id), '')
+				FROM editions WHERE work_id = w.id), ''),
+			COALESCE((SELECT group_concat(g.value, ' ') FROM json_each(w.genres_json) g
+				WHERE trim(g.value) != ''), ''),
+			COALESCE((SELECT group_concat(t.value, ' ') FROM json_each(w.index_tags_json) t
+				WHERE trim(t.value) != ''), ''),
+			COALESCE(w.description, '')
 		FROM works w WHERE w.id = ?
 	`, workID)
 	return err
@@ -183,6 +189,11 @@ func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInpu
 
 	if err := syncUserStateQueue(ctx, tx, userID, workID, &status); err != nil {
 		return CommitResult{}, fmt.Errorf("sync work state: %w", err)
+	}
+	if created {
+		if _, err := s.maybeQueueWorkTagIndexingTx(ctx, tx, workID); err != nil {
+			return CommitResult{}, err
+		}
 	}
 	var pending bool
 	if err := tx.QueryRowContext(ctx, `SELECT enrichment_status = 'pending' FROM works WHERE id = ?`, workID).Scan(&pending); err != nil {

@@ -440,7 +440,7 @@ export function buildTagSelectorState({
   let statusMessage = '';
   if (status === 'loading') statusMessage = 'Loading tags…';
   else if (status === 'error') statusMessage = 'Could not load tags';
-  else if (status === 'empty') statusMessage = 'No personal tags yet';
+  else if (status === 'empty') statusMessage = 'No tags indexed yet';
   else if (activeUnavailable) statusMessage = 'Selected tag unavailable';
 
   return {

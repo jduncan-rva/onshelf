@@ -139,6 +139,7 @@ components:
         user_status: { type: string }
         user_rating: { type: number }
         tags: { type: array, items: { type: string } }
+        index_tags: { type: array, items: { type: string } }
         genres: { type: array, items: { type: string } }
         primary_isbn: { type: string }
         page_count: { type: integer }
@@ -201,7 +202,7 @@ components:
       type: object
       additionalProperties: false
       required: [enabled, base_url, model_id, suppress_reasoning, api_key_set]
-      description: Household LLM settings. The API key and its ciphertext are never returned.
+      description: LLM provider settings. The API key and its ciphertext are never returned.
       properties:
         enabled: { type: boolean }
         base_url:
@@ -543,6 +544,8 @@ components:
             metadata_overrides:
               type: array
               items: { type: string }
+            index_tags_status: { type: string }
+            index_tags_error: { type: string }
             enrichment_error: { type: string }
             editions:
               type: array
@@ -867,7 +870,7 @@ paths:
         "403": { description: Admin access required }
   /household/llm:
     get:
-      summary: Get household LLM settings (admin only)
+      summary: Get LLM provider settings (admin only)
       description: Returns the redacted settings; only api_key_set reveals whether a key is stored.
       responses:
         "200":
@@ -878,7 +881,7 @@ paths:
         "401": { description: Authentication required }
         "403": { description: Admin access required }
     put:
-      summary: Replace household LLM settings (admin only)
+      summary: Replace LLM provider settings (admin only)
       description: Full replacement; omitted booleans are false. api_key keeps, replaces, or clears the encrypted key.
       requestBody:
         required: true
@@ -1186,6 +1189,10 @@ paths:
                   type: array
                   items: { type: string }
                   description: Shared catalog genres (trimmed, deduped case-insensitively, max 40 chars each, max 10). Providing this field (including `[]`) locks `genres` against enrichment.
+                index_tags:
+                  type: array
+                  items: { type: string }
+                  description: Shared catalog subject/index tags for findability and research (trimmed, lowercased, deduped, max 40 chars each, max 12). Providing this field (including `[]`) locks `index_tags` against LLM indexing.
       responses:
         "200": { description: Updated work detail }
         "400": { description: Invalid input (e.g. empty title, invalid series name, or malformed ISBN) }
@@ -1207,9 +1214,63 @@ paths:
         `complete` while waiting); locked override fields are never overwritten.
       responses:
         "202": { description: Queued }
+  /works/{id}/tags/index:
+    post:
+      summary: Queue a visible work for LLM subject/index tag generation
+      description: >-
+        Clears any manual `index_tags` override and marks the work `pending` for
+        background tag indexing using catalog metadata only (title, authors,
+        series, publication year, genres, synopsis). No request body is accepted.
+      responses:
+        "202":
+          description: Queued; index_tags_status is pending
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkDetail" }
+        "400":
+          description: Request body supplied
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401": { description: Authentication required }
+        "404": { description: Work missing or not visible to caller }
+        "409":
+          description: LLM features are disabled
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+  /works/tags/backfill:
+    post:
+      summary: Queue LLM tag indexing for visible works without index tags
+      description: >-
+        Queues works visible to the caller that have no `index_tags`, are not
+        already pending, and do not have a manual `index_tags` override. No
+        request body is accepted.
+      responses:
+        "202":
+          description: Number of newly queued books
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [queued]
+                additionalProperties: false
+                properties:
+                  queued: { type: integer, minimum: 0 }
+        "400":
+          description: Request body supplied
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401": { description: Authentication required }
+        "409":
+          description: LLM features are disabled
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /works/{id}/impression/extract:
     post:
-      summary: Re-extract the caller's impression from their reflection with the household LLM
+      summary: Re-extract the caller's impression from their reflection with the configured LLM provider
       description: >-
         Clears the caller's impression lock and queues a background extraction
         of the caller's own reflection; the current impression stays until a
@@ -1230,7 +1291,7 @@ paths:
         "401": { description: Authentication required }
         "404": { description: The caller has no personal state for this work }
         "409":
-          description: Household LLM extraction is disabled
+          description: LLM features are disabled
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
@@ -1255,7 +1316,7 @@ paths:
         "400": { description: Request body supplied }
         "401": { description: Authentication required }
         "409":
-          description: Household LLM extraction is disabled
+          description: LLM features are disabled
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
@@ -1321,7 +1382,7 @@ paths:
   /works/{id}/user-state:
     put:
       summary: Update caller reading status, quarter-star rating, reflection, impression, tags
-      description: Snapshot update of the caller's state. Pass `log_completion` with `status` `read` or `dnf` to also record today's `finished` or `dnf` run when the caller has none; omitted or false never creates history. Changing `reflection` to a non-empty value while the impression is unlocked queues a background impression extraction (the save never waits on the LLM); while the household LLM is disabled it instead records `impression_extraction` `failed` with error `household LLM extraction is disabled`; supplying `impression` locks it and cancels any queued extraction.
+      description: Snapshot update of the caller's state. Pass `log_completion` with `status` `read` or `dnf` to also record today's `finished` or `dnf` run when the caller has none; omitted or false never creates history. Changing `reflection` to a non-empty value while the impression is unlocked queues a background impression extraction (the save never waits on the LLM); while LLM features are disabled it instead records `impression_extraction` `failed` with error `LLM features are disabled`; supplying `impression` locks it and cancels any queued extraction.
       requestBody:
         required: true
         content:

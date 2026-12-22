@@ -43,8 +43,8 @@ type ExtractionJob struct {
 func ImpressionMoods() []string  { return slices.Clone(canonicalMoods) }
 func ImpressionFacets() []string { return slices.Clone(canonicalFacets) }
 
-// ExtractionDisabledError is the redacted status error recorded while the household LLM is disabled.
-const ExtractionDisabledError = "household LLM extraction is disabled"
+// ExtractionDisabledError is the redacted status error recorded while the LLM provider is disabled.
+const ExtractionDisabledError = "LLM features are disabled"
 
 // syncImpressionExtractionTx runs inside every user-state write. A reflection
 // change to a non-empty value with an unlocked impression queues a fresh job

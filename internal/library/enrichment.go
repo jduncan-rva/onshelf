@@ -231,6 +231,11 @@ func (s *Store) ApplyEnrichment(ctx context.Context, pending PendingWork, cand *
 	if err := scheduleNextEnrichmentTx(ctx, tx, workID, now, attempts, revisits, enrichErr); err != nil {
 		return false, err
 	}
+	if status == "complete" {
+		if _, err := s.maybeQueueWorkTagIndexingTx(ctx, tx, workID); err != nil {
+			return false, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}

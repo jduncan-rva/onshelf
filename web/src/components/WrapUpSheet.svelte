@@ -7,6 +7,7 @@
     FACETS,
     MOODS,
     PACE,
+    impressionSheetSubtitle,
     impressionSheetTitle,
     keepOptionsForStatus,
     label,
@@ -58,10 +59,12 @@
   let saving = $state(false);
 
   const isDNF = $derived(status === 'dnf');
+  const isAuto = $derived(mode === 'auto');
   const heading = $derived(impressionSheetTitle(status));
+  const subtitle = $derived(impressionSheetSubtitle(status, mode));
   const keepOptions = $derived(keepOptionsForStatus(status));
-  const cancelLabel = $derived(mode === 'auto' ? 'Skip' : 'Cancel');
-  const closeAriaLabel = $derived(mode === 'auto' ? 'Skip wrap-up' : 'Close impression sheet');
+  const cancelLabel = $derived(isAuto ? 'Skip' : 'Cancel');
+  const closeAriaLabel = $derived(isAuto ? 'Skip wrap-up' : 'Close impression sheet');
 
   $effect(() => {
     void tick().then(() => dialogEl?.focus({ preventScroll: true }));
@@ -171,7 +174,7 @@
           <h2 id="wrapup-title" class="font-serif-editorial text-lg font-semibold leading-snug" style="color: var(--ink);">
             {heading}
           </h2>
-          <p class="truncate text-xs" style="color: var(--ink-muted);">{title}</p>
+          <p class="truncate text-xs" style="color: var(--ink-muted);">{title}{#if subtitle} · {subtitle}{/if}</p>
         </div>
         <button
           type="button"
@@ -189,10 +192,12 @@
       <!-- Scrollable Body -->
       <div class="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
         {#if !isDNF}
-          <div>
-            <span id="wrapup-rating" class="field-label mb-1 block">Rating</span>
-            <QuarterStarPicker value={draftRating} labelledby="wrapup-rating" onchange={(v) => { if (!saving) draftRating = v; }} />
-          </div>
+          {#if isAuto}
+            <div>
+              <span id="wrapup-rating" class="field-label mb-1 block">Rating</span>
+              <QuarterStarPicker value={draftRating} labelledby="wrapup-rating" onchange={(v) => { if (!saving) draftRating = v; }} />
+            </div>
+          {/if}
         {:else}
           <fieldset>
             <legend class="field-label mb-1.5">Why did you stop?</legend>
@@ -366,7 +371,7 @@
           </div>
         {:else}
           <div class="space-y-3 border-t pt-3" style="border-color: var(--border);">
-            {#if showRating}
+            {#if isAuto && showRating}
               <div>
                 <span id="wrapup-rating" class="field-label mb-1 block">Rating</span>
                 <QuarterStarPicker value={draftRating} labelledby="wrapup-rating" onchange={(v) => { if (!saving) draftRating = v; }} />
@@ -387,9 +392,9 @@
               </div>
             {/if}
 
-            {#if !showRating || !showNote}
+            {#if (isAuto && !showRating) || !showNote}
               <div class="flex flex-wrap items-center gap-4">
-                {#if !showRating}
+                {#if isAuto && !showRating}
                   <button
                     type="button"
                     class="btn-quiet px-0 text-xs font-medium"

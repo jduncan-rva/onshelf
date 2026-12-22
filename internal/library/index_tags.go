@@ -1,0 +1,445 @@
+package library
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	maxIndexTags      = 12
+	maxIndexTagLength = 40
+)
+
+// NormalizeIndexTags trims, collapses internal whitespace, lowercases, drops
+// empty values and labels longer than 40 runes, deduplicates preserving order,
+// and caps the result at 12 tags. Always returns a non-nil slice.
+func NormalizeIndexTags(items []string) []string {
+	out := make([]string, 0, min(len(items), maxIndexTags))
+	seen := make(map[string]struct{}, len(items))
+	for _, raw := range items {
+		label := strings.ToLower(strings.Join(strings.Fields(raw), " "))
+		if label == "" || utf8.RuneCountInString(label) > maxIndexTagLength {
+			continue
+		}
+		if _, dup := seen[label]; dup {
+			continue
+		}
+		seen[label] = struct{}{}
+		out = append(out, label)
+		if len(out) >= maxIndexTags {
+			break
+		}
+	}
+	return out
+}
+
+func encodeIndexTags(items []string) string {
+	b, _ := json.Marshal(NormalizeIndexTags(items))
+	return string(b)
+}
+
+// WorkIndexJob is one pending catalog tag indexing job carrying only shared
+// catalog metadata (never personal reading state, ratings, or notes).
+type WorkIndexJob struct {
+	WorkID             string
+	Title              string
+	Authors            []string
+	Series             []string
+	FirstPublishedYear *int
+	Genres             []string
+	Description        string
+}
+
+// WorkIndexPrompt is the JSON payload sent to the LLM for catalog tag indexing.
+type WorkIndexPrompt struct {
+	Title              string   `json:"title"`
+	Authors            []string `json:"authors"`
+	Series             []string `json:"series"`
+	FirstPublishedYear *int     `json:"first_published_year,omitempty"`
+	Genres             []string `json:"genres"`
+	Description        string   `json:"description"`
+}
+
+// Prompt returns the catalog-only LLM payload for this indexing job.
+func (j WorkIndexJob) Prompt() WorkIndexPrompt {
+	authors := j.Authors
+	if authors == nil {
+		authors = []string{}
+	}
+	series := j.Series
+	if series == nil {
+		series = []string{}
+	}
+	genres := j.Genres
+	if genres == nil {
+		genres = []string{}
+	}
+	return WorkIndexPrompt{
+		Title:              j.Title,
+		Authors:            authors,
+		Series:             series,
+		FirstPublishedYear: j.FirstPublishedYear,
+		Genres:             genres,
+		Description:        j.Description,
+	}
+}
+
+func (s *Store) editIndexTagsTx(ctx context.Context, tx *sql.Tx, workID string, overrides map[string]bool, indexTags *[]string) error {
+	if indexTags == nil {
+		return nil
+	}
+	overrides["index_tags"] = true
+	_, err := tx.ExecContext(ctx, `
+		UPDATE works
+		SET index_tags_json = ?, index_tags_status = 'complete', index_tags_error = '',
+		    index_tags_attempts = 0, index_tags_next_at = 0, index_tags_updated_at = ?
+		WHERE id = ?
+	`, encodeIndexTags(*indexTags), s.now().UnixMilli(), workID)
+	return err
+}
+
+func (s *Store) maybeQueueWorkTagIndexingTx(ctx context.Context, tx *sql.Tx, workID string) (bool, error) {
+	enabled, err := llmEnabledTx(ctx, tx)
+	if err != nil || !enabled {
+		return false, err
+	}
+	var title, tagsJSON, status, overridesJSON string
+	err = tx.QueryRowContext(ctx, `
+		SELECT title, index_tags_json, index_tags_status, metadata_overrides_json
+		FROM works WHERE id = ?
+	`, workID).Scan(&title, &tagsJSON, &status, &overridesJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load work for tag indexing: %w", err)
+	}
+	if status != "" || len(decodeStringSlice(tagsJSON)) > 0 || isISBNPlaceholderTitle(title) || strings.TrimSpace(title) == "" {
+		return false, nil
+	}
+	if hasOverride(overridesJSON, "index_tags") {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE works SET index_tags_status = 'pending', index_tags_error = '',
+		    index_tags_attempts = 0, index_tags_next_at = 0, index_tags_updated_at = ?
+		WHERE id = ?
+	`, s.now().UnixMilli(), workID); err != nil {
+		return false, fmt.Errorf("queue work tag indexing: %w", err)
+	}
+	return true, nil
+}
+
+func hasOverride(overridesJSON, key string) bool {
+	for _, k := range decodeStringSlice(overridesJSON) {
+		if k == key {
+			return true
+		}
+	}
+	return false
+}
+
+// RequestWorkTagIndexing verifies visibility, clears any manual index_tags
+// override, and marks the work pending for LLM tag indexing.
+func (s *Store) RequestWorkTagIndexing(ctx context.Context, userID, workID string) (*WorkDetail, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var overridesJSON string
+	err = tx.QueryRowContext(ctx, `SELECT w.metadata_overrides_json FROM works w WHERE w.id = ? AND `+visibleWork,
+		workID, userID, userID, userID).Scan(&overridesJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load work for tag indexing: %w", err)
+	}
+
+	keys := decodeStringSlice(overridesJSON)
+	filtered := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if k != "index_tags" {
+			filtered = append(filtered, k)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE works
+		SET metadata_overrides_json = ?, index_tags_status = 'pending', index_tags_error = '',
+		    index_tags_attempts = 0, index_tags_next_at = 0, index_tags_updated_at = ?
+		WHERE id = ?
+	`, encodeStringSlice(filtered), s.now().UnixMilli(), workID); err != nil {
+		return nil, fmt.Errorf("queue work tag indexing: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.GetWork(ctx, userID, workID)
+}
+
+// BackfillWorkTagIndexing queues visible works that have no index tags yet,
+// are not already pending, and do not have a manual index_tags override.
+func (s *Store) BackfillWorkTagIndexing(ctx context.Context, userID string) (int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT w.id, w.title, w.metadata_overrides_json
+		FROM works w
+		WHERE `+visibleWork+`
+		  AND w.index_tags_json = '[]'
+		  AND w.index_tags_status <> 'pending'
+	`, userID, userID, userID)
+	if err != nil {
+		return 0, fmt.Errorf("list tag backfill candidates: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id, title, overridesJSON string
+		if err := rows.Scan(&id, &title, &overridesJSON); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if hasOverride(overridesJSON, "index_tags") || isISBNPlaceholderTitle(title) || strings.TrimSpace(title) == "" {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	now := s.now().UnixMilli()
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE works SET index_tags_status = 'pending', index_tags_error = '',
+			    index_tags_attempts = 0, index_tags_next_at = 0, index_tags_updated_at = ?
+			WHERE id = ?
+		`, now, id); err != nil {
+			return 0, fmt.Errorf("queue tag backfill for %s: %w", id, err)
+		}
+	}
+	return len(ids), tx.Commit()
+}
+
+// ListPendingWorkTagIndexing promotes due retries, optionally promotes a batch
+// of unindexed unlocked works when no explicit pending work remains, and
+// returns up to limit works waiting for LLM tag indexing.
+func (s *Store) ListPendingWorkTagIndexing(ctx context.Context, limit int, autoBackfill bool) ([]WorkIndexJob, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin pending work tag indexing: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := s.now().UnixMilli()
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE works
+		SET index_tags_status = 'pending', index_tags_error = '', index_tags_next_at = 0
+		WHERE index_tags_status = 'failed' AND index_tags_next_at > 0 AND index_tags_next_at <= ?
+	`, now); err != nil {
+		return nil, fmt.Errorf("promote due work tag retries: %w", err)
+	}
+
+	if autoBackfill {
+		var pendingCount int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM works WHERE index_tags_status = 'pending'`).Scan(&pendingCount); err != nil {
+			return nil, fmt.Errorf("count pending work tag indexing: %w", err)
+		}
+		if pendingCount == 0 {
+			candRows, err := tx.QueryContext(ctx, `
+				SELECT id, title, metadata_overrides_json
+				FROM works
+				WHERE index_tags_status = '' AND index_tags_json = '[]'
+				ORDER BY created_at ASC, id ASC
+			`)
+			if err != nil {
+				return nil, fmt.Errorf("list auto-backfill tag candidates: %w", err)
+			}
+			var promoteIDs []string
+			for candRows.Next() && len(promoteIDs) < limit {
+				var id, title, overridesJSON string
+				if err := candRows.Scan(&id, &title, &overridesJSON); err != nil {
+					candRows.Close()
+					return nil, err
+				}
+				if hasOverride(overridesJSON, "index_tags") || isISBNPlaceholderTitle(title) || strings.TrimSpace(title) == "" {
+					continue
+				}
+				promoteIDs = append(promoteIDs, id)
+			}
+			candRows.Close()
+			if err := candRows.Err(); err != nil {
+				return nil, err
+			}
+			for _, id := range promoteIDs {
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE works
+					SET index_tags_status = 'pending', index_tags_error = '',
+					    index_tags_attempts = 0, index_tags_next_at = 0, index_tags_updated_at = ?
+					WHERE id = ? AND index_tags_status = ''
+				`, now, id); err != nil {
+					return nil, fmt.Errorf("promote work %s for tag backfill: %w", id, err)
+				}
+			}
+		}
+	}
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT w.id, w.title, w.first_published_year, w.genres_json, w.description
+		FROM works w
+		WHERE w.index_tags_status = 'pending'
+		ORDER BY w.index_tags_updated_at ASC, w.id ASC
+		LIMIT ?
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list pending work tag indexing: %w", err)
+	}
+	var jobs []WorkIndexJob
+	for rows.Next() {
+		var j WorkIndexJob
+		var genres string
+		if err := rows.Scan(&j.WorkID, &j.Title, &j.FirstPublishedYear, &genres, &j.Description); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		j.Genres = decodeStringSlice(genres)
+		j.Authors = []string{}
+		j.Series = []string{}
+		jobs = append(jobs, j)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit pending work tag indexing: %w", err)
+	}
+	if len(jobs) == 0 {
+		return jobs, nil
+	}
+	ids := make([]string, len(jobs))
+	byID := make(map[string]*WorkIndexJob, len(jobs))
+	for i := range jobs {
+		ids[i] = jobs[i].WorkID
+		byID[jobs[i].WorkID] = &jobs[i]
+	}
+	in, args := idList(ids)
+	if err := s.eachRow(ctx, `
+		SELECT wa.work_id, a.name FROM work_authors wa
+		JOIN authors a ON a.id = wa.author_id
+		WHERE wa.work_id IN (`+in+`) ORDER BY wa.work_id, wa.position ASC
+	`, args, func(r *sql.Rows) error {
+		var wid, name string
+		if err := r.Scan(&wid, &name); err != nil {
+			return err
+		}
+		byID[wid].Authors = append(byID[wid].Authors, name)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if err := s.eachRow(ctx, `
+		SELECT ws.work_id, se.name FROM work_series ws
+		JOIN series se ON se.id = ws.series_id
+		WHERE ws.work_id IN (`+in+`) ORDER BY ws.work_id, se.name ASC
+	`, args, func(r *sql.Rows) error {
+		var wid, name string
+		if err := r.Scan(&wid, &name); err != nil {
+			return err
+		}
+		byID[wid].Series = append(byID[wid].Series, name)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return jobs, nil
+}
+
+// ApplyWorkIndexTags persists LLM-generated index tags and rebuilds FTS unless
+// the work was removed, is no longer pending, or gained a manual override.
+func (s *Store) ApplyWorkIndexTags(ctx context.Context, job WorkIndexJob, tags []string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var status, overridesJSON string
+	err = tx.QueryRowContext(ctx, `SELECT index_tags_status, metadata_overrides_json FROM works WHERE id = ?`, job.WorkID).Scan(&status, &overridesJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check work tag indexing target: %w", err)
+	}
+	if status != "pending" || hasOverride(overridesJSON, "index_tags") {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE works
+		SET index_tags_json = ?, index_tags_status = 'complete', index_tags_error = '',
+		    index_tags_attempts = 0, index_tags_next_at = 0, index_tags_updated_at = ?
+		WHERE id = ? AND index_tags_status = 'pending'
+	`, encodeIndexTags(tags), s.now().UnixMilli(), job.WorkID); err != nil {
+		return fmt.Errorf("apply work index tags: %w", err)
+	}
+	if err := s.rebuildFTSTx(ctx, tx, job.WorkID); err != nil {
+		return fmt.Errorf("rebuild fts for work index tags: %w", err)
+	}
+	return tx.Commit()
+}
+
+// FailWorkIndexTags records a redacted failure and schedules exponential retry
+// backoff while the work is still pending.
+func (s *Store) FailWorkIndexTags(ctx context.Context, job WorkIndexJob, msg string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var attempts int
+	err = tx.QueryRowContext(ctx, `
+		SELECT index_tags_attempts FROM works WHERE id = ? AND index_tags_status = 'pending'
+	`, job.WorkID).Scan(&attempts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("load work tag indexing attempts for %s: %w", job.WorkID, err)
+	}
+
+	now := s.now()
+	attempts++
+	var next int64
+	if attempts <= len(failureBackoff) {
+		next = now.Add(failureBackoff[attempts-1]).UnixMilli()
+	} else {
+		log.Printf("tag indexing: giving up on work %s after %d failed attempts: %s", job.WorkID, attempts, msg)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE works
+		SET index_tags_status = 'failed', index_tags_error = ?,
+		    index_tags_attempts = ?, index_tags_next_at = ?, index_tags_updated_at = ?
+		WHERE id = ? AND index_tags_status = 'pending'
+	`, msg, attempts, next, now.UnixMilli(), job.WorkID); err != nil {
+		return fmt.Errorf("record work tag indexing failure: %w", err)
+	}
+	return tx.Commit()
+}

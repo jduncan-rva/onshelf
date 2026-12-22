@@ -83,8 +83,8 @@ func (e *Extractor) loop() {
 	}
 }
 
-// ProcessPending drains pending jobs in bounded batches until none remain,
-// the pass cap is reached, or the worker stops.
+// ProcessPending drains pending impression-extraction and catalog tag-indexing
+// jobs in bounded batches until none remain, the pass cap is reached, or the worker stops.
 func (e *Extractor) ProcessPending() {
 	for pass := 0; pass < extractionPasses && e.ctx.Err() == nil; pass++ {
 		jobs, err := e.lib.ListPendingExtractions(e.ctx, extractionBatch)
@@ -92,12 +92,13 @@ func (e *Extractor) ProcessPending() {
 			if e.ctx.Err() == nil {
 				log.Printf("impression extractor: list pending: %v", err)
 			}
-			return
+			break
 		}
 		if len(jobs) == 0 || !e.processBatch(jobs) {
-			return
+			break
 		}
 	}
+	e.processTagIndexing()
 }
 
 // processBatch handles one batch and reports whether draining should continue.

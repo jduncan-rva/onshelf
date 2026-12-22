@@ -338,6 +338,28 @@ export function buildUpdateWorkPayload(draft, initial) {
     payload.genres = genres;
   }
 
+  if (d.index_tags !== undefined || init.index_tags !== undefined) {
+    const parseIndexTags = (raw) => {
+      const seen = new Set();
+      const out = [];
+      for (const part of parseCommaList(String(raw ?? ''))) {
+        const clean = part.replace(/\s+/g, ' ').trim().toLowerCase();
+        if (!clean || clean.length > 40 || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push(clean);
+        if (out.length >= 12) break;
+      }
+      return out;
+    };
+    const nextIndexTags = parseIndexTags(d.index_tags);
+    const prevIndexTags = Array.isArray(init.indexTagsList)
+      ? parseIndexTags(init.indexTagsList.join(', '))
+      : parseIndexTags(init.index_tags);
+    if (!sameStringList(nextIndexTags, prevIndexTags)) {
+      payload.index_tags = nextIndexTags;
+    }
+  }
+
   const desc = String(d.description ?? '');
   const initDesc = String(init.description ?? '');
   if (desc.trim() !== initDesc.trim()) {
@@ -473,4 +495,48 @@ export function computeWorkVerdict(work) {
     return ownedVerdict(ownedFormatsLabel(ownedFormatsFromWork(work)), status);
   }
   return unownedVerdict(status);
+}
+
+/**
+ * Adds one or more comma-separated tags to an existing index tag list.
+ * Normalizes whitespace and casing, deduplicates, enforces 40-char limit and 12-tag cap.
+ */
+export function addIndexTags(existing, rawInput) {
+  const base = Array.isArray(existing) ? existing.filter((t) => typeof t === 'string' && t.trim() !== '') : [];
+  const rawParts = parseCommaList(String(rawInput ?? ''));
+  if (rawParts.length === 0) {
+    return { tags: base, changed: false, error: 'Enter a tag to add.' };
+  }
+
+  const seen = new Set(base.map((t) => t.replace(/\s+/g, ' ').trim().toLowerCase()));
+  const next = [...base];
+  let changed = false;
+
+  for (const part of rawParts) {
+    const clean = part.replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!clean) continue;
+    if (clean.length > 40) {
+      return { tags: base, changed: false, error: 'Tags must be 40 characters or fewer.' };
+    }
+    if (seen.has(clean)) continue;
+    if (next.length >= 12) {
+      return { tags: base, changed: false, error: 'A book can have at most 12 index tags.' };
+    }
+    seen.add(clean);
+    next.push(clean);
+    changed = true;
+  }
+
+  return { tags: changed ? next : base, changed };
+}
+
+/**
+ * Removes a tag case-insensitively from an existing tag list.
+ */
+export function removeIndexTag(existing, target) {
+  const base = Array.isArray(existing) ? existing : [];
+  const key = String(target ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!key) return { tags: [...base], changed: false };
+  const next = base.filter((t) => String(t ?? '').replace(/\s+/g, ' ').trim().toLowerCase() !== key);
+  return { tags: next, changed: next.length !== base.length };
 }

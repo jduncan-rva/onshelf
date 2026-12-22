@@ -1,55 +1,9 @@
 /**
- * Book Detail request, draft and default helpers shared by BookDetailDrawer.
+ * Book Detail request and default helpers shared by BookDetailDrawer.
  * Pure or closure-only so Node tests exercise the same code the drawer runs.
  */
-import { formatRating, parseCommaList, statusLabel } from './format.mjs';
+import { formatRating, statusLabel } from './format.mjs';
 import { statusCleanedImpression, uniqueValues, validateImpression } from './impression.mjs';
-
-export const DRAFT_FIELDS = ['tags', 'reflection'];
-
-const normalizers = {
-  tags: (v) => parseCommaList(v).join(', '),
-  reflection: (v) => String(v ?? '')
-};
-
-export function personalDraftFromUserBook(userBook) {
-  return { tags: (userBook?.tags ?? []).join(', '), reflection: userBook?.reflection ?? '' };
-}
-
-function sameField(field, a, b) {
-  return normalizers[field](a) === normalizers[field](b);
-}
-
-/** True when any draft field differs (after normalization) from the saved baseline. */
-export function isDraftDirty(draft, baseline) {
-  return DRAFT_FIELDS.some((f) => !sameField(f, draft?.[f], baseline?.[f]));
-}
-
-/** True when the saved user_book has any personal text worth showing. */
-export function hasPersonalDetails(userBook) {
-  const d = personalDraftFromUserBook(userBook);
-  return DRAFT_FIELDS.some((f) => normalizers[f](d[f]).trim() !== '');
-}
-
-/**
- * Applies a refreshed same-work user_book to the current draft.
- * Clean fields take the new saved value; dirty fields keep the user's text unless
- * the server now holds the same value (e.g. the save just landed).
- */
-export function mergeRefreshedDraft(draft, baseline, userBook) {
-  const next = personalDraftFromUserBook(userBook);
-  const merged = {};
-  for (const f of DRAFT_FIELDS) {
-    const clean = sameField(f, draft?.[f], baseline?.[f]);
-    merged[f] = clean || sameField(f, draft?.[f], next[f]) ? next[f] : draft[f];
-  }
-  return { draft: merged, baseline: next };
-}
-
-/** Notes & details PUT body. Never carries rating so it cannot overwrite a newer rating save. */
-export function buildNotesPayload(draft) {
-  return { reflection: String(draft?.reflection ?? ''), tags: parseCommaList(draft?.tags) };
-}
 
 /** Rating-only PUT body: a quarter-star value, or clear_rating for null. */
 export function buildRatingPayload(value) {
@@ -226,11 +180,6 @@ function createDetailSync() {
 
 const errorMessage = (err, fallback) => (err instanceof Error && err.message ? err.message : fallback);
 
-function emptyPersonal() {
-  const draft = personalDraftFromUserBook(null);
-  return { draft, baseline: { ...draft }, rating: null, status: 'none' };
-}
-
 /**
  * Book Detail state machine shared by the drawer and its tests.
  * request(path, init) performs API calls; onUpdate(state) receives every new snapshot;
@@ -238,7 +187,7 @@ function emptyPersonal() {
  */
 export function createDetailSession({ request, onUpdate, onChanged = () => {}, notify }) {
   const sync = createDetailSync();
-  let state = { workId: null, detail: null, loading: false, error: '', savingNotes: false, ...emptyPersonal() };
+  let state = { workId: null, detail: null, loading: false, error: '', rating: null, status: 'none' };
   const set = (patch) => {
     state = { ...state, ...patch };
     onUpdate(state);
@@ -258,10 +207,7 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
     }
     if (!sync.accepts(token, state.workId)) return;
     const ub = detail.user_book;
-    const personal = state.detail?.id === id
-      ? mergeRefreshedDraft(state.draft, state.baseline, ub)
-      : { draft: personalDraftFromUserBook(ub), baseline: personalDraftFromUserBook(ub) };
-    set({ detail, loading: false, ...personal, rating: ub?.rating ?? null, status: ub?.status ?? 'none' });
+    set({ detail, loading: false, rating: ub?.rating ?? null, status: ub?.status ?? 'none' });
   }
 
   function report(id, err) {
@@ -340,19 +286,15 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
 
   return {
     open(id) {
-      const fresh = state.detail?.id === id ? {} : { detail: null, ...emptyPersonal() };
-      set({ workId: id, error: '', savingNotes: false, ...fresh });
+      const fresh = state.detail?.id === id ? {} : { detail: null, rating: null, status: 'none' };
+      set({ workId: id, error: '', ...fresh });
       return refresh(id);
     },
     close() {
-      set({ workId: null, detail: null, loading: false, error: '', savingNotes: false, ...emptyPersonal() });
+      set({ workId: null, detail: null, loading: false, error: '', rating: null, status: 'none' });
     },
     setError(message) {
       set({ error: message });
-    },
-    setDraftField(field, value) {
-      if (!DRAFT_FIELDS.includes(field)) throw new Error(`unknown draft field: ${field}`);
-      set({ draft: { ...state.draft, [field]: value } });
     },
     setRating(value) {
       const id = state.detail?.id;
@@ -372,13 +314,12 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
       if (!id) return Promise.resolve(null);
       const scalarBody = buildScalarWrapUpFields(draft, {
         rating: state.rating,
-        reflection: state.baseline.reflection
+        reflection: state.detail?.user_book?.reflection ?? ''
       });
       const baseImpression = openingImpression !== undefined ? openingImpression : state.detail?.user_book?.impression;
       const changes = diffImpressionChanges(status, draft, baseImpression);
       if (!changes && Object.keys(scalarBody).length === 0) return Promise.resolve(null);
 
-      const prevReflection = state.draft.reflection;
       const resolveBody = changes
         ? async () => {
             const fresh = await request(`/api/v1/works/${id}`);
@@ -396,31 +337,8 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
         if (('rating' in sent || 'clear_rating' in sent) && !queuedKinds.has(`${id}:rating`)) {
           done.rating = draft?.rating ?? null;
         }
-        if ('reflection' in sent) {
-          done.baseline = { ...state.baseline, reflection: sent.reflection };
-          if (state.draft.reflection === prevReflection) {
-            done.draft = { ...state.draft, reflection: sent.reflection };
-          }
-        }
         set(done);
       }, false);
-    },
-    /**
-     * Saves the current notes snapshot. On success that snapshot becomes the saved
-     * baseline, so edits typed during the request (even back to the old value) stay
-     * dirty; on failure baseline and draft are untouched. Returns true on success.
-     */
-    async saveNotes() {
-      const id = state.detail?.id;
-      if (!id || state.savingNotes || !isDraftDirty(state.draft, state.baseline)) return false;
-      const submitted = { ...state.draft };
-      set({ savingNotes: true });
-      const err = await mutate(id, async () => {
-        await putUserState(id, buildNotesPayload(submitted));
-        if (state.detail?.id === id) set({ baseline: submitted });
-      }, 'Saved notes & details');
-      if (id === state.workId) set({ savingNotes: false });
-      return !err;
     },
     mutate
   };

@@ -93,6 +93,9 @@ func (s *Server) handleCreateWork(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Enricher != nil && detail.EnrichmentStatus == "pending" {
 		s.cfg.Enricher.Notify()
 	}
+	if s.cfg.Extractor != nil && detail.IndexTagsStatus == "pending" {
+		s.cfg.Extractor.Notify()
+	}
 	writeJSON(w, http.StatusCreated, detail)
 }
 

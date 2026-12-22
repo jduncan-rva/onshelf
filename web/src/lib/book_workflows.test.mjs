@@ -255,6 +255,22 @@ test('buildUpdateWorkPayload sends only changed fields and validates inputs', ()
     changed: true
   });
 
+  // Changing index tags normalizes lowercase, deduplicates, and emits sparse field
+  assert.deepEqual(
+    buildUpdateWorkPayload({ ...initial, index_tags: 'Desert Planet, desert planet, Ecology ', indexTagsList: [] }, { ...initial, index_tags: '', indexTagsList: [] }),
+    {
+      payload: { index_tags: ['desert planet', 'ecology'] },
+      changed: true
+    }
+  );
+  assert.deepEqual(
+    buildUpdateWorkPayload({ ...initial, index_tags: 'Ecology, desert planet', indexTagsList: ['ecology', 'desert planet'] }, { ...initial, index_tags: 'ecology, desert planet', indexTagsList: ['ecology', 'desert planet'] }),
+    {
+      payload: {},
+      changed: false
+    }
+  );
+
   // Validation errors
   assert.ok(buildUpdateWorkPayload({ ...initial, isbn: 'not-an-isbn' }, initial).error);
   assert.ok(buildUpdateWorkPayload({ ...initial, first_published_year: '0' }, initial).error);
@@ -332,4 +348,33 @@ test('quarter-star keyboard and pick helpers step, jump, clear and toggle', asyn
   assert.equal(pickStarRating(null, 3.75), 3.75);
   assert.equal(pickStarRating(2, 3.75), 3.75);
   assert.equal(pickStarRating(3.75, 3.75), null);
+});
+
+test('addIndexTags and removeIndexTag normalize, deduplicate, cap, and remove case-insensitively', async () => {
+  const { addIndexTags, removeIndexTag } = await import('./book_workflows.mjs');
+
+  assert.equal(addIndexTags([], '   ').error, 'Enter a tag to add.');
+  assert.equal(addIndexTags([], 'x'.repeat(41)).error, 'Tags must be 40 characters or fewer.');
+
+  assert.deepEqual(addIndexTags(['haunted house'], '  Cold   War , haunted house, gothic '), {
+    tags: ['haunted house', 'cold war', 'gothic'],
+    changed: true
+  });
+  assert.deepEqual(addIndexTags(['haunted house'], 'HAUNTED HOUSE'), {
+    tags: ['haunted house'],
+    changed: false
+  });
+
+  const twelve = Array.from({ length: 12 }, (_, i) => `tag-${i + 1}`);
+  assert.equal(addIndexTags(twelve, 'tag-13').error, 'A book can have at most 12 index tags.');
+  assert.deepEqual(addIndexTags(twelve, 'TAG-1'), { tags: twelve, changed: false });
+
+  assert.deepEqual(removeIndexTag(['haunted house', 'cold war'], 'COLD WAR'), {
+    tags: ['haunted house'],
+    changed: true
+  });
+  assert.deepEqual(removeIndexTag(['haunted house'], 'missing'), {
+    tags: ['haunted house'],
+    changed: false
+  });
 });

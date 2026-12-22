@@ -21,6 +21,7 @@ type WorkSummary struct {
 	UserStatus         string      `json:"user_status"`
 	UserRating         *float64    `json:"user_rating,omitempty"`
 	Tags               []string    `json:"tags"`
+	IndexTags          []string    `json:"index_tags"`
 	Genres             []string    `json:"genres"`
 	PrimaryISBN        string      `json:"primary_isbn,omitempty"`
 	PageCount          *int        `json:"page_count,omitempty"`
@@ -33,6 +34,8 @@ type WorkSummary struct {
 type WorkDetail struct {
 	WorkSummary
 	MetadataOverrides []string  `json:"metadata_overrides"`
+	IndexTagsStatus   string    `json:"index_tags_status,omitempty"`
+	IndexTagsError    string    `json:"index_tags_error,omitempty"`
 	EnrichmentError   string    `json:"enrichment_error,omitempty"`
 	Editions          []Edition `json:"editions"`
 	Copies            []Copy    `json:"copies"`

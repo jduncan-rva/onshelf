@@ -139,7 +139,10 @@ func (s *Store) editRelationshipsTx(ctx context.Context, tx *sql.Tx, workID stri
 	if err := s.editSeriesTx(ctx, tx, workID, overrides, in); err != nil {
 		return err
 	}
-	return s.editGenresTx(ctx, tx, workID, overrides, in.Genres)
+	if err := s.editGenresTx(ctx, tx, workID, overrides, in.Genres); err != nil {
+		return err
+	}
+	return s.editIndexTagsTx(ctx, tx, workID, overrides, in.IndexTags)
 }
 
 func (s *Store) editSeriesTx(ctx context.Context, tx *sql.Tx, workID string, overrides map[string]bool, in UpdateWorkInput) error {

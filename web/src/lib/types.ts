@@ -47,6 +47,7 @@ export interface WorkSummary {
   user_status: 'none' | 'tbr' | 'reading' | 'read' | 'dnf';
   user_rating?: number;
   tags: string[];
+  index_tags: string[];
   genres: string[];
   primary_isbn?: string;
   page_count?: number;
@@ -138,6 +139,8 @@ export interface ReadRun {
 
 export interface WorkDetail extends WorkSummary {
   metadata_overrides: string[];
+  index_tags_status?: string;
+  index_tags_error?: string;
   enrichment_error?: string;
   editions: Edition[];
   copies: Copy[];

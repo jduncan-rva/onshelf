@@ -6,6 +6,7 @@ import {
   hasSavedImpression,
   impressionChips,
   impressionOverflowValues,
+  impressionSheetSubtitle,
   impressionSheetTitle,
   keepOptionsForStatus,
   statusCleanedImpression,
@@ -51,11 +52,14 @@ test('DNF rules, keep options, headings, and single selection', () => {
     assert.deepEqual(keepOptionsForStatus(st).map((o) => o.value), ['reread', 'one_and_done', 'unhaul']);
   }
 
-  assert.equal(impressionSheetTitle('read'), 'Finished reading');
-  assert.equal(impressionSheetTitle('dnf'), 'Did not finish');
-  for (const st of ['none', 'tbr', 'reading']) {
+  for (const st of ['none', 'tbr', 'reading', 'read', 'dnf']) {
     assert.equal(impressionSheetTitle(st), 'Impression');
   }
+  assert.equal(impressionSheetSubtitle('read', 'auto'), 'Finished reading');
+  assert.equal(impressionSheetSubtitle('dnf', 'auto'), 'Did not finish');
+  assert.equal(impressionSheetSubtitle('read', 'manual'), '');
+  assert.equal(impressionSheetSubtitle('dnf', 'manual'), '');
+  assert.equal(impressionSheetSubtitle('tbr', 'auto'), '');
 
   assert.equal(statusCleanedImpression({ dnf_reason: 'pacing', keep: 'one_and_done' }, 'read').dnf_reason, null);
   assert.equal(statusCleanedImpression({ dnf_reason: 'pacing', keep: 'reread' }, 'dnf').keep, null);

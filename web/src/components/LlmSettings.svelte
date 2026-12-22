@@ -41,12 +41,12 @@
 </script>
 
 <section class="grid grid-cols-1 gap-6 border-t pt-6 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10" style="border-color: var(--border);">
-  <div><h2 class="section-heading">LLM extraction</h2><p class="mt-1 text-xs" style="color: var(--ink-muted);">Extract structured impressions from reflections using an OpenAI-compatible service. Reflections and reading context are sent to the configured provider.</p></div>
+  <div><h2 class="section-heading">LLM Provider</h2><p class="mt-1 text-xs" style="color: var(--ink-muted);">Configure an OpenAI-compatible provider (e.g. OpenRouter, Ollama, or vLLM) for book tag indexing and impression extraction.</p></div>
   <div class="space-y-3">
     {#if loadError}<div role="alert" class="alert alert-error">{loadError} <button type="button" class="underline" onclick={load}>Retry</button></div>{/if}
     {#if settings}
       <form class="space-y-3" onsubmit={(e) => { e.preventDefault(); void save(); }}>
-        <label class="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" bind:checked={settings.enabled} disabled={busy} /> Enable extraction</label>
+        <label class="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" bind:checked={settings.enabled} disabled={busy} /> Enable LLM features</label>
         <div><label for="llm-url" class="field-label">Base URL</label><input id="llm-url" class="input-field mt-1 w-full" type="url" bind:value={settings.base_url} disabled={busy} /></div>
         <div><label for="llm-model" class="field-label">Model ID</label><input id="llm-model" class="input-field mt-1 w-full" bind:value={settings.model_id} disabled={busy} /></div>
         <div><label for="llm-key" class="field-label">API key ({settings.api_key_set ? 'set' : 'not set'})</label><input id="llm-key" type="password" autocomplete="new-password" class="input-field mt-1 w-full" bind:value={key} disabled={busy} placeholder={settings.api_key_set ? 'Leave blank to keep saved key' : 'Optional API key'} /></div>

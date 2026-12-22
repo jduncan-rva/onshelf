@@ -108,13 +108,15 @@ func (s *Store) GetWork(ctx context.Context, userID, workID string) (*WorkDetail
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, title, sort_title, description, first_published_year,
 		       openlibrary_work_key, hardcover_book_id, cover_path,
-		       metadata_overrides_json, enrichment_status, enrichment_error, updated_at,
+		       metadata_overrides_json, enrichment_status, enrichment_error,
+		       index_tags_status, index_tags_error, updated_at,
 		       (SELECT position FROM user_up_next WHERE work_id = w.id AND user_id = ?)
 		FROM works w WHERE id = ? AND `+visibleWork+`
 	`, userID, workID, userID, userID, userID).Scan(
 		&d.ID, &d.Title, &d.SortTitle, &d.Description, &d.FirstPublishedYear,
 		&d.OpenLibraryWorkKey, &d.HardcoverBookID, &coverPath,
-		&overridesJSON, &d.EnrichmentStatus, &d.EnrichmentError, &d.UpdatedAt, &d.UpNextPosition,
+		&overridesJSON, &d.EnrichmentStatus, &d.EnrichmentError,
+		&d.IndexTagsStatus, &d.IndexTagsError, &d.UpdatedAt, &d.UpNextPosition,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -286,9 +288,12 @@ func listWorksWhere(userID string, f ListFilter, m searchMatch) (string, []any) 
 	}
 
 	if f.Tag != "" {
-		where = append(where, `EXISTS (SELECT 1 FROM user_books ub, json_each(ub.tags_json) tag
-			WHERE ub.work_id = w.id AND ub.user_id = ? AND lower(trim(tag.value)) = lower(trim(?)))`)
-		args = append(args, userID, strings.TrimSpace(f.Tag))
+		tagVal := strings.TrimSpace(f.Tag)
+		where = append(where, `(EXISTS (SELECT 1 FROM json_each(w.index_tags_json) t
+			WHERE lower(trim(t.value)) = lower(trim(?)))
+			OR EXISTS (SELECT 1 FROM user_books ub, json_each(ub.tags_json) tag
+			WHERE ub.work_id = w.id AND ub.user_id = ? AND lower(trim(tag.value)) = lower(trim(?))))`)
+		args = append(args, tagVal, userID, tagVal)
 	}
 	if genre := strings.TrimSpace(f.Genre); genre != "" {
 		where = append(where, `EXISTS (SELECT 1 FROM json_each(w.genres_json) g

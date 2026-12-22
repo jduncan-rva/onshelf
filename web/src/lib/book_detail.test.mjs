@@ -1,19 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildNotesPayload,
   buildRatingPayload,
   buildStatusPayload,
   buildWrapUpPayload,
   chooseStatus,
   createDetailSession,
   diffImpressionChanges,
-  hasPersonalDetails,
-  isDraftDirty,
   localDateString,
   mergeImpressionChanges,
-  mergeRefreshedDraft,
-  personalDraftFromUserBook,
   readRunFormValues
 } from './book_detail.mjs';
 import { buildReadRunPayload } from './book_workflows.mjs';
@@ -29,6 +24,7 @@ function work(id, userBook = {}, extra = {}) {
     id,
     title: `Book ${id}`,
     page_count: 320,
+    index_tags: [],
     user_book: { status: 'none', reflection: '', tags: [], ...userBook },
     read_runs: [],
     ...extra
@@ -66,30 +62,11 @@ function harness() {
   return { session, calls, toasts, errors, get state() { return state; }, get changed() { return changed; }, answer, flush };
 }
 
-test('payload builders keep rating, notes and status saves separate', () => {
+test('payload builders keep rating and status saves separate', () => {
   assert.deepEqual(buildRatingPayload(3.75), { rating: 3.75 });
   assert.deepEqual(buildRatingPayload(null), { clear_rating: true });
   assert.deepEqual(buildStatusPayload('read'), { status: 'read', log_completion: true });
   assert.deepEqual(buildStatusPayload('reading'), { status: 'reading' });
-  const notes = buildNotesPayload({ tags: 'cozy, Cozy, re-read ', reflection: 'Loved it' });
-  assert.deepEqual(notes, { reflection: 'Loved it', tags: ['cozy', 're-read'] });
-  assert.equal('rating' in notes || 'clear_rating' in notes, false);
-});
-
-test('draft dirtiness normalizes lists and merge keeps only dirty user text', () => {
-  const saved = { tags: ['cozy'], reflection: 'Old' };
-  const baseline = personalDraftFromUserBook(saved);
-  assert.equal(isDraftDirty({ ...baseline, tags: 'cozy ,' }, baseline), false);
-  assert.equal(hasPersonalDetails(saved), true);
-  assert.equal(hasPersonalDetails({ tags: [], reflection: '' }), false);
-  const draft = { ...baseline, reflection: 'New thoughts' };
-  const refreshed = { tags: ['new'], reflection: 'Old' };
-  const merged = mergeRefreshedDraft(draft, baseline, refreshed);
-  assert.equal(merged.draft.reflection, 'New thoughts');
-  assert.equal(merged.draft.tags, 'new');
-  assert.equal(isDraftDirty(merged.draft, merged.baseline), true);
-  assert.equal(isDraftDirty(mergeRefreshedDraft(draft, baseline, { ...saved, reflection: 'New thoughts' }).draft, { ...baseline, reflection: 'New thoughts' }), false);
-
 });
 
 test('new read form defaults to local today and page count; edits keep saved values', () => {
@@ -110,22 +87,18 @@ test('new read form defaults to local today and page count; edits keep saved val
   });
 });
 
-test('rating saves immediately, clears via clear_rating, and never touches dirty notes', async () => {
+test('rating saves immediately and clears via clear_rating', async () => {
   const h = harness();
   h.session.open('w1');
   await h.answer('GET', '/api/v1/works/w1', work('w1', { reflection: 'Saved review' }));
-  h.session.setDraftField('tags', 'typing…');
 
   h.session.setRating(4.25);
   assert.equal(h.state.rating, 4.25);
   const put = h.calls.at(-1);
   assert.deepEqual([put.method, put.path, put.body], ['PUT', '/api/v1/works/w1/user-state', { rating: 4.25 }]);
   await h.answer('PUT', undefined, {});
-  h.session.setDraftField('reflection', 'Edited during refresh');
   await h.answer('GET', '/api/v1/works/w1', work('w1', { rating: 4.25, reflection: 'Saved review' }));
   assert.deepEqual(h.toasts, ['Rated 4.25']);
-  assert.equal(h.state.draft.tags, 'typing…');
-  assert.equal(h.state.draft.reflection, 'Edited during refresh');
   assert.equal(h.changed, 1);
 
   h.session.setRating(null);
@@ -210,7 +183,7 @@ test('status Read logs completion and a stale load cannot overwrite the newer st
   h.session.setStatus('tbr');
   assert.equal(h.calls.length, 1, 're-selecting the current status is a no-op');
 
-  h.session.mutate('w1', () => Promise.resolve(), null); // e.g. an earlier quick action refreshing
+  h.session.mutate('w1', () => Promise.resolve(), null);
   await h.flush();
   const staleLoad = h.calls.at(-1);
   h.session.setStatus('read');
@@ -227,82 +200,14 @@ test('status Read logs completion and a stale load cannot overwrite the newer st
   assert.deepEqual(h.calls.at(-1).body, { status: 'read', log_completion: true }, 'Read re-activation still sends so legacy Reads gain history');
 });
 
-test('notes save omits rating, keeps typing done mid-request, and stays dirty on failure', async () => {
-  const h = harness();
-  h.session.open('w1');
-  await h.answer('GET', undefined, work('w1', { rating: 4 }));
-  assert.equal(await h.session.saveNotes(), false, 'clean draft does not save');
-
-  h.session.setDraftField('reflection', 'First');
-  const saving = h.session.saveNotes();
-  assert.equal(h.state.savingNotes, true);
-  const put = h.calls.at(-1);
-  assert.equal('rating' in put.body || 'clear_rating' in put.body, false);
-  h.session.setDraftField('tags', 'typed while saving');
-  await h.answer('PUT', undefined, {});
-  await h.answer('GET', undefined, work('w1', { rating: 4, reflection: 'First' }));
-  assert.equal(await saving, true);
-  assert.equal(h.state.draft.reflection, 'First');
-  assert.equal(h.state.draft.tags, 'typed while saving');
-  assert.equal(isDraftDirty(h.state.draft, h.state.baseline), true);
-
-  const failing = h.session.saveNotes();
-  await h.answer('PUT', undefined, new Error('nope'));
-  await h.answer('GET', undefined, work('w1', { rating: 4, reflection: 'First' }));
-  assert.equal(await failing, false);
-  assert.equal(h.state.error, 'nope');
-  assert.equal(h.state.draft.tags, 'typed while saving');
-});
-
-test('notes typed back to the old value while saving stay dirty; cross-work completion is ignored', async () => {
-  const h = harness();
-  h.session.open('w1');
-  await h.answer('GET', undefined, work('w1', { reflection: 'Old' }));
-  h.session.setDraftField('reflection', 'New');
-  const saving = h.session.saveNotes();
-  h.session.setDraftField('reflection', 'Old');
-  h.session.setRating(3); // keeps the work pending so the refresh is delayed
-  await h.answer('PUT', undefined, {});
-  assert.equal(h.state.baseline.reflection, 'New', 'submitted snapshot is acknowledged as saved');
-  assert.equal(isDraftDirty(h.state.draft, h.state.baseline), true);
-  await h.answer('PUT', undefined, {});
-  await h.answer('GET', undefined, work('w1', { reflection: 'New', rating: 3 }));
-  assert.equal(await saving, true);
-  assert.equal(h.state.draft.reflection, 'Old', 'later edit back to the former value survives');
-
-  h.session.setDraftField('tags', 'w1 note');
-  const other = h.session.saveNotes();
-  h.session.open('w2');
-  await h.answer('PUT', '/api/v1/works/w1/user-state', {});
-  await h.answer('GET', '/api/v1/works/w2', work('w2'));
-  assert.equal(await other, true);
-  assert.equal(h.state.detail.id, 'w2');
-  assert.deepEqual(h.state.baseline, personalDraftFromUserBook(work('w2').user_book), 'w1 acknowledgement does not touch w2');
-});
-
-test('failed notes save keeps the original baseline and draft', async () => {
-  const h = harness();
-  h.session.open('w1');
-  await h.answer('GET', undefined, work('w1', { reflection: 'Old' }));
-  h.session.setDraftField('reflection', 'New');
-  const saving = h.session.saveNotes();
-  await h.answer('PUT', undefined, new Error('nope'));
-  assert.equal(h.state.baseline.reflection, 'Old');
-  await h.answer('GET', undefined, work('w1', { reflection: 'Old' }));
-  assert.equal(await saving, false);
-  assert.equal(h.state.draft.reflection, 'New');
-});
-
 test('responses for a previous work never leak into the newly opened one', async () => {
   const h = harness();
   h.session.open('w1');
   await h.answer('GET', '/api/v1/works/w1', work('w1'));
-  h.session.setDraftField('tags', 'w1 draft');
   h.session.setRating(3);
 
   h.session.open('w2');
   assert.equal(h.state.detail, null);
-  assert.equal(h.state.draft.tags, '', 'draft is not carried to another record');
   await h.answer('PUT', '/api/v1/works/w1/user-state', new Error('w1 failed'));
   assert.deepEqual(h.errors, ['w1 failed'], 'other-work failures toast instead of showing inline');
   assert.equal(h.state.error, '');
@@ -310,10 +215,8 @@ test('responses for a previous work never leak into the newly opened one', async
 
   await h.answer('GET', '/api/v1/works/w2', work('w2', { tags: ['w2 saved'], rating: 1 }));
   assert.equal(h.state.detail.id, 'w2');
-  assert.equal(h.state.draft.tags, 'w2 saved');
   assert.equal(h.state.rating, 1);
 });
-
 
 test('buildWrapUpPayload sends only changed fields, skips status-implied cleanup, and preserves summary and overflow', () => {
   const existing = { summary: 'Loved it', moods: ['reflective', 'dark'], pace: 'medium', worked: ['writing'], dragged: [], dnf_reason: null, keep: 'reread' };
@@ -325,7 +228,6 @@ test('buildWrapUpPayload sends only changed fields, skips status-implied cleanup
   assert.deepEqual(buildWrapUpPayload('read', { ...baseDraft, rating: 4.5 }, current), { rating: 4.5 }, 'rating-only omits impression and reflection');
   assert.deepEqual(buildWrapUpPayload('read', { ...baseDraft, reflection: 'New note' }, current), { reflection: 'New note' }, 'note-only leaves impression untouched');
 
-  // Status-implied cleanup (leaving DNF or entering DNF with reread) must NOT lock an unchanged impression.
   const dnfCurrent = { rating: 2, reflection: '', impression: { summary: 'Too bleak', moods: ['dark'], pace: 'slow', worked: [], dragged: ['pacing'], dnf_reason: 'pacing', keep: 'unhaul' } };
   const dnfClearedDraft = { rating: 2, reflection: '', moods: ['dark'], pace: 'slow', worked: [], dragged: ['pacing'], dnf_reason: null, keep: 'unhaul' };
   assert.equal(buildWrapUpPayload('read', dnfClearedDraft, dnfCurrent), null, 'leaving DNF without user edits does not lock');
@@ -338,7 +240,6 @@ test('buildWrapUpPayload sends only changed fields, skips status-implied cleanup
   });
   assert.equal('impression_overflow' in moodAndFacetPayload, false, 'overflow is never sent or overwritten');
 
-  // DNF clears reread keep automatically and records dnf_reason while preserving summary and moods.
   assert.deepEqual(
     buildWrapUpPayload('dnf', { ...baseDraft, dnf_reason: 'pacing', keep: 'reread' }, current),
     {
@@ -351,7 +252,6 @@ test('buildWrapUpPayload sends only changed fields, skips status-implied cleanup
       impression: { summary: '', moods: [], pace: null, worked: [], dragged: [], dnf_reason: 'wrong_time', keep: 'unhaul' }
     }
   );
-  // Omitting moods preserves existing moods.
   assert.deepEqual(
     buildWrapUpPayload('reading', { rating: 4, reflection: 'Old note', pace: 'fast', worked: ['writing'], dragged: [], dnf_reason: null, keep: 'reread' }, current),
     {
@@ -405,7 +305,6 @@ test('on-demand and auto wrap-up saves merge chip edits into fresh state inside 
   h.session.open('w1');
   await h.answer('GET', undefined, work('w1', { status: 'tbr', reflection: 'Old', impression: opening, impression_overflow: { moods: ['quirky'], pace: null } }));
 
-  // Pure diff/merge checks against opening baseline and fresh server state.
   assert.equal(diffImpressionChanges('tbr', { moods: ['reflective'], pace: 'medium', worked: [], dragged: [], dnf_reason: null, keep: null }, opening), null);
   assert.deepEqual(
     diffImpressionChanges('tbr', { moods: ['reflective'], pace: 'fast', worked: [], dragged: [], dnf_reason: null, keep: null }, opening),
@@ -418,8 +317,6 @@ test('on-demand and auto wrap-up saves merge chip edits into fresh state inside 
   assert.match(mergeImpressionChanges(freshAfterExtraction, { dragged: ['writing'] }, 'tbr').error, /cannot both/);
   assert.match(mergeImpressionChanges(freshAfterExtraction, { keep: 'reread' }, 'dnf').error, /DNF/);
 
-  // On-demand save on TBR makes zero status/run write, re-fetches current state first,
-  // merges only changed fields (preserving fresh summary & untouched fields), and sends ONE PUT.
   const getsBeforeChipEdit = h.calls.filter((c) => c.method === 'GET').length;
   const onDemand = h.session.saveWrapUp('tbr', {
     rating: 4.25,
@@ -431,7 +328,6 @@ test('on-demand and auto wrap-up saves merge chip edits into fresh state inside 
     dnf_reason: null,
     keep: null
   }, opening);
-  h.session.setDraftField('reflection', 'Later edit');
   assert.equal(h.calls.filter((c) => c.method === 'PUT').length, 0, 'waits for fresh GET before PUT');
   assert.equal(h.calls.filter((c) => c.method === 'GET').length, getsBeforeChipEdit + 1, 're-fetches inside FIFO queue');
   await h.answer('GET', '/api/v1/works/w1', work('w1', {
@@ -452,11 +348,8 @@ test('on-demand and auto wrap-up saves merge chip edits into fresh state inside 
   }));
   assert.equal(await onDemand, null);
   assert.equal(h.state.status, 'tbr', 'on-demand save never changes status');
-  assert.equal(h.state.draft.reflection, 'Later edit');
-  assert.equal(h.state.baseline.reflection, 'Notes so far');
   assert.equal(h.state.rating, 4.25);
 
-  // Note-only save makes no extra GET and omits impression entirely.
   const getsBeforeNote = h.calls.filter((c) => c.method === 'GET').length;
   const noteOnly = h.session.saveWrapUp('tbr', {
     rating: 4.25,
@@ -477,7 +370,6 @@ test('on-demand and auto wrap-up saves merge chip edits into fresh state inside 
   }));
   assert.equal(await noteOnly, null);
 
-  // Unchanged save sends no request at all.
   const putCountBeforeNoop = h.calls.filter((c) => c.method === 'PUT').length;
   assert.equal(await h.session.saveWrapUp('tbr', {
     rating: 4.25,
@@ -491,7 +383,6 @@ test('on-demand and auto wrap-up saves merge chip edits into fresh state inside 
   }, { ...freshAfterExtraction, pace: 'fast' }), null);
   assert.equal(h.calls.filter((c) => c.method === 'PUT').length, putCountBeforeNoop);
 
-  // Merged result identical to fresh state skips PUT (no unnecessary lock).
   const putCountBeforeSameFresh = h.calls.filter((c) => c.method === 'PUT').length;
   const sameAsFresh = h.session.saveWrapUp('tbr', {
     rating: 4.25,
@@ -514,7 +405,6 @@ test('on-demand and auto wrap-up saves merge chip edits into fresh state inside 
   assert.equal(await sameAsFresh, null);
   assert.equal(h.calls.filter((c) => c.method === 'PUT').length, putCountBeforeSameFresh, 'no PUT when merged value already matches fresh state');
 
-  // Refresh failure during chip edit sends NO stale PUT and does not block later queued saves.
   const refreshFail = h.session.saveWrapUp('tbr', {
     rating: 5,
     reflection: 'Should not write',
@@ -529,14 +419,12 @@ test('on-demand and auto wrap-up saves merge chip edits into fresh state inside 
   await h.answer('GET', '/api/v1/works/w1', new Error('network offline'));
   assert.deepEqual(h.calls.at(-1).body, { rating: 3 }, 'later queued save runs without stale wrap-up PUT');
   assert.equal(h.state.error, '', 'wrap-up refresh error returns to sheet');
-  assert.equal(h.state.baseline.reflection, 'Just a note');
   await h.answer('PUT', undefined, {});
   await h.answer('GET', undefined, work('w1', { status: 'tbr', rating: 3, reflection: 'Just a note', impression: freshAfterExtraction }));
   const [refreshErr] = await Promise.all([refreshFail, afterRefreshFail]);
   assert.equal(refreshErr.message, 'network offline');
   assert.equal(h.state.rating, 3);
 
-  // Merged validation failure (fresh worked conflicts with edited dragged) sends NO PUT.
   const conflictSave = h.session.saveWrapUp('tbr', {
     rating: 3,
     reflection: 'Just a note',
@@ -553,7 +441,6 @@ test('on-demand and auto wrap-up saves merge chip edits into fresh state inside 
   assert.match((await conflictSave).message, /cannot both/);
   assert.equal(h.calls.filter((c) => c.method === 'PUT').length, putCountBeforeConflict);
 
-  // FIFO ordering when entering DNF and saving impression; save failure does not mutate committed state or block later saves.
   const enteringDNF = h.session.setStatus('dnf', { toast: false });
   const failingSave = h.session.saveWrapUp('dnf', {
     rating: 1,
@@ -575,11 +462,8 @@ test('on-demand and auto wrap-up saves merge chip edits into fresh state inside 
     reflection: 'Failed note',
     impression: { summary: 'Fresh LLM summary', moods: ['dark'], pace: 'slow', worked: ['writing'], dragged: ['pacing'], dnf_reason: 'pacing', keep: 'unhaul' }
   });
-  assert.equal(h.state.baseline.reflection, 'Just a note', 'failed save does not update baseline before commit');
   await h.answer('PUT', undefined, new Error('Impression rejected'));
   assert.equal(h.state.error, '', 'wrap-up error is returned to the sheet, not the drawer');
-  assert.equal(h.state.baseline.reflection, 'Just a note');
-  assert.equal(h.state.draft.reflection, 'Just a note');
   assert.deepEqual(h.calls.at(-1).body, { rating: 2 }, 'failure does not block later queued saves');
   await h.answer('PUT', undefined, {});
   await h.answer('GET', undefined, work('w1', { status: 'dnf', rating: 2, reflection: 'Just a note', impression: freshAfterExtraction }));

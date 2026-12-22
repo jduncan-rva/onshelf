@@ -931,7 +931,7 @@
           {:else}
             <div class="flex items-baseline justify-between gap-2 border-t pt-3" style="border-color: var(--border);">
               <span class="field-label">Tags</span>
-              <span class="text-xs" style="color: var(--ink-muted);">No personal tags yet</span>
+              <span class="text-xs" style="color: var(--ink-muted);">No tags indexed yet</span>
             </div>
           {/if}
 

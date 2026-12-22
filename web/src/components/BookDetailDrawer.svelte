@@ -9,8 +9,8 @@
   import ImpressionDisplay from './ImpressionDisplay.svelte';
   import { pickEditionISBN, pickPreferredISBN } from '../lib/buyback.mjs';
   import { trapTabKey, restoreFocus } from '../lib/dialog.mjs';
-  import { buildCopyPayload, buildReadRunPayload, buildUpdateWorkPayload, formatDuration, secondsToDurationParts } from '../lib/book_workflows.mjs';
-  import { chooseStatus, createDetailSession, hasPersonalDetails, isDraftDirty, readRunFormValues } from '../lib/book_detail.mjs';
+  import { addIndexTags, buildCopyPayload, buildReadRunPayload, buildUpdateWorkPayload, formatDuration, removeIndexTag, secondsToDurationParts } from '../lib/book_workflows.mjs';
+  import { chooseStatus, createDetailSession, readRunFormValues } from '../lib/book_detail.mjs';
   import { hasSavedImpression } from '../lib/impression.mjs';
   import { tick, untrack } from 'svelte';
   import { api } from '../lib/api';
@@ -29,27 +29,21 @@
   }
   let { workId, onClose, onChanged, onFilterAuthor, onFilterSeries, onFilterTag }: Props = $props();
 
-  type DraftField = 'tags' | 'reflection';
   type Status = WorkDetail['user_book']['status'];
   type SessionState = {
     workId: string | null;
     detail: WorkDetail | null;
     loading: boolean;
     error: string;
-    savingNotes: boolean;
-    draft: Record<DraftField, string>;
-    baseline: Record<DraftField, string>;
     rating: number | null;
     status: Status;
   };
 
   let s = $state<SessionState>({
-    workId: null, detail: null, loading: false, error: '', savingNotes: false,
-    draft: { tags: '', reflection: '' },
-    baseline: { tags: '', reflection: '' },
+    workId: null, detail: null, loading: false, error: '',
     rating: null, status: 'none'
   });
-  // Request ordering, draft preservation and immediate rating/status saves live in book_detail.mjs.
+  // Request ordering and immediate rating/status saves live in book_detail.mjs.
   const session = createDetailSession({
     request: (path: string, init?: RequestInit) => api(path, init),
     onUpdate: (next: SessionState) => { s = next; },
@@ -57,14 +51,24 @@
     notify: feedback
   });
   let detail = $derived(s.detail);
-  let draftDirty = $derived(isDraftDirty(s.draft, s.baseline));
-  let hasDetails = $derived(detail ? hasPersonalDetails(detail.user_book) : false);
   let hasImpression = $derived(detail ? hasSavedImpression(detail.user_book) : false);
-  const setDraft = (field: DraftField) => (e: Event) => session.setDraftField(field, (e.currentTarget as HTMLInputElement).value);
+  let hasNote = $derived(Boolean(detail?.user_book?.reflection?.trim()));
+  let combinedTags = $derived.by(() => {
+    if (!detail) return [] as string[];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of [...(detail.index_tags ?? []), ...(detail.user_book?.tags ?? [])]) {
+      const t = raw.trim();
+      const key = t.toLowerCase();
+      if (!t || seen.has(key)) continue;
+      seen.add(key);
+      out.push(t);
+    }
+    return out;
+  });
 
   let drawer: HTMLElement;
   let trigger: Element | null = null;
-  let showDetails = $state(false);
   let prompt = $state<Status | null>(null);
   let promptMode = $state<'auto' | 'manual'>('auto');
   let promptOpener: HTMLElement | null = null;
@@ -121,6 +125,80 @@
     } finally { extractBusy = false; }
   }
 
+  let indexTagsBusy = $state(false);
+  let indexTagsError = $state('');
+  let editingTags = $state(false);
+  let newTagInput = $state('');
+  let tagBusy = $state(false);
+  let tagError = $state('');
+  async function indexWorkTags() {
+    if (!detail) return;
+    indexTagsBusy = true; indexTagsError = '';
+    const id = detail.id;
+    try {
+      const err = await session.mutate(id, () => api(`/api/v1/works/${id}/tags/index`, { method: 'POST' }), 'Tag indexing queued', { report: false });
+      if (err) indexTagsError = err instanceof Error ? err.message : 'Could not queue tag indexing';
+    } finally { indexTagsBusy = false; }
+  }
+  async function addTag(e: SubmitEvent) {
+    e.preventDefault();
+    if (!detail || tagBusy) return;
+    tagError = '';
+    const res = addIndexTags(detail.index_tags ?? [], newTagInput);
+    if (res.error) {
+      tagError = res.error;
+      return;
+    }
+    if (!res.changed) {
+      newTagInput = '';
+      return;
+    }
+    const id = detail.id;
+    tagBusy = true;
+    try {
+      const err = await session.mutate(id, () => api(`/api/v1/works/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ index_tags: res.tags })
+      }), 'Tag added', { report: false });
+      if (stillShowing(id)) {
+        if (!err) newTagInput = '';
+        else tagError = err instanceof Error ? err.message : 'Could not add tag';
+      } else if (err) {
+        feedback.error(err);
+      }
+    } finally { tagBusy = false; }
+  }
+  async function removeTag(tag: string) {
+    if (!detail || tagBusy) return;
+    tagError = '';
+    const id = detail.id;
+    const nextIndex = removeIndexTag(detail.index_tags ?? [], tag);
+    const nextLegacy = removeIndexTag(detail.user_book?.tags ?? [], tag);
+    if (!nextIndex.changed && !nextLegacy.changed) return;
+    tagBusy = true;
+    try {
+      const err = await session.mutate(id, async () => {
+        if (nextIndex.changed) {
+          await api(`/api/v1/works/${id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ index_tags: nextIndex.tags })
+          });
+        }
+        if (nextLegacy.changed) {
+          await api(`/api/v1/works/${id}/user-state`, {
+            method: 'PUT',
+            body: JSON.stringify({ tags: nextLegacy.tags })
+          });
+        }
+      }, 'Tag removed', { report: false });
+      if (stillShowing(id) && err) {
+        tagError = err instanceof Error ? err.message : 'Could not remove tag';
+      } else if (err) {
+        feedback.error(err);
+      }
+    } finally { tagBusy = false; }
+  }
+
   // Add copy form
   let showAddCopy = $state(false);
   let copyFormat = $state('hardcover');
@@ -151,6 +229,7 @@
   let editSeriesPos = $state('');
   let editPages = $state('');
   let editGenres = $state('');
+  let editIndexTags = $state('');
   let metaError = $state('');
   let initialMeta = {
     title: '',
@@ -161,8 +240,10 @@
     series_position: '',
     page_count: '',
     genres: '',
+    index_tags: '',
     description: '',
-    genresList: [] as string[]
+    genresList: [] as string[],
+    indexTagsList: [] as string[]
   };
 
   let topAbsUrl = $derived(detail ? audiobookLinkUrl(detail) : '');
@@ -175,7 +256,11 @@
       editingMeta = false;
       showAddCopy = false;
       showAddRun = false;
-      showDetails = false;
+      indexTagsError = '';
+      extractError = '';
+      editingTags = false;
+      newTagInput = '';
+      tagError = '';
       statusSeq += 1;
       prompt = null;
       promptOpener = null;
@@ -201,6 +286,7 @@
       editSeriesPos = detail.series[0]?.position !== undefined ? String(detail.series[0].position) : '';
       editPages = detail.page_count ? String(detail.page_count) : '';
       editGenres = detail.genres.join(', ');
+      editIndexTags = (detail.index_tags ?? []).join(', ');
       initialMeta = {
         title: editTitle,
         authors: editAuthors,
@@ -210,8 +296,10 @@
         series_position: editSeriesPos,
         page_count: editPages,
         genres: editGenres,
+        index_tags: editIndexTags,
         description: editDesc,
-        genresList: detail.genres
+        genresList: detail.genres,
+        indexTagsList: detail.index_tags ?? []
       };
     }
     editingMeta = !editingMeta;
@@ -235,13 +323,6 @@
       queued ? 'Removed from Up Next' : 'Added to Up Next'
     );
     upNextBusy = false;
-  }
-
-  async function saveNotes(e: SubmitEvent) {
-    e.preventDefault();
-    const id = detail?.id;
-    // Collapse only if this book is still shown and nothing new was typed while saving.
-    if (await session.saveNotes() && stillShowing(id) && !isDraftDirty(s.draft, s.baseline)) showDetails = false;
   }
 
   function editCopy(copy: WorkDetail['copies'][number] | null) {
@@ -292,6 +373,7 @@
       series_position: editSeriesPos,
       page_count: editPages,
       genres: editGenres,
+      index_tags: editIndexTags,
       description: editDesc
     }, initialMeta);
     if (result.error) {
@@ -522,6 +604,10 @@
               <input id="meta-genres" type="text" bind:value={editGenres} placeholder="Genres: fantasy, cozy mystery" class="input-field mt-1.5 w-full" />
             </div>
             <div>
+              <label for="meta-index-tags" class="field-label">Index tags</label>
+              <input id="meta-index-tags" type="text" bind:value={editIndexTags} placeholder="haunted house, cold war, found family" class="input-field mt-1.5 w-full" />
+            </div>
+            <div>
               <label for="meta-desc" class="field-label">Synopsis</label>
               <textarea id="meta-desc" rows="3" bind:value={editDesc} placeholder="Synopsis" class="input-field font-serif-editorial mt-1.5 w-full"></textarea>
             </div>
@@ -564,67 +650,42 @@
             <span id="rating-label" class="sr-only">Your rating</span>
             <QuarterStarPicker value={s.rating} labelledby="rating-label" onchange={(v) => session.setRating(v)} />
           </div>
+        </section>
 
-          <ImpressionDisplay userBook={detail.user_book} />
-          {#if detail.user_book.reflection?.trim() || (detail.user_book.impression_extraction?.status && detail.user_book.impression_extraction.status !== 'none') || detail.user_book.impression_extraction?.error || extractError}
-            <div class="mt-3 space-y-2 text-sm">
-              <p class="text-xs" style="color: var(--ink-muted);">Extraction: {extractionLabel(detail.user_book.impression_extraction)}</p>
-              {#if detail.user_book.impression_extraction?.error}<p role="alert" class="text-xs" style="color: var(--danger);">{detail.user_book.impression_extraction.error}</p>{/if}
-              {#if extractError}<div role="alert" class="alert alert-error">{extractError}</div>{/if}
-              <button type="button" class="btn-secondary text-xs" disabled={extractBusy || !detail.user_book.reflection?.trim()} onclick={extractImpression}>{extractBusy ? 'Queueing…' : 'Re-extract impression'}</button>
-              <p class="text-xs" style="color: var(--ink-muted);">Re-extracting unlocks the impression and may replace it.</p>
-            </div>
-          {/if}
-
-          {#if !showDetails && hasDetails}
-            <dl class="mt-3 space-y-2 text-sm">
-              {#if detail.user_book.tags?.length}
-                <div class="flex flex-wrap items-baseline gap-x-2"><dt class="subsection-heading mr-1">Tags</dt>
-                  <dd class="contents">{#each detail.user_book.tags as tag}<button type="button" class="hover:underline" style="color: var(--pine-ink);" onclick={() => onFilterTag?.(tag)} aria-label="Filter shelf by tag {tag}">{tag}</button>{/each}</dd>
-                </div>
-              {/if}
-              {#if detail.user_book.reflection}
-                <div><dt class="subsection-heading">Reflection</dt><dd class="font-serif-editorial mt-1 whitespace-pre-line leading-relaxed" style="color: var(--ink-body);">{detail.user_book.reflection}</dd></div>
-              {/if}
-            </dl>
-          {/if}
-
-          <div class="mt-2 flex flex-wrap items-center gap-3">
+        <!-- Single unified Impression section matching Book Detail's heading + action rhythm -->
+        {@const hasExtraction = Boolean((detail.user_book.impression_extraction?.status && detail.user_book.impression_extraction.status !== 'none') || detail.user_book.impression_extraction?.error || extractError)}
+        <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
+          <div class="flex items-center justify-between gap-2 {hasImpression || hasNote || hasExtraction ? 'mb-2.5' : ''}">
+            <h3 class="subsection-heading">Impression</h3>
             <button
               type="button"
               aria-haspopup="dialog"
               onclick={openImpressionSheet}
-              class="btn-quiet"
+              class="btn-quiet px-2.5 text-xs"
               style="color: var(--pine-ink);"
             >
-              {hasImpression ? 'Edit impression' : 'Add impression'}
+              {hasImpression || hasNote ? 'Edit' : '+ Add'}
             </button>
-            <button
-              type="button"
-              aria-expanded={showDetails}
-              aria-controls="personal-details-form"
-              onclick={() => { showDetails = !showDetails; }}
-              class="btn-quiet"
-              style="color: var(--pine-ink);"
-            >
-              {showDetails ? 'Hide notes & details' : hasDetails ? 'Edit notes' : 'Add notes & details'}
-            </button>
-            {#if draftDirty && !showDetails}
-              <span class="text-xs" style="color: var(--brass-ink);">Unsaved changes</span>
-            {/if}
           </div>
-
-          {#if showDetails}
-            <form id="personal-details-form" onsubmit={saveNotes} class="mt-2 space-y-3.5">
-              <div><label for="tags-in" class="field-label">Tags (comma-separated)</label><input id="tags-in" value={s.draft.tags} oninput={setDraft('tags')} class="input-field mt-1.5 w-full" /></div>
-              <div><label for="reflection-in" class="field-label">Reflection</label><textarea id="reflection-in" rows="3" value={s.draft.reflection} oninput={setDraft('reflection')} class="input-field font-serif-editorial mt-1.5 w-full"></textarea></div>
-              {#if draftDirty}
-                <div class="flex flex-wrap items-center gap-3 pt-1">
-                  <button type="submit" disabled={s.savingNotes} class="btn-primary">{s.savingNotes ? 'Saving…' : 'Save notes & details'}</button>
-                  <span class="text-xs" style="color: var(--ink-muted);" role="status">Unsaved changes</span>
+          {#if hasImpression || hasNote || hasExtraction}
+            <div class="space-y-3">
+              <ImpressionDisplay userBook={detail.user_book} />
+              {#if hasNote}
+                <div>
+                  <h4 class="field-label">Note</h4>
+                  <p class="font-serif-editorial mt-1 whitespace-pre-line text-sm leading-relaxed" style="color: var(--ink-body);">{detail.user_book.reflection}</p>
                 </div>
               {/if}
-            </form>
+              {#if hasExtraction || hasNote}
+                <div class="space-y-2 text-sm">
+                  <p class="text-xs" style="color: var(--ink-muted);">Extraction: {extractionLabel(detail.user_book.impression_extraction)}</p>
+                  {#if detail.user_book.impression_extraction?.error}<p role="alert" class="text-xs" style="color: var(--danger);">{detail.user_book.impression_extraction.error}</p>{/if}
+                  {#if extractError}<div role="alert" class="alert alert-error">{extractError}</div>{/if}
+                  <button type="button" class="btn-secondary text-xs" disabled={extractBusy || !hasNote} onclick={extractImpression}>{extractBusy ? 'Queueing…' : 'Re-extract impression'}</button>
+                  <p class="text-xs" style="color: var(--ink-muted);">Re-extracting unlocks the impression and may replace it.</p>
+                </div>
+              {/if}
+            </div>
           {/if}
         </section>
 
@@ -637,16 +698,138 @@
           </section>
         {/if}
 
-        <!-- Shared catalog genres (household-wide, not personal tags); edited via Edit -->
-        {#if detail.genres.length > 0}
-          <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
-            <div class="mb-2.5 flex items-center gap-2">
-              <h3 class="subsection-heading">Genres</h3>
-              <span class="text-xs" style="color: var(--ink-muted);">Shared household catalog</span>
+        <!-- Shared catalog genres and findability index tags -->
+        <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
+          <div class="mb-2.5 flex items-center justify-between gap-2">
+            <h3 class="subsection-heading">Genres &amp; tags</h3>
+            <div class="flex shrink-0 items-center gap-1">
+              {#if editingTags}
+                <button
+                  type="button"
+                  onclick={() => { editingTags = false; tagError = ''; }}
+                  class="btn-quiet px-2.5 text-xs"
+                  style="color: var(--pine-ink);"
+                >
+                  Done
+                </button>
+              {:else if combinedTags.length === 0}
+                <button
+                  type="button"
+                  onclick={indexWorkTags}
+                  disabled={indexTagsBusy || detail.index_tags_status === 'pending'}
+                  class="btn-quiet px-2.5 text-xs"
+                  style="color: var(--pine-ink);"
+                >
+                  {indexTagsBusy || detail.index_tags_status === 'pending' ? 'Indexing…' : 'Index tags'}
+                </button>
+                <button
+                  type="button"
+                  onclick={() => { editingTags = true; tagError = ''; }}
+                  class="btn-quiet px-2.5 text-xs"
+                  style="color: var(--pine-ink);"
+                >
+                  + Add
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  onclick={() => { editingTags = true; tagError = ''; }}
+                  class="btn-quiet px-2.5 text-xs"
+                  style="color: var(--pine-ink);"
+                >
+                  Edit
+                </button>
+              {/if}
             </div>
+          </div>
+          {#if detail.genres.length > 0}
             <p class="text-sm" style="color: var(--ink-body);">{detail.genres.join(' · ')}</p>
-          </section>
-        {/if}
+          {/if}
+          {#if !editingTags}
+            {#if combinedTags.length > 0}
+              <div class="{detail.genres.length > 0 ? 'mt-2.5' : ''} flex flex-wrap gap-1.5">
+                {#each combinedTags as tag (tag.toLowerCase())}
+                  <button
+                    type="button"
+                    onclick={() => onFilterTag?.(tag)}
+                    aria-label="Filter shelf by tag {tag}"
+                    class="rounded-full border px-2.5 py-1 text-xs transition-colors hover:border-[var(--pine)]"
+                    style="border-color: var(--border); background-color: var(--panel); color: var(--pine-ink);"
+                  >
+                    {tag}
+                  </button>
+                {/each}
+              </div>
+            {:else if detail.index_tags_status !== 'pending' && detail.genres.length === 0}
+              <p class="text-xs" style="color: var(--ink-faint);">No genres or index tags yet.</p>
+            {/if}
+          {:else}
+            {#if combinedTags.length > 0}
+              <div class="{detail.genres.length > 0 ? 'mt-2.5' : ''} flex flex-wrap gap-1.5">
+                {#each combinedTags as tag (tag.toLowerCase())}
+                  <button
+                    type="button"
+                    onclick={() => void removeTag(tag)}
+                    disabled={tagBusy}
+                    aria-label="Remove tag {tag}"
+                    class="inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors hover:border-[var(--danger)] hover:text-[var(--danger)] disabled:opacity-50"
+                    style="border-color: var(--border); background-color: var(--panel); color: var(--ink);"
+                  >
+                    <span>{tag}</span>
+                    <span aria-hidden="true">×</span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+            <form onsubmit={addTag} class="mt-3 flex items-center gap-2">
+              <label for="add-index-tag" class="sr-only">Add tag</label>
+              <input
+                id="add-index-tag"
+                type="text"
+                bind:value={newTagInput}
+                placeholder="Add a tag…"
+                disabled={tagBusy}
+                class="input-field min-w-0 flex-1"
+              />
+              <button
+                type="submit"
+                disabled={tagBusy || !newTagInput.trim()}
+                class="btn-secondary shrink-0"
+              >
+                Add
+              </button>
+            </form>
+            <div class="mt-2 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onclick={indexWorkTags}
+                disabled={indexTagsBusy || tagBusy || detail.index_tags_status === 'pending'}
+                class="btn-quiet px-0 text-xs"
+                style="color: var(--pine-ink);"
+              >
+                {#if indexTagsBusy || detail.index_tags_status === 'pending'}
+                  Indexing…
+                {:else if (detail.index_tags?.length ?? 0) > 0}
+                  Re-index tags
+                {:else}
+                  Index tags
+                {/if}
+              </button>
+              <span class="text-xs" style="color: var(--ink-muted);">Refreshes tags from the LLM.</span>
+            </div>
+          {/if}
+          {#if tagError}
+            <div role="alert" class="alert alert-error mt-2">{tagError}</div>
+          {/if}
+          {#if detail.index_tags_status === 'pending'}
+            <p class="mt-2 text-xs" role="status" style="color: var(--ink-muted);">Indexing tags in the background…</p>
+          {:else if detail.index_tags_status === 'failed' && detail.index_tags_error}
+            <p class="mt-2 text-xs" role="alert" style="color: var(--danger);">Tag indexing failed: {detail.index_tags_error}</p>
+          {/if}
+          {#if indexTagsError}
+            <div role="alert" class="alert alert-error mt-2">{indexTagsError}</div>
+          {/if}
+        </section>
 
         <!-- Household copies -->
         <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
@@ -686,10 +869,10 @@
           {#if detail.copies.length === 0}
             <p class="text-xs" style="color: var(--ink-faint);">No copies recorded in the household library yet.</p>
           {:else}
-            <ul class="space-y-2">
+            <ul class="divide-y" style="border-color: var(--border);">
               {#each detail.copies as copy}
                 {@const copyAbsUrl = safeExternalUrl(copy.audiobookshelf_url)}
-                <li class="flex items-center justify-between gap-2 border-b py-2 text-xs" style="border-color: var(--border);">
+                <li class="flex items-center justify-between gap-2 py-2 text-xs">
                   <div>
                     <span class="font-semibold capitalize" style="color: var(--ink);">{copy.format}</span>
                     {#if copy.quantity > 1}<span class="font-mono-meta ml-1">×{copy.quantity}</span>{/if}
@@ -764,9 +947,9 @@
           {#if detail.read_runs.length === 0}
             <p class="text-xs" style="color: var(--ink-faint);">No reading sessions logged yet.</p>
           {:else}
-            <ul class="space-y-1.5">
+            <ul class="divide-y" style="border-color: var(--border);">
               {#each detail.read_runs as run}
-                <li class="flex items-center justify-between gap-2 border-b py-2 text-xs" style="border-color: var(--border);">
+                <li class="flex items-center justify-between gap-2 py-2 text-xs">
                   <div class="font-mono-meta">
                     <span class="capitalize font-sans font-medium" style="color: var(--ink);">{run.status}</span>
                     {#if run.started_at || run.finished_at}
@@ -827,7 +1010,7 @@
       mode={promptMode}
       title={detail.title}
       rating={s.rating}
-      reflection={s.draft.reflection}
+      reflection={detail.user_book.reflection ?? ''}
       impression={detail.user_book.impression}
       onsave={finishPrompt}
       onskip={closePrompt}

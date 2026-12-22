@@ -11,10 +11,14 @@ export const PACE = ['slow', 'medium', 'fast'];
 export const label = (value) => value.replaceAll('_', ' ');
 export const keepLabel = (value) => KEEP_OPTIONS.find((opt) => opt.value === value)?.label ?? label(value);
 export const keepOptionsForStatus = (status) => (status === 'dnf' ? KEEP_OPTIONS.filter((opt) => opt.value !== 'reread') : KEEP_OPTIONS);
-export function impressionSheetTitle(status) {
+export function impressionSheetTitle() {
+  return 'Impression';
+}
+export function impressionSheetSubtitle(status, mode = 'auto') {
+  if (mode !== 'auto') return '';
   if (status === 'read') return 'Finished reading';
   if (status === 'dnf') return 'Did not finish';
-  return 'Impression';
+  return '';
 }
 export const uniqueValues = (values) => [...new Set(Array.isArray(values) ? values : [])];
 export function emptyImpression(value) {
