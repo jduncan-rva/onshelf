@@ -2,18 +2,20 @@
   import Skeleton from './Skeleton.svelte';
   import { api } from '../lib/api';
   import { formatBookCount, formatHours, formatRating, monthShortLabel } from '../lib/format.mjs';
-  import { backlogComparison, createLatestRequest, formatRatingRows, labelCountRows, lengthDistributionRows, maxCount, proportionalPct, runLatest, unownedTbrShelfHref, yearComparisonRows, yearOptions } from '../lib/stats.mjs';
+  import { createLatestRequest, formatRatingRows, labelCountRows, lengthDistributionRows, librarySnapshotItems, maxCount, proportionalPct, runLatest, yearComparisonRows, yearOptions } from '../lib/stats.mjs';
   import type { StatsResponse } from '../lib/types';
   import BookCover from './BookCover.svelte';
   import GoalsPanel from './GoalsPanel.svelte';
   import StatsBarChart from './StatsBarChart.svelte';
 
+  type ShelfRoute = ReturnType<typeof import('../lib/stats.mjs').shelfAxesRoute>;
+
   interface Props {
     refreshTick: number;
     onSelectWork: (id: string) => void;
-    onOpenUnownedTbr: () => void;
+    onOpenShelf: (route: ShelfRoute) => void;
   }
-  let { refreshTick, onSelectWork, onOpenUnownedTbr }: Props = $props();
+  let { refreshTick, onSelectWork, onOpenShelf }: Props = $props();
 
   const currentYear = String(new Date().getFullYear());
   let year = $state(currentYear);
@@ -81,9 +83,7 @@
   let formatRatingRowsView = $derived(
     current ? formatRatingRows(current.rating_by_format[ratingScope]) : []
   );
-  let backlog = $derived(
-    current ? backlogComparison(current.summary.owned_unread, current.summary.unowned_tbr) : null
-  );
+  let snapshotItems = $derived(current ? librarySnapshotItems(current.summary) : []);
   let ratingMax = $derived(current ? maxCount(current.rating_distribution.map((r) => r.count)) : 0);
   let ratingBars = $derived(
     current
@@ -98,16 +98,23 @@
   // Same-year data kept on screen while a refresh runs or after it failed is marked as last loaded.
   let lastLoaded = $derived(Boolean(current) && (loading || Boolean(loadError)));
 
-  function openUnownedTbr(e: MouseEvent) {
+  function handleShelfLink(e: MouseEvent, targetRoute: ShelfRoute) {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
-    onOpenUnownedTbr();
+    onOpenShelf(targetRoute);
   }
 
-  // Align left-column cells with the page edge (cols 0, 2, 4 in 2-col mobile; col 0 in 5-col desktop).
-  function kpiCellClass(i: number): string {
-    const leftPad = i === 0 ? 'pl-0' : i % 2 === 0 ? 'pl-0 lg:pl-4' : 'pl-4';
-    return i === 4 ? `${leftPad} col-span-2 lg:col-span-1` : leftPad;
+  // Align left-column cells with the page edge (cols 0, 2 in 2-col mobile; col 0 in 4-col desktop).
+  function snapshotCellClass(i: number): string {
+    if (i === 0) return 'pl-0';
+    return i % 2 === 0 ? 'pl-0 lg:pl-4' : 'pl-4';
+  }
+
+  // Align left-column cells with the page edge (col 0 and spanning col 2 on mobile; col 0 on desktop).
+  function historyKpiCellClass(i: number): string {
+    if (i === 0) return 'pl-0';
+    if (i === 1) return 'pl-4';
+    return 'col-span-2 pl-0 lg:col-span-1 lg:pl-4';
   }
 </script>
 
@@ -139,16 +146,43 @@
 
   {#if current}
     {@const stats = current}
-    <!-- KPI strip: one hairline-divided band -->
-    <dl class="m-0 grid grid-cols-2 gap-px overflow-hidden border-y lg:grid-cols-5" style="border-color: var(--border); background-color: var(--border);">
+    <!-- Present-day library snapshot (not tied to selected year; exact Shelf click-through links) -->
+    <section aria-labelledby="library-snapshot-heading">
+      <div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+        <h2 id="library-snapshot-heading" class="section-heading">Library right now</h2>
+        <p class="text-xs" style="color: var(--ink-muted);">Current counts — not filtered by {stats.year}.</p>
+      </div>
+      <dl class="m-0 grid grid-cols-2 gap-px overflow-hidden border-y lg:grid-cols-4" style="border-color: var(--border); background-color: var(--border);">
+        {#each snapshotItems as item, i (item.key)}
+          <div style="background-color: var(--bg);">
+            <a
+              href={item.href}
+              onclick={(e) => handleShelfLink(e, item.route)}
+              aria-label={item.ariaLabel}
+              class="touch-target group flex h-full min-h-11 flex-col justify-between py-4 pr-4 transition-colors hover:bg-[var(--panel)] {snapshotCellClass(i)}"
+            >
+              <dt class="flex items-center justify-between gap-2 text-xs font-medium" style="color: var(--ink-muted);">
+                <span>{item.label}</span>
+                <span class="text-[11px] font-medium opacity-75 transition-opacity group-hover:opacity-100" style="color: var(--pine-ink);" aria-hidden="true">Shelf →</span>
+              </dt>
+              <dd class="m-0">
+                <div class="font-mono-meta mt-1.5 text-2xl font-semibold tabular-nums underline decoration-1 underline-offset-4" style="color: var(--ink); text-decoration-color: var(--border-strong);">{item.value}</div>
+                <div class="mt-0.5 text-[11px]" style="color: var(--ink-faint);">{item.sub}</div>
+              </dd>
+            </a>
+          </div>
+        {/each}
+      </dl>
+    </section>
+
+    <!-- Reading history KPI strip (year-scoped & all-time reading activity) -->
+    <dl class="m-0 grid grid-cols-2 gap-px overflow-hidden border-y lg:grid-cols-3" style="border-color: var(--border); background-color: var(--border);">
       {#each [
-        { label: 'Owned works', value: String(stats.summary.owned_works), sub: `${stats.summary.owned_copies} total copies` },
-        { label: 'Owned & Unread', value: String(stats.summary.owned_unread), sub: 'household works unread by you' },
         { label: `Read in ${stats.year}`, value: String(stats.summary.read_this_year), sub: `${stats.summary.pages_this_year.toLocaleString()} pages` },
         { label: 'Total read runs', value: String(stats.summary.read_runs_total), sub: `${stats.summary.read_works} unique works` },
         { label: 'Average rating', value: stats.summary.average_rating ? `★ ${stats.summary.average_rating.toFixed(2)}` : '—', sub: stats.summary.average_rating ? 'quarter-star scale' : 'no ratings yet' }
       ] as card, i}
-        <div class="py-4 pr-4 {kpiCellClass(i)}" style="background-color: var(--bg);">
+        <div class="py-4 pr-4 {historyKpiCellClass(i)}" style="background-color: var(--bg);">
           <dt class="text-xs font-medium" style="color: var(--ink-muted);">{card.label}</dt>
           <dd class="m-0">
             <div class="font-mono-meta mt-1.5 text-2xl font-semibold tabular-nums" style="color: var(--ink);">{card.value}</div>
@@ -213,80 +247,6 @@
         </div>
       </div>
     </section>
-
-    <!-- Unread backlog (present-day snapshot) -->
-    {#if backlog}
-      <section class="border-t pt-5" style="border-color: var(--border);">
-        <div class="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
-          <div class="max-w-prose">
-            <h2 class="section-heading">Unread backlog</h2>
-            <p class="section-subtitle">
-              Today's counts — not tied to {stats.year}. Ownership history isn't tracked. “Owned &amp; unread” counts household works you haven't marked reading, read, or DNF (none or TBR); “Wanted, not owned” counts your TBR works with no household copy.
-            </p>
-          </div>
-          <dl class="flex flex-wrap gap-x-8 gap-y-3">
-            <div>
-              <dt class="flex items-center gap-1.5 text-xs" style="color: var(--ink-muted);">
-                <span class="inline-block h-2 w-2 rounded-full" style="background-color: var(--pine);" aria-hidden="true"></span>
-                Household owned, unread by you
-              </dt>
-              <dd class="font-mono-meta mt-1 text-2xl font-semibold tabular-nums" style="color: var(--ink);">
-                {backlog.ownedUnread}
-                {#if backlog.total > 0}
-                  <span class="ml-1 text-xs font-normal" style="color: var(--ink-faint);">{backlog.ownedPct}%</span>
-                {/if}
-              </dd>
-            </div>
-            <div>
-              <dt class="flex items-center gap-1.5 text-xs" style="color: var(--ink-muted);">
-                <span class="inline-block h-2 w-2 rounded-full" style="background-color: var(--brass);" aria-hidden="true"></span>
-                Your TBR, no household copy
-              </dt>
-              <dd class="m-0">
-                <a
-                  href={unownedTbrShelfHref()}
-                  onclick={openUnownedTbr}
-                  aria-label="View {backlog.unownedTbr} unowned TBR books on Your Shelf"
-                  class="font-mono-meta -ml-1.5 inline-flex min-h-11 min-w-11 items-baseline gap-1.5 rounded-md px-1.5 py-1 text-2xl font-semibold tabular-nums underline decoration-1 underline-offset-4 transition-colors hover:bg-[var(--panel)]"
-                  style="color: var(--ink); text-decoration-color: var(--border-strong);"
-                >
-                  <span>{backlog.unownedTbr}</span>
-                  {#if backlog.total > 0}
-                    <span class="text-xs font-normal" style="color: var(--ink-faint);">{backlog.unownedPct}%</span>
-                  {/if}
-                  <span class="font-sans text-xs font-medium" style="color: var(--pine-ink);" aria-hidden="true">Shelf →</span>
-                </a>
-              </dd>
-            </div>
-          </dl>
-        </div>
-        <div class="mt-4">
-          {#if backlog.total === 0}
-            <p class="text-xs" style="color: var(--ink-faint);">No owned unread books or unowned TBR items right now.</p>
-          {:else}
-            <div
-              class="flex h-2.5 w-full overflow-hidden rounded-full"
-              style="background-color: var(--panel);"
-              role="img"
-              aria-label="Household owned, unread by you {backlog.ownedUnread} ({backlog.ownedPct}%), Your TBR, no household copy {backlog.unownedTbr} ({backlog.unownedPct}%)"
-            >
-              {#if backlog.ownedUnread > 0}
-                <div
-                  class="h-full transition-all duration-200"
-                  style="width: {proportionalPct(backlog.ownedUnread, backlog.total)}%; background-color: var(--pine);"
-                ></div>
-              {/if}
-              {#if backlog.unownedTbr > 0}
-                <div
-                  class="h-full transition-all duration-200"
-                  style="width: {proportionalPct(backlog.unownedTbr, backlog.total)}%; background-color: var(--brass);"
-                ></div>
-              {/if}
-            </div>
-          {/if}
-        </div>
-      </section>
-    {/if}
 
     <!-- Monthly chart -->
     <section class="border-t pt-6" style="border-color: var(--border);">
@@ -538,11 +498,20 @@
       {/if}
     </section>
   {:else if loading && !loadError}
-    <div aria-busy="true">
+    <div class="space-y-6" aria-busy="true">
       <span class="sr-only" role="status">Loading stats…</span>
-      <div class="grid grid-cols-2 gap-px overflow-hidden border-y lg:grid-cols-5" style="border-color: var(--border); background-color: var(--border);">
-        {#each Array(5) as _, i}
-          <div class="py-4 pr-4 {kpiCellClass(i)}" style="background-color: var(--bg);">
+      <div class="grid grid-cols-2 gap-px overflow-hidden border-y lg:grid-cols-4" style="border-color: var(--border); background-color: var(--border);">
+        {#each Array(4) as _, i}
+          <div class="py-4 pr-4 {snapshotCellClass(i)}" style="background-color: var(--bg);">
+            <Skeleton class="h-4 w-24 max-w-full" />
+            <Skeleton class="mt-1.5 h-8 w-16 max-w-full" />
+            <Skeleton class="mt-0.5 h-4 w-28 max-w-full" />
+          </div>
+        {/each}
+      </div>
+      <div class="grid grid-cols-2 gap-px overflow-hidden border-y lg:grid-cols-3" style="border-color: var(--border); background-color: var(--border);">
+        {#each Array(3) as _, i}
+          <div class="py-4 pr-4 {historyKpiCellClass(i)}" style="background-color: var(--bg);">
             <Skeleton class="h-4 w-24 max-w-full" />
             <Skeleton class="mt-1.5 h-8 w-16 max-w-full" />
             <Skeleton class="mt-0.5 h-4 w-28 max-w-full" />

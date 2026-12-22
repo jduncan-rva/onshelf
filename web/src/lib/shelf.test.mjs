@@ -4,6 +4,7 @@ import {
   MAX_SHELF_PAGE_SIZE,
   SEARCH_DEBOUNCE_MS,
   SHELF_PAGE_SIZE,
+  applyShelfFilterPatch,
   buildShelfFilterState,
   buildTagSelectorState,
   buildWorksUrl,
@@ -19,7 +20,8 @@ import {
   normalizeTagKey,
   parseTagsResponse,
   resolveAuthorName,
-  shelfFilterLabel,
+  shelfOwnershipLabel,
+  shelfReadingStateLabel,
   snapshotShelfFilters
 } from './shelf.mjs';
 import { createLatestRequest, runLatest } from './stats.mjs';
@@ -38,7 +40,7 @@ test('buildWorksUrl sets explicit limit and offset and omits empty defaults incl
     `/api/v1/works?q=Dune&sort=updated&limit=${SHELF_PAGE_SIZE}&offset=0`
   );
   assert.equal(
-    buildWorksUrl({ q: '   ', filter: 'all', sort: 'title', genre: ' ', authorId: '', tag: '  ' }),
+    buildWorksUrl({ q: '   ', ownership: 'all', reading_state: 'all', sort: 'title', genre: ' ', authorId: '', tag: '  ' }),
     `/api/v1/works?sort=title&limit=${SHELF_PAGE_SIZE}&offset=0`
   );
   assert.equal(
@@ -53,10 +55,11 @@ test('defaultSortLabel distinguishes search relevance from browsing recency', ()
   assert.equal(defaultSortLabel('Dune'), 'Relevance (default)');
 });
 
-test('buildWorksUrl encodes all filters including format, tag, author_id, genre and offsets beyond 200', () => {
+test('buildWorksUrl encodes two-axis filters, format scoping, tag, author_id, genre and offsets beyond 200', () => {
   const url = buildWorksUrl({
     q: ' Dune ',
-    filter: 'owned_unread',
+    ownership: 'owned',
+    reading_state: 'unread',
     format: 'audiobook',
     sort: 'rating',
     genre: 'Science Fiction',
@@ -69,7 +72,9 @@ test('buildWorksUrl encodes all filters including format, tag, author_id, genre 
   const parsed = new URL(url, 'https://onshelf.local');
   assert.equal(parsed.pathname, '/api/v1/works');
   assert.equal(parsed.searchParams.get('q'), 'Dune');
-  assert.equal(parsed.searchParams.get('filter'), 'owned_unread');
+  assert.equal(parsed.searchParams.has('filter'), false);
+  assert.equal(parsed.searchParams.get('ownership'), 'owned');
+  assert.equal(parsed.searchParams.get('reading_state'), 'unread');
   assert.equal(parsed.searchParams.get('format'), 'audiobook');
   assert.equal(parsed.searchParams.get('sort'), 'rating');
   assert.equal(parsed.searchParams.get('genre'), 'Science Fiction');
@@ -81,13 +86,65 @@ test('buildWorksUrl encodes all filters including format, tag, author_id, genre 
 
   assert.equal(new URL(buildWorksUrl({ format: 'all' }), 'https://onshelf.local').searchParams.has('format'), false);
   assert.equal(new URL(buildWorksUrl({ format: 'invalid' }), 'https://onshelf.local').searchParams.has('format'), false);
-  assert.equal(new URL(buildWorksUrl({ format: 'physical' }), 'https://onshelf.local').searchParams.get('format'), 'physical');
+  const physUrl = new URL(buildWorksUrl({ format: 'physical' }), 'https://onshelf.local');
+  assert.equal(physUrl.searchParams.get('ownership'), 'owned');
+  assert.equal(physUrl.searchParams.get('format'), 'physical');
+
+  // Stranded format is dropped when ownership is not_owned.
+  const notOwnedFmt = new URL(buildWorksUrl({ ownership: 'not_owned', format: 'physical' }), 'https://onshelf.local');
+  assert.equal(notOwnedFmt.searchParams.get('ownership'), 'not_owned');
+  assert.equal(notOwnedFmt.searchParams.has('format'), false);
+
+  // Wishlist maps strictly to ownership=not_owned & reading_state=tbr.
+  const wishlist = new URL(buildWorksUrl({ ownership: 'not_owned', reading_state: 'tbr' }), 'https://onshelf.local');
+  assert.equal(wishlist.searchParams.get('ownership'), 'not_owned');
+  assert.equal(wishlist.searchParams.get('reading_state'), 'tbr');
+  assert.equal(wishlist.searchParams.has('filter'), false);
+});
+
+test('applyShelfFilterPatch scopes format to Owned without stranded filters', () => {
+  const ownedPhysical = { q: '', ownership: 'owned', reading_state: 'read', format: 'physical', sort: '', genre: '', author: '', tag: '', series: '' };
+
+  // Switching Ownership to 'not_owned' or 'all' clears format.
+  assert.deepEqual(applyShelfFilterPatch(ownedPhysical, { ownership: 'not_owned' }), {
+    ...ownedPhysical,
+    ownership: 'not_owned',
+    format: 'all'
+  });
+  assert.deepEqual(applyShelfFilterPatch(ownedPhysical, { ownership: 'all' }), {
+    ...ownedPhysical,
+    ownership: 'all',
+    format: 'all'
+  });
+
+  // Switching Reading State preserves Ownership and Format.
+  assert.deepEqual(applyShelfFilterPatch(ownedPhysical, { reading_state: 'dnf' }), {
+    ...ownedPhysical,
+    reading_state: 'dnf'
+  });
+
+  // Selecting Physical/Audio from 'not_owned' or 'all' promotes Ownership to 'owned'.
+  const wishlist = applyShelfFilterPatch(ownedPhysical, { ownership: 'not_owned', reading_state: 'tbr' });
+  assert.equal(wishlist.ownership, 'not_owned');
+  assert.equal(wishlist.reading_state, 'tbr');
+  assert.equal(wishlist.format, 'all');
+
+  const promoted = applyShelfFilterPatch(wishlist, { format: 'audiobook' });
+  assert.equal(promoted.ownership, 'owned');
+  assert.equal(promoted.reading_state, 'tbr');
+  assert.equal(promoted.format, 'audiobook');
+
+  // Clearing format chip keeps Ownership=owned.
+  const clearedFmt = applyShelfFilterPatch(ownedPhysical, { format: 'all' });
+  assert.equal(clearedFmt.ownership, 'owned');
+  assert.equal(clearedFmt.format, 'all');
 });
 
 test('buildWorksUrl forces sort=up_next for filtered Up Next and clamps limit/offset', () => {
-  const url = buildWorksUrl({ filter: 'up_next', sort: 'title', tag: 're-read', limit: 999, offset: -5 });
+  const url = buildWorksUrl({ ownership: 'owned', reading_state: 'up_next', sort: 'title', tag: 're-read', limit: 999, offset: -5 });
   const parsed = new URL(url, 'https://onshelf.local');
-  assert.equal(parsed.searchParams.get('filter'), 'up_next');
+  assert.equal(parsed.searchParams.get('ownership'), 'owned');
+  assert.equal(parsed.searchParams.get('reading_state'), 'up_next');
   assert.equal(parsed.searchParams.get('sort'), 'up_next');
   assert.equal(parsed.searchParams.get('tag'), 're-read');
   assert.equal(parsed.searchParams.get('limit'), String(MAX_SHELF_PAGE_SIZE));
@@ -97,8 +154,8 @@ test('buildWorksUrl forces sort=up_next for filtered Up Next and clamps limit/of
   assert.equal(fallbackLimit.searchParams.get('limit'), String(SHELF_PAGE_SIZE));
   assert.equal(fallbackLimit.searchParams.get('offset'), '200');
 
-  const upNextAdded = new URL(buildWorksUrl({ filter: 'up_next', sort: 'added' }), 'https://onshelf.local');
-  assert.equal(upNextAdded.searchParams.get('filter'), 'up_next');
+  const upNextAdded = new URL(buildWorksUrl({ reading_state: 'up_next', sort: 'added' }), 'https://onshelf.local');
+  assert.equal(upNextAdded.searchParams.get('reading_state'), 'up_next');
   assert.equal(upNextAdded.searchParams.get('sort'), 'up_next');
 });
 
@@ -145,9 +202,11 @@ test('resolveAuthorName finds author names from caller-scoped list', () => {
 
 test('hasActiveShelfFilters detects any active constraint', () => {
   assert.equal(hasActiveShelfFilters({}), false);
-  assert.equal(hasActiveShelfFilters({ q: '  ', filter: 'all', format: 'all', genre: '', author: '', tag: '' }), false);
-  assert.equal(hasActiveShelfFilters({ filter: 'tbr' }), true);
-  assert.equal(hasActiveShelfFilters({ filter: 'unowned_tbr' }), true);
+  assert.equal(hasActiveShelfFilters({ q: '  ', ownership: 'all', reading_state: 'all', format: 'all', genre: '', author: '', tag: '' }), false);
+  assert.equal(hasActiveShelfFilters({ ownership: 'owned' }), true);
+  assert.equal(hasActiveShelfFilters({ ownership: 'not_owned' }), true);
+  assert.equal(hasActiveShelfFilters({ reading_state: 'tbr' }), true);
+  assert.equal(hasActiveShelfFilters({ ownership: 'not_owned', reading_state: 'tbr' }), true);
   assert.equal(hasActiveShelfFilters({ format: 'physical' }), true);
   assert.equal(hasActiveShelfFilters({ format: 'audiobook' }), true);
   assert.equal(hasActiveShelfFilters({ q: 'dune' }), true);
@@ -158,7 +217,7 @@ test('hasActiveShelfFilters detects any active constraint', () => {
   assert.equal(hasActiveShelfFilters({ sort: 'title' }), false);
 });
 
-test('buildShelfFilterState tracks secondary counts, chips, Series, Format, Sort, Up Next, and full reset', () => {
+test('buildShelfFilterState tracks secondary counts, chips, axes, Series, Format, Sort, Up Next, and full reset', () => {
   // Unfiltered default: zero counts, no chips, no Clear all.
   const empty = buildShelfFilterState();
   assert.equal(empty.secondaryActiveCount, 0);
@@ -168,7 +227,8 @@ test('buildShelfFilterState tracks secondary counts, chips, Series, Format, Sort
   assert.deepEqual(empty.chips, []);
   assert.deepEqual(empty.resetPatch, {
     q: '',
-    filter: 'all',
+    ownership: 'all',
+    reading_state: 'all',
     format: 'all',
     sort: '',
     genre: '',
@@ -177,19 +237,24 @@ test('buildShelfFilterState tracks secondary counts, chips, Series, Format, Sort
     series: ''
   });
 
-  // Status-only: counted in activeCount, not in secondaryActiveCount, no chip row needed.
-  const statusOnly = buildShelfFilterState({ filter: 'unowned_tbr' });
-  assert.equal(statusOnly.secondaryActiveCount, 0);
-  assert.equal(statusOnly.activeCount, 1);
-  assert.equal(statusOnly.hasChips, false);
-  assert.equal(statusOnly.showClearAll, false);
+  // Axis-only: counted in activeCount, not in secondaryActiveCount, no chip row needed.
+  const readingOnly = buildShelfFilterState({ reading_state: 'tbr' });
+  assert.equal(readingOnly.secondaryActiveCount, 0);
+  assert.equal(readingOnly.activeCount, 1);
+  assert.equal(readingOnly.hasChips, false);
+  assert.equal(readingOnly.showClearAll, false);
 
-  // Format alone counts in disclosure badge and produces a dismissible chip.
+  const wishlistOnly = buildShelfFilterState({ ownership: 'not_owned', reading_state: 'tbr' });
+  assert.equal(wishlistOnly.secondaryActiveCount, 0);
+  assert.equal(wishlistOnly.activeCount, 2);
+  assert.equal(wishlistOnly.hasChips, false);
+
+  // Format alone promotes ownership to owned, counts in disclosure badge, and produces a dismissible chip.
   const formatOnly = buildShelfFilterState({ format: 'PHYSICAL' });
   assert.equal(formatOnly.secondaryActiveCount, 1);
-  assert.equal(formatOnly.activeCount, 1);
+  assert.equal(formatOnly.activeCount, 2);
   assert.equal(formatOnly.hasChips, true);
-  assert.equal(formatOnly.showClearAll, false);
+  assert.equal(formatOnly.showClearAll, true);
   assert.equal(formatOnly.chips.length, 1);
   assert.equal(formatOnly.chips[0].key, 'format');
   assert.equal(formatOnly.chips[0].value, 'Physical');
@@ -228,10 +293,11 @@ test('buildShelfFilterState tracks secondary counts, chips, Series, Format, Sort
   assert.equal(searchUpdated.chips[0].mode, 'replace');
   assert.equal(searchUpdated.chips[1].mode, 'push');
 
-  // Combined filters including Series, Author, Format, Genre, unavailable Tag, and Sort.
+  // Combined filters including both axes, Series, Author, Format, Genre, unavailable Tag, and Sort.
   const full = buildShelfFilterState({
     q: 'dune',
-    filter: 'owned_unread',
+    ownership: 'owned',
+    reading_state: 'unread',
     format: 'audiobook',
     sort: 'rating',
     genre: 'Science Fiction',
@@ -244,7 +310,7 @@ test('buildShelfFilterState tracks secondary counts, chips, Series, Format, Sort
     tagUnavailable: true
   });
   assert.equal(full.secondaryActiveCount, 4);
-  assert.equal(full.activeCount, 8);
+  assert.equal(full.activeCount, 9);
   assert.equal(full.hasChips, true);
   assert.equal(full.showClearAll, true);
   assert.deepEqual(
@@ -264,13 +330,13 @@ test('buildShelfFilterState tracks secondary counts, chips, Series, Format, Sort
 
   // In Up Next, queue order overrides sort so explicit sort is neither counted nor chipped.
   const upNextWithSort = buildShelfFilterState({
-    filter: 'up_next',
+    reading_state: 'up_next',
     format: 'physical',
     sort: 'title',
     seriesId: 'ser_9'
   });
   assert.equal(upNextWithSort.secondaryActiveCount, 1);
-  assert.equal(upNextWithSort.activeCount, 3);
+  assert.equal(upNextWithSort.activeCount, 4);
   assert.equal(upNextWithSort.showClearAll, true);
   assert.deepEqual(
     upNextWithSort.chips.map((c) => c.key),
@@ -279,7 +345,7 @@ test('buildShelfFilterState tracks secondary counts, chips, Series, Format, Sort
   assert.equal(upNextWithSort.chips.find((c) => c.key === 'series').value, 'ser_9');
 
   // Up Next with only explicit sort (no other filters) stays count 1 with no chips.
-  const upNextOnlySort = buildShelfFilterState({ filter: 'up_next', sort: 'added' });
+  const upNextOnlySort = buildShelfFilterState({ reading_state: 'up_next', sort: 'added' });
   assert.equal(upNextOnlySort.secondaryActiveCount, 0);
   assert.equal(upNextOnlySort.activeCount, 1);
   assert.equal(upNextOnlySort.hasChips, false);
@@ -360,7 +426,8 @@ test('delayed load-more response cannot overwrite a newer filter reset', async (
 test('snapshotShelfFilters freezes committed filters and forces up_next sort', () => {
   const raw = {
     q: ' dune ',
-    filter: 'up_next',
+    ownership: 'all',
+    reading_state: 'up_next',
     format: 'AUDIOBOOK',
     sort: 'title',
     genre: ' Sci-Fi ',
@@ -372,7 +439,8 @@ test('snapshotShelfFilters freezes committed filters and forces up_next sort', (
   raw.q = 'mutated';
   assert.deepEqual(snap, {
     q: 'dune',
-    filter: 'up_next',
+    ownership: 'owned',
+    reading_state: 'up_next',
     format: 'audiobook',
     sort: 'up_next',
     genre: 'Sci-Fi',
@@ -384,14 +452,14 @@ test('snapshotShelfFilters freezes committed filters and forces up_next sort', (
   assert.equal(snapshotShelfFilters({ format: 'ebook' }).format, 'all');
   assert.equal(
     describeShelfFilters(snap, { authorName: 'Frank Herbert', seriesName: 'Dune' }),
-    'Up Next · Audio · Search: “dune” · Author: Frank Herbert · Series: Dune · Genre: Sci-Fi · Tag: to-sell'
+    'Owned · Up Next · Audio · Search: “dune” · Author: Frank Herbert · Series: Dune · Genre: Sci-Fi · Tag: to-sell'
   );
   assert.equal(
-    describeShelfFilters({ filter: 'owned', sort: 'author' }),
+    describeShelfFilters({ ownership: 'owned', sort: 'author' }),
     'Owned · Sort: Author (A–Z)'
   );
   assert.equal(
-    describeShelfFilters({ filter: 'owned', sort: 'added' }),
+    describeShelfFilters({ ownership: 'owned', sort: 'added' }),
     'Owned · Sort: Date added'
   );
   assert.equal(
@@ -399,7 +467,7 @@ test('snapshotShelfFilters freezes committed filters and forces up_next sort', (
     'All books · Search: “dune” · Sort: Date added'
   );
   assert.equal(
-    describeShelfFilters({ filter: 'up_next', sort: 'added' }),
+    describeShelfFilters({ reading_state: 'up_next', sort: 'added' }),
     'Up Next'
   );
   assert.equal(
@@ -412,15 +480,16 @@ test('snapshotShelfFilters freezes committed filters and forces up_next sort', (
   );
   assert.equal(snapshotShelfFilters({ q: 'dune' }).sort, '');
   assert.equal(snapshotShelfFilters({ q: 'dune', sort: 'updated' }).sort, 'updated');
-  assert.equal(shelfFilterLabel('unowned_tbr'), 'Unowned TBR');
+  assert.equal(shelfOwnershipLabel('not_owned'), 'Not owned');
+  assert.equal(shelfReadingStateLabel('unread'), 'Unread');
   assert.equal(
-    describeShelfFilters({ filter: 'unowned_tbr', sort: 'title' }),
-    'Unowned TBR · Sort: Title (A–Z)'
+    describeShelfFilters({ ownership: 'not_owned', reading_state: 'tbr', sort: 'title' }),
+    'Wishlist · Sort: Title (A–Z)'
   );
-  assert.equal(
-    new URL(buildWorksUrl({ filter: 'unowned_tbr' }), 'https://onshelf.local').searchParams.get('filter'),
-    'unowned_tbr'
-  );
+  assert.doesNotMatch(describeShelfFilters({ ownership: 'not_owned', reading_state: 'tbr' }), /Unowned TBR/i);
+  const wishlistUrl = new URL(buildWorksUrl({ ownership: 'not_owned', reading_state: 'tbr' }), 'https://onshelf.local');
+  assert.equal(wishlistUrl.searchParams.get('ownership'), 'not_owned');
+  assert.equal(wishlistUrl.searchParams.get('reading_state'), 'tbr');
 });
 
 test('fetchAllWorksPages carries every filter across pages beyond 60 and API cap of 500', async () => {
@@ -432,7 +501,8 @@ test('fetchAllWorksPages carries every filter across pages beyond 60 and API cap
   const result = await fetchAllWorksPages(
     {
       q: 'herbert',
-      filter: 'owned_unread',
+      ownership: 'owned',
+      reading_state: 'unread',
       format: 'physical',
       sort: 'author',
       genre: 'Science Fiction',
@@ -444,7 +514,8 @@ test('fetchAllWorksPages carries every filter across pages beyond 60 and API cap
       calls.push(url);
       const parsed = new URL(url, 'https://onshelf.local');
       assert.equal(parsed.searchParams.get('q'), 'herbert');
-      assert.equal(parsed.searchParams.get('filter'), 'owned_unread');
+      assert.equal(parsed.searchParams.get('ownership'), 'owned');
+      assert.equal(parsed.searchParams.get('reading_state'), 'unread');
       assert.equal(parsed.searchParams.get('format'), 'physical');
       assert.equal(parsed.searchParams.get('sort'), 'author');
       assert.equal(parsed.searchParams.get('genre'), 'Science Fiction');
@@ -477,11 +548,11 @@ test('fetchAllWorksPages also handles page sizes smaller than 60, Up Next sort, 
   const calls = [];
   const dataset = Array.from({ length: 125 }, (_, i) => ({ id: `u${i}` }));
   const res = await fetchAllWorksPages(
-    { filter: 'up_next', sort: 'title', tag: 'summer' },
+    { reading_state: 'up_next', sort: 'title', tag: 'summer' },
     async (url) => {
       calls.push(url);
       const parsed = new URL(url, 'https://onshelf.local');
-      assert.equal(parsed.searchParams.get('filter'), 'up_next');
+      assert.equal(parsed.searchParams.get('reading_state'), 'up_next');
       assert.equal(parsed.searchParams.get('sort'), 'up_next');
       assert.equal(parsed.searchParams.get('tag'), 'summer');
       const limit = Number(parsed.searchParams.get('limit'));
@@ -527,13 +598,13 @@ test('fetchAllWorksPages also handles page sizes smaller than 60, Up Next sort, 
   const addedUrls = [];
   const addedDataset = Array.from({ length: 125 }, (_, i) => ({ id: `a${i}` }));
   const addedRes = await fetchAllWorksPages(
-    { q: 'dune', filter: 'owned', format: 'physical', sort: 'added', genre: 'Sci-Fi', tag: 'fav' },
+    { q: 'dune', ownership: 'owned', format: 'physical', sort: 'added', genre: 'Sci-Fi', tag: 'fav' },
     async (url) => {
       addedUrls.push(url);
       const parsed = new URL(url, 'https://onshelf.local');
       assert.equal(parsed.searchParams.get('sort'), 'added');
       assert.equal(parsed.searchParams.get('q'), 'dune');
-      assert.equal(parsed.searchParams.get('filter'), 'owned');
+      assert.equal(parsed.searchParams.get('ownership'), 'owned');
       assert.equal(parsed.searchParams.get('format'), 'physical');
       assert.equal(parsed.searchParams.get('genre'), 'Sci-Fi');
       assert.equal(parsed.searchParams.get('tag'), 'fav');
@@ -551,7 +622,7 @@ test('fetchAllWorksPages rejects loudly on partial failure, empty mid-stream pag
   // Page 2 fails -> never returns page 1 as complete
   await assert.rejects(
     fetchAllWorksPages(
-      { filter: 'owned' },
+      { ownership: 'owned' },
       async (url) => {
         const offset = Number(new URL(url, 'https://onshelf.local').searchParams.get('offset'));
         if (offset > 0) throw new Error('network down');
@@ -863,7 +934,7 @@ test('loadPersonalTags handles refresh, malformed payloads, errors, retry, stale
 test('buildWorksUrl encodes special-character tags alongside other filters and Up Next', () => {
   const url = buildWorksUrl({
     q: 'dune',
-    filter: 'up_next',
+    reading_state: 'up_next',
     format: 'audiobook',
     sort: 'title',
     genre: 'Sci-Fi',
@@ -873,7 +944,8 @@ test('buildWorksUrl encodes special-character tags alongside other filters and U
   });
   const parsed = new URL(url, 'https://onshelf.local');
   assert.equal(parsed.searchParams.get('tag'), 'sci-fi / space&time+1 #fav');
-  assert.equal(parsed.searchParams.get('filter'), 'up_next');
+  assert.equal(parsed.searchParams.get('ownership'), 'owned');
+  assert.equal(parsed.searchParams.get('reading_state'), 'up_next');
   assert.equal(parsed.searchParams.get('sort'), 'up_next');
   assert.equal(parsed.searchParams.get('format'), 'audiobook');
   assert.equal(parsed.searchParams.get('genre'), 'Sci-Fi');

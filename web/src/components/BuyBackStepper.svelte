@@ -17,7 +17,8 @@
 
   interface ShelfSnapshot {
     q: string;
-    filter: string;
+    ownership: string;
+    reading_state: string;
     format: string;
     sort: string;
     genre: string;
