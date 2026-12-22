@@ -86,9 +86,8 @@ test('buildCopyPayload validates quantity and preserves acquired_at', () => {
   });
 });
 
-test('buildReadRunPayload validates status, pages, and duration', () => {
+test('buildReadRunPayload validates status and duration', () => {
   assert.ok(buildReadRunPayload({ status: 'invalid' }).error);
-  assert.ok(buildReadRunPayload({ status: 'finished', pages_read: '0' }).error);
   assert.ok(buildReadRunPayload({ status: 'finished', duration_hours: '-2' }).error);
   const existing = { duration_seconds: 3601 };
   assert.equal(buildReadRunPayload({ status: 'reading', duration_hours: '1', duration_minutes: '' }, existing).payload.duration_seconds, 3601);
@@ -101,7 +100,6 @@ test('buildReadRunPayload validates status, pages, and duration', () => {
     format: 'audiobook',
     started_at: '2025-01-01',
     finished_at: '2025-01-10',
-    pages_read: '320',
     duration_hours: '9',
     duration_minutes: '15'
   });
@@ -111,7 +109,7 @@ test('buildReadRunPayload validates status, pages, and duration', () => {
       format: 'audiobook',
       started_at: '2025-01-01',
       finished_at: '2025-01-10',
-      pages_read: 320,
+      pages_read: null,
       duration_seconds: 33300
     }
   });

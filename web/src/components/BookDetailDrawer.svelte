@@ -17,7 +17,7 @@
     trapTabKey
   } from '../lib/dialog.mjs';
   import { addIndexTags, buildCopyPayload, buildReadRunPayload, buildUpdateWorkPayload, formatDuration, removeIndexTag, secondsToDurationParts } from '../lib/book_workflows.mjs';
-  import { chooseStatus, createDetailSession, readRunFormValues } from '../lib/book_detail.mjs';
+  import { chooseStatus, createDetailSession, localDateString, readRunFormValues } from '../lib/book_detail.mjs';
   import { hasSavedImpression } from '../lib/impression.mjs';
   import { tick, untrack } from 'svelte';
   import { api } from '../lib/api';
@@ -223,7 +223,6 @@
   let runStart = $state('');
   let runFinish = $state('');
   let runFormat = $state('hardcover');
-  let runPages = $state('');
   let runStatus = $state('finished');
   let runHours = $state('');
   let runMinutes = $state('');
@@ -392,15 +391,15 @@
   }
   function editRun(run: WorkDetail['read_runs'][number] | null) {
     editingRun = run;
-    const v = readRunFormValues(run, detail?.page_count);
-    runStatus = v.status; runFormat = v.format; runStart = v.started_at; runFinish = v.finished_at; runPages = v.pages_read;
+    const v = readRunFormValues(run);
+    runStatus = v.status; runFormat = v.format; runStart = v.started_at; runFinish = v.finished_at;
     const duration = secondsToDurationParts(run?.duration_seconds); runHours = duration.hours; runMinutes = duration.minutes;
     showAddRun = true;
   }
   async function addRun(e: SubmitEvent) {
     e.preventDefault();
     if (!detail) return;
-    const result = buildReadRunPayload({ status: runStatus, format: runFormat, started_at: runStart, finished_at: runFinish, pages_read: runPages, duration_hours: runHours, duration_minutes: runMinutes }, editingRun);
+    const result = buildReadRunPayload({ status: runStatus, format: runFormat, started_at: runStart, finished_at: runFinish, duration_hours: runHours, duration_minutes: runMinutes }, editingRun);
     if (result.error) { session.setError(result.error); return; }
     const id = detail.id;
     const path = editingRun ? `/api/v1/read-runs/${editingRun.id}` : `/api/v1/works/${id}/read-runs`;
@@ -938,7 +937,7 @@
           <div class="mb-2.5 flex items-center justify-between">
             <h3 class="subsection-heading">Read history</h3>
             <button type="button" aria-expanded={showAddRun} onclick={() => { if (showAddRun) showAddRun = false; else editRun(null); }} class="btn-quiet text-xs" style="color: {showAddRun ? 'var(--ink-muted)' : 'var(--pine-ink)'};">
-              {showAddRun ? 'Cancel' : detail.read_runs.length ? '+ Log another read' : '+ Log a dated read'}
+              {showAddRun ? 'Cancel' : detail.read_runs.length ? '+ Log another read' : '+ Log a read'}
             </button>
           </div>
           {#if showAddRun}
@@ -956,18 +955,20 @@
               <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label for="run-start" class="field-label">Started</label>
-                  <input id="run-start" type="date" bind:value={runStart} class="input-field font-mono-meta mt-1.5 w-full" />
+                  <div class="mt-1.5 flex items-center gap-2">
+                    <input id="run-start" type="date" bind:value={runStart} class="input-field font-mono-meta min-w-0 flex-1" />
+                    <button type="button" onclick={() => (runStart = localDateString())} aria-label="Set Started to today" class="btn-quiet min-h-11 min-w-11 shrink-0 text-xs" style="color: var(--pine-ink);">Today</button>
+                  </div>
                 </div>
                 <div>
                   <label for="run-finish" class="field-label">Finished</label>
-                  <input id="run-finish" type="date" bind:value={runFinish} class="input-field font-mono-meta mt-1.5 w-full" />
+                  <div class="mt-1.5 flex items-center gap-2">
+                    <input id="run-finish" type="date" bind:value={runFinish} class="input-field font-mono-meta min-w-0 flex-1" />
+                    <button type="button" onclick={() => (runFinish = localDateString())} aria-label="Set Finished to today" class="btn-quiet min-h-11 min-w-11 shrink-0 text-xs" style="color: var(--pine-ink);">Today</button>
+                  </div>
                 </div>
               </div>
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div>
-                  <label for="run-pages" class="field-label">Pages read</label>
-                  <input id="run-pages" type="number" min="1" bind:value={runPages} class="input-field font-mono-meta mt-1.5 w-full" />
-                </div>
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label for="run-hours" class="field-label">Listening hours</label>
                   <input id="run-hours" type="number" min="0" bind:value={runHours} class="input-field font-mono-meta mt-1.5 w-full" />
@@ -990,11 +991,12 @@
                 <li class="flex items-center justify-between gap-2 py-2 text-xs">
                   <div class="font-mono-meta">
                     <span class="capitalize font-sans font-medium" style="color: var(--ink);">{run.status}</span>
-                    {#if run.started_at || run.finished_at}
+                    {#if !run.started_at && !run.finished_at}
+                      <span class="font-sans" style="color: var(--ink-muted);"> · Undated</span>
+                    {:else}
                       <span style="color: var(--ink-muted);"> · {run.started_at || '…'} → {run.finished_at || 'present'}</span>
                     {/if}
-                    {#if run.format}<span style="color: var(--ink-faint);"> ({run.format})</span>{/if}
-                    {#if run.pages_read} · {run.pages_read} pages{/if}{#if run.duration_seconds} · {formatDuration(run.duration_seconds)}{/if}
+                    {#if run.format}<span style="color: var(--ink-faint);"> ({run.format})</span>{/if}{#if run.duration_seconds} · {formatDuration(run.duration_seconds)}{/if}
                   </div>
                   <div class="flex shrink-0 items-center gap-2">
                     <button type="button" class="btn-quiet text-xs" onclick={() => editRun(run)}>Edit</button>

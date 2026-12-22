@@ -127,27 +127,19 @@ export function localDateString(date = new Date()) {
 }
 
 /**
- * Read-run form values. A new read defaults to a finished read today with the
- * book's known page count and an unspecified format; editing keeps the run's
- * saved values, including an unspecified format.
+ * Read-run form values. A new read is a finished read with blank dates and an
+ * unspecified format; editing loads the run's saved dates and format.
  */
-export function readRunFormValues(run, pageCount, today = new Date()) {
+export function readRunFormValues(run) {
   if (run) {
     return {
       status: run.status,
       format: run.format ?? '',
       started_at: run.started_at ?? '',
-      finished_at: run.finished_at ?? '',
-      pages_read: run.pages_read === null || run.pages_read === undefined ? '' : String(run.pages_read)
+      finished_at: run.finished_at ?? ''
     };
   }
-  return {
-    status: 'finished',
-    format: '',
-    started_at: '',
-    finished_at: localDateString(today),
-    pages_read: pageCount ? String(pageCount) : ''
-  };
+  return { status: 'finished', format: '', started_at: '', finished_at: '' };
 }
 
 // Orders loads against mutations per work: a load result applies only when it is

@@ -376,6 +376,18 @@ test('mobile PWA viewport, toast clearance, and BookDetailDrawer sticky sheet in
   assert.ok(genresIdx !== -1 && readingStateIdx < genresIdx, 'Reading state must precede Genres');
 });
 
+test('Book Detail read history logs honestly: + Log a read, Today helpers, no Pages read, Undated cue', () => {
+  const drawer = readSrc('components/BookDetailDrawer.svelte');
+  assert.match(drawer, /'\+ Log a read'/);
+  assert.match(drawer, /'\+ Log another read'/);
+  assert.match(drawer, /aria-label="Set Started to today"[^>]*min-h-11 min-w-11|min-h-11 min-w-11[^>]*aria-label="Set Started to today"/);
+  assert.match(drawer, /aria-label="Set Finished to today"[^>]*min-h-11 min-w-11|min-h-11 min-w-11[^>]*aria-label="Set Finished to today"/);
+  assert.match(drawer, /onclick=\{\(\) => \(runStart = localDateString\(\)\)\}/);
+  assert.match(drawer, /onclick=\{\(\) => \(runFinish = localDateString\(\)\)\}/);
+  assert.doesNotMatch(drawer, /Pages read|run-pages|runPages|run\.pages_read/, 'per-run page field and readout must be gone');
+  assert.match(drawer, /\{#if !run\.started_at && !run\.finished_at\}[\s\S]*?· Undated/, 'undated runs show an Undated cue');
+});
+
 test('ShelfView uses unified sticky Search+Filters bar, applied-filter chip strip, and unified Filters & sort sheet', () => {
   const shelf = readSrc('components/ShelfView.svelte');
 
