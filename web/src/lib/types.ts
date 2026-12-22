@@ -101,6 +101,14 @@ export interface Impression {
   keep: string | null;
 }
 
+export interface LlmSettings {
+  enabled: boolean;
+  base_url: string;
+  model_id: string;
+  suppress_reasoning: boolean;
+  api_key_set: boolean;
+}
+
 export interface UserBook {
   user_id: string;
   work_id: string;
@@ -109,6 +117,7 @@ export interface UserBook {
   reflection: string;
   impression: Impression | null;
   impression_locked: boolean;
+  impression_extraction: { status: string; error: string; updated_at: number } | null;
   impression_overflow: { moods: string[]; pace: string | null } | null;
   tags: string[];
   date_added: string;

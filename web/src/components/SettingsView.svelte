@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LlmSettings from './LlmSettings.svelte';
   import BulkIsbnImport from './BulkIsbnImport.svelte';
   import BuyBackStepper from './BuyBackStepper.svelte';
   import { buyBackScopeSnapshot } from '../lib/buyback.mjs';
@@ -58,6 +59,17 @@
   let newName = $state('');
   let newPass = $state('');
   let error = $state('');
+  let backfillBusy = $state(false);
+  let backfillError = $state('');
+  let backfillResult = $state('');
+  async function backfill() {
+    backfillBusy = true; backfillError = ''; backfillResult = '';
+    try {
+      const result = await api<{ queued: number }>('/api/v1/impression-extractions/backfill', { method: 'POST' });
+      backfillResult = `Queued ${result.queued} reflections for extraction.`;
+    } catch (err) { backfillError = err instanceof Error ? err.message : 'Could not queue extraction'; }
+    finally { backfillBusy = false; }
+  }
 
   let abStatus = $state<AudiobookshelfStatus | null>(null);
   let abServerURL = $state('');
@@ -296,6 +308,10 @@
 
   {#if section === 'data'}
     <ImportView {onImported} embedded />
+    <section class="grid grid-cols-1 gap-6 border-t pt-6 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10" style="border-color: var(--border);">
+      <div><h2 class="section-heading">Extract impressions</h2><p class="mt-1 text-xs" style="color: var(--ink-muted);">Queue your unlocked reflections without impressions for extraction.</p></div>
+      <div class="space-y-3"><button type="button" class="btn-secondary" disabled={backfillBusy} onclick={backfill}>{backfillBusy ? 'Queueing…' : 'Queue missing impressions'}</button>{#if backfillError}<div role="alert" class="alert alert-error">{backfillError}</div>{/if}{#if backfillResult}<p role="status" class="text-sm">{backfillResult}</p>{/if}</div>
+    </section>
   {:else if section === 'household'}
     <section class="grid grid-cols-1 gap-6 pt-2 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10">
       <div><h2 class="section-heading">ThriftBooks BuyBack</h2>
@@ -378,6 +394,7 @@
         </form>
       </div>
     </section>
+    <LlmSettings />
     <HouseholdSearchLinks />
     <BulkIsbnImport />
     {/if}
