@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -1189,5 +1190,121 @@ func TestAPIComposableFilters(t *testing.T) {
 				st.Summary.OwnedWorks, st.Summary.TBRCount, st.Summary.UnownedTBR, st.Summary.OwnedUnread,
 				ownedTot, tbrTot, wishTot, ownedUnreadTot)
 		}
+	}
+}
+
+// TestAPICredentialLookupErrorsSurface proves only a missing, unknown, or expired
+// credential is treated as logged out; a failing credential lookup is a 5xx on
+// both /auth/status and protected routes.
+func TestAPICredentialLookupErrorsSurface(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	srv := NewServer(Config{
+		Auth:     auth.NewStore(conn),
+		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
+		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
+	})
+	call := func(ctx context.Context, method, path, body string, cookie *http.Cookie, authHdr string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
+		req.Header.Set("Content-Type", "application/json")
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		if authHdr != "" {
+			req.Header.Set("Authorization", authHdr)
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+	bg := context.Background()
+	setupRec := call(bg, "POST", "/api/v1/auth/setup",
+		`{"email":"jamie@example.test","display_name":"Jamie","password":"password123"}`, nil, "")
+	if setupRec.Code != http.StatusCreated {
+		t.Fatalf("setup = %d: %s", setupRec.Code, setupRec.Body.String())
+	}
+	cookie := setupRec.Result().Cookies()[0]
+	login := func() *http.Cookie {
+		t.Helper()
+		rec := call(bg, "POST", "/api/v1/auth/login", `{"email":"jamie@example.test","password":"password123"}`, nil, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("login = %d: %s", rec.Code, rec.Body.String())
+		}
+		return rec.Result().Cookies()[0]
+	}
+	authenticated := func(rec *httptest.ResponseRecorder) bool {
+		t.Helper()
+		var st struct {
+			Authenticated bool `json:"authenticated"`
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /auth/status = %d: %s", rec.Code, rec.Body.String())
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+			t.Fatalf("decode status: %v", err)
+		}
+		return st.Authenticated
+	}
+	assertLoggedOut := func(name string, cookie *http.Cookie, authHdr string) {
+		t.Helper()
+		if authenticated(call(bg, "GET", "/api/v1/auth/status", "", cookie, authHdr)) {
+			t.Fatalf("%s: /auth/status authenticated=true, want false", name)
+		}
+		if rec := call(bg, "GET", "/api/v1/auth/me", "", cookie, authHdr); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: GET /auth/me = %d, want 401: %s", name, rec.Code, rec.Body.String())
+		}
+	}
+
+	if !authenticated(call(bg, "GET", "/api/v1/auth/status", "", cookie, "")) {
+		t.Fatalf("valid session: /auth/status authenticated=false")
+	}
+	assertLoggedOut("missing", nil, "")
+	assertLoggedOut("unknown_cookie", &http.Cookie{Name: auth.SessionCookieName, Value: "bogus"}, "")
+	assertLoggedOut("unknown_bearer", nil, "Bearer onshelf_unknown")
+	if _, err := conn.Exec(`UPDATE sessions SET expires_at = 0`); err != nil {
+		t.Fatalf("expire sessions: %v", err)
+	}
+	assertLoggedOut("expired_cookie", cookie, "")
+
+	// A cancelled request context fails the credential lookup, not a logout.
+	cookie = login()
+	cancelled, cancel := context.WithCancel(bg)
+	cancel()
+	for _, path := range []string{"/api/v1/auth/status", "/api/v1/auth/me"} {
+		if rec := call(cancelled, "GET", path, "", cookie, ""); rec.Code != http.StatusInternalServerError {
+			t.Fatalf("cancelled GET %s = %d, want 500: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Break the credential tables while the user table still answers UserCount.
+	for _, q := range []string{`DROP TABLE sessions`, `DROP TABLE api_keys`} {
+		if _, err := conn.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	for _, c := range []struct {
+		name    string
+		cookie  *http.Cookie
+		authHdr string
+	}{
+		{"session_cookie", cookie, ""},
+		{"api_key_bearer", nil, "Bearer onshelf_unknown"},
+	} {
+		for _, path := range []string{"/api/v1/auth/status", "/api/v1/auth/me", "/api/v1/users"} {
+			rec := call(bg, "GET", path, "", c.cookie, c.authHdr)
+			var body map[string]string
+			if rec.Code != http.StatusInternalServerError || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body["error"] == "" {
+				t.Fatalf("%s GET %s = %d %s, want 500 JSON error", c.name, path, rec.Code, rec.Body.String())
+			}
+		}
+	}
+	if rec := call(bg, "GET", "/api/v1/auth/me", "", nil, ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("no credentials with broken store: GET /auth/me = %d, want 401", rec.Code)
 	}
 }
