@@ -85,11 +85,14 @@ func goodreadsRuns(dateRead, rawCount string) ([]parsedRun, error) {
 	return runs, nil
 }
 
-func reconcileGoodreadsRuns(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, source string, in importRow, sum *Summary, report func(string, error)) {
+func reconcileGoodreadsRuns(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, source string, in importRow, sum *Summary, report func(string, error)) error {
 	// An invalid Read Count is reported by persistRow; a truncated in.runs must
 	// never be sent as a count snapshot that would prune existing runs.
 	if in.runsErr != nil || len(in.runs) == 0 {
-		return
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	requested := make([]library.ReadRunInput, 0, len(in.runs))
 	for _, rr := range in.runs {
@@ -103,10 +106,14 @@ func reconcileGoodreadsRuns(ctx context.Context, store *library.Store, userID st
 	}
 	added, err := store.ReconcileGoodreadsRuns(ctx, userID, detail.ID, requested)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		report("read run", err)
-		return
+		return nil
 	}
 	sum.ReadRunsAdded += added
+	return nil
 }
 
 func goodreadsStatus(exclusive string, shelves []string) string {

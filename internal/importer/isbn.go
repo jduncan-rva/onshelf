@@ -91,6 +91,9 @@ func ImportISBNs(ctx context.Context, store *library.Store, userID, format strin
 	if err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	raw, err := io.ReadAll(io.LimitReader(r, MaxCSVBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read isbn list: %w", err)
@@ -101,6 +104,9 @@ func ImportISBNs(ctx context.Context, store *library.Store, userID, format strin
 	valid, invalid := ParseISBNList(raw)
 	sum := &ISBNSummary{Invalid: invalid}
 	for _, isbn13 := range valid {
+		if err := ctx.Err(); err != nil {
+			return sum, err
+		}
 		// Pass empty userID so CommitWork never creates or updates personal reading state.
 		res, err := store.CommitWork(ctx, "", library.CreateWorkInput{
 			Title:            library.ISBNPlaceholderTitle(isbn13),
@@ -109,6 +115,9 @@ func ImportISBNs(ctx context.Context, store *library.Store, userID, format strin
 			EnrichmentStatus: "pending",
 		})
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return sum, ctxErr
+			}
 			sum.Errors = append(sum.Errors, fmt.Sprintf("%s: %v", isbn13, err))
 			continue
 		}
@@ -119,6 +128,9 @@ func ImportISBNs(ctx context.Context, store *library.Store, userID, format strin
 			Source:    "isbn_import",
 		})
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return sum, ctxErr
+			}
 			sum.Errors = append(sum.Errors, fmt.Sprintf("%s: %v", isbn13, err))
 			continue
 		}

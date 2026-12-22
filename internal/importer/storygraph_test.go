@@ -6,10 +6,13 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -441,6 +444,124 @@ func TestStoryGraphImportPreservesDigitalFormatsIdempotently(t *testing.T) {
 		if len(detail.Copies) != 1 || detail.Copies[0].Format != want || !reflect.DeepEqual(detail.OwnedFormats, []string{want}) {
 			t.Errorf("%s copies=%+v owned_formats=%v, want %q", title, detail.Copies, detail.OwnedFormats, want)
 		}
+	}
+}
+
+func cancelAfterCount(t *testing.T, conn *sql.DB, table string, want int) (context.Context, context.CancelFunc, func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			var n int
+			if err := conn.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM "+table).Scan(&n); err == nil && n >= want {
+				cancel()
+				return
+			}
+			time.Sleep(100 * time.Microsecond)
+		}
+	}()
+	return ctx, cancel, func() {
+		close(stop)
+		<-done
+	}
+}
+
+func validISBN13(n int) string {
+	base := fmt.Sprintf("9780441%05d", n)
+	sum := 0
+	for i := range 12 {
+		d := int(base[i] - '0')
+		if i%2 == 1 {
+			d *= 3
+		}
+		sum += d
+	}
+	return base + strconv.Itoa((10-sum%10)%10)
+}
+
+func TestStoryGraphImportCanceled(t *testing.T) {
+	t.Parallel()
+	const totalRows = 150
+	conn, store, userID := importFixture(t)
+	var b strings.Builder
+	b.WriteString("Title,Authors,ISBN/UID,Format,Read Status,Dates Read,Owned?\n")
+	for i := range totalRows {
+		fmt.Fprintf(&b, "Book %d,Writer,%s,paperback,read,2024/01/01-2024/01/02,Yes\n", i, validISBN13(i))
+	}
+	data := b.String()
+
+	// Pre-canceled context writes nothing and returns context.Canceled.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if sum, err := ImportStoryGraphCSV(canceled, store, userID, strings.NewReader(data)); !errors.Is(err, context.Canceled) || sum != nil {
+		t.Fatalf("pre-canceled import = %+v, err=%v, want nil summary and context.Canceled", sum, err)
+	}
+	if c := counts(t, conn); c != [4]int{} {
+		t.Fatalf("pre-canceled import wrote rows: %v", c)
+	}
+
+	// persistRow and addImportedRuns with canceled context fail loudly without recording Errors or skips.
+	rowSum := &Summary{}
+	if err := persistRow(canceled, store, userID, 2, storyGraph, importRow{work: library.CreateWorkInput{Title: "Never"}}, rowSum); !errors.Is(err, context.Canceled) {
+		t.Fatalf("persistRow canceled err = %v, want context.Canceled", err)
+	}
+	if rowSum.RowsProcessed != 0 || rowSum.Skipped != 0 || len(rowSum.Errors) != 0 {
+		t.Fatalf("persistRow canceled summary = %+v", rowSum)
+	}
+	if err := addImportedRuns(canceled, store, userID, &library.WorkDetail{WorkSummary: library.WorkSummary{ID: "w1"}}, "storygraph", importRow{
+		runs: []parsedRun{{finished: "2024-01-01", status: "finished"}},
+	}, rowSum, func(effect string, err error) {
+		t.Fatalf("unexpected row error %s: %v", effect, err)
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("addImportedRuns canceled err = %v, want context.Canceled", err)
+	}
+
+	// Canceling mid-import stops before remaining rows, returns context.Canceled, and keeps committed summary honest.
+	midCtx, midCancel, stopWatch := cancelAfterCount(t, conn, "works", 1)
+	defer midCancel()
+	sum, err := ImportStoryGraphCSV(midCtx, store, userID, strings.NewReader(data))
+	stopWatch()
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("mid-import cancel err = %v, want context.Canceled", err)
+	}
+	c := counts(t, conn)
+	if sum == nil || sum.WorksCreated < 1 || sum.WorksCreated >= totalRows ||
+		sum.RowsProcessed != sum.WorksCreated || sum.WorksCreated != c[0] ||
+		sum.CopiesAdded != c[2] || sum.ReadRunsAdded != c[3] ||
+		sum.Skipped != 0 || len(sum.Errors) != 0 || !sum.EnrichmentPending {
+		t.Fatalf("mid-import cancel summary = %+v, db counts = %v", sum, c)
+	}
+
+	// Canceling mid-run inside a single row's Dates Read stops before remaining runs.
+	const totalRuns = 150
+	conn2, store2, userID2 := importFixture(t)
+	dates := make([]string, totalRuns)
+	for i := range totalRuns {
+		dates[i] = fmt.Sprintf("2020/%02d/%02d", (i/28)%12+1, i%28+1)
+		if i >= 28*12 {
+			dates[i] = fmt.Sprintf("2021/%02d/%02d", ((i-28*12)/28)%12+1, (i-28*12)%28+1)
+		}
+	}
+	oneRow := "Title,Authors,Format,Read Status,Dates Read\nLong,Writer,paperback,read,\"" + strings.Join(dates, ",") + "\"\n"
+	midRunCtx, midRunCancel, stopRunWatch := cancelAfterCount(t, conn2, "read_runs", 1)
+	defer midRunCancel()
+	sum2, err := ImportStoryGraphCSV(midRunCtx, store2, userID2, strings.NewReader(oneRow))
+	stopRunWatch()
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("mid-run cancel err = %v, want context.Canceled", err)
+	}
+	c2 := counts(t, conn2)
+	if sum2 == nil || sum2.WorksCreated != 1 || sum2.ReadRunsAdded < 1 || sum2.ReadRunsAdded >= totalRuns ||
+		sum2.ReadRunsAdded != c2[3] || len(sum2.Errors) != 0 || !sum2.EnrichmentPending {
+		t.Fatalf("mid-run cancel summary = %+v, db counts = %v", sum2, c2)
 	}
 }
 
