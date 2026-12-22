@@ -63,3 +63,7 @@ OnShelf is built for **households and avid readers** tracking the books they own
 The Shelf personal-tag selector is URL-synced via `?tag=` (browser back/forward restores it). `GET /api/v1/tags` returns only the authenticated user’s current tag labels and distinct-work counts across their entire library, including unowned works, independent of Shelf filters and pagination; responses are `Cache-Control: no-store`.
 
 Book Detail uses one personal Reflection textarea, a separate Tags field, and an impression summary and editable chips. Read/DNF opens a skippable inline reflection prompt (Read also invites quarter-star rating); saves immediately, without mood/pace pickers. Imported overflow is shown quietly and read-only.
+
+Shelf's compact Filters panel includes Mood, Pace, Worked, Dragged, DNF reason and Keep; the top strip stays uncluttered. Options and work counts come from caller-scoped impression facets, with loading, empty and error states. Each selected value is a dismissible chip, participates in the active filter count, composes with existing filters, and round-trips in the URL.
+
+Stats shows personal Mood, Pace, Worked and Dragged breakdowns with finished-run counts and average current ratings of distinct rated works (unrated is not zero). The year/all-time scope follows genre statistics; missing impressions and null pace are excluded. DNF reasons show logged DNF attempts separately from works currently marked DNF. Labels reflect current impressions rather than immutable historical snapshots.

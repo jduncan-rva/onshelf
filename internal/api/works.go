@@ -58,7 +58,8 @@ func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	items, total, err := s.cfg.Library.ListWorks(r.Context(), currentUser(r).ID, library.ListFilter{
-		Query:        q.Get("q"),
+		Query: q.Get("q"),
+		Mood:  q.Get("mood"), Pace: q.Get("pace"), Worked: q.Get("worked"), Dragged: q.Get("dragged"), DNFReason: q.Get("dnf_reason"), Keep: q.Get("keep"),
 		Filter:       q.Get("filter"),
 		Ownership:    q.Get("ownership"),
 		ReadingState: q.Get("reading_state"),

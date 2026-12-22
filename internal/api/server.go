@@ -104,6 +104,7 @@ func (s *Server) routes() {
 		w.Header().Set("Cache-Control", "no-store")
 		s.requireAuth(s.handleListTags)(w, r)
 	})
+	m.HandleFunc("GET /api/v1/impression-facets", s.requireAuth(s.handleImpressionFacets))
 	m.HandleFunc("GET /api/v1/genres", s.requireAuth(s.handleListGenres))
 	m.HandleFunc("GET /api/v1/series", s.requireAuth(s.handleListSeries))
 	m.HandleFunc("GET /api/v1/series/{id}", s.requireAuth(s.handleGetSeries))
