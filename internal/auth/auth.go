@@ -193,25 +193,46 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 }
 
 func (s *Store) AuthenticatePassword(ctx context.Context, email, password string) (*User, error) {
+	u, _, err := s.verifyPassword(ctx, email, password)
+	return u, err
+}
+
+// LoginPassword verifies local credentials and creates a session only if the
+// verified password hash is still current when the session row is inserted.
+func (s *Store) LoginPassword(ctx context.Context, email, password string) (*User, string, time.Time, error) {
+	u, hash, err := s.verifyPassword(ctx, email, password)
+	if err != nil {
+		return nil, "", time.Time{}, err
+	}
+	tok, exp, err := s.insertSession(ctx, u.ID, `AND password_hash = ?`, hash)
+	if err != nil {
+		return nil, "", time.Time{}, err
+	}
+	return u, tok, exp, nil
+}
+
+// verifyPassword returns the user and the hash the password was verified against.
+func (s *Store) verifyPassword(ctx context.Context, email, password string) (*User, string, error) {
 	email = strings.TrimSpace(strings.ToLower(email))
 	var u User
 	var hash string
+	// Scan releases the connection before the CPU-bound password comparison.
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, email, display_name, role, created_at, password_hash
 		FROM users
 		WHERE email = ?
 	`, email).Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.CreatedAt, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrInvalidCreds
+		return nil, "", ErrInvalidCreds
 	}
 	if err != nil {
-		return nil, fmt.Errorf("query user: %w", err)
+		return nil, "", fmt.Errorf("query user: %w", err)
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); err != nil {
-		return nil, ErrInvalidCreds
+	if hash == "" || s.comparePassword([]byte(hash), []byte(password)) != nil {
+		return nil, "", ErrInvalidCreds
 	}
-	u.HasPassword = hash != ""
-	return &u, nil
+	u.HasPassword = true
+	return &u, hash, nil
 }
 
 // ChangePassword changes local credentials and revokes all but the calling session.
@@ -285,18 +306,35 @@ func finishPasswordUpdate(ctx context.Context, tx *sql.Tx, res sql.Result, err e
 }
 
 func (s *Store) CreateSession(ctx context.Context, userID string) (string, time.Time, error) {
+	return s.insertSession(ctx, userID, "")
+}
+
+// insertSession inserts a session in one statement guarded by an optional
+// users-table condition, so the guard and insert are atomic relative to
+// password updates and session revocation.
+func (s *Store) insertSession(ctx context.Context, userID, userCond string, condArgs ...any) (string, time.Time, error) {
 	raw, err := randomToken(32)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("generate session token: %w", err)
 	}
 	now := s.now()
 	exp := now.Add(sessionTTL)
-	_, err = s.db.ExecContext(ctx, `
+	args := append([]any{db.NewID(), hashToken(raw), exp.UnixMilli(), now.UnixMilli(), userID}, condArgs...)
+	res, err := s.db.ExecContext(ctx, `
 		INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
-		VALUES (?, ?, ?, ?, ?)
-	`, db.NewID(), userID, hashToken(raw), exp.UnixMilli(), now.UnixMilli())
+		SELECT ?, id, ?, ?, ? FROM users WHERE id = ? `+userCond, args...)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("insert session: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("insert session rows affected: %w", err)
+	}
+	if n == 0 {
+		if userCond != "" {
+			return "", time.Time{}, ErrInvalidCreds
+		}
+		return "", time.Time{}, ErrNotFound
 	}
 	return raw, exp, nil
 }

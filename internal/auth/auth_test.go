@@ -334,3 +334,151 @@ func TestChangePasswordConcurrentReset(t *testing.T) {
 		t.Fatalf("change missing: got %v, want %v", err, ErrNotFound)
 	}
 }
+
+type passwordUpdate struct {
+	name    string
+	newPass string
+	// run updates admin's password; keep is the caller session for self-service changes.
+	run func(store *Store, adminID, keep string) error
+	// keepSurvives reports whether the calling session survives (the self-service exception).
+	keepSurvives bool
+}
+
+var passwordUpdates = []passwordUpdate{
+	{name: "reset", newPass: "reset password", run: func(store *Store, adminID, _ string) error {
+		return store.SetPassword(context.Background(), adminID, "reset password")
+	}},
+	{name: "change", newPass: "changed password", keepSurvives: true, run: func(store *Store, adminID, keep string) error {
+		return store.ChangePassword(context.Background(), adminID, "password123", "changed password", keep)
+	}},
+}
+
+func checkSessions(t *testing.T, store *Store, want map[string]error) {
+	t.Helper()
+	for token, wantErr := range want {
+		if _, err := store.AuthenticateSession(context.Background(), token); !errors.Is(err, wantErr) {
+			t.Fatalf("session %s…: err=%v want=%v", token[:6], err, wantErr)
+		}
+	}
+}
+
+func newSessions(t *testing.T, store *Store, ids ...string) []string {
+	t.Helper()
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		tok, _, err := store.CreateSession(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[i] = tok
+	}
+	return out
+}
+
+// A login verified against a superseded hash must not leave a surviving session.
+func TestLoginPasswordRacesPasswordUpdate(t *testing.T) {
+	t.Parallel()
+	for _, op := range passwordUpdates {
+		t.Run(op.name, func(t *testing.T) {
+			t.Parallel()
+			store, conn, admin, member := newSSOHousehold(t)
+			ctx := context.Background()
+			s := newSessions(t, store, admin.ID, admin.ID, member.ID)
+			keep, before, memberTok := s[0], s[1], s[2]
+			fired := false
+			store.comparePassword = func(hash, password []byte) error {
+				if !fired {
+					fired = true
+					if got := conn.Stats().InUse; got != 0 {
+						t.Fatalf("connections held during password comparison: %d", got)
+					}
+					// The update commits after the stale hash was read and before it is verified.
+					if err := op.run(store, admin.ID, keep); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return bcrypt.CompareHashAndPassword(hash, password)
+			}
+			if u, tok, _, err := store.LoginPassword(ctx, admin.Email, "password123"); !errors.Is(err, ErrInvalidCreds) || u != nil || tok != "" {
+				t.Fatalf("stale login: user=%v token=%q err=%v, want ErrInvalidCreds", u, tok, err)
+			}
+			if !fired {
+				t.Fatal("password update was not interleaved")
+			}
+			var adminSessions int
+			if err := conn.QueryRow(`SELECT COUNT(1) FROM sessions WHERE user_id = ?`, admin.ID).Scan(&adminSessions); err != nil {
+				t.Fatal(err)
+			}
+			wantKeep, wantAdminSessions := error(ErrUnauthorized), 0
+			if op.keepSurvives {
+				wantKeep, wantAdminSessions = nil, 1
+			}
+			if adminSessions != wantAdminSessions {
+				t.Fatalf("admin sessions=%d want=%d", adminSessions, wantAdminSessions)
+			}
+			checkSessions(t, store, map[string]error{keep: wantKeep, before: ErrUnauthorized, memberTok: nil})
+
+			u, tok, _, err := store.LoginPassword(ctx, admin.Email, op.newPass)
+			if err != nil || u.ID != admin.ID || !u.HasPassword {
+				t.Fatalf("new login: user=%v err=%v", u, err)
+			}
+			checkSessions(t, store, map[string]error{tok: nil})
+			if _, _, _, err := store.LoginPassword(ctx, admin.Email, "password123"); !errors.Is(err, ErrInvalidCreds) {
+				t.Fatalf("old login after update: %v", err)
+			}
+		})
+	}
+}
+
+// A failed session revocation must roll back the credential write; a retry applies both.
+func TestPasswordUpdateRollsBackWhenRevocationFails(t *testing.T) {
+	t.Parallel()
+	for _, op := range passwordUpdates {
+		t.Run(op.name, func(t *testing.T) {
+			t.Parallel()
+			store, conn, admin, member := newSSOHousehold(t)
+			ctx := context.Background()
+			s := newSessions(t, store, admin.ID, admin.ID, member.ID)
+			keep, other, memberTok := s[0], s[1], s[2]
+			if _, err := conn.Exec(`CREATE TRIGGER fail_revoke BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'injected revoke failure'); END`); err != nil {
+				t.Fatal(err)
+			}
+			if err := op.run(store, admin.ID, keep); err == nil || !strings.Contains(err.Error(), "injected revoke failure") {
+				t.Fatalf("update with failing revocation: %v", err)
+			}
+			if _, err := store.AuthenticatePassword(ctx, admin.Email, "password123"); err != nil {
+				t.Fatalf("old password lost after failed update: %v", err)
+			}
+			if _, err := store.AuthenticatePassword(ctx, admin.Email, op.newPass); !errors.Is(err, ErrInvalidCreds) {
+				t.Fatalf("new password applied despite failure: %v", err)
+			}
+			checkSessions(t, store, map[string]error{keep: nil, other: nil, memberTok: nil})
+
+			if _, err := conn.Exec(`DROP TRIGGER fail_revoke`); err != nil {
+				t.Fatal(err)
+			}
+			if err := op.run(store, admin.ID, keep); err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			if _, err := store.AuthenticatePassword(ctx, admin.Email, op.newPass); err != nil {
+				t.Fatalf("new password after retry: %v", err)
+			}
+			if _, err := store.AuthenticatePassword(ctx, admin.Email, "password123"); !errors.Is(err, ErrInvalidCreds) {
+				t.Fatalf("old password after retry: %v", err)
+			}
+			wantKeep := error(ErrUnauthorized)
+			if op.keepSurvives {
+				wantKeep = nil
+			}
+			checkSessions(t, store, map[string]error{keep: wantKeep, other: ErrUnauthorized, memberTok: nil})
+		})
+	}
+}
+
+func TestCreateSessionMissingUser(t *testing.T) {
+	t.Parallel()
+	store, _ := newSSOTestStore(t)
+	if _, _, err := store.CreateSession(context.Background(), "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("create session for missing user: %v", err)
+	}
+}
