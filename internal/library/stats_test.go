@@ -885,3 +885,81 @@ func TestStatsPageCountRule(t *testing.T) {
 		t.Fatalf("lengths: %+v", stats.LengthDistribution)
 	}
 }
+
+func TestImpressionStatsCurrentAttribution(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, alice, bob := audiobookFixture(t)
+	pace, status := "fast", "read"
+	a, b := 5.0, 3.0
+	for _, tc := range []struct {
+		title      string
+		rating     *float64
+		impression *Impression
+		dates      []string
+	}{
+		{"First", &a, &Impression{Moods: []string{"dark"}, Pace: &pace, Worked: []string{"writing"}, Dragged: []string{"plot"}}, []string{"2026-01-01", "2026-02-01", "2025-01-01"}},
+		{"Second", &b, &Impression{Moods: []string{"dark"}, Worked: []string{"writing"}}, []string{"2026-03-01"}},
+		{"Third", nil, &Impression{Moods: []string{"funny"}, Dragged: []string{"ending"}}, []string{"2026"}},
+	} {
+		w, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: tc.title, Owned: true, Rating: tc.rating})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.UpsertUserState(ctx, alice, w.ID, UserStateInput{Status: &status, Impression: tc.impression}); err != nil {
+			t.Fatal(err)
+		}
+		for _, date := range tc.dates {
+			if _, err := s.AddReadRun(ctx, alice, w.ID, ReadRunInput{Status: "finished", FinishedAt: date}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := s.UpsertUserState(ctx, bob, w.ID, UserStateInput{Status: &status, Rating: &a, Impression: &Impression{Moods: []string{"hopeful"}}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AddReadRun(ctx, bob, w.ID, ReadRunInput{Status: "finished", FinishedAt: "2026-01-01"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dnf, reason := "dnf", "wrong_time"
+	for _, logged := range []bool{true, false} {
+		w, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: fmt.Sprintf("DNF %t", logged)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.UpsertUserState(ctx, alice, w.ID, UserStateInput{Status: &dnf, Impression: &Impression{DNFReason: &reason}}); err != nil {
+			t.Fatal(err)
+		}
+		if logged {
+			for _, date := range []string{"2026-04-01", "2025-01-01", ""} {
+				if _, err := s.AddReadRun(ctx, alice, w.ID, ReadRunInput{Status: "dnf", FinishedAt: date}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	out, err := s.Stats(ctx, alice, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	avg := 4.0
+	for _, tc := range []struct{ got, want []ImpressionRating }{
+		{out.MoodBreakdown.Year, []ImpressionRating{{"dark", 3, &avg}}},
+		{out.MoodBreakdown.AllTime, []ImpressionRating{{"dark", 4, &avg}, {"funny", 1, nil}}},
+		{out.PaceBreakdown.Year, []ImpressionRating{{"fast", 2, &a}}},
+		{out.PaceBreakdown.AllTime, []ImpressionRating{{"fast", 3, &a}}},
+		{out.WorkedBreakdown.Year, []ImpressionRating{{"writing", 3, &avg}}},
+		{out.DraggedBreakdown.AllTime, []ImpressionRating{{"plot", 3, &a}, {"ending", 1, nil}}},
+	} {
+		if !reflect.DeepEqual(tc.got, tc.want) {
+			t.Fatalf("breakdown = %+v, want %+v", tc.got, tc.want)
+		}
+	}
+	if want := (DNFReasonBreakdown{ScopedCounts: ScopedCounts{Year: []LabelCount{{reason, 1}}, AllTime: []LabelCount{{reason, 3}}}, CurrentWorks: []LabelCount{{reason, 2}}}); !reflect.DeepEqual(out.DNFReasonBreakdown, want) {
+		t.Fatalf("DNF reasons: %+v, want %+v", out.DNFReasonBreakdown, want)
+	}
+	facets, err := s.ImpressionFacets(ctx, alice)
+	if err != nil || !slices.Equal(facets["mood"], []LabelCount{{"dark", 2}, {"funny", 1}}) || !slices.Equal(facets["dnf_reason"], []LabelCount{{reason, 2}}) {
+		t.Fatalf("facets = %+v err=%v", facets, err)
+	}
+}

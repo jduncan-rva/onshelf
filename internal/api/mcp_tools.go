@@ -19,6 +19,12 @@ type checkBookArgs struct {
 }
 
 type searchLibraryArgs struct {
+	Mood         string `json:"mood,omitempty" jsonschema:"your current impression mood (canonical StoryGraph mood)"`
+	Pace         string `json:"pace,omitempty" jsonschema:"your current impression pace: slow, medium, fast"`
+	Worked       string `json:"worked,omitempty" jsonschema:"your current worked facet: writing, characters, plot, pacing, atmosphere, ending, ideas, narration"`
+	Dragged      string `json:"dragged,omitempty" jsonschema:"your current dragged facet (same values as worked)"`
+	DNFReason    string `json:"dnf_reason,omitempty" jsonschema:"your current DNF reason: wrong_time, pacing, writing, characters, narration, lost_interest, content"`
+	Keep         string `json:"keep,omitempty" jsonschema:"your current keep disposition: reread, one_and_done, unhaul"`
 	Q            string `json:"q,omitempty" jsonschema:"full-text title/author/series/tag query or an exact ISBN"`
 	Ownership    string `json:"ownership,omitempty" jsonschema:"restrict by household ownership: all, owned, or not_owned (default all)"`
 	ReadingState string `json:"reading_state,omitempty" jsonschema:"restrict by your reading state: all, unread (none/missing or tbr), tbr, up_next (your queue), reading, read, or dnf (default all)"`
@@ -75,24 +81,20 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	}, s.mcpCheckBook)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "search_library",
-		Description: "Search household-owned works and works you personally track with independent ownership (all, owned, not_owned) and reading_state (all, unread, tbr, up_next, reading, read, dnf) filters; Wishlist is ownership=not_owned with reading_state=tbr (matching Stats summary.unowned_tbr) and Owned & Unread is ownership=owned with reading_state=unread (matching summary.owned_unread). Legacy filter values remain supported as aliases, but non-default filter values cannot be combined with non-default ownership or reading_state. Owned copy format (all, physical, or audiobook) intersects ownership. Text queries rank by relevance (with a conservative typo fallback) unless sort is given; omitted sort with reading_state/filter up_next keeps queue order. Returns {works, total} with owned_formats and optional read-only audiobookshelf_url; links do not grant Audiobookshelf access, and status and rating fields are yours only.",
-		InputSchema: mcpSchema[searchLibraryArgs](map[string][]any{
-			"ownership":     {"all", "owned", "not_owned"},
-			"reading_state": {"all", "unread", "tbr", "up_next", "reading", "read", "dnf"},
-			"filter":        {"all", "owned", "owned_unread", "unowned_tbr", "tbr", "reading", "read", "dnf", "up_next"},
-			"format":        {"all", "physical", "audiobook"},
-			"sort":          {"updated", "title", "year", "author", "rating", "finished", "added", "up_next"},
-		}),
+		Description: "Search household-owned works and works you personally track with independent ownership (all, owned, not_owned) and reading_state (all, unread, tbr, up_next, reading, read, dnf) filters; Wishlist is ownership=not_owned with reading_state=tbr (matching Stats summary.unowned_tbr) and Owned & Unread is ownership=owned with reading_state=unread (matching summary.owned_unread). Legacy filter values remain supported as aliases, but non-default filter values cannot be combined with non-default ownership or reading_state. Owned copy format (all, physical, or audiobook) intersects ownership. Text queries rank by relevance (with a conservative typo fallback) unless sort is given; omitted sort with reading_state/filter up_next keeps queue order. Returns {works, total} with owned_formats and optional read-only audiobookshelf_url; links do not grant Audiobookshelf access, and status and rating fields are yours only. Optional mood, pace, worked, dragged, dnf_reason and keep filter only your current canonical impression and intersect all other filters. Omit or leave empty to disable.",
+		InputSchema: mcpSearchLibrarySchema(),
 	}, s.mcpSearchLibrary)
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "get_impression_stats", Description: "Your current impression labels attributed to your finished runs, selected year and all time, with mean current rating over distinct rated works; DNF reason counts distinguish logged attempts from currently DNF works.", InputSchema: mcpSchema[impressionStatsArgs](nil)}, s.mcpImpressionStats)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_work",
-		Description: "Full details for a household-owned or personally tracked work: editions, household copies, owned_formats, optional read-only audiobookshelf_url (links do not grant Audiobookshelf access), and your own reading state and read runs.",
+		Description: "Full details for a household-owned or personally tracked work: editions, household copies, owned_formats, optional read-only audiobookshelf_url (links do not grant Audiobookshelf access), and your own reading state, reflection, impression (including read-only legacy overflow), and read runs.",
 		InputSchema: mcpSchema[workIDArgs](nil),
 	}, s.mcpGetWork)
 	srv.AddReceivingMiddleware(rejectLegacyReadingFields)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "set_reading_status",
-		Description: "Set your reading status on an existing work (creates your personal entry if needed). Omitted rating/reflection/impression keep their current values. Status changes alone never create read history; pass log_completion=true with status read to also record today's finished run when you have none (removes the work from Up Next).",
+		Description: "Set your reading status on an existing work (creates your personal entry if needed). Omitted rating/reflection/impression keep their current values. A supplied impression object replaces the entire impression and locks it; legacy overflow is read-only. Status changes alone never create read history; pass log_completion=true with status read to also record today's finished run when you have none (removes the work from Up Next).",
 		InputSchema: mcpSchema[readingStatusArgs](map[string][]any{"status": {"tbr", "reading", "read", "dnf"}}),
 	}, s.mcpSetReadingStatus)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -190,6 +192,7 @@ func (s *Server) mcpSearchLibrary(ctx context.Context, _ *mcp.CallToolRequest, i
 		return nil, nil, errors.New("search_library: limit and offset must be non-negative")
 	}
 	works, total, err := s.cfg.Library.ListWorks(ctx, uid, library.ListFilter{
+		Mood: in.Mood, Pace: in.Pace, Worked: in.Worked, Dragged: in.Dragged, DNFReason: in.DNFReason, Keep: in.Keep,
 		Query: in.Q, Filter: in.Filter, Ownership: in.Ownership, ReadingState: in.ReadingState, Format: in.Format,
 		AuthorID: in.AuthorID, SeriesID: in.SeriesID, Tag: in.Tag, Genre: in.Genre, Sort: in.Sort, Limit: in.Limit, Offset: in.Offset,
 	})
@@ -313,4 +316,37 @@ func (s *Server) mcpReorderUpNext(ctx context.Context, _ *mcp.CallToolRequest, i
 		return nil, nil, toolErr("reorder_up_next", err)
 	}
 	return s.mcpGetUpNext(ctx, nil, struct{}{})
+}
+
+type impressionStatsArgs struct {
+	Year string `json:"year,omitempty" jsonschema:"four-digit calendar year; defaults to current year"`
+}
+
+func (s *Server) mcpImpressionStats(ctx context.Context, _ *mcp.CallToolRequest, in impressionStatsArgs) (*mcp.CallToolResult, any, error) {
+	uid, err := mcpUserID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	out, err := s.cfg.Library.ImpressionStats(ctx, uid, in.Year)
+	if err != nil {
+		return nil, nil, toolErr("get_impression_stats", err)
+	}
+	return nil, out, nil
+}
+
+func mcpSearchLibrarySchema() *jsonschema.Schema {
+	enums := map[string][]any{
+		"ownership":     {"all", "owned", "not_owned"},
+		"reading_state": {"all", "unread", "tbr", "up_next", "reading", "read", "dnf"},
+		"filter":        {"all", "owned", "owned_unread", "unowned_tbr", "tbr", "reading", "read", "dnf", "up_next"},
+		"format":        {"all", "physical", "audiobook"},
+		"sort":          {"updated", "title", "year", "author", "rating", "finished", "added", "up_next"},
+	}
+	for name, values := range library.ImpressionFilterOptions() {
+		enums[name] = []any{""}
+		for _, value := range values {
+			enums[name] = append(enums[name], value)
+		}
+	}
+	return mcpSchema[searchLibraryArgs](enums)
 }
