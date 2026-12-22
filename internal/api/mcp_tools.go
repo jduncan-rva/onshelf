@@ -49,7 +49,7 @@ type readingStatusArgs struct {
 	Rating        *float64            `json:"rating,omitempty" jsonschema:"your rating, 0.25 to 5 in quarter steps; omit to keep current"`
 	Reflection    *string             `json:"reflection,omitempty" jsonschema:"your personal reflection; omit to keep current"`
 	Impression    *library.Impression `json:"impression,omitempty" jsonschema:"manual structured impression; locks against automatic changes"`
-	LogCompletion bool                `json:"log_completion,omitempty" jsonschema:"only with status read: also log one manual finished read run dated today if you have no finished run for the work yet (never logs a reread); omit or false to change status only"`
+	LogCompletion bool                `json:"log_completion,omitempty" jsonschema:"only with status read or dnf: also log one manual outcome run dated today (finished for read, dnf for dnf) if you have no matching run for the work yet, dated or undated (never logs a reread); omit or false to change status only"`
 }
 
 type copyArgs struct {
@@ -94,7 +94,7 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	srv.AddReceivingMiddleware(rejectLegacyReadingFields)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "set_reading_status",
-		Description: "Set your reading status on an existing work (creates your personal entry if needed). Omitted rating/reflection/impression keep their current values. A supplied impression object replaces the entire impression and locks it; legacy overflow is read-only. Status changes alone never create read history; pass log_completion=true with status read or dnf to also record today's finished or dnf run when you have none (removes the work from Up Next).",
+		Description: "Set your reading status on an existing work (creates your personal entry if needed). Omitted rating/reflection/impression keep their current values. A supplied impression object replaces the entire impression and locks it; legacy overflow is read-only. Status changes alone never create read history; pass log_completion=true with status read or dnf to also record today's finished or dnf run when you have no matching run for the work (removes the work from Up Next).",
 		InputSchema: mcpSchema[readingStatusArgs](map[string][]any{"status": {"tbr", "reading", "read", "dnf"}}),
 	}, s.mcpSetReadingStatus)
 	mcp.AddTool(srv, &mcp.Tool{
