@@ -886,13 +886,13 @@ func TestAudiobookshelfAPISimultaneousFailureMapping(t *testing.T) {
 	)
 
 	cases := []struct {
-		name          string
-		progStatus    int
-		invStatus     int
-		progLocal     bool
-		invLocal      bool
-		wantCode      int
-		wantSubstr    []string
+		name       string
+		progStatus int
+		invStatus  int
+		progLocal  bool
+		invLocal   bool
+		wantCode   int
+		wantSubstr []string
 	}{
 		{
 			name:       "both_upstream",
