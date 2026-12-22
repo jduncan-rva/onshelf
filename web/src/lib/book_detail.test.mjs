@@ -7,9 +7,11 @@ import {
   buildWrapUpPayload,
   chooseStatus,
   createDetailSession,
+  diffImpressionChanges,
   hasPersonalDetails,
   isDraftDirty,
   localDateString,
+  mergeImpressionChanges,
   mergeRefreshedDraft,
   personalDraftFromUserBook,
   readRunFormValues
@@ -388,33 +390,64 @@ test('chooseStatus waits for Read/DNF status and run write and suppresses auto-o
   assert.equal(h.state.status, 'read');
 });
 
-test('on-demand and auto wrap-up saves batch changed fields in FIFO order without altering status or misrepresenting failures', async () => {
+test('on-demand and auto wrap-up saves merge chip edits into fresh state inside FIFO order without stale writes', async () => {
   const h = harness();
-  const existing = { summary: 'Existing summary', moods: ['reflective'], pace: 'medium', worked: [], dragged: [], dnf_reason: null, keep: null };
+  const opening = { summary: 'Old summary', moods: ['reflective'], pace: 'medium', worked: [], dragged: [], dnf_reason: null, keep: null };
+  const freshAfterExtraction = {
+    summary: 'Fresh LLM summary',
+    moods: ['reflective', 'tense'],
+    pace: 'medium',
+    worked: ['writing'],
+    dragged: [],
+    dnf_reason: null,
+    keep: 'one_and_done'
+  };
   h.session.open('w1');
-  await h.answer('GET', undefined, work('w1', { status: 'tbr', reflection: 'Old', impression: existing, impression_overflow: { moods: ['quirky'], pace: null } }));
+  await h.answer('GET', undefined, work('w1', { status: 'tbr', reflection: 'Old', impression: opening, impression_overflow: { moods: ['quirky'], pace: null } }));
 
-  // On-demand save on TBR makes zero status/run write and batches only changed fields.
+  // Pure diff/merge checks against opening baseline and fresh server state.
+  assert.equal(diffImpressionChanges('tbr', { moods: ['reflective'], pace: 'medium', worked: [], dragged: [], dnf_reason: null, keep: null }, opening), null);
+  assert.deepEqual(
+    diffImpressionChanges('tbr', { moods: ['reflective'], pace: 'fast', worked: [], dragged: [], dnf_reason: null, keep: null }, opening),
+    { pace: 'fast' }
+  );
+  assert.deepEqual(
+    mergeImpressionChanges(freshAfterExtraction, { pace: 'fast' }, 'tbr'),
+    { value: { ...freshAfterExtraction, pace: 'fast' } }
+  );
+  assert.match(mergeImpressionChanges(freshAfterExtraction, { dragged: ['writing'] }, 'tbr').error, /cannot both/);
+  assert.match(mergeImpressionChanges(freshAfterExtraction, { keep: 'reread' }, 'dnf').error, /DNF/);
+
+  // On-demand save on TBR makes zero status/run write, re-fetches current state first,
+  // merges only changed fields (preserving fresh summary & untouched fields), and sends ONE PUT.
+  const getsBeforeChipEdit = h.calls.filter((c) => c.method === 'GET').length;
   const onDemand = h.session.saveWrapUp('tbr', {
     rating: 4.25,
     reflection: 'Notes so far',
-    moods: ['reflective', 'hopeful'],
+    moods: ['reflective'],
     pace: 'fast',
-    worked: ['characters'],
+    worked: [],
     dragged: [],
     dnf_reason: null,
-    keep: 'reread'
-  });
+    keep: null
+  }, opening);
   h.session.setDraftField('reflection', 'Later edit');
+  assert.equal(h.calls.filter((c) => c.method === 'PUT').length, 0, 'waits for fresh GET before PUT');
+  assert.equal(h.calls.filter((c) => c.method === 'GET').length, getsBeforeChipEdit + 1, 're-fetches inside FIFO queue');
+  await h.answer('GET', '/api/v1/works/w1', work('w1', {
+    status: 'tbr', rating: null, reflection: 'Old',
+    impression: freshAfterExtraction,
+    impression_overflow: { moods: ['quirky'], pace: null }
+  }));
   assert.deepEqual(h.calls.filter((c) => c.method === 'PUT').map((c) => c.body), [{
     rating: 4.25,
     reflection: 'Notes so far',
-    impression: { summary: 'Existing summary', moods: ['reflective', 'hopeful'], pace: 'fast', worked: ['characters'], dragged: [], dnf_reason: null, keep: 'reread' }
+    impression: { summary: 'Fresh LLM summary', moods: ['reflective', 'tense'], pace: 'fast', worked: ['writing'], dragged: [], dnf_reason: null, keep: 'one_and_done' }
   }]);
   await h.answer('PUT', undefined, {});
   await h.answer('GET', undefined, work('w1', {
     status: 'tbr', rating: 4.25, reflection: 'Notes so far',
-    impression: { summary: 'Existing summary', moods: ['reflective', 'hopeful'], pace: 'fast', worked: ['characters'], dragged: [], dnf_reason: null, keep: 'reread' },
+    impression: { ...freshAfterExtraction, pace: 'fast' },
     impression_overflow: { moods: ['quirky'], pace: null }
   }));
   assert.equal(await onDemand, null);
@@ -423,21 +456,104 @@ test('on-demand and auto wrap-up saves batch changed fields in FIFO order withou
   assert.equal(h.state.baseline.reflection, 'Notes so far');
   assert.equal(h.state.rating, 4.25);
 
-  // Unchanged save sends no request.
+  // Note-only save makes no extra GET and omits impression entirely.
+  const getsBeforeNote = h.calls.filter((c) => c.method === 'GET').length;
+  const noteOnly = h.session.saveWrapUp('tbr', {
+    rating: 4.25,
+    reflection: 'Just a note',
+    moods: ['tense', 'reflective'],
+    pace: 'fast',
+    worked: ['writing'],
+    dragged: [],
+    dnf_reason: null,
+    keep: 'one_and_done'
+  }, { ...freshAfterExtraction, pace: 'fast' });
+  assert.equal(h.calls.filter((c) => c.method === 'GET').length, getsBeforeNote, 'note-only save skips re-fetch');
+  assert.deepEqual(h.calls.at(-1).body, { reflection: 'Just a note' });
+  await h.answer('PUT', undefined, {});
+  await h.answer('GET', undefined, work('w1', {
+    status: 'tbr', rating: 4.25, reflection: 'Just a note',
+    impression: { ...freshAfterExtraction, pace: 'fast' }
+  }));
+  assert.equal(await noteOnly, null);
+
+  // Unchanged save sends no request at all.
   const putCountBeforeNoop = h.calls.filter((c) => c.method === 'PUT').length;
   assert.equal(await h.session.saveWrapUp('tbr', {
     rating: 4.25,
-    reflection: 'Notes so far',
-    moods: ['hopeful', 'reflective'],
+    reflection: 'Just a note',
+    moods: ['tense', 'reflective'],
     pace: 'fast',
-    worked: ['characters'],
+    worked: ['writing'],
     dragged: [],
     dnf_reason: null,
-    keep: 'reread'
-  }), null);
+    keep: 'one_and_done'
+  }, { ...freshAfterExtraction, pace: 'fast' }), null);
   assert.equal(h.calls.filter((c) => c.method === 'PUT').length, putCountBeforeNoop);
 
-  // FIFO ordering when entering DNF and saving impression; failure does not mutate committed state or block later saves.
+  // Merged result identical to fresh state skips PUT (no unnecessary lock).
+  const putCountBeforeSameFresh = h.calls.filter((c) => c.method === 'PUT').length;
+  const sameAsFresh = h.session.saveWrapUp('tbr', {
+    rating: 4.25,
+    reflection: 'Just a note',
+    moods: ['reflective'],
+    pace: 'slow',
+    worked: [],
+    dragged: [],
+    dnf_reason: null,
+    keep: null
+  }, opening);
+  await h.answer('GET', '/api/v1/works/w1', work('w1', {
+    status: 'tbr', rating: 4.25, reflection: 'Just a note',
+    impression: { ...freshAfterExtraction, pace: 'slow' }
+  }));
+  await h.answer('GET', '/api/v1/works/w1', work('w1', {
+    status: 'tbr', rating: 4.25, reflection: 'Just a note',
+    impression: { ...freshAfterExtraction, pace: 'slow' }
+  }));
+  assert.equal(await sameAsFresh, null);
+  assert.equal(h.calls.filter((c) => c.method === 'PUT').length, putCountBeforeSameFresh, 'no PUT when merged value already matches fresh state');
+
+  // Refresh failure during chip edit sends NO stale PUT and does not block later queued saves.
+  const refreshFail = h.session.saveWrapUp('tbr', {
+    rating: 5,
+    reflection: 'Should not write',
+    moods: ['dark'],
+    pace: 'medium',
+    worked: [],
+    dragged: [],
+    dnf_reason: null,
+    keep: null
+  }, opening);
+  const afterRefreshFail = h.session.setRating(3);
+  await h.answer('GET', '/api/v1/works/w1', new Error('network offline'));
+  assert.deepEqual(h.calls.at(-1).body, { rating: 3 }, 'later queued save runs without stale wrap-up PUT');
+  assert.equal(h.state.error, '', 'wrap-up refresh error returns to sheet');
+  assert.equal(h.state.baseline.reflection, 'Just a note');
+  await h.answer('PUT', undefined, {});
+  await h.answer('GET', undefined, work('w1', { status: 'tbr', rating: 3, reflection: 'Just a note', impression: freshAfterExtraction }));
+  const [refreshErr] = await Promise.all([refreshFail, afterRefreshFail]);
+  assert.equal(refreshErr.message, 'network offline');
+  assert.equal(h.state.rating, 3);
+
+  // Merged validation failure (fresh worked conflicts with edited dragged) sends NO PUT.
+  const conflictSave = h.session.saveWrapUp('tbr', {
+    rating: 3,
+    reflection: 'Just a note',
+    moods: ['reflective'],
+    pace: 'medium',
+    worked: [],
+    dragged: ['writing'],
+    dnf_reason: null,
+    keep: null
+  }, opening);
+  const putCountBeforeConflict = h.calls.filter((c) => c.method === 'PUT').length;
+  await h.answer('GET', '/api/v1/works/w1', work('w1', { status: 'tbr', rating: 3, reflection: 'Just a note', impression: freshAfterExtraction }));
+  await h.answer('GET', '/api/v1/works/w1', work('w1', { status: 'tbr', rating: 3, reflection: 'Just a note', impression: freshAfterExtraction }));
+  assert.match((await conflictSave).message, /cannot both/);
+  assert.equal(h.calls.filter((c) => c.method === 'PUT').length, putCountBeforeConflict);
+
+  // FIFO ordering when entering DNF and saving impression; save failure does not mutate committed state or block later saves.
   const enteringDNF = h.session.setStatus('dnf', { toast: false });
   const failingSave = h.session.saveWrapUp('dnf', {
     rating: 1,
@@ -448,23 +564,25 @@ test('on-demand and auto wrap-up saves batch changed fields in FIFO order withou
     dragged: ['pacing'],
     dnf_reason: 'pacing',
     keep: 'unhaul'
-  });
+  }, opening);
   const laterRating = h.session.setRating(2);
   assert.deepEqual(h.calls.at(-1).body, { status: 'dnf', log_completion: true });
   await h.answer('PUT', undefined, {});
+  assert.equal(h.calls.at(-1).method, 'GET', 'fresh GET runs after status PUT lands');
+  await h.answer('GET', '/api/v1/works/w1', work('w1', { status: 'dnf', rating: 3, reflection: 'Just a note', impression: { ...freshAfterExtraction, keep: 'one_and_done' } }));
   assert.deepEqual(h.calls.at(-1).body, {
     rating: 1,
     reflection: 'Failed note',
-    impression: { summary: 'Existing summary', moods: ['dark'], pace: 'slow', worked: [], dragged: ['pacing'], dnf_reason: 'pacing', keep: 'unhaul' }
+    impression: { summary: 'Fresh LLM summary', moods: ['dark'], pace: 'slow', worked: ['writing'], dragged: ['pacing'], dnf_reason: 'pacing', keep: 'unhaul' }
   });
-  assert.equal(h.state.baseline.reflection, 'Notes so far', 'failed save does not update baseline before commit');
+  assert.equal(h.state.baseline.reflection, 'Just a note', 'failed save does not update baseline before commit');
   await h.answer('PUT', undefined, new Error('Impression rejected'));
   assert.equal(h.state.error, '', 'wrap-up error is returned to the sheet, not the drawer');
-  assert.equal(h.state.baseline.reflection, 'Notes so far');
-  assert.equal(h.state.draft.reflection, 'Later edit');
+  assert.equal(h.state.baseline.reflection, 'Just a note');
+  assert.equal(h.state.draft.reflection, 'Just a note');
   assert.deepEqual(h.calls.at(-1).body, { rating: 2 }, 'failure does not block later queued saves');
   await h.answer('PUT', undefined, {});
-  await h.answer('GET', undefined, work('w1', { status: 'dnf', rating: 2, reflection: 'Notes so far', impression: existing }));
+  await h.answer('GET', undefined, work('w1', { status: 'dnf', rating: 2, reflection: 'Just a note', impression: freshAfterExtraction }));
   const [, err] = await Promise.all([enteringDNF, failingSave, laterRating]);
   assert.equal(err.message, 'Impression rejected');
   assert.equal(h.state.rating, 2);

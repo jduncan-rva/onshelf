@@ -28,6 +28,28 @@ export function emptyImpression(value) {
     keep: value?.keep ?? null
   };
 }
+export function statusCleanedImpression(value, status) {
+  const base = emptyImpression(value);
+  if (status !== 'dnf') base.dnf_reason = null;
+  if (status === 'dnf' && base.keep === 'reread') base.keep = null;
+  return base;
+}
+export function validateImpression(value, status) {
+  const imp = emptyImpression(value);
+  for (const field of ['moods', 'worked', 'dragged']) {
+    if (imp[field].length > 3) return `Choose at most 3 ${field}.`;
+  }
+  if (imp.worked.some((v) => imp.dragged.includes(v))) {
+    return 'A facet cannot both work and drag.';
+  }
+  if (imp.dnf_reason && status !== 'dnf') {
+    return 'A DNF reason requires DNF status.';
+  }
+  if (imp.keep === 'reread' && status === 'dnf') {
+    return 'Reread is not available for DNF.';
+  }
+  return '';
+}
 export function impressionOverflowValues(userBook) {
   const overflow = userBook?.impression_overflow;
   return [...(Array.isArray(overflow?.moods) ? overflow.moods : []), overflow?.pace].filter(Boolean);

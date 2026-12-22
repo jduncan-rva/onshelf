@@ -8,7 +8,9 @@ import {
   impressionOverflowValues,
   impressionSheetTitle,
   keepOptionsForStatus,
-  toggleImpression
+  statusCleanedImpression,
+  toggleImpression,
+  validateImpression
 } from './impression.mjs';
 
 test('canonical moods and facets toggle, dedupe, and enforce limits and disjointness', () => {
@@ -54,6 +56,16 @@ test('DNF rules, keep options, headings, and single selection', () => {
   for (const st of ['none', 'tbr', 'reading']) {
     assert.equal(impressionSheetTitle(st), 'Impression');
   }
+
+  assert.equal(statusCleanedImpression({ dnf_reason: 'pacing', keep: 'one_and_done' }, 'read').dnf_reason, null);
+  assert.equal(statusCleanedImpression({ dnf_reason: 'pacing', keep: 'reread' }, 'dnf').keep, null);
+  assert.equal(statusCleanedImpression({ dnf_reason: 'pacing', keep: 'reread' }, 'dnf').dnf_reason, 'pacing');
+
+  assert.equal(validateImpression({ moods: ['dark', 'funny', 'tense'], worked: ['plot'], dragged: ['pacing'], dnf_reason: 'pacing', keep: 'unhaul' }, 'dnf'), '');
+  assert.match(validateImpression({ moods: ['dark', 'funny', 'tense', 'sad'] }, 'read'), /at most 3/);
+  assert.match(validateImpression({ worked: ['plot'], dragged: ['plot'] }, 'read'), /cannot both/);
+  assert.match(validateImpression({ dnf_reason: 'content' }, 'read'), /DNF/);
+  assert.match(validateImpression({ keep: 'reread' }, 'dnf'), /DNF/);
 });
 
 test('read-only display helpers cover all statuses including empty, summary-only, and overflow-only', () => {

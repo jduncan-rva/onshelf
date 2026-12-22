@@ -3,7 +3,7 @@
  * Pure or closure-only so Node tests exercise the same code the drawer runs.
  */
 import { formatRating, parseCommaList, statusLabel } from './format.mjs';
-import { emptyImpression, uniqueValues } from './impression.mjs';
+import { statusCleanedImpression, uniqueValues, validateImpression } from './impression.mjs';
 
 export const DRAFT_FIELDS = ['tags', 'reflection'];
 
@@ -68,12 +68,64 @@ function sameSet(a, b) {
 }
 
 /**
- * Builds the minimal PUT /user-state body for the unified Wrap-Up / Impression sheet.
- * Only changed fields are included so untouched impressions remain unlocked
- * for background extraction and untouched ratings/notes/summaries are never clobbered.
- * Returns null when nothing changed.
+ * Returns only the impression fields that differ from the status-cleaned opening baseline,
+ * or null when no impression field changed.
  */
-export function buildWrapUpPayload(status, draft, current = {}) {
+export function diffImpressionChanges(status, draft, openingImpression) {
+  const base = statusCleanedImpression(openingImpression, status);
+  const nextMoods = Array.isArray(draft?.moods) ? uniqueValues(draft.moods) : base.moods;
+  const nextPace = draft?.pace ?? null;
+  const nextWorked = Array.isArray(draft?.worked) ? uniqueValues(draft.worked) : base.worked;
+  const nextDragged = Array.isArray(draft?.dragged) ? uniqueValues(draft.dragged) : base.dragged;
+  const nextDNFReason = status === 'dnf' ? (draft?.dnf_reason ?? null) : null;
+  const rawKeep = draft?.keep ?? null;
+  const nextKeep = status === 'dnf' && rawKeep === 'reread' ? null : rawKeep;
+
+  const changes = {};
+  if (!sameSet(nextMoods, base.moods)) changes.moods = nextMoods;
+  if (nextPace !== base.pace) changes.pace = nextPace;
+  if (!sameSet(nextWorked, base.worked)) changes.worked = nextWorked;
+  if (!sameSet(nextDragged, base.dragged)) changes.dragged = nextDragged;
+  if (nextDNFReason !== base.dnf_reason) changes.dnf_reason = nextDNFReason;
+  if (nextKeep !== base.keep) changes.keep = nextKeep;
+  return Object.keys(changes).length > 0 ? changes : null;
+}
+
+function sameImpressionValues(a, b) {
+  return (
+    sameSet(a.moods, b.moods) &&
+    a.pace === b.pace &&
+    sameSet(a.worked, b.worked) &&
+    sameSet(a.dragged, b.dragged) &&
+    a.dnf_reason === b.dnf_reason &&
+    a.keep === b.keep
+  );
+}
+
+/**
+ * Merges only changed impression fields into a freshly fetched impression, preserving
+ * summary and untouched fields (overflow remains server-owned) and validating against
+ * the current status. Returns { value } (null if unchanged vs fresh), or { error }.
+ */
+export function mergeImpressionChanges(freshImpression, changes, freshStatus) {
+  if (!changes) return { value: null };
+  const base = statusCleanedImpression(freshImpression, freshStatus);
+  const merged = {
+    summary: base.summary,
+    moods: 'moods' in changes ? uniqueValues(changes.moods) : base.moods,
+    pace: 'pace' in changes ? (changes.pace ?? null) : base.pace,
+    worked: 'worked' in changes ? uniqueValues(changes.worked) : base.worked,
+    dragged: 'dragged' in changes ? uniqueValues(changes.dragged) : base.dragged,
+    dnf_reason: 'dnf_reason' in changes ? (changes.dnf_reason ?? null) : base.dnf_reason,
+    keep: 'keep' in changes ? (changes.keep ?? null) : base.keep
+  };
+  const error = validateImpression(merged, freshStatus);
+  if (error) return { error };
+  if (sameImpressionValues(merged, base)) return { value: null };
+  return { value: merged };
+}
+
+function buildScalarWrapUpFields(draft, current = {}) {
   const body = {};
   const nextRating = draft?.rating ?? null;
   const prevRating = current?.rating ?? null;
@@ -85,38 +137,21 @@ export function buildWrapUpPayload(status, draft, current = {}) {
   if (nextReflection !== prevReflection) {
     body.reflection = nextReflection;
   }
+  return body;
+}
 
-  const base = emptyImpression(current?.impression);
-  const nextMoods = Array.isArray(draft?.moods) ? uniqueValues(draft.moods) : base.moods;
-  const nextPace = draft?.pace ?? null;
-  const nextWorked = Array.isArray(draft?.worked) ? uniqueValues(draft.worked) : base.worked;
-  const nextDragged = Array.isArray(draft?.dragged) ? uniqueValues(draft.dragged) : base.dragged;
-  const nextDNFReason = status === 'dnf' ? (draft?.dnf_reason ?? null) : null;
-  const rawKeep = draft?.keep ?? null;
-  const nextKeep = status === 'dnf' && rawKeep === 'reread' ? null : rawKeep;
-
-  // Status transitions already clear invalid dnf_reason / reread on the server without locking.
-  const effectiveBaseDNFReason = status === 'dnf' ? base.dnf_reason : null;
-  const effectiveBaseKeep = status === 'dnf' && base.keep === 'reread' ? null : base.keep;
-
-  const impressionChanged =
-    !sameSet(nextMoods, base.moods) ||
-    nextPace !== base.pace ||
-    !sameSet(nextWorked, base.worked) ||
-    !sameSet(nextDragged, base.dragged) ||
-    nextDNFReason !== effectiveBaseDNFReason ||
-    nextKeep !== effectiveBaseKeep;
-
-  if (impressionChanged) {
-    body.impression = {
-      summary: base.summary,
-      moods: nextMoods,
-      pace: nextPace,
-      worked: nextWorked,
-      dragged: nextDragged,
-      dnf_reason: nextDNFReason,
-      keep: nextKeep
-    };
+/**
+ * Builds the minimal PUT /user-state body for the unified Wrap-Up / Impression sheet.
+ * Only changed fields are included so untouched impressions remain unlocked
+ * for background extraction and untouched ratings/notes/summaries are never clobbered.
+ * Returns null when nothing changed.
+ */
+export function buildWrapUpPayload(status, draft, current = {}) {
+  const body = buildScalarWrapUpFields(draft, current);
+  const changes = diffImpressionChanges(status, draft, current?.impression);
+  if (changes) {
+    const merged = mergeImpressionChanges(current?.impression, changes, status);
+    if (merged.value) body.impression = merged.value;
   }
   return Object.keys(body).length > 0 ? body : null;
 }
@@ -274,8 +309,10 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
     queuedKinds.set(kindKey, (queuedKinds.get(kindKey) ?? 0) + 1);
     const send = async () => {
       let err = null;
+      let sent = null;
       try {
-        await putUserState(id, body);
+        sent = typeof body === 'function' ? await body() : body;
+        if (sent !== null) await putUserState(id, sent);
       } catch (e) {
         err = e;
       }
@@ -285,8 +322,8 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
       else queuedKinds.delete(kindKey);
       if (err && inline) report(id, err);
       else if (!err) {
-        onSuccess();
-        if (showToast && !laterSameKind) notify.success(success);
+        onSuccess(sent);
+        if (sent !== null && showToast && !laterSameKind) notify.success(success);
       }
       return err;
     };
@@ -330,27 +367,39 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
       set({ status, error: '' });
       return enqueueUserState(id, 'status', buildStatusPayload(status), `Marked ${statusLabel(status)}`, () => {}, true, toast);
     },
-    saveWrapUp(status, draft) {
+    saveWrapUp(status, draft, openingImpression) {
       const id = state.detail?.id;
       if (!id) return Promise.resolve(null);
-      const body = buildWrapUpPayload(status, draft, {
+      const scalarBody = buildScalarWrapUpFields(draft, {
         rating: state.rating,
-        reflection: state.baseline.reflection,
-        impression: state.detail?.user_book?.impression
+        reflection: state.baseline.reflection
       });
-      if (!body) return Promise.resolve(null);
+      const baseImpression = openingImpression !== undefined ? openingImpression : state.detail?.user_book?.impression;
+      const changes = diffImpressionChanges(status, draft, baseImpression);
+      if (!changes && Object.keys(scalarBody).length === 0) return Promise.resolve(null);
 
       const prevReflection = state.draft.reflection;
-      return enqueueUserState(id, 'wrapup', body, 'Saved', () => {
-        if (state.workId !== id) return;
+      const resolveBody = changes
+        ? async () => {
+            const fresh = await request(`/api/v1/works/${id}`);
+            const freshStatus = fresh?.user_book?.status ?? status;
+            const merged = mergeImpressionChanges(fresh?.user_book?.impression, changes, freshStatus);
+            if (merged.error) throw new Error(merged.error);
+            const payload = merged.value ? { ...scalarBody, impression: merged.value } : scalarBody;
+            return Object.keys(payload).length > 0 ? payload : null;
+          }
+        : scalarBody;
+
+      return enqueueUserState(id, 'wrapup', resolveBody, 'Saved', (sent) => {
+        if (!sent || state.workId !== id) return;
         const done = { error: '' };
-        if (('rating' in body || 'clear_rating' in body) && !queuedKinds.has(`${id}:rating`)) {
+        if (('rating' in sent || 'clear_rating' in sent) && !queuedKinds.has(`${id}:rating`)) {
           done.rating = draft?.rating ?? null;
         }
-        if ('reflection' in body) {
-          done.baseline = { ...state.baseline, reflection: body.reflection };
+        if ('reflection' in sent) {
+          done.baseline = { ...state.baseline, reflection: sent.reflection };
           if (state.draft.reflection === prevReflection) {
-            done.draft = { ...state.draft, reflection: body.reflection };
+            done.draft = { ...state.draft, reflection: sent.reflection };
           }
         }
         set(done);

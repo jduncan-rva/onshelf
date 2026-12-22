@@ -7,10 +7,10 @@
     FACETS,
     MOODS,
     PACE,
-    emptyImpression,
     impressionSheetTitle,
     keepOptionsForStatus,
     label,
+    statusCleanedImpression,
     toggleImpression
   } from '../lib/impression.mjs';
   import type { Impression, UserBook } from '../lib/types';
@@ -33,21 +33,21 @@
     rating: number | null;
     reflection: string;
     impression: Impression | null;
-    onsave: (draft: WrapUpDraft) => Promise<string> | string | void;
+    onsave: (draft: WrapUpDraft, openingImpression: Impression) => Promise<string> | string | void;
     onskip: () => void;
   }
   let { status, mode = 'auto', title, rating, reflection, impression, onsave, onskip }: Props = $props();
 
-  const initial = emptyImpression(impression);
+  const initial = statusCleanedImpression(impression, status);
   let dialogEl = $state<HTMLDivElement | null>(null);
   let draftRating = $state<number | null>(rating);
   let draftReflection = $state(reflection);
-  let draftMoods = $state<string[]>(initial.moods);
+  let draftMoods = $state<string[]>([...initial.moods]);
   let draftPace = $state<string | null>(initial.pace);
-  let draftWorked = $state<string[]>(initial.worked);
-  let draftDragged = $state<string[]>(initial.dragged);
-  let draftDNFReason = $state<string | null>(status === 'dnf' ? initial.dnf_reason : null);
-  let draftKeep = $state<string | null>(status === 'dnf' && initial.keep === 'reread' ? null : initial.keep);
+  let draftWorked = $state<string[]>([...initial.worked]);
+  let draftDragged = $state<string[]>([...initial.dragged]);
+  let draftDNFReason = $state<string | null>(initial.dnf_reason);
+  let draftKeep = $state<string | null>(initial.keep);
 
   let showDragged = $state(initial.dragged.length > 0);
   let showRating = $state(status !== 'dnf' || rating !== null);
@@ -116,7 +116,7 @@
         dragged: draftDragged,
         dnf_reason: isDNF ? draftDNFReason : null,
         keep: isDNF && draftKeep === 'reread' ? null : draftKeep
-      });
+      }, initial);
       if (typeof err === 'string' && err) saveError = err;
     } catch (err) {
       saveError = err instanceof Error && err.message ? err.message : 'Could not save impression';

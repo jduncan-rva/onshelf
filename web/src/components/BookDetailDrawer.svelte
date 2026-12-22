@@ -17,7 +17,7 @@
   import { confirmer, feedback } from '../lib/feedback.mjs';
   import { audiobookLinkUrl, formatISBN, ownedFormatsLabel, safeExternalUrl, statusLabel } from '../lib/format.mjs';
   import { formatUpNextBadge } from '../lib/upNext.mjs';
-  import type { WorkDetail } from '../lib/types';
+  import type { Impression, WorkDetail } from '../lib/types';
 
   interface Props {
     workId: string | null;
@@ -96,10 +96,10 @@
       else drawer?.focus({ preventScroll: true });
     });
   }
-  async function finishPrompt(draft: WrapUpDraft): Promise<string> {
+  async function finishPrompt(draft: WrapUpDraft, openingImpression: Impression): Promise<string> {
     if (!prompt || !detail) return '';
     const id = detail.id;
-    const err = await session.saveWrapUp(prompt, draft);
+    const err = await session.saveWrapUp(prompt, draft, openingImpression);
     if (err) {
       const message = err instanceof Error && err.message ? err.message : 'Could not save impression';
       if (!stillShowing(id)) feedback.error(err);

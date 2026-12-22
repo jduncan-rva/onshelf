@@ -454,6 +454,7 @@ test('WrapUpSheet is the sole impression editor with moods, modal accessibility,
   assert.match(drawer, /aria-haspopup="dialog"[\s\S]*?onclick=\{openImpressionSheet\}/);
   assert.equal((drawer.match(/<WrapUpSheet\b/g) ?? []).length, 1);
   assert.match(drawer, /await chooseStatus\(session, st\)/);
+  assert.match(drawer, /session\.saveWrapUp\(prompt, draft, openingImpression\)/);
   assert.match(drawer, /promptOpener = opener/);
   assert.match(drawer, /opener && opener\.isConnected\) opener\.focus\(\{ preventScroll: true \}\)/);
   assert.match(drawer, /!prompt && !e\.defaultPrevented/);
@@ -468,6 +469,8 @@ test('WrapUpSheet is the sole impression editor with moods, modal accessibility,
   assert.match(sheet, /trapTabKey\(e, dialogEl\)/);
   assert.match(sheet, /impressionSheetTitle\(status\)/);
   assert.match(sheet, /keepOptionsForStatus\(status\)/);
+  assert.match(sheet, /statusCleanedImpression\(impression, status\)/);
+  assert.match(sheet, /\}, initial\);/);
   assert.match(sheet, /toggleImpression\(/);
   assert.match(sheet, /\{#each MOODS as mood\}/);
   assert.match(sheet, /\{#each DNF_REASONS as reason\}/);
