@@ -94,12 +94,7 @@ func TestSetUserPassword(t *testing.T) {
 func TestSetPasswordCLIValidation(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "onshelf")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build failed: %v\n%s", err, out)
-	}
+	bin := onshelfBinary(t)
 
 	cases := []struct {
 		name      string
