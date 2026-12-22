@@ -5,6 +5,7 @@
   import AudiobookIndicator from './AudiobookIndicator.svelte';
   import UpNextQueue from './UpNextQueue.svelte';
   import { api } from '../lib/api';
+  import { lockBodyScroll } from '../lib/dialog.mjs';
   import { confirmer } from '../lib/feedback.mjs';
   import { formatRating, statusLabel } from '../lib/format.mjs';
   import { isWishlistFilters } from '../lib/route.mjs';
@@ -19,6 +20,7 @@
     createDebouncer,
     defaultSortLabel,
     emptyImpressionFacets,
+    fetchWorksUpTo,
     formatShelfCount,
     hasActiveShelfFilters,
     hasMoreWorks,
@@ -27,7 +29,8 @@
     mergeWorksPage,
     resolveAuthorName,
     shelfOwnershipLabel,
-    shelfReadingStateLabel
+    shelfReadingStateLabel,
+    shelfRefreshTarget
   } from '../lib/shelf.mjs';
   import { createLatestRequest, runLatest } from '../lib/stats.mjs';
   import { canReorderUpNext, formatUpNextBadge } from '../lib/upNext.mjs';
@@ -109,6 +112,7 @@
   let loadingMore = $state(false);
   let loadError = $state('');
   let loadMoreError = $state('');
+  let refreshError = $state('');
 
   let searchDraft = $state('');
   let filtersOpen = $state(false);
@@ -295,17 +299,12 @@
   $effect(() => {
     if (!filtersOpen || typeof window === 'undefined') return;
     const isMobile = window.matchMedia('(max-width: 767px)').matches;
-    const prevOverflow = document.body.style.overflow;
-    if (isMobile) {
-      document.body.style.overflow = 'hidden';
-    }
+    const unlockScroll = isMobile ? lockBodyScroll() : null;
     updateFiltersAnchor();
     const onResize = () => updateFiltersAnchor();
     window.addEventListener('resize', onResize);
     return () => {
-      if (isMobile) {
-        document.body.style.overflow = prevOverflow;
-      }
+      unlockScroll?.();
       window.removeEventListener('resize', onResize);
     };
   });
@@ -316,7 +315,7 @@
       updateFiltersAnchor();
       await tick();
       if (e.detail === 0) {
-        filtersPanelEl?.querySelector<HTMLElement>('[data-filters-first]')?.focus();
+        filtersPanelEl?.querySelector<HTMLElement>('[data-filters-first]')?.focus({ preventScroll: true });
       } else {
         filtersPanelEl?.focus({ preventScroll: true });
       }
@@ -327,7 +326,9 @@
     if (!filtersOpen) return;
     filtersOpen = false;
     if (restoreFocus) {
-      filtersTriggerEl?.focus();
+      void tick().then(() => {
+        filtersTriggerEl?.focus({ preventScroll: true });
+      });
     }
   }
 
@@ -353,9 +354,23 @@
     return () => observer.disconnect();
   }
 
-  function loadWorks(offset: number) {
+  function loadWorks(offset: number, { preserveExisting = false }: { preserveExisting?: boolean } = {}) {
     const isReset = offset <= 0;
-    const isQueue = canReorderUpNext({ ownership, reading_state: readingState, format, query: q, authorId, genre, tag, seriesId, ...impressionFilters });
+    const inPlace = isReset && preserveExisting;
+    const filtersSnapshot = {
+      q,
+      ownership,
+      reading_state: readingState,
+      format,
+      sort,
+      genre,
+      authorId,
+      tag,
+      seriesId,
+      ...impressionFilters
+    };
+    const isQueue = canReorderUpNext({ ...filtersSnapshot, query: filtersSnapshot.q });
+    const targetCount = shelfRefreshTarget(works.length);
 
     return runLatest(
       worksLatest,
@@ -363,17 +378,16 @@
         if (isQueue && isReset) {
           return api<UpNextResponse>('/api/v1/up-next', { signal });
         }
+        if (inPlace) {
+          return fetchWorksUpTo(
+            filtersSnapshot,
+            targetCount,
+            (url: string, opts?: RequestInit) => api<{ works: WorkSummary[]; total: number }>(url, opts),
+            { signal }
+          );
+        }
         const url = buildWorksUrl({
-          q,
-          ownership,
-          reading_state: readingState,
-          format,
-          sort,
-          genre,
-          authorId,
-          tag,
-          seriesId,
-          ...impressionFilters,
+          ...filtersSnapshot,
           limit: SHELF_PAGE_SIZE,
           offset
         });
@@ -381,13 +395,19 @@
       },
       {
         onStart: () => {
-          if (isReset) {
+          if (inPlace) {
+            loadingMore = false;
+            loadError = '';
+            loadMoreError = '';
+            refreshError = '';
+          } else if (isReset) {
             works = [];
             total = 0;
             loading = true;
             loadingMore = false;
             loadError = '';
             loadMoreError = '';
+            refreshError = '';
           } else {
             loadingMore = true;
             loadMoreError = '';
@@ -399,7 +419,9 @@
         },
         onError: (err) => {
           const msg = err instanceof Error ? err.message : 'Could not load your shelf';
-          if (isReset) {
+          if (inPlace && works.length > 0) {
+            refreshError = msg;
+          } else if (isReset) {
             loadError = msg;
           } else {
             loadMoreError = msg;
@@ -513,26 +535,19 @@
     });
   });
 
+  let prevQueryKey = '';
+  let prevRefreshTick = untrack(() => refreshTick);
+
   $effect(() => {
-    void refreshTick;
-    void q;
-    void ownership;
-    void readingState;
-    void format;
-    void sort;
-    void genre;
-    void authorId;
-    void tag;
-    void seriesId;
-    void mood;
-    void pace;
-    void worked;
-    void dragged;
-    void dnfReason;
-    void keep;
-    void queueMode;
+    const queryKey = JSON.stringify([q, ownership, readingState, format, sort, genre, authorId, tag, seriesId, mood, pace, worked, dragged, dnfReason, keep, queueMode]);
+    const tickChanged = refreshTick !== prevRefreshTick;
+    const queryChanged = queryKey !== prevQueryKey;
+    prevQueryKey = queryKey;
+    prevRefreshTick = refreshTick;
+    if (!queryChanged && !tickChanged) return;
+    const preserveExisting = !queryChanged && tickChanged;
     untrack(() => {
-      void loadWorks(0);
+      void loadWorks(0, { preserveExisting });
     });
   });
 
@@ -1046,6 +1061,14 @@
   {/if}
 
   <!-- Cover wall / Up Next queue -->
+  {#if refreshError && works.length > 0}
+    <div role="alert" class="alert alert-error">
+      <span>Could not refresh shelf: {refreshError}</span>
+      <button type="button" onclick={() => void loadWorks(0, { preserveExisting: true })} class="btn-secondary touch-target">
+        Retry
+      </button>
+    </div>
+  {/if}
   {#if loadError}
     <div role="alert" class="alert alert-error block">
       <p class="text-sm font-semibold">Could not load your shelf</p>
@@ -1113,6 +1136,7 @@
         <article class="group relative flex flex-col">
           <button
             type="button"
+            data-work-id={work.id}
             onclick={() => onSelectWork(work.id)}
             class="flex w-full flex-col rounded-[6px] text-left"
           >

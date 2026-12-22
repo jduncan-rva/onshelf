@@ -15,6 +15,7 @@ import {
   describeShelfFilters,
   emptyImpressionFacets,
   fetchAllWorksPages,
+  fetchWorksUpTo,
   formatImpressionLabel,
   formatShelfCount,
   hasActiveShelfFilters,
@@ -28,6 +29,7 @@ import {
   resolveAuthorName,
   shelfOwnershipLabel,
   shelfReadingStateLabel,
+  shelfRefreshTarget,
   snapshotShelfFilters
 } from './shelf.mjs';
 import { createLatestRequest, runLatest } from './stats.mjs';
@@ -1196,4 +1198,83 @@ test('buildImpressionSelectorState and loadImpressionFacets cover loading, empty
   late.resolve(sampleFacets);
   await pLate;
   assert.deepEqual(state.facets, emptyImpressionFacets());
+});
+
+test('shelfRefreshTarget preserves loaded depth with at least one full page', () => {
+  assert.equal(shelfRefreshTarget(0), SHELF_PAGE_SIZE);
+  assert.equal(shelfRefreshTarget(12), SHELF_PAGE_SIZE);
+  assert.equal(shelfRefreshTarget(60), 60);
+  assert.equal(shelfRefreshTarget(180), 180);
+  assert.equal(shelfRefreshTarget(620), 620);
+  assert.equal(shelfRefreshTarget(-5), SHELF_PAGE_SIZE);
+});
+
+test('fetchWorksUpTo preserves pagination depth in place across single and multi-chunk refreshes', async () => {
+  // Depth <= 500 uses a single request carrying all filters and sort.
+  const singleDataset = Array.from({ length: 240 }, (_, i) => ({ id: `w${i}` }));
+  const singleCalls = [];
+  const single = await fetchWorksUpTo(
+    { q: 'dune', ownership: 'owned', reading_state: 'tbr', sort: 'rating', tag: 'fav' },
+    180,
+    async (url) => {
+      singleCalls.push(url);
+      const parsed = new URL(url, 'https://onshelf.local');
+      assert.equal(parsed.searchParams.get('q'), 'dune');
+      assert.equal(parsed.searchParams.get('ownership'), 'owned');
+      assert.equal(parsed.searchParams.get('reading_state'), 'tbr');
+      assert.equal(parsed.searchParams.get('sort'), 'rating');
+      assert.equal(parsed.searchParams.get('tag'), 'fav');
+      const limit = Number(parsed.searchParams.get('limit'));
+      const offset = Number(parsed.searchParams.get('offset'));
+      return { works: singleDataset.slice(offset, offset + limit), total: singleDataset.length };
+    }
+  );
+  assert.equal(singleCalls.length, 1);
+  assert.equal(new URL(singleCalls[0], 'https://onshelf.local').searchParams.get('limit'), '180');
+  assert.equal(single.works.length, 180);
+  assert.equal(single.total, 240);
+
+  // Depth > 500 chunks at MAX_SHELF_PAGE_SIZE (500).
+  const deepDataset = Array.from({ length: 700 }, (_, i) => ({ id: `d${i}` }));
+  const deepCalls = [];
+  const deep = await fetchWorksUpTo(
+    { sort: 'title' },
+    620,
+    async (url) => {
+      deepCalls.push(url);
+      const parsed = new URL(url, 'https://onshelf.local');
+      const limit = Number(parsed.searchParams.get('limit'));
+      const offset = Number(parsed.searchParams.get('offset'));
+      return { works: deepDataset.slice(offset, offset + limit), total: deepDataset.length };
+    }
+  );
+  assert.equal(deepCalls.length, 2);
+  assert.equal(new URL(deepCalls[0], 'https://onshelf.local').searchParams.get('limit'), String(MAX_SHELF_PAGE_SIZE));
+  assert.equal(new URL(deepCalls[0], 'https://onshelf.local').searchParams.get('offset'), '0');
+  assert.equal(new URL(deepCalls[1], 'https://onshelf.local').searchParams.get('limit'), '120');
+  assert.equal(new URL(deepCalls[1], 'https://onshelf.local').searchParams.get('offset'), String(MAX_SHELF_PAGE_SIZE));
+  assert.equal(deep.works.length, 620);
+  assert.equal(deep.works[619].id, 'd619');
+  assert.equal(deep.total, 700);
+
+  // Stops early when a mutation shrinks filtered total below the previous depth.
+  const shrunk = await fetchWorksUpTo(
+    { reading_state: 'tbr' },
+    180,
+    async () => ({ works: Array.from({ length: 40 }, (_, i) => ({ id: `s${i}` })), total: 40 })
+  );
+  assert.equal(shrunk.works.length, 40);
+  assert.equal(shrunk.total, 40);
+
+  // Fails loudly on malformed payloads and honors AbortSignal.
+  await assert.rejects(
+    fetchWorksUpTo({}, 60, async () => ({ works: null, total: 10 })),
+    /incomplete response/
+  );
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(
+    fetchWorksUpTo({}, 60, async () => ({ works: [], total: 0 }), { signal: ac.signal }),
+    (err) => err.name === 'AbortError'
+  );
 });

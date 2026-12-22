@@ -402,7 +402,7 @@ test('ShelfView uses unified sticky Search+Filters bar, applied-filter chip stri
   // Escape handler restores focus to trigger while respecting confirmer.
   assert.match(shelf, /e\.key === 'Escape' && filtersOpen && !e\.defaultPrevented && !confirmer\.current\(\)/);
   assert.match(shelf, /closeFilters\(true\)/);
-  assert.match(shelf, /filtersTriggerEl\?\.focus\(\)/);
+  assert.match(shelf, /filtersTriggerEl\?\.focus\(\{ preventScroll: true \}\)/);
 
   // Reading state, Ownership, Wishlist, Format (scoped to Owned), Genre, Tag (no-store), Sort, and Impressions ALL live inside the sheet.
   const panelStart = shelf.indexOf('id="shelf-filters-panel"');
@@ -532,4 +532,32 @@ test('AuthorsView and AuthorDetailView render circular headshot previews and int
   assert.match(detail, /safeExternalUrl\(/);
   assert.match(detail, /Refresh bio/);
   assert.match(detail, /Filter on Shelf/);
+});
+
+test('Shelf scroll, pagination depth, and focus cursor preservation invariants hold', () => {
+  const baseBlock = topBlocks.find((b) => b.prelude === '@layer base' && b.body !== null);
+  assert.ok(baseBlock, 'app.css must declare @layer base');
+  assert.match(baseBlock.body, /min-height\s*:\s*100%/, 'html, body must use min-height: 100% so scroll-lock cannot collapse scroll height');
+  assert.doesNotMatch(baseBlock.body, /(^|[^\w-])height\s*:\s*100%/, 'html, body must not clamp height to 100%');
+
+  const app = readSrc('App.svelte');
+  assert.match(app, /window\.history\.scrollRestoration = 'manual'/);
+  assert.match(app, /window\.history\.scrollRestoration = prevScrollRestoration/);
+
+  const drawer = readSrc('components/BookDetailDrawer.svelte');
+  const lockIdx = drawer.indexOf('lockBodyScroll()');
+  const focusRestoreIdx = drawer.indexOf('restoreFocus(restoreTarget, undefined, neighbors)');
+  assert.ok(lockIdx !== -1 && focusRestoreIdx !== -1 && lockIdx < focusRestoreIdx, 'scroll lock effect must precede focus restore effect');
+  assert.match(drawer, /captureFocusNeighbors\(trigger\)/);
+  assert.match(drawer, /drawer\?\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(drawer, /deletedWorkId = id/);
+
+  const shelf = readSrc('components/ShelfView.svelte');
+  assert.match(shelf, /lockBodyScroll\(\)/);
+  assert.match(shelf, /\[data-filters-first\]'\)\?\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(shelf, /fetchWorksUpTo\(/);
+  assert.match(shelf, /shelfRefreshTarget\(works\.length\)/);
+  assert.match(shelf, /const preserveExisting = !queryChanged && tickChanged/);
+  assert.match(shelf, /refreshError && works\.length > 0/);
+  assert.match(shelf, /data-work-id=\{work\.id\}/);
 });

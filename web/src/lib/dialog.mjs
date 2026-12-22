@@ -64,18 +64,127 @@ export function trapTabKey(event, container) {
 }
 
 /**
- * Restores focus to the original trigger element if still connected,
- * otherwise focuses the last matching fallback element.
+ * Creates a ref-counted scroll lock that freezes the background document without
+ * collapsing scrollable height or losing scroll position on mobile sheets.
  */
-export function restoreFocus(trigger, fallbackSelector = '[data-focus-fallback]') {
+export function createScrollLock() {
+  let count = 0;
+  let saved = null;
+
+  function applyLock(doc, win) {
+    const body = doc.body;
+    const html = doc.documentElement;
+    const scrollY = Number(win.scrollY ?? win.pageYOffset ?? html?.scrollTop ?? 0) || 0;
+    const scrollX = Number(win.scrollX ?? win.pageXOffset ?? html?.scrollLeft ?? 0) || 0;
+    saved = {
+      doc,
+      win,
+      scrollX,
+      scrollY,
+      bodyOverflow: body.style.overflow,
+      bodyPosition: body.style.position,
+      bodyTop: body.style.top,
+      bodyLeft: body.style.left,
+      bodyRight: body.style.right,
+      bodyWidth: body.style.width,
+      htmlOverflow: html?.style ? html.style.overflow : null
+    };
+    if (html?.style) html.style.overflow = 'hidden';
+    body.style.overflow = 'hidden';
+    body.style.position = 'fixed';
+    body.style.top = scrollY ? `-${scrollY}px` : '0px';
+    body.style.left = scrollX ? `-${scrollX}px` : '0px';
+    body.style.right = '0';
+    body.style.width = '100%';
+  }
+
+  function releaseLock() {
+    if (!saved) return;
+    const prev = saved;
+    saved = null;
+    const body = prev.doc.body;
+    const html = prev.doc.documentElement;
+    if (html?.style && prev.htmlOverflow !== null) {
+      html.style.overflow = prev.htmlOverflow;
+    }
+    body.style.overflow = prev.bodyOverflow;
+    body.style.position = prev.bodyPosition;
+    body.style.top = prev.bodyTop;
+    body.style.left = prev.bodyLeft;
+    body.style.right = prev.bodyRight;
+    body.style.width = prev.bodyWidth;
+    prev.win.scrollTo?.({ top: prev.scrollY, left: prev.scrollX, behavior: 'instant' });
+  }
+
+  return {
+    lock(doc = globalThis.document, win = globalThis.window) {
+      if (!doc?.body?.style || !win) return () => {};
+      if (count === 0) applyLock(doc, win);
+      count += 1;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        count = Math.max(0, count - 1);
+        if (count === 0) releaseLock();
+      };
+    },
+    activeCount() {
+      return count;
+    }
+  };
+}
+
+const defaultScrollLock = createScrollLock();
+
+/**
+ * Acquires the shared document scroll lock (safe for overlapping overlays).
+ * Returns an idempotent release function that restores scroll position once the last lock releases.
+ */
+export function lockBodyScroll(doc = globalThis.document, win = globalThis.window) {
+  return defaultScrollLock.lock(doc, win);
+}
+
+/**
+ * Captures surviving neighboring item controls around a trigger element so focus
+ * can land next to where the item lived if an edit removes or deletes it.
+ */
+export function captureFocusNeighbors(
+  trigger,
+  itemSelector = 'article, li',
+  targetSelector = '[data-work-id], button:not([disabled]), a[href]'
+) {
+  const item = trigger?.closest?.(itemSelector);
+  const parent = item?.parentElement;
+  if (!item || !parent?.children) return [];
+  const items = Array.from(parent.children);
+  const idx = items.indexOf(item);
+  if (idx === -1) return [];
+  const ordered = [...items.slice(idx + 1), ...items.slice(0, idx).reverse()];
+  return ordered
+    .map((el) => el?.querySelector?.('[data-work-id]') || el?.querySelector?.(targetSelector))
+    .filter((el) => el && el !== trigger);
+}
+
+function focusWithoutScroll(el) {
+  if (!el || typeof el.focus !== 'function') return null;
+  el.focus({ preventScroll: true });
+  return el;
+}
+
+/**
+ * Restores focus without scrolling the page: tries the original trigger if still connected,
+ * then the first connected surviving neighbor, then the last matching fallback selector.
+ */
+export function restoreFocus(trigger, fallbackSelector = '[data-focus-fallback]', fallbackTargets = null) {
   if (trigger && trigger.isConnected && typeof trigger.focus === 'function') {
-    trigger.focus();
-    return;
+    return focusWithoutScroll(trigger);
   }
-  if (typeof document === 'undefined' || !fallbackSelector) return;
+  if (Array.isArray(fallbackTargets)) {
+    const neighbor = fallbackTargets.find((el) => el && el.isConnected && typeof el.focus === 'function');
+    if (neighbor) return focusWithoutScroll(neighbor);
+  }
+  if (typeof document === 'undefined' || !fallbackSelector) return null;
   const fallbacks = Array.from(document.querySelectorAll(fallbackSelector));
-  const last = fallbacks[fallbacks.length - 1];
-  if (last && typeof last.focus === 'function') {
-    last.focus();
-  }
+  return focusWithoutScroll(fallbacks[fallbacks.length - 1]);
 }
