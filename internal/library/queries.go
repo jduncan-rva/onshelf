@@ -66,7 +66,10 @@ func (s *Store) loadUserBook(ctx context.Context, userID, workID string) (UserBo
 		return book, err
 	}
 	book.Tags = decodeStringSlice(tagsJSON)
-	return book, decodeImpression(&book, impressionJSON, overflowJSON)
+	if err := decodeImpression(&book, impressionJSON, overflowJSON); err != nil {
+		return book, err
+	}
+	return book, loadExtraction(ctx, s.db, &book)
 }
 
 func (s *Store) loadReadRuns(ctx context.Context, userID, workID string) ([]ReadRun, error) {

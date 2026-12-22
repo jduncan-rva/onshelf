@@ -271,6 +271,17 @@ Requests are bounded (90-second timeout, 1 MiB response cap) and never follow re
 
 The API key is encrypted with AES-256-GCM under a separate 32-byte key at `$ONSHELF_DATA_DIR/llm.key` (`0600`), created with the same helper and rules as `audiobookshelf.key`: back it up separately, and if an encrypted API key is stored while `llm.key` is missing or corrupt, OnShelf fails loudly on startup instead of regenerating it.
 
+### Impression extraction
+
+While the household LLM is enabled, saving a reflection that changes to a non-empty value (REST `PUT /api/v1/works/{id}/user-state`, MCP `set_reading_status`, or a StoryGraph/Goodreads import) queues a background job that turns it into a structured impression. The save never waits on the LLM. Status-only writes (read runs, Audiobookshelf sync), unchanged reflections (idempotent re-imports), and locked impressions (manual edits, imported StoryGraph moods/pace) never queue. The worker runs at startup, when woken by a save, and every minute, in bounded batches. It sends only `{disposition, rating, format, genres, reflection}`, never the title, authors, or description. Every result is checked with the same impression validation as manual edits. A valid result is written unlocked, and only if the impression is still unlocked and the reflection hasn't changed since the job was queued.
+
+Your `user_book` includes `impression_extraction`: `null`, or `{status, error, updated_at}`, where `status` is `pending`, `succeeded`, `failed` (LLM disabled, unreachable, or rejected the request, or the model returned an invalid impression), or `skipped` (you edited the impression or reflection first). `error` is redacted. It never contains the API key or upstream bodies.
+
+- `POST /api/v1/works/{id}/impression/extract` re-extracts one of your books. It clears the impression lock and returns `202` with your `user_book`. It returns `400` when you have no reflection and `404` when you have no personal state for the work.
+- `POST /api/v1/impression-extractions/backfill` queues only your own non-empty reflections that have an unlocked, empty impression, and returns `202 {"queued": n}`.
+
+Both routes accept no body and return `409` while the LLM is disabled. No other member's state is read or changed.
+
 ## Roadmap
 
 - **Phase 2 (Implemented):** OAuth2/OIDC sign-in UI, built-in MCP server, periodic Audiobookshelf connector and library sync with Settings UI controls, household audiobook/ebook copies, Shelf format filtering (`All` / `Physical` / `Audio`), and the top-corner headphones indicator *(see sections above)*.

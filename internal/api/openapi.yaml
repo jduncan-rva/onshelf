@@ -292,7 +292,7 @@ components:
         language: { type: string }
     UserBook:
       type: object
-      required: [user_id, work_id, status, reflection, tags, impression, impression_locked, impression_overflow, date_added, updated_at]
+      required: [user_id, work_id, status, reflection, tags, impression, impression_locked, impression_overflow, impression_extraction, date_added, updated_at]
       properties:
         user_id: { type: string }
         work_id: { type: string }
@@ -312,7 +312,32 @@ components:
           properties:
             moods: { type: array, items: { type: string } }
             pace: { type: [string, 'null'] }
+        impression_extraction:
+          readOnly: true
+          description: >-
+            The caller's own LLM impression-extraction state for this book; null
+            when never queued. Never includes other members' state.
+          oneOf:
+            - $ref: '#/components/schemas/ImpressionExtraction'
+            - type: 'null'
         date_added: { type: string }
+        updated_at: { type: integer, format: int64 }
+    ImpressionExtraction:
+      type: object
+      required: [status, error, updated_at]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [pending, succeeded, failed, skipped]
+          description: >-
+            pending (queued), succeeded (unlocked impression written), failed
+            (LLM disabled/unreachable/rejected, or the model returned an invalid
+            impression), skipped (impression locked or reflection changed before
+            the result could apply).
+        error:
+          type: string
+          description: Redacted failure reason (never the API key or upstream bodies); empty unless failed or skipped.
         updated_at: { type: integer, format: int64 }
     Impression:
       type: object
@@ -1118,6 +1143,58 @@ paths:
         `complete` while waiting); locked override fields are never overwritten.
       responses:
         "202": { description: Queued }
+  /works/{id}/impression/extract:
+    post:
+      summary: Re-extract the caller's impression from their reflection with the household LLM
+      description: >-
+        Clears the caller's impression lock and queues a background extraction
+        of the caller's own reflection; the current impression stays until a
+        valid result replaces it. No request body is accepted. The LLM receives
+        only status, rating, format, genres, and reflection (never title,
+        authors, or description).
+      responses:
+        "202":
+          description: Queued; impression_extraction.status is pending
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserBook" }
+        "400":
+          description: Request body supplied, or the caller has no reflection for this work
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401": { description: Authentication required }
+        "404": { description: The caller has no personal state for this work }
+        "409":
+          description: Household LLM extraction is disabled
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+  /impression-extractions/backfill:
+    post:
+      summary: Queue extraction for the caller's reflections that have no impression
+      description: >-
+        Caller-scoped: queues only the caller's non-empty reflections whose
+        impression is unlocked and empty and not already pending. Other
+        members' state is never touched. No request body is accepted.
+      responses:
+        "202":
+          description: Number of newly queued books
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [queued]
+                additionalProperties: false
+                properties:
+                  queued: { type: integer, minimum: 0 }
+        "400": { description: Request body supplied }
+        "401": { description: Authentication required }
+        "409":
+          description: Household LLM extraction is disabled
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /works/{id}/copies:
     post:
       summary: Add a household copy
@@ -1180,7 +1257,7 @@ paths:
   /works/{id}/user-state:
     put:
       summary: Update caller reading status, quarter-star rating, reflection, impression, tags
-      description: Snapshot update of the caller's state. Pass `log_completion` with `status` `read` to also record today's finished run when the caller has none; omitted or false never creates history.
+      description: Snapshot update of the caller's state. Pass `log_completion` with `status` `read` to also record today's finished run when the caller has none; omitted or false never creates history. When the household LLM is enabled, changing `reflection` to a non-empty value while the impression is unlocked queues a background impression extraction (the save never waits on the LLM); supplying `impression` locks it and cancels any queued extraction.
       requestBody:
         required: true
         content:

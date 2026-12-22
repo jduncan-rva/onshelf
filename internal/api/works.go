@@ -187,6 +187,9 @@ func (s *Server) handleUpsertUserState(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
+	if ub.ImpressionExtraction != nil && ub.ImpressionExtraction.Status == library.ExtractionPending {
+		s.cfg.Extractor.Notify()
+	}
 	writeJSON(w, http.StatusOK, ub)
 }
 
