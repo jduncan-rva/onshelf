@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/export"
@@ -58,22 +59,39 @@ func exportFile(ctx context.Context, kind string, write exportFunc, authStore *a
 	if err != nil {
 		return err
 	}
-	out := stdout
-	var f *os.File
-	if output != "" {
-		if f, err = os.Create(output); err != nil {
-			return err
-		}
-		out = f
-	}
-	err = write(ctx, store, user, out)
-	if f != nil {
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
+	run := func(w io.Writer) error { return write(ctx, store, user, w) }
+	if output == "" {
+		err = run(stdout)
+	} else {
+		err = publishExport(output, run)
 	}
 	if err != nil {
 		return fmt.Errorf("export %s: %w", kind, err)
 	}
 	return nil
+}
+
+// publishExport writes through a sibling temp file and renames it over path only after a complete write,
+// so a failed export never truncates or replaces an existing file.
+func publishExport(path string, write func(io.Writer) error) (err error) {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = f.Close()
+			_ = os.Remove(f.Name())
+		}
+	}()
+	if err = write(f); err != nil {
+		return err
+	}
+	if err = f.Chmod(0o644); err != nil {
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
