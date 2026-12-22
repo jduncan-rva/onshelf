@@ -178,6 +178,26 @@ func TestAuthorDetailVisibilityStatsAndSeries(t *testing.T) {
 	}
 }
 
+type authorEnrichRow struct {
+	status   string
+	err      string
+	attempts int
+	nextAt   int64
+}
+
+func readAuthorEnrichRow(t *testing.T, store *Store, authorID string) authorEnrichRow {
+	t.Helper()
+	var r authorEnrichRow
+	err := store.db.QueryRowContext(context.Background(), `
+		SELECT enrichment_status, enrichment_error, enrichment_attempts, enrichment_next_at
+		FROM authors WHERE id = ?
+	`, authorID).Scan(&r.status, &r.err, &r.attempts, &r.nextAt)
+	if err != nil {
+		t.Fatalf("read author enrich row %s: %v", authorID, err)
+	}
+	return r
+}
+
 func TestAuthorEnrichmentBackoffAndQueue(t *testing.T) {
 	t.Parallel()
 	store, u1, _ := setupAuthorTestStore(t)
@@ -185,6 +205,7 @@ func TestAuthorEnrichmentBackoffAndQueue(t *testing.T) {
 
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	store.now = func() time.Time { return now }
+	advance := func(d time.Duration) { now = now.Add(d) }
 
 	w, err := store.CreateWork(ctx, u1, CreateWorkInput{
 		Title:   "Unknown Book",
@@ -195,24 +216,105 @@ func TestAuthorEnrichmentBackoffAndQueue(t *testing.T) {
 	}
 	authorID := w.Authors[0].ID
 
+	wantBackoff := []time.Duration{15 * time.Minute, time.Hour, 6 * time.Hour, 24 * time.Hour}
+	for i, wait := range wantBackoff {
+		pending, err := store.ListPendingAuthorEnrichment(ctx, 10)
+		if err != nil || len(pending) != 1 || pending[0].ID != authorID {
+			t.Fatalf("attempt %d: expected 1 pending author, got %+v err=%v", i+1, pending, err)
+		}
+
+		enrichErr := "upstream timeout"
+		wantNext := now.Add(wait).UnixMilli()
+		committed, err := store.ApplyAuthorEnrichment(ctx, pending[0], nil, "", enrichErr)
+		if err != nil || !committed {
+			t.Fatalf("attempt %d: apply failure: committed=%v err=%v", i+1, committed, err)
+		}
+
+		got := readAuthorEnrichRow(t, store, authorID)
+		if got.status != "failed" || got.err != enrichErr || got.attempts != i+1 || got.nextAt != wantNext {
+			t.Fatalf("attempt %d: row=%+v, want status=failed err=%q attempts=%d nextAt=%d", i+1, got, enrichErr, i+1, wantNext)
+		}
+
+		advance(wait - time.Millisecond)
+		pending, err = store.ListPendingAuthorEnrichment(ctx, 10)
+		if err != nil || len(pending) != 0 {
+			t.Fatalf("attempt %d: promoted early: %+v err=%v", i+1, pending, err)
+		}
+		if got = readAuthorEnrichRow(t, store, authorID); got.status != "failed" || got.nextAt != wantNext {
+			t.Fatalf("attempt %d: early check mutated row: %+v", i+1, got)
+		}
+
+		advance(time.Millisecond)
+		pending, err = store.ListPendingAuthorEnrichment(ctx, 10)
+		if err != nil || len(pending) != 1 || pending[0].ID != authorID {
+			t.Fatalf("attempt %d: not due at exact backoff boundary: %+v err=%v", i+1, pending, err)
+		}
+		if got = readAuthorEnrichRow(t, store, authorID); got.status != "pending" || got.err != "" || got.attempts != i+1 || got.nextAt != 0 {
+			t.Fatalf("attempt %d: promoted row=%+v", i+1, got)
+		}
+	}
+
+	// Fifth failure exhausts automatic retries and leaves no scheduled next_at.
 	pending, err := store.ListPendingAuthorEnrichment(ctx, 10)
 	if err != nil || len(pending) != 1 || pending[0].ID != authorID {
-		t.Fatalf("expected 1 pending author, got %+v err=%v", pending, err)
+		t.Fatalf("fifth attempt: expected 1 pending author, got %+v err=%v", pending, err)
 	}
-
-	// Fail first attempt → scheduled 15m out.
-	if _, err := store.ApplyAuthorEnrichment(ctx, pending[0], nil, "", "timeout"); err != nil {
-		t.Fatalf("apply failure: %v", err)
+	committed, err := store.ApplyAuthorEnrichment(ctx, pending[0], nil, "", "final failure")
+	if err != nil || !committed {
+		t.Fatalf("fifth attempt: committed=%v err=%v", committed, err)
 	}
+	got := readAuthorEnrichRow(t, store, authorID)
+	if got.status != "failed" || got.err != "final failure" || got.attempts != 5 || got.nextAt != 0 {
+		t.Fatalf("fifth attempt: row=%+v", got)
+	}
+	advance(365 * 24 * time.Hour)
 	pending, err = store.ListPendingAuthorEnrichment(ctx, 10)
 	if err != nil || len(pending) != 0 {
-		t.Fatalf("expected 0 due immediately after failure, got %+v err=%v", pending, err)
+		t.Fatalf("exhausted author promoted after cap: %+v err=%v", pending, err)
+	}
+	if got = readAuthorEnrichRow(t, store, authorID); got.status != "failed" || got.err != "final failure" || got.attempts != 5 || got.nextAt != 0 {
+		t.Fatalf("exhausted author row mutated: %+v", got)
 	}
 
-	now = now.Add(16 * time.Minute)
+	// Explicit manual requeue resets error/counters and schedules immediately.
+	if err := store.QueueAuthorEnrichment(ctx, authorID); err != nil {
+		t.Fatalf("requeue exhausted author: %v", err)
+	}
+	if got = readAuthorEnrichRow(t, store, authorID); got.status != "pending" || got.err != "" || got.attempts != 0 || got.nextAt != 0 {
+		t.Fatalf("after manual requeue: row=%+v", got)
+	}
 	pending, err = store.ListPendingAuthorEnrichment(ctx, 10)
-	if err != nil || len(pending) != 1 {
-		t.Fatalf("expected due retry after backoff, got %+v err=%v", pending, err)
+	if err != nil || len(pending) != 1 || pending[0].ID != authorID {
+		t.Fatalf("expected immediate pending author after requeue, got %+v err=%v", pending, err)
+	}
+
+	// Fresh retry budget: a failure after manual requeue backs off 15m again.
+	wantFreshNext := now.Add(wantBackoff[0]).UnixMilli()
+	committed, err = store.ApplyAuthorEnrichment(ctx, pending[0], nil, "", "transient")
+	if err != nil || !committed {
+		t.Fatalf("fresh budget failure: committed=%v err=%v", committed, err)
+	}
+	if got = readAuthorEnrichRow(t, store, authorID); got.status != "failed" || got.err != "transient" || got.attempts != 1 || got.nextAt != wantFreshNext {
+		t.Fatalf("fresh budget failure row=%+v, want nextAt=%d", got, wantFreshNext)
+	}
+
+	// Subsequent success clears failure state and schedule with no automatic retry.
+	advance(wantBackoff[0])
+	pending, err = store.ListPendingAuthorEnrichment(ctx, 10)
+	if err != nil || len(pending) != 1 || pending[0].ID != authorID {
+		t.Fatalf("expected due retry after fresh backoff, got %+v err=%v", pending, err)
+	}
+	committed, err = store.ApplyAuthorEnrichment(ctx, pending[0], &CandidateAuthor{Bio: "Recovered bio."}, "", "")
+	if err != nil || !committed {
+		t.Fatalf("apply recovery enrichment: committed=%v err=%v", committed, err)
+	}
+	if got = readAuthorEnrichRow(t, store, authorID); got.status != "complete" || got.err != "" || got.attempts != 0 || got.nextAt != 0 {
+		t.Fatalf("after success: row=%+v", got)
+	}
+	advance(365 * 24 * time.Hour)
+	pending, err = store.ListPendingAuthorEnrichment(ctx, 10)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("completed author re-promoted: %+v err=%v", pending, err)
 	}
 
 	if err := store.QueueAuthorEnrichment(ctx, "missing"); !errors.Is(err, ErrNotFound) {
