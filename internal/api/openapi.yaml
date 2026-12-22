@@ -858,30 +858,47 @@ paths:
       description: >-
         All results and totals are scoped to household-owned works and works
         with a personal user_books row (including status none) or read run or Up Next entry for
-        the caller, including ISBN and text searches. Tag filters match only
+        the caller, including ISBN and text searches. Unowned works tracked only
+        by other household members remain invisible. Tag filters match only
         the caller's private tags, ignoring case and surrounding spaces. Genre
         filters match shared catalog genres on the work, ignoring case and
         surrounding spaces. The total counts all matching works before
-        pagination; sorting applies to the full result. When sort is omitted,
-        the up_next filter uses queue order, a text query (not an ISBN) ranks by
+        pagination; sorting applies to the full result.
+        Ownership (`ownership=all|owned|not_owned`) and personal reading state
+        (`reading_state=all|unread|tbr|up_next|reading|read|dnf`) are
+        independent, composable filters; omitted or empty means `all`.
+        `unread` means caller status `none`/missing or `tbr`; `up_next` means
+        caller queue membership. Wishlist is `ownership=not_owned` with
+        `reading_state=tbr` (matching Stats `summary.unowned_tbr`), and Owned &
+        Unread is `ownership=owned` with `reading_state=unread` (matching Stats
+        `summary.owned_unread`). Legacy `filter` values remain supported and
+        normalize to equivalent axes (`owned` -> `ownership=owned`,
+        `owned_unread` -> `ownership=owned&reading_state=unread`, `unowned_tbr`
+        -> `ownership=not_owned&reading_state=tbr`, `tbr`/`reading`/`read`/`dnf`/
+        `up_next` -> `reading_state=<value>`); non-default legacy `filter`
+        values cannot be combined with non-default `ownership` or
+        `reading_state` (returns 400). Invalid nonempty `ownership`,
+        `reading_state`, `filter`, or `format` values return 400.
+        When sort is omitted, `reading_state=up_next` (or legacy
+        `filter=up_next`) uses queue order, a text query (not an ISBN) ranks by
         relevance (exact title, then title prefix, then weighted title/author/series
         full-text score, ties by sort title and ID), and anything else uses
         updated order. If strict prefix matching finds no eligible work, a
         conservative typo fallback matches each term within one edit (4-7
         letters) or two edits (8+) of a title or author word; it never consults
-        tags. Explicit sorts always win. The added sort uses the caller’s date_added newest first; blank or missing dates come last, with sort title and work ID breaking ties. The unowned_tbr filter returns the
-        caller's tbr works with no household copy, the same set counted by Stats
-        summary.unowned_tbr, and composes with search, format, author, series,
-        tag, genre, sort, and pagination like other filters.
+        tags. Explicit sorts always win. The added sort uses the caller’s date_added newest first; blank or missing dates come last, with sort title and work ID breaking ties.
         The format filter narrows by household copy format (physical matches
         hardcover or paperback; audiobook matches any audiobook copy;
         mixed-format works match both; ebook-only and unknown formats appear
-        only under all) and composes with visibility, search, status, genre,
-        tag, and pagination.
+        only under all) and intersects household-copy ownership (so
+        `ownership=not_owned` with `format=physical|audiobook` returns empty),
+        composing with visibility, search, reading state, genre, tag, and pagination.
       parameters:
         - { name: q, in: query, schema: { type: string } }
-        - { name: filter, in: query, schema: { type: string, enum: [all, owned, owned_unread, unowned_tbr, tbr, reading, read, dnf, up_next] } }
-        - { name: format, in: query, schema: { type: string, enum: [all, physical, audiobook], default: all }, description: Household copy format filter (omitted or empty means all; unsupported nonempty values return 400) }
+        - { name: ownership, in: query, schema: { type: string, enum: [all, owned, not_owned], default: all }, description: Household ownership filter (omitted or empty means all; invalid nonempty values return 400) }
+        - { name: reading_state, in: query, schema: { type: string, enum: [all, unread, tbr, up_next, reading, read, dnf], default: all }, description: Caller reading-state filter where unread means none/missing or tbr and up_next means queue membership (omitted or empty means all; invalid nonempty values return 400) }
+        - { name: filter, in: query, schema: { type: string, enum: [all, owned, owned_unread, unowned_tbr, tbr, reading, read, dnf, up_next] }, description: Legacy filter alias normalized to ownership/reading_state; non-default values cannot be combined with non-default ownership or reading_state (returns 400) }
+        - { name: format, in: query, schema: { type: string, enum: [all, physical, audiobook], default: all }, description: Household copy format filter intersecting ownership (omitted or empty means all; unsupported nonempty values return 400) }
         - { name: author_id, in: query, schema: { type: string } }
         - { name: series_id, in: query, schema: { type: string } }
         - { name: tag, in: query, schema: { type: string } }
@@ -896,7 +913,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/WorkListResult" }
         "400":
-          description: Invalid format filter
+          description: Invalid ownership, reading_state, legacy filter, or format parameter, or disallowed combination of non-default legacy filter with ownership/reading_state
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
@@ -1206,19 +1223,25 @@ paths:
                       current_works: { type: integer }
                   summary:
                     type: object
-                    required: [owned_unread, unowned_tbr]
+                    required: [owned_works, tbr_count, owned_unread, unowned_tbr]
                     properties:
                       pages_this_year:
                         type: integer
                         description: Sum of the per-run page totals for finished runs in the selected calendar year with a valid month; equals the sum of books_by_month[].pages. Pages use the length_distribution rule per finished run: positive page_count from the linked edition of the same work, otherwise positive pages_read, otherwise the positive page_count of the work's first edition ordered by ID, otherwise 0. Other users and unfinished runs are excluded. Runs with no resolvable page count contribute 0.
                       listening_seconds_this_year: { type: integer, description: Completed audiobook seconds in the selected calendar year with a valid month. }
                       listening_seconds_total: { type: integer, description: All-time completed audiobook seconds including undated and year-only runs. }
+                      owned_works:
+                        type: integer
+                        description: Present-day household snapshot, independent of year; always present (including 0). Counts distinct works with at least one household copy, matching GET /works?ownership=owned.
+                      tbr_count:
+                        type: integer
+                        description: Present-day caller-scoped snapshot, independent of year; always present (including 0). Counts distinct works whose caller status is tbr (owned or unowned), matching GET /works?reading_state=tbr.
                       owned_unread:
                         type: integer
-                        description: Present-day caller-scoped snapshot, independent of year; always present (including 0). Counts distinct works with at least one household copy (irrespective of owner, format, row count, or quantity) whose caller status is none or tbr (no user_books row counts as none). Owned tbr works count here, not in unowned_tbr; other household members' statuses do not determine the caller's count.
+                        description: Present-day caller-scoped snapshot, independent of year; always present (including 0). Counts distinct works with at least one household copy (irrespective of owner, format, row count, or quantity) whose caller status is none or tbr (no user_books row counts as none), matching GET /works?ownership=owned&reading_state=unread. Owned tbr works count here, not in unowned_tbr; other household members' statuses do not determine the caller's count.
                       unowned_tbr:
                         type: integer
-                        description: Present-day caller-scoped snapshot, independent of year; always present (including 0). Counts distinct works whose caller status is tbr and that have no household copy (irrespective of owner or format). Disjoint from owned_unread.
+                        description: Present-day caller-scoped snapshot for Wishlist, independent of year; always present (including 0). Counts distinct works whose caller status is tbr and that have no household copy (irrespective of owner or format), matching GET /works?ownership=not_owned&reading_state=tbr. Disjoint from owned_unread.
                   books_by_year:
                     type: array
                     items:

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1071,5 +1072,122 @@ func TestAPIUnownedTBRFilter(t *testing.T) {
 	}
 	if ids, total := filtered(f.memberKey); !slices.Equal(ids, []string{f.workB}) || total != 1 || stats(f.memberKey) != total {
 		t.Fatalf("member unowned_tbr ids=%v total=%d", ids, total)
+	}
+}
+
+func TestAPIComposableFilters(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	// Seed additional works: workA is owned (admin tbr, member missing row), workB is unowned (admin read, member missing row/hidden).
+	ownedRead := f.createWork(map[string]any{"title": "Owned Read", "authors": []string{"Alpha"}, "owned": true, "format": "paperback", "status": "read"})
+	wish := f.createWork(map[string]any{"title": "Wish Book", "authors": []string{"Beta"}, "status": "tbr"})
+	audioOwned := f.createWork(map[string]any{"title": "Audio Book", "authors": []string{"Gamma"}, "owned": true, "format": "audiobook", "status": "reading"})
+	// Admin queues wish (1) then workA (2).
+	for _, entry := range []map[string]any{{"work_id": wish, "position": 1}, {"work_id": f.workA, "position": 2}} {
+		if res, body := f.restAs(f.adminKey, "POST", "/api/v1/up-next", entry); res.StatusCode != http.StatusOK {
+			t.Fatalf("queue %v = %d: %s", entry, res.StatusCode, body)
+		}
+	}
+	// Member tracks workB as tbr so member has a visible unowned wish distinct from admin's hidden wish.
+	if res, body := f.restAs(f.memberKey, "PUT", "/api/v1/works/"+f.workB+"/user-state", map[string]any{"status": "tbr"}); res.StatusCode != http.StatusOK {
+		t.Fatalf("member tbr = %d: %s", res.StatusCode, body)
+	}
+
+	get := func(key string, q url.Values) (ids []string, total int) {
+		t.Helper()
+		path := "/api/v1/works"
+		if enc := q.Encode(); enc != "" {
+			path += "?" + enc
+		}
+		res, body := f.restAs(key, "GET", path, nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d: %s", path, res.StatusCode, body)
+		}
+		var out searchOut
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		for _, w := range out.Works {
+			ids = append(ids, w.ID)
+		}
+		return ids, out.Total
+	}
+
+	// Cross-axis, legacy equivalence, queue order, format intersection, and privacy.
+	for _, tc := range []struct {
+		name string
+		key  string
+		q    url.Values
+		want []string
+	}{
+		{"admin_owned_read", f.adminKey, url.Values{"ownership": {"owned"}, "reading_state": {"read"}}, []string{ownedRead}},
+		{"admin_owned_tbr", f.adminKey, url.Values{"ownership": {"owned"}, "reading_state": {"tbr"}}, []string{f.workA}},
+		{"admin_wishlist", f.adminKey, url.Values{"ownership": {"not_owned"}, "reading_state": {"tbr"}}, []string{wish}},
+		{"admin_legacy_unowned_tbr", f.adminKey, url.Values{"filter": {"unowned_tbr"}}, []string{wish}},
+		{"admin_legacy_owned_unread", f.adminKey, url.Values{"filter": {"owned_unread"}}, []string{f.workA}},
+		{"admin_owned_unread", f.adminKey, url.Values{"ownership": {"owned"}, "reading_state": {"unread"}}, []string{f.workA}},
+		{"admin_filter_all_with_axis", f.adminKey, url.Values{"filter": {"all"}, "ownership": {"owned"}, "reading_state": {"reading"}}, []string{audioOwned}},
+		{"admin_up_next_order", f.adminKey, url.Values{"reading_state": {"up_next"}}, []string{wish, f.workA}},
+		{"admin_owned_up_next", f.adminKey, url.Values{"ownership": {"owned"}, "reading_state": {"up_next"}}, []string{f.workA}},
+		{"admin_not_owned_physical_empty", f.adminKey, url.Values{"ownership": {"not_owned"}, "format": {"physical"}}, []string{}},
+		{"admin_not_owned_audiobook_empty", f.adminKey, url.Values{"ownership": {"not_owned"}, "format": {"audiobook"}}, []string{}},
+		{"member_not_owned_hides_admin_wish", f.memberKey, url.Values{"ownership": {"not_owned"}}, []string{f.workB}},
+		{"member_wishlist", f.memberKey, url.Values{"ownership": {"not_owned"}, "reading_state": {"tbr"}}, []string{f.workB}},
+		{"member_owned_unread_includes_missing_rows", f.memberKey, url.Values{"ownership": {"owned"}, "reading_state": {"unread"}, "sort": {"title"}}, []string{audioOwned, ownedRead, f.workA}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, total := get(tc.key, tc.q)
+			if tc.name == "member_owned_unread_includes_missing_rows" {
+				slices.Sort(got)
+				slices.Sort(tc.want)
+			}
+			if total != len(tc.want) || !slices.Equal(got, tc.want) {
+				t.Fatalf("got %v total=%d; want %v total=%d", got, total, tc.want, len(tc.want))
+			}
+		})
+	}
+
+	// Pagination total matches full filtered set.
+	if page, total := get(f.memberKey, url.Values{"ownership": {"owned"}, "reading_state": {"unread"}, "sort": {"title"}, "limit": {"1"}, "offset": {"1"}}); total != 3 || len(page) != 1 {
+		t.Fatalf("paginated member owned+unread: page=%v total=%d", page, total)
+	}
+
+	// Invalid values and mixing non-default legacy filter with non-default new axes fail with 400.
+	for _, bad := range []url.Values{
+		{"ownership": {"borrowed"}},
+		{"ownership": {"   "}},
+		{"reading_state": {"someday"}},
+		{"reading_state": {"   "}},
+		{"filter": {"invalid"}},
+		{"filter": {"tbr"}, "ownership": {"not_owned"}},
+		{"filter": {"owned_unread"}, "reading_state": {"unread"}},
+		{"filter": {"owned"}, "reading_state": {"read"}},
+	} {
+		res, body := f.restAs(f.adminKey, "GET", "/api/v1/works?"+bad.Encode(), nil)
+		if res.StatusCode != http.StatusBadRequest {
+			t.Fatalf("GET ?%s = %d %s; want 400", bad.Encode(), res.StatusCode, body)
+		}
+	}
+
+	// Stats snapshots match exact axis totals independent of year.
+	for _, year := range []string{"2026", "2019"} {
+		res, body := f.restAs(f.adminKey, "GET", "/api/v1/stats?year="+year, nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("stats %s = %d: %s", year, res.StatusCode, body)
+		}
+		var st library.StatsResponse
+		if err := json.Unmarshal(body, &st); err != nil {
+			t.Fatal(err)
+		}
+		_, ownedTot := get(f.adminKey, url.Values{"ownership": {"owned"}})
+		_, tbrTot := get(f.adminKey, url.Values{"reading_state": {"tbr"}})
+		_, wishTot := get(f.adminKey, url.Values{"ownership": {"not_owned"}, "reading_state": {"tbr"}})
+		_, ownedUnreadTot := get(f.adminKey, url.Values{"ownership": {"owned"}, "reading_state": {"unread"}})
+		if st.Summary.OwnedWorks != ownedTot || st.Summary.TBRCount != tbrTot || st.Summary.UnownedTBR != wishTot || st.Summary.OwnedUnread != ownedUnreadTot {
+			t.Fatalf("year %s stats (%d,%d,%d,%d) != filter totals (%d,%d,%d,%d)",
+				year,
+				st.Summary.OwnedWorks, st.Summary.TBRCount, st.Summary.UnownedTBR, st.Summary.OwnedUnread,
+				ownedTot, tbrTot, wishTot, ownedUnreadTot)
+		}
 	}
 }

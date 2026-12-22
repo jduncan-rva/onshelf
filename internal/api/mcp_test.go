@@ -507,6 +507,10 @@ func TestMCPInvalidCalls(t *testing.T) {
 	f.fails(key, "get_work", map[string]any{"work_id": 42}, "work_id")
 	f.fails(key, "get_work", map[string]any{"work_id": " "}, "work_id is required")
 	f.fails(key, "search_library", map[string]any{"filter": "everything"}, "filter")
+	f.fails(key, "search_library", map[string]any{"ownership": "borrowed"}, "ownership")
+	f.fails(key, "search_library", map[string]any{"reading_state": "someday"}, "reading_state")
+	f.fails(key, "search_library", map[string]any{"filter": "tbr", "ownership": "not_owned"}, "cannot combine")
+	f.fails(key, "search_library", map[string]any{"filter": "owned_unread", "reading_state": "read"}, "cannot combine")
 	f.fails(key, "search_library", map[string]any{"limit": "ten"}, "limit")
 	f.fails(key, "set_reading_status", map[string]any{"work_id": f.workA}, "status")
 	f.fails(key, "set_reading_status", map[string]any{"work_id": f.workA, "status": "finished"}, "status")
@@ -757,5 +761,67 @@ func TestDateAddedRESTAndMCP(t *testing.T) {
 				t.Fatalf("REST page %d: %d %s", offset, res.StatusCode, body)
 			}
 		}
+	}
+}
+
+func TestMCPComposableFilters(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	ownedRead := f.createWork(map[string]any{"title": "Owned Read", "authors": []string{"Alpha"}, "owned": true, "format": "paperback", "status": "read"})
+	wish := f.createWork(map[string]any{"title": "Wish Book", "authors": []string{"Beta"}, "status": "tbr"})
+	audioOwned := f.createWork(map[string]any{"title": "Audio Book", "authors": []string{"Gamma"}, "owned": true, "format": "audiobook", "status": "reading"})
+	f.ok(f.adminKey, "add_to_up_next", map[string]any{"work_id": wish, "position": 1}, &struct{}{})
+	f.ok(f.adminKey, "add_to_up_next", map[string]any{"work_id": f.workA, "position": 2}, &struct{}{})
+	f.ok(f.memberKey, "set_reading_status", map[string]any{"work_id": f.workB, "status": "tbr"}, &struct{}{})
+
+	idsOf := func(key string, args map[string]any) ([]string, int) {
+		t.Helper()
+		var out searchOut
+		f.ok(key, "search_library", args, &out)
+		ids := make([]string, len(out.Works))
+		for i, w := range out.Works {
+			ids[i] = w.ID
+		}
+		return ids, out.Total
+	}
+
+	for _, tc := range []struct {
+		name string
+		key  string
+		args map[string]any
+		want []string
+	}{
+		{"admin_owned_read", f.adminKey, map[string]any{"ownership": "owned", "reading_state": "read"}, []string{ownedRead}},
+		{"admin_owned_tbr", f.adminKey, map[string]any{"ownership": "owned", "reading_state": "tbr"}, []string{f.workA}},
+		{"admin_wishlist", f.adminKey, map[string]any{"ownership": "not_owned", "reading_state": "tbr"}, []string{wish}},
+		{"admin_legacy_unowned_tbr", f.adminKey, map[string]any{"filter": "unowned_tbr"}, []string{wish}},
+		{"admin_owned_unread", f.adminKey, map[string]any{"ownership": "owned", "reading_state": "unread"}, []string{f.workA}},
+		{"admin_legacy_owned_unread", f.adminKey, map[string]any{"filter": "owned_unread"}, []string{f.workA}},
+		{"admin_filter_all_with_axis", f.adminKey, map[string]any{"filter": "all", "ownership": "owned", "reading_state": "reading"}, []string{audioOwned}},
+		{"admin_up_next_order", f.adminKey, map[string]any{"reading_state": "up_next"}, []string{wish, f.workA}},
+		{"admin_owned_up_next", f.adminKey, map[string]any{"ownership": "owned", "reading_state": "up_next"}, []string{f.workA}},
+		{"admin_not_owned_physical_empty", f.adminKey, map[string]any{"ownership": "not_owned", "format": "physical"}, []string{}},
+		{"admin_not_owned_audiobook_empty", f.adminKey, map[string]any{"ownership": "not_owned", "format": "audiobook"}, []string{}},
+		{"member_not_owned_hides_admin_wish", f.memberKey, map[string]any{"ownership": "not_owned"}, []string{f.workB}},
+		{"member_wishlist", f.memberKey, map[string]any{"ownership": "not_owned", "reading_state": "tbr"}, []string{f.workB}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, total := idsOf(tc.key, tc.args)
+			if total != len(tc.want) || !slices.Equal(got, tc.want) {
+				t.Fatalf("got %v total=%d; want %v total=%d", got, total, tc.want, len(tc.want))
+			}
+		})
+	}
+
+	if page, total := idsOf(f.memberKey, map[string]any{"ownership": "owned", "reading_state": "unread", "sort": "title", "limit": 1, "offset": 1}); total != 3 || len(page) != 1 {
+		t.Fatalf("paginated member owned+unread: page=%v total=%d", page, total)
+	}
+	// Acquiring a copy removes wish from Wishlist while keeping TBR.
+	f.ok(f.adminKey, "mark_copy_owned", map[string]any{"work_id": wish, "format": "hardcover"}, &struct{}{})
+	if got, total := idsOf(f.adminKey, map[string]any{"ownership": "not_owned", "reading_state": "tbr"}); total != 0 || len(got) != 0 {
+		t.Fatalf("wishlist after mark_copy_owned = %v total=%d; want empty", got, total)
+	}
+	if _, total := idsOf(f.adminKey, map[string]any{"ownership": "owned", "reading_state": "tbr"}); total != 2 {
+		t.Fatalf("owned+tbr after mark_copy_owned total=%d; want 2", total)
 	}
 }

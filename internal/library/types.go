@@ -206,16 +206,18 @@ type SeriesDetail struct {
 }
 
 type ListFilter struct {
-	Query    string
-	Filter   string // all, owned, owned_unread, unowned_tbr, tbr, reading, read, dnf, up_next
-	Format   string // all, physical, audiobook
-	AuthorID string
-	SeriesID string
-	Tag      string
-	Genre    string
-	Sort     string // updated, title, author, rating, finished, added
-	Limit    int
-	Offset   int
+	Query        string
+	Filter       string // legacy: all, owned, owned_unread, unowned_tbr, tbr, reading, read, dnf, up_next
+	Ownership    string // all, owned, not_owned
+	ReadingState string // all, unread, tbr, up_next, reading, read, dnf
+	Format       string // all, physical, audiobook
+	AuthorID     string
+	SeriesID     string
+	Tag          string
+	Genre        string
+	Sort         string // updated, title, author, rating, finished, added, year, up_next
+	Limit        int
+	Offset       int
 }
 
 type StatsSummary struct {

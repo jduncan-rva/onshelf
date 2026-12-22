@@ -163,15 +163,14 @@ func (s *Store) ListWorks(ctx context.Context, userID string, f ListFilter) ([]W
 }
 
 func (s *Store) listWorks(ctx context.Context, userID string, f ListFilter) ([]WorkSummary, int, error) {
-	formatFilter, err := normalizeFormatFilter(f.Format)
+	f, err := normalizeListFilter(f)
 	if err != nil {
 		return nil, 0, err
 	}
-	f.Format = formatFilter
 	m := newSearchMatch(userID, f.Query)
 	if f.Sort == "" {
 		switch {
-		case f.Filter == "up_next":
+		case f.ReadingState == "up_next":
 			f.Sort = "up_next"
 		case m.text != "":
 			f.Sort = "relevance"
@@ -267,9 +266,9 @@ func listWorksWhere(userID string, f ListFilter, m searchMatch) (string, []any) 
 	where = append(where, m.where...)
 	args = append(args, m.args...)
 
-	statusClauses, statusArgs := statusFilterClauses(userID, f.Filter)
-	where = append(where, statusClauses...)
-	args = append(args, statusArgs...)
+	axisClauses, axisArgs := axisFilterClauses(userID, f.Ownership, f.ReadingState)
+	where = append(where, axisClauses...)
+	args = append(args, axisArgs...)
 	if clause := formatFilterClause(f.Format); clause != "" {
 		where = append(where, clause)
 	}
@@ -296,28 +295,108 @@ func listWorksWhere(userID string, f ListFilter, m searchMatch) (string, []any) 
 	return strings.Join(where, " AND "), args
 }
 
-// statusFilterClauses returns the status-based clauses for a list filter. unowned_tbr uses the
-// same predicate as Stats summary.unowned_tbr: the caller's tbr works with no household copy.
-func statusFilterClauses(userID, filter string) ([]string, []any) {
-	switch filter {
-	case "up_next":
-		return []string{`EXISTS (SELECT 1 FROM user_up_next WHERE work_id = w.id AND user_id = ?)`}, []any{userID}
-	case "owned":
-		return []string{`EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id)`}, nil
-	case "owned_unread":
-		return []string{
-			`EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id)`,
-			`COALESCE((SELECT ub.status FROM user_books ub WHERE ub.user_id = ? AND ub.work_id = w.id), 'none') IN ('none', 'tbr')`,
-		}, []any{userID}
-	case "unowned_tbr":
-		return []string{
-			`EXISTS (SELECT 1 FROM user_books ub WHERE ub.user_id = ? AND ub.work_id = w.id AND ub.status = 'tbr')`,
-			`NOT EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id)`,
-		}, []any{userID}
-	case "tbr", "reading", "read", "dnf":
-		return []string{`EXISTS (SELECT 1 FROM user_books ub WHERE ub.user_id = ? AND ub.work_id = w.id AND ub.status = ?)`}, []any{userID, filter}
+func normalizeOwnershipFilter(raw string) (string, error) {
+	if raw == "" {
+		return "all", nil
 	}
-	return nil, nil
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "all":
+		return "all", nil
+	case "owned":
+		return "owned", nil
+	case "not_owned":
+		return "not_owned", nil
+	default:
+		return "", fmt.Errorf("%w: invalid ownership filter %q (expected all, owned, or not_owned)", ErrInvalidInput, raw)
+	}
+}
+
+func normalizeReadingStateFilter(raw string) (string, error) {
+	if raw == "" {
+		return "all", nil
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "all", "unread", "tbr", "up_next", "reading", "read", "dnf":
+		return strings.ToLower(strings.TrimSpace(raw)), nil
+	default:
+		return "", fmt.Errorf("%w: invalid reading_state filter %q (expected all, unread, tbr, up_next, reading, read, or dnf)", ErrInvalidInput, raw)
+	}
+}
+
+func normalizeLegacyFilter(raw string) (ownership, readingState string, nonDefault bool, err error) {
+	if raw == "" {
+		return "all", "all", false, nil
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "all":
+		return "all", "all", false, nil
+	case "owned":
+		return "owned", "all", true, nil
+	case "owned_unread":
+		return "owned", "unread", true, nil
+	case "unowned_tbr":
+		return "not_owned", "tbr", true, nil
+	case "tbr", "reading", "read", "dnf", "up_next":
+		return "all", strings.ToLower(strings.TrimSpace(raw)), true, nil
+	default:
+		return "", "", false, fmt.Errorf("%w: invalid filter %q", ErrInvalidInput, raw)
+	}
+}
+
+func normalizeListFilter(f ListFilter) (ListFilter, error) {
+	format, err := normalizeFormatFilter(f.Format)
+	if err != nil {
+		return f, err
+	}
+	ownership, err := normalizeOwnershipFilter(f.Ownership)
+	if err != nil {
+		return f, err
+	}
+	readingState, err := normalizeReadingStateFilter(f.ReadingState)
+	if err != nil {
+		return f, err
+	}
+	legacyOwnership, legacyReading, nonDefaultLegacy, err := normalizeLegacyFilter(f.Filter)
+	if err != nil {
+		return f, err
+	}
+	if nonDefaultLegacy && (ownership != "all" || readingState != "all") {
+		return f, fmt.Errorf("%w: cannot combine legacy filter %q with ownership or reading_state", ErrInvalidInput, f.Filter)
+	}
+	if nonDefaultLegacy {
+		ownership, readingState = legacyOwnership, legacyReading
+	}
+	f.Filter = ""
+	f.Ownership = ownership
+	f.ReadingState = readingState
+	f.Format = format
+	return f, nil
+}
+
+// axisFilterClauses returns independent ownership and caller-scoped reading-state predicates.
+// Wishlist is ownership=not_owned with reading_state=tbr (matching Stats summary.unowned_tbr),
+// and Owned & Unread is ownership=owned with reading_state=unread (matching Stats summary.owned_unread).
+func axisFilterClauses(userID, ownership, readingState string) ([]string, []any) {
+	var clauses []string
+	var args []any
+	switch ownership {
+	case "owned":
+		clauses = append(clauses, `EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id)`)
+	case "not_owned":
+		clauses = append(clauses, `NOT EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id)`)
+	}
+	switch readingState {
+	case "unread":
+		clauses = append(clauses, `COALESCE((SELECT ub.status FROM user_books ub WHERE ub.user_id = ? AND ub.work_id = w.id), 'none') IN ('none', 'tbr')`)
+		args = append(args, userID)
+	case "up_next":
+		clauses = append(clauses, `EXISTS (SELECT 1 FROM user_up_next WHERE work_id = w.id AND user_id = ?)`)
+		args = append(args, userID)
+	case "tbr", "reading", "read", "dnf":
+		clauses = append(clauses, `EXISTS (SELECT 1 FROM user_books ub WHERE ub.user_id = ? AND ub.work_id = w.id AND ub.status = ?)`)
+		args = append(args, userID, readingState)
+	}
+	return clauses, args
 }
 
 func listWorksOrder(userID, sortBy string, m searchMatch) (string, []any) {

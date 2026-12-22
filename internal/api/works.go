@@ -58,16 +58,18 @@ func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	items, total, err := s.cfg.Library.ListWorks(r.Context(), currentUser(r).ID, library.ListFilter{
-		Query:    q.Get("q"),
-		Filter:   q.Get("filter"),
-		Format:   q.Get("format"),
-		AuthorID: q.Get("author_id"),
-		SeriesID: q.Get("series_id"),
-		Tag:      q.Get("tag"),
-		Genre:    q.Get("genre"),
-		Sort:     q.Get("sort"),
-		Limit:    limit,
-		Offset:   offset,
+		Query:        q.Get("q"),
+		Filter:       q.Get("filter"),
+		Ownership:    q.Get("ownership"),
+		ReadingState: q.Get("reading_state"),
+		Format:       q.Get("format"),
+		AuthorID:     q.Get("author_id"),
+		SeriesID:     q.Get("series_id"),
+		Tag:          q.Get("tag"),
+		Genre:        q.Get("genre"),
+		Sort:         q.Get("sort"),
+		Limit:        limit,
+		Offset:       offset,
 	})
 	if err != nil {
 		mapErr(w, err)
