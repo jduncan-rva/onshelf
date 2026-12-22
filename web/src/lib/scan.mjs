@@ -347,6 +347,13 @@ export function planAddToLibrary(result, { format, markRead = false } = {}) {
         body: { status: 'read' }
       });
     }
+    if (!read && (!result.work.user_status || result.work.user_status === 'none')) {
+      requests.push({
+        method: 'PUT',
+        path: `/api/v1/works/${result.work.id}/user-state`,
+        body: { status: 'tbr', status_if_unset: true }
+      });
+    }
     const toast = addingPhysicalToDigital
       ? (read ? 'Physical copy added and marked read' : 'Physical copy added')
       : (read ? 'Added to library and marked read' : 'Added to library');
@@ -365,10 +372,11 @@ export function planAddToLibrary(result, { format, markRead = false } = {}) {
       isbn: candidateOrQueryISBN(result),
       format: copyFormat,
       owned: true,
-      status: read ? 'read' : 'none'
+      status: read ? 'read' : 'tbr'
     },
     c
   );
+  if (!read) payload.status_if_unset = true;
   return {
     kind: 'create_work',
     requests: [{ method: 'POST', path: '/api/v1/works', body: payload }],
@@ -641,7 +649,7 @@ export async function executeWriteRequests(plan, { result, candidateIndex, callA
       const detail = err instanceof Error && err.message ? err.message : 'Could not save changes';
       const error =
         committedCount > 0 && copySaved
-          ? `Copy was saved to your library, but marking it read failed: ${detail}. Open the record to update your reading status.`
+          ? `Copy was saved to your library, but updating your reading status failed: ${detail}. Open the record to update your reading status.`
           : detail;
       return {
         ok: false,
@@ -661,7 +669,9 @@ export async function executeWriteRequests(plan, { result, candidateIndex, callA
     copySaved,
     targetWorkId,
     result: latestResult,
-    toast: plan?.toast ?? '',
+    toast: plan?.requests?.some((req) => req.body?.status_if_unset) && (latestResult?.work?.user_book?.status ?? latestResult?.work?.user_status) === 'tbr'
+      ? `${plan.toast} and added to TBR`
+      : plan?.toast ?? '',
     error: ''
   };
 }

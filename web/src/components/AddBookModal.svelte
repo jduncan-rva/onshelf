@@ -2,7 +2,7 @@
   import { api } from '../lib/api';
   import BookCover from './BookCover.svelte';
   import { trapTabKey, restoreFocus } from '../lib/dialog.mjs';
-  import { buildCreateWorkPayload, defaultOwnedForStatus, defaultStatusForOwnership } from '../lib/book_workflows.mjs';
+  import { buildCreateWorkPayload, defaultOwnedForStatus } from '../lib/book_workflows.mjs';
   import { tick, untrack } from 'svelte';
   import { confirmer, feedback } from '../lib/feedback.mjs';
   import type { CandidateBook, WorkDetail } from '../lib/types';
@@ -31,7 +31,6 @@
   let candidates = $state<CandidateBook[]>([]);
   let selected = $state<CandidateBook | null>(null);
   let ownedTouched = $state(false);
-  let statusTouched = $state(false);
   let dialog = $state<HTMLElement | null>(null);
   let trigger: HTMLElement | null = null;
   let lookupVersion = 0;
@@ -48,7 +47,7 @@
   function reset() {
     lookupVersion++; looking = false;
     title = ''; authors = ''; isbn = ''; format = 'hardcover'; seriesName = ''; seriesPos = '';
-    status = 'tbr'; ownedTouched = false; statusTouched = false; owned = defaultOwnedForStatus(status, false, false); pageCount = ''; error = ''; candidates = []; selected = null;
+    status = 'tbr'; ownedTouched = false; owned = defaultOwnedForStatus(status, false, false); pageCount = ''; error = ''; candidates = []; selected = null;
   }
   function close() { if (!busy) onClose(); }
   function selectCandidate(c: CandidateBook) {
@@ -202,7 +201,7 @@
           </div>
           <div>
             <label for="add-status" class="field-label">Status</label>
-            <select id="add-status" bind:value={status} onchange={(e) => { statusTouched = true; owned = defaultOwnedForStatus(e.currentTarget.value, owned, ownedTouched); }} class="input-field mt-1.5 w-full">
+            <select id="add-status" bind:value={status} onchange={(e) => { owned = defaultOwnedForStatus(e.currentTarget.value, owned, ownedTouched); }} class="input-field mt-1.5 w-full">
               <option value="tbr">TBR</option>
               <option value="reading">Reading</option>
               <option value="read">Read</option>
@@ -221,7 +220,6 @@
             <input type="checkbox" checked={owned} onchange={(e) => {
               owned = e.currentTarget.checked;
               ownedTouched = true;
-              if (!statusTouched) status = defaultStatusForOwnership(owned);
             }} class="h-4 w-4 accent-[var(--pine)]" />
             We own a copy ({format})
           </label>
