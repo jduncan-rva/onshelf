@@ -1192,3 +1192,53 @@ func TestServiceSyncSnapshotPostProgressContextDone(t *testing.T) {
 		})
 	}
 }
+
+func TestCombineSyncErrorsDeadlineAndCancellation(t *testing.T) {
+	t.Parallel()
+	const sqlProg = "SQLITE_PROGRESS_SECRET"
+	progErr := errors.New("upsert audiobook run: " + sqlProg)
+	invErr := sql.ErrTxDone
+
+	// Expired syncCtx with non-context DB phase errors must classify as timeout *UpstreamError (HTTP 502)
+	// while preserving both redacted phase messages.
+	deadlineCtx, cancelDeadline := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelDeadline()
+
+	err := classifySyncErr(deadlineCtx, combineSyncErrors(deadlineCtx, progErr, invErr))
+	var upErr *UpstreamError
+	if !errors.As(err, &upErr) {
+		t.Fatalf("expected *UpstreamError for deadline-expired combined DB errors, got %T %v", err, err)
+	}
+	for _, want := range []string{"progress sync failed", "inventory sync failed", "timed out"} {
+		if !strings.Contains(upErr.Message, want) {
+			t.Fatalf("combined timeout message %q missing %q", upErr.Message, want)
+		}
+	}
+	for _, secret := range []string{sqlProg, sql.ErrTxDone.Error()} {
+		if strings.Contains(upErr.Message, secret) {
+			t.Fatalf("combined timeout message leaked %q: %q", secret, upErr.Message)
+		}
+	}
+
+	// A combined local *SafeError created before expiry is also promoted if syncCtx expires before classifySyncErr.
+	preExpiry := combineSyncErrors(context.Background(), progErr, invErr)
+	var safeErr *SafeError
+	if !errors.As(preExpiry, &safeErr) || errors.As(preExpiry, &upErr) {
+		t.Fatalf("expected *SafeError before deadline expiry, got %T %v", preExpiry, preExpiry)
+	}
+	promoted := classifySyncErr(deadlineCtx, preExpiry)
+	if !errors.As(promoted, &upErr) || !strings.Contains(upErr.Message, "progress sync failed") ||
+		!strings.Contains(upErr.Message, "inventory sync failed") || !strings.Contains(upErr.Message, "timed out") {
+		t.Fatalf("expected promoted timeout *UpstreamError, got %T %v", promoted, promoted)
+	}
+
+	// Cancellation still takes precedence over both combined DB errors and deadline promotion.
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := combineSyncErrors(cancelCtx, progErr, invErr); !errors.Is(got, context.Canceled) {
+		t.Fatalf("combineSyncErrors(canceled) = %v, want context.Canceled", got)
+	}
+	if got := classifySyncErr(cancelCtx, preExpiry); !errors.Is(got, context.Canceled) {
+		t.Fatalf("classifySyncErr(canceled) = %v, want context.Canceled", got)
+	}
+}

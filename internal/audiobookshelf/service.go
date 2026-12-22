@@ -442,11 +442,27 @@ func combineSyncErrors(syncCtx context.Context, progressErr, inventoryErr error)
 	}
 	msg := formatPhaseSyncError("progress sync", progressErr) + "; " + formatPhaseSyncError("inventory sync", inventoryErr)
 	var upErr *UpstreamError
+	var base error = &SafeError{Message: msg}
 	if errors.As(progressErr, &upErr) || errors.As(inventoryErr, &upErr) ||
 		errors.Is(progressErr, context.DeadlineExceeded) || errors.Is(inventoryErr, context.DeadlineExceeded) {
-		return &combinedSyncError{err: &UpstreamError{Message: msg}}
+		base = &UpstreamError{Message: msg}
 	}
-	return &combinedSyncError{err: &SafeError{Message: msg}}
+	return promoteCombinedTimeout(syncCtx, &combinedSyncError{err: base})
+}
+
+func promoteCombinedTimeout(syncCtx context.Context, combined *combinedSyncError) error {
+	if !errors.Is(syncCtx.Err(), context.DeadlineExceeded) {
+		return combined
+	}
+	msg := combined.Error()
+	var upErr *UpstreamError
+	if errors.As(combined, &upErr) && strings.Contains(msg, "timed out") {
+		return combined
+	}
+	if !strings.Contains(msg, "timed out") {
+		msg += "; audiobookshelf sync timed out"
+	}
+	return &combinedSyncError{err: &UpstreamError{Message: msg}}
 }
 
 func (s *Service) syncProgress(syncCtx context.Context, userID, canonicalURL, token string) (bool, error) {
@@ -582,7 +598,7 @@ func classifySyncErr(syncCtx context.Context, err error) error {
 	}
 	var combined *combinedSyncError
 	if errors.As(err, &combined) {
-		return err
+		return promoteCombinedTimeout(syncCtx, combined)
 	}
 	if errors.Is(syncCtx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
 		return &UpstreamError{Message: "audiobookshelf sync timed out"}
