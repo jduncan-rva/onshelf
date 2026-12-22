@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -352,5 +354,152 @@ func TestSSOProviderDiscoveryRecoveryCachesOnlySuccess(t *testing.T) {
 	}
 	if got := discoveryHits.Load(); got != 3 {
 		t.Fatalf("discovery hits after cached success = %d, want 3", got)
+	}
+}
+
+type countingReadCloser struct {
+	io.ReadCloser
+	read atomic.Int64
+}
+
+func (c *countingReadCloser) Read(p []byte) (int, error) {
+	n, err := c.ReadCloser.Read(p)
+	c.read.Add(int64(n))
+	return n, err
+}
+
+type countingRoundTripper struct {
+	base http.RoundTripper
+	path string
+
+	mu    sync.Mutex
+	reads []*countingReadCloser
+}
+
+func (c *countingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := c.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	if req.URL.Path == c.path {
+		body := &countingReadCloser{ReadCloser: resp.Body}
+		c.mu.Lock()
+		c.reads = append(c.reads, body)
+		c.mu.Unlock()
+		resp.Body = body
+	}
+	return resp, nil
+}
+
+func (c *countingRoundTripper) byteCounts() []int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]int64, len(c.reads))
+	for i, r := range c.reads {
+		out[i] = r.read.Load()
+	}
+	return out
+}
+
+func TestSSOProviderEnforcesResponseSizeLimit(t *testing.T) {
+	t.Parallel()
+	padding := strings.Repeat("a", ssoMaxResponseSize)
+	cases := []struct {
+		name      string
+		discovery bool
+		path      string
+	}{
+		{name: "discovery", discovery: true, path: "/.well-known/openid-configuration"},
+		{name: "token", discovery: false, path: "/token"},
+		{name: "userinfo", discovery: false, path: "/userinfo"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var userInfoHits atomic.Int32
+			idp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				issuer := "https://" + r.Host
+				switch r.URL.Path {
+				case "/.well-known/openid-configuration":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"issuer":                 issuer,
+						"authorization_endpoint": issuer + "/authorize",
+						"token_endpoint":         issuer + "/token",
+						"userinfo_endpoint":      issuer + "/userinfo",
+						"jwks_uri":               issuer + "/jwks",
+						"padding":                padding,
+					})
+				case "/token":
+					resp := map[string]any{
+						"access_token": "mock-access-token",
+						"token_type":   "Bearer",
+						"expires_in":   300,
+					}
+					if tc.path == "/token" {
+						resp["padding"] = padding
+					}
+					_ = json.NewEncoder(w).Encode(resp)
+				case "/userinfo":
+					userInfoHits.Add(1)
+					resp := map[string]any{
+						"sub":            "sub-1",
+						"email":          "reader@example.test",
+						"email_verified": true,
+						"name":           "Reader One",
+					}
+					if tc.path == "/userinfo" {
+						resp["padding"] = padding
+					}
+					_ = json.NewEncoder(w).Encode(resp)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(idp.Close)
+
+			transport := &countingRoundTripper{
+				base: idp.Client().Transport,
+				path: tc.path,
+			}
+
+			var cfg SSOConfig
+			if tc.discovery {
+				cfg = validDiscoveryConfig()
+				cfg.IssuerURL = idp.URL
+			} else {
+				cfg = validExplicitConfig()
+				cfg.AuthURL = idp.URL + "/authorize"
+				cfg.TokenURL = idp.URL + "/token"
+				cfg.UserInfoURL = idp.URL + "/userinfo"
+			}
+			cfg.Transport = transport
+
+			p, err := NewSSOProvider(cfg)
+			if err != nil {
+				t.Fatalf("new provider: %v", err)
+			}
+
+			got, err := p.Exchange(context.Background(), "code", "verifier", "nonce")
+			if !errors.Is(err, ErrSSOUpstream) {
+				t.Fatalf("Exchange() err = %v, want ErrSSOUpstream", err)
+			}
+			if got != (SSOIdentity{}) {
+				t.Fatalf("Exchange() identity = %+v, want zero SSOIdentity", got)
+			}
+			counts := transport.byteCounts()
+			if len(counts) == 0 {
+				t.Fatalf("expected at least one response from %s", tc.path)
+			}
+			for i, read := range counts {
+				if read == 0 || read > ssoMaxResponseSize {
+					t.Fatalf("response %d bytes read from %s = %d, want 1..%d", i, tc.path, read, ssoMaxResponseSize)
+				}
+			}
+			if tc.path != "/userinfo" && userInfoHits.Load() != 0 {
+				t.Fatalf("userinfo endpoint hit %d times, want 0", userInfoHits.Load())
+			}
+		})
 	}
 }
