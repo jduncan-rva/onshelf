@@ -44,7 +44,13 @@ export function canReorderUpNext({
   authorId = '',
   genre = '',
   tag = '',
-  seriesId = ''
+  seriesId = '',
+  mood = '',
+  pace = '',
+  worked = '',
+  dragged = '',
+  dnf_reason = '',
+  keep = ''
 } = {}) {
   const normalizedOwnership = String(ownership ?? '').trim().toLowerCase() || 'all';
   const normalizedReadingState = String(reading_state ?? '').trim().toLowerCase() || 'all';
@@ -57,6 +63,12 @@ export function canReorderUpNext({
     !String(authorId ?? '').trim() &&
     !String(seriesId ?? '').trim() &&
     !String(genre ?? '').trim() &&
-    !String(tag ?? '').trim()
+    !String(tag ?? '').trim() &&
+    !String(mood ?? '').trim() &&
+    !String(pace ?? '').trim() &&
+    !String(worked ?? '').trim() &&
+    !String(dragged ?? '').trim() &&
+    !String(dnf_reason ?? '').trim() &&
+    !String(keep ?? '').trim()
   );
 }

@@ -7,6 +7,7 @@
   import BookCover from './BookCover.svelte';
   import GoalsPanel from './GoalsPanel.svelte';
   import StatsBarChart from './StatsBarChart.svelte';
+  import StatsImpressionBreakdowns from './StatsImpressionBreakdowns.svelte';
 
   type ShelfRoute = ReturnType<typeof import('../lib/stats.mjs').shelfAxesRoute>;
 
@@ -247,6 +248,8 @@
         </div>
       </div>
     </section>
+
+    <StatsImpressionBreakdowns {stats} {onOpenShelf} />
 
     <!-- Monthly chart -->
     <section class="border-t pt-6" style="border-color: var(--border);">

@@ -198,12 +198,12 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
     return failure;
   }
 
-  // Rating and status PUTs run in a per-work FIFO so they land in click order and an
+  // Personal user-state PUTs run in a per-work FIFO so they land in click order and an
   // explicit Read is never coalesced away. Each counts as pending from the moment it is
   // queued, so no refresh can restore an older value over a newer optimistic choice.
   const queues = new Map();
   const queuedKinds = new Map();
-  function enqueueUserState(id, kind, body, success, onSuccess = () => {}) {
+  function enqueueUserState(id, kind, body, success, onSuccess = () => {}, inline = true) {
     const kindKey = `${id}:${kind}`;
     sync.startMutation(id);
     queuedKinds.set(kindKey, (queuedKinds.get(kindKey) ?? 0) + 1);
@@ -218,19 +218,21 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
       const laterSameKind = queuedKinds.get(kindKey) - 1;
       if (laterSameKind > 0) queuedKinds.set(kindKey, laterSameKind);
       else queuedKinds.delete(kindKey);
-      if (err) report(id, err);
-      else {
+      if (err && inline) report(id, err);
+      else if (!err) {
         onSuccess();
         if (!laterSameKind) notify.success(success);
       }
+      return err;
     };
     // Send at once when idle; otherwise wait behind this work's earlier saves.
     const prev = queues.get(id);
     const run = prev ? prev.then(send) : send();
     queues.set(id, run);
-    return run.then(() => {
+    return run.then(async (err) => {
       if (queues.get(id) === run) queues.delete(id);
-      return settle(id);
+      await settle(id);
+      return err;
     });
   }
 
@@ -262,6 +264,11 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
       if (!id || (status === state.status && status !== 'read')) return;
       set({ status, error: '' });
       return enqueueUserState(id, 'status', buildStatusPayload(status), `Marked ${statusLabel(status)}`);
+    },
+    saveImpression(impression) {
+      const id = state.detail?.id;
+      if (!id) return Promise.resolve(new Error('Book is not loaded'));
+      return enqueueUserState(id, 'impression', { impression }, 'Saved impression', () => {}, false);
     },
     saveReflectionPrompt(status, rating, reflection) {
       const id = state.detail?.id;

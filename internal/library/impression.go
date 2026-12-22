@@ -27,6 +27,10 @@ type ImpressionOverflow struct {
 var canonicalMoods = strings.Fields("adventurous emotional dark funny hopeful informative inspiring lighthearted mysterious reflective relaxing sad tense challenging")
 var canonicalFacets = strings.Fields("writing characters plot pacing atmosphere ending ideas narration")
 
+var canonicalPaces = strings.Fields("slow medium fast")
+var canonicalDNFReasons = strings.Fields("wrong_time pacing writing characters narration lost_interest content")
+var canonicalKeeps = strings.Fields("reread one_and_done unhaul")
+
 func validateChoices(name string, values, allowed []string) error {
 	if len(values) > 3 {
 		return fmt.Errorf("%w: impression %s allows at most 3 values", ErrInvalidInput, name)
@@ -65,13 +69,13 @@ func ValidateImpression(i *Impression, status string) error {
 }
 
 func validateImpressionDisposition(i *Impression, status string) error {
-	if i.Pace != nil && !slices.Contains([]string{"slow", "medium", "fast"}, *i.Pace) {
+	if i.Pace != nil && !slices.Contains(canonicalPaces, *i.Pace) {
 		return fmt.Errorf("%w: invalid impression pace", ErrInvalidInput)
 	}
-	if i.DNFReason != nil && (status != "dnf" || !slices.Contains(strings.Fields("wrong_time pacing writing characters narration lost_interest content"), *i.DNFReason)) {
+	if i.DNFReason != nil && (status != "dnf" || !slices.Contains(canonicalDNFReasons, *i.DNFReason)) {
 		return fmt.Errorf("%w: invalid impression dnf_reason for status %s", ErrInvalidInput, status)
 	}
-	if i.Keep != nil && (!slices.Contains([]string{"reread", "one_and_done", "unhaul"}, *i.Keep) || status == "dnf" && *i.Keep == "reread") {
+	if i.Keep != nil && (!slices.Contains(canonicalKeeps, *i.Keep) || status == "dnf" && *i.Keep == "reread") {
 		return fmt.Errorf("%w: invalid impression keep for status %s", ErrInvalidInput, status)
 	}
 	return nil
@@ -106,7 +110,7 @@ func LegacyImpression(moods []string, pace string) (*Impression, *ImpressionOver
 		}
 	}
 	pace = strings.TrimSpace(pace)
-	if v := strings.ToLower(pace); slices.Contains([]string{"slow", "medium", "fast"}, v) {
+	if v := strings.ToLower(pace); slices.Contains(canonicalPaces, v) {
 		i.Pace = &v
 	} else if pace != "" {
 		o.Pace = &pace

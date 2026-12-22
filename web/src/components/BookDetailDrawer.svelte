@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { extractionLabel } from '../lib/llm.mjs';
   import ExternalSearchLinks from './ExternalSearchLinks.svelte';
   import BookCover from './BookCover.svelte';
   import BuyBackAction from './BuyBackAction.svelte';
@@ -68,10 +69,20 @@
     prompt = null;
   }
   async function saveImpression(impression: Impression): Promise<string> {
-    if (!detail) return 'Book is not loaded';
-    const id = detail.id;
-    const err = await session.mutate(id, () => api(`/api/v1/works/${id}/user-state`, { method: 'PUT', body: JSON.stringify({ impression }) }), 'Saved impression', { report: false });
+    const err = await session.saveImpression(impression);
     return err ? (err instanceof Error ? err.message : 'Could not save impression') : '';
+  }
+
+  let extractBusy = $state(false);
+  let extractError = $state('');
+  async function extractImpression() {
+    if (!detail) return;
+    extractBusy = true; extractError = '';
+    const id = detail.id;
+    try {
+      const err = await session.mutate(id, () => api(`/api/v1/works/${id}/impression/extract`, { method: 'POST' }), 'Impression extraction queued', { report: false });
+      if (err) extractError = err instanceof Error ? err.message : 'Could not queue extraction';
+    } finally { extractBusy = false; }
   }
 
   // Add copy form
@@ -517,6 +528,13 @@
             {#key prompt}<ReflectionPrompt status={prompt} rating={s.rating} reflection={s.draft.reflection} onsave={finishPrompt} onskip={() => { prompt = null; }} />{/key}
           {/if}
           <ImpressionEditor userBook={detail.user_book} status={s.status} onsave={saveImpression} />
+          <div class="mt-3 space-y-2 text-sm">
+            <p>Extraction: {extractionLabel(detail.user_book.impression_extraction)}</p>
+            {#if detail.user_book.impression_extraction?.error}<p role="alert" style="color: var(--danger);">{detail.user_book.impression_extraction.error}</p>{/if}
+            {#if extractError}<div role="alert" class="alert alert-error">{extractError}</div>{/if}
+            <button type="button" class="btn-secondary" disabled={extractBusy || !detail.user_book.reflection?.trim()} onclick={extractImpression}>{extractBusy ? 'Queueing…' : 'Re-extract impression'}</button>
+            <p class="text-xs" style="color: var(--ink-muted);">Re-extracting unlocks the impression and may replace it.</p>
+          </div>
 
           {#if !showDetails && hasDetails}
             <dl class="mt-3 space-y-2 text-sm">

@@ -3,7 +3,8 @@
  * Shared by ShelfView.svelte and node:test unit tests.
  */
 import { runLatest } from './stats.mjs';
-import { DEFAULT_SHELF_FILTERS, isWishlistFilters, normalizeShelfFilters } from './route.mjs';
+import { label as impressionValueLabel } from './impression.mjs';
+import { DEFAULT_SHELF_FILTERS, SHELF_IMPRESSION_FILTER_KEYS, isWishlistFilters, normalizeShelfFilters } from './route.mjs';
 
 export const SHELF_PAGE_SIZE = 60;
 export const MAX_SHELF_PAGE_SIZE = 500;
@@ -13,6 +14,62 @@ function clampPageLimit(limit) {
   const n = Math.floor(Number(limit));
   if (!Number.isFinite(n) || n <= 0) return SHELF_PAGE_SIZE;
   return Math.min(MAX_SHELF_PAGE_SIZE, n);
+}
+
+export const IMPRESSION_FILTER_FIELDS = Object.freeze([
+  Object.freeze({ key: 'mood', label: 'Mood', allText: 'All moods', emptyText: 'No moods recorded yet' }),
+  Object.freeze({ key: 'pace', label: 'Pace', allText: 'All paces', emptyText: 'No pace recorded yet' }),
+  Object.freeze({ key: 'worked', label: 'Worked', allText: 'All worked facets', emptyText: 'No worked facets recorded yet' }),
+  Object.freeze({ key: 'dragged', label: 'Dragged', allText: 'All dragged facets', emptyText: 'No dragged facets recorded yet' }),
+  Object.freeze({ key: 'dnf_reason', label: 'DNF reason', allText: 'All DNF reasons', emptyText: 'No DNF reasons recorded yet' }),
+  Object.freeze({ key: 'keep', label: 'Keep', allText: 'All keep verdicts', emptyText: 'No keep verdicts recorded yet' })
+]);
+
+function pickImpressionFilters(source) {
+  const out = {};
+  for (const key of SHELF_IMPRESSION_FILTER_KEYS) {
+    out[key] = source?.[key] ?? '';
+  }
+  return out;
+}
+
+/** Format a canonical impression enum value for human-readable UI labels and chips. */
+export function formatImpressionLabel(value) {
+  const text = impressionValueLabel(String(value ?? '').trim());
+  if (!text) return '';
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** Empty facet buckets matching GET /api/v1/impression-facets. */
+export function emptyImpressionFacets() {
+  const out = {};
+  for (const key of SHELF_IMPRESSION_FILTER_KEYS) {
+    out[key] = [];
+  }
+  return out;
+}
+
+function parseLabelCounts(list, errorMessage) {
+  if (!Array.isArray(list)) {
+    throw new Error(errorMessage);
+  }
+  return list.map((item) => {
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      typeof item.label !== 'string' ||
+      !item.label.trim() ||
+      typeof item.count !== 'number' ||
+      !Number.isFinite(item.count) ||
+      item.count < 0
+    ) {
+      throw new Error(errorMessage);
+    }
+    return {
+      label: item.label.trim(),
+      count: Math.floor(item.count)
+    };
+  });
 }
 
 /**
@@ -31,6 +88,7 @@ export function applyShelfFilterPatch(current, patch = {}) {
     author: current?.author ?? '',
     tag: current?.tag ?? '',
     series: current?.series ?? '',
+    ...pickImpressionFilters(current),
     ...patch
   };
   if ('ownership' in patch && patch.ownership !== 'owned' && !('format' in patch)) {
@@ -59,10 +117,32 @@ export function buildWorksUrl({
   authorId = '',
   seriesId = '',
   tag = '',
+  mood = '',
+  pace = '',
+  worked = '',
+  dragged = '',
+  dnf_reason = '',
+  keep = '',
   limit = SHELF_PAGE_SIZE,
   offset = 0
 } = {}) {
-  const f = normalizeShelfFilters({ q, ownership, reading_state, format, sort, genre, author: authorId, series: seriesId, tag });
+  const f = normalizeShelfFilters({
+    q,
+    ownership,
+    reading_state,
+    format,
+    sort,
+    genre,
+    author: authorId,
+    series: seriesId,
+    tag,
+    mood,
+    pace,
+    worked,
+    dragged,
+    dnf_reason,
+    keep
+  });
   const p = new URLSearchParams();
 
   if (f.q) p.set('q', f.q);
@@ -73,6 +153,9 @@ export function buildWorksUrl({
   if (f.series) p.set('series_id', f.series);
   if (f.genre) p.set('genre', f.genre);
   if (f.tag) p.set('tag', f.tag);
+  for (const key of SHELF_IMPRESSION_FILTER_KEYS) {
+    if (f[key]) p.set(key, f[key]);
+  }
   if (f.reading_state === 'up_next') p.set('sort', 'up_next');
   else if (f.sort) p.set('sort', f.sort);
 
@@ -147,26 +230,163 @@ export function normalizeTagKey(tag) {
  * Fails loudly on malformed payloads so failures are never shown as "no tags".
  */
 export function parseTagsResponse(payload) {
-  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.tags)) {
+  if (!payload || typeof payload !== 'object') {
     throw new Error('Received an invalid tags response');
   }
-  return payload.tags.map((item) => {
-    if (
-      !item ||
-      typeof item !== 'object' ||
-      typeof item.label !== 'string' ||
-      !item.label.trim() ||
-      typeof item.count !== 'number' ||
-      !Number.isFinite(item.count) ||
-      item.count < 0
-    ) {
-      throw new Error('Received an invalid tags response');
-    }
+  return parseLabelCounts(payload.tags, 'Received an invalid tags response');
+}
+
+/**
+ * Validate and normalize a GET /api/v1/impression-facets response.
+ * Fails loudly on malformed payloads so failures are never shown as empty facets.
+ */
+export function parseImpressionFacetsResponse(payload) {
+  const errorMessage = 'Received an invalid impression facets response';
+  if (!payload || typeof payload !== 'object') {
+    throw new Error(errorMessage);
+  }
+  const out = {};
+  for (const key of SHELF_IMPRESSION_FILTER_KEYS) {
+    out[key] = parseLabelCounts(payload[key], errorMessage);
+  }
+  return out;
+}
+
+/**
+ * Derive honest state, options, selected value, and status copy for one impression filter selector.
+ * Fetched facets from GET /api/v1/impression-facets are the sole source of selectable options.
+ */
+export function buildImpressionSelectorState(
+  field,
+  { facets = null, activeValue = '', loading = false, loaded = false, error = '' } = {}
+) {
+  const trimmedActive = String(activeValue ?? '').trim().toLowerCase();
+  const errorMessage = typeof error === 'string' ? error.trim() : '';
+  const items = Array.isArray(facets?.[field.key]) ? facets[field.key] : [];
+
+  let status = 'loading';
+  if (loading) status = 'loading';
+  else if (errorMessage) status = 'error';
+  else if (!loaded) status = 'loading';
+  else if (items.length === 0) status = 'empty';
+  else status = 'ready';
+
+  const safeItems = status === 'ready' ? items : [];
+  const options = safeItems.map((item) => {
+    const formatted = formatImpressionLabel(item.label);
     return {
-      label: item.label.trim(),
-      count: Math.floor(item.count)
+      value: item.label,
+      label: formatted,
+      count: item.count,
+      text: `${formatted} (${item.count})`
     };
   });
+
+  const matched =
+    status === 'ready' && trimmedActive
+      ? options.find((opt) => opt.value === trimmedActive) ?? null
+      : null;
+
+  const activeUnavailable = Boolean(trimmedActive) && (status === 'empty' || (status === 'ready' && !matched));
+  const formattedActive = formatImpressionLabel(trimmedActive);
+
+  let unavailableOption = null;
+  if (trimmedActive && !matched) {
+    if (status === 'loading') {
+      unavailableOption = { value: trimmedActive, text: `${formattedActive} (loading…)`, reason: 'loading' };
+    } else if (status === 'error') {
+      unavailableOption = { value: trimmedActive, text: `${formattedActive} (unverified)`, reason: 'error' };
+    } else {
+      unavailableOption = { value: trimmedActive, text: `${formattedActive} (unavailable)`, reason: 'unavailable' };
+    }
+  }
+
+  let statusMessage = '';
+  if (status === 'loading') statusMessage = 'Loading…';
+  else if (status === 'error') statusMessage = 'Could not load';
+  else if (status === 'empty') statusMessage = field.emptyText;
+  else if (activeUnavailable) statusMessage = 'Selected value unavailable';
+
+  return {
+    key: field.key,
+    label: field.label,
+    selectId: `shelf-${field.key}`,
+    status,
+    clearOption: { value: '', text: field.allText },
+    options,
+    selectValue: matched ? matched.value : trimmedActive,
+    activeValue: trimmedActive,
+    matched,
+    activeUnavailable,
+    unavailableOption,
+    activeChipLabel: matched ? matched.label : formattedActive,
+    statusMessage,
+    error: status === 'error' ? errorMessage : ''
+  };
+}
+
+/**
+ * Derive selector view models and aggregate status for all 6 impression filter dimensions.
+ */
+export function buildImpressionSelectorsState({
+  facets = null,
+  filters = {},
+  loading = false,
+  loaded = false,
+  error = ''
+} = {}) {
+  const selectors = IMPRESSION_FILTER_FIELDS.map((field) =>
+    buildImpressionSelectorState(field, {
+      facets,
+      activeValue: filters?.[field.key] ?? '',
+      loading,
+      loaded,
+      error
+    })
+  );
+  const unavailable = {};
+  for (const s of selectors) {
+    unavailable[s.key] = s.activeUnavailable;
+  }
+  const errorMessage = typeof error === 'string' ? error.trim() : '';
+  const hasAny = selectors.some((s) => s.options.length > 0);
+  let status = 'loading';
+  if (loading) status = 'loading';
+  else if (errorMessage) status = 'error';
+  else if (!loaded) status = 'loading';
+  else if (!hasAny) status = 'empty';
+  else status = 'ready';
+
+  return {
+    status,
+    hasAny,
+    selectors,
+    unavailable,
+    error: status === 'error' ? errorMessage : ''
+  };
+}
+
+/**
+ * Fetch the signed-in user's impression facets via `runLatest`.
+ * Clears prior facet options on start and on error so stale or cross-session options cannot linger.
+ */
+export function loadImpressionFacets(latest, fetchFacets, onState) {
+  return runLatest(
+    latest,
+    async (signal) => parseImpressionFacetsResponse(await fetchFacets(signal)),
+    {
+      onStart: () => {
+        onState({ facets: emptyImpressionFacets(), loading: true, loaded: false, error: '' });
+      },
+      onSuccess: (facets) => {
+        onState({ facets, loading: false, loaded: true, error: '' });
+      },
+      onError: (err) => {
+        const message = err instanceof Error && err.message ? err.message : 'Unexpected error';
+        onState({ facets: emptyImpressionFacets(), loading: false, loaded: false, error: message });
+      }
+    }
+  );
 }
 
 /**
@@ -261,8 +481,38 @@ export function loadPersonalTags(latest, fetchTags, onState) {
   );
 }
 
-export function hasActiveShelfFilters({ q = '', ownership = 'all', reading_state = 'all', format = 'all', genre = '', author = '', tag = '', series = '' } = {}) {
-  const f = normalizeShelfFilters({ q, ownership, reading_state, format, genre, author, tag, series });
+export function hasActiveShelfFilters({
+  q = '',
+  ownership = 'all',
+  reading_state = 'all',
+  format = 'all',
+  genre = '',
+  author = '',
+  tag = '',
+  series = '',
+  mood = '',
+  pace = '',
+  worked = '',
+  dragged = '',
+  dnf_reason = '',
+  keep = ''
+} = {}) {
+  const f = normalizeShelfFilters({
+    q,
+    ownership,
+    reading_state,
+    format,
+    genre,
+    author,
+    tag,
+    series,
+    mood,
+    pace,
+    worked,
+    dragged,
+    dnf_reason,
+    keep
+  });
   return Boolean(
     f.q ||
     f.ownership !== 'all' ||
@@ -271,7 +521,8 @@ export function hasActiveShelfFilters({ q = '', ownership = 'all', reading_state
     f.genre ||
     f.author ||
     f.series ||
-    f.tag
+    f.tag ||
+    SHELF_IMPRESSION_FILTER_KEYS.some((key) => f[key])
   );
 }
 
@@ -288,9 +539,31 @@ export function snapshotShelfFilters({
   genre = '',
   authorId = '',
   seriesId = '',
-  tag = ''
+  tag = '',
+  mood = '',
+  pace = '',
+  worked = '',
+  dragged = '',
+  dnf_reason = '',
+  keep = ''
 } = {}) {
-  const f = normalizeShelfFilters({ q, ownership, reading_state, format, sort, genre, author: authorId, series: seriesId, tag });
+  const f = normalizeShelfFilters({
+    q,
+    ownership,
+    reading_state,
+    format,
+    sort,
+    genre,
+    author: authorId,
+    series: seriesId,
+    tag,
+    mood,
+    pace,
+    worked,
+    dragged,
+    dnf_reason,
+    keep
+  });
   return Object.freeze({
     q: f.q,
     ownership: f.ownership,
@@ -300,7 +573,8 @@ export function snapshotShelfFilters({
     genre: f.genre,
     authorId: f.author,
     seriesId: f.series,
-    tag: f.tag
+    tag: f.tag,
+    ...pickImpressionFilters(f)
   });
 }
 
@@ -442,7 +716,14 @@ export function buildShelfFilterState({
   seriesLabel = '',
   tag = '',
   tagLabel = '',
-  tagUnavailable = false
+  tagUnavailable = false,
+  mood = '',
+  pace = '',
+  worked = '',
+  dragged = '',
+  dnf_reason = '',
+  keep = '',
+  impressionUnavailable = {}
 } = {}) {
   const f = normalizeShelfFilters({
     q,
@@ -453,7 +734,13 @@ export function buildShelfFilterState({
     genre,
     author: authorId,
     series: seriesId,
-    tag
+    tag,
+    mood,
+    pace,
+    worked,
+    dragged,
+    dnf_reason,
+    keep
   });
   const safeSort = f.reading_state === 'up_next' ? '' : f.sort;
 
@@ -537,6 +824,26 @@ export function buildShelfFilterState({
       unavailable: isUnavailable
     });
   }
+  let impressionActiveCount = 0;
+  for (const field of IMPRESSION_FILTER_FIELDS) {
+    if (!f[field.key]) continue;
+    impressionActiveCount += 1;
+    const value = formatImpressionLabel(f[field.key]);
+    const isUnavailable = Boolean(impressionUnavailable?.[field.key]);
+    const lowerLabel = field.label.toLowerCase();
+    chips.push({
+      key: field.key,
+      label: field.label,
+      value,
+      ariaLabel: isUnavailable
+        ? `Clear unavailable ${lowerLabel} filter ${value}`
+        : `Clear ${lowerLabel} filter ${value}`,
+      clearPatch: { [field.key]: '' },
+      mode: 'push',
+      serif: false,
+      unavailable: isUnavailable
+    });
+  }
   if (safeSort) {
     const value = SORT_LABELS[safeSort] ?? safeSort;
     chips.push({
@@ -555,6 +862,7 @@ export function buildShelfFilterState({
     (f.format !== 'all' ? 1 : 0) +
     (f.genre ? 1 : 0) +
     (f.tag ? 1 : 0) +
+    impressionActiveCount +
     (safeSort ? 1 : 0);
 
   const axisActiveCount =
@@ -595,6 +903,9 @@ export function describeShelfFilters(snapshot, { authorName = '', seriesName = '
   if (s.seriesId) parts.push(`Series: ${seriesName || s.seriesId}`);
   if (s.genre) parts.push(`Genre: ${s.genre}`);
   if (s.tag) parts.push(`Tag: ${s.tag}`);
+  for (const field of IMPRESSION_FILTER_FIELDS) {
+    if (s[field.key]) parts.push(`${field.label}: ${formatImpressionLabel(s[field.key])}`);
+  }
   if (s.sort && s.reading_state !== 'up_next') {
     parts.push(`Sort: ${SORT_LABELS[s.sort] ?? s.sort}`);
   }

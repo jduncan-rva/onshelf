@@ -18,10 +18,9 @@ const statsListening = `CASE WHEN r.format = 'audiobook' THEN MAX(0, COALESCE(r.
  (SELECT e.duration_seconds FROM editions e WHERE e.work_id = r.work_id AND e.format = 'audiobook' AND e.duration_seconds > 0 ORDER BY e.id LIMIT 1), 0)) ELSE 0 END`
 
 func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse, error) {
-	if strings.TrimSpace(year) == "" {
-		year = s.now().Format("2006")
-	} else if !validGoalYear(year) {
-		return nil, fmt.Errorf("%w: year must be four digits", ErrInvalidInput)
+	year, err := s.statsYear(year)
+	if err != nil {
+		return nil, err
 	}
 	resp := &StatsResponse{Year: year, BooksByMonth: make([]MonthBucket, 12), BooksByYear: []YearBucket{}, FormatBreakdown: []LabelCount{}, RatingDistribution: []LabelCount{}, LengthDistribution: emptyScoped(), GenreBreakdown: emptyScoped(), TagBreakdown: emptyScoped(), RatingByFormat: ScopedFormatRatings{Year: []FormatRating{}, AllTime: []FormatRating{}}, RecentRuns: []RecentRun{}}
 	for i := range resp.BooksByMonth {
@@ -47,12 +46,12 @@ func (s *Store) Stats(ctx context.Context, userID, year string) (*StatsResponse,
 		func() error { return s.statsRecent(ctx, userID, resp) },
 		func() (err error) { resp.AvailableYears, err = s.statsAvailableYears(ctx, userID, resp.Year); return },
 		func() error { return s.statsDNF(ctx, userID, resp) },
+		func() error { return s.statsImpressions(ctx, userID, year, &resp.ImpressionBreakdowns) },
 	} {
 		if err := load(); err != nil {
 			return nil, err
 		}
 	}
-	var err error
 	resp.Goal, err = s.readingGoal(ctx, userID, resp.Year)
 	if err != nil {
 		return nil, err

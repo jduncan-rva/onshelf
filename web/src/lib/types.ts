@@ -101,6 +101,14 @@ export interface Impression {
   keep: string | null;
 }
 
+export interface LlmSettings {
+  enabled: boolean;
+  base_url: string;
+  model_id: string;
+  suppress_reasoning: boolean;
+  api_key_set: boolean;
+}
+
 export interface UserBook {
   user_id: string;
   work_id: string;
@@ -109,6 +117,7 @@ export interface UserBook {
   reflection: string;
   impression: Impression | null;
   impression_locked: boolean;
+  impression_extraction: { status: string; error: string; updated_at: number } | null;
   impression_overflow: { moods: string[]; pace: string | null } | null;
   tags: string[];
   date_added: string;
@@ -243,6 +252,19 @@ export interface ScopedLabelCounts {
   all_time: LabelCount[];
 }
 
+export type ImpressionFilterKey = 'mood' | 'pace' | 'worked' | 'dragged' | 'dnf_reason' | 'keep';
+
+export interface ImpressionFilters {
+  mood: string;
+  pace: string;
+  worked: string;
+  dragged: string;
+  dnf_reason: string;
+  keep: string;
+}
+
+export type ImpressionFacetsResponse = Record<ImpressionFilterKey, LabelCount[]>;
+
 export interface FormatRating {
   label: string;
   average: number;
@@ -252,6 +274,17 @@ export interface FormatRating {
 export interface ScopedFormatRatings {
   year: FormatRating[];
   all_time: FormatRating[];
+}
+
+export interface ImpressionRating {
+  label: string;
+  count: number;
+  average_rating: number | null;
+}
+
+export interface ScopedImpressionRatings {
+  year: ImpressionRating[];
+  all_time: ImpressionRating[];
 }
 
 export interface StatsResponse {
@@ -276,6 +309,11 @@ export interface StatsResponse {
     total_authors: number;
     total_series: number;
   };
+  mood_breakdown: ScopedImpressionRatings;
+  pace_breakdown: ScopedImpressionRatings;
+  worked_breakdown: ScopedImpressionRatings;
+  dragged_breakdown: ScopedImpressionRatings;
+  dnf_reason_breakdown: ScopedLabelCounts & { current_works: { label: string; count: number }[] };
   dnf_summary: {
     year: number;
     all_time: number;

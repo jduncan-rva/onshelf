@@ -295,6 +295,9 @@ func listWorksWhere(userID string, f ListFilter, m searchMatch) (string, []any) 
 			WHERE lower(trim(g.value)) = lower(trim(?)))`)
 		args = append(args, genre)
 	}
+	clauses, impressionArgs := impressionFilterClauses(userID, f)
+	where = append(where, clauses...)
+	args = append(args, impressionArgs...)
 	return strings.Join(where, " AND "), args
 }
 
@@ -373,7 +376,7 @@ func normalizeListFilter(f ListFilter) (ListFilter, error) {
 	f.Ownership = ownership
 	f.ReadingState = readingState
 	f.Format = format
-	return f, nil
+	return f, validateImpressionFilters(f)
 }
 
 // axisFilterClauses returns independent ownership and caller-scoped reading-state predicates.
