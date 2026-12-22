@@ -294,3 +294,32 @@ test('monthly books/pages and rating counts scale against one common maximum in 
   assert.deepEqual(ratings.map((r) => r.label), ['0.5', '4', '5']);
   assert.deepEqual(ratings.map((r) => proportionalPct(r.count, max)), [0, 100, (1 / 3) * 100]);
 });
+
+test('impression rows preserve counts and format nullable average ratings', async () => {
+  const { impressionRatingRows } = await import('./stats.mjs');
+  assert.deepEqual(impressionRatingRows([
+    { label: 'lighthearted', count: 3, average_rating: 4 },
+    { label: 'dark', count: 2, average_rating: 3.25 },
+    { label: 'funny', count: 1, average_rating: null }
+  ]), [
+    { label: 'lighthearted', count: 3, average: '4.0' },
+    { label: 'dark', count: 2, average: '3.25' },
+    { label: 'funny', count: 1, average: 'No ratings' }
+  ]);
+  assert.deepEqual(impressionRatingRows([]), []);
+  assert.deepEqual(impressionRatingRows(undefined), []);
+});
+
+test('DNF reasons join historical runs to the independent current snapshot and link only to current works', async () => {
+  const { dnfReasonRows } = await import('./stats.mjs');
+  const rows = dnfReasonRows([{ label: 'wrong_time', count: 3 }, { label: 'pacing', count: 2 }], [{ label: 'wrong_time', count: 1 }, { label: 'content', count: 4 }]);
+  assert.deepEqual(rows.map(({ label, runs, works }) => [label, runs, works]), [['content', 0, 4], ['pacing', 2, 0], ['wrong time', 3, 1]]);
+  for (const row of rows) {
+    const url = new URL(row.href, 'https://onshelf.local');
+    assert.deepEqual(parseRoute(url), row.route);
+    assert.equal(url.searchParams.get('reading_state'), 'dnf');
+    assert.equal(url.searchParams.get('dnf_reason'), row.label.replaceAll(' ', '_'));
+  }
+  assert.deepEqual(dnfReasonRows([], []), []);
+  assert.deepEqual(dnfReasonRows(undefined, undefined), []);
+});
