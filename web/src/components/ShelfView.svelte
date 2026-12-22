@@ -13,14 +13,17 @@
     SEARCH_DEBOUNCE_MS,
     SHELF_PAGE_SIZE,
     applyShelfFilterPatch,
+    buildImpressionSelectorsState,
     buildShelfFilterState,
     buildTagSelectorState,
     buildWorksUrl,
     createDebouncer,
     defaultSortLabel,
+    emptyImpressionFacets,
     formatShelfCount,
     hasActiveShelfFilters,
     hasMoreWorks,
+    loadImpressionFacets,
     loadPersonalTags,
     mergeWorksPage,
     resolveAuthorName,
@@ -29,14 +32,22 @@
   } from '../lib/shelf.mjs';
   import { createLatestRequest, runLatest } from '../lib/stats.mjs';
   import { canReorderUpNext, formatUpNextBadge } from '../lib/upNext.mjs';
-  import type { AuthorListItem, GenreCount, LabelCount, UpNextResponse, WorkSummary } from '../lib/types';
+  import type {
+    AuthorListItem,
+    GenreCount,
+    ImpressionFacetsResponse,
+    ImpressionFilters,
+    LabelCount,
+    UpNextResponse,
+    WorkSummary
+  } from '../lib/types';
 
   type ShelfOwnership = 'all' | 'owned' | 'not_owned';
   type ShelfReadingState = 'all' | 'unread' | 'tbr' | 'up_next' | 'reading' | 'read' | 'dnf';
   type ShelfFormatFilter = 'all' | 'physical' | 'audiobook';
   type ShelfSort = '' | 'updated' | 'added' | 'title' | 'author' | 'rating' | 'finished';
 
-  interface ShelfFilters {
+  interface ShelfFilters extends ImpressionFilters {
     q: string;
     ownership: ShelfOwnership;
     reading_state: ShelfReadingState;
@@ -59,12 +70,39 @@
     tag: string;
     seriesId: string;
     seriesName: string;
+    mood: string;
+    pace: string;
+    worked: string;
+    dragged: string;
+    dnfReason: string;
+    keep: string;
     refreshTick: number;
     onFiltersChange: (next: ShelfFilters, mode?: 'push' | 'replace') => void;
     onSelectWork: (id: string) => void;
     onOpenAdd: () => void;
   }
-  let { q, ownership, readingState, format, sort, genre, authorId, tag, seriesId, seriesName, refreshTick, onFiltersChange, onSelectWork, onOpenAdd }: Props = $props();
+  let {
+    q,
+    ownership,
+    readingState,
+    format,
+    sort,
+    genre,
+    authorId,
+    tag,
+    seriesId,
+    seriesName,
+    mood,
+    pace,
+    worked,
+    dragged,
+    dnfReason,
+    keep,
+    refreshTick,
+    onFiltersChange,
+    onSelectWork,
+    onOpenAdd
+  }: Props = $props();
 
   let works = $state<WorkSummary[]>([]);
   let total = $state(0);
@@ -89,11 +127,18 @@
     loaded: false,
     error: ''
   });
+  let impressionState = $state<{ facets: ImpressionFacetsResponse; loading: boolean; loaded: boolean; error: string }>({
+    facets: emptyImpressionFacets() as ImpressionFacetsResponse,
+    loading: true,
+    loaded: false,
+    error: ''
+  });
 
   const worksLatest = createLatestRequest();
   const genresLatest = createLatestRequest();
   const authorsLatest = createLatestRequest();
   const tagsLatest = createLatestRequest();
+  const impressionFacetsLatest = createLatestRequest();
 
   let prevRouteKey = '';
 
@@ -104,14 +149,16 @@
   }, SEARCH_DEBOUNCE_MS);
 
   let isWishlist = $derived(isWishlistFilters({ ownership, reading_state: readingState }));
-  let queueMode = $derived(canReorderUpNext({ ownership, reading_state: readingState, format, query: q, authorId, genre, tag, seriesId }));
+  let impressionFilters = $derived({ mood, pace, worked, dragged, dnf_reason: dnfReason, keep });
+  let queueMode = $derived(canReorderUpNext({ ownership, reading_state: readingState, format, query: q, authorId, genre, tag, seriesId, ...impressionFilters }));
   let queueFiltered = $derived(readingState === 'up_next' && !queueMode);
-  let hasActiveFilters = $derived(hasActiveShelfFilters({ q, ownership, reading_state: readingState, format, genre, author: authorId, tag, series: seriesId }));
+  let hasActiveFilters = $derived(hasActiveShelfFilters({ q, ownership, reading_state: readingState, format, genre, author: authorId, tag, series: seriesId, ...impressionFilters }));
   let activeAuthorName = $derived(resolveAuthorName(authors, authorId));
   let authorChipLabel = $derived(
     activeAuthorName || (authorsLoading ? 'Loading…' : 'Selected author')
   );
   let tagView = $derived(buildTagSelectorState({ ...tagState, activeTag: tag }));
+  let impressionView = $derived(buildImpressionSelectorsState({ ...impressionState, filters: impressionFilters }));
   let filterState = $derived(
     buildShelfFilterState({
       q,
@@ -126,7 +173,9 @@
       seriesLabel: seriesName || seriesId,
       tag,
       tagLabel: tagView.activeChipLabel,
-      tagUnavailable: tagView.activeUnavailable
+      tagUnavailable: tagView.activeUnavailable,
+      ...impressionFilters,
+      impressionUnavailable: impressionView.unavailable
     })
   );
   let countLabel = $derived(formatShelfCount(works.length, total, { queueMode, loading, error: loadError }));
@@ -144,7 +193,8 @@
         genre,
         author: authorId,
         tag,
-        series: seriesId
+        series: seriesId,
+        ...impressionFilters
       },
       patch
     );
@@ -208,10 +258,11 @@
   }
 
   function resetSecondaryFilters() {
+    const clearImpressions: ImpressionFilters = { mood: '', pace: '', worked: '', dragged: '', dnf_reason: '', keep: '' };
     updateFilters(
       readingState === 'up_next'
-        ? { format: 'all', genre: '', tag: '' }
-        : { format: 'all', genre: '', tag: '', sort: '' },
+        ? { format: 'all', genre: '', tag: '', ...clearImpressions }
+        : { format: 'all', genre: '', tag: '', sort: '', ...clearImpressions },
       'push'
     );
   }
@@ -225,7 +276,7 @@
   function clearQueueFilters() {
     searchDebouncer.cancel();
     searchDraft = '';
-    commitFilters({ q: '', ownership: 'all', reading_state: 'up_next', format: 'all', genre: '', author: '', tag: '', series: '' }, 'push');
+    commitFilters({ q: '', ownership: 'all', reading_state: 'up_next', format: 'all', genre: '', author: '', tag: '', series: '', mood: '', pace: '', worked: '', dragged: '', dnf_reason: '', keep: '' }, 'push');
   }
 
   async function toggleFilters(e: MouseEvent) {
@@ -286,7 +337,7 @@
 
   function loadWorks(offset: number) {
     const isReset = offset <= 0;
-    const isQueue = canReorderUpNext({ ownership, reading_state: readingState, format, query: q, authorId, genre, tag, seriesId });
+    const isQueue = canReorderUpNext({ ownership, reading_state: readingState, format, query: q, authorId, genre, tag, seriesId, ...impressionFilters });
 
     return runLatest(
       worksLatest,
@@ -304,6 +355,7 @@
           authorId,
           tag,
           seriesId,
+          ...impressionFilters,
           limit: SHELF_PAGE_SIZE,
           offset
         });
@@ -394,9 +446,19 @@
     );
   }
 
+  function fetchImpressionFacets() {
+    return loadImpressionFacets(
+      impressionFacetsLatest,
+      (signal: AbortSignal) => api<ImpressionFacetsResponse>('/api/v1/impression-facets', { signal, cache: 'no-store' }),
+      (next: { facets: ImpressionFacetsResponse; loading: boolean; loaded: boolean; error: string }) => {
+        impressionState = next;
+      }
+    );
+  }
+
   // Cancel pending live search drafts and sync inputs whenever the route changes (including back/forward).
   $effect(() => {
-    const routeKey = JSON.stringify([q, ownership, readingState, format, sort, genre, authorId, tag, seriesId]);
+    const routeKey = JSON.stringify([q, ownership, readingState, format, sort, genre, authorId, tag, seriesId, mood, pace, worked, dragged, dnfReason, keep]);
     if (routeKey !== prevRouteKey) {
       const isFirst = prevRouteKey === '';
       prevRouteKey = routeKey;
@@ -419,6 +481,7 @@
       genresLatest.cancel();
       authorsLatest.cancel();
       tagsLatest.cancel();
+      impressionFacetsLatest.cancel();
     };
   });
 
@@ -428,6 +491,7 @@
       void fetchGenres();
       void fetchAuthors();
       void fetchTags();
+      void fetchImpressionFacets();
     });
   });
 
@@ -442,6 +506,12 @@
     void authorId;
     void tag;
     void seriesId;
+    void mood;
+    void pace;
+    void worked;
+    void dragged;
+    void dnfReason;
+    void keep;
     void queueMode;
     untrack(() => {
       void loadWorks(0);
@@ -517,6 +587,12 @@
         <div role="alert" class="alert alert-error">
           <span>Could not load tags: {tagState.error}</span>
           <button type="button" onclick={() => void fetchTags()} class="btn-quiet">Retry</button>
+        </div>
+      {/if}
+      {#if impressionState.error}
+        <div role="alert" class="alert alert-error">
+          <span>Could not load impression filters: {impressionState.error}</span>
+          <button type="button" onclick={() => void fetchImpressionFacets()} class="btn-quiet">Retry</button>
         </div>
       {/if}
 
@@ -626,7 +702,7 @@
               role="dialog"
               aria-label="Filters and sort"
               tabindex="-1"
-              class="elevated absolute right-0 top-[calc(100%+0.5rem)] z-30 max-h-[calc(100dvh-var(--mobile-header-h)-5rem)] w-[min(21rem,calc(100vw-2.5rem))] overflow-y-auto rounded-xl p-4 focus:outline-none"
+              class="elevated absolute right-0 top-[calc(100%+0.5rem)] z-30 max-h-[calc(100dvh-var(--mobile-header-h)-5rem)] w-[min(24rem,calc(100vw-2.5rem))] overflow-y-auto rounded-xl p-4 focus:outline-none"
             >
               <div class="mb-3 flex items-center justify-between gap-2 border-b pb-2" style="border-color: var(--border);">
                 <h2 class="subsection-heading">Filters &amp; sort</h2>
@@ -750,6 +826,76 @@
                   </select>
                 </div>
 
+                <!-- Personal impressions -->
+                <div class="border-t pt-3" style="border-color: var(--border);">
+                  <div class="mb-2 flex items-baseline justify-between gap-2">
+                    <span class="field-label">Impressions</span>
+                    {#if impressionView.status === 'loading'}
+                      <span class="text-[11px]" style="color: var(--ink-muted);" aria-live="polite">Loading…</span>
+                    {:else if impressionView.status === 'error'}
+                      <button
+                        type="button"
+                        onclick={() => void fetchImpressionFacets()}
+                        class="btn-quiet px-1.5 py-0.5 text-[11px]"
+                        style="color: var(--danger);"
+                      >
+                        Retry
+                      </button>
+                    {:else if impressionView.status === 'empty'}
+                      <span class="text-[11px]" style="color: var(--ink-muted);">None recorded yet</span>
+                    {/if}
+                  </div>
+                  {#if impressionView.status === 'error'}
+                    <p role="alert" class="mb-2 text-[11px]" style="color: var(--danger);">
+                      Could not load impression options: {impressionView.error}
+                    </p>
+                  {/if}
+                  <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {#each impressionView.selectors as sel (sel.key)}
+                      <div>
+                        <div class="mb-1 flex items-baseline justify-between gap-2">
+                          <label for={sel.selectId} class="field-label">
+                            {sel.label}
+                          </label>
+                          {#if sel.statusMessage}
+                            <span
+                              id="{sel.selectId}-status"
+                              class="truncate text-[11px]"
+                              style={sel.status === 'error' ? 'color: var(--danger);' : 'color: var(--ink-muted);'}
+                              aria-live="polite"
+                            >
+                              {sel.statusMessage}
+                            </span>
+                          {/if}
+                        </div>
+                        <select
+                          id={sel.selectId}
+                          name={sel.key}
+                          value={sel.selectValue}
+                          aria-describedby={sel.statusMessage ? `${sel.selectId}-status` : undefined}
+                          onchange={(e) => {
+                            const nextValue = e.currentTarget.value;
+                            if (nextValue !== sel.activeValue) {
+                              updateFilters({ [sel.key]: nextValue } as Partial<ShelfFilters>, 'push');
+                            }
+                          }}
+                          class="input-field w-full"
+                        >
+                          <option value={sel.clearOption.value}>{sel.clearOption.text}</option>
+                          {#if sel.unavailableOption}
+                            <option value={sel.unavailableOption.value} disabled>
+                              {sel.unavailableOption.text}
+                            </option>
+                          {/if}
+                          {#each sel.options as opt (opt.value)}
+                            <option value={opt.value}>{opt.text}</option>
+                          {/each}
+                        </select>
+                      </div>
+                    {/each}
+                  </div>
+                </div>
+
                 <!-- Sort -->
                 {#if readingState !== 'up_next'}
                   <div>
@@ -838,7 +984,7 @@
 
   {#if queueFiltered}
     <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-3 text-xs" style="border-color: var(--border); color: var(--ink-muted);">
-      <p>Showing a read-only filtered Up Next view. Clear the search, ownership, format, author, series, genre, or tag filter to reorder your full queue.</p>
+      <p>Showing a read-only filtered Up Next view. Clear the search, ownership, format, author, series, genre, tag, or impression filter to reorder your full queue.</p>
       <button type="button" onclick={clearQueueFilters} class="btn-quiet">
         Clear filters to reorder
       </button>
@@ -896,7 +1042,7 @@
   {:else if works.length === 0 && hasActiveFilters}
     <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong);">
       <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">No books match these filters</p>
-      <p class="mt-1 text-sm" style="color: var(--ink-muted);">Try adjusting or clearing your search, status, format, genre, author, series, or tag filters.</p>
+      <p class="mt-1 text-sm" style="color: var(--ink-muted);">Try adjusting or clearing your search, status, format, genre, author, series, tag, or impression filters.</p>
       <button type="button" onclick={clearAllFilters} class="btn-secondary touch-target mt-4 min-h-11">
         Clear all filters
       </button>

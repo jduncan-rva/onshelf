@@ -2,6 +2,7 @@
  * Pure URL routing, filter normalization, and view titles for OnShelf's SPA shell.
  * Shared by Svelte components and node:test unit tests.
  */
+import { DNF_REASONS, FACETS, KEEP, MOODS, PACE } from './impression.mjs';
 
 export const PRIMARY_NAV_ITEMS = Object.freeze([
   {
@@ -45,12 +46,21 @@ export const SHELF_OWNERSHIP_FILTERS = Object.freeze(['all', 'owned', 'not_owned
 export const SHELF_READING_STATES = Object.freeze(['all', 'unread', 'tbr', 'up_next', 'reading', 'read', 'dnf']);
 export const SHELF_FORMAT_FILTERS = Object.freeze(['all', 'physical', 'audiobook']);
 export const SHELF_SORTS = Object.freeze(['updated', 'added', 'title', 'author', 'rating', 'finished']);
+export const SHELF_IMPRESSION_FILTER_KEYS = Object.freeze(['mood', 'pace', 'worked', 'dragged', 'dnf_reason', 'keep']);
 export const SETTINGS_SECTIONS = Object.freeze(['personal', 'data', 'household']);
 
 const SHELF_OWNERSHIP_SET = new Set(SHELF_OWNERSHIP_FILTERS);
 const SHELF_READING_STATE_SET = new Set(SHELF_READING_STATES);
 const SHELF_FORMAT_FILTER_SET = new Set(SHELF_FORMAT_FILTERS);
 const SHELF_SORT_SET = new Set(SHELF_SORTS);
+const SHELF_IMPRESSION_SETS = Object.freeze({
+  mood: new Set(MOODS),
+  pace: new Set(PACE),
+  worked: new Set(FACETS),
+  dragged: new Set(FACETS),
+  dnf_reason: new Set(DNF_REASONS),
+  keep: new Set(KEEP)
+});
 
 const LEGACY_FILTER_AXES = Object.freeze({
   all: { ownership: 'all', reading_state: 'all' },
@@ -73,7 +83,13 @@ export const DEFAULT_SHELF_FILTERS = Object.freeze({
   genre: '',
   author: '',
   tag: '',
-  series: ''
+  series: '',
+  mood: '',
+  pace: '',
+  worked: '',
+  dragged: '',
+  dnf_reason: '',
+  keep: ''
 });
 
 export function defaultShelfFilters() {
@@ -129,6 +145,11 @@ export function normalizeShelfFilters(raw) {
   }
 
   const sort = SHELF_SORT_SET.has(raw?.sort) ? raw.sort : DEFAULT_SHELF_FILTERS.sort;
+  const impressions = {};
+  for (const key of SHELF_IMPRESSION_FILTER_KEYS) {
+    const val = cleanString(raw?.[key]).toLowerCase();
+    impressions[key] = SHELF_IMPRESSION_SETS[key].has(val) ? val : DEFAULT_SHELF_FILTERS[key];
+  }
   return {
     q: cleanString(raw?.q),
     ownership,
@@ -138,11 +159,16 @@ export function normalizeShelfFilters(raw) {
     genre: cleanString(raw?.genre),
     author: cleanString(raw?.author),
     tag: cleanString(raw?.tag),
-    series: cleanString(raw?.series)
+    series: cleanString(raw?.series),
+    ...impressions
   };
 }
 
 function shelfFiltersFromParams(params) {
+  const impressions = {};
+  for (const key of SHELF_IMPRESSION_FILTER_KEYS) {
+    impressions[key] = params.get(key) ?? '';
+  }
   return normalizeShelfFilters({
     q: params.get('q') ?? '',
     ownership: params.get('ownership') ?? '',
@@ -153,7 +179,8 @@ function shelfFiltersFromParams(params) {
     genre: params.get('genre') ?? '',
     author: params.get('author') ?? '',
     tag: params.get('tag') ?? '',
-    series: params.get('series') ?? ''
+    series: params.get('series') ?? '',
+    ...impressions
   });
 }
 
@@ -168,6 +195,9 @@ function appendShelfFilterParams(params, rawFilters) {
   if (f.author) params.set('author', f.author);
   if (f.tag) params.set('tag', f.tag);
   if (f.series) params.set('series', f.series);
+  for (const key of SHELF_IMPRESSION_FILTER_KEYS) {
+    if (f[key]) params.set(key, f[key]);
+  }
 }
 
 /**

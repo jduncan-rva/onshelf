@@ -41,7 +41,7 @@
     viewTitle
   } from './lib/route.mjs';
   import { clearSSOGuards, markSSOAttempt, markSSOLogout, ssoErrorFromSearch, tryStartAutoSSO } from './lib/sso.mjs';
-  import type { OfflineSnapshot, ShellStatus, User } from './lib/types';
+  import type { ImpressionFilters, OfflineSnapshot, ShellStatus, User } from './lib/types';
 
   type PrimaryView = 'shelf' | 'scan' | 'series' | 'authors' | 'stats';
   type SettingsSection = 'personal' | 'data' | 'household';
@@ -50,7 +50,7 @@
   type ShelfFormatFilter = 'all' | 'physical' | 'audiobook';
   type ShelfSort = '' | 'updated' | 'added' | 'title' | 'author' | 'rating' | 'finished';
 
-  interface ShelfFilters {
+  interface ShelfFilters extends ImpressionFilters {
     q: string;
     ownership: ShelfOwnership;
     reading_state: ShelfReadingState;
@@ -559,6 +559,12 @@
             tag={route.filters.tag}
             seriesId={route.filters.series}
             seriesName={route.filters.series === selectedSeriesId ? selectedSeriesName : ''}
+            mood={route.filters.mood}
+            pace={route.filters.pace}
+            worked={route.filters.worked}
+            dragged={route.filters.dragged}
+            dnfReason={route.filters.dnf_reason}
+            keep={route.filters.keep}
             {refreshTick}
             onFiltersChange={updateShelfFilters}
             onSelectWork={openBook}

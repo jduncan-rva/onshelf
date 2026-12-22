@@ -355,6 +355,6 @@ test('executeCopyStep guards advancement, boundaries, and stale completions', as
 
 test('BuyBack scope snapshots only owned physical copies and optional personal filters', async () => {
   const { buyBackScopeSnapshot } = await import('./buyback.mjs');
-  assert.deepEqual(buyBackScopeSnapshot(), { q: '', ownership: 'owned', reading_state: 'all', format: 'physical', sort: '', genre: '', authorId: '', seriesId: '', tag: '' });
-  assert.deepEqual(buyBackScopeSnapshot({ unread: true, tag: ' gifts ' }), { q: '', ownership: 'owned', reading_state: 'unread', format: 'physical', sort: '', genre: '', authorId: '', seriesId: '', tag: 'gifts' });
+  assert.deepEqual(buyBackScopeSnapshot(), { q: '', ownership: 'owned', reading_state: 'all', format: 'physical', sort: '', genre: '', authorId: '', seriesId: '', tag: '', mood: '', pace: '', worked: '', dragged: '', dnf_reason: '', keep: '' });
+  assert.deepEqual(buyBackScopeSnapshot({ unread: true, tag: ' gifts ' }), { q: '', ownership: 'owned', reading_state: 'unread', format: 'physical', sort: '', genre: '', authorId: '', seriesId: '', tag: 'gifts', mood: '', pace: '', worked: '', dragged: '', dnf_reason: '', keep: '' });
 });
