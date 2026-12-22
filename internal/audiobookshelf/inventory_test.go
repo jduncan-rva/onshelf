@@ -434,8 +434,8 @@ func TestServiceInventoryRejectsMalformedSnapshots(t *testing.T) {
 			name: "collapseseries_true",
 			handler: singleBookLibraryHandler(func(w http.ResponseWriter, r *http.Request) {
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"results":        []map[string]any{inventoryBook("shared", "Shared", true)},
-					"total":          1, "page": 0, "limit": inventoryPageSize,
+					"results": []map[string]any{inventoryBook("shared", "Shared", true)},
+					"total":   1, "page": 0, "limit": inventoryPageSize,
 					"collapseseries": true,
 				})
 			}),
@@ -444,8 +444,8 @@ func TestServiceInventoryRejectsMalformedSnapshots(t *testing.T) {
 			name: "page_invalid_media_type",
 			handler: singleBookLibraryHandler(func(w http.ResponseWriter, r *http.Request) {
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"results":   []map[string]any{inventoryBook("shared", "Shared", true)},
-					"total":     1, "page": 0, "limit": inventoryPageSize,
+					"results": []map[string]any{inventoryBook("shared", "Shared", true)},
+					"total":   1, "page": 0, "limit": inventoryPageSize,
 					"mediaType": "podcast",
 				})
 			}),
