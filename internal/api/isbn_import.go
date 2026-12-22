@@ -37,12 +37,12 @@ func (s *Server) handleImportISBNs(w http.ResponseWriter, r *http.Request) {
 		reader = f
 	}
 	sum, err := importer.ImportISBNs(r.Context(), s.cfg.Library, currentUser(r).ID, format, reader)
+	if s.cfg.Enricher != nil && sum != nil && sum.EnrichmentPending {
+		s.cfg.Enricher.Notify()
+	}
 	if err != nil {
 		writeCSVImportError(w, err)
 		return
-	}
-	if s.cfg.Enricher != nil && sum.EnrichmentPending {
-		s.cfg.Enricher.Notify()
 	}
 	writeJSON(w, http.StatusOK, sum)
 }

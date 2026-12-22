@@ -45,12 +45,12 @@ func (s *Server) handleCSVImport(w http.ResponseWriter, r *http.Request, importC
 		reader = f
 	}
 	sum, err := importCSV(r.Context(), s.cfg.Library, currentUser(r).ID, reader)
+	if s.cfg.Enricher != nil && sum != nil && sum.EnrichmentPending {
+		s.cfg.Enricher.Notify()
+	}
 	if err != nil {
 		writeCSVImportError(w, err)
 		return
-	}
-	if s.cfg.Enricher != nil && sum.EnrichmentPending {
-		s.cfg.Enricher.Notify()
 	}
 	writeJSON(w, http.StatusOK, sum)
 }

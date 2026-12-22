@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/csv"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -774,5 +775,55 @@ func TestGoodreadsInvalidReadCountKeepsExistingRuns(t *testing.T) {
 	w = assertGoodreadsDates(t, store, userID, "Dune", "2024-01-10")
 	if len(w.ReadRuns) != 1 || w.ReadRuns[0].ID != orig.ID || w.ReadRuns[0].SourceKey != wantKey {
 		t.Fatalf("runs after invalid read count = %+v, want original run %+v", w.ReadRuns, orig)
+	}
+}
+
+func TestGoodreadsImportCanceled(t *testing.T) {
+	t.Parallel()
+	const totalRows = 150
+	conn, store, userID := importFixture(t)
+	rows := make([]map[string]string, totalRows)
+	for i := range totalRows {
+		rows[i] = map[string]string{
+			"Title": fmt.Sprintf("Book %d", i), "Author": "Writer",
+			"ISBN13": `="` + validISBN13(i) + `"`, "Exclusive Shelf": "read",
+			"Owned Copies": "1", "Read Count": "1",
+		}
+	}
+	data := goodreadsCSV(t, rows...)
+
+	// Pre-canceled context writes nothing and returns context.Canceled.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if sum, err := ImportGoodreadsCSV(canceled, store, userID, strings.NewReader(data)); !errors.Is(err, context.Canceled) || sum != nil {
+		t.Fatalf("pre-canceled import = %+v, err=%v, want nil summary and context.Canceled", sum, err)
+	}
+	if c := counts(t, conn); c != [4]int{} {
+		t.Fatalf("pre-canceled import wrote rows: %v", c)
+	}
+
+	// reconcileGoodreadsRuns with canceled context fails loudly without recording a read run error.
+	if err := reconcileGoodreadsRuns(canceled, store, userID, &library.WorkDetail{WorkSummary: library.WorkSummary{ID: "w1"}}, "goodreads", importRow{
+		runs: []parsedRun{{finished: "2024-01-01", status: "finished"}},
+	}, &Summary{}, func(effect string, err error) {
+		t.Fatalf("unexpected row error %s: %v", effect, err)
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("reconcileGoodreadsRuns canceled err = %v, want context.Canceled", err)
+	}
+
+	// Canceling mid-import stops before remaining rows, returns context.Canceled, and keeps committed summary honest.
+	midCtx, midCancel, stopWatch := cancelAfterCount(t, conn, "works", 1)
+	defer midCancel()
+	sum, err := ImportGoodreadsCSV(midCtx, store, userID, strings.NewReader(data))
+	stopWatch()
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("mid-import cancel err = %v, want context.Canceled", err)
+	}
+	c := counts(t, conn)
+	if sum == nil || sum.WorksCreated < 1 || sum.WorksCreated >= totalRows ||
+		sum.RowsProcessed != sum.WorksCreated || sum.WorksCreated != c[0] ||
+		sum.CopiesAdded != c[2] || sum.ReadRunsAdded != c[3] ||
+		sum.Skipped != 0 || len(sum.Errors) != 0 || !sum.EnrichmentPending {
+		t.Fatalf("mid-import cancel summary = %+v, db counts = %v", sum, c)
 	}
 }

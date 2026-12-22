@@ -2,20 +2,26 @@ package api
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
 	"github.com/jduncan-rva/onshelf/internal/importer"
 	"github.com/jduncan-rva/onshelf/internal/library"
+	"github.com/jduncan-rva/onshelf/internal/metadata"
 )
 
 func TestStoryGraphUploadLimit(t *testing.T) {
@@ -269,5 +275,140 @@ func TestStoryGraphAndGoodreadsConcurrentUploads(t *testing.T) {
 	}
 	if dune.Copies[0].Source != "manual" || dune.Copies[0].Quantity != 1 || dune.Copies[0].Format != "paperback" {
 		t.Fatalf("manual copy modified: %+v", dune.Copies[0])
+	}
+}
+
+func validISBN13(n int) string {
+	base := fmt.Sprintf("9780441%05d", n)
+	sum := 0
+	for i := range 12 {
+		d := int(base[i] - '0')
+		if i%2 == 1 {
+			d *= 3
+		}
+		sum += d
+	}
+	return base + strconv.Itoa((10-sum%10)%10)
+}
+
+func cancelAfterFirstWork(t *testing.T, conn *sql.DB) (context.Context, context.CancelFunc, func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			var n int
+			if err := conn.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM works").Scan(&n); err == nil && n >= 1 {
+				cancel()
+				return
+			}
+			time.Sleep(100 * time.Microsecond)
+		}
+	}()
+	return ctx, cancel, func() {
+		close(stop)
+		<-done
+	}
+}
+
+func newCanceledImportTestServer(t *testing.T) (*Server, *sql.DB, *http.Cookie, func()) {
+	t.Helper()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	var mu sync.Mutex
+	isbnHits := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/isbn/") {
+			mu.Lock()
+			isbnHits++
+			mu.Unlock()
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"totalItems":0}`))
+	}))
+	t.Cleanup(upstream.Close)
+	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
+	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: upstream.URL, GoogleBooksBase: upstream.URL, HTTPClient: upstream.Client()})
+	enricher := metadata.NewEnricher(lib, resolver)
+	srv := NewServer(Config{Auth: auth.NewStore(conn), Library: lib, Resolver: resolver, Enricher: enricher})
+
+	setup := httptest.NewRequest("POST", "/api/v1/auth/setup", strings.NewReader(`{"email":"admin@example.test","display_name":"Admin","password":"password123"}`))
+	setup.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, setup)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
+	}
+	enricher.Start()
+	t.Cleanup(enricher.Stop)
+
+	waitForHit := func() {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			hits := isbnHits
+			mu.Unlock()
+			if hits > 0 {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatal("enricher never woke after canceled import")
+	}
+	return srv, conn, rec.Result().Cookies()[0], waitForHit
+}
+
+func TestCSVImportCanceledNotifiesEnricher(t *testing.T) {
+	t.Parallel()
+	const totalRows = 150
+	var sg, gr strings.Builder
+	sg.WriteString("Title,Authors,ISBN/UID,Read Status\n")
+	gr.WriteString("Title,Author,ISBN13,Exclusive Shelf\n")
+	for i := range totalRows {
+		isbn := validISBN13(i)
+		fmt.Fprintf(&sg, "Book %d,Writer,%s,to-read\n", i, isbn)
+		fmt.Fprintf(&gr, "Book %d,Writer,=\"%s\",to-read\n", i, isbn)
+	}
+	for _, tc := range []struct {
+		name string
+		path string
+		body string
+	}{
+		{name: "storygraph", path: "/api/v1/import/storygraph", body: sg.String()},
+		{name: "goodreads", path: "/api/v1/import/goodreads", body: gr.String()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv, conn, cookie, waitForHit := newCanceledImportTestServer(t)
+			ctx, cancel, stopWatch := cancelAfterFirstWork(t, conn)
+			defer cancel()
+			req := httptest.NewRequestWithContext(ctx, "POST", tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "text/csv")
+			req.AddCookie(cookie)
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, req)
+			stopWatch()
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), context.Canceled.Error()) {
+				t.Fatalf("POST %s = %d %s, want 400 with context canceled", tc.path, rec.Code, rec.Body.String())
+			}
+			waitForHit()
+			var total int
+			if err := conn.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM works`).Scan(&total); err != nil || total < 1 || total >= totalRows {
+				t.Fatalf("works total = %d err=%v, want 1 <= total < %d", total, err, totalRows)
+			}
+		})
 	}
 }

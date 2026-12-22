@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"mime/multipart"
@@ -153,5 +154,32 @@ func TestImportISBNsEndpoint(t *testing.T) {
 	}
 	if err := conn.QueryRow(`SELECT c.format FROM copies c JOIN editions e ON e.id = c.edition_id WHERE e.isbn13 = '9780553293357'`).Scan(&format); err != nil || format != "hardcover" {
 		t.Fatalf("second copy format = %q err=%v, want hardcover", format, err)
+	}
+}
+
+func TestImportISBNsCanceledNotifiesEnricher(t *testing.T) {
+	t.Parallel()
+	const totalISBNs = 150
+	var b strings.Builder
+	for i := range totalISBNs {
+		b.WriteString(validISBN13(i))
+		b.WriteByte('\n')
+	}
+	srv, conn, cookie, waitForHit := newCanceledImportTestServer(t)
+	ctx, cancel, stopWatch := cancelAfterFirstWork(t, conn)
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, "POST", "/api/v1/import/isbns", strings.NewReader(b.String()))
+	req.Header.Set("Content-Type", "text/plain")
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	stopWatch()
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), context.Canceled.Error()) {
+		t.Fatalf("POST /api/v1/import/isbns = %d %s, want 400 with context canceled", rec.Code, rec.Body.String())
+	}
+	waitForHit()
+	var total int
+	if err := conn.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM works`).Scan(&total); err != nil || total < 1 || total >= totalISBNs {
+		t.Fatalf("works total = %d err=%v, want 1 <= total < %d", total, err, totalISBNs)
 	}
 }

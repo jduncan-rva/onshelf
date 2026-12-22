@@ -57,7 +57,7 @@ const MaxCSVBytes = 25 << 20
 
 var ErrCSVTooLarge = errors.New("CSV exceeds 25 MiB limit")
 
-type runPersister func(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, source string, in importRow, sum *Summary, report func(string, error))
+type runPersister func(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, source string, in importRow, sum *Summary, report func(string, error)) error
 
 // csvSource holds the format-specific parts of an import; everything after
 // interpret is shared, normalized persistence.
@@ -70,12 +70,11 @@ type csvSource struct {
 	persistRuns runPersister // optional override; defaults to addImportedRuns
 }
 
-func (s csvSource) saveRuns(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, in importRow, sum *Summary, report func(string, error)) {
+func (s csvSource) saveRuns(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, in importRow, sum *Summary, report func(string, error)) error {
 	if s.persistRuns != nil {
-		s.persistRuns(ctx, store, userID, detail, s.name, in, sum, report)
-		return
+		return s.persistRuns(ctx, store, userID, detail, s.name, in, sum, report)
 	}
-	addImportedRuns(ctx, store, userID, detail, s.name, in, sum, report)
+	return addImportedRuns(ctx, store, userID, detail, s.name, in, sum, report)
 }
 
 // importRow is one normalized CSV row.
@@ -96,12 +95,18 @@ type parsedRun struct {
 }
 
 func importCSV(ctx context.Context, store *library.Store, userID string, r io.Reader, src csvSource) (*Summary, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	cr, col, err := readCSV(r, src)
 	if err != nil {
 		return nil, err
 	}
 	sum := &Summary{}
 	for rowNum := 2; ; rowNum++ {
+		if err := ctx.Err(); err != nil {
+			return sum, err
+		}
 		row, err := cr.Read()
 		if err == io.EOF {
 			break
@@ -111,21 +116,36 @@ func importCSV(ctx context.Context, store *library.Store, userID string, r io.Re
 			sum.Skipped++
 			continue
 		}
-		in := src.interpret(func(name string) string {
-			idx, ok := col[src.header(name)]
-			if !ok || idx >= len(row) {
-				return ""
-			}
-			return strings.TrimSpace(row[idx])
-		})
-		if in.work.Title == "" {
-			sum.Skipped++
-			continue
+		if err := processCSVRow(ctx, store, userID, rowNum, src, col, row, sum); err != nil {
+			return sum, err
 		}
-		sum.RowsProcessed++
-		persistRow(ctx, store, userID, rowNum, src, in, sum)
 	}
 	return sum, nil
+}
+
+func processCSVRow(ctx context.Context, store *library.Store, userID string, rowNum int, src csvSource, col map[string]int, row []string, sum *Summary) error {
+	in := src.interpret(func(name string) string {
+		idx, ok := col[src.header(name)]
+		if !ok || idx >= len(row) {
+			return ""
+		}
+		return strings.TrimSpace(row[idx])
+	})
+	if in.work.Title == "" {
+		sum.Skipped++
+		return nil
+	}
+	return persistRow(ctx, store, userID, rowNum, src, in, sum)
+}
+
+// reportOrCancel returns ctx.Err() if ctx is canceled; otherwise it records err
+// via report and returns nil so callers continue with remaining input.
+func reportOrCancel(ctx context.Context, effect string, err error, report func(string, error)) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	report(effect, err)
+	return nil
 }
 
 func readCSV(r io.Reader, src csvSource) (*csv.Reader, map[string]int, error) {
@@ -156,16 +176,20 @@ func readCSV(r io.Reader, src csvSource) (*csv.Reader, map[string]int, error) {
 	return cr, col, nil
 }
 
-func persistRow(ctx context.Context, store *library.Store, userID string, rowNum int, src csvSource, in importRow, sum *Summary) {
+func persistRow(ctx context.Context, store *library.Store, userID string, rowNum int, src csvSource, in importRow, sum *Summary) error {
 	report := func(effect string, err error) {
 		sum.Errors = append(sum.Errors, fmt.Sprintf("row %d (%s) %s: %v", rowNum, in.work.Title, effect, err))
 	}
 	res, err := store.CommitWork(ctx, userID, in.work)
 	if err != nil {
-		report("create work", err)
+		if ctxErr := reportOrCancel(ctx, "create work", err, report); ctxErr != nil {
+			return ctxErr
+		}
+		sum.RowsProcessed++
 		sum.Skipped++
-		return
+		return nil
 	}
+	sum.RowsProcessed++
 	sum.EnrichmentPending = sum.EnrichmentPending || res.EnrichmentPending
 	if res.Created {
 		sum.WorksCreated++
@@ -173,20 +197,27 @@ func persistRow(ctx context.Context, store *library.Store, userID string, rowNum
 		sum.WorksUpdated++
 	}
 	if _, err := store.UpsertUserState(ctx, userID, res.WorkID, in.state); err != nil {
-		report("user state", err)
+		if ctxErr := reportOrCancel(ctx, "user state", err, report); ctxErr != nil {
+			return ctxErr
+		}
 	}
 	if in.ownedMin == 0 && len(in.runs) == 0 && in.runsErr == nil {
-		return
+		return nil
 	}
+	return persistRowDetails(ctx, store, userID, res, src, in, sum, report)
+}
+
+func persistRowDetails(ctx context.Context, store *library.Store, userID string, res library.CommitResult, src csvSource, in importRow, sum *Summary, report func(string, error)) error {
 	detail, err := store.GetWork(ctx, userID, res.WorkID)
 	if err != nil {
-		report("load work details", err)
-		return
+		return reportOrCancel(ctx, "load work details", err, report)
 	}
 	if in.ownedMin > 0 {
 		added, err := addImportedCopy(ctx, store, userID, detail, res.EditionID, src.name, in)
 		if err != nil {
-			report("copy", err)
+			if ctxErr := reportOrCancel(ctx, "copy", err, report); ctxErr != nil {
+				return ctxErr
+			}
 		} else if added {
 			sum.CopiesAdded++
 		}
@@ -194,7 +225,7 @@ func persistRow(ctx context.Context, store *library.Store, userID string, rowNum
 	if in.runsErr != nil {
 		report("read run", in.runsErr)
 	}
-	src.saveRuns(ctx, store, userID, detail, in, sum, report)
+	return src.saveRuns(ctx, store, userID, detail, in, sum, report)
 }
 
 // addImportedCopy tops household ownership up to the reported minimum with a
@@ -213,7 +244,7 @@ func addImportedCopy(ctx context.Context, store *library.Store, userID string, d
 	return added, err
 }
 
-func addImportedRuns(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, source string, in importRow, sum *Summary, report func(string, error)) {
+func addImportedRuns(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, source string, in importRow, sum *Summary, report func(string, error)) error {
 	existingKeys := make(map[string]bool)
 	for _, er := range detail.ReadRuns {
 		if er.Source == source && er.SourceKey != "" {
@@ -221,6 +252,9 @@ func addImportedRuns(ctx context.Context, store *library.Store, userID string, d
 		}
 	}
 	for _, rr := range in.runs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		sk := runSourceKey(detail.ID, rr)
 		if existingKeys[sk] {
 			continue
@@ -230,12 +264,15 @@ func addImportedRuns(ctx context.Context, store *library.Store, userID string, d
 			FinishedAt: rr.finished, Source: source, SourceKey: sk,
 		})
 		if err != nil {
-			report("read run", err)
+			if ctxErr := reportOrCancel(ctx, "read run", err, report); ctxErr != nil {
+				return ctxErr
+			}
 			continue
 		}
 		existingKeys[sk] = true
 		sum.ReadRunsAdded++
 	}
+	return nil
 }
 
 func runSourceKey(workID string, rr parsedRun) string {

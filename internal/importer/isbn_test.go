@@ -167,3 +167,154 @@ func TestImportISBNsIdempotencyAndWorkLevel(t *testing.T) {
 		t.Fatalf("total works = %d err=%v, want 3", allTotal, err)
 	}
 }
+
+func TestImportISBNsFailureBranches(t *testing.T) {
+	t.Parallel()
+	const (
+		existingISBN = "9780441172719"
+		failingISBN  = "9780553293357"
+		otherISBN    = "9780316769488"
+	)
+	input := existingISBN + "\n" + failingISBN + "\n" + otherISBN + "\n"
+
+	t.Run("commit_work_failure", func(t *testing.T) {
+		t.Parallel()
+		conn, store, userID := importFixture(t)
+		ctx := context.Background()
+		exec := func(q string) {
+			t.Helper()
+			if _, err := conn.Exec(q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		existing, err := store.CommitWork(ctx, "", library.CreateWorkInput{
+			Title: "Dune", Authors: []string{"Frank Herbert"}, ISBN: existingISBN, Format: "hardcover",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := store.EnsureHouseholdCopies(ctx, userID, existing.WorkID, 1, library.CopyInput{
+			EditionID: existing.EditionID, Format: "hardcover", Source: "manual",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		exec(`CREATE TRIGGER fail_isbn_work BEFORE INSERT ON works WHEN NEW.title = '` + library.ISBNPlaceholderTitle(failingISBN) + `'
+		BEGIN SELECT RAISE(ABORT, 'work blocked'); END`)
+
+		sum, err := ImportISBNs(ctx, store, userID, "paperback", strings.NewReader(input))
+		if err != nil {
+			t.Fatalf("unexpected top-level error: %v", err)
+		}
+		if sum.Added != 1 || sum.Matched != 1 || len(sum.Errors) != 1 || !strings.HasPrefix(sum.Errors[0], failingISBN+": ") {
+			t.Fatalf("summary = %+v", sum)
+		}
+		if c := counts(t, conn); c[0] != 2 || c[2] != 2 {
+			t.Fatalf("counts (works,editions,copies,runs) = %v, want works=2 copies=2", c)
+		}
+		var userBooks int
+		if err := conn.QueryRow(`SELECT COUNT(*) FROM user_books`).Scan(&userBooks); err != nil || userBooks != 0 {
+			t.Fatalf("user_books = %d, err=%v, want 0", userBooks, err)
+		}
+
+		exec(`DROP TRIGGER fail_isbn_work`)
+		retry, err := ImportISBNs(ctx, store, userID, "paperback", strings.NewReader(input))
+		if err != nil || retry.Added != 1 || retry.Matched != 2 || len(retry.Errors) != 0 {
+			t.Fatalf("retry = %+v, err=%v", retry, err)
+		}
+		if c := counts(t, conn); c[0] != 3 || c[2] != 3 {
+			t.Fatalf("retry counts (works,editions,copies,runs) = %v, want works=3 copies=3", c)
+		}
+		if err := conn.QueryRow(`SELECT COUNT(*) FROM user_books`).Scan(&userBooks); err != nil || userBooks != 0 {
+			t.Fatalf("retry user_books = %d, err=%v, want 0", userBooks, err)
+		}
+	})
+
+	t.Run("ensure_copy_failure", func(t *testing.T) {
+		t.Parallel()
+		conn, store, userID := importFixture(t)
+		ctx := context.Background()
+		exec := func(q string) {
+			t.Helper()
+			if _, err := conn.Exec(q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		existing, err := store.CommitWork(ctx, "", library.CreateWorkInput{
+			Title: "Dune", Authors: []string{"Frank Herbert"}, ISBN: existingISBN, Format: "hardcover",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := store.EnsureHouseholdCopies(ctx, userID, existing.WorkID, 1, library.CopyInput{
+			EditionID: existing.EditionID, Format: "hardcover", Source: "manual",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		exec(`CREATE TRIGGER fail_isbn_copy BEFORE INSERT ON copies
+		WHEN NEW.source = 'isbn_import' AND NEW.edition_id IN (SELECT id FROM editions WHERE isbn13 = '` + failingISBN + `')
+		BEGIN SELECT RAISE(ABORT, 'copy blocked'); END`)
+
+		sum, err := ImportISBNs(ctx, store, userID, "paperback", strings.NewReader(input))
+		if err != nil {
+			t.Fatalf("unexpected top-level error: %v", err)
+		}
+		if sum.Added != 1 || sum.Matched != 1 || len(sum.Errors) != 1 || !strings.HasPrefix(sum.Errors[0], failingISBN+": ") || !sum.EnrichmentPending {
+			t.Fatalf("summary = %+v", sum)
+		}
+		if c := counts(t, conn); c[0] != 3 || c[2] != 2 {
+			t.Fatalf("counts (works,editions,copies,runs) = %v, want works=3 copies=2", c)
+		}
+		var userBooks int
+		if err := conn.QueryRow(`SELECT COUNT(*) FROM user_books`).Scan(&userBooks); err != nil || userBooks != 0 {
+			t.Fatalf("user_books = %d, err=%v, want 0", userBooks, err)
+		}
+
+		exec(`DROP TRIGGER fail_isbn_copy`)
+		retry, err := ImportISBNs(ctx, store, userID, "paperback", strings.NewReader(input))
+		if err != nil || retry.Added != 1 || retry.Matched != 2 || len(retry.Errors) != 0 {
+			t.Fatalf("retry = %+v, err=%v", retry, err)
+		}
+		if c := counts(t, conn); c[0] != 3 || c[2] != 3 {
+			t.Fatalf("retry counts (works,editions,copies,runs) = %v, want works=3 copies=3", c)
+		}
+		if err := conn.QueryRow(`SELECT COUNT(*) FROM user_books`).Scan(&userBooks); err != nil || userBooks != 0 {
+			t.Fatalf("retry user_books = %d, err=%v, want 0", userBooks, err)
+		}
+	})
+}
+
+func TestImportISBNsCanceled(t *testing.T) {
+	t.Parallel()
+	const totalISBNs = 150
+	conn, store, userID := importFixture(t)
+	var b strings.Builder
+	for i := range totalISBNs {
+		b.WriteString(validISBN13(i))
+		b.WriteByte('\n')
+	}
+	input := b.String()
+
+	// Pre-canceled context writes nothing and returns context.Canceled.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if sum, err := ImportISBNs(canceled, store, userID, "paperback", strings.NewReader(input)); !errors.Is(err, context.Canceled) || sum != nil {
+		t.Fatalf("pre-canceled import = %+v, err=%v, want nil summary and context.Canceled", sum, err)
+	}
+	if c := counts(t, conn); c != [4]int{} {
+		t.Fatalf("pre-canceled import wrote rows: %v", c)
+	}
+
+	// Canceling mid-import keeps already-committed works/copies and stops before remaining ISBNs.
+	midCtx, midCancel, stopWatch := cancelAfterCount(t, conn, "copies", 1)
+	defer midCancel()
+	sum, err := ImportISBNs(midCtx, store, userID, "paperback", strings.NewReader(input))
+	stopWatch()
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("mid-import cancel err = %v, want context.Canceled", err)
+	}
+	c := counts(t, conn)
+	if sum == nil || sum.Added < 1 || sum.Added >= totalISBNs || sum.Matched != 0 ||
+		sum.Added != c[2] || len(sum.Errors) != 0 || !sum.EnrichmentPending {
+		t.Fatalf("mid-import cancel summary = %+v, db counts = %v", sum, c)
+	}
+}
