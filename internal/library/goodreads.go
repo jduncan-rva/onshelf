@@ -20,10 +20,14 @@ type goodreadsSnapshot struct {
 	count   int
 }
 
+type goodreadsUpdate struct {
+	id string
+	to ReadRunInput
+}
+
 type goodreadsPlan struct {
-	updateID string
-	updateTo *ReadRunInput
-	inserts  []ReadRunInput
+	update  *goodreadsUpdate
+	inserts []ReadRunInput
 }
 
 // ReconcileGoodreadsRuns reconciles a user's keyed Goodreads finished read runs
@@ -49,7 +53,7 @@ func (s *Store) ReconcileGoodreadsRuns(ctx context.Context, userID, workID strin
 		return 0, err
 	}
 	plan := planGoodreadsReconciliation(existing, snap)
-	if plan.updateID == "" && len(plan.inserts) == 0 {
+	if plan.update == nil && len(plan.inserts) == 0 {
 		return 0, nil
 	}
 	if err := s.applyGoodreadsPlanTx(ctx, tx, userID, workID, plan); err != nil {
@@ -142,6 +146,9 @@ func planGoodreadsReconciliation(existing []goodreadsExistingRun, snap goodreads
 	return plan
 }
 
+// planGoodreadsDatedRun inserts a new dated run while there is a deficit; at zero
+// deficit the count is unchanged, so an existing run is updated in place instead.
+// A zero deficit with a dated run implies existing is non-empty (count >= 1).
 func planGoodreadsDatedRun(plan *goodreadsPlan, existing []goodreadsExistingRun, existingKeys map[string]bool, dated ReadRunInput, deficit int) int {
 	if deficit > 0 {
 		plan.inserts = append(plan.inserts, dated)
@@ -149,10 +156,7 @@ func planGoodreadsDatedRun(plan *goodreadsPlan, existing []goodreadsExistingRun,
 		return deficit - 1
 	}
 	if deficit == 0 {
-		if target, ok := selectGoodreadsUpdateTarget(existing); ok {
-			plan.updateID = target.id
-			plan.updateTo = &dated
-		}
+		plan.update = &goodreadsUpdate{id: selectGoodreadsUpdateTarget(existing).id, to: dated}
 	}
 	return deficit
 }
@@ -174,11 +178,8 @@ func appendUnusedUndatedRuns(dst, undated []ReadRunInput, existingKeys map[strin
 
 // selectGoodreadsUpdateTarget picks the run to update in place when count is unchanged
 // and a new Date Read arrives: the most recent dated completion if any dated completion
-// exists, otherwise an undated completion.
-func selectGoodreadsUpdateTarget(existing []goodreadsExistingRun) (goodreadsExistingRun, bool) {
-	if len(existing) == 0 {
-		return goodreadsExistingRun{}, false
-	}
+// exists, otherwise an undated completion. existing must be non-empty.
+func selectGoodreadsUpdateTarget(existing []goodreadsExistingRun) goodreadsExistingRun {
 	hasDated := false
 	var bestDated goodreadsExistingRun
 	var bestUndated goodreadsExistingRun
@@ -193,9 +194,9 @@ func selectGoodreadsUpdateTarget(existing []goodreadsExistingRun) (goodreadsExis
 		bestUndated = r
 	}
 	if hasDated {
-		return bestDated, true
+		return bestDated
 	}
-	return bestUndated, true
+	return bestUndated
 }
 
 func isMoreRecentGoodreadsRun(a, b goodreadsExistingRun) bool {
@@ -209,11 +210,11 @@ func isMoreRecentGoodreadsRun(a, b goodreadsExistingRun) bool {
 }
 
 func (s *Store) applyGoodreadsPlanTx(ctx context.Context, tx *sql.Tx, userID, workID string, plan goodreadsPlan) error {
-	if plan.updateID != "" && plan.updateTo != nil {
+	if u := plan.update; u != nil {
 		res, err := tx.ExecContext(ctx, `
 			UPDATE read_runs SET finished_at = ?, source_key = ?
 			WHERE id = ? AND user_id = ?
-		`, plan.updateTo.FinishedAt, plan.updateTo.SourceKey, plan.updateID, userID)
+		`, u.to.FinishedAt, u.to.SourceKey, u.id, userID)
 		if err != nil {
 			return fmt.Errorf("update goodreads run: %w", err)
 		}
