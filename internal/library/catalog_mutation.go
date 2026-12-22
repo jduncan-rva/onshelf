@@ -171,6 +171,43 @@ func normalizeEditedISBN(raw string) (isbn10, isbn13 string, err error) {
 	return i10, i13, nil
 }
 
+func checkISBNConflictTx(ctx context.Context, tx *sql.Tx, excludeEditionID, isbn10, isbn13 string) error {
+	if isbn10 == "" && isbn13 == "" {
+		return nil
+	}
+	var existing10, existing13 string
+	err := tx.QueryRowContext(ctx, `
+		SELECT isbn10, isbn13 FROM editions
+		WHERE id != ? AND ((? != '' AND isbn13 = ?) OR (? != '' AND isbn10 = ?))
+		LIMIT 1
+	`, excludeEditionID, isbn13, isbn13, isbn10, isbn10).Scan(&existing10, &existing13)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	conflict := isbn13
+	if conflict == "" || existing13 != isbn13 {
+		conflict = isbn10
+	}
+	return conflictError(fmt.Sprintf("ISBN %s is already assigned to another edition", conflict))
+}
+
+func prepareEditedISBNTx(ctx context.Context, tx *sql.Tx, excludeEditionID, raw, old10, old13 string) (i10, i13 string, changed bool, err error) {
+	i10, i13, err = normalizeEditedISBN(raw)
+	if err != nil {
+		return "", "", false, err
+	}
+	changed = (i10 != "" || i13 != "") && (i10 != old10 || i13 != old13)
+	if changed {
+		if err := checkISBNConflictTx(ctx, tx, excludeEditionID, i10, i13); err != nil {
+			return "", "", false, err
+		}
+	}
+	return i10, i13, changed, nil
+}
+
 // editEditionTx edits the primary edition and returns its ID when it now carries
 // a non-empty ISBN different from the stored one ("" otherwise).
 func (s *Store) editEditionTx(ctx context.Context, tx *sql.Tx, workID string, work catalogWork, in UpdateWorkInput) (string, error) {
@@ -191,12 +228,11 @@ func (s *Store) editEditionTx(ctx context.Context, tx *sql.Tx, workID string, wo
 	var i10, i13, format *string
 	changed := false
 	if in.ISBN != nil {
-		a, b, err := normalizeEditedISBN(*in.ISBN)
+		a, b, ch, err := prepareEditedISBNTx(ctx, tx, edID, *in.ISBN, old10, old13)
 		if err != nil {
 			return "", err
 		}
-		i10, i13 = &a, &b
-		changed = (a != "" || b != "") && (a != old10 || b != old13)
+		i10, i13, changed = &a, &b, ch
 	}
 	if in.Format != nil {
 		f := NormalizeFormat(*in.Format)
@@ -215,7 +251,7 @@ func (s *Store) insertEditedEditionTx(ctx context.Context, tx *sql.Tx, workID, t
 	var i10, i13 string
 	if in.ISBN != nil {
 		var err error
-		i10, i13, err = normalizeEditedISBN(*in.ISBN)
+		i10, i13, _, err = prepareEditedISBNTx(ctx, tx, "", *in.ISBN, "", "")
 		if err != nil {
 			return "", err
 		}

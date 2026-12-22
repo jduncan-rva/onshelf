@@ -1382,3 +1382,64 @@ func TestAPICredentialLookupErrorsSurface(t *testing.T) {
 		t.Fatalf("no credentials with broken store: GET /auth/me = %d, want 401", rec.Code)
 	}
 }
+
+func TestAPIUpdateWorkVisibilityAndISBNConflict(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+
+	// Member PATCHing admin's wishlist-only workB returns 404 without modifying workB.
+	res, body := f.send("PATCH", "/api/v1/works/"+f.workB, actor{key: f.memberKey}, map[string]any{
+		"title": "Hijacked Kindred",
+		"isbn":  "9780316769488",
+	})
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("member PATCH hidden workB = %d: %s", res.StatusCode, body)
+	}
+	workBAfter := f.restWork(f.adminKey, f.workB)
+	if workBAfter.Title != "Kindred" || len(workBAfter.MetadataOverrides) != 0 ||
+		len(workBAfter.Editions) != 1 || workBAfter.Editions[0].ISBN13 != "9780807083697" {
+		t.Fatalf("workB mutated after 404 PATCH: %+v editions=%+v", workBAfter, workBAfter.Editions)
+	}
+
+	// Admin PATCHing workA with workB's ISBN returns 409 naming the ISBN and leaves both unchanged.
+	res, body = f.send("PATCH", "/api/v1/works/"+f.workA, actor{key: f.adminKey}, map[string]any{
+		"title": "Renamed A",
+		"isbn":  "9780807083697",
+	})
+	var errResp struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(body, &errResp); err != nil {
+		t.Fatalf("decode 409 error body: %v: %s", err, body)
+	}
+	if res.StatusCode != http.StatusConflict {
+		t.Fatalf("PATCH workA duplicate ISBN = %d, want 409: %s", res.StatusCode, body)
+	}
+	if !strings.Contains(errResp.Error, "9780807083697") || strings.Contains(errResp.Error, "UNIQUE constraint") {
+		t.Fatalf("409 message = %q, want clear message naming 9780807083697", errResp.Error)
+	}
+	workAAfter := f.restWork(f.adminKey, f.workA)
+	if workAAfter.Title != "The Left Hand of Darkness" || len(workAAfter.MetadataOverrides) != 0 ||
+		len(workAAfter.Editions) != 1 || workAAfter.Editions[0].ISBN13 != "9780441478125" {
+		t.Fatalf("workA mutated after 409 PATCH: %+v editions=%+v", workAAfter, workAAfter.Editions)
+	}
+	workBAfter = f.restWork(f.adminKey, f.workB)
+	if workBAfter.Title != "Kindred" || len(workBAfter.MetadataOverrides) != 0 ||
+		len(workBAfter.Editions) != 1 || workBAfter.Editions[0].ISBN13 != "9780807083697" {
+		t.Fatalf("workB mutated after 409 PATCH: %+v editions=%+v", workBAfter, workBAfter.Editions)
+	}
+
+	// Inserting an edition on an editionless work with an existing ISBN also returns 409.
+	bareID := f.createWork(map[string]any{"title": "Bare Book", "owned": true})
+	res, body = f.send("PATCH", "/api/v1/works/"+bareID, actor{key: f.adminKey}, map[string]any{
+		"title": "Bare Renamed",
+		"isbn":  "9780807083697",
+	})
+	if res.StatusCode != http.StatusConflict || !strings.Contains(string(body), "9780807083697") {
+		t.Fatalf("PATCH bare duplicate ISBN = %d, want 409 naming 9780807083697: %s", res.StatusCode, body)
+	}
+	bareAfter := f.restWork(f.adminKey, bareID)
+	if bareAfter.Title != "Bare Book" || len(bareAfter.Editions) != 0 || len(bareAfter.MetadataOverrides) != 0 {
+		t.Fatalf("bare mutated after 409 PATCH: %+v editions=%+v", bareAfter, bareAfter.Editions)
+	}
+}

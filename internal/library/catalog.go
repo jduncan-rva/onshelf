@@ -284,6 +284,9 @@ func (s *Store) UpdateWork(ctx context.Context, userID, workID string, in Update
 	}
 	defer tx.Rollback()
 
+	if err := requireVisibleWork(ctx, tx, userID, workID); err != nil {
+		return nil, err
+	}
 	work, err := loadCatalogTx(ctx, tx, workID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
