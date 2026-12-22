@@ -180,9 +180,10 @@ func enricherFixture(t *testing.T, routes map[string]string) (*Enricher, *librar
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := library.NewStore(conn, filepath.Join(dir, "covers"))
+	coversDir := filepath.Join(dir, "covers")
+	store := library.NewStore(conn, coversDir)
 	res, hits := olServer(t, routes)
-	res.cfg.CoversDir = store.CoversDir()
+	res.cfg.CoversDir = coversDir
 	return NewEnricher(store, res), store, user.ID, hits
 }
 
@@ -333,13 +334,12 @@ func TestEnricherFailureKeepsSourceCover(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	e, store, user, hits := enricherFixture(t, nil)
-	e.resolver.cfg.CoversDir = store.CoversDir()
 	w, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Failed lookup"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// CreateWork rejects loopback cover URLs, so seed the test server URL directly.
-	conn, err := db.Open(filepath.Join(filepath.Dir(store.CoversDir()), "onshelf.db"))
+	conn, err := db.Open(filepath.Join(filepath.Dir(e.resolver.cfg.CoversDir), "onshelf.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +444,7 @@ func TestEnricherTimeoutAndStop(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			conn, err := db.Open(filepath.Join(filepath.Dir(store.CoversDir()), "onshelf.db"))
+			conn, err := db.Open(filepath.Join(filepath.Dir(e.resolver.cfg.CoversDir), "onshelf.db"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -517,7 +517,7 @@ func TestEnricherReclaimsUncommittedCovers(t *testing.T) {
 			p := pending[0]
 			p.CoverSourceURL = e.resolver.cfg.OpenLibraryBase + "/cover.png"
 			file := e.fetchCover(ctx, p, nil)
-			path := filepath.Join(store.CoversDir(), file)
+			path := filepath.Join(e.resolver.cfg.CoversDir, file)
 			if file == "" {
 				t.Fatal("cover download failed")
 			}
@@ -530,7 +530,7 @@ func TestEnricherReclaimsUncommittedCovers(t *testing.T) {
 			case "deleted":
 				err = store.DeleteWork(ctx, user, w.ID)
 			case "rollback":
-				conn, openErr := db.Open(filepath.Join(filepath.Dir(store.CoversDir()), "onshelf.db"))
+				conn, openErr := db.Open(filepath.Join(filepath.Dir(e.resolver.cfg.CoversDir), "onshelf.db"))
 				if openErr != nil {
 					t.Fatal(openErr)
 				}

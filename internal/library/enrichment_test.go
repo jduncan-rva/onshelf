@@ -144,7 +144,7 @@ func TestGetCoverPathConfinement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store, user := catalogFixture(t)
-	coversDir := store.CoversDir()
+	coversDir := store.coversDir
 	outsideDir := filepath.Dir(coversDir)
 	if err := os.MkdirAll(filepath.Join(coversDir, "subdir"), 0o755); err != nil {
 		t.Fatal(err)
@@ -211,10 +211,10 @@ func TestApplyEnrichmentCoverAndDeletedTarget(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store, user := catalogFixture(t)
-	if err := os.MkdirAll(store.CoversDir(), 0o755); err != nil {
+	if err := os.MkdirAll(store.coversDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(store.CoversDir(), "cover.png"), []byte("img"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(store.coversDir, "cover.png"), []byte("img"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -239,7 +239,7 @@ func TestApplyEnrichmentCoverAndDeletedTarget(t *testing.T) {
 		t.Fatalf("cover=%q status=%q err=%q desc=%q", storedCover, status, enrichErr, desc)
 	}
 	gotPath, err := store.GetCoverPath(ctx, w.ID)
-	if err != nil || gotPath != filepath.Join(store.CoversDir(), "cover.png") {
+	if err != nil || gotPath != filepath.Join(store.coversDir, "cover.png") {
 		t.Fatalf("GetCoverPath=%q err=%v", gotPath, err)
 	}
 

@@ -429,13 +429,6 @@ func listWorksOrder(userID, sortBy string, m searchMatch) (string, []any) {
 	}
 }
 
-func (s *Store) computeVerdict(w *WorkDetail) (verdict, headline string) {
-	if w == nil {
-		return "not_in_library", "Not in your library"
-	}
-	return verdictForOwnership(w.Owned, w.OwnedFormats, w.UserStatus)
-}
-
 // CheckBook executes the Bookstore Verdict lookup: exact ISBN, upstream work-key cross-match, or FTS title/author.
 func (s *Store) CheckBook(ctx context.Context, userID, query string, resolver Resolver) (*CheckResult, error) {
 	q := strings.TrimSpace(query)
