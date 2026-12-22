@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -141,31 +143,60 @@ func assertMode(t *testing.T, path string, want os.FileMode) {
 	}
 }
 
-func TestPublishExportNewFileRespectsUmask(t *testing.T) {
-	setUmask(t, 0o077)
-	dir := t.TempDir()
-	private := filepath.Join(dir, "private.json")
-	if err := publishExport(private, func(w io.Writer) error { _, err := w.Write([]byte("{}")); return err }); err != nil {
-		t.Fatal(err)
+func writeCheckingTempMode(t *testing.T, payload string, wantTempMode os.FileMode) func(io.Writer) error {
+	t.Helper()
+	return func(w io.Writer) error {
+		f, ok := w.(*os.File)
+		if !ok {
+			t.Fatalf("expected *os.File writer, got %T", w)
+		}
+		info, err := os.Stat(f.Name())
+		if err != nil {
+			return err
+		}
+		if got := info.Mode().Perm(); got != wantTempMode {
+			return fmt.Errorf("temp %s mode during write = %o, want %o", filepath.Base(f.Name()), got, wantTempMode)
+		}
+		_, err = io.WriteString(w, payload)
+		return err
 	}
-	assertMode(t, private, 0o600)
+}
 
-	setUmask(t, 0o022)
-	shared := filepath.Join(dir, "shared.json")
-	if err := publishExport(shared, func(w io.Writer) error { _, err := w.Write([]byte("{}")); return err }); err != nil {
-		t.Fatal(err)
+func TestPublishExportNewFileRespectsUmask(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name string
+		mask int
+		want os.FileMode
+	}{
+		{"private.json", 0o077, 0o600},
+		{"shared.json", 0o022, 0o644},
+	} {
+		setUmask(t, tc.mask)
+		output := filepath.Join(dir, tc.name)
+		if err := publishExport(output, writeCheckingTempMode(t, "{}", tc.want)); err != nil {
+			t.Fatal(err)
+		}
+		assertMode(t, output, tc.want)
 	}
-	assertMode(t, shared, 0o644)
+	assertOnlyFiles(t, dir, "private.json", "shared.json")
 }
 
 func TestPublishExportOverwritePreservesMode(t *testing.T) {
-	setUmask(t, 0o022)
 	dir := t.TempDir()
-	write := func(w io.Writer) error { _, err := w.Write([]byte("fresh")); return err }
 	for _, tc := range []struct {
-		name string
-		mode os.FileMode
-	}{{"private.json", 0o600}, {"group.json", 0o640}} {
+		name     string
+		mask     int
+		mode     os.FileMode
+		wantTemp os.FileMode
+	}{
+		{"private.json", 0o022, 0o600, 0o600},
+		{"group.json", 0o022, 0o640, 0o640},
+		{"group-write.json", 0o022, 0o660, 0o640},
+		{"readonly.json", 0o022, 0o400, 0o400},
+		{"shared-strict-umask.json", 0o077, 0o644, 0o600},
+	} {
+		setUmask(t, tc.mask)
 		output := filepath.Join(dir, tc.name)
 		if err := os.WriteFile(output, []byte("stale"), tc.mode); err != nil {
 			t.Fatal(err)
@@ -173,11 +204,112 @@ func TestPublishExportOverwritePreservesMode(t *testing.T) {
 		if err := os.Chmod(output, tc.mode); err != nil {
 			t.Fatal(err)
 		}
-		if err := publishExport(output, write); err != nil {
+		if err := publishExport(output, writeCheckingTempMode(t, "fresh", tc.wantTemp)); err != nil {
 			t.Fatal(err)
 		}
 		assertMode(t, output, tc.mode)
 	}
+}
+
+func TestPublishExportIgnoresStalePIDTempFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	output := filepath.Join(dir, "backup.json")
+	staleTempName := fmt.Sprintf(".%s.%d.tmp", filepath.Base(output), os.Getpid())
+	staleTempPath := filepath.Join(dir, staleTempName)
+	staleBody := []byte("stale pid temp")
+	if err := os.WriteFile(staleTempPath, staleBody, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(output, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(output, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishExport(output, writeCheckingTempMode(t, "fresh", 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(output); err != nil || string(got) != "fresh" {
+		t.Fatalf("output = %q, err = %v; want %q", got, err, "fresh")
+	}
+	assertMode(t, output, 0o600)
+	if got, err := os.ReadFile(staleTempPath); err != nil || !bytes.Equal(got, staleBody) {
+		t.Fatalf("stale PID temp changed: body=%q err=%v", got, err)
+	}
+	assertOnlyFiles(t, dir, staleTempName, "backup.json")
+}
+
+func TestPublishExportConcurrentSameDestination(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	output := filepath.Join(dir, "backup.json")
+	if err := os.WriteFile(output, []byte("initial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(output, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan string, 2)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	t.Cleanup(func() {
+		unblock()
+		wg.Wait()
+	})
+
+	payloads := []string{"export-0", "export-1"}
+	for _, payload := range payloads {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- publishExport(output, func(w io.Writer) error {
+				f, ok := w.(*os.File)
+				if !ok {
+					return fmt.Errorf("expected *os.File writer, got %T", w)
+				}
+				entered <- f.Name()
+				<-release
+				info, err := os.Stat(f.Name())
+				if err != nil {
+					return err
+				}
+				if got := info.Mode().Perm(); got != 0o600 {
+					return fmt.Errorf("temp %s mode during write = %o, want 600", filepath.Base(f.Name()), got)
+				}
+				_, err = io.WriteString(w, payload)
+				return err
+			})
+		}()
+	}
+
+	var names [2]string
+	for i := range 2 {
+		select {
+		case names[i] = <-entered:
+		case err := <-errs:
+			t.Fatalf("concurrent publishExport failed before overlap: %v", err)
+		}
+	}
+	if names[0] == names[1] {
+		t.Fatalf("concurrent publishExport reused temp path %q", names[0])
+	}
+	unblock()
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent publishExport failed: %v", err)
+		}
+	}
+	got, err := os.ReadFile(output)
+	if err != nil || !slices.Contains(payloads, string(got)) {
+		t.Fatalf("output = %q, err = %v; want one of %v", got, err, payloads)
+	}
+	assertMode(t, output, 0o600)
+	assertOnlyFiles(t, dir, "backup.json")
 }
 
 func assertOnlyFiles(t *testing.T, dir string, want ...string) {

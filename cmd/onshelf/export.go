@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -71,16 +73,38 @@ func exportFile(ctx context.Context, kind string, write exportFunc, authStore *a
 	return nil
 }
 
-// publishExport writes through a sibling temp file and renames it over path only after a complete write,
-// so a failed export never truncates or replaces an existing file. A new file is created with 0666 so the
-// process umask applies; an existing file keeps its permission bits rather than being widened.
+// openExportTemp creates an exclusively named sibling temp file using mode (filtered by the process umask).
+func openExportTemp(path string, mode os.FileMode) (*os.File, error) {
+	dir, base := filepath.Dir(path), filepath.Base(path)
+	var raw [8]byte
+	for range 100 {
+		if _, err := rand.Read(raw[:]); err != nil {
+			return nil, err
+		}
+		tmpPath := filepath.Join(dir, fmt.Sprintf(".%s.%x.tmp", base, raw))
+		f, err := os.OpenFile(tmpPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, mode)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		return f, err
+	}
+	return nil, fmt.Errorf("create temp file for %s: %w", path, os.ErrExist)
+}
+
+// publishExport writes through a uniquely named sibling temp file and renames it over path only after a
+// complete write, so a failed export never truncates or replaces an existing file. A new file is created
+// with 0666 so the process umask applies; an existing file is created with (and restored to) its existing
+// permission bits so the temp file never exposes broader permissions while being written.
 func publishExport(path string, write func(io.Writer) error) (err error) {
 	info, statErr := os.Stat(path)
 	if statErr != nil && !os.IsNotExist(statErr) {
 		return statErr
 	}
-	tmpPath := filepath.Join(filepath.Dir(path), fmt.Sprintf(".%s.%d.tmp", filepath.Base(path), os.Getpid()))
-	f, err := os.OpenFile(tmpPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+	createMode := os.FileMode(0o666)
+	if info != nil {
+		createMode = info.Mode().Perm()
+	}
+	f, err := openExportTemp(path, createMode)
 	if err != nil {
 		return err
 	}
