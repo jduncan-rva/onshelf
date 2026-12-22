@@ -20,6 +20,30 @@ var skippedAuthorLinkHosts = []string{
 	"wikipedia.org", "wikidata.org", "openlibrary.org",
 }
 
+type authorMergeMode uint8
+
+const (
+	mergeFillMissing       authorMergeMode = iota // Open Library, Hardcover: fill empty fields including Source.
+	mergeVerifiedOverride                         // Wikidata-verified profile: non-empty profile/URL fields override OL; Source unchanged.
+	mergeFillWithoutSource                        // Unverified direct Wikipedia fallback: fill empty fields; Source unchanged.
+)
+
+type authorLookupState struct {
+	cand     *library.CandidateAuthor
+	matched  bool
+	failures []error
+}
+
+func (s *authorLookupState) apply(stage string, src *library.CandidateAuthor, err error, mode authorMergeMode) {
+	if err != nil && !errors.Is(err, errNotFound) {
+		s.failures = append(s.failures, fmt.Errorf("%s: %w", stage, err))
+	}
+	if src != nil {
+		mergeAuthorCandidate(s.cand, src, mode)
+		s.matched = true
+	}
+}
+
 // LookupAuthor resolves an author profile through Open Library -> Wikidata/Wikipedia -> optional Hardcover.
 // Returns (nil, nil) on a genuine no-match.
 func (r *Resolver) LookupAuthor(ctx context.Context, name, olKey string) (*library.CandidateAuthor, error) {
@@ -32,139 +56,104 @@ func (r *Resolver) LookupAuthor(ctx context.Context, name, olKey string) (*libra
 		return nil, nil
 	}
 
-	var failures []error
-	cand := &library.CandidateAuthor{Name: trimmedName}
-	matched := false
+	state := authorLookupState{cand: &library.CandidateAuthor{Name: trimmedName}}
 
 	// Stage 1: Open Library author lookup.
 	olCand, err := r.lookupOpenLibraryAuthor(ctx, trimmedName, trimmedKey)
-	if err != nil {
-		if !errors.Is(err, errNotFound) {
-			failures = append(failures, fmt.Errorf("open library author: %w", err))
-		}
-	} else if olCand != nil {
-		mergeAuthor(cand, olCand)
-		matched = true
-	}
+	state.apply("open library author", olCand, err, mergeFillMissing)
 
-	// Stage 2: Wikidata + Wikipedia REST summary (using Wikidata ID from OL when known).
-	if cand.WikidataID != "" {
-		wikiCand, err := r.lookupWikidataAndWikipedia(ctx, cand.WikidataID)
-		if err != nil {
-			if !errors.Is(err, errNotFound) {
-				failures = append(failures, fmt.Errorf("wikidata/wikipedia: %w", err))
-			}
-		} else if wikiCand != nil {
-			// Prefer Wikipedia's clean extract/description/portrait over raw OL markdown.
-			if wikiCand.Bio != "" {
-				cand.Bio = wikiCand.Bio
-			}
-			if wikiCand.ShortDescription != "" {
-				cand.ShortDescription = wikiCand.ShortDescription
-			}
-			if wikiCand.PhotoURL != "" {
-				cand.PhotoURL = wikiCand.PhotoURL
-			}
-			if wikiCand.WikipediaURL != "" {
-				cand.WikipediaURL = wikiCand.WikipediaURL
-			}
-			if wikiCand.WebsiteURL != "" {
-				cand.WebsiteURL = wikiCand.WebsiteURL
-			}
-			matched = true
-		}
-	} else if trimmedName != "" && (cand.Bio == "" || cand.PhotoURL == "") {
-		// Fallback directly to Wikipedia title lookup when Open Library lacked a Wikidata ID.
+	// Stage 2: Wikidata + Wikipedia REST summary (using Wikidata ID from OL when known),
+	// or direct Wikipedia title fallback when Open Library lacked a Wikidata ID.
+	if state.cand.WikidataID != "" {
+		wikiCand, err := r.lookupWikidataAndWikipedia(ctx, state.cand.WikidataID)
+		state.apply("wikidata/wikipedia", wikiCand, err, mergeVerifiedOverride)
+	} else if trimmedName != "" && (state.cand.Bio == "" || state.cand.PhotoURL == "") {
 		wpCand, err := r.lookupWikipediaSummary(ctx, trimmedName)
-		if err != nil {
-			if !errors.Is(err, errNotFound) {
-				failures = append(failures, fmt.Errorf("wikipedia: %w", err))
-			}
-		} else if wpCand != nil {
-			if cand.Bio == "" && wpCand.Bio != "" {
-				cand.Bio = wpCand.Bio
-			}
-			if cand.ShortDescription == "" && wpCand.ShortDescription != "" {
-				cand.ShortDescription = wpCand.ShortDescription
-			}
-			if cand.PhotoURL == "" && wpCand.PhotoURL != "" {
-				cand.PhotoURL = wpCand.PhotoURL
-			}
-			if cand.WikipediaURL == "" && wpCand.WikipediaURL != "" {
-				cand.WikipediaURL = wpCand.WikipediaURL
-			}
-			matched = true
-		}
+		state.apply("wikipedia", wpCand, err, mergeFillWithoutSource)
 	}
 
 	// Stage 3: Optional Hardcover author lookup fills missing bio or headshot.
-	if r.cfg.HardcoverToken != "" && trimmedName != "" && (!matched || cand.Bio == "" || cand.PhotoURL == "") {
+	if r.cfg.HardcoverToken != "" && trimmedName != "" && (!state.matched || state.cand.Bio == "" || state.cand.PhotoURL == "") {
 		hcCand, err := r.lookupHardcoverAuthor(ctx, trimmedName)
-		switch {
-		case err != nil && matched:
-			log.Printf("metadata: hardcover author lookup failed for %q: %v", trimmedName, r.redact(err))
-		case err != nil:
-			failures = append(failures, fmt.Errorf("hardcover author: %w", err))
-		case hcCand != nil:
-			mergeAuthor(cand, hcCand)
-			matched = true
-		}
+		state.apply("hardcover author", hcCand, err, mergeFillMissing)
 	}
 
-	if !matched {
-		if len(failures) > 0 {
-			return nil, r.redact(fmt.Errorf("author lookup %q: %w", trimmedName, errors.Join(failures...)))
+	return r.finalizeAuthorLookup(trimmedName, state)
+}
+
+func (r *Resolver) finalizeAuthorLookup(name string, state authorLookupState) (*library.CandidateAuthor, error) {
+	if len(state.failures) > 0 {
+		joined := r.redact(fmt.Errorf("author lookup %q: %w", name, errors.Join(state.failures...)))
+		if !state.matched {
+			return nil, joined
 		}
+		log.Printf("metadata: partial failure: %v", joined)
+	}
+	if !state.matched {
 		return nil, nil
 	}
-	cand.WikipediaURL = sanitizeExternalURL(cand.WikipediaURL)
-	cand.WebsiteURL = sanitizeExternalURL(cand.WebsiteURL)
-	cand.PhotoURL = sanitizeExternalURL(cand.PhotoURL)
-	return cand, nil
+	state.cand.WikipediaURL = sanitizeExternalURL(state.cand.WikipediaURL)
+	state.cand.WebsiteURL = sanitizeExternalURL(state.cand.WebsiteURL)
+	state.cand.PhotoURL = sanitizeExternalURL(state.cand.PhotoURL)
+	return state.cand, nil
+}
+
+type openLibraryAuthorProfile struct {
+	Name      string `json:"name"`
+	Bio       any    `json:"bio"`
+	BirthDate string `json:"birth_date"`
+	DeathDate string `json:"death_date"`
+	Photos    []int  `json:"photos"`
+	Links     []struct {
+		Title string `json:"title"`
+		URL   string `json:"url"`
+	} `json:"links"`
+	RemoteIDs struct {
+		Wikidata string `json:"wikidata"`
+	} `json:"remote_ids"`
 }
 
 func (r *Resolver) lookupOpenLibraryAuthor(ctx context.Context, name, olKey string) (*library.CandidateAuthor, error) {
 	base := strings.TrimRight(r.cfg.OpenLibraryBase, "/")
 	if olKey == "" && name != "" {
-		target := base + "/search/authors.json?q=" + url.QueryEscape(name) + "&limit=5"
-		var payload struct {
-			Docs []struct {
-				Key  string `json:"key"`
-				Name string `json:"name"`
-			} `json:"docs"`
-		}
-		if err := r.fetchJSON(ctx, http.MethodGet, target, nil, nil, &payload); err != nil {
+		resolved, err := r.resolveOpenLibraryAuthorKey(ctx, base, name)
+		if err != nil {
 			return nil, err
 		}
-		want := normalizeAuthorMatchKey(name)
-		for _, doc := range payload.Docs {
-			if normalizeAuthorMatchKey(doc.Name) == want {
-				olKey = normalizeOLAuthorKey(doc.Key)
-				break
-			}
-		}
+		olKey = resolved
 	}
 	if olKey == "" {
 		return nil, nil
 	}
 
-	var raw struct {
-		Name      string `json:"name"`
-		Bio       any    `json:"bio"`
-		BirthDate string `json:"birth_date"`
-		DeathDate string `json:"death_date"`
-		Photos    []int  `json:"photos"`
-		Links     []struct {
-			Title string `json:"title"`
-			URL   string `json:"url"`
-		} `json:"links"`
-		RemoteIDs struct {
-			Wikidata string `json:"wikidata"`
-		} `json:"remote_ids"`
-	}
+	var raw openLibraryAuthorProfile
 	if err := r.fetchJSON(ctx, http.MethodGet, base+"/authors/"+url.PathEscape(olKey)+".json", nil, nil, &raw); err != nil {
 		return nil, err
 	}
+	return mapOpenLibraryAuthor(olKey, raw), nil
+}
+
+func (r *Resolver) resolveOpenLibraryAuthorKey(ctx context.Context, base, name string) (string, error) {
+	target := base + "/search/authors.json?q=" + url.QueryEscape(name) + "&limit=5"
+	var payload struct {
+		Docs []struct {
+			Key  string `json:"key"`
+			Name string `json:"name"`
+		} `json:"docs"`
+	}
+	if err := r.fetchJSON(ctx, http.MethodGet, target, nil, nil, &payload); err != nil {
+		return "", err
+	}
+	want := normalizeAuthorMatchKey(name)
+	for _, doc := range payload.Docs {
+		if normalizeAuthorMatchKey(doc.Name) == want {
+			return normalizeOLAuthorKey(doc.Key), nil
+		}
+	}
+	return "", nil
+}
+
+func mapOpenLibraryAuthor(olKey string, raw openLibraryAuthorProfile) *library.CandidateAuthor {
 	cand := &library.CandidateAuthor{
 		Name:                 strings.TrimSpace(raw.Name),
 		OpenLibraryAuthorKey: olKey,
@@ -187,7 +176,15 @@ func (r *Resolver) lookupOpenLibraryAuthor(ctx context.Context, name, olKey stri
 			break
 		}
 	}
-	return cand, nil
+	return cand
+}
+
+type wikidataClaim struct {
+	Mainsnak struct {
+		Datavalue struct {
+			Value any `json:"value"`
+		} `json:"datavalue"`
+	} `json:"mainsnak"`
 }
 
 func (r *Resolver) lookupWikidataAndWikipedia(ctx context.Context, wikidataID string) (*library.CandidateAuthor, error) {
@@ -200,13 +197,7 @@ func (r *Resolver) lookupWikidataAndWikipedia(ctx context.Context, wikidataID st
 					Title string `json:"title"`
 				} `json:"enwiki"`
 			} `json:"sitelinks"`
-			Claims map[string][]struct {
-				Mainsnak struct {
-					Datavalue struct {
-						Value any `json:"value"`
-					} `json:"datavalue"`
-				} `json:"mainsnak"`
-			} `json:"claims"`
+			Claims map[string][]wikidataClaim `json:"claims"`
 		} `json:"entities"`
 	}
 	if err := r.fetchJSON(ctx, http.MethodGet, target, nil, nil, &payload); err != nil {
@@ -216,33 +207,40 @@ func (r *Resolver) lookupWikidataAndWikipedia(ctx context.Context, wikidataID st
 	if !ok {
 		return nil, nil
 	}
-	cand := &library.CandidateAuthor{WikidataID: wikidataID, Source: "wikidata"}
-	for _, claim := range ent.Claims["P856"] {
-		if s, ok := claim.Mainsnak.Datavalue.Value.(string); ok {
-			if safe := sanitizeExternalURL(s); safe != "" {
-				cand.WebsiteURL = safe
-				break
-			}
-		}
+	cand := &library.CandidateAuthor{
+		WikidataID: wikidataID,
+		WebsiteURL: extractWikidataWebsite(ent.Claims["P856"]),
+		Source:     "wikidata",
 	}
+	var wpErr error
 	if title := strings.TrimSpace(ent.Sitelinks.Enwiki.Title); title != "" {
 		wp, err := r.lookupWikipediaSummary(ctx, title)
 		if err != nil && !errors.Is(err, errNotFound) {
-			if cand.WebsiteURL == "" {
-				return nil, err
-			}
+			wpErr = fmt.Errorf("wikipedia: %w", err)
 		} else if wp != nil {
-			cand.Bio = wp.Bio
-			cand.ShortDescription = wp.ShortDescription
-			cand.PhotoURL = wp.PhotoURL
-			cand.WikipediaURL = wp.WikipediaURL
+			mergeAuthorCandidate(cand, wp, mergeVerifiedOverride)
 			cand.Source = "wikipedia"
 		}
 	}
-	if cand.Bio == "" && cand.ShortDescription == "" && cand.PhotoURL == "" && cand.WikipediaURL == "" && cand.WebsiteURL == "" {
-		return nil, nil
+	if !hasAuthorContent(cand) {
+		return nil, wpErr
 	}
-	return cand, nil
+	return cand, wpErr
+}
+
+func extractWikidataWebsite(claims []wikidataClaim) string {
+	for _, claim := range claims {
+		if s, ok := claim.Mainsnak.Datavalue.Value.(string); ok {
+			if safe := sanitizeExternalURL(s); safe != "" {
+				return safe
+			}
+		}
+	}
+	return ""
+}
+
+func hasAuthorContent(cand *library.CandidateAuthor) bool {
+	return cand.Bio != "" || cand.ShortDescription != "" || cand.PhotoURL != "" || cand.WikipediaURL != "" || cand.WebsiteURL != ""
 }
 
 func (r *Resolver) lookupWikipediaSummary(ctx context.Context, title string) (*library.CandidateAuthor, error) {
@@ -344,36 +342,28 @@ func (r *Resolver) lookupHardcoverAuthor(ctx context.Context, name string) (*lib
 	return cand, nil
 }
 
-func mergeAuthor(dst, src *library.CandidateAuthor) {
-	if dst.OpenLibraryAuthorKey == "" {
-		dst.OpenLibraryAuthorKey = src.OpenLibraryAuthorKey
+func mergeAuthorCandidate(dst, src *library.CandidateAuthor, mode authorMergeMode) {
+	override := mode == mergeVerifiedOverride
+	mergeStringField(&dst.OpenLibraryAuthorKey, src.OpenLibraryAuthorKey, false)
+	mergeStringField(&dst.Bio, src.Bio, override)
+	mergeStringField(&dst.ShortDescription, src.ShortDescription, override)
+	mergeStringField(&dst.BirthDate, src.BirthDate, false)
+	mergeStringField(&dst.DeathDate, src.DeathDate, false)
+	mergeStringField(&dst.PhotoURL, src.PhotoURL, override)
+	mergeStringField(&dst.WikidataID, src.WikidataID, false)
+	mergeStringField(&dst.WikipediaURL, src.WikipediaURL, override)
+	mergeStringField(&dst.WebsiteURL, src.WebsiteURL, override)
+	if mode == mergeFillMissing {
+		mergeStringField(&dst.Source, src.Source, false)
 	}
-	if dst.Bio == "" {
-		dst.Bio = src.Bio
+}
+
+func mergeStringField(dst *string, src string, override bool) {
+	if src == "" {
+		return
 	}
-	if dst.ShortDescription == "" {
-		dst.ShortDescription = src.ShortDescription
-	}
-	if dst.BirthDate == "" {
-		dst.BirthDate = src.BirthDate
-	}
-	if dst.DeathDate == "" {
-		dst.DeathDate = src.DeathDate
-	}
-	if dst.PhotoURL == "" {
-		dst.PhotoURL = src.PhotoURL
-	}
-	if dst.WikidataID == "" {
-		dst.WikidataID = src.WikidataID
-	}
-	if dst.WikipediaURL == "" {
-		dst.WikipediaURL = src.WikipediaURL
-	}
-	if dst.WebsiteURL == "" {
-		dst.WebsiteURL = src.WebsiteURL
-	}
-	if dst.Source == "" {
-		dst.Source = src.Source
+	if override || *dst == "" {
+		*dst = src
 	}
 }
 
