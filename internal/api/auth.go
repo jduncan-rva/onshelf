@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -13,7 +14,11 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
-	u, _ := s.cfg.Auth.ResolveRequestUser(r)
+	u, err := s.cfg.Auth.ResolveRequestUser(r)
+	if err != nil && !errors.Is(err, auth.ErrUnauthorized) {
+		mapErr(w, err)
+		return
+	}
 	ssoEnabled := s.cfg.SSO != nil && n > 0
 	ssoLabel := ""
 	ssoAutoRedirect := false

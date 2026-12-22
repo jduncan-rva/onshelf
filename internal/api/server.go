@@ -191,7 +191,7 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		u, err := s.cfg.Auth.ResolveRequestUser(r)
 		if err != nil {
-			writeErr(w, http.StatusUnauthorized, "authentication required")
+			mapErr(w, err)
 			return
 		}
 		next(w, r.WithContext(auth.WithUser(r.Context(), u)))
