@@ -70,12 +70,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	u, err := s.cfg.Auth.AuthenticatePassword(r.Context(), body.Email, body.Password)
-	if err != nil {
-		mapErr(w, err)
-		return
-	}
-	tok, exp, err := s.cfg.Auth.CreateSession(r.Context(), u.ID)
+	u, tok, exp, err := s.cfg.Auth.LoginPassword(r.Context(), body.Email, body.Password)
 	if err != nil {
 		mapErr(w, err)
 		return

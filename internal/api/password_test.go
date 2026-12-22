@@ -104,9 +104,15 @@ func TestPasswordRoutes(t *testing.T) {
 	if err != nil || u.ID != member.ID || u.Role != "member" || !u.HasPassword {
 		t.Fatalf("SSO link: %v %v", u, err)
 	}
-	if _, err := store.AuthenticatePassword(ctx, member.Email, "reset password"); err != nil {
-		t.Fatal(err)
+	request("POST", "auth/login", `{"email":"reader@example.test","password":"third password"}`, "", "", 401)
+	req := httptest.NewRequest("POST", "/api/v1/auth/login", strings.NewReader(`{"email":"reader@example.test","password":"reset password"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != 200 || len(rec.Result().Cookies()) != 1 || !strings.Contains(rec.Body.String(), member.ID) {
+		t.Fatalf("login status=%d cookies=%v body=%s", rec.Code, rec.Result().Cookies(), rec.Body.String())
 	}
+	me(rec.Result().Cookies()[0].Value, "", true)
 }
 
 func TestPasswordRoutesErrorMapping(t *testing.T) {
