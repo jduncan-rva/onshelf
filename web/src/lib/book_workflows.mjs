@@ -426,6 +426,7 @@ export function buildCreateWorkPayload(form, candidate = null) {
     status: String(f.status ?? 'none').trim() || 'none'
   };
 
+  if (f.status_if_unset) payload.status_if_unset = true;
   if (firstPublishedYear !== undefined) payload.first_published_year = firstPublishedYear;
   if (hardcoverBookID !== undefined) payload.hardcover_book_id = hardcoverBookID;
   if (seriesPosition !== undefined) payload.series_position = seriesPosition;

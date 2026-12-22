@@ -543,11 +543,12 @@ test('selecting a non-first candidate drives payloads, clears stale fields, and 
       owned_copies: 1,
       owned_formats: ['hardcover'],
       copies: [{ id: 'c_m1', format: 'hardcover', quantity: 1 }],
-      user_status: 'none',
-      user_book: { status: 'none' }
+      user_status: 'tbr',
+      user_book: { status: 'tbr' }
     })
   });
   assert.equal(outcome.ok, true);
+  assert.match(outcome.toast, /TBR/);
   assert.equal(outcome.result.series_context, undefined);
   assert.equal(outcome.result.candidates[1].work.id, 'w_messiah');
   assert.equal(outcome.result.candidates[1].series_context, undefined);
@@ -555,6 +556,8 @@ test('selecting a non-first candidate drives payloads, clears stale fields, and 
   assert.equal(selectCheckCandidate(outcome.result, 2).work, undefined);
   assert.equal(selectCheckCandidate(outcome.result, 1).work.owned, true);
   assert.equal(canAddToLibraryForResult(selectCheckCandidate(outcome.result, 1)), false);
+  assert.equal(selectCheckCandidate(outcome.result, 1).work.user_status, 'tbr');
+  assert.equal(canAddToTBRForResult(selectCheckCandidate(outcome.result, 1)), false);
 
   // Follow-up refresh updates candidate entry cleanly without losing sibling candidates
   const refreshed = {

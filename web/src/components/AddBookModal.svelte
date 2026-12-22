@@ -31,6 +31,7 @@
   let candidates = $state<CandidateBook[]>([]);
   let selected = $state<CandidateBook | null>(null);
   let ownedTouched = $state(false);
+  let statusTouched = $state(false);
   let dialog = $state<HTMLElement | null>(null);
   let trigger: HTMLElement | null = null;
   let lookupVersion = 0;
@@ -47,7 +48,7 @@
   function reset() {
     lookupVersion++; looking = false;
     title = ''; authors = ''; isbn = ''; format = 'hardcover'; seriesName = ''; seriesPos = '';
-    status = 'tbr'; ownedTouched = false; owned = defaultOwnedForStatus(status, false, false); pageCount = ''; error = ''; candidates = []; selected = null;
+    status = 'tbr'; ownedTouched = false; statusTouched = false; owned = defaultOwnedForStatus(status, false, false); pageCount = ''; error = ''; candidates = []; selected = null;
   }
   function close() { if (!busy) onClose(); }
   function selectCandidate(c: CandidateBook) {
@@ -91,7 +92,7 @@
     busy = true;
     error = '';
     try {
-      const payload = buildCreateWorkPayload({ title, authors, isbn, format, series_name: seriesName, series_position: seriesPos, owned, status, page_count: pageCount }, selected);
+      const payload = buildCreateWorkPayload({ title, authors, isbn, format, series_name: seriesName, series_position: seriesPos, owned, status, status_if_unset: !statusTouched, page_count: pageCount }, selected);
       const created = await api<WorkDetail>('/api/v1/works', {
         method: 'POST',
         body: JSON.stringify(payload)
@@ -201,7 +202,7 @@
           </div>
           <div>
             <label for="add-status" class="field-label">Status</label>
-            <select id="add-status" bind:value={status} onchange={(e) => { owned = defaultOwnedForStatus(e.currentTarget.value, owned, ownedTouched); }} class="input-field mt-1.5 w-full">
+            <select id="add-status" bind:value={status} onchange={(e) => { statusTouched = true; owned = defaultOwnedForStatus(e.currentTarget.value, owned, ownedTouched); }} class="input-field mt-1.5 w-full">
               <option value="tbr">TBR</option>
               <option value="reading">Reading</option>
               <option value="read">Read</option>

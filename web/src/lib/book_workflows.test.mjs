@@ -368,3 +368,19 @@ test('addIndexTags and removeIndexTag normalize, deduplicate, cap, and remove ca
     changed: false
   });
 });
+
+
+test('manual default TBR is conditional regardless of ownership; selected statuses are explicit', () => {
+  for (const owned of [false, true]) {
+    const initial = buildCreateWorkPayload({ title: 'Dune', owned, status: 'tbr', status_if_unset: true });
+    assert.equal(initial.owned, owned);
+    assert.equal(initial.status, 'tbr');
+    assert.equal(initial.status_if_unset, true);
+    for (const status of ['tbr', 'reading', 'read', 'dnf', 'none']) {
+      const explicit = buildCreateWorkPayload({ title: 'Dune', owned, status, status_if_unset: false });
+      assert.equal(explicit.status, status);
+      assert.equal(explicit.owned, owned);
+      assert.equal('status_if_unset' in explicit, false);
+    }
+  }
+});
