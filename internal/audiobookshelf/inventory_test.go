@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/library"
 )
@@ -603,5 +604,221 @@ func TestServiceInventoryRejectsMalformedSnapshots(t *testing.T) {
 			}
 			assertUnstartedInventory(t, fx, base)
 		})
+	}
+}
+
+func TestServiceInventoryRefreshesDespiteProgressFailures(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fx := newServiceFixture(t)
+
+	var (
+		mu             sync.Mutex
+		aliceMe        = `{"id":"alice","mediaProgress":[{"libraryItemId":"shared","duration":120,"progress":1,"isFinished":true}]}`
+		aliceInventory = []map[string]any{inventoryBook("shared", "Shared", true), inventoryBook("stale", "Stale", true)}
+		inventoryCode  = http.StatusOK
+		inventoryCalls int
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/abs/api/me":
+			if r.Header.Get("Authorization") == "Bearer bob_secret_tok" {
+				fmt.Fprint(w, `{"id":"bob"}`)
+				return
+			}
+			mu.Lock()
+			body := aliceMe
+			mu.Unlock()
+			fmt.Fprint(w, body)
+		case "/abs/api/items/shared":
+			_ = json.NewEncoder(w).Encode(inventoryBook("shared", "Shared", true))
+		case "/abs/api/items/missing":
+			http.Error(w, "SECRET_PROGRESS_BODY_DO_NOT_LEAK", http.StatusNotFound)
+		case "/abs/api/items/local_fail":
+			_ = json.NewEncoder(w).Encode(inventoryBook("local_fail", "Local Fail Book", true))
+		case "/abs/api/items/new_run":
+			_ = json.NewEncoder(w).Encode(inventoryBook("new_run", "New Progress Book", true))
+		case "/abs/api/libraries":
+			mu.Lock()
+			code := inventoryCode
+			if r.Header.Get("Authorization") != "Bearer bob_secret_tok" {
+				inventoryCalls++
+			}
+			mu.Unlock()
+			if r.Header.Get("Authorization") != "Bearer bob_secret_tok" && code != http.StatusOK {
+				http.Error(w, "SECRET_INVENTORY_BODY_DO_NOT_LEAK", code)
+				return
+			}
+			fmt.Fprint(w, `{"libraries":[{"id":"books","mediaType":"book"}]}`)
+		case "/abs/api/libraries/books/items":
+			if r.Header.Get("Authorization") == "Bearer bob_secret_tok" {
+				writeInventoryPage(w, 0, 1, []map[string]any{inventoryBook("shared", "Shared", true)})
+				return
+			}
+			mu.Lock()
+			items := append([]map[string]any(nil), aliceInventory...)
+			mu.Unlock()
+			writeInventoryPage(w, 0, len(items), items)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	base := upstream.URL + "/abs"
+
+	manual, err := fx.lib.CreateWork(ctx, fx.alice.ID, library.CreateWorkInput{
+		Title: "Shared", Authors: []string{"Author"}, Format: "paperback", Owned: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notifies atomic.Int32
+	svc, err := NewService(Config{
+		DB: fx.conn, Library: fx.lib, DataDir: fx.dir, AllowedURLsEnv: base, Now: fx.now,
+		OnWorksSynced: func() { notifies.Add(1) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(svc.Stop)
+	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, base, "alice_secret_tok"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveCredentials(ctx, fx.bob.ID, base, "bob_secret_tok"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Baseline sync: Alice has Shared (manual + managed + read run) and Stale (managed);
+	// Bob also observes Shared's managed copy.
+	syncInventoryUser(t, svc, fx.alice.ID)
+	syncInventoryUser(t, svc, fx.bob.ID)
+	stSeed, err := svc.Status(ctx, fx.alice.ID)
+	if err != nil || stSeed.LastSyncAt == nil {
+		t.Fatalf("seed status: %+v (%v)", stSeed, err)
+	}
+	seedSyncAt := *stSeed.LastSyncAt
+	sharedID := assertInventoryShared(t, fx, manual.ID, base, true)
+	assertObservationCount(t, fx.conn, fx.alice.ID, 2)
+	assertObservationCount(t, fx.conn, fx.bob.ID, 1)
+	if got := notifies.Load(); got != 1 {
+		t.Fatalf("seed notifies = %d, want 1", got)
+	}
+
+	// Persistent unavailable progress item (HTTP 404) must not block a valid inventory refresh.
+	mu.Lock()
+	aliceMe = `{"id":"alice","mediaProgress":[
+		{"libraryItemId":"shared","duration":120,"progress":1,"isFinished":true},
+		{"libraryItemId":"missing","duration":120,"progress":0.5,"currentTime":60,"isFinished":false}
+	]}`
+	aliceInventory = []map[string]any{inventoryBook("unstarted", "Unstarted", true)}
+	mu.Unlock()
+	fx.advance(15 * time.Minute)
+	if _, err := svc.SyncUser(ctx, fx.alice.ID); err == nil || strings.Contains(err.Error(), "SECRET_") || strings.Contains(err.Error(), "alice_secret_tok") {
+		t.Fatalf("expected redacted 404 sync error, got %v", err)
+	}
+	stFail, err := svc.Status(ctx, fx.alice.ID)
+	if err != nil || stFail.LastSyncAt == nil || *stFail.LastSyncAt != seedSyncAt {
+		t.Fatalf("expected LastSyncAt %q retained, got %+v (%v)", seedSyncAt, stFail, err)
+	}
+	if !strings.Contains(stFail.LastError, "HTTP 404") || strings.Contains(stFail.LastError, "SECRET_") || strings.Contains(stFail.LastError, "alice_secret_tok") {
+		t.Fatalf("unexpected LastError: %q", stFail.LastError)
+	}
+	if got := notifies.Load(); got != 2 {
+		t.Fatalf("expected OnWorksSynced wake for committed inventory changes, got %d", got)
+	}
+	assertUnstartedInventory(t, fx, base)
+	// Shared retains manual copy, Bob's managed copy claim, and Alice's reading history.
+	if id := assertInventoryShared(t, fx, manual.ID, base, true); id != sharedID {
+		t.Fatalf("shared managed copy ID changed: %s -> %s", sharedID, id)
+	}
+	assertObservationCount(t, fx.conn, fx.alice.ID, 1)
+	assertObservationCount(t, fx.conn, fx.bob.ID, 1)
+	staleWorks, n, err := fx.lib.ListWorks(ctx, fx.alice.ID, library.ListFilter{Query: "Stale"})
+	if err != nil || n != 0 || len(staleWorks) != 0 {
+		t.Fatalf("expected stale work and copy retired, got n=%d works=%+v err=%v", n, staleWorks, err)
+	}
+
+	// Failed inventory enumeration still preserves existing managed copies and avoids waking enrichment.
+	mu.Lock()
+	inventoryCode = http.StatusInternalServerError
+	mu.Unlock()
+	fx.advance(15 * time.Minute)
+	if _, err := svc.SyncUser(ctx, fx.alice.ID); err == nil || strings.Contains(err.Error(), "SECRET_") {
+		t.Fatalf("expected redacted failure with failed inventory, got %v", err)
+	}
+	if got := notifies.Load(); got != 2 {
+		t.Fatalf("unexpected OnWorksSynced wake when neither phase committed, got %d", got)
+	}
+	assertUnstartedInventory(t, fx, base)
+	assertObservationCount(t, fx.conn, fx.alice.ID, 1)
+
+	// Local progress persistence failure still allows a valid inventory refresh and wakes enrichment.
+	if _, err := fx.conn.ExecContext(ctx, `
+		CREATE TRIGGER fail_local_progress_insert
+		BEFORE INSERT ON read_runs
+		BEGIN
+			SELECT RAISE(ABORT, 'SECRET_SQLITE_ERROR_DO_NOT_LEAK');
+		END;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	aliceMe = `{"id":"alice","mediaProgress":[
+		{"libraryItemId":"shared","duration":120,"progress":1,"isFinished":true},
+		{"libraryItemId":"local_fail","duration":120,"progress":0.5,"currentTime":60,"isFinished":false}
+	]}`
+	aliceInventory = []map[string]any{
+		inventoryBook("unstarted", "Unstarted", true),
+		inventoryBook("fresh", "Fresh Audiobook", true),
+	}
+	inventoryCode = http.StatusOK
+	mu.Unlock()
+	fx.advance(15 * time.Minute)
+	if _, err := svc.SyncUser(ctx, fx.alice.ID); err == nil {
+		t.Fatal("expected error from local read_runs insert failure")
+	}
+	stLocal, err := svc.Status(ctx, fx.alice.ID)
+	if err != nil || stLocal.LastSyncAt == nil || *stLocal.LastSyncAt != seedSyncAt {
+		t.Fatalf("expected LastSyncAt %q retained after local failure, got %+v (%v)", seedSyncAt, stLocal, err)
+	}
+	if stLocal.LastError == "" || strings.Contains(stLocal.LastError, "SECRET_") || strings.Contains(stLocal.LastError, "alice_secret_tok") {
+		t.Fatalf("unexpected redacted LastError after local failure: %q", stLocal.LastError)
+	}
+	if got := notifies.Load(); got != 3 {
+		t.Fatalf("expected OnWorksSynced wake for inventory change during local progress failure, got %d", got)
+	}
+	assertObservationCount(t, fx.conn, fx.alice.ID, 2)
+	if _, err := fx.conn.ExecContext(ctx, `DROP TRIGGER fail_local_progress_insert`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Progress commit wakes enrichment even when inventory enumeration fails.
+	mu.Lock()
+	aliceMe = `{"id":"alice","mediaProgress":[
+		{"libraryItemId":"shared","duration":120,"progress":1,"isFinished":true},
+		{"libraryItemId":"new_run","duration":120,"progress":1,"isFinished":true}
+	]}`
+	inventoryCode = http.StatusInternalServerError
+	mu.Unlock()
+	fx.advance(15 * time.Minute)
+	if _, err := svc.SyncUser(ctx, fx.alice.ID); err == nil || strings.Contains(err.Error(), "SECRET_") {
+		t.Fatalf("expected redacted inventory failure error, got %v", err)
+	}
+	stInv, err := svc.Status(ctx, fx.alice.ID)
+	if err != nil || stInv.LastSyncAt == nil || *stInv.LastSyncAt != seedSyncAt || !strings.Contains(stInv.LastError, "HTTP 500") {
+		t.Fatalf("unexpected status after inventory failure: %+v (%v)", stInv, err)
+	}
+	if got := notifies.Load(); got != 4 {
+		t.Fatalf("expected OnWorksSynced wake for committed progress despite inventory failure, got %d", got)
+	}
+	assertWorkRunState(t, fx.lib, fx.alice.ID, "New Progress Book", "read", "finished", "", 120)
+	assertObservationCount(t, fx.conn, fx.alice.ID, 2)
+	assertUnstartedInventory(t, fx, base)
+
+	mu.Lock()
+	calls := inventoryCalls
+	mu.Unlock()
+	if calls != 5 {
+		t.Fatalf("expected 5 Alice inventory attempts, got %d", calls)
 	}
 }

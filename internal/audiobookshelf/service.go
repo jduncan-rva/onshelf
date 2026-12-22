@@ -411,6 +411,19 @@ func (s *Service) notifyWorksSynced(syncCtx context.Context, persisted bool) {
 }
 
 func (s *Service) syncSnapshot(syncCtx context.Context, userID, canonicalURL, token string) (bool, error) {
+	progressPersisted, progressErr := s.syncProgress(syncCtx, userID, canonicalURL, token)
+	if isSyncCanceled(syncCtx, progressErr) || syncCtx.Err() != nil {
+		return progressPersisted, progressErr
+	}
+	inventoryChanged, inventoryErr := s.syncInventory(syncCtx, userID, canonicalURL, token)
+	persisted := progressPersisted || inventoryChanged
+	if progressErr != nil {
+		return persisted, progressErr
+	}
+	return persisted, inventoryErr
+}
+
+func (s *Service) syncProgress(syncCtx context.Context, userID, canonicalURL, token string) (bool, error) {
 	me, err := s.client.FetchMe(syncCtx, canonicalURL, token)
 	if err != nil {
 		return false, err
@@ -426,16 +439,15 @@ func (s *Service) syncSnapshot(syncCtx context.Context, userID, canonicalURL, to
 		return persisted, err
 	}
 	newPersisted, err := s.syncUnimportedRuns(syncCtx, userID, canonicalURL, token, upstreamUserID, pending)
-	persisted = persisted || newPersisted
-	if err != nil {
-		return persisted, err
-	}
+	return persisted || newPersisted, err
+}
+
+func (s *Service) syncInventory(syncCtx context.Context, userID, canonicalURL, token string) (bool, error) {
 	items, err := s.client.FetchInventory(syncCtx, canonicalURL, token)
 	if err != nil {
-		return persisted, err
+		return false, err
 	}
-	changed, err := s.library.ReconcileAudiobookInventory(syncCtx, userID, canonicalURL, items)
-	return persisted || changed, err
+	return s.library.ReconcileAudiobookInventory(syncCtx, userID, canonicalURL, items)
 }
 
 func (s *Service) syncExistingRuns(
