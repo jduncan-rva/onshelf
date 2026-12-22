@@ -4,6 +4,7 @@ import {
   buildNotesPayload,
   buildRatingPayload,
   buildStatusPayload,
+  chooseStatus,
   createDetailSession,
   hasPersonalDetails,
   isDraftDirty,
@@ -25,7 +26,7 @@ function work(id, userBook = {}, extra = {}) {
     id,
     title: `Book ${id}`,
     page_count: 320,
-    user_book: { status: 'none', review: '', private_notes: '', tags: [], moods: [], pace: '', ...userBook },
+    user_book: { status: 'none', reflection: '', tags: [], ...userBook },
     read_runs: [],
     ...extra
   };
@@ -67,27 +68,25 @@ test('payload builders keep rating, notes and status saves separate', () => {
   assert.deepEqual(buildRatingPayload(null), { clear_rating: true });
   assert.deepEqual(buildStatusPayload('read'), { status: 'read', log_completion: true });
   assert.deepEqual(buildStatusPayload('reading'), { status: 'reading' });
-  const notes = buildNotesPayload({ tags: 'cozy, Cozy, re-read ', moods: 'dark,', pace: ' slow ', review: 'Loved it', notes: 'Gift' });
-  assert.deepEqual(notes, { review: 'Loved it', private_notes: 'Gift', pace: 'slow', tags: ['cozy', 're-read'], moods: ['dark'] });
+  const notes = buildNotesPayload({ tags: 'cozy, Cozy, re-read ', reflection: 'Loved it' });
+  assert.deepEqual(notes, { reflection: 'Loved it', tags: ['cozy', 're-read'] });
   assert.equal('rating' in notes || 'clear_rating' in notes, false);
 });
 
 test('draft dirtiness normalizes lists and merge keeps only dirty user text', () => {
-  const saved = { tags: ['cozy'], moods: [], pace: 'slow', review: 'Old', private_notes: '' };
+  const saved = { tags: ['cozy'], reflection: 'Old' };
   const baseline = personalDraftFromUserBook(saved);
   assert.equal(isDraftDirty({ ...baseline, tags: 'cozy ,' }, baseline), false);
   assert.equal(hasPersonalDetails(saved), true);
-  assert.equal(hasPersonalDetails({ tags: [], moods: [], pace: '', review: '', private_notes: '' }), false);
-
-  const draft = { ...baseline, review: 'New thoughts' };
-  const refreshed = { ...saved, pace: 'fast', review: 'Old' };
+  assert.equal(hasPersonalDetails({ tags: [], reflection: '' }), false);
+  const draft = { ...baseline, reflection: 'New thoughts' };
+  const refreshed = { tags: ['new'], reflection: 'Old' };
   const merged = mergeRefreshedDraft(draft, baseline, refreshed);
-  assert.equal(merged.draft.review, 'New thoughts', 'dirty field survives refresh');
-  assert.equal(merged.draft.pace, 'fast', 'clean field takes refreshed value');
+  assert.equal(merged.draft.reflection, 'New thoughts');
+  assert.equal(merged.draft.tags, 'new');
   assert.equal(isDraftDirty(merged.draft, merged.baseline), true);
+  assert.equal(isDraftDirty(mergeRefreshedDraft(draft, baseline, { ...saved, reflection: 'New thoughts' }).draft, { ...baseline, reflection: 'New thoughts' }), false);
 
-  const landed = mergeRefreshedDraft(draft, baseline, { ...saved, review: 'New thoughts' });
-  assert.equal(isDraftDirty(landed.draft, landed.baseline), false, 'saved value clears dirtiness');
 });
 
 test('new read form defaults to local today and page count; edits keep saved values', () => {
@@ -111,19 +110,19 @@ test('new read form defaults to local today and page count; edits keep saved val
 test('rating saves immediately, clears via clear_rating, and never touches dirty notes', async () => {
   const h = harness();
   h.session.open('w1');
-  await h.answer('GET', '/api/v1/works/w1', work('w1', { review: 'Saved review' }));
-  h.session.setDraftField('notes', 'typing…');
+  await h.answer('GET', '/api/v1/works/w1', work('w1', { reflection: 'Saved review' }));
+  h.session.setDraftField('tags', 'typing…');
 
   h.session.setRating(4.25);
   assert.equal(h.state.rating, 4.25);
   const put = h.calls.at(-1);
   assert.deepEqual([put.method, put.path, put.body], ['PUT', '/api/v1/works/w1/user-state', { rating: 4.25 }]);
   await h.answer('PUT', undefined, {});
-  h.session.setDraftField('review', 'Edited during refresh');
-  await h.answer('GET', '/api/v1/works/w1', work('w1', { rating: 4.25, review: 'Saved review' }));
+  h.session.setDraftField('reflection', 'Edited during refresh');
+  await h.answer('GET', '/api/v1/works/w1', work('w1', { rating: 4.25, reflection: 'Saved review' }));
   assert.deepEqual(h.toasts, ['Rated 4.25']);
-  assert.equal(h.state.draft.notes, 'typing…');
-  assert.equal(h.state.draft.review, 'Edited during refresh');
+  assert.equal(h.state.draft.tags, 'typing…');
+  assert.equal(h.state.draft.reflection, 'Edited during refresh');
   assert.equal(h.changed, 1);
 
   h.session.setRating(null);
@@ -231,44 +230,44 @@ test('notes save omits rating, keeps typing done mid-request, and stays dirty on
   await h.answer('GET', undefined, work('w1', { rating: 4 }));
   assert.equal(await h.session.saveNotes(), false, 'clean draft does not save');
 
-  h.session.setDraftField('review', 'First');
+  h.session.setDraftField('reflection', 'First');
   const saving = h.session.saveNotes();
   assert.equal(h.state.savingNotes, true);
   const put = h.calls.at(-1);
   assert.equal('rating' in put.body || 'clear_rating' in put.body, false);
-  h.session.setDraftField('notes', 'typed while saving');
+  h.session.setDraftField('tags', 'typed while saving');
   await h.answer('PUT', undefined, {});
-  await h.answer('GET', undefined, work('w1', { rating: 4, review: 'First' }));
+  await h.answer('GET', undefined, work('w1', { rating: 4, reflection: 'First' }));
   assert.equal(await saving, true);
-  assert.equal(h.state.draft.review, 'First');
-  assert.equal(h.state.draft.notes, 'typed while saving');
+  assert.equal(h.state.draft.reflection, 'First');
+  assert.equal(h.state.draft.tags, 'typed while saving');
   assert.equal(isDraftDirty(h.state.draft, h.state.baseline), true);
 
   const failing = h.session.saveNotes();
   await h.answer('PUT', undefined, new Error('nope'));
-  await h.answer('GET', undefined, work('w1', { rating: 4, review: 'First' }));
+  await h.answer('GET', undefined, work('w1', { rating: 4, reflection: 'First' }));
   assert.equal(await failing, false);
   assert.equal(h.state.error, 'nope');
-  assert.equal(h.state.draft.notes, 'typed while saving');
+  assert.equal(h.state.draft.tags, 'typed while saving');
 });
 
 test('notes typed back to the old value while saving stay dirty; cross-work completion is ignored', async () => {
   const h = harness();
   h.session.open('w1');
-  await h.answer('GET', undefined, work('w1', { review: 'Old' }));
-  h.session.setDraftField('review', 'New');
+  await h.answer('GET', undefined, work('w1', { reflection: 'Old' }));
+  h.session.setDraftField('reflection', 'New');
   const saving = h.session.saveNotes();
-  h.session.setDraftField('review', 'Old');
+  h.session.setDraftField('reflection', 'Old');
   h.session.setRating(3); // keeps the work pending so the refresh is delayed
   await h.answer('PUT', undefined, {});
-  assert.equal(h.state.baseline.review, 'New', 'submitted snapshot is acknowledged as saved');
+  assert.equal(h.state.baseline.reflection, 'New', 'submitted snapshot is acknowledged as saved');
   assert.equal(isDraftDirty(h.state.draft, h.state.baseline), true);
   await h.answer('PUT', undefined, {});
-  await h.answer('GET', undefined, work('w1', { review: 'New', rating: 3 }));
+  await h.answer('GET', undefined, work('w1', { reflection: 'New', rating: 3 }));
   assert.equal(await saving, true);
-  assert.equal(h.state.draft.review, 'Old', 'later edit back to the former value survives');
+  assert.equal(h.state.draft.reflection, 'Old', 'later edit back to the former value survives');
 
-  h.session.setDraftField('notes', 'w1 note');
+  h.session.setDraftField('tags', 'w1 note');
   const other = h.session.saveNotes();
   h.session.open('w2');
   await h.answer('PUT', '/api/v1/works/w1/user-state', {});
@@ -281,33 +280,56 @@ test('notes typed back to the old value while saving stay dirty; cross-work comp
 test('failed notes save keeps the original baseline and draft', async () => {
   const h = harness();
   h.session.open('w1');
-  await h.answer('GET', undefined, work('w1', { review: 'Old' }));
-  h.session.setDraftField('review', 'New');
+  await h.answer('GET', undefined, work('w1', { reflection: 'Old' }));
+  h.session.setDraftField('reflection', 'New');
   const saving = h.session.saveNotes();
   await h.answer('PUT', undefined, new Error('nope'));
-  assert.equal(h.state.baseline.review, 'Old');
-  await h.answer('GET', undefined, work('w1', { review: 'Old' }));
+  assert.equal(h.state.baseline.reflection, 'Old');
+  await h.answer('GET', undefined, work('w1', { reflection: 'Old' }));
   assert.equal(await saving, false);
-  assert.equal(h.state.draft.review, 'New');
+  assert.equal(h.state.draft.reflection, 'New');
 });
 
 test('responses for a previous work never leak into the newly opened one', async () => {
   const h = harness();
   h.session.open('w1');
   await h.answer('GET', '/api/v1/works/w1', work('w1'));
-  h.session.setDraftField('notes', 'w1 draft');
+  h.session.setDraftField('tags', 'w1 draft');
   h.session.setRating(3);
 
   h.session.open('w2');
   assert.equal(h.state.detail, null);
-  assert.equal(h.state.draft.notes, '', 'draft is not carried to another record');
+  assert.equal(h.state.draft.tags, '', 'draft is not carried to another record');
   await h.answer('PUT', '/api/v1/works/w1/user-state', new Error('w1 failed'));
   assert.deepEqual(h.errors, ['w1 failed'], 'other-work failures toast instead of showing inline');
   assert.equal(h.state.error, '');
   assert.equal(h.calls.filter((c) => c.path === '/api/v1/works/w1').length, 1, 'no refresh for a closed work');
 
-  await h.answer('GET', '/api/v1/works/w2', work('w2', { private_notes: 'w2 saved', rating: 1 }));
+  await h.answer('GET', '/api/v1/works/w2', work('w2', { tags: ['w2 saved'], rating: 1 }));
   assert.equal(h.state.detail.id, 'w2');
-  assert.equal(h.state.draft.notes, 'w2 saved');
+  assert.equal(h.state.draft.tags, 'w2 saved');
   assert.equal(h.state.rating, 1);
+});
+
+
+test('choosing Read commits status immediately; prompt saves only rating and reflection', async () => {
+  const h = harness();
+  h.session.open('w1');
+  await h.answer('GET', undefined, work('w1', { reflection: 'Old' }));
+  assert.equal(chooseStatus(h.session, 'read'), 'read');
+  assert.deepEqual(h.calls.at(-1).body, { status: 'read', log_completion: true });
+  const saving = h.session.saveReflectionPrompt('read', 4.25, 'Finished');
+  h.session.setDraftField('reflection', 'Later edit');
+  await h.answer('PUT', undefined, {});
+  assert.deepEqual(h.calls.at(-1).body, { rating: 4.25, reflection: 'Finished' });
+  await h.answer('PUT', undefined, {});
+  await h.answer('GET', undefined, work('w1', { status: 'read', rating: 4.25, reflection: 'Finished' }));
+  await saving;
+  assert.equal(h.state.draft.reflection, 'Later edit');
+  assert.equal(h.state.baseline.reflection, 'Finished');
+  assert.equal(chooseStatus(h.session, 'dnf'), 'dnf');
+  assert.deepEqual(h.calls.at(-1).body, { status: 'dnf' });
+  h.session.saveReflectionPrompt('dnf', null, 'Stopped');
+  await h.answer('PUT', undefined, {});
+  assert.deepEqual(h.calls.at(-1).body, { reflection: 'Stopped' });
 });

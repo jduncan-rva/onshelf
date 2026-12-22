@@ -91,16 +91,26 @@ export interface Copy {
   audiobookshelf_url?: string;
 }
 
+export interface Impression {
+  summary: string;
+  moods: string[];
+  pace: string | null;
+  worked: string[];
+  dragged: string[];
+  dnf_reason: string | null;
+  keep: string | null;
+}
+
 export interface UserBook {
   user_id: string;
   work_id: string;
   status: 'none' | 'tbr' | 'reading' | 'read' | 'dnf';
   rating?: number;
-  review: string;
-  private_notes: string;
+  reflection: string;
+  impression: Impression | null;
+  impression_locked: boolean;
+  impression_overflow: { moods: string[]; pace: string | null } | null;
   tags: string[];
-  moods: string[];
-  pace: string;
   date_added: string;
 }
 
