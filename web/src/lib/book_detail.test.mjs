@@ -4,6 +4,7 @@ import {
   buildNotesPayload,
   buildRatingPayload,
   buildStatusPayload,
+  chooseStatus,
   createDetailSession,
   hasPersonalDetails,
   isDraftDirty,
@@ -311,18 +312,24 @@ test('responses for a previous work never leak into the newly opened one', async
 });
 
 
-test('reflection prompt saves combined status, rating and reflection while preserving later edits', async () => {
+test('choosing Read commits status immediately; prompt saves only rating and reflection', async () => {
   const h = harness();
   h.session.open('w1');
   await h.answer('GET', undefined, work('w1', { reflection: 'Old' }));
+  assert.equal(chooseStatus(h.session, 'read'), 'read');
+  assert.deepEqual(h.calls.at(-1).body, { status: 'read', log_completion: true });
   const saving = h.session.saveReflectionPrompt('read', 4.25, 'Finished');
-  assert.deepEqual(h.calls.at(-1).body, { status: 'read', log_completion: true, rating: 4.25, reflection: 'Finished' });
   h.session.setDraftField('reflection', 'Later edit');
+  await h.answer('PUT', undefined, {});
+  assert.deepEqual(h.calls.at(-1).body, { rating: 4.25, reflection: 'Finished' });
   await h.answer('PUT', undefined, {});
   await h.answer('GET', undefined, work('w1', { status: 'read', rating: 4.25, reflection: 'Finished' }));
   await saving;
   assert.equal(h.state.draft.reflection, 'Later edit');
   assert.equal(h.state.baseline.reflection, 'Finished');
+  assert.equal(chooseStatus(h.session, 'dnf'), 'dnf');
+  assert.deepEqual(h.calls.at(-1).body, { status: 'dnf' });
   h.session.saveReflectionPrompt('dnf', null, 'Stopped');
-  assert.deepEqual(h.calls.at(-1).body, { status: 'dnf', reflection: 'Stopped' });
+  await h.answer('PUT', undefined, {});
+  assert.deepEqual(h.calls.at(-1).body, { reflection: 'Stopped' });
 });

@@ -60,6 +60,12 @@ export function buildStatusPayload(status) {
   return status === 'read' ? { status: 'read', log_completion: true } : { status };
 }
 
+/** Commit a disposition as soon as it is chosen and identify its optional prompt. */
+export function chooseStatus(session, status) {
+  session.setStatus(status);
+  return status === 'read' || status === 'dnf' ? status : null;
+}
+
 /** YYYY-MM-DD in the browser's local time zone (not UTC). */
 export function localDateString(date = new Date()) {
   const pad = (n) => String(n).padStart(2, '0');
@@ -260,10 +266,10 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
     saveReflectionPrompt(status, rating, reflection) {
       const id = state.detail?.id;
       if (!id) return;
-      const body = { ...buildStatusPayload(status), reflection };
+      const body = { reflection };
       if (status === 'read') Object.assign(body, buildRatingPayload(rating));
-      set({ status, rating: status === 'read' ? rating : state.rating, error: '', draft: { ...state.draft, reflection } });
-      return enqueueUserState(id, 'status', body, `Marked ${statusLabel(status)}`, () => {
+      set({ rating: status === 'read' ? rating : state.rating, error: '', draft: { ...state.draft, reflection } });
+      return enqueueUserState(id, 'reflection', body, 'Saved reflection', () => {
         if (state.workId === id) set({ baseline: { ...state.baseline, reflection } });
       });
     },

@@ -9,7 +9,7 @@
   import { pickEditionISBN, pickPreferredISBN } from '../lib/buyback.mjs';
   import { trapTabKey, restoreFocus } from '../lib/dialog.mjs';
   import { buildCopyPayload, buildReadRunPayload, buildUpdateWorkPayload, formatDuration, secondsToDurationParts } from '../lib/book_workflows.mjs';
-  import { createDetailSession, hasPersonalDetails, isDraftDirty, readRunFormValues } from '../lib/book_detail.mjs';
+  import { chooseStatus, createDetailSession, hasPersonalDetails, isDraftDirty, readRunFormValues } from '../lib/book_detail.mjs';
   import { tick, untrack } from 'svelte';
   import { api } from '../lib/api';
   import { confirmer, feedback } from '../lib/feedback.mjs';
@@ -63,10 +63,6 @@
   let trigger: Element | null = null;
   let showDetails = $state(false);
   let prompt = $state<'read' | 'dnf' | null>(null);
-  function chooseStatus(status: Status) {
-    if (status === 'read' || status === 'dnf') prompt = status;
-    else { prompt = null; session.setStatus(status); }
-  }
   function finishPrompt(rating: number | null, reflection: string) {
     if (prompt) void session.saveReflectionPrompt(prompt, rating, reflection);
     prompt = null;
@@ -493,7 +489,7 @@
                 <button
                   type="button"
                   aria-pressed={selected}
-                  onclick={() => chooseStatus(st)}
+                  onclick={() => { prompt = chooseStatus(session, st); }}
                   class="segment-btn"
                 >
                   {statusLabel(st)}
@@ -518,7 +514,7 @@
           </div>
 
           {#if prompt}
-            {#key prompt}<ReflectionPrompt status={prompt} rating={s.rating} reflection={s.draft.reflection} onsave={finishPrompt} onskip={() => { if (prompt) { session.setStatus(prompt); prompt = null; } }} />{/key}
+            {#key prompt}<ReflectionPrompt status={prompt} rating={s.rating} reflection={s.draft.reflection} onsave={finishPrompt} onskip={() => { prompt = null; }} />{/key}
           {/if}
           <ImpressionEditor userBook={detail.user_book} status={s.status} onsave={saveImpression} />
 
