@@ -437,6 +437,9 @@ func (e *combinedSyncError) Error() string { return e.err.Error() }
 func (e *combinedSyncError) Unwrap() error { return e.err }
 
 func combineSyncErrors(progressErr, inventoryErr error) error {
+	if errors.Is(progressErr, context.Canceled) || errors.Is(inventoryErr, context.Canceled) {
+		return context.Canceled
+	}
 	msg := formatPhaseSyncError("progress sync", progressErr) + "; " + formatPhaseSyncError("inventory sync", inventoryErr)
 	var upErr *UpstreamError
 	var base error = &SafeError{Message: msg}
