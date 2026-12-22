@@ -94,8 +94,10 @@ type UserBook struct {
 	Impression         *Impression         `json:"impression"`
 	ImpressionLocked   bool                `json:"impression_locked"`
 	ImpressionOverflow *ImpressionOverflow `json:"impression_overflow"`
-	DateAdded          string              `json:"date_added"`
-	UpdatedAt          int64               `json:"updated_at"`
+	// ImpressionExtraction is the caller's redacted LLM extraction state; nil when never queued.
+	ImpressionExtraction *ImpressionExtraction `json:"impression_extraction"`
+	DateAdded            string                `json:"date_added"`
+	UpdatedAt            int64                 `json:"updated_at"`
 }
 
 type ReadRun struct {

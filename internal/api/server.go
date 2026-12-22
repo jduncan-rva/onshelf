@@ -30,7 +30,9 @@ type Config struct {
 	Enricher       *metadata.Enricher
 	Audiobookshelf *audiobookshelf.Service
 	LLM            *llm.Store
-	CookieSecure   bool
+	// Extractor is the impression-extraction worker; nil only skips the immediate wake.
+	Extractor    *llm.Extractor
+	CookieSecure bool
 	// SSO is the optional single sign-on provider; nil disables SSO.
 	SSO *auth.SSOProvider
 }
@@ -118,6 +120,7 @@ func (s *Server) routes() {
 
 	s.registerAudiobookshelfRoutes(m)
 	s.registerLLMRoutes(m)
+	s.registerImpressionExtractionRoutes(m)
 	s.registerUpNextRoutes(m)
 
 	// MCP Streamable HTTP (Bearer API key only, all methods)

@@ -106,8 +106,13 @@ func runServe() {
 		log.Fatalf("init llm settings: %v", err)
 	}
 
+	extractor := llm.NewExtractor(libStore, llmStore)
+
 	enricher.Start()
 	defer enricher.Stop()
+
+	extractor.Start()
+	defer extractor.Stop()
 
 	absSvc.Start()
 	defer absSvc.Stop()
@@ -119,6 +124,7 @@ func runServe() {
 		Enricher:       enricher,
 		Audiobookshelf: absSvc,
 		LLM:            llmStore,
+		Extractor:      extractor,
 		CookieSecure:   cookieSecure,
 		SSO:            sso,
 	})

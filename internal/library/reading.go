@@ -197,6 +197,7 @@ func (s *Store) upsertUserStateTx(ctx context.Context, tx *sql.Tx, userID, workI
 		return nil, err
 	}
 
+	prevReflection := cur.Reflection
 	applyUserStateInput(&cur, in)
 	if err := ValidateImpression(cur.Impression, cur.Status); err != nil {
 		return nil, err
@@ -229,6 +230,9 @@ func (s *Store) upsertUserStateTx(ctx context.Context, tx *sql.Tx, userID, workI
 		return nil, err
 	}
 	if err := syncUserStateQueue(ctx, tx, userID, workID, in.Status); err != nil {
+		return nil, err
+	}
+	if err := syncImpressionExtractionTx(ctx, tx, &cur, prevReflection, in.Impression != nil, cur.UpdatedAt); err != nil {
 		return nil, err
 	}
 	return &cur, nil
