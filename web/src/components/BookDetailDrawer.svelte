@@ -4,6 +4,8 @@
   import BuyBackAction from './BuyBackAction.svelte';
   import Skeleton from './Skeleton.svelte';
   import QuarterStarPicker from './QuarterStarPicker.svelte';
+  import ReflectionPrompt from './ReflectionPrompt.svelte';
+  import ImpressionEditor from './ImpressionEditor.svelte';
   import { pickEditionISBN, pickPreferredISBN } from '../lib/buyback.mjs';
   import { trapTabKey, restoreFocus } from '../lib/dialog.mjs';
   import { buildCopyPayload, buildReadRunPayload, buildUpdateWorkPayload, formatDuration, secondsToDurationParts } from '../lib/book_workflows.mjs';
@@ -13,7 +15,7 @@
   import { confirmer, feedback } from '../lib/feedback.mjs';
   import { audiobookLinkUrl, formatISBN, ownedFormatsLabel, safeExternalUrl, statusLabel } from '../lib/format.mjs';
   import { formatUpNextBadge } from '../lib/upNext.mjs';
-  import type { WorkDetail } from '../lib/types';
+  import type { WorkDetail, Impression } from '../lib/types';
 
   interface Props {
     workId: string | null;
@@ -25,7 +27,7 @@
   }
   let { workId, onClose, onChanged, onFilterAuthor, onFilterSeries, onFilterTag }: Props = $props();
 
-  type DraftField = 'tags' | 'moods' | 'pace' | 'review' | 'notes';
+  type DraftField = 'tags' | 'reflection';
   type Status = WorkDetail['user_book']['status'];
   type SessionState = {
     workId: string | null;
@@ -41,8 +43,8 @@
 
   let s = $state<SessionState>({
     workId: null, detail: null, loading: false, error: '', savingNotes: false,
-    draft: { tags: '', moods: '', pace: '', review: '', notes: '' },
-    baseline: { tags: '', moods: '', pace: '', review: '', notes: '' },
+    draft: { tags: '', reflection: '' },
+    baseline: { tags: '', reflection: '' },
     rating: null, status: 'none'
   });
   // Request ordering, draft preservation and immediate rating/status saves live in book_detail.mjs.
@@ -60,6 +62,21 @@
   let drawer: HTMLElement;
   let trigger: Element | null = null;
   let showDetails = $state(false);
+  let prompt = $state<'read' | 'dnf' | null>(null);
+  function chooseStatus(status: Status) {
+    if (status === 'read' || status === 'dnf') prompt = status;
+    else { prompt = null; session.setStatus(status); }
+  }
+  function finishPrompt(rating: number | null, reflection: string) {
+    if (prompt) void session.saveReflectionPrompt(prompt, rating, reflection);
+    prompt = null;
+  }
+  async function saveImpression(impression: Impression): Promise<string> {
+    if (!detail) return 'Book is not loaded';
+    const id = detail.id;
+    const err = await session.mutate(id, () => api(`/api/v1/works/${id}/user-state`, { method: 'PUT', body: JSON.stringify({ impression }) }), 'Saved impression', { report: false });
+    return err ? (err instanceof Error ? err.message : 'Could not save impression') : '';
+  }
 
   // Add copy form
   let showAddCopy = $state(false);
@@ -116,6 +133,7 @@
       showAddCopy = false;
       showAddRun = false;
       showDetails = false;
+      prompt = null;
       untrack(() => void session.open(workId));
     } else {
       untrack(() => session.close());
@@ -475,7 +493,7 @@
                 <button
                   type="button"
                   aria-pressed={selected}
-                  onclick={() => session.setStatus(st)}
+                  onclick={() => chooseStatus(st)}
                   class="segment-btn"
                 >
                   {statusLabel(st)}
@@ -499,6 +517,11 @@
             <QuarterStarPicker value={s.rating} labelledby="rating-label" onchange={(v) => session.setRating(v)} />
           </div>
 
+          {#if prompt}
+            {#key prompt}<ReflectionPrompt status={prompt} rating={s.rating} reflection={s.draft.reflection} onsave={finishPrompt} onskip={() => { if (prompt) { session.setStatus(prompt); prompt = null; } }} />{/key}
+          {/if}
+          <ImpressionEditor userBook={detail.user_book} status={s.status} onsave={saveImpression} />
+
           {#if !showDetails && hasDetails}
             <dl class="mt-3 space-y-2 text-sm">
               {#if detail.user_book.tags?.length}
@@ -506,17 +529,8 @@
                   <dd class="contents">{#each detail.user_book.tags as tag}<button type="button" class="touch-target min-h-11 px-1 hover:underline" style="color: var(--pine-ink);" onclick={() => onFilterTag?.(tag)} aria-label="Filter shelf by tag {tag}">{tag}</button>{/each}</dd>
                 </div>
               {/if}
-              {#if detail.user_book.moods?.length}
-                <div class="flex gap-2"><dt class="subsection-heading">Moods</dt><dd style="color: var(--ink-body);">{detail.user_book.moods.join(' · ')}</dd></div>
-              {/if}
-              {#if detail.user_book.pace}
-                <div class="flex gap-2"><dt class="subsection-heading">Pace</dt><dd class="capitalize" style="color: var(--ink-body);">{detail.user_book.pace}</dd></div>
-              {/if}
-              {#if detail.user_book.review}
-                <div><dt class="subsection-heading">Review</dt><dd class="font-serif-editorial mt-1 whitespace-pre-line leading-relaxed" style="color: var(--ink-body);">{detail.user_book.review}</dd></div>
-              {/if}
-              {#if detail.user_book.private_notes}
-                <div><dt class="subsection-heading">Private notes</dt><dd class="font-serif-editorial mt-1 whitespace-pre-line leading-relaxed" style="color: var(--ink-body);">{detail.user_book.private_notes}</dd></div>
+              {#if detail.user_book.reflection}
+                <div><dt class="subsection-heading">Reflection</dt><dd class="font-serif-editorial mt-1 whitespace-pre-line leading-relaxed" style="color: var(--ink-body);">{detail.user_book.reflection}</dd></div>
               {/if}
             </dl>
           {/if}
@@ -540,10 +554,7 @@
           {#if showDetails}
             <form id="personal-details-form" onsubmit={saveNotes} class="mt-2 space-y-3.5">
               <div><label for="tags-in" class="field-label">Tags (comma-separated)</label><input id="tags-in" value={s.draft.tags} oninput={setDraft('tags')} class="input-field mt-1.5 w-full" /></div>
-              <div><label for="moods-in" class="field-label">Moods (comma-separated)</label><input id="moods-in" value={s.draft.moods} oninput={setDraft('moods')} class="input-field mt-1.5 w-full" /></div>
-              <div><label for="pace-in" class="field-label">Pace</label><select id="pace-in" value={s.draft.pace} onchange={setDraft('pace')} class="input-field mt-1.5 w-full"><option value="">Unset</option><option value="slow">Slow</option><option value="medium">Medium</option><option value="fast">Fast</option>{#if s.draft.pace && !['slow','medium','fast'].includes(s.draft.pace)}<option value={s.draft.pace}>{s.draft.pace}</option>{/if}</select></div>
-              <div><label for="review-in" class="field-label">Review</label><textarea id="review-in" rows="3" value={s.draft.review} oninput={setDraft('review')} class="input-field font-serif-editorial mt-1.5 w-full"></textarea></div>
-              <div><label for="notes-in" class="field-label">Private notes</label><textarea id="notes-in" rows="3" value={s.draft.notes} oninput={setDraft('notes')} class="input-field font-serif-editorial mt-1.5 w-full"></textarea></div>
+              <div><label for="reflection-in" class="field-label">Reflection</label><textarea id="reflection-in" rows="3" value={s.draft.reflection} oninput={setDraft('reflection')} class="input-field font-serif-editorial mt-1.5 w-full"></textarea></div>
               {#if draftDirty}
                 <div class="flex flex-wrap items-center gap-3 pt-1">
                   <button type="submit" disabled={s.savingNotes} class="btn-primary">{s.savingNotes ? 'Saving…' : 'Save notes & details'}</button>

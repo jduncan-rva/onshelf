@@ -4,25 +4,15 @@
  */
 import { formatRating, parseCommaList, statusLabel } from './format.mjs';
 
-export const DRAFT_FIELDS = ['tags', 'moods', 'pace', 'review', 'notes'];
+export const DRAFT_FIELDS = ['tags', 'reflection'];
 
 const normalizers = {
   tags: (v) => parseCommaList(v).join(', '),
-  moods: (v) => parseCommaList(v).join(', '),
-  pace: (v) => String(v ?? '').trim(),
-  review: (v) => String(v ?? ''),
-  notes: (v) => String(v ?? '')
+  reflection: (v) => String(v ?? '')
 };
 
-/** Editable personal text fields derived from a saved user_book. */
 export function personalDraftFromUserBook(userBook) {
-  return {
-    tags: (userBook?.tags ?? []).join(', '),
-    moods: (userBook?.moods ?? []).join(', '),
-    pace: userBook?.pace ?? '',
-    review: userBook?.review ?? '',
-    notes: userBook?.private_notes ?? ''
-  };
+  return { tags: (userBook?.tags ?? []).join(', '), reflection: userBook?.reflection ?? '' };
 }
 
 function sameField(field, a, b) {
@@ -57,13 +47,7 @@ export function mergeRefreshedDraft(draft, baseline, userBook) {
 
 /** Notes & details PUT body. Never carries rating so it cannot overwrite a newer rating save. */
 export function buildNotesPayload(draft) {
-  return {
-    review: String(draft?.review ?? ''),
-    private_notes: String(draft?.notes ?? ''),
-    pace: String(draft?.pace ?? '').trim(),
-    tags: parseCommaList(draft?.tags),
-    moods: parseCommaList(draft?.moods)
-  };
+  return { reflection: String(draft?.reflection ?? ''), tags: parseCommaList(draft?.tags) };
 }
 
 /** Rating-only PUT body: a quarter-star value, or clear_rating for null. */
@@ -213,7 +197,7 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
   // queued, so no refresh can restore an older value over a newer optimistic choice.
   const queues = new Map();
   const queuedKinds = new Map();
-  function enqueueUserState(id, kind, body, success) {
+  function enqueueUserState(id, kind, body, success, onSuccess = () => {}) {
     const kindKey = `${id}:${kind}`;
     sync.startMutation(id);
     queuedKinds.set(kindKey, (queuedKinds.get(kindKey) ?? 0) + 1);
@@ -229,7 +213,10 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
       if (laterSameKind > 0) queuedKinds.set(kindKey, laterSameKind);
       else queuedKinds.delete(kindKey);
       if (err) report(id, err);
-      else if (!laterSameKind) notify.success(success);
+      else {
+        onSuccess();
+        if (!laterSameKind) notify.success(success);
+      }
     };
     // Send at once when idle; otherwise wait behind this work's earlier saves.
     const prev = queues.get(id);
@@ -269,6 +256,16 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
       if (!id || (status === state.status && status !== 'read')) return;
       set({ status, error: '' });
       return enqueueUserState(id, 'status', buildStatusPayload(status), `Marked ${statusLabel(status)}`);
+    },
+    saveReflectionPrompt(status, rating, reflection) {
+      const id = state.detail?.id;
+      if (!id) return;
+      const body = { ...buildStatusPayload(status), reflection };
+      if (status === 'read') Object.assign(body, buildRatingPayload(rating));
+      set({ status, rating: status === 'read' ? rating : state.rating, error: '', draft: { ...state.draft, reflection } });
+      return enqueueUserState(id, 'status', body, `Marked ${statusLabel(status)}`, () => {
+        if (state.workId === id) set({ baseline: { ...state.baseline, reflection } });
+      });
     },
     /**
      * Saves the current notes snapshot. On success that snapshot becomes the saved
