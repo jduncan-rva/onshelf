@@ -224,3 +224,37 @@ func TestImpressionExtractRoutes(t *testing.T) {
 		t.Fatalf("admin backfill = %d: %s", code, body)
 	}
 }
+
+func TestMCPSetReadingStatusWakesExtractor(t *testing.T) {
+	t.Parallel()
+	f := newExtractionFixture(t)
+	const admin = "jamie@example.test"
+	// Fail fast: the worker must record an outcome, not hang on the never-answering LLM.
+	fail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	t.Cleanup(fail.Close)
+	f.llmURL = fail.URL
+	f.setEnabled(true)
+
+	var ub library.UserBook
+	f.ok(f.adminKey, "set_reading_status", map[string]any{"work_id": f.workB, "status": "read", "reflection": "Via MCP"}, &ub)
+	if ub.ImpressionExtraction == nil || ub.ImpressionExtraction.Status != library.ExtractionPending {
+		t.Fatalf("MCP extraction %+v", ub.ImpressionExtraction)
+	}
+	// Startup and the one-minute ticker cannot run in this window, so only the save's wake can drain the job.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		st, _ := f.job(admin, f.workB)
+		if st == library.ExtractionFailed {
+			return
+		}
+		if st != library.ExtractionPending {
+			t.Fatalf("extraction status %q, want failed", st)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("MCP save left extraction pending; worker was not woken")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
