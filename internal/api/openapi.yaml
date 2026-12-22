@@ -1382,7 +1382,7 @@ paths:
   /works/{id}/user-state:
     put:
       summary: Update caller reading status, quarter-star rating, reflection, impression, tags
-      description: Snapshot update of the caller's state. Pass `log_completion` with `status` `read` or `dnf` to also record today's `finished` or `dnf` run when the caller has none; omitted or false never creates history. Changing `reflection` to a non-empty value while the impression is unlocked queues a background impression extraction (the save never waits on the LLM); while LLM features are disabled it instead records `impression_extraction` `failed` with error `LLM features are disabled`; supplying `impression` locks it and cancels any queued extraction.
+      description: Snapshot update of the caller's state. Pass `log_completion` with `status` `read` or `dnf` to also record today's `finished` (for `read`) or `dnf` run when the caller has no matching run for the work, dated or undated; omitted or false never creates history. Changing `reflection` to a non-empty value while the impression is unlocked queues a background impression extraction (the save never waits on the LLM); while LLM features are disabled it instead records `impression_extraction` `failed` with error `LLM features are disabled`; supplying `impression` locks it and cancels any queued extraction.
       requestBody:
         required: true
         content:
@@ -1395,7 +1395,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/UserBook" }
         "400":
-          description: Invalid JSON, unknown field, invalid status/rating, or `log_completion` without `status` `read`
+          description: Invalid JSON, unknown field, invalid status/rating, or `log_completion` without `status` `read` or `dnf`
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
