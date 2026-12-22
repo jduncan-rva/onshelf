@@ -36,7 +36,7 @@ make run
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `ONSHELF_ADDR` | `:8085` | HTTP listen address |
-| `ONSHELF_DATA_DIR` | `./data` | Directory holding `onshelf.db`, `audiobookshelf.key`, and `covers/` |
+| `ONSHELF_DATA_DIR` | `./data` | Directory holding `onshelf.db`, `audiobookshelf.key`, `llm.key`, and `covers/` |
 | `ONSHELF_AUDIOBOOKSHELF_URLS` | *(unset / disabled)* | Comma-separated allowlist of approved Audiobookshelf `http://` or `https://` base URLs (with optional reverse-proxy path prefix); empty disables outbound connector requests |
 | `ONSHELF_GOOGLE_BOOKS_KEY` | *(unset)* | Optional Google Books API key for fallback enrichment |
 | `ONSHELF_HARDCOVER_TOKEN` | *(unset)* | Optional Hardcover `read:catalog` token for series/edition enrichment |
@@ -258,6 +258,18 @@ Linked accounts are polled on server startup and on a fixed **15-minute** interv
 Separately, sync enumerates visible book libraries and their paginated items using `GET /api/libraries` and `GET /api/libraries/{id}/items`. Audio-bearing books, including unstarted ones, contribute one managed household audiobook copy per canonical server/item; podcasts, ebook-only and unknown audio items do not. Household ownership reflects the union of linked accounts’ last complete observations. A complete successful refresh replaces only that account’s observations; incomplete or failed enumeration preserves them. Disappearing items are pruned once no remaining account observes them. Disconnecting or switching servers immediately retires that connection’s observations; rotating a token on the same server retains them until successful refresh. Catalog works, personal reading histories and manual copies are not pruned.
 
 Managed copies expose an optional read-only `audiobookshelf_url` on managed copies and as the deterministic lexicographically first summary link on `WorkSummary`, `WorkDetail`, `OfflineWork`, and the JSON backup. This server-generated link includes any configured reverse-proxy prefix and never includes a token. The link is useful to household members who have access to Audiobookshelf; the connector does not grant such access. Manual copy requests cannot supply `audiobookshelf_url` (rejected with HTTP 400), and edits/deletes on managed copies return HTTP 409; inventory changes must be made in Audiobookshelf and reconcile on a subsequent successful sync.
+
+## Household LLM Settings
+
+An admin can point OnShelf at any OpenAI-compatible chat-completions server (OpenAI, OpenRouter, Ollama, vLLM, LM Studio, …) in **Settings → Admin / Household** or over the REST API. Members get `403` on all three routes.
+
+- `GET /api/v1/household/llm` — inspect `{enabled, base_url, model_id, suppress_reasoning, api_key_set}`. The API key and its ciphertext are never returned, logged, or included in exports.
+- `PUT /api/v1/household/llm` — replace the settings with `{"enabled": bool, "base_url": "https://host/v1", "model_id": "...", "suppress_reasoning": bool, "api_key": "..."}`. Omit `api_key` (or send `null`) to keep the stored key, send `""` to clear it, or send a new value to replace it. `base_url` must be an absolute `http(s)` URL without credentials, query, or fragment (trailing `/` is trimmed); `base_url` and `model_id` are required when `enabled` is true.
+- `POST /api/v1/household/llm/test` — with no request body, sends one tiny structured request to `{base_url}/chat/completions` using the saved settings (works even while disabled) and returns `{"ok": true, "response_format": "json_schema"|"json_object"}`. Failures return `502` with a redacted `{"error", "code"}` where `code` is `unreachable`, `auth_rejected` (HTTP 401/403), `unknown_model` (HTTP 404, or a model-related 400/422), `bad_response` (no JSON object), or `upstream_error`; `409` means `base_url`/`model_id` are not saved yet or the stored key can no longer be decrypted.
+
+Requests are bounded (90-second timeout, 1 MiB response cap) and never follow redirects. Output uses strict `json_schema` and falls back exactly once to `json_object` (with the schema in the system prompt) when the server rejects the schema request or returns non-JSON content. `suppress_reasoning` sends `reasoning_effort: "none"`; a leading `<think>…</think>` block is always ignored.
+
+The API key is encrypted with AES-256-GCM under a separate 32-byte key at `$ONSHELF_DATA_DIR/llm.key` (`0600`), created with the same helper and rules as `audiobookshelf.key`: back it up separately, and if an encrypted API key is stored while `llm.key` is missing or corrupt, OnShelf fails loudly on startup instead of regenerating it.
 
 ## Roadmap
 

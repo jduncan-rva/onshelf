@@ -14,6 +14,7 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/audiobookshelf"
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/library"
+	"github.com/jduncan-rva/onshelf/internal/llm"
 	"github.com/jduncan-rva/onshelf/internal/metadata"
 	"github.com/jduncan-rva/onshelf/internal/version"
 	"github.com/jduncan-rva/onshelf/web"
@@ -28,6 +29,7 @@ type Config struct {
 	Resolver       *metadata.Resolver
 	Enricher       *metadata.Enricher
 	Audiobookshelf *audiobookshelf.Service
+	LLM            *llm.Store
 	CookieSecure   bool
 	// SSO is the optional single sign-on provider; nil disables SSO.
 	SSO *auth.SSOProvider
@@ -115,6 +117,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/import/isbns", s.requireAdmin(s.handleImportISBNs))
 
 	s.registerAudiobookshelfRoutes(m)
+	s.registerLLMRoutes(m)
 	s.registerUpNextRoutes(m)
 
 	// MCP Streamable HTTP (Bearer API key only, all methods)

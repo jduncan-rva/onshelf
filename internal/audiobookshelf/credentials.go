@@ -2,23 +2,18 @@ package audiobookshelf
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
 	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/jduncan-rva/onshelf/internal/secretkey"
 )
 
-const (
-	KeyFileName = "audiobookshelf.key"
-	keySize     = 32
-)
+const KeyFileName = "audiobookshelf.key"
 
 var (
 	ErrNotLinked     = errors.New("audiobookshelf account is not linked")
@@ -60,7 +55,7 @@ type credentials struct {
 // CredentialStore manages encrypted-at-rest per-user Audiobookshelf tokens.
 type CredentialStore struct {
 	db  *sql.DB
-	gcm cipher.AEAD
+	box *secretkey.Box
 	now func() time.Time
 }
 
@@ -77,105 +72,15 @@ func NewCredentialStore(ctx context.Context, conn *sql.DB, dataDir string) (*Cre
 	if err := conn.QueryRowContext(ctx, `SELECT COUNT(1) FROM audiobookshelf_connections`).Scan(&savedCount); err != nil {
 		return nil, fmt.Errorf("count audiobookshelf connections: %w", err)
 	}
-	keyPath := filepath.Join(dataDir, KeyFileName)
-	key, err := loadOrCreateKey(keyPath, savedCount > 0)
+	box, err := secretkey.Load(filepath.Join(dataDir, KeyFileName), savedCount > 0)
 	if err != nil {
-		return nil, err
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, fmt.Errorf("init aes cipher: %w", err)
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("init aes-gcm: %w", err)
+		return nil, fmt.Errorf("audiobookshelf credentials: %w", err)
 	}
 	return &CredentialStore{
 		db:  conn,
-		gcm: gcm,
+		box: box,
 		now: time.Now,
 	}, nil
-}
-
-func loadOrCreateKey(keyPath string, hasSavedRows bool) ([]byte, error) {
-	info, err := os.Stat(keyPath)
-	if err == nil {
-		return readExistingKey(keyPath, info)
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("stat audiobookshelf key file: %w", err)
-	}
-	if hasSavedRows {
-		return nil, fmt.Errorf("audiobookshelf key file %s is missing while saved credentials exist; restore the key file or delete orphaned credentials", KeyFileName)
-	}
-	return createNewKeyFile(keyPath)
-}
-
-func readExistingKey(keyPath string, info os.FileInfo) ([]byte, error) {
-	if info.IsDir() {
-		return nil, fmt.Errorf("corrupt audiobookshelf key file: path is a directory")
-	}
-	raw, err := os.ReadFile(keyPath)
-	if err != nil {
-		return nil, fmt.Errorf("read audiobookshelf key file: %w", err)
-	}
-	if len(raw) != keySize {
-		return nil, fmt.Errorf("corrupt audiobookshelf key file: expected %d bytes, got %d", keySize, len(raw))
-	}
-	return raw, nil
-}
-
-// keyWriter fills the temp key file; it is a seam so tests can inject write/sync failures.
-type keyWriter func(f *os.File, key []byte) error
-
-func createNewKeyFile(keyPath string) ([]byte, error) {
-	return createNewKeyFileWith(keyPath, writeAndSyncKey)
-}
-
-// createNewKeyFileWith writes the key to a temp file beside keyPath and publishes it with
-// os.Link, which fails if keyPath already exists. A failed attempt never leaves a partial keyPath.
-func createNewKeyFileWith(keyPath string, write keyWriter) ([]byte, error) {
-	dir := filepath.Dir(keyPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, fmt.Errorf("create audiobookshelf key dir: %w", err)
-	}
-	key := make([]byte, keySize)
-	if _, err := rand.Read(key); err != nil {
-		return nil, fmt.Errorf("generate audiobookshelf key: %w", err)
-	}
-	tmp, err := os.CreateTemp(dir, KeyFileName+".tmp-*")
-	if err != nil {
-		return nil, fmt.Errorf("create audiobookshelf key temp file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	defer func() { _ = os.Remove(tmpPath) }()
-	if err := write(tmp, key); err != nil {
-		_ = tmp.Close()
-		return nil, err
-	}
-	if err := tmp.Close(); err != nil {
-		return nil, fmt.Errorf("close audiobookshelf key temp file: %w", err)
-	}
-	if err := os.Link(tmpPath, keyPath); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return nil, fmt.Errorf("audiobookshelf key file %s was created concurrently: %w", KeyFileName, err)
-		}
-		return nil, fmt.Errorf("publish audiobookshelf key file: %w", err)
-	}
-	return key, nil
-}
-
-func writeAndSyncKey(f *os.File, key []byte) error {
-	if err := f.Chmod(0o600); err != nil {
-		return fmt.Errorf("chmod audiobookshelf key file: %w", err)
-	}
-	if _, err := f.Write(key); err != nil {
-		return fmt.Errorf("write audiobookshelf key file: %w", err)
-	}
-	if err := f.Sync(); err != nil {
-		return fmt.Errorf("sync audiobookshelf key file: %w", err)
-	}
-	return nil
 }
 
 func (s *CredentialStore) encryptToken(userID, token string) ([]byte, error) {
@@ -185,20 +90,14 @@ func (s *CredentialStore) encryptToken(userID, token string) ([]byte, error) {
 	if token == "" {
 		return nil, newSafeError(ErrInvalidInput, "audiobookshelf token is required")
 	}
-	nonce := make([]byte, s.gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, fmt.Errorf("generate aes-gcm nonce: %w", err)
-	}
-	return s.gcm.Seal(nonce, nonce, []byte(token), []byte(userID)), nil
+	return s.box.Seal([]byte(token), []byte(userID))
 }
 
 func (s *CredentialStore) decryptToken(userID string, blob []byte) (string, error) {
-	if userID == "" || len(blob) < s.gcm.NonceSize()+s.gcm.Overhead() {
+	if userID == "" {
 		return "", ErrDecrypt
 	}
-	nonce := blob[:s.gcm.NonceSize()]
-	ciphertext := blob[s.gcm.NonceSize():]
-	plain, err := s.gcm.Open(nil, nonce, ciphertext, []byte(userID))
+	plain, err := s.box.Open(blob, []byte(userID))
 	if err != nil || len(plain) == 0 {
 		return "", ErrDecrypt
 	}
