@@ -206,10 +206,11 @@ export function canAddToLibraryForResult(result, { cachedOnly = false } = {}) {
 }
 
 /**
- * True when the sheet should offer adding the book to the caller's TBR.
+ * True when the sheet should offer adding the book to the caller's TBR: any
+ * online result whose caller status is not already TBR, owned or not.
  */
 export function canAddToTBRForResult(result, { cachedOnly = false } = {}) {
-  return Boolean(!cachedOnly && result && !result.work?.owned && result.work?.user_status !== 'tbr');
+  return Boolean(!cachedOnly && result && result.work?.user_status !== 'tbr');
 }
 
 /**
@@ -376,11 +377,12 @@ export function planAddToLibrary(result, { format, markRead = false } = {}) {
 }
 
 /**
- * Plans the REST write for the secondary "Add to TBR" action.
- * Returns null when the work is already owned or already on TBR.
+ * Plans the REST write for the secondary "Add to TBR" action. Only the caller's
+ * user-state changes; copies are never touched. Returns null when the caller
+ * is already on TBR.
  */
 export function planAddToTBR(result, { format } = {}) {
-  if (!result || result.work?.owned || result.work?.user_status === 'tbr') return null;
+  if (!result || result.work?.user_status === 'tbr') return null;
 
   if (result.work) {
     return {

@@ -12,6 +12,7 @@ import {
   buildReadRunPayload,
   isPhysicalFormat,
   defaultOwnedForStatus,
+  defaultStatusForOwnership,
   normalizeISBNKey,
   isValidISBN,
   buildUpdateWorkPayload,
@@ -160,7 +161,23 @@ test('format and ownership helpers default TBR to unowned and respect explicit c
     );
     assert.equal(uncheckedRead.owned, false);
     assert.equal(uncheckedRead.status, 'read');
+
+    // Ownership alone leaves status unset; an explicit TBR plus ownership stays possible
+    const ownedOnly = buildCreateWorkPayload(
+      { title: 'Dune', format, status: defaultStatusForOwnership(true), owned: true }
+    );
+    assert.equal(ownedOnly.owned, true);
+    assert.equal(ownedOnly.status, 'none');
+
+    const explicitOwnedTbr = buildCreateWorkPayload(
+      { title: 'Dune', format, status: 'tbr', owned: defaultOwnedForStatus('tbr', true, true) }
+    );
+    assert.equal(explicitOwnedTbr.owned, true);
+    assert.equal(explicitOwnedTbr.status, 'tbr');
   }
+
+  assert.equal(defaultStatusForOwnership(false), 'tbr');
+  assert.equal(defaultStatusForOwnership(true), 'none');
 });
 
 test('isValidISBN validates ISBN-10 and ISBN-13 checksums', () => {
