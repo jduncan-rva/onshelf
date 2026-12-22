@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -438,19 +438,49 @@ test('ShelfView uses unified sticky Search+Filters bar, applied-filter chip stri
   assert.match(shelf, /commitFilters\(filterState\.resetPatch/);
 });
 
-test('WrapUpSheet uses z-50 modal/bottom sheet, shared controls, safe-area footer, and Escape isolation', () => {
+test('WrapUpSheet is the sole impression editor with moods, modal accessibility, and read-only Book Detail display', () => {
   const sheet = readSrc('components/WrapUpSheet.svelte');
   const drawer = readSrc('components/BookDetailDrawer.svelte');
+  const display = readSrc('components/ImpressionDisplay.svelte');
+
+  assert.equal(existsSync(join(srcDir, 'components/ImpressionEditor.svelte')), false, 'inline ImpressionEditor must be removed');
+  assert.doesNotMatch(drawer, /ImpressionEditor|saveImpression|impression-summary/);
+  assert.doesNotMatch(sheet, /impression-summary/);
+  assert.doesNotMatch(display, /<button\b|<input\b|<textarea\b|<select\b/);
+
+  // Book Detail renders read-only saved impression (without empty container), extraction block, and one quiet trigger.
+  assert.match(drawer, /<ImpressionDisplay userBook=\{detail\.user_book\} \/>/);
+  assert.match(drawer, /Re-extract impression/);
+  assert.match(drawer, /aria-haspopup="dialog"[\s\S]*?onclick=\{openImpressionSheet\}/);
+  assert.equal((drawer.match(/<WrapUpSheet\b/g) ?? []).length, 1);
+  assert.match(drawer, /await chooseStatus\(session, st\)/);
+  assert.match(drawer, /promptOpener = opener/);
+  assert.match(drawer, /opener && opener\.isConnected\) opener\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(drawer, /!prompt && !e\.defaultPrevented/);
+  assert.match(display, /hasSavedImpression\(userBook\)/);
+  assert.match(display, /\{#if visible\}/);
+  assert.match(display, /Imported values:/);
+
+  // Unified sheet supports all statuses, visible canonical moods, DNF restrictions, and accessible modal invariants.
   assert.match(sheet, /fixed inset-0 z-50 flex items-end md:items-center md:justify-center/);
+  assert.match(sheet, /role="dialog"/);
+  assert.match(sheet, /aria-modal="true"/);
+  assert.match(sheet, /trapTabKey\(e, dialogEl\)/);
+  assert.match(sheet, /impressionSheetTitle\(status\)/);
+  assert.match(sheet, /keepOptionsForStatus\(status\)/);
+  assert.match(sheet, /toggleImpression\(/);
+  assert.match(sheet, /\{#each MOODS as mood\}/);
+  assert.match(sheet, /\{#each DNF_REASONS as reason\}/);
   assert.match(sheet, /<QuarterStarPicker /);
   assert.match(sheet, /class="filter-pill/);
   assert.match(sheet, /class="segmented/);
+  assert.match(sheet, /role="alert" class="alert alert-error"/);
   assert.match(sheet, /env\(safe-area-inset-bottom/);
   assert.match(sheet, /e\.stopPropagation\(\)/);
   assert.match(sheet, /\+ Anything drag\?/);
   assert.match(sheet, /\+ Add a note/);
-  assert.match(drawer, /<WrapUpSheet/);
-  assert.match(drawer, /!prompt && !e\.defaultPrevented/);
+  assert.doesNotMatch(sheet, /#[0-9a-fA-F]{3,8}\b/, 'sheet must use semantic theme tokens');
+  assert.doesNotMatch(display, /#[0-9a-fA-F]{3,8}\b/, 'display must use semantic theme tokens');
 });
 
 test('SeriesStrip centralizes compact snap strips and is reused by SeriesView and AuthorDetailView', () => {

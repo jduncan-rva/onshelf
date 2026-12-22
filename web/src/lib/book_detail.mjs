@@ -3,7 +3,7 @@
  * Pure or closure-only so Node tests exercise the same code the drawer runs.
  */
 import { formatRating, parseCommaList, statusLabel } from './format.mjs';
-import { emptyImpression } from './impression.mjs';
+import { emptyImpression, uniqueValues } from './impression.mjs';
 
 export const DRAFT_FIELDS = ['tags', 'reflection'];
 
@@ -61,18 +61,16 @@ export function buildStatusPayload(status) {
   return status === 'read' || status === 'dnf' ? { status, log_completion: true } : { status };
 }
 
-function sameList(a, b) {
+function sameSet(a, b) {
   if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
+  const seen = new Set(a);
+  return b.every((item) => seen.has(item));
 }
 
 /**
- * Builds the minimal PUT /user-state body for the Read / DNF Wrap-Up Sheet.
+ * Builds the minimal PUT /user-state body for the unified Wrap-Up / Impression sheet.
  * Only changed fields are included so untouched impressions remain unlocked
- * for background extraction and untouched ratings/notes are never clobbered.
+ * for background extraction and untouched ratings/notes/summaries are never clobbered.
  * Returns null when nothing changed.
  */
 export function buildWrapUpPayload(status, draft, current = {}) {
@@ -89,23 +87,30 @@ export function buildWrapUpPayload(status, draft, current = {}) {
   }
 
   const base = emptyImpression(current?.impression);
+  const nextMoods = Array.isArray(draft?.moods) ? uniqueValues(draft.moods) : base.moods;
   const nextPace = draft?.pace ?? null;
-  const nextWorked = [...(draft?.worked ?? [])];
-  const nextDragged = [...(draft?.dragged ?? [])];
+  const nextWorked = Array.isArray(draft?.worked) ? uniqueValues(draft.worked) : base.worked;
+  const nextDragged = Array.isArray(draft?.dragged) ? uniqueValues(draft.dragged) : base.dragged;
   const nextDNFReason = status === 'dnf' ? (draft?.dnf_reason ?? null) : null;
   const rawKeep = draft?.keep ?? null;
   const nextKeep = status === 'dnf' && rawKeep === 'reread' ? null : rawKeep;
 
+  // Status transitions already clear invalid dnf_reason / reread on the server without locking.
+  const effectiveBaseDNFReason = status === 'dnf' ? base.dnf_reason : null;
+  const effectiveBaseKeep = status === 'dnf' && base.keep === 'reread' ? null : base.keep;
+
   const impressionChanged =
+    !sameSet(nextMoods, base.moods) ||
     nextPace !== base.pace ||
-    !sameList(nextWorked, base.worked) ||
-    !sameList(nextDragged, base.dragged) ||
-    nextDNFReason !== base.dnf_reason ||
-    nextKeep !== base.keep;
+    !sameSet(nextWorked, base.worked) ||
+    !sameSet(nextDragged, base.dragged) ||
+    nextDNFReason !== effectiveBaseDNFReason ||
+    nextKeep !== effectiveBaseKeep;
 
   if (impressionChanged) {
     body.impression = {
-      ...base,
+      summary: base.summary,
+      moods: nextMoods,
       pace: nextPace,
       worked: nextWorked,
       dragged: nextDragged,
@@ -116,12 +121,14 @@ export function buildWrapUpPayload(status, draft, current = {}) {
   return Object.keys(body).length > 0 ? body : null;
 }
 
-/** Commit a disposition as soon as it is chosen and identify its optional wrap-up sheet. */
-export function chooseStatus(session, status) {
+/** Commit a disposition and open the wrap-up sheet only after Read/DNF and today's outcome run succeed. */
+export async function chooseStatus(session, status) {
   const opensSheet = status === 'read' || status === 'dnf';
   // The wrap-up sheet itself confirms Read/DNF so a redundant bottom toast doesn't overlap it.
-  session.setStatus(status, { toast: !opensSheet });
-  return opensSheet ? status : null;
+  const pending = session.setStatus(status, { toast: !opensSheet });
+  if (!opensSheet || !pending) return null;
+  const err = await pending;
+  return err ? null : status;
 }
 
 /** YYYY-MM-DD in the browser's local time zone (not UTC). */
@@ -323,11 +330,6 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
       set({ status, error: '' });
       return enqueueUserState(id, 'status', buildStatusPayload(status), `Marked ${statusLabel(status)}`, () => {}, true, toast);
     },
-    saveImpression(impression) {
-      const id = state.detail?.id;
-      if (!id) return Promise.resolve(new Error('Book is not loaded'));
-      return enqueueUserState(id, 'impression', { impression }, 'Saved impression', () => {}, false);
-    },
     saveWrapUp(status, draft) {
       const id = state.detail?.id;
       if (!id) return Promise.resolve(null);
@@ -338,19 +340,21 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
       });
       if (!body) return Promise.resolve(null);
 
-      const patch = { error: '' };
-      if ('rating' in body || 'clear_rating' in body) {
-        patch.rating = draft?.rating ?? null;
-      }
-      if ('reflection' in body) {
-        patch.draft = { ...state.draft, reflection: body.reflection };
-      }
-      set(patch);
+      const prevReflection = state.draft.reflection;
       return enqueueUserState(id, 'wrapup', body, 'Saved', () => {
-        if (state.workId === id && 'reflection' in body) {
-          set({ baseline: { ...state.baseline, reflection: body.reflection } });
+        if (state.workId !== id) return;
+        const done = { error: '' };
+        if (('rating' in body || 'clear_rating' in body) && !queuedKinds.has(`${id}:rating`)) {
+          done.rating = draft?.rating ?? null;
         }
-      });
+        if ('reflection' in body) {
+          done.baseline = { ...state.baseline, reflection: body.reflection };
+          if (state.draft.reflection === prevReflection) {
+            done.draft = { ...state.draft, reflection: body.reflection };
+          }
+        }
+        set(done);
+      }, false);
     },
     /**
      * Saves the current notes snapshot. On success that snapshot becomes the saved

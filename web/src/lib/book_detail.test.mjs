@@ -313,47 +313,92 @@ test('responses for a previous work never leak into the newly opened one', async
 });
 
 
-test('buildWrapUpPayload sends only changed fields and preserves existing summary and moods', () => {
-  const existing = { summary: 'Loved it', moods: ['reflective'], pace: 'medium', worked: ['writing'], dragged: [], dnf_reason: null, keep: 'reread' };
-  const baseDraft = { rating: 4, reflection: 'Old note', pace: 'medium', worked: ['writing'], dragged: [], dnf_reason: null, keep: 'reread' };
-  const current = { rating: 4, reflection: 'Old note', impression: existing };
+test('buildWrapUpPayload sends only changed fields, skips status-implied cleanup, and preserves summary and overflow', () => {
+  const existing = { summary: 'Loved it', moods: ['reflective', 'dark'], pace: 'medium', worked: ['writing'], dragged: [], dnf_reason: null, keep: 'reread' };
+  const baseDraft = { rating: 4, reflection: 'Old note', moods: ['reflective', 'dark'], pace: 'medium', worked: ['writing'], dragged: [], dnf_reason: null, keep: 'reread' };
+  const current = { rating: 4, reflection: 'Old note', impression: existing, impression_overflow: { moods: ['bittersweet'], pace: null } };
 
   assert.equal(buildWrapUpPayload('read', baseDraft, current), null, 'unchanged draft is a no-op');
+  assert.equal(buildWrapUpPayload('read', { ...baseDraft, moods: ['dark', 'reflective', 'dark'] }, current), null, 'reordered or duplicated identical moods do not lock');
   assert.deepEqual(buildWrapUpPayload('read', { ...baseDraft, rating: 4.5 }, current), { rating: 4.5 }, 'rating-only omits impression and reflection');
   assert.deepEqual(buildWrapUpPayload('read', { ...baseDraft, reflection: 'New note' }, current), { reflection: 'New note' }, 'note-only leaves impression untouched');
 
-  assert.deepEqual(
-    buildWrapUpPayload('read', { ...baseDraft, pace: 'slow', worked: ['writing', 'atmosphere'], keep: 'one_and_done' }, current),
-    {
-      impression: { summary: 'Loved it', moods: ['reflective'], pace: 'slow', worked: ['writing', 'atmosphere'], dragged: [], dnf_reason: null, keep: 'one_and_done' }
-    }
-  );
+  // Status-implied cleanup (leaving DNF or entering DNF with reread) must NOT lock an unchanged impression.
+  const dnfCurrent = { rating: 2, reflection: '', impression: { summary: 'Too bleak', moods: ['dark'], pace: 'slow', worked: [], dragged: ['pacing'], dnf_reason: 'pacing', keep: 'unhaul' } };
+  const dnfClearedDraft = { rating: 2, reflection: '', moods: ['dark'], pace: 'slow', worked: [], dragged: ['pacing'], dnf_reason: null, keep: 'unhaul' };
+  assert.equal(buildWrapUpPayload('read', dnfClearedDraft, dnfCurrent), null, 'leaving DNF without user edits does not lock');
+  assert.deepEqual(buildWrapUpPayload('read', { ...dnfClearedDraft, reflection: 'Tried again' }, dnfCurrent), { reflection: 'Tried again' }, 'note-only after leaving DNF omits impression');
+  assert.equal(buildWrapUpPayload('dnf', { ...baseDraft, keep: null }, current), null, 'entering DNF with cleared reread does not lock');
 
-  // DNF clears reread keep automatically and records dnf_reason.
+  const moodAndFacetPayload = buildWrapUpPayload('read', { ...baseDraft, moods: ['hopeful', 'hopeful'], pace: 'slow', worked: ['writing', 'atmosphere'], keep: 'one_and_done' }, current);
+  assert.deepEqual(moodAndFacetPayload, {
+    impression: { summary: 'Loved it', moods: ['hopeful'], pace: 'slow', worked: ['writing', 'atmosphere'], dragged: [], dnf_reason: null, keep: 'one_and_done' }
+  });
+  assert.equal('impression_overflow' in moodAndFacetPayload, false, 'overflow is never sent or overwritten');
+
+  // DNF clears reread keep automatically and records dnf_reason while preserving summary and moods.
   assert.deepEqual(
     buildWrapUpPayload('dnf', { ...baseDraft, dnf_reason: 'pacing', keep: 'reread' }, current),
     {
-      impression: { summary: 'Loved it', moods: ['reflective'], pace: 'medium', worked: ['writing'], dragged: [], dnf_reason: 'pacing', keep: null }
+      impression: { summary: 'Loved it', moods: ['reflective', 'dark'], pace: 'medium', worked: ['writing'], dragged: [], dnf_reason: 'pacing', keep: null }
     }
   );
   assert.deepEqual(
-    buildWrapUpPayload('dnf', { rating: null, reflection: '', pace: null, worked: [], dragged: [], dnf_reason: 'wrong_time', keep: 'unhaul' }, { rating: null, reflection: '', impression: null }),
+    buildWrapUpPayload('dnf', { rating: null, reflection: '', moods: [], pace: null, worked: [], dragged: [], dnf_reason: 'wrong_time', keep: 'unhaul' }, { rating: null, reflection: '', impression: null }),
     {
       impression: { summary: '', moods: [], pace: null, worked: [], dragged: [], dnf_reason: 'wrong_time', keep: 'unhaul' }
     }
   );
+  // Omitting moods preserves existing moods.
+  assert.deepEqual(
+    buildWrapUpPayload('reading', { rating: 4, reflection: 'Old note', pace: 'fast', worked: ['writing'], dragged: [], dnf_reason: null, keep: 'reread' }, current),
+    {
+      impression: { summary: 'Loved it', moods: ['reflective', 'dark'], pace: 'fast', worked: ['writing'], dragged: [], dnf_reason: null, keep: 'reread' }
+    }
+  );
 });
 
-test('choosing Read or DNF commits status immediately; wrap-up saves minimal changed payload', async () => {
+test('chooseStatus waits for Read/DNF status and run write and suppresses auto-open on failure', async () => {
   const h = harness();
   h.session.open('w1');
-  await h.answer('GET', undefined, work('w1', { reflection: 'Old' }));
-  assert.equal(chooseStatus(h.session, 'read'), 'read');
-  assert.deepEqual(h.calls.at(-1).body, { status: 'read', log_completion: true });
+  await h.answer('GET', undefined, work('w1', { status: 'tbr' }));
 
-  const saving = h.session.saveWrapUp('read', {
+  assert.equal(await chooseStatus(h.session, 'reading'), null);
+  assert.deepEqual(h.calls.at(-1).body, { status: 'reading' });
+  await h.answer('PUT', undefined, {});
+  await h.answer('GET', undefined, work('w1', { status: 'reading' }));
+
+  let resolved = false;
+  const choosingRead = chooseStatus(h.session, 'read').then((v) => { resolved = true; return v; });
+  assert.deepEqual(h.calls.at(-1).body, { status: 'read', log_completion: true });
+  await h.flush();
+  assert.equal(resolved, false, 'sheet waits for status/run PUT');
+  await h.answer('PUT', undefined, {});
+  await h.flush();
+  assert.equal(resolved, false, 'sheet waits for refreshed work detail');
+  await h.answer('GET', undefined, work('w1', { status: 'read' }, { read_runs: [{ id: 'r1', status: 'finished' }] }));
+  assert.equal(await choosingRead, 'read');
+
+  const failingDNF = chooseStatus(h.session, 'dnf');
+  assert.deepEqual(h.calls.at(-1).body, { status: 'dnf', log_completion: true });
+  await h.answer('PUT', undefined, new Error('status failed'));
+  await h.answer('GET', undefined, work('w1', { status: 'read' }));
+  assert.equal(await failingDNF, null, 'failed DNF write does not open wrap-up sheet');
+  assert.equal(h.state.error, 'status failed');
+  assert.equal(h.state.status, 'read');
+});
+
+test('on-demand and auto wrap-up saves batch changed fields in FIFO order without altering status or misrepresenting failures', async () => {
+  const h = harness();
+  const existing = { summary: 'Existing summary', moods: ['reflective'], pace: 'medium', worked: [], dragged: [], dnf_reason: null, keep: null };
+  h.session.open('w1');
+  await h.answer('GET', undefined, work('w1', { status: 'tbr', reflection: 'Old', impression: existing, impression_overflow: { moods: ['quirky'], pace: null } }));
+
+  // On-demand save on TBR makes zero status/run write and batches only changed fields.
+  const onDemand = h.session.saveWrapUp('tbr', {
     rating: 4.25,
-    reflection: 'Finished',
+    reflection: 'Notes so far',
+    moods: ['reflective', 'hopeful'],
     pace: 'fast',
     worked: ['characters'],
     dragged: [],
@@ -361,78 +406,66 @@ test('choosing Read or DNF commits status immediately; wrap-up saves minimal cha
     keep: 'reread'
   });
   h.session.setDraftField('reflection', 'Later edit');
-  await h.answer('PUT', undefined, {});
-  assert.deepEqual(h.calls.at(-1).body, {
+  assert.deepEqual(h.calls.filter((c) => c.method === 'PUT').map((c) => c.body), [{
     rating: 4.25,
-    reflection: 'Finished',
-    impression: { summary: '', moods: [], pace: 'fast', worked: ['characters'], dragged: [], dnf_reason: null, keep: 'reread' }
-  });
+    reflection: 'Notes so far',
+    impression: { summary: 'Existing summary', moods: ['reflective', 'hopeful'], pace: 'fast', worked: ['characters'], dragged: [], dnf_reason: null, keep: 'reread' }
+  }]);
   await h.answer('PUT', undefined, {});
-  await h.answer('GET', undefined, work('w1', { status: 'read', rating: 4.25, reflection: 'Finished' }));
-  await saving;
+  await h.answer('GET', undefined, work('w1', {
+    status: 'tbr', rating: 4.25, reflection: 'Notes so far',
+    impression: { summary: 'Existing summary', moods: ['reflective', 'hopeful'], pace: 'fast', worked: ['characters'], dragged: [], dnf_reason: null, keep: 'reread' },
+    impression_overflow: { moods: ['quirky'], pace: null }
+  }));
+  assert.equal(await onDemand, null);
+  assert.equal(h.state.status, 'tbr', 'on-demand save never changes status');
   assert.equal(h.state.draft.reflection, 'Later edit');
-  assert.equal(h.state.baseline.reflection, 'Finished');
+  assert.equal(h.state.baseline.reflection, 'Notes so far');
+  assert.equal(h.state.rating, 4.25);
 
-  assert.equal(chooseStatus(h.session, 'dnf'), 'dnf');
-  assert.deepEqual(h.calls.at(-1).body, { status: 'dnf', log_completion: true });
-  h.session.saveWrapUp('dnf', {
+  // Unchanged save sends no request.
+  const putCountBeforeNoop = h.calls.filter((c) => c.method === 'PUT').length;
+  assert.equal(await h.session.saveWrapUp('tbr', {
     rating: 4.25,
-    reflection: 'Stopped',
-    pace: null,
-    worked: [],
+    reflection: 'Notes so far',
+    moods: ['hopeful', 'reflective'],
+    pace: 'fast',
+    worked: ['characters'],
     dragged: [],
     dnf_reason: null,
-    keep: null
-  });
-  await h.answer('PUT', undefined, {});
-  assert.deepEqual(h.calls.at(-1).body, { reflection: 'Stopped' });
-  await h.answer('PUT', undefined, {});
-  await h.answer('GET', undefined, work('w1', { status: 'dnf', rating: 4.25, reflection: 'Stopped' }));
+    keep: 'reread'
+  }), null);
+  assert.equal(h.calls.filter((c) => c.method === 'PUT').length, putCountBeforeNoop);
 
-  // Selecting a DNF reason saves impression.dnf_reason without touching rating or reflection.
-  h.session.saveWrapUp('dnf', {
-    rating: 4.25,
-    reflection: 'Stopped',
-    pace: null,
+  // FIFO ordering when entering DNF and saving impression; failure does not mutate committed state or block later saves.
+  const enteringDNF = h.session.setStatus('dnf', { toast: false });
+  const failingSave = h.session.saveWrapUp('dnf', {
+    rating: 1,
+    reflection: 'Failed note',
+    moods: ['dark'],
+    pace: 'slow',
     worked: [],
-    dragged: [],
+    dragged: ['pacing'],
     dnf_reason: 'pacing',
     keep: 'unhaul'
   });
+  const laterRating = h.session.setRating(2);
+  assert.deepEqual(h.calls.at(-1).body, { status: 'dnf', log_completion: true });
+  await h.answer('PUT', undefined, {});
   assert.deepEqual(h.calls.at(-1).body, {
-    impression: { summary: '', moods: [], pace: null, worked: [], dragged: [], dnf_reason: 'pacing', keep: 'unhaul' }
+    rating: 1,
+    reflection: 'Failed note',
+    impression: { summary: 'Existing summary', moods: ['dark'], pace: 'slow', worked: [], dragged: ['pacing'], dnf_reason: 'pacing', keep: 'unhaul' }
   });
-  await h.answer('PUT', undefined, {});
-  await h.answer('GET', undefined, work('w1', { status: 'dnf', rating: 4.25, reflection: 'Stopped' }));
-});
-
-test('impressions wait for entering and leaving DNF, and failures do not block later saves', async () => {
-  const h = harness();
-  const opened = h.session.open('w1');
-  await h.answer('GET', undefined, work('w1'));
-  await opened;
-
-  const entering = h.session.setStatus('dnf');
-  const reason = h.session.saveImpression({ dnf_reason: 'pacing' });
-  assert.deepEqual(h.calls.filter((c) => c.method === 'PUT').map((c) => c.body), [{ status: 'dnf', log_completion: true }]);
-  await h.answer('PUT', undefined, {});
-  assert.deepEqual(h.calls.at(-1).body, { impression: { dnf_reason: 'pacing' } });
-  await h.answer('PUT', undefined, {});
-  await h.answer('GET', undefined, work('w1', { status: 'dnf' }));
-  await Promise.all([entering, reason]);
-  assert.ok(h.toasts.includes('Saved impression'));
-
-  const leaving = h.session.setStatus('read');
-  const reread = h.session.saveImpression({ keep: 'reread' });
-  const later = h.session.setRating(4);
-  assert.deepEqual(h.calls.at(-1).body, { status: 'read', log_completion: true });
-  await h.answer('PUT', undefined, {});
-  assert.deepEqual(h.calls.at(-1).body, { impression: { keep: 'reread' } });
+  assert.equal(h.state.baseline.reflection, 'Notes so far', 'failed save does not update baseline before commit');
   await h.answer('PUT', undefined, new Error('Impression rejected'));
-  assert.deepEqual(h.calls.at(-1).body, { rating: 4 });
+  assert.equal(h.state.error, '', 'wrap-up error is returned to the sheet, not the drawer');
+  assert.equal(h.state.baseline.reflection, 'Notes so far');
+  assert.equal(h.state.draft.reflection, 'Later edit');
+  assert.deepEqual(h.calls.at(-1).body, { rating: 2 }, 'failure does not block later queued saves');
   await h.answer('PUT', undefined, {});
-  await h.answer('GET', undefined, work('w1', { status: 'read', rating: 4 }));
-  const [, err] = await Promise.all([leaving, reread, later]);
+  await h.answer('GET', undefined, work('w1', { status: 'dnf', rating: 2, reflection: 'Notes so far', impression: existing }));
+  const [, err] = await Promise.all([enteringDNF, failingSave, laterRating]);
   assert.equal(err.message, 'Impression rejected');
-  assert.equal(h.state.error, '', 'impression error is returned to the editor, not the drawer');
+  assert.equal(h.state.rating, 2);
 });

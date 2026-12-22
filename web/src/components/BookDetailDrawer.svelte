@@ -6,17 +6,18 @@
   import Skeleton from './Skeleton.svelte';
   import QuarterStarPicker from './QuarterStarPicker.svelte';
   import WrapUpSheet, { type WrapUpDraft } from './WrapUpSheet.svelte';
-  import ImpressionEditor from './ImpressionEditor.svelte';
+  import ImpressionDisplay from './ImpressionDisplay.svelte';
   import { pickEditionISBN, pickPreferredISBN } from '../lib/buyback.mjs';
   import { trapTabKey, restoreFocus } from '../lib/dialog.mjs';
   import { buildCopyPayload, buildReadRunPayload, buildUpdateWorkPayload, formatDuration, secondsToDurationParts } from '../lib/book_workflows.mjs';
   import { chooseStatus, createDetailSession, hasPersonalDetails, isDraftDirty, readRunFormValues } from '../lib/book_detail.mjs';
+  import { hasSavedImpression } from '../lib/impression.mjs';
   import { tick, untrack } from 'svelte';
   import { api } from '../lib/api';
   import { confirmer, feedback } from '../lib/feedback.mjs';
   import { audiobookLinkUrl, formatISBN, ownedFormatsLabel, safeExternalUrl, statusLabel } from '../lib/format.mjs';
   import { formatUpNextBadge } from '../lib/upNext.mjs';
-  import type { WorkDetail, Impression } from '../lib/types';
+  import type { WorkDetail } from '../lib/types';
 
   interface Props {
     workId: string | null;
@@ -58,23 +59,54 @@
   let detail = $derived(s.detail);
   let draftDirty = $derived(isDraftDirty(s.draft, s.baseline));
   let hasDetails = $derived(detail ? hasPersonalDetails(detail.user_book) : false);
+  let hasImpression = $derived(detail ? hasSavedImpression(detail.user_book) : false);
   const setDraft = (field: DraftField) => (e: Event) => session.setDraftField(field, (e.currentTarget as HTMLInputElement).value);
 
   let drawer: HTMLElement;
   let trigger: Element | null = null;
   let showDetails = $state(false);
-  let prompt = $state<'read' | 'dnf' | null>(null);
+  let prompt = $state<Status | null>(null);
+  let promptMode = $state<'auto' | 'manual'>('auto');
+  let promptOpener: HTMLElement | null = null;
+  let statusSeq = 0;
+  function openImpressionSheet(e: MouseEvent) {
+    if (!detail) return;
+    promptOpener = e.currentTarget as HTMLElement;
+    promptMode = 'manual';
+    prompt = s.status;
+  }
+  async function onStatusClick(st: Status, e: MouseEvent) {
+    const id = detail?.id;
+    if (!id) return;
+    const opener = e.currentTarget as HTMLElement;
+    const seq = ++statusSeq;
+    const next = await chooseStatus(session, st);
+    if (next && stillShowing(id) && seq === statusSeq && !prompt) {
+      promptOpener = opener;
+      promptMode = 'auto';
+      prompt = next;
+    }
+  }
   function closePrompt() {
+    const opener = promptOpener;
     prompt = null;
-    void tick().then(() => drawer?.focus({ preventScroll: true }));
+    promptOpener = null;
+    void tick().then(() => {
+      if (opener && opener.isConnected) opener.focus({ preventScroll: true });
+      else drawer?.focus({ preventScroll: true });
+    });
   }
-  function finishPrompt(draft: WrapUpDraft) {
-    if (prompt) void session.saveWrapUp(prompt, draft);
-    closePrompt();
-  }
-  async function saveImpression(impression: Impression): Promise<string> {
-    const err = await session.saveImpression(impression);
-    return err ? (err instanceof Error ? err.message : 'Could not save impression') : '';
+  async function finishPrompt(draft: WrapUpDraft): Promise<string> {
+    if (!prompt || !detail) return '';
+    const id = detail.id;
+    const err = await session.saveWrapUp(prompt, draft);
+    if (err) {
+      const message = err instanceof Error && err.message ? err.message : 'Could not save impression';
+      if (!stillShowing(id)) feedback.error(err);
+      return message;
+    }
+    if (stillShowing(id)) closePrompt();
+    return '';
   }
 
   let extractBusy = $state(false);
@@ -144,9 +176,14 @@
       showAddCopy = false;
       showAddRun = false;
       showDetails = false;
+      statusSeq += 1;
       prompt = null;
+      promptOpener = null;
       untrack(() => void session.open(workId));
     } else {
+      statusSeq += 1;
+      prompt = null;
+      promptOpener = null;
       untrack(() => session.close());
       if (trigger) { restoreFocus(trigger); trigger = null; }
     }
@@ -515,7 +552,7 @@
               <button
                 type="button"
                 aria-pressed={selected}
-                onclick={() => { prompt = chooseStatus(session, st); }}
+                onclick={(e) => { void onStatusClick(st, e); }}
                 class="segment-btn flex-1 px-1.5 sm:px-3"
               >
                 {statusLabel(st)}
@@ -528,7 +565,7 @@
             <QuarterStarPicker value={s.rating} labelledby="rating-label" onchange={(v) => session.setRating(v)} />
           </div>
 
-          <ImpressionEditor userBook={detail.user_book} status={s.status} onsave={saveImpression} />
+          <ImpressionDisplay userBook={detail.user_book} />
           {#if detail.user_book.reflection?.trim() || (detail.user_book.impression_extraction?.status && detail.user_book.impression_extraction.status !== 'none') || detail.user_book.impression_extraction?.error || extractError}
             <div class="mt-3 space-y-2 text-sm">
               <p class="text-xs" style="color: var(--ink-muted);">Extraction: {extractionLabel(detail.user_book.impression_extraction)}</p>
@@ -553,6 +590,15 @@
           {/if}
 
           <div class="mt-2 flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              onclick={openImpressionSheet}
+              class="btn-quiet"
+              style="color: var(--pine-ink);"
+            >
+              {hasImpression ? 'Edit impression' : 'Add impression'}
+            </button>
             <button
               type="button"
               aria-expanded={showDetails}
@@ -775,11 +821,11 @@
 {/if}
 
 {#if detail && prompt}
-  {#key prompt}
+  {#key `${detail.id}:${prompt}:${promptMode}`}
     <WrapUpSheet
       status={prompt}
+      mode={promptMode}
       title={detail.title}
-      owned={detail.owned}
       rating={s.rating}
       reflection={s.draft.reflection}
       impression={detail.user_book.impression}
