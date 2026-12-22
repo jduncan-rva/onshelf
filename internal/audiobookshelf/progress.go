@@ -1,6 +1,7 @@
 package audiobookshelf
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -153,16 +154,33 @@ func DeriveSourceKey(canonicalServerURL, upstreamUserID, libraryItemID string) s
 }
 
 func sanitizeSyncError(err error) string {
+	if msg, ok := knownSafeSyncError(err); ok {
+		return msg
+	}
+	return "audiobookshelf sync failed"
+}
+
+func formatPhaseSyncError(phase string, err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return phase + ": audiobookshelf request timed out"
+	}
+	if msg, ok := knownSafeSyncError(err); ok {
+		return phase + ": " + msg
+	}
+	return phase + " failed"
+}
+
+func knownSafeSyncError(err error) (string, bool) {
 	var upErr *UpstreamError
 	if errors.As(err, &upErr) && upErr.Message != "" {
-		return upErr.Message
+		return upErr.Message, true
 	}
 	var safeErr *SafeError
 	if errors.As(err, &safeErr) && safeErr.Message != "" {
-		return safeErr.Message
+		return safeErr.Message, true
 	}
 	if errors.Is(err, ErrDecrypt) {
-		return "stored credentials could not be decrypted; save a new token"
+		return "stored credentials could not be decrypted; save a new token", true
 	}
-	return "audiobookshelf sync failed"
+	return "", false
 }

@@ -121,7 +121,7 @@ func writeAudiobookshelfErr(w http.ResponseWriter, err error) {
 			writeErr(w, http.StatusBadGateway, "audiobookshelf request timed out")
 			return
 		}
-		writeErr(w, http.StatusInternalServerError, "audiobookshelf operation failed")
+		writeErr(w, http.StatusInternalServerError, orDefault(safeMsg, "audiobookshelf operation failed"))
 	}
 }
 
