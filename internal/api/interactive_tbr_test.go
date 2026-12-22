@@ -67,3 +67,56 @@ func TestInteractiveTBRREST(t *testing.T) {
 		}
 	}
 }
+
+func TestInteractiveTBRMatchedAndExplicitREST(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	create := func(key, title, status string, conditional bool) library.WorkDetail {
+		t.Helper()
+		input := map[string]any{"title": title, "status": status}
+		if conditional {
+			input["status_if_unset"] = true
+		}
+		res, body := f.restAs(key, "POST", "/api/v1/works", input)
+		if res.StatusCode != http.StatusCreated {
+			t.Fatalf("create: %d %s", res.StatusCode, body)
+		}
+		var w library.WorkDetail
+		if err := json.Unmarshal(body, &w); err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	original := create(f.adminKey, "Direct matched REST", "none", false)
+	for _, key := range []string{f.adminKey, f.memberKey} {
+		w := create(key, "Direct matched REST", "tbr", true)
+		if w.ID != original.ID || w.UserBook.Status != "tbr" {
+			t.Fatalf("matched: %+v", w)
+		}
+	}
+	w := create(f.adminKey, "Direct new REST", "tbr", true)
+	if w.UserBook.Status != "tbr" || len(w.ReadRuns) != 0 {
+		t.Fatalf("new: %+v", w)
+	}
+	path := "/api/v1/works/" + original.ID + "/user-state"
+	res, body := f.restAs(f.adminKey, "PUT", path, map[string]any{"status": "read"})
+	if res.StatusCode != 200 {
+		t.Fatalf("setup: %s", body)
+	}
+	w = create(f.adminKey, "Direct matched REST", "tbr", false)
+	if w.ID != original.ID || w.UserBook.Status != "tbr" {
+		t.Fatalf("explicit create: %+v", w)
+	}
+	res, body = f.restAs(f.adminKey, "PUT", path, map[string]any{"status": "read"})
+	if res.StatusCode != 200 {
+		t.Fatalf("setup: %s", body)
+	}
+	res, body = f.restAs(f.adminKey, "PUT", path, map[string]any{"status": "tbr"})
+	var state library.UserBook
+	if res.StatusCode != 200 {
+		t.Fatalf("update: %s", body)
+	}
+	if err := json.Unmarshal(body, &state); err != nil || state.Status != "tbr" {
+		t.Fatalf("explicit update: %+v %v", state, err)
+	}
+}

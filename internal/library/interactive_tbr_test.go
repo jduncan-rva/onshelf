@@ -86,3 +86,39 @@ func TestInteractiveTBRStore(t *testing.T) {
 		}
 	}
 }
+
+func TestInteractiveTBRMatchedAndExplicitStore(t *testing.T) {
+	t.Parallel()
+	s, a, b := setupAuthorTestStore(t)
+	ctx := t.Context()
+	original, err := s.CreateWork(ctx, a, CreateWorkInput{Title: "Direct matched", Status: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, user := range []string{a, b} {
+		got, err := s.CreateWork(ctx, user, CreateWorkInput{Title: "Direct matched", Status: "tbr", StatusIfUnset: true})
+		if err != nil || got.ID != original.ID || got.UserBook.Status != "tbr" {
+			t.Fatalf("matched %s: %+v %v", user, got, err)
+		}
+	}
+	created, err := s.CreateWork(ctx, a, CreateWorkInput{Title: "Direct new", Status: "tbr", StatusIfUnset: true})
+	if err != nil || created.UserBook.Status != "tbr" || len(created.ReadRuns) != 0 {
+		t.Fatalf("new: %+v %v", created, err)
+	}
+	read := "read"
+	if _, err := s.UpsertUserState(ctx, a, original.ID, UserStateInput{Status: &read}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.CreateWork(ctx, a, CreateWorkInput{Title: "Direct matched", Status: "tbr"})
+	if err != nil || got.UserBook.Status != "tbr" {
+		t.Fatalf("explicit create: %+v %v", got, err)
+	}
+	if _, err := s.UpsertUserState(ctx, a, original.ID, UserStateInput{Status: &read}); err != nil {
+		t.Fatal(err)
+	}
+	tbr := "tbr"
+	state, err := s.UpsertUserState(ctx, a, original.ID, UserStateInput{Status: &tbr})
+	if err != nil || state.Status != "tbr" {
+		t.Fatalf("explicit update: %+v %v", state, err)
+	}
+}

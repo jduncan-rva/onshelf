@@ -330,7 +330,6 @@ components:
         user_id: { type: string }
         work_id: { type: string }
         status: { type: string, enum: [none, tbr, reading, read, dnf] }
-        status_if_unset: { type: boolean, default: false, description: "Only with status tbr; otherwise 400. Set TBR only when caller status is missing or none; preserve other statuses and queue state. The response reports the committed state." }
         rating: { type: number }
         reflection: { type: string }
         tags: { type: array, items: { type: string } }
@@ -448,6 +447,7 @@ components:
         caller has no matching run, dated or undated, for the work.
       properties:
         status: { type: string, enum: [none, tbr, reading, read, dnf] }
+        status_if_unset: { type: boolean, default: false, description: "Only with status tbr; otherwise 400. Set TBR only when caller status is missing or none; preserve other statuses and queue state. The response reports the committed state." }
         rating: { type: number, minimum: 0.25, maximum: 5, multipleOf: 0.25 }
         clear_rating: { type: boolean }
         reflection: { type: string }
