@@ -2,7 +2,7 @@
   import { api } from '../lib/api';
   import BookCover from './BookCover.svelte';
   import { trapTabKey, restoreFocus } from '../lib/dialog.mjs';
-  import { buildCreateWorkPayload, defaultOwnedForStatus, defaultStatusForOwnership } from '../lib/book_workflows.mjs';
+  import { buildCreateWorkPayload, defaultOwnedForStatus } from '../lib/book_workflows.mjs';
   import { tick, untrack } from 'svelte';
   import { confirmer, feedback } from '../lib/feedback.mjs';
   import type { CandidateBook, WorkDetail } from '../lib/types';
@@ -92,7 +92,7 @@
     busy = true;
     error = '';
     try {
-      const payload = buildCreateWorkPayload({ title, authors, isbn, format, series_name: seriesName, series_position: seriesPos, owned, status, page_count: pageCount }, selected);
+      const payload = buildCreateWorkPayload({ title, authors, isbn, format, series_name: seriesName, series_position: seriesPos, owned, status, status_if_unset: !statusTouched, page_count: pageCount }, selected);
       const created = await api<WorkDetail>('/api/v1/works', {
         method: 'POST',
         body: JSON.stringify(payload)
@@ -221,7 +221,6 @@
             <input type="checkbox" checked={owned} onchange={(e) => {
               owned = e.currentTarget.checked;
               ownedTouched = true;
-              if (!statusTouched) status = defaultStatusForOwnership(owned);
             }} class="h-4 w-4 accent-[var(--pine)]" />
             We own a copy ({format})
           </label>

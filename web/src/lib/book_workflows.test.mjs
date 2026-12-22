@@ -12,7 +12,6 @@ import {
   buildReadRunPayload,
   isPhysicalFormat,
   defaultOwnedForStatus,
-  defaultStatusForOwnership,
   normalizeISBNKey,
   isValidISBN,
   buildUpdateWorkPayload,
@@ -162,13 +161,6 @@ test('format and ownership helpers default TBR to unowned and respect explicit c
     assert.equal(uncheckedRead.owned, false);
     assert.equal(uncheckedRead.status, 'read');
 
-    // Ownership alone leaves status unset; an explicit TBR plus ownership stays possible
-    const ownedOnly = buildCreateWorkPayload(
-      { title: 'Dune', format, status: defaultStatusForOwnership(true), owned: true }
-    );
-    assert.equal(ownedOnly.owned, true);
-    assert.equal(ownedOnly.status, 'none');
-
     const explicitOwnedTbr = buildCreateWorkPayload(
       { title: 'Dune', format, status: 'tbr', owned: defaultOwnedForStatus('tbr', true, true) }
     );
@@ -176,8 +168,6 @@ test('format and ownership helpers default TBR to unowned and respect explicit c
     assert.equal(explicitOwnedTbr.status, 'tbr');
   }
 
-  assert.equal(defaultStatusForOwnership(false), 'tbr');
-  assert.equal(defaultStatusForOwnership(true), 'none');
 });
 
 test('isValidISBN validates ISBN-10 and ISBN-13 checksums', () => {
@@ -377,4 +367,20 @@ test('addIndexTags and removeIndexTag normalize, deduplicate, cap, and remove ca
     tags: ['haunted house'],
     changed: false
   });
+});
+
+
+test('manual default TBR is conditional regardless of ownership; selected statuses are explicit', () => {
+  for (const owned of [false, true]) {
+    const initial = buildCreateWorkPayload({ title: 'Dune', owned, status: 'tbr', status_if_unset: true });
+    assert.equal(initial.owned, owned);
+    assert.equal(initial.status, 'tbr');
+    assert.equal(initial.status_if_unset, true);
+    for (const status of ['tbr', 'reading', 'read', 'dnf', 'none']) {
+      const explicit = buildCreateWorkPayload({ title: 'Dune', owned, status, status_if_unset: false });
+      assert.equal(explicit.status, status);
+      assert.equal(explicit.owned, owned);
+      assert.equal('status_if_unset' in explicit, false);
+    }
+  }
 });

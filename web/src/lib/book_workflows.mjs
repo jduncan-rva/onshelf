@@ -208,17 +208,6 @@ export function defaultOwnedForStatus(status, currentOwned, userTouchedOwned) {
 }
 
 /**
- * Status implied by ownership while the user has not explicitly chosen a reading
- * status: owning a copy alone leaves personal status unset ('none'), and an
- * unowned entry keeps the TBR default.
- * @param {boolean} owned
- * @returns {'none' | 'tbr'}
- */
-export function defaultStatusForOwnership(owned) {
-  return owned ? 'none' : 'tbr';
-}
-
-/**
  * Strips spaces and hyphens and uppercases an ISBN candidate for comparison.
  */
 export function normalizeISBNKey(raw) {
@@ -437,6 +426,7 @@ export function buildCreateWorkPayload(form, candidate = null) {
     status: String(f.status ?? 'none').trim() || 'none'
   };
 
+  if (f.status_if_unset) payload.status_if_unset = true;
   if (firstPublishedYear !== undefined) payload.first_published_year = firstPublishedYear;
   if (hardcoverBookID !== undefined) payload.hardcover_book_id = hardcoverBookID;
   if (seriesPosition !== undefined) payload.series_position = seriesPosition;

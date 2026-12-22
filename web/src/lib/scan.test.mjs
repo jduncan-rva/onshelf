@@ -150,7 +150,8 @@ test('planAddToLibrary handles new candidate and existing unowned work with Read
   assert.equal(createUnread.requests[0].method, 'POST');
   assert.equal(createUnread.requests[0].path, '/api/v1/works');
   assert.equal(createUnread.requests[0].body.owned, true);
-  assert.equal(createUnread.requests[0].body.status, 'none');
+  assert.equal(createUnread.requests[0].body.status, 'tbr');
+  assert.equal(createUnread.requests[0].body.status_if_unset, true);
   assert.equal(createUnread.requests[0].body.format, 'hardcover');
   assert.equal(createUnread.requests[0].body.isbn, '9780441172719');
 
@@ -530,7 +531,7 @@ test('selecting a non-first candidate drives payloads, clears stale fields, and 
   assert.equal(libPlan.requests[0].body.title, 'Dune Messiah');
   assert.equal(libPlan.requests[0].body.isbn, '');
   assert.equal(libPlan.requests[0].body.owned, true);
-  assert.equal(libPlan.requests[0].body.status, 'none');
+  assert.equal(libPlan.requests[0].body.status, 'tbr');
 
   const outcome = await executeWriteRequests(libPlan, {
     result: selected1,
@@ -542,11 +543,12 @@ test('selecting a non-first candidate drives payloads, clears stale fields, and 
       owned_copies: 1,
       owned_formats: ['hardcover'],
       copies: [{ id: 'c_m1', format: 'hardcover', quantity: 1 }],
-      user_status: 'none',
-      user_book: { status: 'none' }
+      user_status: 'tbr',
+      user_book: { status: 'tbr' }
     })
   });
   assert.equal(outcome.ok, true);
+  assert.match(outcome.toast, /TBR/);
   assert.equal(outcome.result.series_context, undefined);
   assert.equal(outcome.result.candidates[1].work.id, 'w_messiah');
   assert.equal(outcome.result.candidates[1].series_context, undefined);
@@ -554,6 +556,8 @@ test('selecting a non-first candidate drives payloads, clears stale fields, and 
   assert.equal(selectCheckCandidate(outcome.result, 2).work, undefined);
   assert.equal(selectCheckCandidate(outcome.result, 1).work.owned, true);
   assert.equal(canAddToLibraryForResult(selectCheckCandidate(outcome.result, 1)), false);
+  assert.equal(selectCheckCandidate(outcome.result, 1).work.user_status, 'tbr');
+  assert.equal(canAddToTBRForResult(selectCheckCandidate(outcome.result, 1)), false);
 
   // Follow-up refresh updates candidate entry cleanly without losing sibling candidates
   const refreshed = {
@@ -615,7 +619,8 @@ test('audio/ebook-only action gating, manual copy writes, partial failure, and c
   assert.equal(copyOnly.kind, 'add_copy');
   assert.equal(copyOnly.toast, 'Physical copy added');
   assert.deepEqual(copyOnly.requests, [
-    { method: 'POST', path: '/api/v1/works/w_abs/copies', body: { format: 'hardcover', quantity: 1 } }
+    { method: 'POST', path: '/api/v1/works/w_abs/copies', body: { format: 'hardcover', quantity: 1 } },
+    { method: 'PUT', path: '/api/v1/works/w_abs/user-state', body: { status: 'tbr', status_if_unset: true } }
   ]);
 
   // Checked Read -> POST manual copy + PUT user-state read; partial failure reconciles copy and blocks duplicate adds
@@ -639,4 +644,33 @@ test('audio/ebook-only action gating, manual copy writes, partial failure, and c
   assert.equal(partial.result.work.user_status, 'none');
   assert.equal(canAddToLibraryForResult(partial.result), false);
   assert.equal(planAddToLibrary(partial.result, { format: 'paperback', markRead: false }), null);
+});
+
+
+test('acquisition defaults only unset statuses and reconciles the committed status', async () => {
+  for (const status of [undefined, 'none', 'tbr', 'reading', 'read', 'dnf']) {
+    const result = { work: { id: 'w', owned: false, user_status: status } };
+    const plan = planAddToLibrary(result);
+    assert.equal(plan.requests.length, !status || status === 'none' ? 2 : 1);
+    if (plan.requests.length === 2) {
+      assert.deepEqual(plan.requests[1].body, { status: 'tbr', status_if_unset: true });
+      const outcome = await executeWriteRequests(plan, { result, callApi: async (req) =>
+        req.method === 'POST' ? { id: 'c', format: 'paperback', quantity: 1 } : { status: 'tbr' }
+      });
+      assert.equal(outcome.result.work.user_status, 'tbr');
+      assert.equal(canAddToTBRForResult(outcome.result), false);
+      assert.match(outcome.toast, /TBR/);
+      const preserved = await executeWriteRequests(plan, { result, callApi: async (req) =>
+        req.method === 'POST' ? { id: 'c', format: 'paperback', quantity: 1 } : { status: 'reading' }
+      });
+      assert.doesNotMatch(preserved.toast, /TBR/);
+      const partial = await executeWriteRequests(plan, { result, callApi: async (req) => {
+        if (req.method === 'PUT') throw new Error('failed');
+        return { id: 'c', format: 'paperback', quantity: 1 };
+      }});
+      assert.equal(partial.ok, false);
+      assert.equal(partial.result.work.owned, true);
+      assert.equal(partial.toast, '');
+    }
+  }
 });
