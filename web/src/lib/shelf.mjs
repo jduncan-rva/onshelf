@@ -192,6 +192,29 @@ export function hasMoreWorks(loadedCount, total) {
 }
 
 /**
+ * Guard pagination appends so they never cancel a pending in-place refresh
+ * and append from a stale offset.
+ */
+export function canStartShelfAppend({
+  queueMode = false,
+  loading = false,
+  loadingMore = false,
+  refreshing = false,
+  loadError = '',
+  loadedCount = 0,
+  total = 0
+} = {}) {
+  return (
+    !queueMode &&
+    !loading &&
+    !loadingMore &&
+    !refreshing &&
+    !loadError &&
+    hasMoreWorks(loadedCount, total)
+  );
+}
+
+/**
  * Compute how many works to fetch on an in-place Shelf refresh.
  * Always requests at least one page and keeps every already-loaded item.
  */

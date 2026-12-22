@@ -546,8 +546,9 @@ test('Shelf scroll, pagination depth, and focus cursor preservation invariants h
 
   const drawer = readSrc('components/BookDetailDrawer.svelte');
   const lockIdx = drawer.indexOf('lockBodyScroll()');
-  const focusRestoreIdx = drawer.indexOf('restoreFocus(restoreTarget, undefined, neighbors)');
+  const focusRestoreIdx = drawer.indexOf('restoreFocus(rawTrigger, undefined, neighbors)');
   assert.ok(lockIdx !== -1 && focusRestoreIdx !== -1 && lockIdx < focusRestoreIdx, 'scroll lock effect must precede focus restore effect');
+  assert.match(drawer, /findWorkTrigger\(workId\) \?\? document\.activeElement/);
   assert.match(drawer, /captureFocusNeighbors\(trigger\)/);
   assert.match(drawer, /drawer\?\.focus\(\{ preventScroll: true \}\)/);
   assert.match(drawer, /deletedWorkId = id/);
@@ -557,7 +558,17 @@ test('Shelf scroll, pagination depth, and focus cursor preservation invariants h
   assert.match(shelf, /\[data-filters-first\]'\)\?\.focus\(\{ preventScroll: true \}\)/);
   assert.match(shelf, /fetchWorksUpTo\(/);
   assert.match(shelf, /shelfRefreshTarget\(works\.length\)/);
+  assert.match(shelf, /canStartShelfAppend\(/);
+  assert.match(shelf, /canLoadMore && !loadingMore && !loadMoreError && !refreshing/);
+  assert.match(shelf, /disabled=\{loadingMore \|\| refreshing\}/);
+  assert.match(shelf, /createPendingFocusRestore\(\)/);
   assert.match(shelf, /const preserveExisting = !queryChanged && tickChanged/);
   assert.match(shelf, /refreshError && works\.length > 0/);
   assert.match(shelf, /data-work-id=\{work\.id\}/);
+
+  const upNext = readSrc('components/UpNextQueue.svelte');
+  assert.match(upNext, /data-work-id=\{work\.id\}[\s\S]*?aria-label=\{`Open details for \$\{work\.title\}`\}/);
+
+  const confirm = readSrc('components/ConfirmDialog.svelte');
+  assert.match(confirm, /restoreDialogFallback\(trigger, dialog\)/);
 });

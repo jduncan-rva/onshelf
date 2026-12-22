@@ -146,6 +146,28 @@ export function lockBodyScroll(doc = globalThis.document, win = globalThis.windo
 }
 
 /**
+ * Returns true when focus currently rests on a real connected element outside `excluded`
+ * (not null, body, documentElement, or a descendant of `excluded`).
+ */
+export function hasExternalFocus(doc = globalThis.document, excluded = null) {
+  const active = doc?.activeElement;
+  if (!active || active === doc.body || active === doc.documentElement) return false;
+  if (excluded && (active === excluded || excluded.contains?.(active))) return false;
+  return true;
+}
+
+/**
+ * Finds the rendered book card or Up Next row trigger for `workId` without
+ * relying on browser pointer-click focus behavior (e.g. mobile/iOS Safari).
+ */
+export function findWorkTrigger(workId, doc = globalThis.document) {
+  if (!workId || !doc || typeof doc.querySelectorAll !== 'function') return null;
+  return Array.from(doc.querySelectorAll('[data-work-id]')).find(
+    (el) => el?.getAttribute?.('data-work-id') === workId
+  ) ?? null;
+}
+
+/**
  * Captures surviving neighboring item controls around a trigger element so focus
  * can land next to where the item lived if an edit removes or deletes it.
  */
@@ -173,6 +195,21 @@ function focusWithoutScroll(el) {
 }
 
 /**
+ * Captures the currently focused book card/row before an in-place refresh mutates the list.
+ * Returns a callback to run after DOM update that moves focus to a surviving neighbor only
+ * if that card was detached and the user did not move focus elsewhere.
+ */
+export function createPendingFocusRestore(doc = globalThis.document) {
+  const active = doc?.activeElement;
+  if (!active?.hasAttribute?.('data-work-id')) return null;
+  const neighbors = captureFocusNeighbors(active);
+  return () => {
+    if (active.isConnected || hasExternalFocus(doc)) return null;
+    return restoreFocus(null, undefined, neighbors);
+  };
+}
+
+/**
  * Restores focus without scrolling the page: tries the original trigger if still connected,
  * then the first connected surviving neighbor, then the last matching fallback selector.
  */
@@ -187,4 +224,27 @@ export function restoreFocus(trigger, fallbackSelector = '[data-focus-fallback]'
   if (typeof document === 'undefined' || !fallbackSelector) return null;
   const fallbacks = Array.from(document.querySelectorAll(fallbackSelector));
   return focusWithoutScroll(fallbacks[fallbacks.length - 1]);
+}
+
+/**
+ * Restores focus when a top-layer confirmation dialog closes without scrolling or
+ * overriding focus that another overlay already restored to a surviving element.
+ */
+export function restoreDialogFallback(
+  trigger,
+  dialogEl,
+  fallbackSelector = '[data-focus-fallback]',
+  doc = globalThis.document
+) {
+  if (trigger && trigger.isConnected && typeof trigger.focus === 'function') {
+    return focusWithoutScroll(trigger);
+  }
+  if (hasExternalFocus(doc, dialogEl)) return null;
+  if (!doc || !fallbackSelector) return null;
+  const target = Array.from(doc.querySelectorAll(fallbackSelector)).at(-1);
+  if (!target || typeof target.focus !== 'function') return null;
+  if (!target.matches?.('button, a, input, select, textarea, [tabindex]')) {
+    target.tabIndex = -1;
+  }
+  return focusWithoutScroll(target);
 }

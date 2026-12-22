@@ -5,7 +5,7 @@
   import AudiobookIndicator from './AudiobookIndicator.svelte';
   import UpNextQueue from './UpNextQueue.svelte';
   import { api } from '../lib/api';
-  import { lockBodyScroll } from '../lib/dialog.mjs';
+  import { createPendingFocusRestore, lockBodyScroll } from '../lib/dialog.mjs';
   import { confirmer } from '../lib/feedback.mjs';
   import { formatRating, statusLabel } from '../lib/format.mjs';
   import { isWishlistFilters } from '../lib/route.mjs';
@@ -17,6 +17,7 @@
     buildShelfFilterState,
     buildTagSelectorState,
     buildWorksUrl,
+    canStartShelfAppend,
     createDebouncer,
     defaultSortLabel,
     emptyImpressionFacets,
@@ -110,6 +111,7 @@
   let total = $state(0);
   let loading = $state(true);
   let loadingMore = $state(false);
+  let refreshing = $state(false);
   let loadError = $state('');
   let loadMoreError = $state('');
   let refreshError = $state('');
@@ -344,7 +346,7 @@
     if (typeof IntersectionObserver === 'undefined') return;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting) && canLoadMore && !loadingMore && !loadMoreError) {
+        if (entries.some((entry) => entry.isIntersecting) && canLoadMore && !loadingMore && !loadMoreError && !refreshing) {
           void loadWorks(works.length);
         }
       },
@@ -357,6 +359,9 @@
   function loadWorks(offset: number, { preserveExisting = false }: { preserveExisting?: boolean } = {}) {
     const isReset = offset <= 0;
     const inPlace = isReset && preserveExisting;
+    if (!isReset && !canStartShelfAppend({ queueMode, loading, loadingMore, refreshing, loadError, loadedCount: works.length, total })) {
+      return;
+    }
     const filtersSnapshot = {
       q,
       ownership,
@@ -396,11 +401,13 @@
       {
         onStart: () => {
           if (inPlace) {
+            refreshing = true;
             loadingMore = false;
             loadError = '';
             loadMoreError = '';
             refreshError = '';
           } else if (isReset) {
+            refreshing = false;
             works = [];
             total = 0;
             loading = true;
@@ -414,8 +421,12 @@
           }
         },
         onSuccess: (res) => {
+          const restoreDetached = inPlace ? createPendingFocusRestore() : null;
           works = mergeWorksPage(works, res.works, offset);
           total = Number.isFinite(res.total) ? res.total : works.length;
+          if (restoreDetached) {
+            void tick().then(restoreDetached);
+          }
         },
         onError: (err) => {
           const msg = err instanceof Error ? err.message : 'Could not load your shelf';
@@ -428,6 +439,9 @@
           }
         },
         onSettled: () => {
+          if (inPlace) {
+            refreshing = false;
+          }
           if (isReset) {
             loading = false;
           } else {
@@ -1206,7 +1220,7 @@
         {#if loadMoreError}
           <div role="alert" class="alert alert-error justify-center">
             <span>Could not load more books: {loadMoreError}</span>
-            <button type="button" onclick={() => void loadWorks(works.length)} class="btn-secondary touch-target min-h-11">
+            <button type="button" disabled={refreshing} onclick={() => void loadWorks(works.length)} class="btn-secondary touch-target min-h-11">
               Retry
             </button>
           </div>
@@ -1217,11 +1231,11 @@
           </p>
           <button
             type="button"
-            disabled={loadingMore}
+            disabled={loadingMore || refreshing}
             onclick={() => void loadWorks(works.length)}
             class="btn-secondary touch-target min-h-11"
           >
-            {loadingMore ? 'Loading more…' : `Load more (${remainingCount} remaining)`}
+            {loadingMore ? 'Loading more…' : refreshing ? 'Refreshing…' : `Load more (${remainingCount} remaining)`}
           </button>
         {/if}
       </div>

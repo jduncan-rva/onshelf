@@ -8,7 +8,14 @@
   import WrapUpSheet, { type WrapUpDraft } from './WrapUpSheet.svelte';
   import ImpressionDisplay from './ImpressionDisplay.svelte';
   import { pickEditionISBN, pickPreferredISBN } from '../lib/buyback.mjs';
-  import { captureFocusNeighbors, lockBodyScroll, restoreFocus, trapTabKey } from '../lib/dialog.mjs';
+  import {
+    captureFocusNeighbors,
+    findWorkTrigger,
+    hasExternalFocus,
+    lockBodyScroll,
+    restoreFocus,
+    trapTabKey
+  } from '../lib/dialog.mjs';
   import { addIndexTags, buildCopyPayload, buildReadRunPayload, buildUpdateWorkPayload, formatDuration, removeIndexTag, secondsToDurationParts } from '../lib/book_workflows.mjs';
   import { chooseStatus, createDetailSession, readRunFormValues } from '../lib/book_detail.mjs';
   import { hasSavedImpression } from '../lib/impression.mjs';
@@ -70,6 +77,7 @@
   let drawer: HTMLElement;
   let trigger: Element | null = null;
   let triggerNeighbors: Element[] = [];
+  let openedWorkId: string | null = null;
   let deletedWorkId: string | null = null;
   let drawerOpen = $derived(Boolean(workId));
   let prompt = $state<Status | null>(null);
@@ -262,8 +270,9 @@
 
   $effect(() => {
     if (workId) {
-      if (!trigger) {
-        trigger = document.activeElement;
+      if (!openedWorkId) {
+        openedWorkId = workId;
+        trigger = findWorkTrigger(workId) ?? document.activeElement;
         triggerNeighbors = captureFocusNeighbors(trigger);
       }
       void tick().then(() => {
@@ -286,13 +295,30 @@
       prompt = null;
       promptOpener = null;
       untrack(() => session.close());
-      if (trigger || triggerNeighbors.length > 0) {
-        const restoreTarget = deletedWorkId ? null : trigger;
+      if (openedWorkId || trigger || triggerNeighbors.length > 0) {
+        const lastWorkId = openedWorkId;
+        const wasDeleted = Boolean(deletedWorkId);
+        const rawTrigger = wasDeleted
+          ? null
+          : (trigger && trigger !== document.body && trigger !== document.documentElement
+            ? trigger
+            : findWorkTrigger(lastWorkId) ?? trigger);
         const neighbors = triggerNeighbors;
+        openedWorkId = null;
         trigger = null;
         triggerNeighbors = [];
         deletedWorkId = null;
-        restoreFocus(restoreTarget, undefined, neighbors);
+        if (wasDeleted) {
+          void tick().then(() => {
+            const current = document.activeElement;
+            const onFallback = Boolean(current?.hasAttribute?.('data-focus-fallback'));
+            if (!workId && (onFallback || !hasExternalFocus(document, drawer))) {
+              restoreFocus(null, undefined, neighbors);
+            }
+          });
+        } else {
+          restoreFocus(rawTrigger, undefined, neighbors);
+        }
       }
     }
   });

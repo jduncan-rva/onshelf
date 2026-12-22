@@ -10,6 +10,7 @@ import {
   buildShelfFilterState,
   buildTagSelectorState,
   buildWorksUrl,
+  canStartShelfAppend,
   createDebouncer,
   defaultSortLabel,
   describeShelfFilters,
@@ -1277,4 +1278,15 @@ test('fetchWorksUpTo preserves pagination depth in place across single and multi
     fetchWorksUpTo({}, 60, async () => ({ works: [], total: 0 }), { signal: ac.signal }),
     (err) => err.name === 'AbortError'
   );
+});
+
+test('canStartShelfAppend blocks pagination appends while an in-place refresh is pending', () => {
+  const base = { queueMode: false, loading: false, loadingMore: false, refreshing: false, loadError: '', loadedCount: 60, total: 180 };
+  assert.equal(canStartShelfAppend(base), true);
+  assert.equal(canStartShelfAppend({ ...base, refreshing: true }), false);
+  assert.equal(canStartShelfAppend({ ...base, loadingMore: true }), false);
+  assert.equal(canStartShelfAppend({ ...base, loading: true }), false);
+  assert.equal(canStartShelfAppend({ ...base, queueMode: true }), false);
+  assert.equal(canStartShelfAppend({ ...base, loadError: 'boom' }), false);
+  assert.equal(canStartShelfAppend({ ...base, loadedCount: 180, total: 180 }), false);
 });

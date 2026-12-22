@@ -3,8 +3,12 @@ import assert from 'node:assert/strict';
 import {
   FOCUSABLE_SELECTOR,
   captureFocusNeighbors,
+  createPendingFocusRestore,
   createScrollLock,
+  findWorkTrigger,
+  hasExternalFocus,
   nextTrapTarget,
+  restoreDialogFallback,
   restoreFocus,
   trapTabKey
 } from './dialog.mjs';
@@ -218,4 +222,123 @@ test('createScrollLock is ref-counted, idempotent, preserves initial scroll acro
   const noop = lock.lock(null, null);
   assert.equal(lock.activeCount(), 0);
   noop();
+});
+
+test('findWorkTrigger matches exact data-work-id independently of activeElement', () => {
+  const elA = { getAttribute: (name) => (name === 'data-work-id' ? 'work"a' : null) };
+  const elB = { getAttribute: (name) => (name === 'data-work-id' ? 'work-b' : null) };
+  const doc = { querySelectorAll: (sel) => (sel === '[data-work-id]' ? [elA, elB] : []) };
+
+  assert.equal(findWorkTrigger('work-b', doc), elB);
+  assert.equal(findWorkTrigger('work"a', doc), elA);
+  assert.equal(findWorkTrigger('missing', doc), null);
+  assert.equal(findWorkTrigger('', doc), null);
+});
+
+test('hasExternalFocus ignores null, body, documentElement, and excluded container descendants', () => {
+  const body = { id: 'body' };
+  const html = { id: 'html' };
+  const inside = { id: 'inside' };
+  const outside = { id: 'outside' };
+  const dialog = { contains: (el) => el === inside };
+
+  assert.equal(hasExternalFocus({ activeElement: null, body, documentElement: html }), false);
+  assert.equal(hasExternalFocus({ activeElement: body, body, documentElement: html }), false);
+  assert.equal(hasExternalFocus({ activeElement: html, body, documentElement: html }), false);
+  assert.equal(hasExternalFocus({ activeElement: dialog, body, documentElement: html }, dialog), false);
+  assert.equal(hasExternalFocus({ activeElement: inside, body, documentElement: html }, dialog), false);
+  assert.equal(hasExternalFocus({ activeElement: outside, body, documentElement: html }, dialog), true);
+});
+
+test('createPendingFocusRestore restores surviving neighbor only when detached and focus did not move elsewhere', () => {
+  const prevDoc = globalThis.document;
+  try {
+    const calls = [];
+    const makeCard = (id) => {
+      const btn = {
+        id,
+        isConnected: true,
+        hasAttribute: (name) => name === 'data-work-id',
+        focus: (opts) => { calls.push({ id, opts }); }
+      };
+      const article = { querySelector: (sel) => (sel === '[data-work-id]' ? btn : null) };
+      return { btn, article };
+    };
+    const c1 = makeCard('w1');
+    const c2 = makeCard('w2');
+    const grid = { children: [c1.article, c2.article] };
+    for (const c of [c1, c2]) {
+      c.article.parentElement = grid;
+      c.btn.closest = () => c.article;
+    }
+    const body = { id: 'body' };
+    const doc = { activeElement: c1.btn, body, documentElement: { id: 'html' }, querySelectorAll: () => [] };
+    globalThis.document = doc;
+
+    // Still connected -> no focus change.
+    const restoreConnected = createPendingFocusRestore(doc);
+    assert.equal(restoreConnected(), null);
+    assert.deepEqual(calls, []);
+
+    // Detached and browser reset focus to body -> focuses surviving neighbor with preventScroll.
+    const restoreDetached = createPendingFocusRestore(doc);
+    c1.btn.isConnected = false;
+    doc.activeElement = body;
+    assert.equal(restoreDetached(), c2.btn);
+    assert.deepEqual(calls, [{ id: 'w2', opts: { preventScroll: true } }]);
+
+    // Detached but user moved focus elsewhere -> does not steal focus.
+    calls.length = 0;
+    const searchInput = { id: 'shelf-search' };
+    doc.activeElement = searchInput;
+    assert.equal(restoreDetached(), null);
+    assert.deepEqual(calls, []);
+
+    // Non-card active element -> returns null.
+    assert.equal(createPendingFocusRestore(doc), null);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('restoreDialogFallback uses preventScroll and does not override surviving external focus', () => {
+  const calls = [];
+  const body = { id: 'body' };
+  const html = { id: 'html' };
+  const dialogBtn = { id: 'dialog-btn' };
+  const dialog = { contains: (el) => el === dialogBtn };
+  const neighbor = { id: 'neighbor', isConnected: true };
+  const trigger = {
+    id: 'trigger',
+    isConnected: true,
+    focus: (opts) => { calls.push({ id: 'trigger', opts }); }
+  };
+  const fallback = {
+    id: 'main',
+    tabIndex: 0,
+    matches: () => false,
+    focus: (opts) => { calls.push({ id: 'main', opts, tabIndex: fallback.tabIndex }); }
+  };
+  const doc = {
+    activeElement: dialogBtn,
+    body,
+    documentElement: html,
+    querySelectorAll: () => [fallback]
+  };
+
+  // Connected trigger restores with preventScroll.
+  assert.equal(restoreDialogFallback(trigger, dialog, '[data-focus-fallback]', doc), trigger);
+  assert.deepEqual(calls, [{ id: 'trigger', opts: { preventScroll: true } }]);
+
+  // Detached trigger with external focus already restored -> leaves it alone.
+  calls.length = 0;
+  trigger.isConnected = false;
+  doc.activeElement = neighbor;
+  assert.equal(restoreDialogFallback(trigger, dialog, '[data-focus-fallback]', doc), null);
+  assert.deepEqual(calls, []);
+
+  // Detached trigger without external focus -> sets tabIndex=-1 and focuses fallback with preventScroll.
+  doc.activeElement = dialogBtn;
+  assert.equal(restoreDialogFallback(trigger, dialog, '[data-focus-fallback]', doc), fallback);
+  assert.deepEqual(calls, [{ id: 'main', opts: { preventScroll: true }, tabIndex: -1 }]);
 });
