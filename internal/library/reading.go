@@ -15,6 +15,7 @@ import (
 
 type UserStateInput struct {
 	Status             *string             `json:"status"`
+	StatusIfUnset      bool                `json:"status_if_unset"`
 	Rating             *float64            `json:"rating"`
 	ClearRating        bool                `json:"clear_rating"`
 	Reflection         *string             `json:"reflection"`
@@ -114,6 +115,9 @@ func validateRating(r *float64) error {
 }
 
 func (s *Store) upsertInitialUserBookTx(ctx context.Context, tx *sql.Tx, userID, workID, status string, in CreateWorkInput, now int64) error {
+	if userID == "" {
+		return nil
+	}
 	var ratingNull sql.NullFloat64
 	if in.Rating != nil {
 		ratingNull = sql.NullFloat64{Float64: *in.Rating, Valid: true}
@@ -133,12 +137,22 @@ func (s *Store) upsertInitialUserBookTx(ctx context.Context, tx *sql.Tx, userID,
 	return nil
 }
 
+func validateConditionalStatus(in UserStateInput) error {
+	if in.StatusIfUnset && (in.Status == nil || *in.Status != "tbr") {
+		return fmt.Errorf("%w: status_if_unset requires status tbr", ErrInvalidInput)
+	}
+	return nil
+}
+
 func (s *Store) UpsertUserState(ctx context.Context, userID, workID string, in UserStateInput) (*UserBook, error) {
 	if err := validateRating(in.Rating); err != nil {
 		return nil, err
 	}
 	if in.Status != nil && !validateStatus(*in.Status) {
 		return nil, fmt.Errorf("%w: invalid status %q", ErrInvalidInput, *in.Status)
+	}
+	if err := validateConditionalStatus(in); err != nil {
+		return nil, err
 	}
 	if in.LogCompletion && (in.Status == nil || (*in.Status != "read" && *in.Status != "dnf")) {
 		return nil, fmt.Errorf("%w: log_completion requires status \"read\" or \"dnf\"", ErrInvalidInput)
@@ -198,6 +212,7 @@ func (s *Store) upsertUserStateTx(ctx context.Context, tx *sql.Tx, userID, workI
 	}
 
 	prevReflection := cur.Reflection
+	in = conditionalUserState(cur.Status, in)
 	applyUserStateInput(&cur, in)
 	if err := ValidateImpression(cur.Impression, cur.Status); err != nil {
 		return nil, err
@@ -300,6 +315,13 @@ func (s *Store) reconcileOutcomeStatusTx(ctx context.Context, tx *sql.Tx, userID
 		return fmt.Errorf("reconcile %s status: %w", userStatus, err)
 	}
 	return nil
+}
+
+func conditionalUserState(current string, in UserStateInput) UserStateInput {
+	if in.StatusIfUnset && current != "none" {
+		in.Status = nil
+	}
+	return in
 }
 
 func applyUserStateInput(cur *UserBook, in UserStateInput) {

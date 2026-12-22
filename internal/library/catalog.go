@@ -32,6 +32,7 @@ type CreateWorkInput struct {
 	CoverSourceURL     string   `json:"cover_source_url"`
 	Owned              bool     `json:"owned"`
 	Status             string   `json:"status"`
+	StatusIfUnset      bool     `json:"status_if_unset"`
 	Rating             *float64 `json:"rating"`
 	Tags               []string `json:"tags"`
 	EnrichmentStatus   string   `json:"enrichment_status"`
@@ -181,13 +182,15 @@ func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInpu
 			return CommitResult{}, err
 		}
 	}
-	if userID != "" {
-		if err := s.upsertInitialUserBookTx(ctx, tx, userID, workID, status, in, now); err != nil {
-			return CommitResult{}, err
-		}
+	queueStatus, err := conditionalCreateStatus(ctx, tx, userID, workID, &status, in.StatusIfUnset)
+	if err != nil {
+		return CommitResult{}, err
+	}
+	if err := s.upsertInitialUserBookTx(ctx, tx, userID, workID, status, in, now); err != nil {
+		return CommitResult{}, err
 	}
 
-	if err := syncUserStateQueue(ctx, tx, userID, workID, &status); err != nil {
+	if err := syncUserStateQueue(ctx, tx, userID, workID, queueStatus); err != nil {
 		return CommitResult{}, fmt.Errorf("sync work state: %w", err)
 	}
 	if created {
@@ -205,6 +208,22 @@ func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInpu
 	return CommitResult{WorkID: workID, EditionID: editionID, Created: created, EnrichmentPending: pending}, nil
 }
 
+func conditionalCreateStatus(ctx context.Context, tx *sql.Tx, userID, workID string, status *string, conditional bool) (*string, error) {
+	if userID == "" || !conditional {
+		return status, nil
+	}
+	var current string
+	err := tx.QueryRowContext(ctx, `SELECT status FROM user_books WHERE user_id = ? AND work_id = ?`, userID, workID).Scan(&current)
+	if err != nil && err != sql.ErrNoRows {
+		return nil, fmt.Errorf("load caller status: %w", err)
+	}
+	if err == nil && current != "none" {
+		*status = "none"
+		return nil, nil
+	}
+	return status, nil
+}
+
 func validateCreateWork(in CreateWorkInput) (string, string, error) {
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
@@ -216,6 +235,9 @@ func validateCreateWork(in CreateWorkInput) (string, string, error) {
 	status := strings.TrimSpace(in.Status)
 	if status == "" {
 		status = "none"
+	}
+	if in.StatusIfUnset && status != "tbr" {
+		return "", "", fmt.Errorf("%w: status_if_unset requires status tbr", ErrInvalidInput)
 	}
 	if !validateStatus(status) {
 		return "", "", fmt.Errorf("%w: invalid status %q", ErrInvalidInput, status)

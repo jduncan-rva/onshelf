@@ -330,6 +330,7 @@ components:
         user_id: { type: string }
         work_id: { type: string }
         status: { type: string, enum: [none, tbr, reading, read, dnf] }
+        status_if_unset: { type: boolean, default: false, description: "Only with status tbr; otherwise 400. Set TBR only when caller status is missing or none; preserve other statuses and queue state. The response reports the committed state." }
         rating: { type: number }
         reflection: { type: string }
         tags: { type: array, items: { type: string } }
@@ -1142,6 +1143,17 @@ paths:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
     post:
       summary: Create or reuse a shared catalog work and attach caller state (with optional edition and copy)
+      description: With `status_if_unset: true` and `status: tbr`, set the caller's status to TBR only if missing or none, including on matched works. Other statuses and queue state are preserved. The flag defaults to false and is invalid with any other or omitted status. No read history is created. The response includes the committed caller state.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string }
+                status: { type: string, enum: [none, tbr, reading, read, dnf] }
+                status_if_unset: { type: boolean, default: false }
       responses:
         "201": { description: Work detail }
   /works/{id}:
@@ -1395,7 +1407,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/UserBook" }
         "400":
-          description: Invalid JSON, unknown field, invalid status/rating, or `log_completion` without `status` `read` or `dnf`
+          description: Invalid JSON, unknown field, invalid status/rating, `status_if_unset` without `status` `tbr`, or `log_completion` without `status` `read` or `dnf`
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
