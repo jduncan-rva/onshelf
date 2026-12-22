@@ -248,6 +248,9 @@ func (s *Store) reconcileObservedItemsTx(
 	return keep, changed, nil
 }
 
+// managedAudiobookCopyLookupSQL repeats the idx_copies_audiobookshelf_url predicate so SQLite can use the partial unique index.
+const managedAudiobookCopyLookupSQL = `SELECT id FROM copies WHERE audiobookshelf_url = ? AND audiobookshelf_url != ''`
+
 func (s *Store) ensureManagedAudiobookCopyTx(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -255,7 +258,7 @@ func (s *Store) ensureManagedAudiobookCopyTx(
 	now int64,
 ) (string, bool, error) {
 	var copyID string
-	err := tx.QueryRowContext(ctx, `SELECT id FROM copies WHERE audiobookshelf_url = ?`, item.ItemURL).Scan(&copyID)
+	err := tx.QueryRowContext(ctx, managedAudiobookCopyLookupSQL, item.ItemURL).Scan(&copyID)
 	if err == nil {
 		return copyID, false, nil
 	}

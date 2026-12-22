@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -436,5 +437,36 @@ func TestAudiobookProgressTransitionRollsBackOnQueueFailure(t *testing.T) {
 			}
 			assertUpNextIDs(t, s, alice, next.ID)
 		})
+	}
+}
+
+func explainAudiobookPlan(t *testing.T, s *Store, query string, args ...any) string {
+	t.Helper()
+	rows, err := s.db.QueryContext(context.Background(), "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatalf("explain %s: %v", query, err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(plan, "; ")
+}
+
+func TestAudiobookRunLookupUsesSourceKeyIndex(t *testing.T) {
+	t.Parallel()
+	s, user, _ := audiobookFixture(t)
+	plan := explainAudiobookPlan(t, s, audiobookRunLookupSQL, user, "key")
+	if !strings.Contains(plan, "USING INDEX idx_read_runs_source_key") {
+		t.Fatalf("run lookup plan does not use idx_read_runs_source_key: %s", plan)
 	}
 }
