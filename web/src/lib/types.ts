@@ -243,6 +243,19 @@ export interface ScopedLabelCounts {
   all_time: LabelCount[];
 }
 
+export type ImpressionFilterKey = 'mood' | 'pace' | 'worked' | 'dragged' | 'dnf_reason' | 'keep';
+
+export interface ImpressionFilters {
+  mood: string;
+  pace: string;
+  worked: string;
+  dragged: string;
+  dnf_reason: string;
+  keep: string;
+}
+
+export type ImpressionFacetsResponse = Record<ImpressionFilterKey, LabelCount[]>;
+
 export interface FormatRating {
   label: string;
   average: number;
