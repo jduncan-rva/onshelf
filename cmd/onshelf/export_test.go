@@ -5,10 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jduncan-rva/onshelf/internal/auth"
+	"github.com/jduncan-rva/onshelf/internal/library"
 )
 
 var errStdoutClosed = errors.New("stdout closed")
@@ -68,6 +73,67 @@ func TestExportFile(t *testing.T) {
 	}
 	if _, err := os.Stat(missingPath); !os.IsNotExist(err) {
 		t.Fatalf("output must not be created for missing user: %v", err)
+	}
+}
+
+func TestExportFileFailureLeavesExistingOutputIntact(t *testing.T) {
+	t.Parallel()
+	as, store, user := newCLITestStores(t)
+	dir := t.TempDir()
+	ctx := context.Background()
+	output := filepath.Join(dir, "library.csv")
+	previous := []byte("previous export\n")
+	if err := os.WriteFile(output, previous, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	errQuery := errors.New("query failed")
+	partial := func(_ context.Context, _ *library.Store, _ auth.User, w io.Writer) error {
+		if _, err := w.Write([]byte("partial")); err != nil {
+			return err
+		}
+		return errQuery
+	}
+	err := exportFile(ctx, "storygraph", partial, as, store, user.Email, output, nil)
+	if !errors.Is(err, errQuery) {
+		t.Fatalf("want query error, got %v", err)
+	}
+	if got, err := os.ReadFile(output); err != nil || !bytes.Equal(got, previous) {
+		t.Fatalf("existing output changed: err=%v body=%q", err, got)
+	}
+	assertOnlyFiles(t, dir, "library.csv")
+}
+
+func TestExportFileReplacesExistingOutput(t *testing.T) {
+	t.Parallel()
+	as, store, user := newCLITestStores(t)
+	dir := t.TempDir()
+	output := filepath.Join(dir, "backup.json")
+	if err := os.WriteFile(output, []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := exportFile(context.Background(), "json", exportHandler("json"), as, store, user.Email, output, nil); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(output)
+	if err != nil || !json.Valid(b) {
+		t.Fatalf("json export did not replace output: err=%v body=%q", err, b)
+	}
+	assertOnlyFiles(t, dir, "backup.json")
+}
+
+func assertOnlyFiles(t *testing.T, dir string, want ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Name())
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("dir entries = %v, want %v", got, want)
 	}
 }
 
