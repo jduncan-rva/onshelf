@@ -119,18 +119,11 @@
   }
 </script>
 
-<div class="space-y-6">
+<div class="space-y-4 md:space-y-6">
   <header class="page-header">
     <div>
-      <h1 class="page-title">Reading Stats</h1>
-      <p class="page-subtitle">Time-series history and shelf overview — zero streaks or gamification.</p>
-    </div>
-    <div class="flex items-center gap-2">
-      <select id="stats-year" name="year" aria-label="Stats year" bind:value={year} class="input-field font-mono-meta">
-        {#each options as yr (yr)}
-          <option value={yr}>{yr}</option>
-        {/each}
-      </select>
+      <h1 class="page-title sr-only md:not-sr-only">Reading Stats</h1>
+      <p class="page-subtitle hidden md:mt-1 md:block">Time-series history and shelf overview — zero streaks or gamification.</p>
     </div>
   </header>
 
@@ -151,7 +144,7 @@
     <section aria-labelledby="library-snapshot-heading">
       <div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <h2 id="library-snapshot-heading" class="section-heading">Library right now</h2>
-        <p class="text-xs" style="color: var(--ink-muted);">Current counts — not filtered by {stats.year}.</p>
+        <p class="text-xs" style="color: var(--ink-muted);">Present-day counts across your library.</p>
       </div>
       <dl class="m-0 grid grid-cols-2 gap-px overflow-hidden border-y lg:grid-cols-4" style="border-color: var(--border); background-color: var(--border);">
         {#each snapshotItems as item, i (item.key)}
@@ -160,21 +153,34 @@
               href={item.href}
               onclick={(e) => handleShelfLink(e, item.route)}
               aria-label={item.ariaLabel}
-              class="touch-target group flex h-full min-h-11 flex-col justify-between py-4 pr-4 transition-colors hover:bg-[var(--panel)] {snapshotCellClass(i)}"
+              class="group flex h-full min-h-11 flex-col items-start justify-between py-4 pr-4 transition-colors hover:bg-[var(--panel)] {snapshotCellClass(i)}"
             >
-              <dt class="flex items-center justify-between gap-2 text-xs font-medium" style="color: var(--ink-muted);">
+              <dt class="flex w-full items-center justify-between gap-2 text-xs font-medium" style="color: var(--ink-muted);">
                 <span>{item.label}</span>
-                <span class="text-[11px] font-medium opacity-75 transition-opacity group-hover:opacity-100" style="color: var(--pine-ink);" aria-hidden="true">Shelf →</span>
+                <span class="text-xs font-medium opacity-80 transition-opacity group-hover:opacity-100" style="color: var(--pine-ink);" aria-hidden="true">Shelf →</span>
               </dt>
               <dd class="m-0">
-                <div class="font-mono-meta mt-1.5 text-2xl font-semibold tabular-nums underline decoration-1 underline-offset-4" style="color: var(--ink); text-decoration-color: var(--border-strong);">{item.value}</div>
-                <div class="mt-0.5 text-[11px]" style="color: var(--ink-faint);">{item.sub}</div>
+                <div class="font-mono-meta mt-1.5 text-2xl font-semibold tabular-nums" style="color: var(--ink);">{item.value}</div>
+                <div class="mt-0.5 text-xs" style="color: var(--ink-faint);">{item.sub}</div>
               </dd>
             </a>
           </div>
         {/each}
       </dl>
     </section>
+
+    <!-- Year picker sits directly above year-scoped reading history -->
+    <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+      <h2 class="section-heading">Reading history</h2>
+      <div class="flex items-center gap-2">
+        <label for="stats-year" class="field-label">Year</label>
+        <select id="stats-year" name="year" aria-label="Stats year" bind:value={year} class="input-field font-mono-meta">
+          {#each options as yr (yr)}
+            <option value={yr}>{yr}</option>
+          {/each}
+        </select>
+      </div>
+    </div>
 
     <!-- Reading history KPI strip (year-scoped & all-time reading activity) -->
     <dl class="m-0 grid grid-cols-2 gap-px overflow-hidden border-y lg:grid-cols-3" style="border-color: var(--border); background-color: var(--border);">
@@ -187,7 +193,7 @@
           <dt class="text-xs font-medium" style="color: var(--ink-muted);">{card.label}</dt>
           <dd class="m-0">
             <div class="font-mono-meta mt-1.5 text-2xl font-semibold tabular-nums" style="color: var(--ink);">{card.value}</div>
-            <div class="mt-0.5 text-[11px]" style="color: var(--ink-faint);">{card.sub}</div>
+            <div class="mt-0.5 text-xs" style="color: var(--ink-faint);">{card.sub}</div>
           </dd>
         </div>
       {/each}
@@ -395,17 +401,17 @@
       {#if formatRatingRowsView.length === 0}
         <p class="text-xs" style="color: var(--ink-faint);">No rated finished reads {ratingScope === 'year' ? `in ${stats.year}` : 'yet'}.</p>
       {:else}
-        <div class="space-y-2">
+        <div class="space-y-3">
           {#each formatRatingRowsView as row}
-            <div class="font-mono-meta grid grid-cols-[7.5rem_1fr_auto] items-center gap-3 text-xs">
+            <div class="font-mono-meta grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 text-xs sm:grid-cols-[7.5rem_1fr_auto]">
               <span class="truncate capitalize" title={row.label} style="color: var(--ink-muted);">{row.label}</span>
-              <div class="h-2.5 rounded-full" style="background-color: var(--panel);">
+              <span class="text-right tabular-nums whitespace-nowrap sm:order-3" style="color: var(--ink);">★ {formatRating(row.average)} · {formatBookCount(row.count)}</span>
+              <div class="col-span-2 h-2.5 rounded-full sm:col-span-1 sm:order-2" style="background-color: var(--panel);">
                 <div
                   class="h-full rounded-full transition-all duration-200"
                   style="width: {row.pct}%; background-color: var(--brass);"
                 ></div>
               </div>
-              <span class="text-right tabular-nums whitespace-nowrap" style="color: var(--ink);">★ {formatRating(row.average)} · {formatBookCount(row.count)}</span>
             </div>
           {/each}
         </div>

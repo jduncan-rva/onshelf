@@ -397,6 +397,75 @@ func TestMarkReadLogCompletion(t *testing.T) {
 	}
 }
 
+func TestMarkDNFLogCompletionAndReconcile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, alice, bob := audiobookFixture(t)
+	s.now = func() time.Time { return time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC) }
+	dnf := "dnf"
+	pages := 500
+	work, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "DNF Target", PageCount: &pages, Status: "tbr"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddToUpNext(ctx, alice, work.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Bob's DNF run must not satisfy Alice's DNF outcome run.
+	if _, err := s.AddReadRun(ctx, bob, work.ID, ReadRunInput{Status: "dnf", FinishedAt: "2025-02-01"}); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 2; i++ { // retry is idempotent: one dnf run only
+		ub, err := s.UpsertUserState(ctx, alice, work.ID, UserStateInput{Status: &dnf, LogCompletion: true})
+		if err != nil || ub.Status != "dnf" {
+			t.Fatalf("mark dnf: %+v, %v", ub, err)
+		}
+	}
+	d, err := s.GetWork(ctx, alice, work.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.UpNextPosition != nil || len(d.ReadRuns) != 1 {
+		t.Fatalf("after dnf: pos=%v runs=%+v", d.UpNextPosition, d.ReadRuns)
+	}
+	r := d.ReadRuns[0]
+	if r.Status != "dnf" || r.FinishedAt != "2026-12-22" || r.Source != "manual" || r.Format != "" || r.PagesRead != nil || r.DurationSeconds != nil {
+		t.Fatalf("dnf run = %+v", r)
+	}
+	stats, err := s.Stats(ctx, alice, "2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.DNFSummary.Year != 1 || stats.DNFSummary.AllTime != 1 || stats.DNFSummary.CurrentWorks != 1 {
+		t.Fatalf("dnf stats = %+v", stats.DNFSummary)
+	}
+
+	// Snapshot-only DNF leaves read history empty.
+	snap, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Snapshot DNF", Status: "tbr"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertUserState(ctx, alice, snap.ID, UserStateInput{Status: &dnf}); err != nil {
+		t.Fatal(err)
+	}
+	if sd, err := s.GetWork(ctx, alice, snap.ID); err != nil || len(sd.ReadRuns) != 0 {
+		t.Fatalf("snapshot dnf invented history: %+v err=%v", sd.ReadRuns, err)
+	}
+
+	// Deleting the last dnf run reconciles status dnf -> none without touching Bob.
+	if err := s.DeleteReadRun(ctx, alice, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.GetWork(ctx, alice, work.ID)
+	if err != nil || after.UserBook.Status != "none" || len(after.ReadRuns) != 0 {
+		t.Fatalf("after delete dnf run: status=%q runs=%+v err=%v", after.UserBook.Status, after.ReadRuns, err)
+	}
+	if bd, err := s.GetWork(ctx, bob, work.ID); err != nil || len(bd.ReadRuns) != 1 {
+		t.Fatalf("bob runs changed: %+v err=%v", bd.ReadRuns, err)
+	}
+}
+
 func TestRemovingLastFinishedRunReconcilesRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

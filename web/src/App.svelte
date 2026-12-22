@@ -67,6 +67,7 @@
     settingsSection?: SettingsSection;
     filters: ShelfFilters;
     book: string | null;
+    author?: string | null;
   }
 
   type AuthStatus = { needs_setup: boolean; authenticated: boolean; user: User | null; sso_enabled: boolean; sso_auto_redirect: boolean; sso_label: string };
@@ -190,8 +191,31 @@
   function selectAuthor(authorId: string) {
     commitRoute(
       {
+        view: 'authors',
+        filters: defaultShelfFilters() as ShelfFilters,
+        book: null,
+        author: authorId
+      },
+      'push'
+    );
+  }
+
+  function openAuthorInShelf(authorId: string) {
+    commitRoute(
+      {
         view: 'shelf',
         filters: { ...(defaultShelfFilters() as ShelfFilters), author: authorId },
+        book: null
+      },
+      'push'
+    );
+  }
+
+  function backToAuthors() {
+    commitRoute(
+      {
+        view: 'authors',
+        filters: defaultShelfFilters() as ShelfFilters,
         book: null
       },
       'push'
@@ -463,7 +487,7 @@
 </script>
 
 {#if mode === 'loading'}
-  <div class="canvas-bg flex min-h-screen flex-col items-center justify-center gap-3 p-6 text-center">
+  <div class="canvas-bg flex min-h-[100dvh] flex-col items-center justify-center gap-3 p-6 text-center">
     <BrandMark size={48} />
     {#if ssoRedirecting}
       <p role="status" aria-live="polite" class="text-sm" style="color: var(--ink-muted);">
@@ -472,13 +496,13 @@
     {/if}
   </div>
 {:else if mode === 'offline' && snapshot}
-  <div class="canvas-bg min-h-screen">
-    <header class="chrome sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:px-8">
+  <div class="canvas-bg min-h-[100dvh]">
+    <header class="chrome sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] sm:px-8">
       <div class="flex items-center gap-2.5">
         <BrandMark size={30} />
         <div role="status">
           <div class="text-sm font-semibold" style="color: var(--ink);">Offline · read-only</div>
-          <div class="font-mono-meta text-[11px] tabular-nums" style="color: var(--ink-muted);">
+          <div class="font-mono-meta text-xs tabular-nums" style="color: var(--ink-muted);">
             Library saved {new Date(snapshot.synced_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })} · not a live session
           </div>
         </div>
@@ -508,7 +532,7 @@
     onSuccess={signedIn}
   />
 {:else}
-  <div class="canvas-bg flex min-h-screen">
+  <div class="canvas-bg flex min-h-[100dvh]">
     <!-- Desktop Collapsible Left Rail -->
     <NavRail
       {user}
@@ -526,27 +550,29 @@
 
     <!-- Main Content -->
     <div class="flex min-w-0 flex-1 flex-col">
-      <!-- Mobile Sticky Top Bar -->
-      <header class="chrome sticky top-0 z-30 flex h-[var(--mobile-header-h)] items-center justify-between gap-3 border-b px-4 py-2 md:hidden">
-        <div class="flex min-w-0 items-center gap-2.5">
-          <BrandMark size={26} />
-          <span class="truncate text-base font-semibold tracking-tight" style="color: var(--ink);">
+      <!-- Mobile Scrolling Root Header (suppressed on nested sub-views like Author Detail) -->
+      {#if !(route.view === 'authors' && route.author)}
+        <header class="flex items-center justify-between gap-3 px-5 pb-1 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] sm:px-8 md:hidden">
+          <div class="page-title truncate" aria-hidden="true">
             {viewLabel(route)}
-          </span>
-        </div>
-        <AccountMenu
-          {user}
-          {theme}
-          activeView={route.view}
-          activeSettingsSection={route.settingsSection}
-          variant="header"
-          onNavigateSettings={navigateSettings}
-          onToggleTheme={toggleTheme}
-          onLogout={logout}
-        />
-      </header>
+          </div>
+          <AccountMenu
+            {user}
+            {theme}
+            activeView={route.view}
+            activeSettingsSection={route.settingsSection}
+            variant="header"
+            onNavigateSettings={navigateSettings}
+            onToggleTheme={toggleTheme}
+            onLogout={logout}
+          />
+        </header>
+      {/if}
 
-      <main class="mobile-main-pad mx-auto w-full max-w-7xl flex-1 p-5 sm:p-8" data-focus-fallback>
+      <main
+        class="mx-auto w-full max-w-7xl flex-1 px-5 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] sm:px-8 md:pt-8 md:pb-8 {route.view === 'authors' && route.author ? 'pt-[calc(0.5rem+env(safe-area-inset-top,0px))]' : 'pt-2 sm:pt-3'}"
+        data-focus-fallback
+      >
         {#if route.view === 'shelf'}
           <ShelfView
             q={route.filters.q}
@@ -587,7 +613,12 @@
         {:else if route.view === 'authors'}
           <AuthorsView
             {refreshTick}
+            selectedAuthorId={route.author ?? null}
             onSelectAuthor={selectAuthor}
+            onBackToAuthors={backToAuthors}
+            onOpenInShelf={openAuthorInShelf}
+            onSelectWork={openBook}
+            onAddMissing={(prefill) => { addPrefill = prefill; addOpen = true; }}
           />
         {:else if route.view === 'stats'}
           <StatsView

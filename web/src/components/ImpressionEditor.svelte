@@ -20,11 +20,21 @@
     const current = userBook.impression?.[field as keyof Impression];
     return Array.isArray(current) ? current.includes(value) : current === value;
   }
+  let hasChips = $derived(
+    Boolean(
+      userBook.impression?.moods?.length ||
+      userBook.impression?.pace ||
+      userBook.impression?.worked?.length ||
+      userBook.impression?.dragged?.length ||
+      userBook.impression?.dnf_reason ||
+      userBook.impression?.keep
+    )
+  );
 </script>
 <section class="mt-4 border-t pt-4" style="border-color: var(--border);">
-  <div class="flex items-center justify-between"><h4 class="subsection-heading">Impression</h4><button type="button" class="btn-quiet" aria-expanded={editing} onclick={edit}>{editing ? 'Done' : 'Edit impression'}</button></div>
+  <div class="flex items-center justify-between gap-2"><h4 class="subsection-heading">Impression</h4><button type="button" class="btn-quiet px-2.5 text-xs" aria-expanded={editing} onclick={edit}>{editing ? 'Done' : 'Edit impression'}</button></div>
   {#if userBook.impression?.summary}<p class="font-serif-editorial mt-2" style="color: var(--ink-body);">{userBook.impression.summary}</p>{/if}
-  {#if !editing && userBook.impression}
+  {#if !editing && hasChips}
     <div class="mt-2 flex flex-wrap gap-2 text-xs" style="color: var(--ink-muted);">
       {#each groups as group}{#each group.values as value}{#if selected(group.field, value)}<span class="rounded-full border px-3 py-1" style="border-color: var(--border);">{label(value)}</span>{/if}{/each}{/each}
     </div>

@@ -184,11 +184,52 @@ type CheckResult struct {
 }
 
 type AuthorListItem struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	TotalWorks int    `json:"total_works"`
-	OwnedWorks int    `json:"owned_works"`
-	ReadWorks  int    `json:"read_works"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	TotalWorks       int    `json:"total_works"`
+	OwnedWorks       int    `json:"owned_works"`
+	ReadWorks        int    `json:"read_works"`
+	HasPhoto         bool   `json:"has_photo"`
+	PhotoURL         string `json:"photo_url,omitempty"`
+	ShortDescription string `json:"short_description,omitempty"`
+}
+
+type AuthorDetail struct {
+	AuthorListItem
+	Bio              string         `json:"bio,omitempty"`
+	BirthDate        string         `json:"birth_date,omitempty"`
+	DeathDate        string         `json:"death_date,omitempty"`
+	WikipediaURL     string         `json:"wikipedia_url,omitempty"`
+	WebsiteURL       string         `json:"website_url,omitempty"`
+	EnrichmentStatus string         `json:"enrichment_status"`
+	AverageRating    *float64       `json:"average_rating,omitempty"`
+	OwnedCopies      int            `json:"owned_copies"`
+	Works            []WorkSummary  `json:"works"`
+	Series           []SeriesDetail `json:"series"`
+}
+
+// CandidateAuthor is an upstream author profile gathered by metadata providers.
+type CandidateAuthor struct {
+	Name                 string `json:"name,omitempty"`
+	OpenLibraryAuthorKey string `json:"openlibrary_author_key,omitempty"`
+	Bio                  string `json:"bio,omitempty"`
+	ShortDescription     string `json:"short_description,omitempty"`
+	BirthDate            string `json:"birth_date,omitempty"`
+	DeathDate            string `json:"death_date,omitempty"`
+	PhotoURL             string `json:"photo_url,omitempty"`
+	WikidataID           string `json:"wikidata_id,omitempty"`
+	WikipediaURL         string `json:"wikipedia_url,omitempty"`
+	WebsiteURL           string `json:"website_url,omitempty"`
+	Source               string `json:"source,omitempty"`
+}
+
+// PendingAuthor holds the minimal author snapshot needed by the metadata enricher.
+type PendingAuthor struct {
+	ID                   string
+	Name                 string
+	OpenLibraryAuthorKey string
+	WikidataID           string
+	HasPhoto             bool
 }
 
 type SeriesEntry struct {

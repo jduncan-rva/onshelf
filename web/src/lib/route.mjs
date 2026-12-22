@@ -250,6 +250,12 @@ export function parseRoute(location) {
   if (view === 'settings') {
     return { view, settingsSection, filters, book };
   }
+  if (view === 'authors') {
+    const author = cleanString(params.get('author')) || null;
+    if (author) {
+      return { view, filters, book, author };
+    }
+  }
   return { view, filters, book };
 }
 
@@ -298,6 +304,10 @@ export function formatRoute(route) {
   const params = new URLSearchParams();
   if (isShelf && route?.filters) {
     appendShelfFilterParams(params, route.filters);
+  }
+  if (view === 'authors') {
+    const author = cleanString(route?.author);
+    if (author) params.set('author', author);
   }
 
   const book = cleanString(route?.book);

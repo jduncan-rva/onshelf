@@ -88,6 +88,48 @@ func (e *Enricher) processOnce() {
 		}
 		e.enrichWork(ctx, p)
 	}
+	authors, err := e.store.ListPendingAuthorEnrichment(ctx, 10)
+	if err != nil {
+		log.Printf("enricher: list pending authors failed: %v", err)
+		return
+	}
+	for _, a := range authors {
+		if ctx.Err() != nil {
+			return
+		}
+		e.enrichAuthor(ctx, a)
+	}
+}
+
+func (e *Enricher) enrichAuthor(ctx context.Context, p library.PendingAuthor) {
+	networkCtx, cancel := context.WithTimeout(ctx, e.workTimeout)
+	cand, err := e.resolver.LookupAuthor(networkCtx, p.Name, p.OpenLibraryAuthorKey)
+	lookupErr := ""
+	if err != nil {
+		lookupErr = err.Error()
+	}
+	photoFile := ""
+	if !p.HasPhoto && cand != nil && cand.PhotoURL != "" {
+		if f, err := e.resolver.DownloadCover(networkCtx, "author-"+p.ID, cand.PhotoURL); err == nil {
+			photoFile = f
+		}
+	}
+	if errors.Is(networkCtx.Err(), context.DeadlineExceeded) {
+		lookupErr = "author enrichment network timeout"
+	}
+	cancel()
+
+	dbCtx, dbCancel := context.WithTimeout(e.ctx, 5*time.Second)
+	defer dbCancel()
+	committed, applyErr := e.store.ApplyAuthorEnrichment(dbCtx, p, cand, photoFile, lookupErr)
+	if applyErr != nil && e.ctx.Err() == nil {
+		log.Printf("enricher: apply author failed for %s: %v", p.ID, applyErr)
+	}
+	if !committed && photoFile != "" {
+		if err := os.Remove(filepath.Join(e.resolver.cfg.CoversDir, photoFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("enricher: remove uncommitted author photo for %s: %v", p.ID, err)
+		}
+	}
 }
 
 // enrichWork resolves one pending work and persists the outcome.

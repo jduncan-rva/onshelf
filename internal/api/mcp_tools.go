@@ -94,7 +94,7 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	srv.AddReceivingMiddleware(rejectLegacyReadingFields)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "set_reading_status",
-		Description: "Set your reading status on an existing work (creates your personal entry if needed). Omitted rating/reflection/impression keep their current values. A supplied impression object replaces the entire impression and locks it; legacy overflow is read-only. Status changes alone never create read history; pass log_completion=true with status read to also record today's finished run when you have none (removes the work from Up Next).",
+		Description: "Set your reading status on an existing work (creates your personal entry if needed). Omitted rating/reflection/impression keep their current values. A supplied impression object replaces the entire impression and locks it; legacy overflow is read-only. Status changes alone never create read history; pass log_completion=true with status read or dnf to also record today's finished or dnf run when you have none (removes the work from Up Next).",
 		InputSchema: mcpSchema[readingStatusArgs](map[string][]any{"status": {"tbr", "reading", "read", "dnf"}}),
 	}, s.mcpSetReadingStatus)
 	mcp.AddTool(srv, &mcp.Tool{

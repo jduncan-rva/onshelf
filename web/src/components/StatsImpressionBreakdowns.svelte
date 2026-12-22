@@ -11,6 +11,7 @@
     { title: 'Craft friction · Dragged', rows: impressionRatingRows(stats.dragged_breakdown[scope]) },
     { title: 'Pace distribution', rows: impressionRatingRows(stats.pace_breakdown[scope]) }
   ]);
+  let hasAnyListData = $derived(lists.some((list) => list.rows.length > 0));
   let reasons = $derived(dnfReasonRows(stats.dnf_reason_breakdown[scope], stats.dnf_reason_breakdown.current_works));
 
   function openShelf(event: MouseEvent, route: ShelfRoute) {
@@ -32,25 +33,31 @@
       {/each}
     </div>
   </div>
-  <div class="grid grid-cols-1 gap-x-8 md:grid-cols-2">
-    {#each lists as list (list.title)}
-      <section class="border-t py-4" style="border-color: var(--border);">
-        <h3 class="subsection-heading mb-2.5">{list.title}</h3>
-        {#if list.rows.length === 0}
-          <p class="text-sm" style="color: var(--ink-muted);">No impressions on finished runs {scope === 'year' ? `in ${stats.year}` : 'yet'}.</p>
-        {:else}
-          <ul>
-            {#each list.rows as row (row.label)}
-              <li class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-t py-2 text-sm" style="border-color: var(--border);">
-                <span class="capitalize" style="color: var(--ink-body);">{row.label}</span>
-                <span class="font-mono-meta text-xs tabular-nums" style="color: var(--ink-muted);">{row.count} {row.count === 1 ? 'finished run' : 'finished runs'} · {row.average === 'No ratings' ? row.average : `${row.average} avg rating`}</span>
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      </section>
-    {/each}
-  </div>
+  {#if !hasAnyListData}
+    <p class="border-t py-4 text-sm" style="border-color: var(--border); color: var(--ink-muted);">
+      No mood, craft, or pace impressions on finished runs {scope === 'year' ? `in ${stats.year}` : 'yet'}.
+    </p>
+  {:else}
+    <div class="grid grid-cols-1 gap-x-8 md:grid-cols-2">
+      {#each lists as list (list.title)}
+        <section class="border-t py-4" style="border-color: var(--border);">
+          <h3 class="subsection-heading mb-2.5">{list.title}</h3>
+          {#if list.rows.length === 0}
+            <p class="text-sm" style="color: var(--ink-muted);">No impressions on finished runs {scope === 'year' ? `in ${stats.year}` : 'yet'}.</p>
+          {:else}
+            <ul>
+              {#each list.rows as row (row.label)}
+                <li class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-t py-2 text-sm" style="border-color: var(--border);">
+                  <span class="capitalize" style="color: var(--ink-body);">{row.label}</span>
+                  <span class="font-mono-meta text-xs tabular-nums" style="color: var(--ink-muted);">{row.count} {row.count === 1 ? 'finished run' : 'finished runs'} · {row.average === 'No ratings' ? row.average : `${row.average} avg rating`}</span>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </section>
+      {/each}
+    </div>
+  {/if}
   <section class="border-t pt-4" style="border-color: var(--border);">
     <h3 class="subsection-heading">DNF reasons</h3>
     <p class="section-subtitle mb-3">Historical counts use logged DNF runs attributed to your current reasons (all time includes undated runs). Current works marked DNF are a separate snapshot and are not added to those totals.</p>

@@ -146,7 +146,7 @@
       aria-modal="true"
       aria-labelledby="scan-result-title"
       tabindex="-1"
-      class="elevated relative flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl"
+      class="elevated relative flex max-h-[88dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl"
     >
       <span id="scan-result-title" class="sr-only">
         {#if result}
@@ -211,8 +211,8 @@
           {/if}
         {:else if view === 'result' && result}
           <!-- Verdict banner leads -->
-          <div class="border-b px-6 py-4 pr-14" style={verdictPalette(result.verdict)}>
-            <div class="font-mono-meta text-[11px] uppercase tracking-wider opacity-80">
+          <div class="border-b px-5 py-4 pr-14 sm:px-6" style={verdictPalette(result.verdict)}>
+            <div class="font-mono-meta text-xs uppercase tracking-wider">
               Bookstore verdict · matched by {result.matched_by}
               {#if loading}
                 <span> · Updating…</span>
@@ -221,24 +221,24 @@
             <div class="font-serif-editorial mt-1 text-2xl font-semibold">
               {result.headline}
             </div>
-            <p class="mt-1 text-sm opacity-90">{verdictActionHint(result.verdict, result.work?.owned_formats)}</p>
+            <p class="mt-1 text-sm">{verdictActionHint(result.verdict, result.work?.owned_formats)}</p>
             {#if seriesCue}
-              <p class="mt-1.5 text-xs font-medium tabular-nums opacity-90">
+              <p class="mt-1.5 text-xs font-medium tabular-nums">
                 {seriesCue}
               </p>
             {/if}
           </div>
 
-          <div class="space-y-5 p-6">
+          <div class="space-y-4 p-5 sm:space-y-5 sm:p-6">
             {#if result.lookup_error}
               <p role="alert" class="alert alert-error">
                 Catalog lookup warning: {result.lookup_error}
               </p>
             {/if}
 
-            <!-- Cover + Title / Authors / Caller reading state -->
-            <div class="flex flex-col gap-5 sm:flex-row">
-              <div class="w-24 shrink-0 sm:w-28">
+            <!-- Cover + Title / Authors / Caller reading state (horizontal on mobile so primary CTA stays reachable) -->
+            <div class="flex flex-row items-start gap-4 sm:gap-5">
+              <div class="w-20 shrink-0 sm:w-28">
                 <BookCover
                   title={meta.title}
                   author={meta.authors[0] ?? ''}
@@ -330,7 +330,7 @@
               <dl class="grid grid-cols-2 gap-x-5 gap-y-2.5 border-t pt-4 text-sm sm:grid-cols-3" style="border-color: var(--border);">
                 {#each meta.details as item (item.label)}
                   <div class="min-w-0">
-                    <dt class="text-[11px] font-medium uppercase tracking-wide" style="color: var(--ink-faint);">{item.label}</dt>
+                    <dt class="text-xs font-medium uppercase tracking-wide" style="color: var(--ink-faint);">{item.label}</dt>
                     <dd
                       class="mt-0.5 truncate {item.mono ? 'font-mono-meta tabular-nums text-xs' : 'text-sm'}"
                       style="color: var(--ink);"
@@ -368,7 +368,7 @@
                           </span>
                         {/if}
                       </span>
-                      <span class="font-mono-meta shrink-0 text-[11px] uppercase" style="color: {active ? 'var(--pine-ink)' : 'var(--ink-faint)'};">
+                      <span class="font-mono-meta shrink-0 text-xs uppercase" style="color: {active ? 'var(--pine-ink)' : 'var(--ink-faint)'};">
                         {match.owned ? ownedFormatsLabel(match.owned_formats) : 'Not owned'}
                       </span>
                     </button>
@@ -411,13 +411,13 @@
                             </span>
                           {/if}
                           {#if row.year || row.isbn}
-                            <span class="font-mono-meta block truncate text-[11px] tabular-nums" style="color: {active ? 'var(--pine-ink)' : 'var(--ink-faint)'};">
+                            <span class="font-mono-meta block truncate text-xs tabular-nums" style="color: {active ? 'var(--pine-ink)' : 'var(--ink-faint)'};">
                               {#if row.year}{row.year}{/if}{#if row.year && row.isbn} · {/if}{#if row.isbn}{row.isbn}{/if}
                             </span>
                           {/if}
                         </span>
                       </span>
-                      <span class="font-mono-meta shrink-0 text-[11px] uppercase" style="color: {active ? 'var(--pine-ink)' : 'var(--ink-faint)'};">
+                      <span class="font-mono-meta shrink-0 text-xs uppercase" style="color: {active ? 'var(--pine-ink)' : 'var(--ink-faint)'};">
                         {row.ownershipLabel}
                       </span>
                     </button>

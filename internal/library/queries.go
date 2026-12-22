@@ -547,7 +547,7 @@ func (s *Store) resolveTextCheck(ctx context.Context, userID, q string, resolver
 
 func (s *Store) ListAuthors(ctx context.Context, userID string) ([]AuthorListItem, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT a.id, a.name,
+		SELECT a.id, a.name, a.photo_path, a.short_description,
 		       COUNT(DISTINCT wa.work_id) AS total_works,
 		       COUNT(DISTINCT CASE WHEN EXISTS (SELECT 1 FROM copies c WHERE c.work_id = wa.work_id) THEN wa.work_id END) AS owned_works,
 		       COUNT(DISTINCT CASE WHEN EXISTS (SELECT 1 FROM user_books ub WHERE ub.work_id = wa.work_id AND ub.user_id = ? AND ub.status = 'read') THEN wa.work_id END) AS read_works
@@ -555,7 +555,7 @@ func (s *Store) ListAuthors(ctx context.Context, userID string) ([]AuthorListIte
 		JOIN work_authors wa ON wa.author_id = a.id
 		JOIN works w ON w.id = wa.work_id
 		WHERE `+visibleWork+`
-		GROUP BY a.id, a.name
+		GROUP BY a.id, a.name, a.photo_path, a.short_description
 		ORDER BY a.name COLLATE NOCASE ASC
 	`, userID, userID, userID, userID)
 	if err != nil {
@@ -565,8 +565,13 @@ func (s *Store) ListAuthors(ctx context.Context, userID string) ([]AuthorListIte
 	out := make([]AuthorListItem, 0)
 	for rows.Next() {
 		var a AuthorListItem
-		if err := rows.Scan(&a.ID, &a.Name, &a.TotalWorks, &a.OwnedWorks, &a.ReadWorks); err != nil {
+		var photoPath string
+		if err := rows.Scan(&a.ID, &a.Name, &photoPath, &a.ShortDescription, &a.TotalWorks, &a.OwnedWorks, &a.ReadWorks); err != nil {
 			return nil, err
+		}
+		if photoPath != "" {
+			a.HasPhoto = true
+			a.PhotoURL = authorPhotoURL(a.ID)
 		}
 		out = append(out, a)
 	}

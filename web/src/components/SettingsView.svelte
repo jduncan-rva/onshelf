@@ -279,19 +279,19 @@
 <div class="mx-auto max-w-4xl space-y-6">
   <header class="space-y-4">
     <div>
-      <h1 class="page-title">Settings</h1>
-      <p class="mt-1 text-sm" style="color: var(--ink-muted);">
+      <h1 class="page-title sr-only md:not-sr-only">Settings</h1>
+      <p class="text-sm md:mt-1" style="color: var(--ink-muted);">
         Signed in as <strong style="color: var(--ink);">{user.display_name}</strong> ({user.email}) · <span class="font-mono-meta text-xs">{user.role}</span>
       </p>
     </div>
 
-    <nav aria-label="Settings sections" class="flex flex-wrap gap-1 border-b" style="border-color: var(--border);">
+    <nav aria-label="Settings sections" class="flex flex-nowrap gap-1 overflow-x-auto border-b" style="border-color: var(--border); scrollbar-width: none;">
       {#each sections as item (item.id)}
         <a
           href={item.href}
           onclick={(e) => handleSectionClick(e, item.id)}
           aria-current={section === item.id ? 'page' : undefined}
-          class="inline-flex min-h-11 items-center border-b-2 px-3 py-2 text-sm font-medium transition-colors duration-150"
+          class="inline-flex min-h-11 shrink-0 items-center whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition-colors duration-150"
           style={section === item.id
             ? 'border-color: var(--pine); color: var(--pine-ink); font-weight: 600;'
             : 'border-color: transparent; color: var(--ink-muted);'}
@@ -317,7 +317,7 @@
       <div><h2 class="section-heading">ThriftBooks BuyBack</h2>
         <p class="mt-1 text-xs" style="color: var(--ink-muted);">Check owned physical copies against ThriftBooks.</p></div>
       <div class="space-y-3">
-        <label class="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" bind:checked={buybackUnread} /> Only unread books</label>
+        <label class="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" bind:checked={buybackUnread} class="h-4 w-4 accent-[var(--pine)]" /> Only unread books</label>
         <div><label for="buyback-tag" class="field-label">Your tag (optional)</label>
           <input id="buyback-tag" class="input-field mt-1 w-full" bind:value={buybackTag} /></div>
         <button bind:this={buybackTrigger} type="button" class="btn-secondary" onclick={openBuyBack}>Start BuyBack check</button>
@@ -451,9 +451,9 @@
       <div class="space-y-4">
         <form onsubmit={createKey} class="space-y-1.5">
           <label for="api-key-name" class="field-label">New key label</label>
-          <div class="flex gap-2">
-            <input id="api-key-name" type="text" required bind:value={keyName} placeholder="e.g. Home Assistant script" class="input-field flex-1" />
-            <button type="submit" class="btn-primary">Create key</button>
+          <div class="flex flex-wrap gap-2">
+            <input id="api-key-name" type="text" required bind:value={keyName} placeholder="e.g. Home Assistant script" class="input-field min-w-0 flex-1" />
+            <button type="submit" class="btn-primary shrink-0">Create key</button>
           </div>
         </form>
 
@@ -477,7 +477,7 @@
         {:else}
           <ul class="divide-y" style="border-color: var(--border);">
             {#each keys as k (k.id)}
-              <li class="flex items-center justify-between gap-3 py-2.5 text-sm">
+              <li class="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm">
                 <div class="min-w-0">
                   <span class="font-medium" style="color: var(--ink);">{k.name}</span>
                   <span class="font-mono-meta ml-2 text-xs" style="color: var(--ink-faint);">{k.prefix}…</span>
@@ -499,7 +499,7 @@
             </p>
           </div>
 
-          <div class="flex items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <code class="font-mono-meta min-w-0 break-all text-xs" style="color: var(--ink);">{mcpURL}</code>
             <button type="button" onclick={() => copy('MCP URL', mcpURL)} class="btn-secondary shrink-0">
               Copy URL

@@ -206,8 +206,8 @@ test('formatShelfCount avoids stale totals while loading or errored', () => {
   assert.equal(formatShelfCount(60, 205, { loading: true }), 'Loading books…');
   assert.equal(formatShelfCount(60, 205, { error: 'boom' }), 'Could not load shelf count');
   assert.equal(formatShelfCount(60, 205), 'Showing 60 of 205 books');
-  assert.equal(formatShelfCount(205, 205), '205 books matching this view');
-  assert.equal(formatShelfCount(1, 1), '1 book matching this view');
+  assert.equal(formatShelfCount(205, 205), '205 books');
+  assert.equal(formatShelfCount(1, 1), '1 book');
   assert.equal(formatShelfCount(3, 3, { queueMode: true }), '3 books in Up Next');
 });
 
@@ -239,10 +239,10 @@ test('hasActiveShelfFilters detects any active constraint', () => {
   assert.equal(hasActiveShelfFilters({ sort: 'title' }), false);
 });
 
-test('buildShelfFilterState tracks secondary counts, chips, axes, Series, Format, Sort, Up Next, and full reset', () => {
+test('buildShelfFilterState tracks unified panel counts, chips, axes, Wishlist, Series, Format, Sort, Up Next, and full reset', () => {
   // Unfiltered default: zero counts, no chips, no Clear all.
   const empty = buildShelfFilterState();
-  assert.equal(empty.secondaryActiveCount, 0);
+  assert.equal(empty.panelActiveCount, 0);
   assert.equal(empty.activeCount, 0);
   assert.equal(empty.hasChips, false);
   assert.equal(empty.showClearAll, false);
@@ -265,50 +265,58 @@ test('buildShelfFilterState tracks secondary counts, chips, axes, Series, Format
     keep: ''
   });
 
-  // Axis-only: counted in activeCount, not in secondaryActiveCount, no chip row needed.
+  // Reading state and Ownership now live inside the unified Filters sheet and emit chips.
   const readingOnly = buildShelfFilterState({ reading_state: 'tbr' });
-  assert.equal(readingOnly.secondaryActiveCount, 0);
+  assert.equal(readingOnly.panelActiveCount, 1);
   assert.equal(readingOnly.activeCount, 1);
-  assert.equal(readingOnly.hasChips, false);
+  assert.equal(readingOnly.hasChips, true);
   assert.equal(readingOnly.showClearAll, false);
+  assert.deepEqual(readingOnly.chips.map((c) => [c.key, c.label, c.value, c.clearPatch]), [
+    ['reading_state', 'Reading', 'TBR', { reading_state: 'all' }]
+  ]);
 
+  // Wishlist collapses Not owned + TBR into a single badge count and chip.
   const wishlistOnly = buildShelfFilterState({ ownership: 'not_owned', reading_state: 'tbr' });
-  assert.equal(wishlistOnly.secondaryActiveCount, 0);
-  assert.equal(wishlistOnly.activeCount, 2);
-  assert.equal(wishlistOnly.hasChips, false);
+  assert.equal(wishlistOnly.panelActiveCount, 1);
+  assert.equal(wishlistOnly.activeCount, 1);
+  assert.equal(wishlistOnly.hasChips, true);
+  assert.equal(wishlistOnly.showClearAll, false);
+  assert.deepEqual(wishlistOnly.chips.map((c) => [c.key, c.label, c.value, c.clearPatch]), [
+    ['wishlist', 'View', 'Wishlist', { ownership: 'all', reading_state: 'all' }]
+  ]);
 
-  // Format alone promotes ownership to owned, counts in disclosure badge, and produces a dismissible chip.
+  // Format alone promotes ownership to owned, counting both inside the sheet and chipping both.
   const formatOnly = buildShelfFilterState({ format: 'PHYSICAL' });
-  assert.equal(formatOnly.secondaryActiveCount, 1);
+  assert.equal(formatOnly.panelActiveCount, 2);
   assert.equal(formatOnly.activeCount, 2);
   assert.equal(formatOnly.hasChips, true);
   assert.equal(formatOnly.showClearAll, true);
-  assert.equal(formatOnly.chips.length, 1);
-  assert.equal(formatOnly.chips[0].key, 'format');
-  assert.equal(formatOnly.chips[0].value, 'Physical');
-  assert.deepEqual(formatOnly.chips[0].clearPatch, { format: 'all' });
+  assert.deepEqual(formatOnly.chips.map((c) => [c.key, c.value]), [
+    ['ownership', 'Owned'],
+    ['format', 'Physical']
+  ]);
 
   // Invalid format is ignored.
   const badFormat = buildShelfFilterState({ format: 'ebook' });
-  assert.equal(badFormat.secondaryActiveCount, 0);
+  assert.equal(badFormat.panelActiveCount, 0);
   assert.equal(badFormat.activeCount, 0);
   assert.equal(badFormat.hasChips, false);
 
   // Explicit sort=added and sort=updated during search count and chip cleanly.
   const addedSort = buildShelfFilterState({ sort: 'added' });
-  assert.equal(addedSort.secondaryActiveCount, 1);
+  assert.equal(addedSort.panelActiveCount, 1);
   assert.equal(addedSort.activeCount, 1);
   assert.equal(addedSort.chips[0].key, 'sort');
   assert.equal(addedSort.chips[0].value, 'Date added');
   assert.deepEqual(addedSort.chips[0].clearPatch, { sort: '' });
 
   const searchRelevance = buildShelfFilterState({ q: 'dune', sort: '' });
-  assert.equal(searchRelevance.secondaryActiveCount, 0);
+  assert.equal(searchRelevance.panelActiveCount, 0);
   assert.equal(searchRelevance.activeCount, 1);
   assert.equal(searchRelevance.chips[0].key, 'q');
 
   const searchUpdated = buildShelfFilterState({ q: 'dune', sort: 'updated' });
-  assert.equal(searchUpdated.secondaryActiveCount, 1);
+  assert.equal(searchUpdated.panelActiveCount, 1);
   assert.equal(searchUpdated.activeCount, 2);
   assert.equal(searchUpdated.showClearAll, true);
   assert.deepEqual(
@@ -337,7 +345,7 @@ test('buildShelfFilterState tracks secondary counts, chips, axes, Series, Format
     tagLabel: 'gone',
     tagUnavailable: true
   });
-  assert.equal(full.secondaryActiveCount, 4);
+  assert.equal(full.panelActiveCount, 6);
   assert.equal(full.activeCount, 9);
   assert.equal(full.hasChips, true);
   assert.equal(full.showClearAll, true);
@@ -345,6 +353,8 @@ test('buildShelfFilterState tracks secondary counts, chips, axes, Series, Format
     full.chips.map((c) => [c.key, c.value, c.serif, c.unavailable, c.clearPatch]),
     [
       ['q', '“dune”', false, false, { q: '' }],
+      ['reading_state', 'Unread', false, false, { reading_state: 'all' }],
+      ['ownership', 'Owned', false, false, { ownership: 'all' }],
       ['author', 'Frank Herbert', true, false, { author: '' }],
       ['series', 'Dune Chronicles', true, false, { series: '' }],
       ['format', 'Audio', false, false, { format: 'all' }],
@@ -363,20 +373,20 @@ test('buildShelfFilterState tracks secondary counts, chips, axes, Series, Format
     sort: 'title',
     seriesId: 'ser_9'
   });
-  assert.equal(upNextWithSort.secondaryActiveCount, 1);
+  assert.equal(upNextWithSort.panelActiveCount, 3);
   assert.equal(upNextWithSort.activeCount, 4);
   assert.equal(upNextWithSort.showClearAll, true);
   assert.deepEqual(
     upNextWithSort.chips.map((c) => c.key),
-    ['series', 'format']
+    ['reading_state', 'ownership', 'series', 'format']
   );
   assert.equal(upNextWithSort.chips.find((c) => c.key === 'series').value, 'ser_9');
 
-  // Up Next with only explicit sort (no other filters) stays count 1 with no chips.
+  // Up Next with only explicit sort (no other filters) counts only Up Next.
   const upNextOnlySort = buildShelfFilterState({ reading_state: 'up_next', sort: 'added' });
-  assert.equal(upNextOnlySort.secondaryActiveCount, 0);
+  assert.equal(upNextOnlySort.panelActiveCount, 1);
   assert.equal(upNextOnlySort.activeCount, 1);
-  assert.equal(upNextOnlySort.hasChips, false);
+  assert.equal(upNextOnlySort.hasChips, true);
   assert.equal(upNextOnlySort.showClearAll, false);
 });
 
@@ -1004,7 +1014,7 @@ test('impression filters compose in buildWorksUrl, active counts, chips, removal
     assert.equal(singleUrl.searchParams.get(key), value);
 
     const singleState = buildShelfFilterState({ [key]: value });
-    assert.equal(singleState.secondaryActiveCount, 1);
+    assert.equal(singleState.panelActiveCount, 1);
     assert.equal(singleState.activeCount, 1);
     assert.equal(singleState.chips.length, 1);
     assert.equal(singleState.chips[0].key, key);
@@ -1056,8 +1066,8 @@ test('impression filters compose in buildWorksUrl, active counts, chips, removal
     ...impressionParams,
     impressionUnavailable: { dnf_reason: true }
   });
-  assert.equal(fullState.secondaryActiveCount, 8); // format + sort + 6 impressions
-  assert.equal(fullState.activeCount, 10); // 2 axes + 8 secondary
+  assert.equal(fullState.panelActiveCount, 10); // 2 axes + format + sort + 6 impressions
+  assert.equal(fullState.activeCount, 10);
   assert.equal(fullState.showClearAll, true);
   assert.deepEqual(
     fullState.chips.filter((c) => c.key in impressionParams).map((c) => [c.key, c.label, c.value, c.unavailable, c.clearPatch]),

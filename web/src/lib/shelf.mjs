@@ -204,7 +204,7 @@ export function formatShelfCount(loadedCount, total, { queueMode = false, loadin
   if (loaded < count) {
     return `Showing ${loaded} of ${count} ${noun}`;
   }
-  return `${count} ${noun} matching this view`;
+  return `${count} ${noun}`;
 }
 
 /** Resolve an active author ID against the caller-scoped /api/v1/authors list. */
@@ -757,6 +757,46 @@ export function buildShelfFilterState({
       unavailable: false
     });
   }
+  const wishlist = isWishlistFilters(f);
+  if (wishlist) {
+    chips.push({
+      key: 'wishlist',
+      label: 'View',
+      value: 'Wishlist',
+      ariaLabel: 'Clear Wishlist filter',
+      clearPatch: { ownership: 'all', reading_state: 'all' },
+      mode: 'push',
+      serif: false,
+      unavailable: false
+    });
+  } else {
+    if (f.reading_state !== 'all') {
+      const value = shelfReadingStateLabel(f.reading_state);
+      chips.push({
+        key: 'reading_state',
+        label: 'Reading',
+        value,
+        ariaLabel: `Clear reading state filter ${value}`,
+        clearPatch: { reading_state: 'all' },
+        mode: 'push',
+        serif: false,
+        unavailable: false
+      });
+    }
+    if (f.ownership !== 'all') {
+      const value = shelfOwnershipLabel(f.ownership);
+      chips.push({
+        key: 'ownership',
+        label: 'Ownership',
+        value,
+        ariaLabel: `Clear ownership filter ${value}`,
+        clearPatch: { ownership: 'all' },
+        mode: 'push',
+        serif: false,
+        unavailable: false
+      });
+    }
+  }
   if (f.author) {
     const value = String(authorLabel ?? '').trim() || f.author;
     chips.push({
@@ -858,24 +898,25 @@ export function buildShelfFilterState({
     });
   }
 
-  const secondaryActiveCount =
+  const axisPanelCount = wishlist
+    ? 1
+    : (f.ownership !== 'all' ? 1 : 0) + (f.reading_state !== 'all' ? 1 : 0);
+  const panelActiveCount =
+    axisPanelCount +
     (f.format !== 'all' ? 1 : 0) +
     (f.genre ? 1 : 0) +
     (f.tag ? 1 : 0) +
     impressionActiveCount +
     (safeSort ? 1 : 0);
 
-  const axisActiveCount =
-    (f.ownership !== 'all' ? 1 : 0) +
-    (f.reading_state !== 'all' ? 1 : 0);
-  const activeCount = axisActiveCount + chips.length;
+  const activeCount = chips.length;
 
   return {
     chips,
-    secondaryActiveCount,
+    panelActiveCount,
     activeCount,
     hasChips: chips.length > 0,
-    showClearAll: activeCount > 1,
+    showClearAll: chips.length > 1,
     resetPatch: { ...DEFAULT_SHELF_FILTERS }
   };
 }

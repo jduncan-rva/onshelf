@@ -47,7 +47,6 @@
   --shadow-cover: 0 1px 2px oklch(0.18 0.015 155 / 0.14), 0 6px 14px -4px oklch(0.18 0.015 155 / 0.16);
   --shadow-cover-hover: 0 3px 6px oklch(0.18 0.015 155 / 0.16), 0 12px 24px -6px oklch(0.18 0.015 155 / 0.22);
   --shadow-drawer: -12px 0 40px oklch(0.18 0.015 155 / 0.14);
-  --mobile-header-h: 3.8125rem;
 }
 
 :root[data-theme="dark"] {
@@ -95,6 +94,7 @@ html,
 body {
   height: 100%;
   margin: 0;
+  overflow-x: clip;
   background-color: var(--bg);
   color: var(--ink-body);
   font-family: var(--font-sans);
@@ -126,98 +126,42 @@ body {
   box-shadow: var(--shadow-drawer), inset 0 1px 0 color-mix(in oklch, var(--ink) 14%, transparent);
 }
 
-/* Translucent sticky chrome: mobile top header and bottom tab bar. */
+/* High-opacity sticky chrome: bottom tab bar and offline header. */
 .chrome {
-  background-color: color-mix(in oklch, var(--panel) 82%, transparent);
+  background-color: color-mix(in oklch, var(--panel) 94%, transparent);
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   border-color: var(--border);
 }
 
-/* Sticky translucent Shelf toolbar: sits below mobile header, at top on desktop. */
+/* Sticky translucent Shelf search & Filters toolbar: pins to top edge on mobile and desktop. */
 .shelf-toolbar {
-  top: var(--mobile-header-h);
+  top: 0;
   z-index: 20;
-  background-color: color-mix(in oklch, var(--bg) 92%, transparent);
+  padding-top: calc(0.5rem + env(safe-area-inset-top, 0px));
+  background-color: color-mix(in oklch, var(--bg) 94%, transparent);
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   border-color: var(--border);
 }
 @media (min-width: 768px) {
   .shelf-toolbar {
-    top: 0;
+    padding-top: 0.5rem;
   }
 }
 
-/* Single-row horizontally scrollable hairline status navigation strip with edge fades. */
-.shelf-status-wrap {
-  position: relative;
-}
-.shelf-status-wrap::before,
-.shelf-status-wrap::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 1.75rem;
-  pointer-events: none;
-  z-index: 1;
-  opacity: 0;
-  transition: opacity 140ms ease;
-}
-.shelf-status-wrap::before {
-  left: 0;
-  background: linear-gradient(to right, var(--bg), transparent);
-}
-.shelf-status-wrap::after {
-  right: 0;
-  background: linear-gradient(to left, var(--bg), transparent);
-}
-.shelf-status-wrap.fade-left::before,
-.shelf-status-wrap.fade-right::after {
-  opacity: 1;
-}
-
-.shelf-status-strip {
+/* Single-row horizontally scrollable applied filters overview strip (Baymard pattern). */
+.filter-chip-strip {
   display: flex;
   flex-wrap: nowrap;
-  align-items: stretch;
-  gap: 0.25rem;
+  align-items: center;
+  gap: 0.375rem;
   overflow-x: auto;
   scrollbar-width: none;
-  padding: 0.25rem;
-  margin-inline: -0.25rem;
+  padding-bottom: 0.125rem;
 }
-.shelf-status-strip::-webkit-scrollbar {
+.filter-chip-strip::-webkit-scrollbar {
   display: none;
-}
-
-.shelf-status-tab {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  white-space: nowrap;
-  min-height: 2.125rem;
-  padding: 0.375rem 0.625rem;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0.25rem;
-  background-color: transparent;
-  color: var(--ink-muted);
-  font-size: 0.8125rem;
-  font-weight: 500;
-  line-height: 1.25;
-  transition: color 150ms ease, border-color 150ms ease;
-}
-.shelf-status-tab:hover:not([aria-pressed="true"]) {
-  color: var(--ink);
-  border-bottom-color: var(--border-strong);
-}
-.shelf-status-tab[aria-pressed="true"] {
-  color: var(--pine-ink);
-  border-bottom-color: var(--pine);
-  font-weight: 600;
 }
 
 /* Quiet shortcut toggle for Wishlist (Not owned + TBR). Uses brass to echo TBR. */
@@ -227,21 +171,23 @@ body {
   justify-content: center;
   flex-shrink: 0;
   white-space: nowrap;
-  min-height: 2.25rem;
-  padding: 0.375rem 0.6875rem;
+  min-height: 2.75rem;
+  padding: 0.375rem 0.75rem;
   border-radius: 0.5rem;
   border: 1px solid var(--border);
   background-color: transparent;
   color: var(--ink-muted);
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   font-weight: 500;
   line-height: 1.25;
   transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
-.shelf-wishlist-btn:hover:not(:disabled):not([aria-pressed="true"]) {
-  background-color: var(--panel);
-  border-color: var(--border-strong);
-  color: var(--ink);
+@media (hover: hover) {
+  .shelf-wishlist-btn:hover:not(:disabled):not([aria-pressed="true"]) {
+    background-color: var(--panel);
+    border-color: var(--border-strong);
+    color: var(--ink);
+  }
 }
 .shelf-wishlist-btn[aria-pressed="true"] {
   background-color: var(--brass-soft);
@@ -250,13 +196,45 @@ body {
   font-weight: 600;
 }
 
+/* Quiet toggle pill for wrapping filter option grids (e.g. Reading state). */
+.filter-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  padding: 0.375rem 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border);
+  background-color: transparent;
+  color: var(--ink-body);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.25;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+@media (hover: hover) {
+  .filter-pill:hover:not(:disabled):not([aria-pressed="true"]) {
+    background-color: var(--panel);
+    border-color: var(--border-strong);
+    color: var(--ink);
+  }
+}
+.filter-pill[aria-pressed="true"] {
+  background-color: var(--pine-soft);
+  border-color: color-mix(in oklch, var(--pine) 40%, transparent);
+  color: var(--pine-ink);
+  font-weight: 600;
+}
+
 /* Quiet dismissible active filter chip (hairline recessed pill). */
 .filter-chip {
   display: inline-flex;
+  flex-shrink: 0;
+  white-space: nowrap;
   align-items: center;
   gap: 0.375rem;
-  min-height: 1.75rem;
-  padding: 0.25rem 0.625rem;
+  min-height: 2.25rem;
+  padding: 0.25rem 0.6875rem;
   border-radius: 9999px;
   border: 1px solid var(--border);
   background-color: var(--panel);
@@ -266,10 +244,12 @@ body {
   line-height: 1.25;
   transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
-.filter-chip:hover:not(:disabled) {
-  background-color: var(--panel-hover);
-  border-color: var(--pine);
-  color: var(--ink);
+@media (hover: hover) {
+  .filter-chip:hover:not(:disabled) {
+    background-color: var(--panel-hover);
+    border-color: var(--pine);
+    color: var(--ink);
+  }
 }
 
 .search-input::-webkit-search-cancel-button {
@@ -328,11 +308,6 @@ body {
 /* Mobile bottom tab bar safe-area clearance. */
 .mobile-tab-bar {
   padding-bottom: env(safe-area-inset-bottom, 0px);
-}
-@media (max-width: 767px) {
-  .mobile-main-pad {
-    padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
-  }
 }
 
 /* Quiet shape-matched loading placeholder. Never contains values. */
@@ -404,7 +379,7 @@ dialog.confirm-dialog::backdrop {
   color: var(--ink-muted);
 }
 
-/* Shared action buttons: comfortable desktop padding, 44px on coarse pointers. */
+/* Shared action buttons: phone-first 44px baseline, tightened on desktop fine pointers. */
 .btn-primary,
 .btn-secondary,
 .btn-quiet,
@@ -413,7 +388,7 @@ dialog.confirm-dialog::backdrop {
   align-items: center;
   justify-content: center;
   gap: 0.375rem;
-  min-height: 2.25rem;
+  min-height: 2.75rem;
   padding: 0.5rem 0.875rem;
   border-radius: 0.5rem;
   border: 1px solid transparent;
@@ -434,8 +409,10 @@ dialog.confirm-dialog::backdrop {
   background-color: var(--pine);
   color: var(--pine-on);
 }
-.btn-primary:hover:not(:disabled) {
-  background-color: var(--pine-hover);
+@media (hover: hover) {
+  .btn-primary:hover:not(:disabled) {
+    background-color: var(--pine-hover);
+  }
 }
 
 .btn-secondary {
@@ -443,29 +420,35 @@ dialog.confirm-dialog::backdrop {
   color: var(--ink);
   border-color: var(--border);
 }
-.btn-secondary:hover:not(:disabled) {
-  background-color: var(--panel-hover);
-  border-color: var(--pine);
+@media (hover: hover) {
+  .btn-secondary:hover:not(:disabled) {
+    background-color: var(--panel-hover);
+    border-color: var(--pine);
+  }
 }
 
 .btn-quiet {
   background-color: transparent;
   color: var(--ink-muted);
 }
-.btn-quiet:hover:not(:disabled) {
-  background-color: var(--panel);
-  color: var(--ink);
+@media (hover: hover) {
+  .btn-quiet:hover:not(:disabled) {
+    background-color: var(--panel);
+    color: var(--ink);
+  }
 }
 
 .btn-destructive {
   background-color: var(--danger);
   color: var(--pine-on);
 }
-.btn-destructive:hover:not(:disabled) {
-  background-color: color-mix(in oklch, var(--danger) 86%, var(--ink));
+@media (hover: hover) {
+  .btn-destructive:hover:not(:disabled) {
+    background-color: color-mix(in oklch, var(--danger) 86%, var(--ink));
+  }
 }
 
-/* Labeled native form fields: tier 1 recessed controls with pine hover/focus. */
+/* Labeled native form fields: tier 1 recessed controls, 16px on mobile to avoid iOS auto-zoom. */
 .field-label {
   display: block;
   font-size: 0.75rem;
@@ -479,15 +462,19 @@ dialog.confirm-dialog::backdrop {
   color: var(--ink);
   border: 1px solid var(--border);
   border-radius: 0.625rem;
-  min-height: 2.25rem;
+  min-height: 2.75rem;
   padding: 0.5rem 0.75rem;
-  font-size: 0.875rem;
+  font-size: 1rem;
   line-height: 1.375;
   transition: border-color 150ms ease, background-color 150ms ease;
 }
-.input-field:hover:not(:disabled),
 .input-field:focus {
   border-color: var(--pine);
+}
+@media (hover: hover) {
+  .input-field:hover:not(:disabled) {
+    border-color: var(--pine);
+  }
 }
 .input-field:disabled {
   opacity: 0.55;
@@ -518,8 +505,8 @@ textarea.input-field {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 2rem;
-  min-width: 2rem;
+  min-height: 2.75rem;
+  min-width: 2.75rem;
   padding: 0.375rem 0.75rem;
   border-radius: 0.375rem;
   border: 1px solid transparent;
@@ -531,9 +518,11 @@ textarea.input-field {
   white-space: nowrap;
   transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
 }
-.segment-btn:hover:not(:disabled):not([aria-pressed="true"]):not([aria-selected="true"]):not([data-selected="true"]) {
-  background-color: var(--panel-hover);
-  color: var(--ink);
+@media (hover: hover) {
+  .segment-btn:hover:not(:disabled):not([aria-pressed="true"]):not([aria-selected="true"]):not([data-selected="true"]) {
+    background-color: var(--panel-hover);
+    color: var(--ink);
+  }
 }
 .segment-btn[aria-pressed="true"],
 .segment-btn[aria-selected="true"],
@@ -546,6 +535,32 @@ textarea.input-field {
 .segment-btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+/* Desktop fine-pointer tightening: phone-first defaults step down on spacious mouse layouts. */
+@media (min-width: 768px) and (pointer: fine) {
+  .btn-primary,
+  .btn-secondary,
+  .btn-quiet,
+  .btn-destructive,
+  .shelf-wishlist-btn {
+    min-height: 2.25rem;
+  }
+  .input-field {
+    min-height: 2.25rem;
+    font-size: 0.875rem;
+  }
+  .segment-btn {
+    min-height: 2rem;
+    min-width: 2rem;
+  }
+  .filter-pill {
+    min-height: 2.25rem;
+    font-size: 0.75rem;
+  }
+  .filter-chip {
+    min-height: 1.75rem;
+  }
 }
 
 /* Inline alerts: calm semantic banners. */
@@ -612,8 +627,8 @@ textarea.input-field {
   .btn-quiet,
   .btn-destructive,
   .segment-btn,
-  .shelf-status-tab,
   .shelf-wishlist-btn,
+  .filter-pill,
   .filter-chip {
     display: inline-flex;
     align-items: center;
@@ -641,10 +656,12 @@ textarea.input-field {
   box-shadow: var(--shadow-cover);
   transition: transform 150ms ease, box-shadow 150ms ease;
 }
-button:hover .cover-edge,
-a:hover .cover-edge {
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-cover-hover);
+@media (hover: hover) {
+  button:hover .cover-edge,
+  a:hover .cover-edge {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-cover-hover);
+  }
 }
 :root[data-theme="dark"] .cover-edge::after {
   content: "";
@@ -655,50 +672,12 @@ a:hover .cover-edge {
   box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--ink) 16%, transparent);
 }
 
-/* Restrained cover-corner headphones indicator for owned audiobooks. */
+/* Restrained non-interactive cover-corner headphones mark for owned audiobooks. */
 .audiobook-mark {
-  background-color: color-mix(in oklch, var(--surface) 92%, transparent);
+  background-color: color-mix(in oklch, var(--surface) 94%, transparent);
   color: var(--ink-body);
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-cover);
-  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
-}
-.audiobook-mark-link {
-  color: var(--pine-ink);
-}
-.audiobook-link:hover .audiobook-mark-link,
-.audiobook-link:focus-visible .audiobook-mark-link {
-  background-color: var(--pine-soft);
-  border-color: var(--pine);
-}
-.audiobook-tip {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 0.125rem);
-  z-index: 40;
-  pointer-events: none;
-  white-space: nowrap;
-  padding: 0.25rem 0.5rem;
-  border-radius: 0.375rem;
-  font-size: 0.6875rem;
-  font-weight: 500;
-  line-height: 1.25;
-  background-color: var(--surface);
-  color: var(--ink);
-  border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-card);
-  opacity: 0;
-  visibility: hidden;
-  transition: opacity 140ms ease, visibility 140ms ease;
-}
-.audiobook-tip-start {
-  left: 0;
-  right: auto;
-}
-.audiobook-link:hover .audiobook-tip,
-.audiobook-link:focus-visible .audiobook-tip {
-  opacity: 1;
-  visibility: visible;
 }
 
 }

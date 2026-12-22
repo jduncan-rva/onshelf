@@ -5,7 +5,7 @@
   import BuyBackAction from './BuyBackAction.svelte';
   import Skeleton from './Skeleton.svelte';
   import QuarterStarPicker from './QuarterStarPicker.svelte';
-  import ReflectionPrompt from './ReflectionPrompt.svelte';
+  import WrapUpSheet, { type WrapUpDraft } from './WrapUpSheet.svelte';
   import ImpressionEditor from './ImpressionEditor.svelte';
   import { pickEditionISBN, pickPreferredISBN } from '../lib/buyback.mjs';
   import { trapTabKey, restoreFocus } from '../lib/dialog.mjs';
@@ -64,9 +64,13 @@
   let trigger: Element | null = null;
   let showDetails = $state(false);
   let prompt = $state<'read' | 'dnf' | null>(null);
-  function finishPrompt(rating: number | null, reflection: string) {
-    if (prompt) void session.saveReflectionPrompt(prompt, rating, reflection);
+  function closePrompt() {
     prompt = null;
+    void tick().then(() => drawer?.focus({ preventScroll: true }));
+  }
+  function finishPrompt(draft: WrapUpDraft) {
+    if (prompt) void session.saveWrapUp(prompt, draft);
+    closePrompt();
   }
   async function saveImpression(impression: Impression): Promise<string> {
     const err = await session.saveImpression(impression);
@@ -318,10 +322,22 @@
     });
   }
 
-  // Escape closes the drawer, but not while the confirm dialog owns the key.
+  // Lock background scroll on mobile while the full-height sheet is open.
+  $effect(() => {
+    if (!workId || typeof window === 'undefined') return;
+    const isMobile = window.matchMedia('(max-width: 767px)').matches;
+    if (!isMobile) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  });
+
+  // Escape closes the drawer, but not while the confirm dialog or wrap-up sheet owns the key.
   function onKeydown(e: KeyboardEvent) {
-    if (workId && !confirmer.current()) trapTabKey(e, drawer);
-    if (e.key === 'Escape' && workId && !e.defaultPrevented && !confirmer.current()) onClose();
+    if (workId && !prompt && !confirmer.current()) trapTabKey(e, drawer);
+    if (e.key === 'Escape' && workId && !prompt && !e.defaultPrevented && !confirmer.current()) onClose();
   }
 </script>
 
@@ -329,33 +345,36 @@
 
 {#if workId}
   <div class="fixed inset-0 z-40 flex justify-end bg-black/35" role="dialog" aria-modal="true" aria-label="Book record">
-    <button type="button" class="flex-1 cursor-default" onclick={onClose} aria-label="Close drawer"></button>
+    <button type="button" class="hidden flex-1 cursor-default md:block" onclick={onClose} aria-label="Close drawer"></button>
     <aside
-      class="elevated elevated-drawer relative flex h-full w-full max-w-xl flex-col overflow-y-auto border-y-0 border-r-0 p-6"
+      class="elevated elevated-drawer relative flex h-[100dvh] w-full max-w-xl flex-col overflow-hidden border-y-0 border-r-0"
       tabindex="-1"
       bind:this={drawer}
     >
-      <div class="mb-4 flex items-center justify-between">
-        <span class="font-mono-meta text-[11px] uppercase tracking-wider" style="color: var(--ink-muted);">Book record</span>
-        <div class="flex items-center gap-2">
+      <div class="flex shrink-0 items-center justify-between gap-2 border-b px-5 pb-3 pt-[max(0.75rem,env(safe-area-inset-top,0px))] sm:px-6" style="border-color: var(--border); background-color: var(--surface);">
+        <span class="min-w-0 truncate {detail ? 'font-serif-editorial text-base font-semibold' : 'font-mono-meta text-xs uppercase tracking-wider'}" style="color: {detail ? 'var(--ink)' : 'var(--ink-muted)'};">
+          {detail ? detail.title : 'Book record'}
+        </span>
+        <div class="flex shrink-0 items-center gap-2">
           {#if detail}
             <button type="button" onclick={toggleMeta} aria-expanded={editingMeta} class="btn-secondary text-xs">
               {editingMeta ? 'Cancel edit' : 'Edit'}
             </button>
           {/if}
-          <button type="button" onclick={onClose} class="btn-quiet shrink-0 px-2" aria-label="Close">
+          <button type="button" onclick={onClose} class="btn-quiet min-w-11 shrink-0 px-0" aria-label="Close">
             <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18L18 6M6 6l12 12" /></svg>
           </button>
         </div>
       </div>
 
+      <div class="min-h-0 flex-1 overflow-y-auto px-5 py-5 pb-[calc(2rem+env(safe-area-inset-bottom,0px))] sm:px-6">
       {#if s.error}
         <div role="alert" class="alert alert-error mb-3">{s.error}</div>
       {/if}
       {#if s.loading && !detail}
         <div class="flex gap-5" aria-busy="true">
           <span class="sr-only" role="status">Loading book record…</span>
-          <Skeleton class="aspect-[2/3] w-28 shrink-0" />
+          <Skeleton class="aspect-[2/3] w-24 shrink-0 sm:w-28" />
           <div class="flex-1 space-y-3">
             <Skeleton class="h-7 w-3/4" />
             <Skeleton class="h-4 w-1/2" />
@@ -370,21 +389,21 @@
       {:else if detail}
 
         <!-- Header -->
-        <div class="flex gap-5">
-          <div class="w-28 shrink-0">
+        <div class="flex gap-4 sm:gap-5">
+          <div class="w-24 shrink-0 sm:w-28">
             <BookCover title={detail.title} author={detail.authors.map((a) => a.name).join(', ')} coverUrl={detail.cover_url} size="md" />
           </div>
           <div class="min-w-0 flex-1">
             {#if detail.series.length > 0}
               <div class="font-mono-meta mb-1 text-xs font-medium" style="color: var(--pine-ink);">
-                <button type="button" onclick={() => onFilterSeries?.(detail!.series[0])} class="touch-target hover:underline">{detail.series[0].name}</button>{#if detail.series[0].position_label} · #{detail.series[0].position_label}{/if}
+                <button type="button" onclick={() => onFilterSeries?.(detail!.series[0])} class="hover:underline">{detail.series[0].name}</button>{#if detail.series[0].position_label} · #{detail.series[0].position_label}{/if}
               </div>
             {/if}
-            <h2 class="font-serif-editorial text-2xl font-semibold leading-tight" style="color: var(--ink);">
+            <h2 class="font-serif-editorial text-xl font-semibold leading-tight sm:text-2xl" style="color: var(--ink);">
               {detail.title}
             </h2>
             <p class="font-serif-editorial mt-1 text-sm" style="color: var(--ink-muted);">
-              {#each detail.authors as author}<button type="button" class="touch-target hover:underline" onclick={() => onFilterAuthor?.(author)}>{author.name}</button>{:else}Unknown author{/each}
+              {#each detail.authors as author, i}{#if i > 0}<span aria-hidden="true">, </span>{/if}<button type="button" class="text-left hover:underline" onclick={() => onFilterAuthor?.(author)}>{author.name}</button>{:else}Unknown author{/each}
             </p>
             <div class="mt-3 flex flex-wrap gap-1.5">
               {#if detail.owned}
@@ -473,50 +492,35 @@
               <button type="submit" class="btn-primary">Save metadata</button>
             </div>
           </form>
-        {:else if detail.description}
-          <p class="font-serif-editorial mt-5 text-sm leading-relaxed" style="color: var(--ink-body);">
-            {detail.description}
-          </p>
         {/if}
 
-        <!-- Shared catalog genres (household-wide, not personal tags); edited via Edit -->
-        {#if detail.genres.length > 0}
-          <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
-            <div class="mb-2.5 flex items-center gap-2">
-              <h3 class="subsection-heading">Genres</h3>
-              <span class="text-[11px]" style="color: var(--ink-muted);">Shared household catalog</span>
-            </div>
-            <p class="text-sm" style="color: var(--ink-body);">{detail.genres.join(' · ')}</p>
-          </section>
-        {/if}
-
-        <!-- Personal reading state: one hairline strip, inline Up Next, immediate rating, collapsed notes -->
+        <!-- Personal reading state: immediately above synopsis/genres on mobile & desktop -->
         <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
-          <h3 id="reading-state-label" class="subsection-heading mb-2.5">Your reading state</h3>
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div role="group" aria-labelledby="reading-state-label" class="segmented flex-wrap">
-              {#each (['tbr', 'reading', 'read', 'dnf', 'none'] as const) as st}
-                {@const selected = s.status === st}
-                <button
-                  type="button"
-                  aria-pressed={selected}
-                  onclick={() => { prompt = chooseStatus(session, st); }}
-                  class="segment-btn"
-                >
-                  {statusLabel(st)}
-                </button>
-              {/each}
-            </div>
+          <div class="mb-2.5 flex items-center justify-between gap-2">
+            <h3 id="reading-state-label" class="subsection-heading">Your reading state</h3>
             <button
               type="button"
               onclick={toggleUpNext}
               disabled={upNextBusy}
               aria-pressed={Boolean(detail.up_next_position)}
-              class="btn-quiet"
+              class="btn-quiet px-2.5 text-xs"
               style="color: {detail.up_next_position ? 'var(--brass-ink)' : 'var(--pine-ink)'};"
             >
               {detail.up_next_position ? `${formatUpNextBadge(detail.up_next_position)} · Remove` : '+ Up Next'}
             </button>
+          </div>
+          <div role="group" aria-labelledby="reading-state-label" class="segmented flex w-full">
+            {#each (['tbr', 'reading', 'read', 'dnf', 'none'] as const) as st}
+              {@const selected = s.status === st}
+              <button
+                type="button"
+                aria-pressed={selected}
+                onclick={() => { prompt = chooseStatus(session, st); }}
+                class="segment-btn flex-1 px-1.5 sm:px-3"
+              >
+                {statusLabel(st)}
+              </button>
+            {/each}
           </div>
 
           <div class="mt-3">
@@ -524,23 +528,22 @@
             <QuarterStarPicker value={s.rating} labelledby="rating-label" onchange={(v) => session.setRating(v)} />
           </div>
 
-          {#if prompt}
-            {#key prompt}<ReflectionPrompt status={prompt} rating={s.rating} reflection={s.draft.reflection} onsave={finishPrompt} onskip={() => { prompt = null; }} />{/key}
-          {/if}
           <ImpressionEditor userBook={detail.user_book} status={s.status} onsave={saveImpression} />
-          <div class="mt-3 space-y-2 text-sm">
-            <p>Extraction: {extractionLabel(detail.user_book.impression_extraction)}</p>
-            {#if detail.user_book.impression_extraction?.error}<p role="alert" style="color: var(--danger);">{detail.user_book.impression_extraction.error}</p>{/if}
-            {#if extractError}<div role="alert" class="alert alert-error">{extractError}</div>{/if}
-            <button type="button" class="btn-secondary" disabled={extractBusy || !detail.user_book.reflection?.trim()} onclick={extractImpression}>{extractBusy ? 'Queueing…' : 'Re-extract impression'}</button>
-            <p class="text-xs" style="color: var(--ink-muted);">Re-extracting unlocks the impression and may replace it.</p>
-          </div>
+          {#if detail.user_book.reflection?.trim() || (detail.user_book.impression_extraction?.status && detail.user_book.impression_extraction.status !== 'none') || detail.user_book.impression_extraction?.error || extractError}
+            <div class="mt-3 space-y-2 text-sm">
+              <p class="text-xs" style="color: var(--ink-muted);">Extraction: {extractionLabel(detail.user_book.impression_extraction)}</p>
+              {#if detail.user_book.impression_extraction?.error}<p role="alert" class="text-xs" style="color: var(--danger);">{detail.user_book.impression_extraction.error}</p>{/if}
+              {#if extractError}<div role="alert" class="alert alert-error">{extractError}</div>{/if}
+              <button type="button" class="btn-secondary text-xs" disabled={extractBusy || !detail.user_book.reflection?.trim()} onclick={extractImpression}>{extractBusy ? 'Queueing…' : 'Re-extract impression'}</button>
+              <p class="text-xs" style="color: var(--ink-muted);">Re-extracting unlocks the impression and may replace it.</p>
+            </div>
+          {/if}
 
           {#if !showDetails && hasDetails}
             <dl class="mt-3 space-y-2 text-sm">
               {#if detail.user_book.tags?.length}
-                <div class="flex flex-wrap items-baseline gap-x-1"><dt class="subsection-heading mr-1">Tags</dt>
-                  <dd class="contents">{#each detail.user_book.tags as tag}<button type="button" class="touch-target min-h-11 px-1 hover:underline" style="color: var(--pine-ink);" onclick={() => onFilterTag?.(tag)} aria-label="Filter shelf by tag {tag}">{tag}</button>{/each}</dd>
+                <div class="flex flex-wrap items-baseline gap-x-2"><dt class="subsection-heading mr-1">Tags</dt>
+                  <dd class="contents">{#each detail.user_book.tags as tag}<button type="button" class="hover:underline" style="color: var(--pine-ink);" onclick={() => onFilterTag?.(tag)} aria-label="Filter shelf by tag {tag}">{tag}</button>{/each}</dd>
                 </div>
               {/if}
               {#if detail.user_book.reflection}
@@ -578,6 +581,26 @@
             </form>
           {/if}
         </section>
+
+        {#if !editingMeta && detail.description}
+          <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
+            <h3 class="subsection-heading mb-2.5">Synopsis</h3>
+            <p class="font-serif-editorial text-sm leading-relaxed" style="color: var(--ink-body);">
+              {detail.description}
+            </p>
+          </section>
+        {/if}
+
+        <!-- Shared catalog genres (household-wide, not personal tags); edited via Edit -->
+        {#if detail.genres.length > 0}
+          <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
+            <div class="mb-2.5 flex items-center gap-2">
+              <h3 class="subsection-heading">Genres</h3>
+              <span class="text-xs" style="color: var(--ink-muted);">Shared household catalog</span>
+            </div>
+            <p class="text-sm" style="color: var(--ink-body);">{detail.genres.join(' · ')}</p>
+          </section>
+        {/if}
 
         <!-- Household copies -->
         <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
@@ -632,7 +655,7 @@
                   {#if copyAbsUrl}
                     <a href={copyAbsUrl} target="_blank" rel="noopener noreferrer" class="btn-quiet shrink-0 text-xs" style="color: var(--pine-ink);">Open in Audiobookshelf</a>
                   {:else}
-                    <div class="flex shrink-0 items-center gap-1">
+                    <div class="flex shrink-0 items-center gap-2">
                       <button type="button" class="btn-quiet text-xs" onclick={() => editCopy(copy)}>Edit</button>
                       <button type="button" onclick={() => deleteCopy(copy)} class="btn-quiet text-xs" style="color: var(--danger);" aria-label="Remove {copy.format} copy">Remove</button>
                     </div>
@@ -706,7 +729,7 @@
                     {#if run.format}<span style="color: var(--ink-faint);"> ({run.format})</span>{/if}
                     {#if run.pages_read} · {run.pages_read} pages{/if}{#if run.duration_seconds} · {formatDuration(run.duration_seconds)}{/if}
                   </div>
-                  <div class="flex shrink-0 items-center gap-1">
+                  <div class="flex shrink-0 items-center gap-2">
                     <button type="button" class="btn-quiet text-xs" onclick={() => editRun(run)}>Edit</button>
                     <button type="button" onclick={() => deleteRun(run)} class="btn-quiet text-xs" style="color: var(--danger);" aria-label="Delete {run.status} read">Delete</button>
                   </div>
@@ -746,6 +769,22 @@
           </button>
         </div>
       {/if}
+      </div>
     </aside>
   </div>
+{/if}
+
+{#if detail && prompt}
+  {#key prompt}
+    <WrapUpSheet
+      status={prompt}
+      title={detail.title}
+      owned={detail.owned}
+      rating={s.rating}
+      reflection={s.draft.reflection}
+      impression={detail.user_book.impression}
+      onsave={finishPrompt}
+      onskip={closePrompt}
+    />
+  {/key}
 {/if}

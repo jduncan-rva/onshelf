@@ -66,6 +66,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/auth/sso/start", s.handleSSOStart)
 	m.HandleFunc("GET /api/v1/auth/sso/callback", s.handleSSOCallback)
 	m.HandleFunc("GET /api/v1/covers/{work_id}", s.handleCover)
+	m.HandleFunc("GET /api/v1/authors/{id}/photo", s.handleAuthorPhoto)
 
 	// Authenticated API endpoints
 	m.HandleFunc("GET /api/v1/auth/me", s.requireAuth(s.handleMe))
@@ -104,6 +105,8 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/export/storygraph", s.requireAuth(s.handleExportStoryGraph))
 	m.HandleFunc("GET /api/v1/export/json", s.requireAuth(s.handleExportJSON))
 	m.HandleFunc("GET /api/v1/authors", s.requireAuth(s.handleListAuthors))
+	m.HandleFunc("GET /api/v1/authors/{id}", s.requireAuth(s.handleGetAuthor))
+	m.HandleFunc("POST /api/v1/authors/{id}/enrich", s.requireAuth(s.handleEnrichAuthor))
 	m.HandleFunc("GET /api/v1/tags", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		s.requireAuth(s.handleListTags)(w, r)

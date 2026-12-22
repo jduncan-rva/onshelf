@@ -17,6 +17,46 @@ func (s *Server) handleListAuthors(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"authors": authors})
 }
 
+func (s *Server) handleGetAuthor(w http.ResponseWriter, r *http.Request) {
+	author, err := s.cfg.Library.GetAuthor(r.Context(), currentUser(r).ID, r.PathValue("id"))
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, author)
+}
+
+func (s *Server) handleEnrichAuthor(w http.ResponseWriter, r *http.Request) {
+	authorID := r.PathValue("id")
+	if _, err := s.cfg.Library.GetAuthor(r.Context(), currentUser(r).ID, authorID); err != nil {
+		mapErr(w, err)
+		return
+	}
+	if err := s.cfg.Library.QueueAuthorEnrichment(r.Context(), authorID); err != nil {
+		mapErr(w, err)
+		return
+	}
+	if s.cfg.Enricher != nil {
+		s.cfg.Enricher.Notify()
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
+}
+
+func (s *Server) handleAuthorPhoto(w http.ResponseWriter, r *http.Request) {
+	full, err := s.cfg.Library.GetAuthorPhotoPath(r.Context(), r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, library.ErrNotFound) {
+			http.NotFound(w, r)
+		} else {
+			log.Printf("author photo: %v", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		}
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	http.ServeFile(w, r, full)
+}
+
 func (s *Server) handleListSeries(w http.ResponseWriter, r *http.Request) {
 	items, err := s.cfg.Library.ListSeries(r.Context(), currentUser(r).ID)
 	if err != nil {

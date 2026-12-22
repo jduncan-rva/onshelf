@@ -3,6 +3,7 @@
  * Pure or closure-only so Node tests exercise the same code the drawer runs.
  */
 import { formatRating, parseCommaList, statusLabel } from './format.mjs';
+import { emptyImpression } from './impression.mjs';
 
 export const DRAFT_FIELDS = ['tags', 'reflection'];
 
@@ -55,15 +56,72 @@ export function buildRatingPayload(value) {
   return value === null || value === undefined ? { clear_rating: true } : { rating: value };
 }
 
-/** Status PUT body. An explicit Read also records a completed read in history. */
+/** Status PUT body. Explicit Read or DNF also records an outcome run dated today. */
 export function buildStatusPayload(status) {
-  return status === 'read' ? { status: 'read', log_completion: true } : { status };
+  return status === 'read' || status === 'dnf' ? { status, log_completion: true } : { status };
 }
 
-/** Commit a disposition as soon as it is chosen and identify its optional prompt. */
+function sameList(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * Builds the minimal PUT /user-state body for the Read / DNF Wrap-Up Sheet.
+ * Only changed fields are included so untouched impressions remain unlocked
+ * for background extraction and untouched ratings/notes are never clobbered.
+ * Returns null when nothing changed.
+ */
+export function buildWrapUpPayload(status, draft, current = {}) {
+  const body = {};
+  const nextRating = draft?.rating ?? null;
+  const prevRating = current?.rating ?? null;
+  if (nextRating !== prevRating) {
+    Object.assign(body, buildRatingPayload(nextRating));
+  }
+  const nextReflection = String(draft?.reflection ?? '');
+  const prevReflection = String(current?.reflection ?? '');
+  if (nextReflection !== prevReflection) {
+    body.reflection = nextReflection;
+  }
+
+  const base = emptyImpression(current?.impression);
+  const nextPace = draft?.pace ?? null;
+  const nextWorked = [...(draft?.worked ?? [])];
+  const nextDragged = [...(draft?.dragged ?? [])];
+  const nextDNFReason = status === 'dnf' ? (draft?.dnf_reason ?? null) : null;
+  const rawKeep = draft?.keep ?? null;
+  const nextKeep = status === 'dnf' && rawKeep === 'reread' ? null : rawKeep;
+
+  const impressionChanged =
+    nextPace !== base.pace ||
+    !sameList(nextWorked, base.worked) ||
+    !sameList(nextDragged, base.dragged) ||
+    nextDNFReason !== base.dnf_reason ||
+    nextKeep !== base.keep;
+
+  if (impressionChanged) {
+    body.impression = {
+      ...base,
+      pace: nextPace,
+      worked: nextWorked,
+      dragged: nextDragged,
+      dnf_reason: nextDNFReason,
+      keep: nextKeep
+    };
+  }
+  return Object.keys(body).length > 0 ? body : null;
+}
+
+/** Commit a disposition as soon as it is chosen and identify its optional wrap-up sheet. */
 export function chooseStatus(session, status) {
-  session.setStatus(status);
-  return status === 'read' || status === 'dnf' ? status : null;
+  const opensSheet = status === 'read' || status === 'dnf';
+  // The wrap-up sheet itself confirms Read/DNF so a redundant bottom toast doesn't overlap it.
+  session.setStatus(status, { toast: !opensSheet });
+  return opensSheet ? status : null;
 }
 
 /** YYYY-MM-DD in the browser's local time zone (not UTC). */
@@ -203,7 +261,7 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
   // queued, so no refresh can restore an older value over a newer optimistic choice.
   const queues = new Map();
   const queuedKinds = new Map();
-  function enqueueUserState(id, kind, body, success, onSuccess = () => {}, inline = true) {
+  function enqueueUserState(id, kind, body, success, onSuccess = () => {}, inline = true, showToast = true) {
     const kindKey = `${id}:${kind}`;
     sync.startMutation(id);
     queuedKinds.set(kindKey, (queuedKinds.get(kindKey) ?? 0) + 1);
@@ -221,7 +279,7 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
       if (err && inline) report(id, err);
       else if (!err) {
         onSuccess();
-        if (!laterSameKind) notify.success(success);
+        if (showToast && !laterSameKind) notify.success(success);
       }
       return err;
     };
@@ -258,26 +316,40 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
       set({ rating: value, error: '' });
       return enqueueUserState(id, 'rating', buildRatingPayload(value), value === null ? 'Rating cleared' : `Rated ${formatRating(value)}`);
     },
-    setStatus(status) {
+    setStatus(status, { toast = true } = {}) {
       const id = state.detail?.id;
-      // Read always sends: the server is idempotent and backfills history for status-only Reads.
-      if (!id || (status === state.status && status !== 'read')) return;
+      // Read and DNF always send: the server is idempotent and backfills history for legacy status-only entries.
+      if (!id || (status === state.status && status !== 'read' && status !== 'dnf')) return;
       set({ status, error: '' });
-      return enqueueUserState(id, 'status', buildStatusPayload(status), `Marked ${statusLabel(status)}`);
+      return enqueueUserState(id, 'status', buildStatusPayload(status), `Marked ${statusLabel(status)}`, () => {}, true, toast);
     },
     saveImpression(impression) {
       const id = state.detail?.id;
       if (!id) return Promise.resolve(new Error('Book is not loaded'));
       return enqueueUserState(id, 'impression', { impression }, 'Saved impression', () => {}, false);
     },
-    saveReflectionPrompt(status, rating, reflection) {
+    saveWrapUp(status, draft) {
       const id = state.detail?.id;
-      if (!id) return;
-      const body = { reflection };
-      if (status === 'read') Object.assign(body, buildRatingPayload(rating));
-      set({ rating: status === 'read' ? rating : state.rating, error: '', draft: { ...state.draft, reflection } });
-      return enqueueUserState(id, 'reflection', body, 'Saved reflection', () => {
-        if (state.workId === id) set({ baseline: { ...state.baseline, reflection } });
+      if (!id) return Promise.resolve(null);
+      const body = buildWrapUpPayload(status, draft, {
+        rating: state.rating,
+        reflection: state.baseline.reflection,
+        impression: state.detail?.user_book?.impression
+      });
+      if (!body) return Promise.resolve(null);
+
+      const patch = { error: '' };
+      if ('rating' in body || 'clear_rating' in body) {
+        patch.rating = draft?.rating ?? null;
+      }
+      if ('reflection' in body) {
+        patch.draft = { ...state.draft, reflection: body.reflection };
+      }
+      set(patch);
+      return enqueueUserState(id, 'wrapup', body, 'Saved', () => {
+        if (state.workId === id && 'reflection' in body) {
+          set({ baseline: { ...state.baseline, reflection: body.reflection } });
+        }
       });
     },
     /**

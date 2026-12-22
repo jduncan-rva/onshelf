@@ -58,5 +58,7 @@
   <!-- Quiet quarter-step controls keep exact precision on touch without bordered boxes. -->
   <button type="button" class="btn-quiet px-2 text-base" aria-label="Decrease rating by a quarter star" onclick={() => change(stepQuarterRating(value, -0.25))}>−</button>
   <button type="button" class="btn-quiet px-2 text-base" aria-label="Increase rating by a quarter star" onclick={() => change(stepQuarterRating(value, 0.25))}>+</button>
-  <button type="button" class="btn-quiet text-xs aria-disabled:opacity-55" aria-disabled={!value} onclick={() => change(null)}>Clear rating</button>
+  {#if value != null}
+    <button type="button" class="btn-quiet text-xs" onclick={() => change(null)}>Clear rating</button>
+  {/if}
 </div>

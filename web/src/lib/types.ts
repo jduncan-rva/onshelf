@@ -215,6 +215,22 @@ export interface AuthorListItem {
   total_works: number;
   owned_works: number;
   read_works: number;
+  has_photo: boolean;
+  photo_url?: string;
+  short_description?: string;
+}
+
+export interface AuthorDetail extends AuthorListItem {
+  bio?: string;
+  birth_date?: string;
+  death_date?: string;
+  wikipedia_url?: string;
+  website_url?: string;
+  enrichment_status: 'pending' | 'complete' | 'failed';
+  average_rating?: number;
+  owned_copies: number;
+  works: WorkSummary[];
+  series: SeriesDetail[];
 }
 
 export interface SeriesEntry {

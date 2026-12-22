@@ -678,6 +678,29 @@ func TestAPIMarkReadLogCompletion(t *testing.T) {
 	if w := f.restWork(f.adminKey, f.workA); w.UserBook.Status != "none" || len(w.ReadRuns) != 0 {
 		t.Fatalf("after delete: status=%q runs=%+v", w.UserBook.Status, w.ReadRuns)
 	}
+
+	// DNF outcome logging is symmetric with Read.
+	if res, body := f.send("POST", "/api/v1/up-next", admin, map[string]any{"work_id": f.workA}); res.StatusCode != http.StatusOK {
+		t.Fatalf("re-add up next = %d: %s", res.StatusCode, body)
+	}
+	for i := 0; i < 2; i++ {
+		res, body := f.send("PUT", path, admin, map[string]any{"status": "dnf", "log_completion": true})
+		var ub library.UserBook
+		if res.StatusCode != http.StatusOK || json.Unmarshal(body, &ub) != nil || ub.Status != "dnf" {
+			t.Fatalf("PUT dnf completion = %d: %s", res.StatusCode, body)
+		}
+	}
+	dw := f.restWork(f.adminKey, f.workA)
+	if dw.UserBook.Status != "dnf" || dw.UpNextPosition != nil || len(dw.ReadRuns) != 1 ||
+		dw.ReadRuns[0].Status != "dnf" || dw.ReadRuns[0].FinishedAt != time.Now().Format("2006-01-02") || dw.ReadRuns[0].Source != "manual" {
+		t.Fatalf("after dnf completion: status=%q pos=%v runs=%+v", dw.UserBook.Status, dw.UpNextPosition, dw.ReadRuns)
+	}
+	if res, body := f.send("DELETE", "/api/v1/read-runs/"+dw.ReadRuns[0].ID, admin, nil); res.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE last dnf run = %d: %s", res.StatusCode, body)
+	}
+	if w := f.restWork(f.adminKey, f.workA); w.UserBook.Status != "none" || len(w.ReadRuns) != 0 {
+		t.Fatalf("after delete dnf: status=%q runs=%+v", w.UserBook.Status, w.ReadRuns)
+	}
 	if mw := f.restWork(f.memberKey, f.workA); mw.UserBook.Status != "read" {
 		t.Fatalf("member status changed to %q", mw.UserBook.Status)
 	}

@@ -582,174 +582,26 @@
 <div class="mx-auto max-w-3xl space-y-5">
   <header class="page-header">
     <div>
-    <h1 class="page-title">
-      Scan & Check
-    </h1>
-    <p class="page-subtitle">
-      {cachedOnly
-        ? 'Offline — checks the library saved on this device. Read-only.'
-        : 'Scan a barcode or search by ISBN or title to check your shelf.'}
-    </p>
+      <h1 class="page-title sr-only md:not-sr-only">
+        Scan &amp; Check
+      </h1>
+      <p class="page-subtitle md:mt-1">
+        {cachedOnly
+          ? 'Offline — checks the library saved on this device. Read-only.'
+          : 'Look up an ISBN or title, or scan a barcode below.'}
+      </p>
     </div>
   </header>
 
-  {#if !cachedOnly}
-    <button type="button" class="btn-secondary min-h-11" onclick={onOpenAdd}>
-      Add a book manually
-    </button>
-    <p class="text-sm" style="color: var(--ink-muted);">For books without a barcode or catalog match.</p>
-  {/if}
-
-  <!-- Camera-first viewfinder (Tier 1 recessed container) -->
-  <section
-    aria-label="Barcode scanner viewfinder"
-    class="relative aspect-[4/3] w-full max-h-[420px] overflow-hidden rounded-2xl border sm:aspect-[16/9]"
-    style="background-color: var(--panel); border-color: {scanState.paused ? 'var(--brass)' : 'var(--border-strong)'};"
-  >
-    <!-- svelte-ignore a11y_media_has_caption -->
-    <video
-      bind:this={videoEl}
-      playsinline
-      muted
-      autoplay
-      class="h-full w-full object-cover transition-opacity duration-150 {scanState.streamActive ? 'opacity-100' : 'pointer-events-none opacity-0'}"
-    ></video>
-
-    {#if scanState.streamActive}
-      {#if scanState.paused}
-        <!-- Paused feedback while sheet is open -->
-        <div class="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/45 p-4 text-center">
-          <div
-            class="font-mono-meta inline-flex items-center gap-2 rounded-full border px-4 py-1.5 text-xs font-medium uppercase tracking-wider"
-            style="background-color: var(--surface); border-color: var(--brass); color: var(--ink);"
-          >
-            <span class="h-2 w-2 rounded-full" style="background-color: var(--brass);" aria-hidden="true"></span>
-            {scanState.lockedCode ? 'Paused · Barcode locked' : paused ? 'Paused · Viewing record' : 'Paused · Viewing result'}
-          </div>
-          {#if !sheetOpen && !paused}
-            <button
-              type="button"
-              onclick={resumeStreamDetection}
-              class="btn-primary min-h-11"
-            >
-              Resume scanning
-            </button>
-          {/if}
-        </div>
-      {:else}
-        <!-- Active scan reticle -->
-        <div class="pointer-events-none absolute inset-0 flex items-center justify-center p-8" aria-hidden="true">
-          <div class="relative h-32 w-full max-w-sm rounded-xl border border-dashed" style="border-color: color-mix(in oklch, var(--pine-on) 55%, transparent);">
-            <div class="absolute inset-x-4 top-1/2 h-0.5 -translate-y-1/2" style="background-color: var(--brass);"></div>
-          </div>
-        </div>
-
-        <div class="absolute inset-x-3 top-3 flex items-center justify-between gap-2">
-          <span
-            class="font-mono-meta inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-medium uppercase tracking-wider"
-            style="background-color: color-mix(in oklch, var(--surface) 88%, transparent); border-color: var(--border); color: var(--ink);"
-          >
-            <span class="h-2 w-2 rounded-full" style="background-color: var(--pine);" aria-hidden="true"></span>
-            Scanning
-          </span>
-          <button
-            type="button"
-            onclick={stopCamera}
-            class="btn-secondary min-h-11"
-          >
-            Stop camera
-          </button>
-        </div>
-      {/if}
-    {:else}
-      <!-- Calm inline state (checking / prompt / denied / no-camera / error) -->
-      <div class="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 py-8 text-center">
-        <div
-          class="flex h-12 w-12 items-center justify-center rounded-full border"
-          style="background-color: var(--bg); border-color: var(--border); color: {scanState.camera === 'denied' || scanState.camera === 'error' ? 'var(--danger)' : 'var(--pine-ink)'};"
-          aria-hidden="true"
-        >
-          {#if scanState.camera === 'no-camera'}
-            <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 3l18 18M15 10.5V8a2 2 0 0 0-2-2H8.5M10.5 18H5a2 2 0 0 1-2-2V9a2 2 0 0 1 1.1-1.8M21 7l-6 4.5v1L21 17V7z" />
-            </svg>
-          {:else if scanState.camera === 'denied'}
-            <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
-            </svg>
-          {:else}
-            <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 7V5a2 2 0 0 1 2-2h2m10 0h2a2 2 0 0 1 2 2v2m0 10v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8m4-8v8m3-8v8m3-8v8" />
-            </svg>
-          {/if}
-        </div>
-
-        {#if scanState.camera === 'checking'}
-          <p class="text-sm font-medium" style="color: var(--ink);">Checking camera…</p>
-        {:else if scanState.camera === 'denied'}
-          <div class="space-y-1">
-            <p class="text-sm font-semibold" style="color: var(--ink);">Camera access is blocked</p>
-            <p class="mx-auto max-w-sm text-xs leading-relaxed" style="color: var(--ink-muted);">
-              {cameraMessage}
-            </p>
-          </div>
-          <button
-            type="button"
-            onclick={() => void startCamera()}
-            class="btn-secondary min-h-11"
-          >
-            Try again
-          </button>
-        {:else if scanState.camera === 'no-camera'}
-          <div class="space-y-1">
-            <p class="text-sm font-semibold" style="color: var(--ink);">No camera available</p>
-            <p class="mx-auto max-w-sm text-xs leading-relaxed" style="color: var(--ink-muted);">
-              {cameraMessage}
-            </p>
-          </div>
-        {:else if scanState.camera === 'error'}
-          <div class="space-y-1">
-            <p class="text-sm font-semibold" style="color: var(--ink);">Camera couldn't start</p>
-            <p class="mx-auto max-w-sm text-xs leading-relaxed" style="color: var(--ink-muted);">
-              {cameraMessage}
-            </p>
-          </div>
-          <button
-            type="button"
-            onclick={() => void startCamera()}
-            class="btn-secondary min-h-11"
-          >
-            Try again
-          </button>
-        {:else}
-          <div class="space-y-1">
-            <p class="text-sm font-semibold" style="color: var(--ink);">Ready to scan barcodes</p>
-            <p class="mx-auto max-w-sm text-xs leading-relaxed" style="color: var(--ink-muted);">
-              Point at an ISBN barcode. The camera stays on between books.
-            </p>
-          </div>
-          <button
-            type="button"
-            onclick={() => void startCamera()}
-            class="btn-primary min-h-11"
-          >
-            Start camera
-          </button>
-        {/if}
-      </div>
-    {/if}
-  </section>
-
-  <!-- Manual ISBN / title entry bar -->
+  <!-- Manual ISBN / title entry bar (always above the fold) -->
   <form
     onsubmit={(e) => {
       e.preventDefault();
       void runCheck();
     }}
-    class="flex flex-wrap items-end gap-2.5 border-t pt-5"
-    style="border-color: var(--border);"
+    class="flex flex-wrap items-end gap-2.5"
   >
-    <div class="min-w-[220px] flex-1">
+    <div class="min-w-[200px] flex-1">
       <label for="scan-manual-input" class="field-label mb-1">
         ISBN or title
       </label>
@@ -759,17 +611,170 @@
         type="text"
         bind:value={query}
         placeholder="e.g. 9780441172719 or Dune"
-        class="input-field font-mono-meta mt-1.5 min-h-11 w-full"
+        class="input-field font-mono-meta mt-1 w-full"
       />
     </div>
     <button
       type="submit"
       disabled={checking && !sheetOpen}
-      class="btn-primary min-h-11"
+      class="btn-primary shrink-0"
     >
       Check
     </button>
   </form>
+
+  <!-- Camera viewfinder (compact inline notice when no camera exists on device) -->
+  {#if !scanState.streamActive && scanState.camera === 'no-camera'}
+    <div
+      class="flex items-center gap-3 rounded-xl border px-4 py-3 text-sm"
+      style="background-color: var(--panel); border-color: var(--border); color: var(--ink-muted);"
+    >
+      <svg class="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 3l18 18M15 10.5V8a2 2 0 0 0-2-2H8.5M10.5 18H5a2 2 0 0 1-2-2V9a2 2 0 0 1 1.1-1.8M21 7l-6 4.5v1L21 17V7z" />
+      </svg>
+      <div class="min-w-0">
+        <span class="font-medium" style="color: var(--ink);">No camera available.</span>
+        <span> {cameraMessage}</span>
+      </div>
+    </div>
+  {:else}
+    <section
+      aria-label="Barcode scanner viewfinder"
+      class="relative aspect-[4/3] w-full max-h-[420px] overflow-hidden rounded-2xl border sm:aspect-[16/9]"
+      style="background-color: var(--panel); border-color: {scanState.paused ? 'var(--brass)' : 'var(--border-strong)'};"
+    >
+      <!-- svelte-ignore a11y_media_has_caption -->
+      <video
+        bind:this={videoEl}
+        playsinline
+        muted
+        autoplay
+        class="h-full w-full object-cover transition-opacity duration-150 {scanState.streamActive ? 'opacity-100' : 'pointer-events-none opacity-0'}"
+      ></video>
+
+      {#if scanState.streamActive}
+        {#if scanState.paused}
+          <!-- Paused feedback while sheet is open -->
+          <div class="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/45 p-4 text-center">
+            <div
+              class="font-mono-meta inline-flex items-center gap-2 rounded-full border px-4 py-1.5 text-xs font-medium uppercase tracking-wider"
+              style="background-color: var(--surface); border-color: var(--brass); color: var(--ink);"
+            >
+              <span class="h-2 w-2 rounded-full" style="background-color: var(--brass);" aria-hidden="true"></span>
+              {scanState.lockedCode ? 'Paused · Barcode locked' : paused ? 'Paused · Viewing record' : 'Paused · Viewing result'}
+            </div>
+            {#if !sheetOpen && !paused}
+              <button
+                type="button"
+                onclick={resumeStreamDetection}
+                class="btn-primary min-h-11"
+              >
+                Resume scanning
+              </button>
+            {/if}
+          </div>
+        {:else}
+          <!-- Active scan reticle -->
+          <div class="pointer-events-none absolute inset-0 flex items-center justify-center p-8" aria-hidden="true">
+            <div class="relative h-32 w-full max-w-sm rounded-xl border border-dashed" style="border-color: color-mix(in oklch, var(--pine-on) 55%, transparent);">
+              <div class="absolute inset-x-4 top-1/2 h-0.5 -translate-y-1/2" style="background-color: var(--brass);"></div>
+            </div>
+          </div>
+
+          <div class="absolute inset-x-3 top-3 flex items-center justify-between gap-2">
+            <span
+              class="font-mono-meta inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium uppercase tracking-wider"
+              style="background-color: color-mix(in oklch, var(--surface) 92%, transparent); border-color: var(--border); color: var(--ink);"
+            >
+              <span class="h-2 w-2 rounded-full" style="background-color: var(--pine);" aria-hidden="true"></span>
+              Scanning
+            </span>
+            <button
+              type="button"
+              onclick={stopCamera}
+              class="btn-secondary min-h-11"
+            >
+              Stop camera
+            </button>
+          </div>
+        {/if}
+      {:else}
+        <!-- Calm inline state (checking / prompt / denied / error) -->
+        <div class="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 py-8 text-center">
+          <div
+            class="flex h-12 w-12 items-center justify-center rounded-full border"
+            style="background-color: var(--bg); border-color: var(--border); color: {scanState.camera === 'denied' || scanState.camera === 'error' ? 'var(--danger)' : 'var(--pine-ink)'};"
+            aria-hidden="true"
+          >
+            {#if scanState.camera === 'denied'}
+              <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
+              </svg>
+            {:else}
+              <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 7V5a2 2 0 0 1 2-2h2m10 0h2a2 2 0 0 1 2 2v2m0 10v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8m4-8v8m3-8v8m3-8v8" />
+              </svg>
+            {/if}
+          </div>
+
+          {#if scanState.camera === 'checking'}
+            <p class="text-sm font-medium" style="color: var(--ink);">Checking camera…</p>
+          {:else if scanState.camera === 'denied'}
+            <div class="space-y-1">
+              <p class="text-sm font-semibold" style="color: var(--ink);">Camera access is blocked</p>
+              <p class="mx-auto max-w-sm text-xs leading-relaxed" style="color: var(--ink-muted);">
+                {cameraMessage}
+              </p>
+            </div>
+            <button
+              type="button"
+              onclick={() => void startCamera()}
+              class="btn-secondary min-h-11"
+            >
+              Try again
+            </button>
+          {:else if scanState.camera === 'error'}
+            <div class="space-y-1">
+              <p class="text-sm font-semibold" style="color: var(--ink);">Camera couldn't start</p>
+              <p class="mx-auto max-w-sm text-xs leading-relaxed" style="color: var(--ink-muted);">
+                {cameraMessage}
+              </p>
+            </div>
+            <button
+              type="button"
+              onclick={() => void startCamera()}
+              class="btn-secondary min-h-11"
+            >
+              Try again
+            </button>
+          {:else}
+            <div class="space-y-1">
+              <p class="text-sm font-semibold" style="color: var(--ink);">Ready to scan barcodes</p>
+              <p class="mx-auto max-w-sm text-xs leading-relaxed" style="color: var(--ink-muted);">
+                Point at an ISBN barcode. The camera stays on between books.
+              </p>
+            </div>
+            <button
+              type="button"
+              onclick={() => void startCamera()}
+              class="btn-primary min-h-11"
+            >
+              Start camera
+            </button>
+          {/if}
+        </div>
+      {/if}
+    </section>
+  {/if}
+
+  {#if !cachedOnly}
+    <div class="flex flex-wrap items-center justify-between gap-2 border-t pt-4" style="border-color: var(--border);">
+      <p class="text-xs" style="color: var(--ink-muted);">No barcode or catalog match?</p>
+      <button type="button" class="btn-secondary" onclick={onOpenAdd}>
+        Add a book manually
+      </button>
+    </div>
+  {/if}
 </div>
 
 <ScanResultSheet

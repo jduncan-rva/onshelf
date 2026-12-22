@@ -116,6 +116,7 @@ Bundled directly into the Vite build as variable `.woff2` fonts via `@fontsource
 | **Monospace** | `JetBrains Mono Variable` | ISBN-10/13, ASIN, series positions (`#2.5`), dates, counts, ratings, chart axes, and API and MCP snippets |
 
 - Use `tabular-nums` on counts, years, ratings, ISBNs, and chart axes.
+- **Type scale & readability floor:** All mobile `<input>`, `<select>`, and `<textarea>` controls use `≥ 16px` (`1rem`) font size to prevent iOS Safari auto-zoom. All UI chrome, badges, tab labels, metadata, and chart axes stay `≥ 12px` (`0.75rem`) — never render `8px–11px` UI text.
 - Tables: headers and labels in Figtree; title and author cells in Literata; ISBN, count, date, and rating cells in JetBrains Mono.
 - Page headings and primary editorial section headings are Literata; UI chrome, navigation, and field labels are Figtree. Book titles are never set in Figtree.
 
@@ -132,7 +133,7 @@ Bundled directly into the Vite build as variable `.woff2` fonts via `@fontsource
 ## 6. Cover Presentation
 
 - **Art is unobstructed.** No text pills, badges, or stacked format chips are overlaid on the cover image.
-- **Sole permitted cover-corner mark (owned audiobooks):** A single restrained Heroicons-outline headphones icon (`24×24`, `1.5px` stroke) in the top corner of book tiles marks works with an owned audiobook copy. When synced with Audiobookshelf, clicking it opens the audiobook in Audiobookshelf in a new tab (`noopener noreferrer`), with an accessible label/tooltip, `44px` touch target, and the §7 focus ring in both Rag Paper and Midnight Cloth themes. When unsynced, it renders as a non-interactive mark that does not intercept tile clicks.
+- **Sole permitted cover-corner mark (owned audiobooks):** A single restrained, **non-interactive** Heroicons-outline headphones icon (`24×24`, `1.5px` stroke) in the top corner of book tiles marks works with an owned audiobook copy (`pointer-events: none` so cover taps always open Book Detail without accidental external launches on touch devices). The interactive **Open in Audiobookshelf** link (`noopener noreferrer`) lives in **Book Detail** and **Scan Verdict**.
 - **Metadata sits below the cover:** ownership verdict, reading status, and Gilded Brass quarter-star rating.
 - **Physical depth:** a soft shadow beneath the cover, plus a 1px inner edge highlight in dark mode so covers do not sink into the Midnight Cloth canvas.
 - **Fallback covers** are typeset in Literata on a solid cloth field. Subtle clothbound shading is their only gradient; they never use textures.
@@ -149,7 +150,7 @@ Reuse one shared, token-based control vocabulary across views instead of inventi
 - **Segmented controls:** Stats-style recessed tier 1 track (`--panel` + `--border` hairline) with a raised selected option (`--surface` fill, no decorative shadow). Compatible with §3 as a single control rather than a nested card.
 - **Inline alerts:** Restrained semantic status tint and `--border` hairline for error, warning, and confirmation feedback. State what failed and the single clearest next step.
 - **Focus ring:** Every interactive element shows a **2px Bookcloth Pine ring** on `:focus-visible` (`--pine`, which is `pine-600` in light and `pine-400` in dark), with a 2px offset. Focus rings never show on mouse click (`:focus-visible` only) and are never removed without a replacement. Ring contrast must meet WCAG AA against the canvas and any tier 1 or tier 2 surface it sits on.
-- **Ergonomics (no density settings):** Maintain comfortable, consistent spacing with at least `44px` touch targets on coarse-pointer devices. Do not add user-facing density toggles.
+- **Ergonomics (phone-first, no density settings):** Base interactive controls default to `44px` height for one-handed phone use and tighten only on desktop fine-pointer viewports (`md:+` and `pointer: fine`). Maintain at least `8px` spacing around destructive actions, gate hover visual shifts behind `@media (hover: hover)`, keep sticky/fixed chrome at `≥ 94%` opacity so scrolling covers never erode text contrast, and never add user-facing density toggles.
 
 ---
 

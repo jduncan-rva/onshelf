@@ -73,6 +73,21 @@ test('parseRoute and formatRoute round-trip all settings sections and enforce ad
   assert.equal(formatRoute(household), '/settings/household?book=wrk_42');
 });
 
+test('parseRoute and formatRoute round-trip author detail routes', () => {
+  const detail = parseRoute({ pathname: '/authors', search: '?author=auth_9' });
+  assert.equal(detail.view, 'authors');
+  assert.equal(detail.author, 'auth_9');
+  assert.equal(detail.book, null);
+  assert.equal(formatRoute(detail), '/authors?author=auth_9');
+  assert.deepEqual(fromHref(formatRoute(detail)), detail);
+
+  const withBook = parseRoute({ pathname: '/authors', search: '?author=auth_9&book=wrk_12' });
+  assert.equal(withBook.author, 'auth_9');
+  assert.equal(withBook.book, 'wrk_12');
+  assert.equal(formatRoute(withBook), '/authors?author=auth_9&book=wrk_12');
+  assert.deepEqual(fromHref(formatRoute(withBook)), withBook);
+});
+
 test('shelf two-axis filters parse, normalize, omit defaults, and round-trip', () => {
   const parsed = parseRoute({
     pathname: '/shelf',

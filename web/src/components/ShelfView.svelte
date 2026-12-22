@@ -8,7 +8,6 @@
   import { confirmer } from '../lib/feedback.mjs';
   import { formatRating, statusLabel } from '../lib/format.mjs';
   import { isWishlistFilters } from '../lib/route.mjs';
-  import { scrollFadeState } from '../lib/series.mjs';
   import {
     SEARCH_DEBOUNCE_MS,
     SHELF_PAGE_SIZE,
@@ -113,9 +112,9 @@
 
   let searchDraft = $state('');
   let filtersOpen = $state(false);
-  let filtersContainerEl = $state<HTMLDivElement | null>(null);
   let filtersTriggerEl = $state<HTMLButtonElement | null>(null);
   let filtersPanelEl = $state<HTMLDivElement | null>(null);
+  let filtersDesktopStyle = $state('');
   let genres = $state<GenreCount[]>([]);
   let genreError = $state('');
   let authors = $state<AuthorListItem[]>([]);
@@ -159,6 +158,10 @@
   );
   let tagView = $derived(buildTagSelectorState({ ...tagState, activeTag: tag }));
   let impressionView = $derived(buildImpressionSelectorsState({ ...impressionState, filters: impressionFilters }));
+  let visibleImpressionSelectors = $derived(
+    impressionView.selectors.filter((sel) => sel.options.length > 0 || Boolean(sel.activeValue) || sel.status === 'error')
+  );
+  let showTagSelect = $derived(tagState.loading || tagState.error || tagState.tags.length > 0 || Boolean(tag));
   let filterState = $derived(
     buildShelfFilterState({
       q,
@@ -257,12 +260,10 @@
     }
   }
 
-  function resetSecondaryFilters() {
+  function resetPanelFilters() {
     const clearImpressions: ImpressionFilters = { mood: '', pace: '', worked: '', dragged: '', dnf_reason: '', keep: '' };
     updateFilters(
-      readingState === 'up_next'
-        ? { format: 'all', genre: '', tag: '', ...clearImpressions }
-        : { format: 'all', genre: '', tag: '', sort: '', ...clearImpressions },
+      { ownership: 'all', reading_state: 'all', format: 'all', genre: '', tag: '', sort: '', ...clearImpressions },
       'push'
     );
   }
@@ -279,9 +280,40 @@
     commitFilters({ q: '', ownership: 'all', reading_state: 'up_next', format: 'all', genre: '', author: '', tag: '', series: '', mood: '', pace: '', worked: '', dragged: '', dnf_reason: '', keep: '' }, 'push');
   }
 
+  function updateFiltersAnchor() {
+    if (typeof window === 'undefined' || window.innerWidth < 768 || !filtersTriggerEl) {
+      filtersDesktopStyle = '';
+      return;
+    }
+    const r = filtersTriggerEl.getBoundingClientRect();
+    const top = Math.max(8, Math.round(r.bottom + 8));
+    const right = Math.max(16, Math.round(window.innerWidth - r.right));
+    const maxH = Math.max(240, window.innerHeight - top - 16);
+    filtersDesktopStyle = `top: ${top}px; right: ${right}px; max-height: ${maxH}px;`;
+  }
+
+  $effect(() => {
+    if (!filtersOpen || typeof window === 'undefined') return;
+    const isMobile = window.matchMedia('(max-width: 767px)').matches;
+    const prevOverflow = document.body.style.overflow;
+    if (isMobile) {
+      document.body.style.overflow = 'hidden';
+    }
+    updateFiltersAnchor();
+    const onResize = () => updateFiltersAnchor();
+    window.addEventListener('resize', onResize);
+    return () => {
+      if (isMobile) {
+        document.body.style.overflow = prevOverflow;
+      }
+      window.removeEventListener('resize', onResize);
+    };
+  });
+
   async function toggleFilters(e: MouseEvent) {
     filtersOpen = !filtersOpen;
     if (filtersOpen) {
+      updateFiltersAnchor();
       await tick();
       if (e.detail === 0) {
         filtersPanelEl?.querySelector<HTMLElement>('[data-filters-first]')?.focus();
@@ -299,12 +331,6 @@
     }
   }
 
-  function onFiltersFocusOut(e: FocusEvent) {
-    if (filtersOpen && filtersContainerEl && e.relatedTarget instanceof Node && !filtersContainerEl.contains(e.relatedTarget)) {
-      closeFilters(false);
-    }
-  }
-
   function onWindowKeydownCapture(e: KeyboardEvent) {
     if (e.key === 'Escape' && filtersOpen && !e.defaultPrevented && !confirmer.current()) {
       e.preventDefault();
@@ -313,26 +339,18 @@
     }
   }
 
-  function onWindowPointerDown(e: PointerEvent) {
-    if (filtersOpen && filtersContainerEl && !filtersContainerEl.contains(e.target as Node)) {
-      closeFilters(false);
-    }
-  }
-
-  function statusFades(node: HTMLElement) {
-    const update = () => {
-      const state = scrollFadeState(node);
-      node.parentElement?.classList.toggle('fade-left', state.left);
-      node.parentElement?.classList.toggle('fade-right', state.right);
-    };
-    const observer = new ResizeObserver(update);
+  function loadMoreSentinel(node: HTMLElement) {
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting) && canLoadMore && !loadingMore && !loadMoreError) {
+          void loadWorks(works.length);
+        }
+      },
+      { rootMargin: '400px 0px' }
+    );
     observer.observe(node);
-    node.addEventListener('scroll', update, { passive: true });
-    update();
-    return () => {
-      observer.disconnect();
-      node.removeEventListener('scroll', update);
-    };
+    return () => observer.disconnect();
   }
 
   function loadWorks(offset: number) {
@@ -551,24 +569,25 @@
   ];
 </script>
 
-<svelte:window onkeydowncapture={onWindowKeydownCapture} onpointerdown={onWindowPointerDown} />
+<svelte:window onkeydowncapture={onWindowKeydownCapture} />
 
-<div class="space-y-4">
-  <header class="page-header">
-    <div>
-      <h1 class="page-title">
-        Your Shelf
-      </h1>
-      <p class="page-subtitle tabular-nums" aria-live="polite">
-        <span class={loading || loadError ? '' : 'font-mono-meta'}>{countLabel}</span>
-      </p>
-    </div>
-  </header>
+<header class="page-header sr-only md:not-sr-only md:mb-4">
+  <div>
+    <h1 class="page-title">
+      Your Shelf
+    </h1>
+    <p class="page-subtitle tabular-nums md:mt-1" aria-live="polite">
+      <span class={loading || loadError ? '' : 'font-mono-meta'}>{countLabel}</span>
+    </p>
+  </div>
+</header>
 
-  <!-- Compact sticky editorial browsing toolbar -->
+<div class="space-y-3 md:space-y-4">
+
+  <!-- Single sticky Search & Filters bar (mobile and desktop) -->
   <section
-    aria-label="Shelf filters"
-    class="shelf-toolbar sticky -mx-5 border-b px-5 pt-2 pb-1 sm:-mx-8 sm:px-8"
+    aria-label="Shelf search"
+    class="shelf-toolbar sticky -mx-5 border-b px-5 pb-2 sm:-mx-8 sm:px-8"
   >
     <div class="space-y-1.5">
       {#if genreError}
@@ -596,10 +615,9 @@
         </div>
       {/if}
 
-      <!-- Row 1: Inline labeled search, Ownership axis + Wishlist shortcut (inline on lg+), and Filters disclosure -->
-      <div class="flex flex-wrap items-center gap-2 sm:gap-2.5 lg:flex-nowrap">
-        <form onsubmit={submitSearch} class="order-1 flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
-          <label for="shelf-search" class="field-label shrink-0">
+      <div class="flex items-center gap-2 sm:gap-2.5">
+        <form onsubmit={submitSearch} class="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
+          <label for="shelf-search" class="field-label sr-only shrink-0 sm:not-sr-only">
             Search
           </label>
           <div class="relative flex min-w-0 flex-1 items-center">
@@ -612,15 +630,15 @@
               type="search"
               bind:value={searchDraft}
               oninput={onSearchInput}
-              placeholder="Title, author, series, ISBN…"
-              class="input-field search-input w-full pl-9 text-sm {searchDraft ? 'pr-11' : 'pr-3 sm:pr-9'}"
+              placeholder="Search books…"
+              class="input-field search-input w-full pl-9 {searchDraft ? 'pr-11' : 'pr-3 sm:pr-9'}"
             />
             {#if searchDraft}
               <button
                 type="button"
                 onclick={clearSearch}
                 aria-label="Clear search"
-                class="touch-target absolute right-0 flex h-full w-9 items-center justify-center rounded-r-[10px]"
+                class="absolute right-0 flex h-full min-w-11 items-center justify-center rounded-r-[10px]"
                 style="color: var(--ink-muted);"
               >
                 <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -630,357 +648,393 @@
             {:else}
               <kbd
                 aria-hidden="true"
-                class="font-mono-meta pointer-events-none absolute right-2.5 hidden rounded border px-1.5 py-0.5 text-[10px] leading-none sm:inline-flex"
+                class="font-mono-meta pointer-events-none absolute right-2.5 hidden rounded border px-1.5 py-0.5 text-xs leading-none sm:inline-flex"
                 style="border-color: var(--border); background-color: var(--bg); color: var(--ink-faint);"
               >/</kbd>
             {/if}
           </div>
         </form>
 
-        <!-- Ownership axis + Wishlist shortcut (row 2 on compact widths, inline on desktop) -->
-        <div class="order-3 flex w-full flex-wrap items-center gap-2 lg:order-2 lg:w-auto lg:flex-nowrap lg:shrink-0">
-          <span id="shelf-ownership-label" class="sr-only">Ownership</span>
-          <div
-            role="group"
-            aria-labelledby="shelf-ownership-label"
-            class="segmented flex flex-1 lg:flex-none"
-          >
-            {#each ownershipOptions as opt (opt.value)}
-              <button
-                type="button"
-                onclick={() => updateFilters({ ownership: opt.value }, 'push')}
-                aria-pressed={ownership === opt.value}
-                class="segment-btn flex-1 px-2.5 lg:flex-none"
-              >
-                {opt.label}
-              </button>
-            {/each}
-          </div>
+        <button
+          bind:this={filtersTriggerEl}
+          type="button"
+          onclick={toggleFilters}
+          aria-expanded={filtersOpen}
+          aria-controls="shelf-filters-panel"
+          aria-haspopup="dialog"
+          class="btn-secondary shrink-0 px-3 sm:px-3.5"
+        >
+          <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10.5 6h9.75M10.5 6a1.5 1.5 0 1 1-3 0m3 0a1.5 1.5 0 1 0-3 0M3.75 6H7.5m3 12h9.75m-9.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-3.75 0H7.5m9-6h3.75m-3.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-9.75 0h9.75" />
+          </svg>
+          <span>Filters</span>
+          {#if filterState.panelActiveCount > 0}
+            <span
+              class="font-mono-meta rounded-full px-1.5 py-0.5 text-xs font-semibold leading-none tabular-nums"
+              style="background-color: var(--pine-soft); color: var(--pine-ink);"
+            >
+              {filterState.panelActiveCount}<span class="sr-only"> active</span>
+            </span>
+          {/if}
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Compact mobile count + single-row horizontally scrollable Applied Filters strip -->
+  <div class="space-y-2 md:space-y-0 {!filterState.hasChips ? 'md:hidden' : ''}">
+    <p class="text-xs tabular-nums md:hidden" style="color: var(--ink-muted);" aria-live="polite">
+      <span class={loading || loadError ? '' : 'font-mono-meta'}>{countLabel}</span>
+    </p>
+    {#if filterState.hasChips}
+      <div class="filter-chip-strip -mx-5 px-5 sm:-mx-8 sm:px-8" role="group" aria-label="Active filters">
+        {#each filterState.chips as chip (chip.key)}
           <button
             type="button"
-            onclick={toggleWishlist}
-            aria-pressed={isWishlist}
-            title="TBR books without a household copy"
-            class="shelf-wishlist-btn"
+            onclick={() => dismissChip(chip)}
+            class="filter-chip"
+            aria-label={chip.ariaLabel}
           >
-            Wishlist
+            <span>
+              {chip.label}: <span class={chip.serif ? 'font-serif-editorial' : ''}>{chip.value}</span>{#if chip.unavailable} <span style="color: var(--ink-muted);">(unavailable)</span>{/if}
+            </span>
+            <svg class="h-3.5 w-3.5 shrink-0" style="color: var(--ink-muted);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M6 6l12 12" /></svg>
+          </button>
+        {/each}
+        {#if filterState.showClearAll}
+          <button
+            type="button"
+            onclick={clearAllFilters}
+            class="btn-quiet shrink-0 whitespace-nowrap px-2 py-1 text-xs"
+          >
+            Clear all
+          </button>
+        {/if}
+      </div>
+    {/if}
+  </div>
+
+  <!-- Unified Filters & sort overlay: bottom sheet on mobile (z-50), anchored popover on desktop -->
+  {#if filtersOpen}
+    <div class="fixed inset-0 z-50 flex items-end md:items-start md:justify-end">
+      <button
+        type="button"
+        aria-label="Close filters"
+        tabindex="-1"
+        onclick={() => closeFilters(true)}
+        class="fixed inset-0 md:bg-transparent"
+        style="background-color: oklch(0.12 0.01 175 / 0.45);"
+      ></button>
+      <div
+        bind:this={filtersPanelEl}
+        id="shelf-filters-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Filters and sort"
+        tabindex="-1"
+        style={filtersDesktopStyle}
+        class="elevated relative z-10 flex max-h-[85dvh] w-full flex-col overflow-hidden rounded-t-2xl focus:outline-none md:fixed md:w-96 md:rounded-xl"
+      >
+        <div class="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-3" style="border-color: var(--border);">
+          <h2 class="subsection-heading">Filters &amp; sort</h2>
+          <button
+            type="button"
+            onclick={() => closeFilters(true)}
+            aria-label="Close filters"
+            class="btn-quiet min-w-11 px-0"
+          >
+            <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 18 18 6M6 6l12 12" />
+            </svg>
           </button>
         </div>
 
-        <div
-          bind:this={filtersContainerEl}
-          onfocusout={onFiltersFocusOut}
-          class="order-2 relative shrink-0 lg:order-3"
-        >
-          <button
-            bind:this={filtersTriggerEl}
-            type="button"
-            onclick={toggleFilters}
-            aria-expanded={filtersOpen}
-            aria-controls="shelf-filters-panel"
-            aria-haspopup="dialog"
-            class="btn-secondary shrink-0 px-2.5 sm:px-3.5"
-          >
-            <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M10.5 6h9.75M10.5 6a1.5 1.5 0 1 1-3 0m3 0a1.5 1.5 0 1 0-3 0M3.75 6H7.5m3 12h9.75m-9.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-3.75 0H7.5m9-6h3.75m-3.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-9.75 0h9.75" />
-            </svg>
-            <span>Filters</span>
-            {#if filterState.secondaryActiveCount > 0}
-              <span
-                class="font-mono-meta rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums"
-                style="background-color: var(--pine-soft); color: var(--pine-ink);"
-              >
-                {filterState.secondaryActiveCount}<span class="sr-only"> active</span>
-              </span>
-            {/if}
-          </button>
-
-          {#if filtersOpen}
+        <div class="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+          <!-- 1. Reading state: wrapping pill grid (all 7 states visible with zero clipping) -->
+          <div>
+            <span id="shelf-reading-label" class="field-label mb-1.5 block">Reading state</span>
             <div
-              bind:this={filtersPanelEl}
-              id="shelf-filters-panel"
-              role="dialog"
-              aria-label="Filters and sort"
-              tabindex="-1"
-              class="elevated absolute right-0 top-[calc(100%+0.5rem)] z-30 max-h-[calc(100dvh-var(--mobile-header-h)-5rem)] w-[min(24rem,calc(100vw-2.5rem))] overflow-y-auto rounded-xl p-4 focus:outline-none"
+              role="group"
+              aria-label="Reading state"
+              class="flex flex-wrap gap-1.5"
             >
-              <div class="mb-3 flex items-center justify-between gap-2 border-b pb-2" style="border-color: var(--border);">
-                <h2 class="subsection-heading">Filters &amp; sort</h2>
-                <div class="flex items-center gap-1">
-                  {#if filterState.secondaryActiveCount > 0}
-                    <button
-                      type="button"
-                      onclick={resetSecondaryFilters}
-                      class="btn-quiet px-2 py-1 text-xs"
-                    >
-                      Reset
-                    </button>
-                  {/if}
+              {#each readingStateOptions as opt, idx (opt.value)}
+                <button
+                  type="button"
+                  data-filters-first={idx === 0 ? '' : undefined}
+                  onclick={() => updateFilters({ reading_state: opt.value }, 'push')}
+                  aria-pressed={readingState === opt.value}
+                  class="filter-pill"
+                >
+                  {opt.label}
+                </button>
+              {/each}
+            </div>
+          </div>
+
+          <!-- 2. Ownership + Wishlist shortcut -->
+          <div>
+            <span id="shelf-ownership-label" class="field-label mb-1.5 block">Ownership</span>
+            <div class="flex flex-wrap items-center gap-2">
+              <div
+                role="group"
+                aria-labelledby="shelf-ownership-label"
+                class="segmented flex flex-1"
+              >
+                {#each ownershipOptions as opt (opt.value)}
                   <button
                     type="button"
-                    onclick={() => closeFilters(true)}
-                    aria-label="Close filters"
-                    class="btn-quiet h-8 w-8 p-0"
+                    onclick={() => updateFilters({ ownership: opt.value }, 'push')}
+                    aria-pressed={ownership === opt.value}
+                    class="segment-btn flex-1 px-2"
                   >
-                    <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M6 18 18 6M6 6l12 12" />
-                    </svg>
+                    {opt.label}
                   </button>
-                </div>
+                {/each}
               </div>
+              <button
+                type="button"
+                onclick={toggleWishlist}
+                aria-pressed={isWishlist}
+                class="shelf-wishlist-btn"
+              >
+                Wishlist
+              </button>
+            </div>
+          </div>
 
-              <div class="space-y-3.5">
-                <!-- Format (scoped to Owned) -->
-                <div>
-                  <div class="mb-1.5 flex items-baseline justify-between gap-2">
-                    <span id="shelf-format-label" class="field-label">Format</span>
-                    <span class="text-[11px]" style="color: var(--ink-muted);">Owned copies</span>
-                  </div>
-                  <div
-                    role="group"
-                    aria-labelledby="shelf-format-label"
-                    class="segmented flex w-full"
+          <!-- 3. Format (scoped to Owned) -->
+          <div>
+            <div class="mb-1.5 flex items-baseline justify-between gap-2">
+              <span id="shelf-format-label" class="field-label">Format</span>
+              <span class="text-xs" style="color: var(--ink-muted);">Owned copies</span>
+            </div>
+            <div
+              role="group"
+              aria-labelledby="shelf-format-label"
+              class="segmented flex w-full"
+            >
+              {#each formatOptions as opt (opt.value)}
+                <button
+                  type="button"
+                  onclick={() => updateFilters({ format: opt.value }, 'push')}
+                  aria-pressed={format === opt.value}
+                  class="segment-btn flex-1"
+                >
+                  {opt.label}
+                </button>
+              {/each}
+            </div>
+            {#if ownership === 'not_owned'}
+              <p class="mt-1 text-xs" style="color: var(--ink-muted);">
+                Choosing Physical or Audio switches Ownership to Owned.
+              </p>
+            {/if}
+          </div>
+
+          <!-- 4. Sort -->
+          {#if readingState !== 'up_next'}
+            <div>
+              <label for="shelf-sort" class="field-label mb-1">
+                Sort
+              </label>
+              <select
+                id="shelf-sort"
+                name="sort"
+                value={sort}
+                onchange={(e) => updateFilters({ sort: e.currentTarget.value as ShelfSort }, 'push')}
+                class="input-field w-full"
+              >
+                <option value="">{defaultSortLabel(q)}</option>
+                {#if q || sort === 'updated'}
+                  <option value="updated">Recently updated</option>
+                {/if}
+                <option value="added">Date added</option>
+                <option value="title">Title (A–Z)</option>
+                <option value="author">Author (A–Z)</option>
+                <option value="rating">Highest rated</option>
+                <option value="finished">Recently finished</option>
+              </select>
+            </div>
+          {:else}
+            <p class="text-xs" style="color: var(--ink-muted);">
+              Queue order applies while viewing Up Next.
+            </p>
+          {/if}
+
+          <!-- Genre -->
+          {#if genres.length > 0 || genre}
+            <div>
+              <label for="shelf-genre" class="field-label mb-1">
+                Genre
+              </label>
+              <select
+                id="shelf-genre"
+                name="genre"
+                value={genre}
+                onchange={(e) => updateFilters({ genre: e.currentTarget.value }, 'push')}
+                class="input-field w-full"
+              >
+                <option value="">All genres</option>
+                {#if genre && !genres.some((g) => g.label === genre)}
+                  <option value={genre}>{genre}</option>
+                {/if}
+                {#each genres as g (g.label)}
+                  <option value={g.label}>{g.label} ({g.count})</option>
+                {/each}
+              </select>
+            </div>
+          {/if}
+
+          <!-- Personal tag (collapsed when empty) -->
+          {#if showTagSelect}
+            <div>
+              <div class="mb-1 flex items-baseline justify-between gap-2">
+                <label for="shelf-tag" class="field-label">
+                  Tag
+                </label>
+                {#if tagView.statusMessage}
+                  <span
+                    id="shelf-tag-status"
+                    class="truncate text-xs"
+                    style={tagView.status === 'error' ? 'color: var(--danger);' : 'color: var(--ink-muted);'}
+                    aria-live="polite"
                   >
-                    {#each formatOptions as opt, idx (opt.value)}
-                      <button
-                        type="button"
-                        data-filters-first={idx === 0 ? '' : undefined}
-                        onclick={() => updateFilters({ format: opt.value }, 'push')}
-                        aria-pressed={format === opt.value}
-                        class="segment-btn flex-1"
-                      >
-                        {opt.label}
-                      </button>
-                    {/each}
-                  </div>
-                  {#if ownership === 'not_owned'}
-                    <p class="mt-1 text-[11px]" style="color: var(--ink-muted);">
-                      Choosing Physical or Audio switches Ownership to Owned.
-                    </p>
-                  {/if}
-                </div>
+                    {tagView.statusMessage}
+                  </span>
+                {/if}
+              </div>
+              <select
+                id="shelf-tag"
+                name="tag"
+                value={tagView.selectValue}
+                aria-describedby={tagView.statusMessage ? 'shelf-tag-status' : undefined}
+                onchange={(e) => {
+                  const nextTag = e.currentTarget.value;
+                  if (nextTag !== tag) {
+                    updateFilters({ tag: nextTag }, 'push');
+                  }
+                }}
+                class="input-field w-full"
+              >
+                <option value={tagView.clearOption.value}>{tagView.clearOption.text}</option>
+                {#if tagView.unavailableOption}
+                  <option value={tagView.unavailableOption.value} disabled>
+                    {tagView.unavailableOption.text}
+                  </option>
+                {/if}
+                {#each tagView.options as opt (opt.value)}
+                  <option value={opt.value}>{opt.text}</option>
+                {/each}
+              </select>
+            </div>
+          {:else}
+            <div class="flex items-baseline justify-between gap-2 border-t pt-3" style="border-color: var(--border);">
+              <span class="field-label">Tags</span>
+              <span class="text-xs" style="color: var(--ink-muted);">No personal tags yet</span>
+            </div>
+          {/if}
 
-                <!-- Genre -->
-                {#if genres.length > 0 || genre}
+          <!-- Personal impressions (collapsed to one line when empty) -->
+          <div class="border-t pt-3" style="border-color: var(--border);">
+            <div class="flex items-baseline justify-between gap-2 {visibleImpressionSelectors.length > 0 || impressionView.status === 'error' ? 'mb-2' : ''}">
+              <span class="field-label">Impressions</span>
+              {#if impressionView.status === 'loading'}
+                <span class="text-xs" style="color: var(--ink-muted);" aria-live="polite">Loading…</span>
+              {:else if impressionView.status === 'error'}
+                <button
+                  type="button"
+                  onclick={() => void fetchImpressionFacets()}
+                  class="btn-quiet px-2 text-xs"
+                  style="color: var(--danger);"
+                >
+                  Retry
+                </button>
+              {:else if visibleImpressionSelectors.length === 0}
+                <span class="text-xs" style="color: var(--ink-muted);">None recorded yet</span>
+              {/if}
+            </div>
+            {#if impressionView.status === 'error'}
+              <p role="alert" class="mb-2 text-xs" style="color: var(--danger);">
+                Could not load impression options: {impressionView.error}
+              </p>
+            {/if}
+            {#if visibleImpressionSelectors.length > 0}
+              <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {#each visibleImpressionSelectors as sel (sel.key)}
                   <div>
-                    <label for="shelf-genre" class="field-label mb-1">
-                      Genre
-                    </label>
+                    <div class="mb-1 flex items-baseline justify-between gap-2">
+                      <label for={sel.selectId} class="field-label">
+                        {sel.label}
+                      </label>
+                      {#if sel.statusMessage}
+                        <span
+                          id="{sel.selectId}-status"
+                          class="truncate text-xs"
+                          style={sel.status === 'error' ? 'color: var(--danger);' : 'color: var(--ink-muted);'}
+                          aria-live="polite"
+                        >
+                          {sel.statusMessage}
+                        </span>
+                      {/if}
+                    </div>
                     <select
-                      id="shelf-genre"
-                      name="genre"
-                      value={genre}
-                      onchange={(e) => updateFilters({ genre: e.currentTarget.value }, 'push')}
+                      id={sel.selectId}
+                      name={sel.key}
+                      value={sel.selectValue}
+                      aria-describedby={sel.statusMessage ? `${sel.selectId}-status` : undefined}
+                      onchange={(e) => {
+                        const nextValue = e.currentTarget.value;
+                        if (nextValue !== sel.activeValue) {
+                          updateFilters({ [sel.key]: nextValue } as Partial<ShelfFilters>, 'push');
+                        }
+                      }}
                       class="input-field w-full"
                     >
-                      <option value="">All genres</option>
-                      {#if genre && !genres.some((g) => g.label === genre)}
-                        <option value={genre}>{genre}</option>
+                      <option value={sel.clearOption.value}>{sel.clearOption.text}</option>
+                      {#if sel.unavailableOption}
+                        <option value={sel.unavailableOption.value} disabled>
+                          {sel.unavailableOption.text}
+                        </option>
                       {/if}
-                      {#each genres as g (g.label)}
-                        <option value={g.label}>{g.label} ({g.count})</option>
+                      {#each sel.options as opt (opt.value)}
+                        <option value={opt.value}>{opt.text}</option>
                       {/each}
                     </select>
                   </div>
-                {/if}
-
-                <!-- Personal tag -->
-                <div>
-                  <div class="mb-1 flex items-baseline justify-between gap-2">
-                    <label for="shelf-tag" class="field-label">
-                      Tag
-                    </label>
-                    {#if tagView.statusMessage}
-                      <span
-                        id="shelf-tag-status"
-                        class="truncate text-[11px]"
-                        style={tagView.status === 'error' ? 'color: var(--danger);' : 'color: var(--ink-muted);'}
-                        aria-live="polite"
-                      >
-                        {tagView.statusMessage}
-                      </span>
-                    {/if}
-                  </div>
-                  <select
-                    id="shelf-tag"
-                    name="tag"
-                    value={tagView.selectValue}
-                    aria-describedby={tagView.statusMessage ? 'shelf-tag-status' : undefined}
-                    onchange={(e) => {
-                      const nextTag = e.currentTarget.value;
-                      if (nextTag !== tag) {
-                        updateFilters({ tag: nextTag }, 'push');
-                      }
-                    }}
-                    class="input-field w-full"
-                  >
-                    <option value={tagView.clearOption.value}>{tagView.clearOption.text}</option>
-                    {#if tagView.unavailableOption}
-                      <option value={tagView.unavailableOption.value} disabled>
-                        {tagView.unavailableOption.text}
-                      </option>
-                    {/if}
-                    {#each tagView.options as opt (opt.value)}
-                      <option value={opt.value}>{opt.text}</option>
-                    {/each}
-                  </select>
-                </div>
-
-                <!-- Personal impressions -->
-                <div class="border-t pt-3" style="border-color: var(--border);">
-                  <div class="mb-2 flex items-baseline justify-between gap-2">
-                    <span class="field-label">Impressions</span>
-                    {#if impressionView.status === 'loading'}
-                      <span class="text-[11px]" style="color: var(--ink-muted);" aria-live="polite">Loading…</span>
-                    {:else if impressionView.status === 'error'}
-                      <button
-                        type="button"
-                        onclick={() => void fetchImpressionFacets()}
-                        class="btn-quiet px-1.5 py-0.5 text-[11px]"
-                        style="color: var(--danger);"
-                      >
-                        Retry
-                      </button>
-                    {:else if impressionView.status === 'empty'}
-                      <span class="text-[11px]" style="color: var(--ink-muted);">None recorded yet</span>
-                    {/if}
-                  </div>
-                  {#if impressionView.status === 'error'}
-                    <p role="alert" class="mb-2 text-[11px]" style="color: var(--danger);">
-                      Could not load impression options: {impressionView.error}
-                    </p>
-                  {/if}
-                  <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    {#each impressionView.selectors as sel (sel.key)}
-                      <div>
-                        <div class="mb-1 flex items-baseline justify-between gap-2">
-                          <label for={sel.selectId} class="field-label">
-                            {sel.label}
-                          </label>
-                          {#if sel.statusMessage}
-                            <span
-                              id="{sel.selectId}-status"
-                              class="truncate text-[11px]"
-                              style={sel.status === 'error' ? 'color: var(--danger);' : 'color: var(--ink-muted);'}
-                              aria-live="polite"
-                            >
-                              {sel.statusMessage}
-                            </span>
-                          {/if}
-                        </div>
-                        <select
-                          id={sel.selectId}
-                          name={sel.key}
-                          value={sel.selectValue}
-                          aria-describedby={sel.statusMessage ? `${sel.selectId}-status` : undefined}
-                          onchange={(e) => {
-                            const nextValue = e.currentTarget.value;
-                            if (nextValue !== sel.activeValue) {
-                              updateFilters({ [sel.key]: nextValue } as Partial<ShelfFilters>, 'push');
-                            }
-                          }}
-                          class="input-field w-full"
-                        >
-                          <option value={sel.clearOption.value}>{sel.clearOption.text}</option>
-                          {#if sel.unavailableOption}
-                            <option value={sel.unavailableOption.value} disabled>
-                              {sel.unavailableOption.text}
-                            </option>
-                          {/if}
-                          {#each sel.options as opt (opt.value)}
-                            <option value={opt.value}>{opt.text}</option>
-                          {/each}
-                        </select>
-                      </div>
-                    {/each}
-                  </div>
-                </div>
-
-                <!-- Sort -->
-                {#if readingState !== 'up_next'}
-                  <div>
-                    <label for="shelf-sort" class="field-label mb-1">
-                      Sort
-                    </label>
-                    <select
-                      id="shelf-sort"
-                      name="sort"
-                      value={sort}
-                      onchange={(e) => updateFilters({ sort: e.currentTarget.value as ShelfSort }, 'push')}
-                      class="input-field w-full"
-                    >
-                      <option value="">{defaultSortLabel(q)}</option>
-                      {#if q || sort === 'updated'}
-                        <option value="updated">Recently updated</option>
-                      {/if}
-                      <option value="added">Date added</option>
-                      <option value="title">Title (A–Z)</option>
-                      <option value="author">Author (A–Z)</option>
-                      <option value="rating">Highest rated</option>
-                      <option value="finished">Recently finished</option>
-                    </select>
-                  </div>
-                {:else}
-                  <p class="text-xs" style="color: var(--ink-muted);">
-                    Queue order applies while viewing Up Next.
-                  </p>
-                {/if}
+                {/each}
               </div>
-            </div>
-          {/if}
+            {/if}
+          </div>
         </div>
-      </div>
 
-      <!-- Row 2: Single non-wrapping horizontally scrollable hairline reading-state strip -->
-      <div class="shelf-status-wrap">
+        <!-- Sticky bottom action footer (Baymard thumb-zone apply/count) -->
         <div
-          role="group"
-          aria-label="Reading state"
-          class="shelf-status-strip"
-          {@attach statusFades}
+          class="flex shrink-0 items-center justify-between gap-3 border-t px-4 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] md:pb-3"
+          style="border-color: var(--border); background-color: var(--surface);"
         >
-          {#each readingStateOptions as opt (opt.value)}
+          {#if filterState.panelActiveCount > 0}
             <button
               type="button"
-              onclick={() => updateFilters({ reading_state: opt.value }, 'push')}
-              aria-pressed={readingState === opt.value}
-              class="shelf-status-tab"
+              onclick={resetPanelFilters}
+              class="btn-quiet px-3 text-sm"
             >
-              {opt.label}
+              Reset
             </button>
-          {/each}
+          {:else}
+            <span></span>
+          {/if}
+          <button
+            type="button"
+            onclick={() => closeFilters(true)}
+            class="btn-primary px-5"
+          >
+            {loading ? 'Done' : `Show ${total} ${total === 1 ? 'book' : 'books'}`}
+          </button>
         </div>
       </div>
-
-      <!-- Row 3: Consistent quiet dismissible active filter chips -->
-      {#if filterState.hasChips}
-        <div class="flex flex-wrap items-center gap-1.5 pb-1.5" aria-label="Active filters">
-          {#each filterState.chips as chip (chip.key)}
-            <button
-              type="button"
-              onclick={() => dismissChip(chip)}
-              class="filter-chip"
-              aria-label={chip.ariaLabel}
-            >
-              <span>
-                {chip.label}: <span class={chip.serif ? 'font-serif-editorial' : ''}>{chip.value}</span>{#if chip.unavailable} <span style="color: var(--ink-muted);">(unavailable)</span>{/if}
-              </span>
-              <svg class="h-3.5 w-3.5 shrink-0" style="color: var(--ink-muted);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M6 6l12 12" /></svg>
-            </button>
-          {/each}
-          {#if filterState.showClearAll}
-            <button
-              type="button"
-              onclick={clearAllFilters}
-              class="btn-quiet px-2 py-1 text-xs"
-            >
-              Clear all
-            </button>
-          {/if}
-        </div>
-      {/if}
     </div>
-  </section>
+  {/if}
 
   {#if queueFiltered}
     <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-3 text-xs" style="border-color: var(--border); color: var(--ink-muted);">
@@ -1074,21 +1128,21 @@
               </div>
               <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
                 {#if work.up_next_position}
-                  <span class="font-mono-meta rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums" style="background-color: var(--brass-soft); color: var(--brass-ink);">
+                  <span class="font-mono-meta rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums" style="background-color: var(--brass-soft); color: var(--brass-ink);">
                     {formatUpNextBadge(work.up_next_position)}
                   </span>
                 {/if}
                 {#if work.owned}
-                  <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold" style="background-color: var(--pine-soft); color: var(--pine-ink);">Owned</span>
+                  <span class="rounded-full px-2 py-0.5 text-xs font-semibold" style="background-color: var(--pine-soft); color: var(--pine-ink);">Owned</span>
                 {/if}
                 {#if work.user_status !== 'none'}
-                  <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold" style={statusStyle(work.user_status)}>
+                  <span class="rounded-full px-2 py-0.5 text-xs font-semibold" style={statusStyle(work.user_status)}>
                     {statusLabel(work.user_status)}
                   </span>
                 {/if}
                 {#if work.user_rating}
                   <span
-                    class="font-mono-meta inline-flex items-center gap-0.5 text-[11px] font-semibold tabular-nums"
+                    class="font-mono-meta inline-flex items-center gap-0.5 text-xs font-semibold tabular-nums"
                     style="color: var(--brass-ink);"
                     aria-label={`Rated ${formatRating(work.user_rating)} out of 5`}
                   >
@@ -1101,18 +1155,30 @@
               </div>
             </div>
           </button>
-          <AudiobookIndicator
-            title={work.title}
-            ownedFormats={work.owned_formats}
-            audiobookshelfUrl={work.audiobookshelf_url}
-          />
+          <AudiobookIndicator ownedFormats={work.owned_formats} />
         </article>
       {/each}
     </div>
 
-    <!-- Pagination controls -->
+    <!-- Pagination: auto-loads on scroll via IntersectionObserver with fallback button and retry -->
+    {#if loadingMore}
+      <div class="grid grid-cols-2 gap-x-5 gap-y-8 pt-8 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6" aria-busy="true">
+        <span class="sr-only" role="status">Loading more books…</span>
+        {#each Array(4) as _}
+          <div class="space-y-2.5">
+            <Skeleton class="aspect-[2/3] w-full" />
+            <Skeleton class="h-3.5 w-4/5" />
+            <Skeleton class="h-3 w-3/5" />
+          </div>
+        {/each}
+      </div>
+    {/if}
     {#if canLoadMore || loadMoreError}
-      <div class="flex flex-col items-center gap-3 border-t pt-6" style="border-color: var(--border);">
+      <div
+        class="flex flex-col items-center gap-3 border-t pt-6"
+        style="border-color: var(--border);"
+        {@attach loadMoreSentinel}
+      >
         {#if loadMoreError}
           <div role="alert" class="alert alert-error justify-center">
             <span>Could not load more books: {loadMoreError}</span>

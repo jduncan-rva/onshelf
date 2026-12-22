@@ -65,6 +65,38 @@ components:
         id: { type: string }
         name: { type: string }
         role: { type: string }
+    AuthorListItem:
+      type: object
+      required: [id, name, total_works, owned_works, read_works, has_photo]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        total_works: { type: integer }
+        owned_works: { type: integer }
+        read_works: { type: integer }
+        has_photo: { type: boolean }
+        photo_url: { type: string }
+        short_description: { type: string }
+    AuthorDetail:
+      allOf:
+        - $ref: "#/components/schemas/AuthorListItem"
+        - type: object
+          required: [enrichment_status, owned_copies, works, series]
+          properties:
+            bio: { type: string }
+            birth_date: { type: string }
+            death_date: { type: string }
+            wikipedia_url: { type: string }
+            website_url: { type: string }
+            enrichment_status: { type: string, enum: [pending, complete, failed] }
+            average_rating: { type: number }
+            owned_copies: { type: integer }
+            works:
+              type: array
+              items: { $ref: "#/components/schemas/WorkSummary" }
+            series:
+              type: array
+              items: { type: object }
     SeriesRef:
       type: object
       required: [id, name]
@@ -405,12 +437,13 @@ components:
       additionalProperties: false
       description: >-
         Partial update of the caller's personal state; omitted fields keep their
-        current values. Changing `status` alone (including to `read`) never
-        creates read history. `log_completion: true` is the explicit completion
-        action: valid only with `status: read`, it atomically sets Read, evicts
-        Up Next, and inserts one manual finished run dated today (pages from the
-        primary edition when known; no format or listening duration inferred)
-        only when the caller has no finished run, dated or undated, for the work.
+        current values. Changing `status` alone (including to `read` or `dnf`)
+        never creates read history. `log_completion: true` is the explicit
+        outcome action: valid only with `status: read` or `status: dnf`, it
+        atomically sets the status, evicts Up Next, and inserts one manual
+        `finished` (pages from the primary edition when known) or `dnf` run
+        dated today (no format or listening duration inferred) only when the
+        caller has no matching run, dated or undated, for the work.
       properties:
         status: { type: string, enum: [none, tbr, reading, read, dnf] }
         rating: { type: number, minimum: 0.25, maximum: 5, multipleOf: 0.25 }
@@ -421,7 +454,7 @@ components:
           $ref: '#/components/schemas/Impression'
           description: A supplied impression object replaces the entire impression and sets the lock. Omission preserves current impression; legacy overflow is read-only.
         date_added: { type: string, description: Date YYYY-MM-DD. }
-        log_completion: { type: boolean, default: false, description: "Only with `status: read`; otherwise 400. Omitted or false keeps snapshot-only behavior." }
+        log_completion: { type: boolean, default: false, description: "Only with `status: read` or `status: dnf`; otherwise 400. Omitted or false keeps snapshot-only behavior." }
     ReadRunInput:
       type: object
       additionalProperties: false
@@ -1286,7 +1319,7 @@ paths:
   /works/{id}/user-state:
     put:
       summary: Update caller reading status, quarter-star rating, reflection, impression, tags
-      description: Snapshot update of the caller's state. Pass `log_completion` with `status` `read` to also record today's finished run when the caller has none; omitted or false never creates history. Changing `reflection` to a non-empty value while the impression is unlocked queues a background impression extraction (the save never waits on the LLM); while the household LLM is disabled it instead records `impression_extraction` `failed` with error `household LLM extraction is disabled`; supplying `impression` locks it and cancels any queued extraction.
+      description: Snapshot update of the caller's state. Pass `log_completion` with `status` `read` or `dnf` to also record today's `finished` or `dnf` run when the caller has none; omitted or false never creates history. Changing `reflection` to a non-empty value while the impression is unlocked queues a background impression extraction (the save never waits on the LLM); while the household LLM is disabled it instead records `impression_extraction` `failed` with error `household LLM extraction is disabled`; supplying `impression` locks it and cancels any queued extraction.
       requestBody:
         required: true
         content:
@@ -1367,7 +1400,71 @@ paths:
     get:
       summary: List authors and counts for caller-visible works
       responses:
-        "200": { description: Author list }
+        "200":
+          description: Author list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authors]
+                properties:
+                  authors:
+                    type: array
+                    items: { $ref: "#/components/schemas/AuthorListItem" }
+  /authors/{id}:
+    get:
+      summary: Get enriched author profile, caller-visible works, and series
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Author detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthorDetail" }
+        "404":
+          description: Author not found or no visible works for caller
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+  /authors/{id}/enrich:
+    post:
+      summary: Queue background bio and headshot refresh for an author
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "202":
+          description: Queued for background enrichment
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [pending] }
+        "404":
+          description: Author not found or no visible works for caller
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+  /authors/{id}/photo:
+    get:
+      summary: Serve cached author headshot image
+      security: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Image bytes (JPEG, PNG, or WebP) }
+        "404": { description: Photo not available }
   /impression-facets:
     get:
       summary: Caller impression filter options and counts

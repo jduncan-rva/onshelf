@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { filterAuthors, sortAuthors, nextAuthorSort } from './authors.mjs';
+import {
+  authorInitials,
+  filterAuthors,
+  formatAuthorBookSummary,
+  formatAuthorLifespan,
+  nextAuthorSort,
+  sortAuthors
+} from './authors.mjs';
 
 const sample = [
   { id: '1', name: 'Ursula K. Le Guin', total_works: 6, owned_works: 4, read_works: 5 },
@@ -100,4 +107,23 @@ test('nextAuthorSort toggles active column and defaults numeric columns to desc'
   assert.deepEqual(nextAuthorSort('total_works', 'asc', 'owned_works'), { key: 'owned_works', dir: 'desc' });
   assert.deepEqual(nextAuthorSort('owned_works', 'desc', 'read_works'), { key: 'read_works', dir: 'desc' });
   assert.deepEqual(nextAuthorSort('read_works', 'desc', 'name'), { key: 'name', dir: 'asc' });
+});
+
+test('authorInitials extracts first and last initials cleanly', () => {
+  assert.equal(authorInitials('Frank Herbert'), 'FH');
+  assert.equal(authorInitials('Ursula K. Le Guin'), 'UG');
+  assert.equal(authorInitials('Plato'), 'P');
+  assert.equal(authorInitials('   '), '?');
+});
+
+test('formatAuthorLifespan handles ranges, living, and empty dates', () => {
+  assert.equal(formatAuthorLifespan('8 October 1920', '11 February 1986'), '1920–1986');
+  assert.equal(formatAuthorLifespan('1966', ''), 'b. 1966');
+  assert.equal(formatAuthorLifespan('', '1850'), 'd. 1850');
+  assert.equal(formatAuthorLifespan('', ''), '');
+});
+
+test('formatAuthorBookSummary pluralizes book count', () => {
+  assert.equal(formatAuthorBookSummary({ total_works: 1, owned_works: 1, read_works: 0 }), '1 book · 1 owned · 0 read');
+  assert.equal(formatAuthorBookSummary({ total_works: 4, owned_works: 2, read_works: 3 }), '4 books · 2 owned · 3 read');
 });

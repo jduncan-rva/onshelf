@@ -1,10 +1,8 @@
 <script lang="ts">
   import Skeleton from './Skeleton.svelte';
-  import BookCover from './BookCover.svelte';
-  import AudiobookIndicator from './AudiobookIndicator.svelte';
+  import SeriesStrip from './SeriesStrip.svelte';
   import { api } from '../lib/api';
-  import { statusLabel } from '../lib/format.mjs';
-  import { buildSeriesStrip, filterSeries, seriesGapPrefill, scrollFadeState } from '../lib/series.mjs';
+  import { filterSeries } from '../lib/series.mjs';
   import type { SeriesDetail } from '../lib/types';
 
   interface Props {
@@ -38,50 +36,68 @@
     void refreshTick;
     void load();
   });
-
-  function fades(node: HTMLElement) {
-    const update = () => {
-      const state = scrollFadeState(node);
-      node.parentElement?.classList.toggle('fade-left', state.left);
-      node.parentElement?.classList.toggle('fade-right', state.right);
-    };
-    const observer = new ResizeObserver(update);
-    observer.observe(node);
-    if (node.firstElementChild) observer.observe(node.firstElementChild);
-    node.addEventListener('scroll', update);
-    update();
-    return () => { observer.disconnect(); node.removeEventListener('scroll', update); };
-  }
 </script>
 
-<div class="space-y-8">
+<div class="space-y-4 md:space-y-6">
   <header class="page-header">
     <div>
-    <h1 class="page-title">Series</h1>
-    <p class="page-subtitle">Reading order with decimal slots and missing-volume gap detection.</p>
+      <h1 class="page-title sr-only md:not-sr-only">Series</h1>
+      <p class="page-subtitle hidden md:mt-1 md:block">Books grouped by series in reading order.</p>
     </div>
   </header>
 
-  <div class="flex flex-wrap items-end gap-4">
-    <label class="field-label">Search series
-      <input type="search" bind:value={q} class="input-field mt-1 block" />
-    </label>
-    <label class="flex min-h-11 items-center gap-2 text-sm" style="color: var(--ink);">
-      <input type="checkbox" bind:checked={missingOnly} class="accent-[var(--pine)]" /> Missing volumes only
-    </label>
-  </div>
+  {#if seriesList.length > 0 || q || missingOnly}
+    <div class="flex items-center gap-2 sm:gap-2.5">
+      <div class="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
+        <label for="series-search" class="field-label sr-only shrink-0 sm:not-sr-only">Search</label>
+        <div class="relative flex min-w-0 flex-1 items-center">
+          <svg class="pointer-events-none absolute left-3 h-4 w-4" style="color: var(--ink-faint);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="m21 21-4.35-4.35m0 0A7.5 7.5 0 1 0 6.05 6.05a7.5 7.5 0 0 0 10.6 10.6Z" />
+          </svg>
+          <input
+            id="series-search"
+            type="search"
+            bind:value={q}
+            placeholder="Search series…"
+            class="input-field search-input w-full pl-9 {q ? 'pr-11' : 'pr-3'}"
+          />
+          {#if q}
+            <button
+              type="button"
+              onclick={() => { q = ''; }}
+              aria-label="Clear series search"
+              class="absolute right-0 flex h-full min-w-11 items-center justify-center rounded-r-[10px]"
+              style="color: var(--ink-muted);"
+            >
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6 18 18 6M6 6l12 12" />
+              </svg>
+            </button>
+          {/if}
+        </div>
+      </div>
+      <button
+        type="button"
+        aria-pressed={missingOnly}
+        onclick={() => { missingOnly = !missingOnly; }}
+        class="shelf-wishlist-btn shrink-0"
+      >
+        Gaps only
+      </button>
+    </div>
+  {/if}
 
   {#if loadError}
     <div role="alert" class="alert alert-error">{loadError} <button type="button" onclick={load} class="btn-quiet">Retry</button></div>
   {:else if loading && seriesList.length === 0}
-    <div class="space-y-6" aria-busy="true">
+    <div class="space-y-5" aria-busy="true">
       <span class="sr-only" role="status">Loading series…</span>
       {#each Array(2) as _}
         <div class="space-y-3">
           <Skeleton class="h-5 w-48" />
-          <div class="flex gap-3">
+          <div class="flex gap-3 overflow-hidden sm:gap-4">
             {#each Array(5) as _}
-              <Skeleton class="aspect-[2/3] w-32 shrink-0" />
+              <Skeleton class="aspect-[2/3] w-[6.5rem] shrink-0 sm:w-32" />
             {/each}
           </div>
         </div>
@@ -93,86 +109,12 @@
       <p class="mt-1 text-sm" style="color: var(--ink-muted);">Assign a series name and number on any book record to track gaps and reading progress.</p>
     </div>
   {:else if filtered.length === 0}
-    <p style="color: var(--ink-muted);">No series match your filters.</p>
+    <p class="py-8 text-center text-sm" style="color: var(--ink-muted);">No series match your filters.</p>
   {:else}
-    <div class="space-y-6">
+    <div class="space-y-5 md:space-y-6">
       {#each filtered as s (s.id)}
-        <section class="border-t pt-5" style="border-color: var(--border);">
-          <div class="mb-4 flex flex-wrap items-baseline justify-between gap-2">
-            <div>
-              <h2 class="section-heading">{s.name}</h2>
-              <p class="font-mono-meta mt-0.5 text-xs" style="color: var(--ink-muted);">
-                {s.owned_books}/{s.total_books} owned · {s.read_books}/{s.total_books} read
-                {#if s.missing_positions.length > 0}
-                  · <span style="color: var(--brass-ink);">Missing #{s.missing_positions.join(', #')}</span>
-                {/if}
-              </p>
-            </div>
-          </div>
-
-          <div class="strip-wrapper relative">
-          <div class="overflow-x-auto pb-2" {@attach fades}>
-            <div class="flex w-max gap-4">
-            {#each buildSeriesStrip(s) as slot}
-              {#if slot.kind === 'gap'}
-                <button type="button" onclick={() => onAddMissing(seriesGapPrefill(s, slot.pos))} aria-label={`Add missing #${slot.pos} of ${s.name}`} class="flex w-32 shrink-0 flex-col rounded-md text-left">
-                  <div
-                    class="flex aspect-[2/3] w-full flex-col items-center justify-center rounded-[6px] border-2 border-dashed text-center"
-                    style="border-color: color-mix(in oklch, var(--brass) 55%, transparent); background-color: var(--brass-soft); color: var(--brass-ink);"
-                  >
-                    <span class="font-mono-meta text-lg font-semibold">#{slot.pos}</span>
-                    <span class="mt-1 text-[10px] font-semibold uppercase tracking-wide">Missing</span>
-                  </div>
-                </button>
-              {:else}
-                <div class="relative w-32 shrink-0">
-                  <button
-                    type="button"
-                    onclick={() => onSelectWork(slot.entry.work.id)}
-                    class="flex w-full flex-col rounded-[6px] text-left"
-                  >
-                    <BookCover
-                      title={slot.entry.work.title}
-                      author={slot.entry.work.authors[0]?.name ?? ''}
-                      coverUrl={slot.entry.work.cover_url}
-                    />
-                    <span class="font-mono-meta mt-2 text-xs" style="color: var(--ink-muted);">#{slot.label}{slot.entry.work.owned ? ' · OWN' : ''}</span>
-                    <span class="font-serif-editorial mt-2 text-xs font-semibold line-clamp-2" style="color: var(--ink);">
-                      {slot.entry.work.title}
-                    </span>
-                    <span class="text-[10px]" style="color: var(--ink-muted);">
-                      {statusLabel(slot.entry.work.user_status)}
-                    </span>
-                  </button>
-                  <AudiobookIndicator
-                    title={slot.entry.work.title}
-                    ownedFormats={slot.entry.work.owned_formats}
-                    audiobookshelfUrl={slot.entry.work.audiobookshelf_url}
-                  />
-                </div>
-              {/if}
-            {/each}
-            </div>
-          </div>
-          </div>
-        </section>
+        <SeriesStrip series={s} {onSelectWork} {onAddMissing} />
       {/each}
     </div>
   {/if}
 </div>
-
-<style>
-  .strip-wrapper::before, .strip-wrapper::after {
-    content: '';
-    position: absolute;
-    top: 0;
-    height: 192px;
-    width: 24px;
-    pointer-events: none;
-    z-index: 1;
-    opacity: 0;
-  }
-  .strip-wrapper::before { left: 0; background: linear-gradient(to right, var(--bg), transparent); }
-  .strip-wrapper::after { right: 0; background: linear-gradient(to left, var(--bg), transparent); }
-  .strip-wrapper:global(.fade-left)::before, .strip-wrapper:global(.fade-right)::after { opacity: 1; }
-</style>

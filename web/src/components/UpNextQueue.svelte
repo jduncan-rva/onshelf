@@ -137,7 +137,8 @@
     <div role="alert" class="alert alert-error">{error}</div>
   {/if}
   <p class="text-xs" style="color: var(--ink-muted);">
-    Drag the handle, or focus it and press <kbd class="font-mono-meta">↑</kbd> / <kbd class="font-mono-meta">↓</kbd>, to reorder.
+    <span class="sm:hidden">Use the arrows below each book to reorder.</span>
+    <span class="hidden sm:inline">Drag the handle, or focus it and press <kbd class="font-mono-meta">↑</kbd> / <kbd class="font-mono-meta">↓</kbd>, to reorder.</span>
   </p>
   <div class="sr-only" aria-live="polite" role="status">{announcement}</div>
 
@@ -145,59 +146,56 @@
     {#each items as work, i (work.id)}
       <li
         bind:this={rowEls[work.id]}
-        class="flex items-center gap-3 py-2.5 px-1 transition-colors"
+        class="flex flex-col gap-2.5 px-1 py-3 transition-colors sm:flex-row sm:items-center sm:gap-3"
         style={`border-color: var(--border); ${dragId === work.id ? 'background-color: var(--panel-hover); outline: 2px solid var(--pine); outline-offset: -2px; border-radius: 0.5rem;' : ''}`}
       >
-        <span class="font-mono-meta w-8 shrink-0 text-right text-xs font-semibold tabular-nums" style="color: var(--brass-ink);">#{i + 1}</span>
-        <button
-          type="button"
-          class="flex min-h-[44px] min-w-[44px] shrink-0 cursor-grab items-center justify-center rounded-lg"
-          style="touch-action: none; color: var(--ink-muted); background-color: var(--panel);"
-          aria-label={`Reorder ${work.title}, position ${i + 1} of ${items.length}. Use arrow up and arrow down.`}
-          onpointerdown={(e) => onPointerDown(e, work.id)}
-          onpointermove={onPointerMove}
-          onpointerup={(e) => endDrag(e, false)}
-          onpointercancel={(e) => endDrag(e, true)}
-          onkeydown={(e) => onHandleKey(e, work.id)}
-        >
-          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.75 9h16.5m-16.5 6.75h16.5" /></svg>
-        </button>
-        <div class="relative w-10 shrink-0">
-          <BookCover title={work.title} author={work.authors[0]?.name ?? ''} coverUrl={work.cover_url} size="sm" />
-          <AudiobookIndicator
-            title={work.title}
-            ownedFormats={work.owned_formats}
-            audiobookshelfUrl={work.audiobookshelf_url}
-            size="sm"
-          />
-        </div>
-        <button
-          type="button"
-          class="min-h-[44px] min-w-0 flex-1 text-left"
-          onclick={() => onSelectWork(work.id)}
-          aria-label={`Open details for ${work.title}`}
-        >
-          <div class="font-serif-editorial truncate text-sm font-semibold" style="color: var(--ink);">{work.title}</div>
-          <div class="font-serif-editorial truncate text-xs" style="color: var(--ink-muted);">{work.authors.map((a) => a.name).join(', ') || 'Unknown author'}</div>
-          <div class="mt-0.5 flex flex-wrap items-center gap-1.5">
-            {#if work.owned}
-              <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold" style="background-color: var(--pine-soft); color: var(--pine-ink);">Owned</span>
-            {/if}
-            {#if work.user_status !== 'none'}
-              <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold" style={statusStyle(work.user_status)}>{statusLabel(work.user_status)}</span>
-            {/if}
-            {#if work.user_rating}
-              <span class="font-mono-meta inline-flex items-center gap-0.5 text-[11px] font-semibold tabular-nums" style="color: var(--brass-ink);" aria-label={`Rated ${formatRating(work.user_rating)} out of 5`}>
-                <svg class="h-3 w-3 shrink-0" style="color: var(--brass);" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M11.48 3.499a.562.562 0 0 1 1.04 0l2.125 5.111a.563.563 0 0 0 .475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 0 0-.182.557l1.285 5.385a.562.562 0 0 1-.84.61l-4.725-2.885a.562.562 0 0 0-.586 0L6.982 20.54a.562.562 0 0 1-.84-.61l1.285-5.386a.562.562 0 0 0-.182-.557l-4.204-3.602a.562.562 0 0 1 .321-.988l5.518-.442a.563.563 0 0 0 .475-.345L11.48 3.5Z" /></svg>
-                {formatRating(work.user_rating)}
-              </span>
-            {/if}
-          </div>
-        </button>
-        <div class="flex shrink-0 items-center gap-1">
+        <div class="flex min-w-0 flex-1 items-center gap-3">
+          <span class="font-mono-meta w-7 shrink-0 text-right text-xs font-semibold tabular-nums" style="color: var(--brass-ink);">#{i + 1}</span>
           <button
             type="button"
-            class="btn-secondary flex min-h-[44px] min-w-[44px] items-center justify-center disabled:opacity-40"
+            class="hidden min-h-[44px] min-w-[44px] shrink-0 cursor-grab items-center justify-center rounded-lg sm:flex"
+            style="touch-action: none; color: var(--ink-muted); background-color: var(--panel);"
+            aria-label={`Reorder ${work.title}, position ${i + 1} of ${items.length}. Use arrow up and arrow down.`}
+            onpointerdown={(e) => onPointerDown(e, work.id)}
+            onpointermove={onPointerMove}
+            onpointerup={(e) => endDrag(e, false)}
+            onpointercancel={(e) => endDrag(e, true)}
+            onkeydown={(e) => onHandleKey(e, work.id)}
+          >
+            <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.75 9h16.5m-16.5 6.75h16.5" /></svg>
+          </button>
+          <div class="relative w-11 shrink-0">
+            <BookCover title={work.title} author={work.authors[0]?.name ?? ''} coverUrl={work.cover_url} size="sm" />
+            <AudiobookIndicator ownedFormats={work.owned_formats} size="sm" />
+          </div>
+          <button
+            type="button"
+            class="min-h-[44px] min-w-0 flex-1 text-left"
+            onclick={() => onSelectWork(work.id)}
+            aria-label={`Open details for ${work.title}`}
+          >
+            <div class="font-serif-editorial truncate text-sm font-semibold" style="color: var(--ink);">{work.title}</div>
+            <div class="font-serif-editorial truncate text-xs" style="color: var(--ink-muted);">{work.authors.map((a) => a.name).join(', ') || 'Unknown author'}</div>
+            <div class="mt-1 flex flex-wrap items-center gap-1.5">
+              {#if work.owned}
+                <span class="rounded-full px-2 py-0.5 text-xs font-semibold" style="background-color: var(--pine-soft); color: var(--pine-ink);">Owned</span>
+              {/if}
+              {#if work.user_status !== 'none'}
+                <span class="rounded-full px-2 py-0.5 text-xs font-semibold" style={statusStyle(work.user_status)}>{statusLabel(work.user_status)}</span>
+              {/if}
+              {#if work.user_rating}
+                <span class="font-mono-meta inline-flex items-center gap-0.5 text-xs font-semibold tabular-nums" style="color: var(--brass-ink);" aria-label={`Rated ${formatRating(work.user_rating)} out of 5`}>
+                  <svg class="h-3 w-3 shrink-0" style="color: var(--brass);" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M11.48 3.499a.562.562 0 0 1 1.04 0l2.125 5.111a.563.563 0 0 0 .475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 0 0-.182.557l1.285 5.385a.562.562 0 0 1-.84.61l-4.725-2.885a.562.562 0 0 0-.586 0L6.982 20.54a.562.562 0 0 1-.84-.61l1.285-5.386a.562.562 0 0 0-.182-.557l-4.204-3.602a.562.562 0 0 1 .321-.988l5.518-.442a.563.563 0 0 0 .475-.345L11.48 3.5Z" /></svg>
+                  {formatRating(work.user_rating)}
+                </span>
+              {/if}
+            </div>
+          </button>
+        </div>
+        <div class="flex shrink-0 items-center justify-end gap-2 pl-10 sm:pl-0">
+          <button
+            type="button"
+            class="btn-secondary flex min-h-[44px] min-w-[44px] items-center justify-center px-0 disabled:opacity-40"
             disabled={i === 0 || saving}
             onclick={() => moveBy(work.id, -1)}
             aria-label={`Move ${work.title} up`}
@@ -207,7 +205,7 @@
           </button>
           <button
             type="button"
-            class="btn-secondary flex min-h-[44px] min-w-[44px] items-center justify-center disabled:opacity-40"
+            class="btn-secondary flex min-h-[44px] min-w-[44px] items-center justify-center px-0 disabled:opacity-40"
             disabled={i === items.length - 1 || saving}
             onclick={() => moveBy(work.id, 1)}
             aria-label={`Move ${work.title} down`}
@@ -217,7 +215,7 @@
           </button>
           <button
             type="button"
-            class="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg px-2 text-xs font-medium disabled:opacity-40"
+            class="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg px-2.5 text-xs font-medium disabled:opacity-40"
             style="color: var(--danger);"
             disabled={saving}
             onclick={() => remove(work)}

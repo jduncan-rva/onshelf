@@ -115,25 +115,26 @@
 </script>
 
 {#if open}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) close(); }}>
+  <div class="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-0 backdrop-blur-[2px] sm:items-center sm:p-4" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) close(); }}>
     <span class="sr-only" id="add-book-heading">Add a book</span>
     <div bind:this={dialog} onkeydown={keydown} role="dialog" aria-modal="true" aria-labelledby="add-book-heading" tabindex="-1"
-      class="elevated elevated-drawer max-h-[90vh] overflow-y-auto w-full max-w-lg rounded-2xl p-6"
+      class="elevated elevated-drawer flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl"
     >
-      <div class="mb-4 flex items-center justify-between">
+      <div class="flex shrink-0 items-center justify-between gap-2 border-b px-5 py-3 sm:px-6" style="border-color: var(--border);">
         <h2 class="section-heading text-xl">Add a book</h2>
-        <button type="button" onclick={close} class="btn-quiet shrink-0 px-2" aria-label="Close">
+        <button type="button" onclick={close} class="btn-quiet min-w-11 shrink-0 px-0" aria-label="Close">
           <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18L18 6M6 6l12 12" /></svg>
         </button>
       </div>
 
-      {#if error}
-        <div role="alert" class="alert alert-error mb-4">
-          {error}
-        </div>
-      {/if}
+      <form onsubmit={submit} class="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4 sm:px-6">
+        {#if error}
+          <div role="alert" class="alert alert-error">
+            {error}
+          </div>
+        {/if}
 
-      <form onsubmit={submit} class="space-y-4">
         <div>
           <label for="add-isbn" class="field-label">ISBN</label>
           <div class="mt-1.5 flex gap-2">
@@ -155,9 +156,9 @@
                 aria-pressed={selected === c}
               >
                 <div class="w-12 shrink-0"><BookCover title={c.title} author={c.authors?.[0] || ''} coverUrl={c.cover_url || ''} size="sm" /></div>
-                <span>
-                  <span class="font-serif-editorial block" style="color: var(--ink);">{c.title} · {c.authors?.join(', ')}</span>
-                  <span class="font-mono-meta text-xs" style="color: var(--ink-muted);">{[c.first_published_year, c.isbn13 || c.isbn10, c.publisher, c.source].filter(Boolean).join(' · ')}</span>
+                <span class="min-w-0">
+                  <span class="font-serif-editorial block truncate" style="color: var(--ink);">{c.title} · {c.authors?.join(', ')}</span>
+                  <span class="font-mono-meta block truncate text-xs" style="color: var(--ink-muted);">{[c.first_published_year, c.isbn13 || c.isbn10, c.publisher, c.source].filter(Boolean).join(' · ')}</span>
                 </span>
               </button>
             {/each}
@@ -225,8 +226,9 @@
             We own a copy ({format})
           </label>
         </div>
+        </div>
 
-        <div class="flex justify-end gap-2 pt-3">
+        <div class="flex shrink-0 justify-end gap-2 border-t px-5 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:px-6 sm:pb-3" style="border-color: var(--border); background-color: var(--surface);">
           <button type="button" onclick={close} class="btn-secondary">Cancel</button>
           <button type="submit" disabled={busy} class="btn-primary">
             {busy ? 'Saving…' : 'Save book'}

@@ -58,6 +58,17 @@ function findRuleBody(blocks, selectorPattern) {
   return matching.map((b) => b.body).join('\n');
 }
 
+function findNestedRuleIndex(blocks, mediaPrelude, exactPrelude) {
+  const matches = blocks.filter((b) => b.prelude === mediaPrelude && b.body !== null);
+  assert.ok(matches.length > 0, `missing media block ${mediaPrelude}`);
+  for (const media of matches) {
+    const inner = parseBlocks(media.body);
+    const idx = inner.findIndex((b) => b.body !== null && b.prelude === exactPrelude);
+    if (idx !== -1) return idx;
+  }
+  assert.fail(`missing rule ${exactPrelude} inside ${mediaPrelude}`);
+}
+
 function findRuleIndex(blocks, exactPrelude) {
   const idx = blocks.findIndex((b) => b.body !== null && b.prelude === exactPrelude);
   assert.notEqual(idx, -1, `missing rule ${exactPrelude}`);
@@ -98,7 +109,7 @@ test('app.css shared controls use semantic theme tokens present in both themes',
 
   const lightTokens = collectDecls(topBlocks, ':root');
   const darkTokens = collectDecls(topBlocks, ':root[data-theme="dark"]');
-  const sharedOnlyInRoot = new Set(['--font-sans', '--font-serif', '--font-mono', '--mobile-header-h']);
+  const sharedOnlyInRoot = new Set(['--font-sans', '--font-serif', '--font-mono']);
 
   const referenced = new Set([...componentsBlock.body.matchAll(/var\((--[a-z0-9-]+)/g)].map((m) => m[1]));
   for (const token of referenced) {
@@ -109,10 +120,10 @@ test('app.css shared controls use semantic theme tokens present in both themes',
   }
 });
 
-test('shared buttons, fields, segments, and alerts meet sizing, border, and state contract', () => {
+test('shared buttons, fields, segments, and alerts meet phone-first sizing, border, and state contract', () => {
   const sharedBtnBody = findRuleBody(componentBlocks, /^\.btn-primary,[\s\S]*\.btn-destructive$/);
-  assert.ok(hasPositivePadding(sharedBtnBody), 'shared buttons must have nonzero desktop padding');
-  assert.match(sharedBtnBody, /min-height\s*:\s*2\.25rem/);
+  assert.ok(hasPositivePadding(sharedBtnBody), 'shared buttons must have nonzero padding');
+  assert.match(sharedBtnBody, /min-height\s*:\s*2\.75rem/);
 
   const sharedBtnDisabled = findRuleBody(componentBlocks, /^\.btn-primary:disabled,[\s\S]*\.btn-destructive:disabled$/);
   assert.match(sharedBtnDisabled, /cursor\s*:\s*not-allowed/);
@@ -120,7 +131,7 @@ test('shared buttons, fields, segments, and alerts meet sizing, border, and stat
 
   for (const variant of ['.btn-primary', '.btn-secondary', '.btn-quiet', '.btn-destructive']) {
     findRuleIndex(componentBlocks, variant);
-    findRuleIndex(componentBlocks, `${variant}:hover:not(:disabled)`);
+    findNestedRuleIndex(componentBlocks, '@media (hover: hover)', `${variant}:hover:not(:disabled)`);
   }
 
   // Calm resting borders (#164 guard): never use --border-strong on resting inputs/secondary/segmented/alerts.
@@ -131,13 +142,21 @@ test('shared buttons, fields, segments, and alerts meet sizing, border, and stat
   }
 
   const inputBody = componentBlocks[findRuleIndex(componentBlocks, '.input-field')].body;
-  assert.ok(hasPositivePadding(inputBody), '.input-field must have nonzero desktop padding');
-  assert.match(inputBody, /min-height\s*:\s*2\.25rem/);
-  assert.match(findRuleBody(componentBlocks, /\.input-field:hover:not\(:disabled\),[\s\S]*\.input-field:focus/), /border-color\s*:\s*var\(--pine\)/);
+  assert.ok(hasPositivePadding(inputBody), '.input-field must have nonzero padding');
+  assert.match(inputBody, /min-height\s*:\s*2\.75rem/);
+  assert.match(inputBody, /font-size\s*:\s*1rem/, '.input-field must be 16px base to prevent iOS Safari auto-zoom');
+  assert.match(componentBlocks[findRuleIndex(componentBlocks, '.input-field:focus')].body, /border-color\s*:\s*var\(--pine\)/);
+  findNestedRuleIndex(componentBlocks, '@media (hover: hover)', '.input-field:hover:not(:disabled)');
   assert.match(componentBlocks[findRuleIndex(componentBlocks, '.input-field:disabled')].body, /cursor\s*:\s*not-allowed/);
   assert.match(componentBlocks[findRuleIndex(componentBlocks, 'select.input-field')].body, /padding-right\s*:\s*2rem/);
   assert.match(componentBlocks[findRuleIndex(componentBlocks, 'textarea.input-field')].body, /min-height\s*:\s*5\.5rem/);
   findRuleIndex(componentBlocks, '.field-label');
+
+  // Desktop fine-pointer tightening steps down phone-first defaults cleanly.
+  const desktopTight = componentBlocks.find((b) => b.prelude === '@media (min-width: 768px) and (pointer: fine)' && b.body !== null);
+  assert.ok(desktopTight, 'missing desktop fine-pointer tightening media query');
+  assert.match(desktopTight.body, /min-height\s*:\s*2\.25rem/);
+  assert.match(desktopTight.body, /font-size\s*:\s*0\.875rem/);
 
   // Editorial headers: serif page/section headings, sans subsection micro-heading.
   for (const sel of ['.page-header', '.page-title', '.page-subtitle', '.section-heading', '.section-subtitle', '.subsection-heading']) {
@@ -190,7 +209,7 @@ test('focus-visible, coarse-pointer 44px targets, and reduced-motion rules are i
 
   const coarseBlock = componentBlocks.find((b) => b.prelude === '@media (pointer: coarse)' && b.body !== null);
   assert.ok(coarseBlock, 'missing @media (pointer: coarse)');
-  for (const sel of ['.touch-target', '.btn-primary', '.btn-secondary', '.btn-quiet', '.btn-destructive', '.segment-btn', '.shelf-status-tab', '.shelf-wishlist-btn', '.filter-chip', '.input-field']) {
+  for (const sel of ['.touch-target', '.btn-primary', '.btn-secondary', '.btn-quiet', '.btn-destructive', '.segment-btn', '.shelf-wishlist-btn', '.filter-pill', '.filter-chip', '.input-field']) {
     assert.ok(coarseBlock.body.includes(sel), `coarse-pointer block must include ${sel}`);
   }
   assert.match(coarseBlock.body, /min-height\s*:\s*2\.75rem/);
@@ -233,9 +252,10 @@ function findOpenTags(source, tagName) {
 test('StatsView adopts the reference headers, segments, fields, and alerts', () => {
   const stats = readSrc('components/StatsView.svelte');
   assert.match(stats, /<header\s+class="page-header">/);
-  assert.match(stats, /<h1\s+class="page-title">/);
-  assert.match(stats, /<p\s+class="page-subtitle">/);
+  assert.match(stats, /<h1\s+class="page-title\b[^"]*">/);
+  assert.match(stats, /<p\s+class="page-subtitle\b[^"]*">/);
   assert.match(stats, /id="stats-year"[^>]*class="input-field font-mono-meta"/);
+  assert.ok(stats.indexOf('id="library-snapshot-heading"') < stats.indexOf('id="stats-year"'), 'year picker belongs below present-day snapshot');
   assert.match(stats, /role="alert"\s+class="alert alert-error"/);
   assert.match(stats, /class="btn-secondary">Retry<\/button>/);
 
@@ -298,89 +318,167 @@ test('GoalsPanel adopts shared headings, field labels, inputs, alerts, and actio
   assert.match(goals, /class="btn-quiet\b[^"]*">Set a reading goal<\/button>/);
 });
 
-test('Shelf toolbar CSS stays non-wrapping hairline tabs and quiet chips with semantic tokens', () => {
-  const stripBody = componentBlocks[findRuleIndex(componentBlocks, '.shelf-status-strip')].body;
-  assert.match(stripBody, /flex-wrap\s*:\s*nowrap/);
-  assert.match(stripBody, /overflow-x\s*:\s*auto/);
+test('Shelf toolbar CSS uses single-row sticky bar, horizontal applied-filter chip strip, and semantic tokens', () => {
+  const toolbarBody = componentBlocks[findRuleIndex(componentBlocks, '.shelf-toolbar')].body;
+  assert.match(toolbarBody, /top\s*:\s*0/);
+  assert.match(toolbarBody, /env\(safe-area-inset-top/);
+  assert.equal(componentBlocks.some((b) => b.prelude === '.shelf-status-strip'), false, 'horizontal reading-state strip must stay removed');
+  assert.equal(componentBlocks.some((b) => b.prelude === '.mobile-top-bar'), false, 'sticky mobile top bar must stay removed');
 
-  const tabBody = componentBlocks[findRuleIndex(componentBlocks, '.shelf-status-tab')].body;
-  assert.match(tabBody, /flex-shrink\s*:\s*0/);
-  assert.match(tabBody, /white-space\s*:\s*nowrap/);
-  assert.match(tabBody, /border-bottom\s*:\s*2px solid transparent/);
+  const chipStripBody = componentBlocks[findRuleIndex(componentBlocks, '.filter-chip-strip')].body;
+  assert.match(chipStripBody, /flex-wrap\s*:\s*nowrap/);
+  assert.match(chipStripBody, /overflow-x\s*:\s*auto/);
 
-  const activeTabBody = componentBlocks[findRuleIndex(componentBlocks, '.shelf-status-tab[aria-pressed="true"]')].body;
-  assert.match(activeTabBody, /border-bottom-color\s*:\s*var\(--pine\)/);
-  assert.match(activeTabBody, /color\s*:\s*var\(--pine-ink\)/);
+  const pillBody = componentBlocks[findRuleIndex(componentBlocks, '.filter-pill')].body;
+  assert.match(pillBody, /border\s*:\s*1px solid var\(--border\)/);
+  assert.match(pillBody, /min-height\s*:\s*2\.75rem/);
+  const pillActive = componentBlocks[findRuleIndex(componentBlocks, '.filter-pill[aria-pressed="true"]')].body;
+  assert.match(pillActive, /var\(--pine-soft\)/);
+  assert.match(pillActive, /var\(--pine-ink\)/);
 
   const chipBody = componentBlocks[findRuleIndex(componentBlocks, '.filter-chip')].body;
   assert.match(chipBody, /border\s*:\s*1px solid var\(--border\)/);
+  assert.match(chipBody, /flex-shrink\s*:\s*0/);
   assert.doesNotMatch(chipBody, /--border-strong/);
   assert.match(chipBody, /background-color\s*:\s*var\(--panel\)/);
 
   const wishlistBody = componentBlocks[findRuleIndex(componentBlocks, '.shelf-wishlist-btn')].body;
   assert.match(wishlistBody, /border\s*:\s*1px solid var\(--border\)/);
-  assert.match(wishlistBody, /min-height\s*:\s*2\.25rem/);
+  assert.match(wishlistBody, /min-height\s*:\s*2\.75rem/);
   const wishlistActive = componentBlocks[findRuleIndex(componentBlocks, '.shelf-wishlist-btn[aria-pressed="true"]')].body;
   assert.match(wishlistActive, /var\(--brass-soft\)/);
   assert.match(wishlistActive, /var\(--brass-ink\)/);
 });
 
-test('ShelfView uses compact two-axis toolbar, Wishlist shortcut, progressive disclosure, unified chips, and Escape focus restore', () => {
+test('mobile PWA viewport, toast clearance, and BookDetailDrawer sticky sheet invariants', () => {
+  const indexHtml = readFileSync(join(dirname(srcDir), 'index.html'), 'utf8');
+  assert.match(indexHtml, /viewport-fit=cover/);
+
+  const toast = readSrc('components/ToastHost.svelte');
+  assert.match(toast, /env\(safe-area-inset-bottom/);
+
+  const app = readSrc('App.svelte');
+  const mainMatch = app.match(/<main\s+[^>]*class="([^"]+)"[^>]*data-focus-fallback/);
+  assert.ok(mainMatch, 'App.svelte must render authenticated <main data-focus-fallback>');
+  assert.match(mainMatch[1], /pb-\[calc\(5\.25rem\+env\(safe-area-inset-bottom,0px\)\)\]/);
+  assert.match(mainMatch[1], /\bmd:pb-8\b/);
+  assert.doesNotMatch(mainMatch[1], /\bp-5\b/, 'shorthand p-5 must not override mobile bottom clearance');
+  assert.doesNotMatch(app, /mobile-top-bar/, 'sticky mobile top bar must stay removed');
+  assert.match(app, /<div class="page-title truncate" aria-hidden="true">/, 'mobile root header must not render a duplicate h1');
+
+  const drawer = readSrc('components/BookDetailDrawer.svelte');
+  assert.match(drawer, /h-\[100dvh\]/);
+  assert.match(drawer, /shrink-0[\s\S]*?aria-label="Close"/);
+  const readingStateIdx = drawer.indexOf('id="reading-state-label"');
+  const synopsisIdx = drawer.indexOf('<h3 class="subsection-heading mb-2.5">Synopsis</h3>');
+  const genresIdx = drawer.indexOf('<h3 class="subsection-heading">Genres</h3>');
+  assert.ok(readingStateIdx !== -1 && synopsisIdx !== -1 && readingStateIdx < synopsisIdx, 'Reading state must precede Synopsis');
+  assert.ok(genresIdx !== -1 && readingStateIdx < genresIdx, 'Reading state must precede Genres');
+});
+
+test('ShelfView uses unified sticky Search+Filters bar, applied-filter chip strip, and unified Filters & sort sheet', () => {
   const shelf = readSrc('components/ShelfView.svelte');
 
-  // Header shows only title and count (no stray unstyled Series button or action menu).
-  const headerMatch = shelf.match(/<header\s+class="page-header">([\s\S]*?)<\/header>/);
+  // Desktop header shows only title and count (no stray buttons).
+  const headerMatch = shelf.match(/<header\s+class="page-header[^"]*">([\s\S]*?)<\/header>/);
   assert.ok(headerMatch, 'ShelfView must render .page-header');
   assert.doesNotMatch(headerMatch[1], /<button\b/);
 
-  // Explicit visible Search label paired with #shelf-search.
+  // Explicit Search label paired with #shelf-search (sr-only on < sm) and concise non-clipping placeholder.
   assert.match(shelf, /<label\s+for="shelf-search"\s+class="field-label\b[^"]*">[\s\S]*?Search[\s\S]*?<\/label>/);
   assert.match(shelf, /id="shelf-search"/);
+  assert.match(shelf, /placeholder="Search books…"/);
 
-  // Independent Ownership and Reading State groups plus Wishlist shortcut; no obsolete Unowned TBR label.
-  assert.match(shelf, /id="shelf-ownership-label"/);
-  assert.match(shelf, /aria-label="Reading state"/);
-  assert.match(shelf, /class="shelf-wishlist-btn"/);
-  assert.match(shelf, /aria-pressed=\{isWishlist\}/);
+  // Obsolete horizontal reading-state tab strip is gone.
+  assert.doesNotMatch(shelf, /shelf-status-strip|shelf-status-tab/);
   assert.doesNotMatch(shelf, /Unowned TBR|unowned_tbr|owned_unread/i);
 
-  // Filters disclosure button and overlay panel exist on all widths (no md:hidden split).
+  // Filters disclosure button and overlay panel exist outside .shelf-toolbar at z-50.
   assert.match(shelf, /aria-expanded=\{filtersOpen\}/);
   assert.match(shelf, /aria-controls="shelf-filters-panel"/);
   assert.match(shelf, /aria-haspopup="dialog"/);
-  assert.doesNotMatch(shelf, /aria-controls="shelf-secondary-filters"/);
-  assert.match(shelf, /id="shelf-filters-panel"[\s\S]*?role="dialog"/);
+  assert.match(shelf, /fixed inset-0 z-50[\s\S]*?id="shelf-filters-panel"[\s\S]*?role="dialog"/);
 
   // Escape handler restores focus to trigger while respecting confirmer.
   assert.match(shelf, /e\.key === 'Escape' && filtersOpen && !e\.defaultPrevented && !confirmer\.current\(\)/);
   assert.match(shelf, /closeFilters\(true\)/);
   assert.match(shelf, /filtersTriggerEl\?\.focus\(\)/);
 
-  // Reading state strip uses hairline tabs, not framed segmented pills.
-  assert.match(shelf, /class="shelf-status-strip"/);
-  assert.match(shelf, /class="shelf-status-tab"/);
-
-  // Format (scoped to Owned), Genre, Tag (no-store), and Sort live inside the disclosure panel.
+  // Reading state, Ownership, Wishlist, Format (scoped to Owned), Genre, Tag (no-store), Sort, and Impressions ALL live inside the sheet.
   const panelStart = shelf.indexOf('id="shelf-filters-panel"');
-  const stripStart = shelf.indexOf('class="shelf-status-strip"');
-  assert.ok(panelStart !== -1 && stripStart !== -1 && panelStart < stripStart);
-  const panelSrc = shelf.slice(panelStart, stripStart);
-  for (const id of ['shelf-format-label', 'shelf-genre', 'shelf-tag', 'shelf-sort']) {
+  const queueHintStart = shelf.indexOf('{#if queueFiltered}');
+  assert.ok(panelStart !== -1 && queueHintStart !== -1 && panelStart < queueHintStart);
+  const panelSrc = shelf.slice(panelStart, queueHintStart);
+  for (const id of ['shelf-reading-label', 'shelf-ownership-label', 'shelf-format-label', 'shelf-genre', 'shelf-tag', 'shelf-sort']) {
     assert.ok(panelSrc.includes(id), `expected ${id} inside Filters disclosure panel`);
   }
+  assert.match(panelSrc, /aria-label="Reading state"/);
+  assert.match(panelSrc, /class="filter-pill"/);
+  assert.match(panelSrc, /class="shelf-wishlist-btn"/);
+  assert.match(panelSrc, /aria-pressed=\{isWishlist\}/);
   assert.match(panelSrc, /Owned copies/);
+  assert.match(panelSrc, /Impressions/);
+  assert.match(panelSrc, /visibleImpressionSelectors/);
+  assert.match(panelSrc, /Show \$\{total\}/);
   assert.match(shelf, /cache:\s*'no-store'/);
 
   // Queue restriction mentions ownership and impressions alongside other filters.
   assert.match(shelf, /Clear the search, ownership, format, author, series, genre, tag, or impression filter to reorder your full queue\./);
 
-  // Impression filter selectors live inside the Filters disclosure panel via impressionView.
-  assert.match(panelSrc, /Impressions/);
-  assert.match(panelSrc, /impressionView\.selectors/);
+  // Scroll-triggered loading stays guarded against error loops and keeps fallback button.
+  assert.match(shelf, /new IntersectionObserver\(/);
+  assert.match(shelf, /canLoadMore && !loadingMore && !loadMoreError/);
+  assert.match(shelf, /Load more \(\$\{remainingCount\} remaining\)/);
 
-  // Unified chip rendering uses .filter-chip from buildShelfFilterState and includes both axes, seriesId, and impression filters in routeKey.
+  // Applied Filters overview uses horizontal .filter-chip-strip from buildShelfFilterState.
   assert.match(shelf, /buildShelfFilterState\(/);
+  assert.match(shelf, /class="filter-chip-strip/);
   assert.match(shelf, /class="filter-chip"/);
   assert.match(shelf, /const routeKey = JSON\.stringify\(\[q, ownership, readingState, format, sort, genre, authorId, tag, seriesId, mood, pace, worked, dragged, dnfReason, keep\]\)/);
   assert.match(shelf, /commitFilters\(filterState\.resetPatch/);
+});
+
+test('WrapUpSheet uses z-50 modal/bottom sheet, shared controls, safe-area footer, and Escape isolation', () => {
+  const sheet = readSrc('components/WrapUpSheet.svelte');
+  const drawer = readSrc('components/BookDetailDrawer.svelte');
+  assert.match(sheet, /fixed inset-0 z-50 flex items-end md:items-center md:justify-center/);
+  assert.match(sheet, /<QuarterStarPicker /);
+  assert.match(sheet, /class="filter-pill/);
+  assert.match(sheet, /class="segmented/);
+  assert.match(sheet, /env\(safe-area-inset-bottom/);
+  assert.match(sheet, /e\.stopPropagation\(\)/);
+  assert.match(sheet, /\+ Anything drag\?/);
+  assert.match(sheet, /\+ Add a note/);
+  assert.match(drawer, /<WrapUpSheet/);
+  assert.match(drawer, /!prompt && !e\.defaultPrevented/);
+});
+
+test('SeriesStrip centralizes compact snap strips and is reused by SeriesView and AuthorDetailView', () => {
+  const strip = readSrc('components/SeriesStrip.svelte');
+  const series = readSrc('components/SeriesView.svelte');
+  const authorDetail = readSrc('components/AuthorDetailView.svelte');
+  assert.match(strip, /series-strip-scroll/);
+  assert.match(strip, /scrollbar-width:\s*none/);
+  assert.doesNotMatch(strip, /· OWN/);
+  assert.match(series, /<SeriesStrip /);
+  assert.match(series, /aria-pressed=\{missingOnly\}/);
+  assert.match(series, /Gaps only/);
+  assert.doesNotMatch(series, /decimal slots/i);
+  assert.doesNotMatch(series, /series-strip-scroll/);
+  assert.match(authorDetail, /<SeriesStrip /);
+  assert.doesNotMatch(authorDetail, /series-strip-scroll/);
+});
+
+test('AuthorsView and AuthorDetailView render circular headshot previews and integrated detail', () => {
+  const list = readSrc('components/AuthorsView.svelte');
+  const detail = readSrc('components/AuthorDetailView.svelte');
+  const avatar = readSrc('components/AuthorAvatar.svelte');
+  assert.match(avatar, /rounded-full/);
+  assert.match(avatar, /object-cover object-top/);
+  assert.match(list, /<AuthorAvatar /);
+  assert.match(list, /<AuthorDetailView/);
+  assert.match(detail, /<AuthorAvatar /);
+  assert.match(detail, /safeExternalUrl\(/);
+  assert.match(detail, /Refresh bio/);
+  assert.match(detail, /Filter on Shelf/);
 });

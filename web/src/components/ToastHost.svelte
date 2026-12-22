@@ -6,7 +6,7 @@
 </script>
 
 <!-- One fixed, always-mounted live region: toasts never shift layout. -->
-<div class="pointer-events-none fixed inset-x-0 bottom-4 z-[60] flex justify-center px-4" role="status" aria-live="polite" aria-atomic="true">
+<div class="pointer-events-none fixed inset-x-0 bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] z-[60] flex justify-center px-4 md:bottom-4" role="status" aria-live="polite" aria-atomic="true">
   {#if toast}
     <div
       class="elevated pointer-events-auto flex max-w-md items-start gap-3 rounded-xl px-4 py-3 text-sm"

@@ -256,7 +256,7 @@
     <div
       bind:this={dialogEl}
       tabindex="-1"
-      class="elevated relative z-10 flex max-h-[92vh] w-full max-w-2xl flex-col overflow-y-auto rounded-2xl p-6"
+      class="elevated relative z-10 flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-y-auto rounded-2xl p-6"
     >
       <!-- Header -->
       <div class="flex items-start justify-between gap-4 border-b pb-4" style="border-color: var(--border);">
@@ -531,7 +531,7 @@
             </button>
           </div>
 
-          <p class="mt-3 text-center text-xs" style="color: var(--ink-muted);">
+          <p class="mt-3 hidden text-center text-xs md:block" style="color: var(--ink-muted);">
             Shortcuts: ← / → step · C copy ISBN · Shift+Enter copy &amp; next · Esc close
           </p>
         {/if}

@@ -4,6 +4,7 @@ import {
   buildNotesPayload,
   buildRatingPayload,
   buildStatusPayload,
+  buildWrapUpPayload,
   chooseStatus,
   createDetailSession,
   hasPersonalDetails,
@@ -312,26 +313,97 @@ test('responses for a previous work never leak into the newly opened one', async
 });
 
 
-test('choosing Read commits status immediately; prompt saves only rating and reflection', async () => {
+test('buildWrapUpPayload sends only changed fields and preserves existing summary and moods', () => {
+  const existing = { summary: 'Loved it', moods: ['reflective'], pace: 'medium', worked: ['writing'], dragged: [], dnf_reason: null, keep: 'reread' };
+  const baseDraft = { rating: 4, reflection: 'Old note', pace: 'medium', worked: ['writing'], dragged: [], dnf_reason: null, keep: 'reread' };
+  const current = { rating: 4, reflection: 'Old note', impression: existing };
+
+  assert.equal(buildWrapUpPayload('read', baseDraft, current), null, 'unchanged draft is a no-op');
+  assert.deepEqual(buildWrapUpPayload('read', { ...baseDraft, rating: 4.5 }, current), { rating: 4.5 }, 'rating-only omits impression and reflection');
+  assert.deepEqual(buildWrapUpPayload('read', { ...baseDraft, reflection: 'New note' }, current), { reflection: 'New note' }, 'note-only leaves impression untouched');
+
+  assert.deepEqual(
+    buildWrapUpPayload('read', { ...baseDraft, pace: 'slow', worked: ['writing', 'atmosphere'], keep: 'one_and_done' }, current),
+    {
+      impression: { summary: 'Loved it', moods: ['reflective'], pace: 'slow', worked: ['writing', 'atmosphere'], dragged: [], dnf_reason: null, keep: 'one_and_done' }
+    }
+  );
+
+  // DNF clears reread keep automatically and records dnf_reason.
+  assert.deepEqual(
+    buildWrapUpPayload('dnf', { ...baseDraft, dnf_reason: 'pacing', keep: 'reread' }, current),
+    {
+      impression: { summary: 'Loved it', moods: ['reflective'], pace: 'medium', worked: ['writing'], dragged: [], dnf_reason: 'pacing', keep: null }
+    }
+  );
+  assert.deepEqual(
+    buildWrapUpPayload('dnf', { rating: null, reflection: '', pace: null, worked: [], dragged: [], dnf_reason: 'wrong_time', keep: 'unhaul' }, { rating: null, reflection: '', impression: null }),
+    {
+      impression: { summary: '', moods: [], pace: null, worked: [], dragged: [], dnf_reason: 'wrong_time', keep: 'unhaul' }
+    }
+  );
+});
+
+test('choosing Read or DNF commits status immediately; wrap-up saves minimal changed payload', async () => {
   const h = harness();
   h.session.open('w1');
   await h.answer('GET', undefined, work('w1', { reflection: 'Old' }));
   assert.equal(chooseStatus(h.session, 'read'), 'read');
   assert.deepEqual(h.calls.at(-1).body, { status: 'read', log_completion: true });
-  const saving = h.session.saveReflectionPrompt('read', 4.25, 'Finished');
+
+  const saving = h.session.saveWrapUp('read', {
+    rating: 4.25,
+    reflection: 'Finished',
+    pace: 'fast',
+    worked: ['characters'],
+    dragged: [],
+    dnf_reason: null,
+    keep: 'reread'
+  });
   h.session.setDraftField('reflection', 'Later edit');
   await h.answer('PUT', undefined, {});
-  assert.deepEqual(h.calls.at(-1).body, { rating: 4.25, reflection: 'Finished' });
+  assert.deepEqual(h.calls.at(-1).body, {
+    rating: 4.25,
+    reflection: 'Finished',
+    impression: { summary: '', moods: [], pace: 'fast', worked: ['characters'], dragged: [], dnf_reason: null, keep: 'reread' }
+  });
   await h.answer('PUT', undefined, {});
   await h.answer('GET', undefined, work('w1', { status: 'read', rating: 4.25, reflection: 'Finished' }));
   await saving;
   assert.equal(h.state.draft.reflection, 'Later edit');
   assert.equal(h.state.baseline.reflection, 'Finished');
+
   assert.equal(chooseStatus(h.session, 'dnf'), 'dnf');
-  assert.deepEqual(h.calls.at(-1).body, { status: 'dnf' });
-  h.session.saveReflectionPrompt('dnf', null, 'Stopped');
+  assert.deepEqual(h.calls.at(-1).body, { status: 'dnf', log_completion: true });
+  h.session.saveWrapUp('dnf', {
+    rating: 4.25,
+    reflection: 'Stopped',
+    pace: null,
+    worked: [],
+    dragged: [],
+    dnf_reason: null,
+    keep: null
+  });
   await h.answer('PUT', undefined, {});
   assert.deepEqual(h.calls.at(-1).body, { reflection: 'Stopped' });
+  await h.answer('PUT', undefined, {});
+  await h.answer('GET', undefined, work('w1', { status: 'dnf', rating: 4.25, reflection: 'Stopped' }));
+
+  // Selecting a DNF reason saves impression.dnf_reason without touching rating or reflection.
+  h.session.saveWrapUp('dnf', {
+    rating: 4.25,
+    reflection: 'Stopped',
+    pace: null,
+    worked: [],
+    dragged: [],
+    dnf_reason: 'pacing',
+    keep: 'unhaul'
+  });
+  assert.deepEqual(h.calls.at(-1).body, {
+    impression: { summary: '', moods: [], pace: null, worked: [], dragged: [], dnf_reason: 'pacing', keep: 'unhaul' }
+  });
+  await h.answer('PUT', undefined, {});
+  await h.answer('GET', undefined, work('w1', { status: 'dnf', rating: 4.25, reflection: 'Stopped' }));
 });
 
 test('impressions wait for entering and leaving DNF, and failures do not block later saves', async () => {
@@ -342,7 +414,7 @@ test('impressions wait for entering and leaving DNF, and failures do not block l
 
   const entering = h.session.setStatus('dnf');
   const reason = h.session.saveImpression({ dnf_reason: 'pacing' });
-  assert.deepEqual(h.calls.filter((c) => c.method === 'PUT').map((c) => c.body), [{ status: 'dnf' }]);
+  assert.deepEqual(h.calls.filter((c) => c.method === 'PUT').map((c) => c.body), [{ status: 'dnf', log_completion: true }]);
   await h.answer('PUT', undefined, {});
   assert.deepEqual(h.calls.at(-1).body, { impression: { dnf_reason: 'pacing' } });
   await h.answer('PUT', undefined, {});

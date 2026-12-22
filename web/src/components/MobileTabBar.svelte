@@ -28,7 +28,7 @@
         onclick={(e) => handleClick(e, item.id as PrimaryView)}
         aria-current={activeView === item.id ? 'page' : undefined}
         aria-label={item.label}
-        class="flex min-h-[3.25rem] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-medium transition-colors duration-150"
+        class="flex min-h-[3.25rem] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-xs font-medium transition-colors duration-150"
         style={activeView === item.id ? 'color: var(--pine-ink); font-weight: 600;' : 'color: var(--ink-muted);'}
       >
         <span

@@ -7,14 +7,14 @@ import (
 
 // ListSeries returns every series with at least one work visible to the caller.
 func (s *Store) ListSeries(ctx context.Context, userID string) ([]SeriesDetail, error) {
-	return s.visibleSeries(ctx, userID, "")
+	return s.visibleSeries(ctx, userID, "", nil)
 }
 
 func (s *Store) GetSeries(ctx context.Context, userID, seriesID string) (*SeriesDetail, error) {
 	if seriesID == "" {
 		return nil, ErrNotFound
 	}
-	out, err := s.visibleSeries(ctx, userID, seriesID)
+	out, err := s.visibleSeries(ctx, userID, seriesID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -24,12 +24,15 @@ func (s *Store) GetSeries(ctx context.Context, userID, seriesID string) (*Series
 	return &out[0], nil
 }
 
-// visibleSeries loads visible membership for one series (or all when seriesID
-// is empty) in a single query, then hydrates the distinct works together.
-func (s *Store) visibleSeries(ctx context.Context, userID, seriesID string) ([]SeriesDetail, error) {
+// visibleSeries loads visible membership for one series (or the given IDs, or
+// all when both are empty) in a single query, then hydrates distinct works together.
+func (s *Store) visibleSeries(ctx context.Context, userID, seriesID string, seriesIDs []string) ([]SeriesDetail, error) {
 	filter, args := "", []any{userID, userID, userID}
 	if seriesID != "" {
 		filter, args = " AND se.id = ?", append(args, seriesID)
+	} else if len(seriesIDs) > 0 {
+		in, idArgs := idList(seriesIDs)
+		filter, args = " AND se.id IN ("+in+")", append(args, idArgs...)
 	}
 	out := make([]SeriesDetail, 0)
 	err := s.eachRow(ctx, `

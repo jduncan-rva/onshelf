@@ -25,6 +25,8 @@ type Config struct {
 	GoogleBooksKey  string
 	HardcoverURL    string
 	HardcoverToken  string
+	WikidataBase    string
+	WikipediaBase   string
 	CoversDir       string
 	UserAgent       string
 	Disabled        bool
@@ -47,6 +49,12 @@ func NewResolver(cfg Config) *Resolver {
 	}
 	if cfg.HardcoverURL == "" {
 		cfg.HardcoverURL = "https://api.hardcover.app/v1/graphql"
+	}
+	if cfg.WikidataBase == "" {
+		cfg.WikidataBase = "https://www.wikidata.org"
+	}
+	if cfg.WikipediaBase == "" {
+		cfg.WikipediaBase = "https://en.wikipedia.org"
 	}
 	if cfg.UserAgent == "" {
 		cfg.UserAgent = "OnShelf/0.1 (https://onshelf.cc)"

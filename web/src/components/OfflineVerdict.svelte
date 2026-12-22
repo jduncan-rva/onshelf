@@ -34,8 +34,8 @@
 </script>
 
 <div aria-live="polite">
-  <div class="border-b px-6 py-4 pr-14" style={palette(single)}>
-    <div class="font-mono-meta flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] uppercase tracking-wider opacity-85">
+  <div class="border-b px-5 py-4 pr-14 sm:px-6" style={palette(single)}>
+    <div class="font-mono-meta flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs uppercase tracking-wider">
       <span>Cached verdict · synced <span class="tabular-nums">{syncedLabel}</span></span>
       {#if checkingOnline}
         <span aria-live="polite">· Checking online…</span>
@@ -50,7 +50,7 @@
         No matching cached record
       {/if}
     </div>
-    <p class="mt-1 text-sm opacity-90">
+    <p class="mt-1 text-sm">
       {#if checkingOnline}
         Showing your last sync while checking OnShelf for live details.
       {:else}
@@ -59,10 +59,10 @@
     </p>
   </div>
 
-  <div class="p-6">
+  <div class="p-5 sm:p-6">
     {#if single}
-      <div class="flex flex-col gap-5 sm:flex-row">
-        <div class="w-24 shrink-0 sm:w-28">
+      <div class="flex flex-row items-start gap-4 sm:gap-5">
+        <div class="w-20 shrink-0 sm:w-28">
           <BookCover title={single.title} author={single.authors[0]?.name ?? ''} />
         </div>
         <div class="min-w-0 flex-1 space-y-1.5">
