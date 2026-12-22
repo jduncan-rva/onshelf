@@ -116,22 +116,36 @@ func importCSV(ctx context.Context, store *library.Store, userID string, r io.Re
 			sum.Skipped++
 			continue
 		}
-		in := src.interpret(func(name string) string {
-			idx, ok := col[src.header(name)]
-			if !ok || idx >= len(row) {
-				return ""
-			}
-			return strings.TrimSpace(row[idx])
-		})
-		if in.work.Title == "" {
-			sum.Skipped++
-			continue
-		}
-		if err := persistRow(ctx, store, userID, rowNum, src, in, sum); err != nil {
+		if err := processCSVRow(ctx, store, userID, rowNum, src, col, row, sum); err != nil {
 			return sum, err
 		}
 	}
 	return sum, nil
+}
+
+func processCSVRow(ctx context.Context, store *library.Store, userID string, rowNum int, src csvSource, col map[string]int, row []string, sum *Summary) error {
+	in := src.interpret(func(name string) string {
+		idx, ok := col[src.header(name)]
+		if !ok || idx >= len(row) {
+			return ""
+		}
+		return strings.TrimSpace(row[idx])
+	})
+	if in.work.Title == "" {
+		sum.Skipped++
+		return nil
+	}
+	return persistRow(ctx, store, userID, rowNum, src, in, sum)
+}
+
+// reportOrCancel returns ctx.Err() if ctx is canceled; otherwise it records err
+// via report and returns nil so callers continue with remaining input.
+func reportOrCancel(ctx context.Context, effect string, err error, report func(string, error)) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	report(effect, err)
+	return nil
 }
 
 func readCSV(r io.Reader, src csvSource) (*csv.Reader, map[string]int, error) {
@@ -168,11 +182,10 @@ func persistRow(ctx context.Context, store *library.Store, userID string, rowNum
 	}
 	res, err := store.CommitWork(ctx, userID, in.work)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		if ctxErr := reportOrCancel(ctx, "create work", err, report); ctxErr != nil {
 			return ctxErr
 		}
 		sum.RowsProcessed++
-		report("create work", err)
 		sum.Skipped++
 		return nil
 	}
@@ -184,29 +197,27 @@ func persistRow(ctx context.Context, store *library.Store, userID string, rowNum
 		sum.WorksUpdated++
 	}
 	if _, err := store.UpsertUserState(ctx, userID, res.WorkID, in.state); err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		if ctxErr := reportOrCancel(ctx, "user state", err, report); ctxErr != nil {
 			return ctxErr
 		}
-		report("user state", err)
 	}
 	if in.ownedMin == 0 && len(in.runs) == 0 && in.runsErr == nil {
 		return nil
 	}
+	return persistRowDetails(ctx, store, userID, res, src, in, sum, report)
+}
+
+func persistRowDetails(ctx context.Context, store *library.Store, userID string, res library.CommitResult, src csvSource, in importRow, sum *Summary, report func(string, error)) error {
 	detail, err := store.GetWork(ctx, userID, res.WorkID)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		report("load work details", err)
-		return nil
+		return reportOrCancel(ctx, "load work details", err, report)
 	}
 	if in.ownedMin > 0 {
 		added, err := addImportedCopy(ctx, store, userID, detail, res.EditionID, src.name, in)
 		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
+			if ctxErr := reportOrCancel(ctx, "copy", err, report); ctxErr != nil {
 				return ctxErr
 			}
-			report("copy", err)
 		} else if added {
 			sum.CopiesAdded++
 		}
@@ -253,10 +264,9 @@ func addImportedRuns(ctx context.Context, store *library.Store, userID string, d
 			FinishedAt: rr.finished, Source: source, SourceKey: sk,
 		})
 		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
+			if ctxErr := reportOrCancel(ctx, "read run", err, report); ctxErr != nil {
 				return ctxErr
 			}
-			report("read run", err)
 			continue
 		}
 		existingKeys[sk] = true

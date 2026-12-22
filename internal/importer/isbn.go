@@ -107,38 +107,40 @@ func ImportISBNs(ctx context.Context, store *library.Store, userID, format strin
 		if err := ctx.Err(); err != nil {
 			return sum, err
 		}
-		// Pass empty userID so CommitWork never creates or updates personal reading state.
-		res, err := store.CommitWork(ctx, "", library.CreateWorkInput{
-			Title:            library.ISBNPlaceholderTitle(isbn13),
-			ISBN:             isbn13,
-			Format:           copyFormat,
-			EnrichmentStatus: "pending",
-		})
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return sum, ctxErr
-			}
-			sum.Errors = append(sum.Errors, fmt.Sprintf("%s: %v", isbn13, err))
-			continue
-		}
-		sum.EnrichmentPending = sum.EnrichmentPending || res.EnrichmentPending
-		_, added, err := store.EnsureHouseholdCopies(ctx, userID, res.WorkID, 1, library.CopyInput{
-			EditionID: res.EditionID,
-			Format:    copyFormat,
-			Source:    "isbn_import",
-		})
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return sum, ctxErr
-			}
-			sum.Errors = append(sum.Errors, fmt.Sprintf("%s: %v", isbn13, err))
-			continue
-		}
-		if added {
-			sum.Added++
-		} else {
-			sum.Matched++
+		if err := importOneISBN(ctx, store, userID, copyFormat, isbn13, sum); err != nil {
+			return sum, err
 		}
 	}
 	return sum, nil
+}
+
+func importOneISBN(ctx context.Context, store *library.Store, userID, copyFormat, isbn13 string, sum *ISBNSummary) error {
+	report := func(_ string, err error) {
+		sum.Errors = append(sum.Errors, fmt.Sprintf("%s: %v", isbn13, err))
+	}
+	// Pass empty userID so CommitWork never creates or updates personal reading state.
+	res, err := store.CommitWork(ctx, "", library.CreateWorkInput{
+		Title:            library.ISBNPlaceholderTitle(isbn13),
+		ISBN:             isbn13,
+		Format:           copyFormat,
+		EnrichmentStatus: "pending",
+	})
+	if err != nil {
+		return reportOrCancel(ctx, "", err, report)
+	}
+	sum.EnrichmentPending = sum.EnrichmentPending || res.EnrichmentPending
+	_, added, err := store.EnsureHouseholdCopies(ctx, userID, res.WorkID, 1, library.CopyInput{
+		EditionID: res.EditionID,
+		Format:    copyFormat,
+		Source:    "isbn_import",
+	})
+	if err != nil {
+		return reportOrCancel(ctx, "", err, report)
+	}
+	if added {
+		sum.Added++
+	} else {
+		sum.Matched++
+	}
+	return nil
 }

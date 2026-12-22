@@ -106,11 +106,7 @@ func reconcileGoodreadsRuns(ctx context.Context, store *library.Store, userID st
 	}
 	added, err := store.ReconcileGoodreadsRuns(ctx, userID, detail.ID, requested)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		report("read run", err)
-		return nil
+		return reportOrCancel(ctx, "read run", err, report)
 	}
 	sum.ReadRunsAdded += added
 	return nil
