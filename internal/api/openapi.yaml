@@ -165,6 +165,47 @@ components:
           type: array
           maxItems: 5
           items: { $ref: "#/components/schemas/HouseholdSearchLink" }
+    LLMSettings:
+      type: object
+      additionalProperties: false
+      required: [enabled, base_url, model_id, suppress_reasoning, api_key_set]
+      description: Household LLM settings. The API key and its ciphertext are never returned.
+      properties:
+        enabled: { type: boolean }
+        base_url:
+          type: string
+          description: OpenAI-compatible API base (requests go to {base_url}/chat/completions); empty when unset.
+        model_id: { type: string }
+        suppress_reasoning:
+          type: boolean
+          description: When true, requests send reasoning_effort "none".
+        api_key_set: { type: boolean }
+    LLMSettingsUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        enabled: { type: boolean, default: false }
+        base_url:
+          type: string
+          maxLength: 2048
+          description: Absolute http(s) URL without credentials, query, or fragment; trailing "/" trimmed. Required when enabled.
+        model_id:
+          type: string
+          maxLength: 200
+          description: Required when enabled.
+        suppress_reasoning: { type: boolean, default: false }
+        api_key:
+          type: [string, "null"]
+          maxLength: 4096
+          description: Omit or null to keep the stored key, "" to clear it, any other value to replace it (encrypted at rest).
+    LLMError:
+      type: object
+      required: [error, code]
+      properties:
+        error: { type: string, description: Redacted message (never the key or upstream body). }
+        code:
+          type: string
+          enum: [unreachable, auth_rejected, unknown_model, bad_response, upstream_error]
     AudiobookshelfStatus:
       type: object
       required: [linked, server_url, allowed_server_urls, last_sync_at, last_error]
@@ -746,6 +787,62 @@ paths:
         "400": { description: Invalid JSON, missing links array, more than 5 links, empty label, or invalid/unsafe URL template }
         "401": { description: Authentication required }
         "403": { description: Admin access required }
+  /household/llm:
+    get:
+      summary: Get household LLM settings (admin only)
+      description: Returns the redacted settings; only api_key_set reveals whether a key is stored.
+      responses:
+        "200":
+          description: Current settings (defaults when never saved)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LLMSettings" }
+        "401": { description: Authentication required }
+        "403": { description: Admin access required }
+    put:
+      summary: Replace household LLM settings (admin only)
+      description: Full replacement; omitted booleans are false. api_key keeps, replaces, or clears the encrypted key.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LLMSettingsUpdate" }
+      responses:
+        "200":
+          description: Saved settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LLMSettings" }
+        "400": { description: Invalid JSON, unknown field, invalid base_url/model_id/api_key, or enabled without base_url and model_id }
+        "401": { description: Authentication required }
+        "403": { description: Admin access required }
+  /household/llm/test:
+    post:
+      summary: Test the saved LLM connection (admin only)
+      description: >-
+        Sends one small structured chat completion using the saved settings
+        (even when disabled). No request body is accepted. Uses strict
+        json_schema output with a single json_object fallback; no redirects.
+      responses:
+        "200":
+          description: Connection works
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, response_format]
+                properties:
+                  ok: { type: boolean, const: true }
+                  response_format: { type: string, enum: [json_schema, json_object] }
+        "400": { description: Request body supplied }
+        "401": { description: Authentication required }
+        "403": { description: Admin access required }
+        "409": { description: base_url and model_id not saved, or the stored API key cannot be decrypted }
+        "502":
+          description: Distinct redacted upstream failure
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LLMError" }
   /offline-snapshot:
     get:
       summary: Synchronize the browser's read-only bookstore cache

@@ -1,0 +1,146 @@
+// Package secretkey loads or creates raw 32-byte AES-256 key files and seals
+// small secrets with AES-256-GCM (nonce || ciphertext) bound to caller AAD.
+package secretkey
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+// Size is the raw key length in bytes stored in a key file.
+const Size = 32
+
+// ErrDecrypt reports a blob that fails authentication (wrong key, AAD, or tampering).
+var ErrDecrypt = errors.New("secret could not be decrypted")
+
+// Box seals and opens AES-256-GCM blobs laid out as nonce || ciphertext.
+type Box struct {
+	gcm cipher.AEAD
+}
+
+// Load returns a Box for the key file at path. A missing key file is created
+// (0600, temp file + fsync + os.Link publish) unless required is true, meaning
+// encrypted data already depends on it; then Load fails instead of minting a key
+// that could never decrypt that data. An existing file must hold exactly Size bytes.
+func Load(path string, required bool) (*Box, error) {
+	key, err := loadOrCreate(path, required)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, fmt.Errorf("init aes cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("init aes-gcm: %w", err)
+	}
+	return &Box{gcm: gcm}, nil
+}
+
+// Seal encrypts plain with a fresh random nonce, authenticating aad.
+func (b *Box) Seal(plain, aad []byte) ([]byte, error) {
+	nonce := make([]byte, b.gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, fmt.Errorf("generate aes-gcm nonce: %w", err)
+	}
+	return b.gcm.Seal(nonce, nonce, plain, aad), nil
+}
+
+// Open decrypts a Seal blob, returning ErrDecrypt on any authentication failure.
+func (b *Box) Open(blob, aad []byte) ([]byte, error) {
+	if len(blob) < b.gcm.NonceSize()+b.gcm.Overhead() {
+		return nil, ErrDecrypt
+	}
+	n := b.gcm.NonceSize()
+	plain, err := b.gcm.Open(nil, blob[:n], blob[n:], aad)
+	if err != nil {
+		return nil, ErrDecrypt
+	}
+	return plain, nil
+}
+
+func loadOrCreate(path string, required bool) ([]byte, error) {
+	name := filepath.Base(path)
+	info, err := os.Stat(path)
+	if err == nil {
+		return readExisting(path, name, info)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("stat key file %s: %w", name, err)
+	}
+	if required {
+		return nil, fmt.Errorf("key file %s is missing while encrypted secrets exist; restore the key file or delete the orphaned secrets", name)
+	}
+	return createWith(path, writeAndSync)
+}
+
+func readExisting(path, name string, info os.FileInfo) ([]byte, error) {
+	if info.IsDir() {
+		return nil, fmt.Errorf("corrupt key file %s: path is a directory", name)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read key file %s: %w", name, err)
+	}
+	if len(raw) != Size {
+		return nil, fmt.Errorf("corrupt key file %s: expected %d bytes, got %d", name, Size, len(raw))
+	}
+	return raw, nil
+}
+
+// keyWriter fills the temp key file; it is a seam so tests can inject write/sync failures.
+type keyWriter func(f *os.File, key []byte) error
+
+// createWith writes the key to a temp file beside path and publishes it with
+// os.Link, which fails if path already exists. A failed attempt never leaves a
+// partial key file or temp file behind.
+func createWith(path string, write keyWriter) ([]byte, error) {
+	name := filepath.Base(path)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("create key dir for %s: %w", name, err)
+	}
+	key := make([]byte, Size)
+	if _, err := rand.Read(key); err != nil {
+		return nil, fmt.Errorf("generate key %s: %w", name, err)
+	}
+	tmp, err := os.CreateTemp(dir, name+".tmp-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temp file for %s: %w", name, err)
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	if err := write(tmp, key); err != nil {
+		_ = tmp.Close()
+		return nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, fmt.Errorf("close temp file for %s: %w", name, err)
+	}
+	if err := os.Link(tmpPath, path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("key file %s was created concurrently: %w", name, err)
+		}
+		return nil, fmt.Errorf("publish key file %s: %w", name, err)
+	}
+	return key, nil
+}
+
+func writeAndSync(f *os.File, key []byte) error {
+	if err := f.Chmod(0o600); err != nil {
+		return fmt.Errorf("chmod key file: %w", err)
+	}
+	if _, err := f.Write(key); err != nil {
+		return fmt.Errorf("write key file: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("sync key file: %w", err)
+	}
+	return nil
+}

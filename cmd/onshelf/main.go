@@ -20,6 +20,7 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
 	"github.com/jduncan-rva/onshelf/internal/library"
+	"github.com/jduncan-rva/onshelf/internal/llm"
 	"github.com/jduncan-rva/onshelf/internal/metadata"
 	"github.com/jduncan-rva/onshelf/internal/version"
 )
@@ -99,6 +100,12 @@ func runServe() {
 		log.Fatalf("init audiobookshelf connector: %v", err)
 	}
 
+	llmStore, err := llm.NewStore(context.Background(), conn, dataDir)
+	if err != nil {
+		closeDB()
+		log.Fatalf("init llm settings: %v", err)
+	}
+
 	enricher.Start()
 	defer enricher.Stop()
 
@@ -111,6 +118,7 @@ func runServe() {
 		Resolver:       resolver,
 		Enricher:       enricher,
 		Audiobookshelf: absSvc,
+		LLM:            llmStore,
 		CookieSecure:   cookieSecure,
 		SSO:            sso,
 	})

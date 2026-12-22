@@ -3,6 +3,9 @@ package audiobookshelf
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -174,37 +177,42 @@ func TestCredentialStoreKeyReuseMissingAndCorruptKey(t *testing.T) {
 	}
 }
 
-func TestCredentialStoreAtomicKeyCreation(t *testing.T) {
+// TestCredentialStoreDecryptsPreRefactorToken seals a token exactly as the pre-secretkey
+// store did (raw 32-byte key file, AES-256-GCM, nonce||ciphertext, AAD=user_id).
+func TestCredentialStoreDecryptsPreRefactorToken(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fx := newCredFixture(t)
-	keyPath := filepath.Join(fx.dir, KeyFileName)
-	if err := os.Remove(keyPath); err != nil {
-		t.Fatalf("remove key: %v", err)
+	key, err := os.ReadFile(filepath.Join(fx.dir, KeyFileName))
+	if err != nil {
+		t.Fatalf("read key: %v", err)
 	}
-
-	// A write that lands partial bytes and then fails must not publish a key file.
-	errInjected := errors.New("injected sync failure")
-	partialWrite := func(f *os.File, key []byte) error {
-		_, _ = f.Write(key[:8])
-		return errInjected
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := createNewKeyFileWith(keyPath, partialWrite); !errors.Is(err, errInjected) {
-		t.Fatalf("expected injected failure, got %v", err)
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(keyPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("key file must not exist after failed creation: %v", err)
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatal(err)
 	}
-	if leftovers, _ := filepath.Glob(filepath.Join(fx.dir, KeyFileName+".tmp-*")); len(leftovers) != 0 {
-		t.Fatalf("temp key files left behind: %v", leftovers)
+	const token = "abs_token_saved_before_refactor"
+	blob := gcm.Seal(nonce, nonce, []byte(token), []byte(fx.alice.ID))
+	if _, err := fx.conn.ExecContext(ctx, `
+		INSERT INTO audiobookshelf_connections (user_id, server_url, encrypted_token, last_sync_at, last_error, created_at, updated_at)
+		VALUES (?, 'https://abs.example.test', ?, NULL, '', 1, 1)`, fx.alice.ID, blob); err != nil {
+		t.Fatalf("insert legacy row: %v", err)
 	}
-
-	// A later startup creates the key cleanly.
-	if _, err := NewCredentialStore(ctx, fx.conn, fx.dir); err != nil {
-		t.Fatalf("reopen after failed creation: %v", err)
+	reopened, err := NewCredentialStore(ctx, fx.conn, fx.dir)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
 	}
-	if info, err := os.Stat(keyPath); err != nil || info.Size() != keySize {
-		t.Fatalf("expected full key file after retry: info=%v err=%v", info, err)
+	creds, err := reopened.load(ctx, fx.alice.ID)
+	if err != nil || creds.Token != token {
+		t.Fatalf("legacy token load = %+v, err = %v", creds, err)
 	}
 }
 
