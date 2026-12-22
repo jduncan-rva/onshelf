@@ -408,3 +408,12 @@ func TestAudiobookInventoryValidationAndRollbackOnFailure(t *testing.T) {
 		t.Fatalf("seed observation missing after rollback")
 	}
 }
+
+func TestAudiobookManagedCopyLookupUsesURLIndex(t *testing.T) {
+	t.Parallel()
+	s, _, _ := audiobookFixture(t)
+	plan := explainAudiobookPlan(t, s, managedAudiobookCopyLookupSQL, "https://abs.example.test/item/1")
+	if !strings.Contains(plan, "USING INDEX idx_copies_audiobookshelf_url") {
+		t.Fatalf("copy lookup plan does not use idx_copies_audiobookshelf_url: %s", plan)
+	}
+}
