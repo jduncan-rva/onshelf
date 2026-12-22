@@ -658,6 +658,16 @@ func TestSSOCallbackFailuresCreateNoSession(t *testing.T) {
 		tooManyGroups[i] = "g"
 	}
 	tooManyGroups[255] = "admin"
+	oversizedUserInfo, err := json.Marshal(map[string]any{
+		"sub":            "sub-1",
+		"email":          "reader@example.test",
+		"email_verified": true,
+		"name":           "Reader One",
+		"padding":        strings.Repeat("a", 1<<20),
+	})
+	if err != nil {
+		t.Fatalf("marshal oversized userinfo: %v", err)
+	}
 	cases := []struct {
 		name       string
 		discovery  bool
@@ -681,6 +691,8 @@ func TestSSOCallbackFailuresCreateNoSession(t *testing.T) {
 			mock: func(m *mockIDP) { m.userInfoStatus = http.StatusInternalServerError }},
 		{name: "userinfo not json", want: "provider", wantToken: true,
 			mock: func(m *mockIDP) { m.userInfoBody = "<html>" + mockSecretPayload }},
+		{name: "userinfo oversized", want: "provider", wantToken: true,
+			mock: func(m *mockIDP) { m.userInfoBody = string(oversizedUserInfo) }},
 		{name: "missing id token", discovery: true, want: "rejected", wantToken: true,
 			mock: func(m *mockIDP) { m.issueIDToken = false }},
 		{name: "id token bad signature", discovery: true, want: "rejected", wantToken: true,
