@@ -1,10 +1,14 @@
 package metadata
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -143,4 +147,349 @@ func TestLookupAuthorNoMatchAndHardcoverFallback(t *testing.T) {
 	if err != nil || miss != nil {
 		t.Fatalf("expected (nil, nil) on miss, got (%+v, %v)", miss, err)
 	}
+}
+
+func captureLogOutput(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	orig := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(orig) })
+	return &buf
+}
+
+func TestLookupAuthorDirectWikipediaFallbackAndSourceProvenance(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/search/authors.json":
+			if r.URL.Query().Get("q") == "Direct Only" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"docs": []any{}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"docs": []map[string]any{
+					{"key": "OL123A", "name": "Other Author"},
+					{"key": "/authors/OL555A/", "name": "Ada  Lovelace"},
+				},
+			})
+		case "/authors/OL555A.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name": "Different OL Name",
+				"bio":  "OL bio wins over unverified Wikipedia.",
+				"links": []map[string]string{
+					{"title": "Site", "url": "https://ol.example.com"},
+				},
+			})
+		case "/api/rest_v1/page/summary/Ada_Lovelace":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"type":        "standard",
+				"description": "Mathematician",
+				"extract":     "Wikipedia extract should not overwrite OL bio.",
+				"thumbnail":   map[string]string{"source": "https://upload.wikimedia.org/ada.jpg"},
+				"content_urls": map[string]any{
+					"desktop": map[string]string{"page": "https://en.wikipedia.org/wiki/Ada_Lovelace"},
+				},
+			})
+		case "/api/rest_v1/page/summary/Direct_Only":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"type":        "standard",
+				"description": "Essayist",
+				"extract":     "Direct Wikipedia bio.",
+				"thumbnail":   map[string]string{"source": "javascript:alert(1)"},
+				"content_urls": map[string]any{
+					"mobile": map[string]string{"page": "https://en.m.wikipedia.org/wiki/Direct_Only"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	res := NewResolver(Config{
+		OpenLibraryBase: srv.URL,
+		WikidataBase:    srv.URL,
+		WikipediaBase:   srv.URL,
+	})
+
+	cand, err := res.LookupAuthor(context.Background(), "Ada Lovelace", "")
+	if err != nil || cand == nil {
+		t.Fatalf("LookupAuthor(Ada Lovelace) = (%+v, %v), want candidate", cand, err)
+	}
+	if cand.Name != "Ada Lovelace" || cand.OpenLibraryAuthorKey != "OL555A" {
+		t.Fatalf("unexpected identity: %+v", cand)
+	}
+	if cand.Bio != "OL bio wins over unverified Wikipedia." {
+		t.Fatalf("expected OL bio to survive unverified Wikipedia, got %q", cand.Bio)
+	}
+	if cand.WebsiteURL != "https://ol.example.com" || cand.Source != "openlibrary" {
+		t.Fatalf("expected OL website and source preserved, got website=%q source=%q", cand.WebsiteURL, cand.Source)
+	}
+	if cand.ShortDescription != "Mathematician" || cand.PhotoURL != "https://upload.wikimedia.org/ada.jpg" || cand.WikipediaURL != "https://en.wikipedia.org/wiki/Ada_Lovelace" {
+		t.Fatalf("expected unverified Wikipedia to fill missing fields, got %+v", cand)
+	}
+
+	direct, err := res.LookupAuthor(context.Background(), "Direct Only", "")
+	if err != nil || direct == nil {
+		t.Fatalf("LookupAuthor(Direct Only) = (%+v, %v), want candidate", direct, err)
+	}
+	if direct.Bio != "Direct Wikipedia bio." || direct.ShortDescription != "Essayist" || direct.WikipediaURL != "https://en.m.wikipedia.org/wiki/Direct_Only" {
+		t.Fatalf("unexpected direct Wikipedia candidate: %+v", direct)
+	}
+	if direct.PhotoURL != "" {
+		t.Fatalf("expected unsafe photo URL sanitized away, got %q", direct.PhotoURL)
+	}
+	if direct.Source != "" {
+		t.Fatalf("expected existing empty source provenance on direct Wikipedia hit, got %q", direct.Source)
+	}
+}
+
+func TestLookupAuthorHardcoverFillsRemainingGaps(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/authors/OL700A.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name": "Partial Author",
+				"bio":  "Existing OL bio.",
+			})
+		case "/api/rest_v1/page/summary/Partial_Author":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"type": "disambiguation",
+			})
+		case "/graphql":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"authors": []map[string]any{
+						{
+							"name":  "Partial Author",
+							"bio":   "Hardcover bio should not overwrite OL.",
+							"image": map[string]string{"url": "https://cdn.example/partial.jpg"},
+						},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	res := NewResolver(Config{
+		OpenLibraryBase: srv.URL,
+		WikidataBase:    srv.URL,
+		WikipediaBase:   srv.URL,
+		HardcoverURL:    srv.URL + "/graphql",
+		HardcoverToken:  "test-token",
+	})
+	cand, err := res.LookupAuthor(context.Background(), "Partial Author", "OL700A")
+	if err != nil || cand == nil {
+		t.Fatalf("LookupAuthor = (%+v, %v), want candidate", cand, err)
+	}
+	if cand.Bio != "Existing OL bio." || cand.PhotoURL != "https://cdn.example/partial.jpg" || cand.Source != "openlibrary" {
+		t.Fatalf("unexpected merged candidate: %+v", cand)
+	}
+}
+
+func TestLookupAuthorJoinedRedactedFailures(t *testing.T) {
+	t.Parallel()
+	const secret = "hc-secret/token+1"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/search/authors.json":
+			http.Error(w, "boom", http.StatusInternalServerError)
+		case "/api/rest_v1/page/summary/Broken_Author":
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+		case "/graphql":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"errors": []map[string]string{
+					{"message": "bad token " + secret + " and " + url.QueryEscape(secret)},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	res := NewResolver(Config{
+		OpenLibraryBase: srv.URL,
+		WikidataBase:    srv.URL,
+		WikipediaBase:   srv.URL,
+		HardcoverURL:    srv.URL + "/graphql",
+		HardcoverToken:  secret,
+	})
+	cand, err := res.LookupAuthor(context.Background(), "Broken Author", "")
+	if cand != nil || err == nil {
+		t.Fatalf("expected (nil, err), got (%+v, %v)", cand, err)
+	}
+	msg := err.Error()
+	for _, want := range []string{"open library author", "wikipedia", "hardcover author", "[REDACTED]"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("expected %q in joined error %q", want, msg)
+		}
+	}
+	if strings.Contains(msg, secret) || strings.Contains(msg, url.QueryEscape(secret)) {
+		t.Fatalf("secret leaked in error %q", msg)
+	}
+}
+
+func TestLookupAuthorPartialFailuresLoggedAndDataRetained(t *testing.T) {
+	// Not parallel: captures process-global log output.
+	const secret = "hc-partial/secret"
+
+	t.Run("wikipedia failure retains wikidata website and OL data", func(t *testing.T) {
+		logs := captureLogOutput(t)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/authors/OL79034A.json":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"name":       "Frank Herbert",
+					"bio":        "OL bio",
+					"photos":     []int{99},
+					"links":      []map[string]string{{"title": "Old", "url": "https://old.example.com"}},
+					"remote_ids": map[string]string{"wikidata": "Q7934"},
+				})
+			case "/w/api.php":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"entities": map[string]any{
+						"Q7934": map[string]any{
+							"sitelinks": map[string]any{"enwiki": map[string]string{"title": "Frank Herbert"}},
+							"claims": map[string]any{
+								"P856": []map[string]any{
+									{"mainsnak": map[string]any{"datavalue": map[string]string{"value": "https://official.example.com"}}},
+								},
+							},
+						},
+					},
+				})
+			case "/api/rest_v1/page/summary/Frank_Herbert":
+				http.Error(w, "wikipedia outage", http.StatusInternalServerError)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		res := NewResolver(Config{
+			OpenLibraryBase: srv.URL,
+			WikidataBase:    srv.URL,
+			WikipediaBase:   srv.URL,
+		})
+		cand, err := res.LookupAuthor(context.Background(), "Frank Herbert", "OL79034A")
+		if err != nil || cand == nil {
+			t.Fatalf("LookupAuthor = (%+v, %v), want candidate", cand, err)
+		}
+		if cand.WebsiteURL != "https://official.example.com" {
+			t.Fatalf("expected Wikidata P856 website to override OL, got %q", cand.WebsiteURL)
+		}
+		if cand.Bio != "OL bio" || cand.Source != "openlibrary" {
+			t.Fatalf("expected OL bio and source retained, got %+v", cand)
+		}
+		logText := logs.String()
+		if !strings.Contains(logText, "wikidata/wikipedia") || !strings.Contains(logText, "wikipedia") || !strings.Contains(logText, "500") {
+			t.Fatalf("expected Wikipedia partial failure logged, got %q", logText)
+		}
+	})
+
+	t.Run("OL and hardcover failures logged redacted when direct wikipedia matches", func(t *testing.T) {
+		logs := captureLogOutput(t)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/search/authors.json":
+				http.Error(w, "ol down", http.StatusInternalServerError)
+			case "/api/rest_v1/page/summary/Surviving_Author":
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"type":    "standard",
+					"extract": "Survived via Wikipedia.",
+				})
+			case "/graphql":
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"errors": []map[string]string{{"message": "auth failed for " + secret}},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		res := NewResolver(Config{
+			OpenLibraryBase: srv.URL,
+			WikidataBase:    srv.URL,
+			WikipediaBase:   srv.URL,
+			HardcoverURL:    srv.URL + "/graphql",
+			HardcoverToken:  secret,
+		})
+		cand, err := res.LookupAuthor(context.Background(), "Surviving Author", "")
+		if err != nil || cand == nil {
+			t.Fatalf("LookupAuthor = (%+v, %v), want candidate", cand, err)
+		}
+		if cand.Bio != "Survived via Wikipedia." || cand.Source != "" {
+			t.Fatalf("unexpected surviving candidate: %+v", cand)
+		}
+		logText := logs.String()
+		for _, want := range []string{"open library author", "hardcover author", "[REDACTED]"} {
+			if !strings.Contains(logText, want) {
+				t.Fatalf("expected %q in log output %q", want, logText)
+			}
+		}
+		if strings.Contains(logText, secret) {
+			t.Fatalf("secret leaked in log output %q", logText)
+		}
+	})
+
+	t.Run("not found and invalid wikidata website do not log or clobber OL", func(t *testing.T) {
+		logs := captureLogOutput(t)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/authors/OL888A.json":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"name":       "Clean Author",
+					"bio":        "OL bio",
+					"links":      []map[string]string{{"title": "Official", "url": "https://clean.example.com"}},
+					"remote_ids": map[string]string{"wikidata": "Q888"},
+				})
+			case "/w/api.php":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"entities": map[string]any{
+						"Q888": map[string]any{
+							"sitelinks": map[string]any{"enwiki": map[string]string{"title": "Clean Author"}},
+							"claims": map[string]any{
+								"P856": []map[string]any{
+									{"mainsnak": map[string]any{"datavalue": map[string]string{"value": "javascript:alert(1)"}}},
+								},
+							},
+						},
+					},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		res := NewResolver(Config{
+			OpenLibraryBase: srv.URL,
+			WikidataBase:    srv.URL,
+			WikipediaBase:   srv.URL,
+		})
+		cand, err := res.LookupAuthor(context.Background(), "Clean Author", "OL888A")
+		if err != nil || cand == nil {
+			t.Fatalf("LookupAuthor = (%+v, %v), want candidate", cand, err)
+		}
+		if cand.WebsiteURL != "https://clean.example.com" {
+			t.Fatalf("expected invalid Wikidata URL not to clobber OL website, got %q", cand.WebsiteURL)
+		}
+		if logs.Len() != 0 {
+			t.Fatalf("expected no error log on 404, got %q", logs.String())
+		}
+	})
 }
