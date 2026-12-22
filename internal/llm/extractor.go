@@ -131,7 +131,7 @@ func (e *Extractor) client() (*Client, string, error) {
 	case err != nil:
 		return nil, "", err
 	case !cfg.Enabled:
-		return nil, "household LLM extraction is disabled", nil
+		return nil, library.ExtractionDisabledError, nil
 	}
 	return NewClient(cfg), "", nil
 }

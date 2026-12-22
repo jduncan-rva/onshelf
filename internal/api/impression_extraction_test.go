@@ -78,14 +78,14 @@ func (f *extractionFixture) setEnabled(enabled bool) {
 	}
 }
 
-// job returns the extraction status and generation, or "" when none exists.
-func (f *extractionFixture) job(userEmail, workID string) (string, int) {
+// job returns the extraction status and job ID, or "" when none exists.
+func (f *extractionFixture) job(userEmail, workID string) (string, string) {
 	f.t.Helper()
 	var status string
-	var gen int
-	err := f.conn.QueryRow(`SELECT e.status, e.generation FROM impression_extractions e JOIN users u ON u.id = e.user_id WHERE u.email = ? AND e.work_id = ?`, userEmail, workID).Scan(&status, &gen)
+	var gen string
+	err := f.conn.QueryRow(`SELECT e.status, e.job_id FROM impression_extractions e JOIN users u ON u.id = e.user_id WHERE u.email = ? AND e.work_id = ?`, userEmail, workID).Scan(&status, &gen)
 	if err == sql.ErrNoRows {
-		return "", 0
+		return "", ""
 	}
 	if err != nil {
 		f.t.Fatal(err)
@@ -144,11 +144,12 @@ func TestImpressionExtractionEnqueuesWithoutBlockingSaves(t *testing.T) {
 	if w := f.restWork(f.adminKey, f.workA); w.UserBook.ImpressionExtraction == nil || w.UserBook.ImpressionExtraction.Status != library.ExtractionPending {
 		t.Fatalf("GET work extraction %+v", w.UserBook.ImpressionExtraction)
 	}
+	_, first := f.job(admin, f.workA)
 	if res, _ := f.rest("PUT", "/api/v1/works/"+f.workA+"/user-state", f.adminCookie, map[string]any{"reflection": "Loved the ending", "status": "read"}); res.StatusCode != http.StatusOK {
 		t.Fatal("status-only save failed")
 	}
-	if st, gen := f.job(admin, f.workA); st != library.ExtractionPending || gen != 1 {
-		t.Fatalf("unchanged reflection re-enqueued: %s %d", st, gen)
+	if st, gen := f.job(admin, f.workA); st != library.ExtractionPending || gen != first {
+		t.Fatalf("unchanged reflection re-enqueued: %s %s", st, gen)
 	}
 
 	var mcpBook library.UserBook
@@ -159,12 +160,13 @@ func TestImpressionExtractionEnqueuesWithoutBlockingSaves(t *testing.T) {
 
 	goodreads := "Title,Author,Exclusive Shelf,My Review\nGR Book,Writer,read,Great fun\n"
 	f.importCSV("/api/v1/import/goodreads", goodreads)
-	if st, gen := f.job(admin, f.workID("GR Book")); st != library.ExtractionPending || gen != 1 {
-		t.Fatalf("goodreads import: %s %d", st, gen)
+	st, imported := f.job(admin, f.workID("GR Book"))
+	if st != library.ExtractionPending {
+		t.Fatalf("goodreads import: %s", st)
 	}
 	f.importCSV("/api/v1/import/goodreads", goodreads)
-	if _, gen := f.job(admin, f.workID("GR Book")); gen != 1 {
-		t.Fatalf("idempotent re-import re-enqueued: gen %d", gen)
+	if _, gen := f.job(admin, f.workID("GR Book")); gen != imported {
+		t.Fatalf("idempotent re-import re-enqueued: job %s", gen)
 	}
 	f.importCSV("/api/v1/import/storygraph", "Title,Authors,Read Status,Moods,Pace,Review\nSG Book,Writer,read,dark,fast,Grim\n")
 	if st, _ := f.job(admin, f.workID("SG Book")); st != "" {
@@ -190,7 +192,10 @@ func TestImpressionExtractRoutes(t *testing.T) {
 		}
 	}
 	if st, _ := f.job(admin, f.workA); st != "" {
-		t.Fatalf("disabled save queued %q", st)
+		t.Fatalf("manual impression queued %q", st)
+	}
+	if st, _ := f.job(member, f.workB); st != library.ExtractionFailed {
+		t.Fatalf("disabled save status %q, want failed", st)
 	}
 
 	f.setEnabled(true)
@@ -204,12 +209,13 @@ func TestImpressionExtractRoutes(t *testing.T) {
 		t.Fatalf("re-extract = %d: %s", code, body)
 	}
 
+	_, adminJob := f.job(admin, f.workA)
 	// Backfill is caller-scoped: Sam's unlocked reflection queues; Jamie's (already pending) does not repeat.
 	if code, body := f.post(backfill, nil, f.memberKey); code != http.StatusAccepted || !strings.Contains(body, `"queued":1`) {
 		t.Fatalf("member backfill = %d: %s", code, body)
 	}
-	if st, gen := f.job(admin, f.workA); st != library.ExtractionPending || gen != 1 {
-		t.Fatalf("member backfill touched admin job: %s %d", st, gen)
+	if st, gen := f.job(admin, f.workA); st != library.ExtractionPending || gen != adminJob {
+		t.Fatalf("member backfill touched admin job: %s %s", st, gen)
 	}
 	if st, _ := f.job(member, f.workB); st != library.ExtractionPending {
 		t.Fatalf("member job %q", st)

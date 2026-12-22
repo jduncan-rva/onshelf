@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/jduncan-rva/onshelf/internal/db"
 )
 
 // Extraction statuses recorded per (user, work).
@@ -29,7 +31,7 @@ type ImpressionExtraction struct {
 type ExtractionJob struct {
 	UserID     string
 	WorkID     string
-	Generation int64
+	JobID      string
 	Status     string
 	Rating     *float64
 	Format     string
@@ -41,31 +43,37 @@ type ExtractionJob struct {
 func ImpressionMoods() []string  { return slices.Clone(canonicalMoods) }
 func ImpressionFacets() []string { return slices.Clone(canonicalFacets) }
 
-// syncImpressionExtractionTx runs inside every user-state write. A manual
-// impression or a reflection change that cannot be extracted drops the job so a
-// stale result can never apply; a reflection change to a non-empty value with an
-// unlocked impression enqueues when the household LLM is enabled.
+// ExtractionDisabledError is the redacted status error recorded while the household LLM is disabled.
+const ExtractionDisabledError = "household LLM extraction is disabled"
+
+// syncImpressionExtractionTx runs inside every user-state write. A reflection
+// change to a non-empty value with an unlocked impression queues a fresh job
+// (or records a disabled failure, still eligible for backfill). A manual
+// impression or any other reflection change drops the job so a stale result
+// can never apply. Unchanged reflections leave the job untouched.
 func syncImpressionExtractionTx(ctx context.Context, tx *sql.Tx, cur *UserBook, prevReflection string, manualImpression bool, now int64) error {
 	if !manualImpression && cur.Reflection == prevReflection {
 		return loadExtraction(ctx, tx, cur)
 	}
-	if !manualImpression && strings.TrimSpace(cur.Reflection) != "" && !cur.ImpressionLocked {
-		enabled, err := llmEnabledTx(ctx, tx)
-		if err != nil {
-			return err
+	if manualImpression || strings.TrimSpace(cur.Reflection) == "" || cur.ImpressionLocked {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM impression_extractions WHERE user_id = ? AND work_id = ?`, cur.UserID, cur.WorkID); err != nil {
+			return fmt.Errorf("drop impression extraction: %w", err)
 		}
-		if enabled {
-			if err := enqueueExtractionTx(ctx, tx, cur.UserID, cur.WorkID, now); err != nil {
-				return err
-			}
-			return loadExtraction(ctx, tx, cur)
-		}
+		cur.ImpressionExtraction = nil
+		return nil
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM impression_extractions WHERE user_id = ? AND work_id = ?`, cur.UserID, cur.WorkID); err != nil {
-		return fmt.Errorf("drop impression extraction: %w", err)
+	enabled, err := llmEnabledTx(ctx, tx)
+	if err != nil {
+		return err
 	}
-	cur.ImpressionExtraction = nil
-	return nil
+	status, msg := ExtractionPending, ""
+	if !enabled {
+		status, msg = ExtractionFailed, ExtractionDisabledError
+	}
+	if err := putExtractionTx(ctx, tx, cur.UserID, cur.WorkID, status, msg, now); err != nil {
+		return err
+	}
+	return loadExtraction(ctx, tx, cur)
 }
 
 func llmEnabledTx(ctx context.Context, tx *sql.Tx) (bool, error) {
@@ -76,15 +84,16 @@ func llmEnabledTx(ctx context.Context, tx *sql.Tx) (bool, error) {
 	return enabled, nil
 }
 
-func enqueueExtractionTx(ctx context.Context, tx *sql.Tx, userID, workID string, now int64) error {
+// putExtractionTx (re)creates the job with a never-reused job_id.
+func putExtractionTx(ctx context.Context, tx *sql.Tx, userID, workID, status, msg string, now int64) error {
 	_, err := tx.ExecContext(ctx, `
-		INSERT INTO impression_extractions (user_id, work_id, status, error, generation, updated_at)
-		VALUES (?, ?, 'pending', '', 1, ?)
+		INSERT INTO impression_extractions (user_id, work_id, status, error, job_id, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(user_id, work_id) DO UPDATE SET
-			status = 'pending', error = '', generation = impression_extractions.generation + 1, updated_at = excluded.updated_at
-	`, userID, workID, now)
+			status = excluded.status, error = excluded.error, job_id = excluded.job_id, updated_at = excluded.updated_at
+	`, userID, workID, status, msg, db.NewID(), now)
 	if err != nil {
-		return fmt.Errorf("enqueue impression extraction: %w", err)
+		return fmt.Errorf("queue impression extraction: %w", err)
 	}
 	return nil
 }
@@ -131,7 +140,7 @@ func (s *Store) RequestImpressionExtraction(ctx context.Context, userID, workID 
 	if _, err := tx.ExecContext(ctx, `UPDATE user_books SET impression_locked = 0, updated_at = ? WHERE user_id = ? AND work_id = ?`, now, userID, workID); err != nil {
 		return nil, fmt.Errorf("unlock impression: %w", err)
 	}
-	if err := enqueueExtractionTx(ctx, tx, userID, workID, now); err != nil {
+	if err := putExtractionTx(ctx, tx, userID, workID, ExtractionPending, "", now); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -144,25 +153,46 @@ func (s *Store) RequestImpressionExtraction(ctx context.Context, userID, workID 
 // BackfillImpressionExtractions queues the caller's non-empty, unlocked
 // reflections that have no impression and no pending job; it returns how many were queued.
 func (s *Store) BackfillImpressionExtractions(ctx context.Context, userID string) (int, error) {
-	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO impression_extractions (user_id, work_id, status, error, generation, updated_at)
-		SELECT user_id, work_id, 'pending', '', 1, ? FROM user_books
-		WHERE user_id = ? AND trim(reflection, char(9,10,11,12,13,32)) <> '' AND impression_locked = 0 AND impression_json IS NULL
-		ON CONFLICT(user_id, work_id) DO UPDATE SET
-			status = 'pending', error = '', generation = impression_extractions.generation + 1, updated_at = excluded.updated_at
-		WHERE impression_extractions.status <> 'pending'
-	`, s.now().UnixMilli(), userID)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("backfill impression extractions: %w", err)
+		return 0, err
 	}
-	n, err := res.RowsAffected()
-	return int(n), err
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `
+		SELECT b.work_id FROM user_books b
+		LEFT JOIN impression_extractions e ON e.user_id = b.user_id AND e.work_id = b.work_id
+		WHERE b.user_id = ? AND trim(b.reflection, char(9,10,11,12,13,32)) <> '' AND b.impression_locked = 0
+		  AND b.impression_json IS NULL AND COALESCE(e.status, '') <> 'pending'
+	`, userID)
+	if err != nil {
+		return 0, fmt.Errorf("list backfill candidates: %w", err)
+	}
+	var workIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		workIDs = append(workIDs, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	now := s.now().UnixMilli()
+	for _, id := range workIDs {
+		if err := putExtractionTx(ctx, tx, userID, id, ExtractionPending, "", now); err != nil {
+			return 0, err
+		}
+	}
+	return len(workIDs), tx.Commit()
 }
 
 // ListPendingExtractions returns up to limit pending jobs, oldest first.
 func (s *Store) ListPendingExtractions(ctx context.Context, limit int) ([]ExtractionJob, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT e.user_id, e.work_id, e.generation, b.status, b.rating, b.reflection, w.genres_json,
+		SELECT e.user_id, e.work_id, e.job_id, b.status, b.rating, b.reflection, w.genres_json,
 		       COALESCE((SELECT r.format FROM read_runs r WHERE r.user_id = e.user_id AND r.work_id = e.work_id AND r.format <> ''
 		                 ORDER BY COALESCE(NULLIF(r.finished_at, ''), NULLIF(r.started_at, ''), '0000') DESC, r.created_at DESC LIMIT 1), '')
 		FROM impression_extractions e
@@ -180,7 +210,7 @@ func (s *Store) ListPendingExtractions(ctx context.Context, limit int) ([]Extrac
 	for rows.Next() {
 		var j ExtractionJob
 		var genres string
-		if err := rows.Scan(&j.UserID, &j.WorkID, &j.Generation, &j.Status, &j.Rating, &j.Reflection, &genres, &j.Format); err != nil {
+		if err := rows.Scan(&j.UserID, &j.WorkID, &j.JobID, &j.Status, &j.Rating, &j.Reflection, &genres, &j.Format); err != nil {
 			return nil, err
 		}
 		j.Genres = decodeStringSlice(genres)
@@ -215,8 +245,9 @@ func (s *Store) ApplyExtraction(ctx context.Context, job ExtractionJob, imp *Imp
 		if imp == nil {
 			return ExtractionFailed, "model returned no impression", nil
 		}
-		if err := ValidateImpression(imp, status); err != nil {
-			return ExtractionFailed, "model returned an invalid impression: " + strings.TrimPrefix(err.Error(), ErrInvalidInput.Error()+": "), nil
+		if ValidateImpression(imp, status) != nil {
+			// Validation messages can echo model output, so record a fixed message.
+			return ExtractionFailed, "model returned an invalid impression", nil
 		}
 		raw, _, err := encodeImpression(UserBook{Impression: imp})
 		if err != nil {
@@ -230,7 +261,7 @@ func (s *Store) ApplyExtraction(ctx context.Context, job ExtractionJob, imp *Imp
 	})
 }
 
-// finishExtraction records the outcome only if the job generation is still pending.
+// finishExtraction records the outcome only if this exact job is still pending.
 func (s *Store) finishExtraction(ctx context.Context, job ExtractionJob, outcome func(*sql.Tx) (string, string, error)) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -238,10 +269,10 @@ func (s *Store) finishExtraction(ctx context.Context, job ExtractionJob, outcome
 	}
 	defer func() { _ = tx.Rollback() }()
 	var current int
-	err = tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM impression_extractions WHERE user_id = ? AND work_id = ? AND generation = ? AND status = 'pending'`,
-		job.UserID, job.WorkID, job.Generation).Scan(&current)
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM impression_extractions WHERE user_id = ? AND work_id = ? AND job_id = ? AND status = 'pending'`,
+		job.UserID, job.WorkID, job.JobID).Scan(&current)
 	if err != nil {
-		return fmt.Errorf("check extraction generation: %w", err)
+		return fmt.Errorf("check extraction job: %w", err)
 	}
 	if current == 0 {
 		return nil // superseded by a newer enqueue or a manual edit
@@ -250,8 +281,8 @@ func (s *Store) finishExtraction(ctx context.Context, job ExtractionJob, outcome
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE impression_extractions SET status = ?, error = ?, updated_at = ? WHERE user_id = ? AND work_id = ? AND generation = ?`,
-		status, msg, s.now().UnixMilli(), job.UserID, job.WorkID, job.Generation); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE impression_extractions SET status = ?, error = ?, updated_at = ? WHERE user_id = ? AND work_id = ? AND job_id = ?`,
+		status, msg, s.now().UnixMilli(), job.UserID, job.WorkID, job.JobID); err != nil {
 		return fmt.Errorf("record extraction outcome: %w", err)
 	}
 	return tx.Commit()

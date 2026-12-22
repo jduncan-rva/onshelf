@@ -333,7 +333,7 @@ components:
           description: >-
             pending (queued), succeeded (unlocked impression written), failed
             (LLM disabled/unreachable/rejected, or the model returned an invalid
-            impression), skipped (impression locked or reflection changed before
+            impression, recorded with a fixed message), skipped (impression locked or reflection changed before
             the result could apply).
         error:
           type: string
@@ -1257,7 +1257,7 @@ paths:
   /works/{id}/user-state:
     put:
       summary: Update caller reading status, quarter-star rating, reflection, impression, tags
-      description: Snapshot update of the caller's state. Pass `log_completion` with `status` `read` to also record today's finished run when the caller has none; omitted or false never creates history. When the household LLM is enabled, changing `reflection` to a non-empty value while the impression is unlocked queues a background impression extraction (the save never waits on the LLM); supplying `impression` locks it and cancels any queued extraction.
+      description: Snapshot update of the caller's state. Pass `log_completion` with `status` `read` to also record today's finished run when the caller has none; omitted or false never creates history. Changing `reflection` to a non-empty value while the impression is unlocked queues a background impression extraction (the save never waits on the LLM); while the household LLM is disabled it instead records `impression_extraction` `failed` with error `household LLM extraction is disabled`; supplying `impression` locks it and cancels any queued extraction.
       requestBody:
         required: true
         content:

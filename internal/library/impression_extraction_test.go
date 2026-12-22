@@ -19,16 +19,16 @@ func enableLLM(t *testing.T, s *Store, enabled bool) {
 	}
 }
 
-func extractionRow(t *testing.T, s *Store, user, work string) (status string, gen int64) {
+func extractionRow(t *testing.T, s *Store, user, work string) (status, jobID string) {
 	t.Helper()
-	err := s.db.QueryRow(`SELECT status, generation FROM impression_extractions WHERE user_id = ? AND work_id = ?`, user, work).Scan(&status, &gen)
+	err := s.db.QueryRow(`SELECT status, job_id FROM impression_extractions WHERE user_id = ? AND work_id = ?`, user, work).Scan(&status, &jobID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", 0
+		return "", ""
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	return status, gen
+	return status, jobID
 }
 
 func onlyJob(t *testing.T, s *Store) ExtractionJob {
@@ -50,19 +50,21 @@ func TestImpressionExtractionEnqueueRules(t *testing.T) {
 	}
 	str := func(v string) *string { return &v }
 
-	// Disabled LLM: the save succeeds and nothing is queued.
-	if _, err := s.UpsertUserState(ctx, user, w.ID, UserStateInput{Reflection: str("loved it")}); err != nil {
-		t.Fatal(err)
+	// Disabled LLM: the save succeeds and records a redacted disabled failure, not pending work.
+	ub, err := s.UpsertUserState(ctx, user, w.ID, UserStateInput{Reflection: str("loved it")})
+	if err != nil || ub.ImpressionExtraction == nil || ub.ImpressionExtraction.Status != ExtractionFailed || ub.ImpressionExtraction.Error != ExtractionDisabledError {
+		t.Fatalf("disabled save: %+v err=%v", ub.ImpressionExtraction, err)
 	}
-	if st, _ := extractionRow(t, s, user, w.ID); st != "" {
-		t.Fatalf("disabled enqueued %q", st)
+	if jobs, err := s.ListPendingExtractions(ctx, 10); err != nil || len(jobs) != 0 {
+		t.Fatalf("disabled pending %+v err=%v", jobs, err)
 	}
 
 	enableLLM(t, s, true)
-	ub, err := s.UpsertUserState(ctx, user, w.ID, UserStateInput{Reflection: str("loved the ending")})
+	ub, err = s.UpsertUserState(ctx, user, w.ID, UserStateInput{Reflection: str("loved the ending")})
 	if err != nil || ub.ImpressionExtraction == nil || ub.ImpressionExtraction.Status != ExtractionPending {
 		t.Fatalf("enqueue: %+v err=%v", ub, err)
 	}
+	_, queued := extractionRow(t, s, user, w.ID)
 	// Unchanged reflection, status-only writes, and manual read runs never re-enqueue.
 	if _, err := s.UpsertUserState(ctx, user, w.ID, UserStateInput{Reflection: str("loved the ending"), Status: str("read")}); err != nil {
 		t.Fatal(err)
@@ -70,8 +72,8 @@ func TestImpressionExtractionEnqueueRules(t *testing.T) {
 	if _, err := s.AddReadRun(ctx, user, w.ID, ReadRunInput{Status: "finished", FinishedAt: "2026-01-02"}); err != nil {
 		t.Fatal(err)
 	}
-	if st, gen := extractionRow(t, s, user, w.ID); st != ExtractionPending || gen != 1 {
-		t.Fatalf("re-enqueued: %s gen %d", st, gen)
+	if st, id := extractionRow(t, s, user, w.ID); st != ExtractionPending || id != queued {
+		t.Fatalf("re-enqueued: %s job %s", st, id)
 	}
 	d, err := s.GetWork(ctx, user, w.ID)
 	if err != nil || d.UserBook.ImpressionExtraction == nil || d.UserBook.ImpressionExtraction.Status != ExtractionPending {
@@ -134,16 +136,17 @@ func TestImpressionExtractionPromptAndApply(t *testing.T) {
 		t.Fatalf("prompt %s want %s", raw, want)
 	}
 
-	// Invalid output (dnf_reason on a read book) is rejected and recorded.
-	if err := s.ApplyExtraction(ctx, job, &Impression{DNFReason: str("pacing")}); err != nil {
+	// Invalid output is rejected with a fixed message that never echoes model values.
+	const sentinel = "sk-echoed-secret narrator carried it"
+	if err := s.ApplyExtraction(ctx, job, &Impression{Moods: []string{sentinel}}); err != nil {
 		t.Fatal(err)
 	}
 	d, _ := s.GetWork(ctx, user, w.ID)
-	if d.UserBook.Impression != nil || d.UserBook.ImpressionExtraction.Status != ExtractionFailed || !strings.Contains(d.UserBook.ImpressionExtraction.Error, "dnf_reason") {
-		t.Fatalf("invalid applied: %+v %+v", d.UserBook.Impression, d.UserBook.ImpressionExtraction)
+	if e := d.UserBook.ImpressionExtraction; d.UserBook.Impression != nil || e.Status != ExtractionFailed || e.Error != "model returned an invalid impression" || strings.Contains(e.Error, "sk-echoed") {
+		t.Fatalf("invalid applied: %+v %+v", d.UserBook.Impression, e)
 	}
 
-	// Re-extract queues a new generation; a valid result applies unlocked.
+	// Re-extract queues a new job; a valid result applies unlocked.
 	if _, err := s.RequestImpressionExtraction(ctx, user, w.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -179,20 +182,43 @@ func TestImpressionExtractionStaleWriteGuards(t *testing.T) {
 	if err := s.ApplyExtraction(ctx, stale, result); err != nil {
 		t.Fatal(err)
 	}
-	if st, gen := extractionRow(t, s, user, w.ID); st != ExtractionPending || gen != 2 {
-		t.Fatalf("stale generation recorded: %s gen %d", st, gen)
+	if st, id := extractionRow(t, s, user, w.ID); st != ExtractionPending || id == stale.JobID {
+		t.Fatalf("stale job recorded: %s job %s", st, id)
 	}
 
-	// Reflection cleared: the job is dropped and nothing applies.
+	// Reflection cleared then restored to the same text: the job is recreated
+	// with a new identity, so the slow original result cannot consume it.
 	claimed := onlyJob(t, s)
-	if _, err := s.UpsertUserState(ctx, user, w.ID, UserStateInput{Reflection: str(" ")}); err != nil {
+	for _, text := range []string{" ", "second take"} {
+		if _, err := s.UpsertUserState(ctx, user, w.ID, UserStateInput{Reflection: str(text)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.ApplyExtraction(ctx, claimed, result); err != nil {
+		t.Fatal(err)
+	}
+	if st, id := extractionRow(t, s, user, w.ID); st != ExtractionPending || id == claimed.JobID {
+		t.Fatalf("recreated job consumed by stale result: %s job %s", st, id)
+	}
+	// Same for a manual impression edit followed by Re-extract.
+	claimed = onlyJob(t, s)
+	if _, err := s.UpsertUserState(ctx, user, w.ID, UserStateInput{Impression: &Impression{}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RequestImpressionExtraction(ctx, user, w.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.ApplyExtraction(ctx, claimed, result); err != nil {
 		t.Fatal(err)
 	}
+	if d, _ := s.GetWork(ctx, user, w.ID); d.UserBook.Impression == nil || d.UserBook.Impression.Summary == "stale" || d.UserBook.ImpressionExtraction.Status != ExtractionPending {
+		t.Fatalf("re-extract consumed by stale result: %+v %+v", d.UserBook.Impression, d.UserBook.ImpressionExtraction)
+	}
+	if _, err := s.UpsertUserState(ctx, user, w.ID, UserStateInput{Reflection: str(" ")}); err != nil {
+		t.Fatal(err)
+	}
 
-	// Impression locked behind the job's back (still current generation): skipped, not written.
+	// Impression locked behind the job's back (still the current job): skipped, not written.
 	if _, err := s.UpsertUserState(ctx, user, w.ID, UserStateInput{Reflection: str("third take")}); err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +230,7 @@ func TestImpressionExtractionStaleWriteGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, _ := s.GetWork(ctx, user, w.ID)
-	if d.UserBook.Impression != nil || d.UserBook.ImpressionExtraction.Status != ExtractionSkipped {
+	if d.UserBook.Impression.Summary == "stale" || d.UserBook.ImpressionExtraction.Status != ExtractionSkipped {
 		t.Fatalf("locked guard: %+v %+v", d.UserBook.Impression, d.UserBook.ImpressionExtraction)
 	}
 
@@ -241,7 +267,7 @@ func TestImpressionExtractionBackfillIsCallerScoped(t *testing.T) {
 		}
 		works[title] = w.ID
 	}
-	// Saved while disabled, so nothing is queued yet.
+	// Saved while disabled: recorded as failed (disabled), not pending, and still eligible for backfill.
 	for _, u := range []string{alice, bob.ID} {
 		if _, err := s.UpsertUserState(ctx, u, works["plain"], UserStateInput{Reflection: str("thoughts")}); err != nil {
 			t.Fatal(err)
@@ -265,7 +291,7 @@ func TestImpressionExtractionBackfillIsCallerScoped(t *testing.T) {
 	if st, _ := extractionRow(t, s, alice, works["plain"]); st != ExtractionPending {
 		t.Fatalf("alice plain %q", st)
 	}
-	if st, _ := extractionRow(t, s, bob.ID, works["plain"]); st != "" {
+	if st, _ := extractionRow(t, s, bob.ID, works["plain"]); st != ExtractionFailed {
 		t.Fatalf("bob touched: %q", st)
 	}
 }
