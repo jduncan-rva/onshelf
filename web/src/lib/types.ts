@@ -267,6 +267,17 @@ export interface ScopedFormatRatings {
   all_time: FormatRating[];
 }
 
+export interface ImpressionRating {
+  label: string;
+  count: number;
+  average_rating: number | null;
+}
+
+export interface ScopedImpressionRatings {
+  year: ImpressionRating[];
+  all_time: ImpressionRating[];
+}
+
 export interface StatsResponse {
   year: string;
   available_years: string[];
@@ -289,6 +300,11 @@ export interface StatsResponse {
     total_authors: number;
     total_series: number;
   };
+  mood_breakdown: ScopedImpressionRatings;
+  pace_breakdown: ScopedImpressionRatings;
+  worked_breakdown: ScopedImpressionRatings;
+  dragged_breakdown: ScopedImpressionRatings;
+  dnf_reason_breakdown: ScopedLabelCounts & { current_works: { label: string; count: number }[] };
   dnf_summary: {
     year: number;
     all_time: number;

@@ -3,6 +3,8 @@
  * latest-request-only async handling. Shared by StatsView and node unit tests.
  */
 import { defaultShelfFilters, formatRoute } from './route.mjs';
+import { label as impressionLabel } from './impression.mjs';
+import { formatRating } from './format.mjs';
 
 /** Route object for opening Your Shelf filtered to an Ownership × Reading State combination. */
 export function shelfAxesRoute({ ownership = 'all', reading_state = 'all' } = {}) {
@@ -188,4 +190,23 @@ export function formatRatingRows(items) {
     count: i.count,
     pct: Math.min(100, Math.max(0, Math.round((i.average / 5) * 100)))
   }));
+}
+
+/** Finished-run impression rows in API order, with absent ratings kept explicit. */
+export function impressionRatingRows(items) {
+  if (!Array.isArray(items)) return [];
+  return items.map((item) => ({
+    label: impressionLabel(item.label), count: item.count,
+    average: item.average_rating == null ? 'No ratings' : formatRating(item.average_rating)
+  }));
+}
+
+/** Join scoped historical runs with the independent current-work snapshot. */
+export function dnfReasonRows(historical, current) {
+  const runs = new Map((historical ?? []).map((item) => [item.label, item.count]));
+  const works = new Map((current ?? []).map((item) => [item.label, item.count]));
+  return [...new Set([...runs.keys(), ...works.keys()])].sort().map((key) => {
+    const route = { view: 'shelf', filters: { ...defaultShelfFilters(), reading_state: 'dnf', dnf_reason: key }, book: null };
+    return { label: impressionLabel(key), runs: runs.get(key) ?? 0, works: works.get(key) ?? 0, route, href: formatRoute(route) };
+  });
 }
