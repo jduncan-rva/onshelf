@@ -1434,3 +1434,140 @@ func TestBuildAudiobookRunInputRejectsMissingMediaType(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceRecordSyncSuccessFailureAndIdempotentRetry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fx := newServiceFixture(t)
+
+	var (
+		mu             sync.Mutex
+		meBody         = `{"id":"abs_rs","mediaProgress":[{"id":"mp_seed","libraryItemId":"li_seed","duration":3600,"progress":1,"isFinished":true,"startedAt":1735689600000,"finishedAt":1735776000000}]}`
+		inventoryItems = []map[string]any{inventoryBook("li_seed", "Seed Audiobook", true)}
+		itemFetches    atomic.Int32
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/me":
+			mu.Lock()
+			body := meBody
+			mu.Unlock()
+			_, _ = w.Write([]byte(body))
+		case "/api/items/li_seed":
+			itemFetches.Add(1)
+			_ = json.NewEncoder(w).Encode(inventoryBook("li_seed", "Seed Audiobook", true))
+		case "/api/items/li_new":
+			itemFetches.Add(1)
+			_ = json.NewEncoder(w).Encode(inventoryBook("li_new", "New Audiobook", true))
+		case "/api/libraries":
+			_, _ = w.Write([]byte(`{"libraries":[{"id":"books","mediaType":"book"}]}`))
+		case "/api/libraries/books/items":
+			mu.Lock()
+			items := append([]map[string]any(nil), inventoryItems...)
+			mu.Unlock()
+			writeInventoryPage(w, 0, len(items), items)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	var notifies atomic.Int32
+	svc, err := NewService(Config{
+		DB: fx.conn, Library: fx.lib, DataDir: fx.dir, AllowedURLsEnv: upstream.URL,
+		Now: fx.now, OnWorksSynced: func() { notifies.Add(1) },
+	})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	t.Cleanup(svc.Stop)
+	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, upstream.URL, "tok_record_success"); err != nil {
+		t.Fatalf("save creds: %v", err)
+	}
+
+	st0, err := svc.SyncUser(ctx, fx.alice.ID)
+	if err != nil || st0.LastSyncAt == nil {
+		t.Fatalf("seed sync: %+v (%v)", st0, err)
+	}
+	priorSyncAt := *st0.LastSyncAt
+	if notifies.Load() != 1 {
+		t.Fatalf("seed notifies = %d, want 1", notifies.Load())
+	}
+	itemFetches.Store(0)
+
+	// Next sync commits both a new run and a new managed inventory copy, then fails RecordSyncSuccess.
+	mu.Lock()
+	meBody = `{"id":"abs_rs","mediaProgress":[
+		{"id":"mp_seed","libraryItemId":"li_seed","duration":3600,"progress":1,"isFinished":true,"startedAt":1735689600000,"finishedAt":1735776000000},
+		{"id":"mp_new","libraryItemId":"li_new","duration":4800,"progress":1,"isFinished":true,"startedAt":1735862400000,"finishedAt":1735948800000}
+	]}`
+	inventoryItems = []map[string]any{
+		inventoryBook("li_seed", "Seed Audiobook", true),
+		inventoryBook("li_new", "New Audiobook", true),
+		inventoryBook("li_unstarted", "Unstarted Inventory Book", true),
+	}
+	mu.Unlock()
+
+	if _, err := fx.conn.ExecContext(ctx, `
+		CREATE TRIGGER fail_record_sync_success
+		BEFORE UPDATE ON audiobookshelf_connections
+		BEGIN
+			SELECT RAISE(ABORT, 'SQLITE_STATUS_WRITE_FAILURE_DO_NOT_LEAK');
+		END;
+	`); err != nil {
+		t.Fatalf("install status trigger: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = fx.conn.ExecContext(context.Background(), `DROP TRIGGER IF EXISTS fail_record_sync_success`)
+	})
+
+	fx.advance(15 * time.Minute)
+	if _, err := svc.SyncUser(ctx, fx.alice.ID); err == nil {
+		t.Fatal("expected error when RecordSyncSuccess fails")
+	}
+	stFail, err := svc.Status(ctx, fx.alice.ID)
+	if err != nil {
+		t.Fatalf("status after RecordSyncSuccess failure: %v", err)
+	}
+	if stFail.LastSyncAt == nil || *stFail.LastSyncAt != priorSyncAt {
+		t.Fatalf("last_sync_at falsely advanced: got %+v, want %q", stFail, priorSyncAt)
+	}
+	if notifies.Load() != 2 {
+		t.Fatalf("expected 1 notification for committed snapshot changes, got %d", notifies.Load())
+	}
+	assertWorkCount(t, fx.lib, fx.alice.ID, 3)
+	assertObservationCount(t, fx.conn, fx.alice.ID, 3)
+	assertWorkRunState(t, fx.lib, fx.alice.ID, "New Audiobook", "read", "finished", "2025-01-04T00:00:00Z", 4800)
+
+	// Retry after the DB write issue clears converges idempotently without duplicates or redundant notifications.
+	if _, err := fx.conn.ExecContext(ctx, `DROP TRIGGER fail_record_sync_success`); err != nil {
+		t.Fatalf("drop status trigger: %v", err)
+	}
+	itemFetches.Store(0)
+	fx.advance(15 * time.Minute)
+	stRetry, err := svc.SyncUser(ctx, fx.alice.ID)
+	if err != nil {
+		t.Fatalf("retry sync: %v", err)
+	}
+	if stRetry.LastError != "" || stRetry.LastSyncAt == nil || *stRetry.LastSyncAt == priorSyncAt {
+		t.Fatalf("retry did not advance last_sync_at cleanly: %+v", stRetry)
+	}
+	if itemFetches.Load() != 0 {
+		t.Fatalf("retry performed %d FetchItem calls, want 0", itemFetches.Load())
+	}
+	if notifies.Load() != 2 {
+		t.Fatalf("retry fired redundant onWorksSynced notification: got %d, want 2", notifies.Load())
+	}
+	assertWorkCount(t, fx.lib, fx.alice.ID, 3)
+	assertObservationCount(t, fx.conn, fx.alice.ID, 3)
+	var runs, copies int
+	if err := fx.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM read_runs WHERE user_id = ? AND source = 'audiobookshelf'`, fx.alice.ID).Scan(&runs); err != nil {
+		t.Fatalf("count read_runs: %v", err)
+	}
+	if err := fx.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM copies WHERE audiobookshelf_url != ''`).Scan(&copies); err != nil {
+		t.Fatalf("count managed copies: %v", err)
+	}
+	if runs != 2 || copies != 3 {
+		t.Fatalf("converged counts: runs=%d copies=%d, want 2 and 3", runs, copies)
+	}
+}

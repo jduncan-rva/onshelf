@@ -875,3 +875,165 @@ func TestAudiobookshelfAPIManagedInventoryCopy(t *testing.T) {
 		}
 	}
 }
+
+func TestAudiobookshelfAPISimultaneousFailureMapping(t *testing.T) {
+	t.Parallel()
+	const (
+		rawProgLeak = "API_RAW_PROGRESS_SECRET"
+		rawInvLeak  = "API_RAW_INVENTORY_SECRET"
+		sqlProgLeak = "API_SQL_PROGRESS_SECRET"
+		sqlInvLeak  = "API_SQL_INVENTORY_SECRET"
+	)
+
+	cases := []struct {
+		name          string
+		progStatus    int
+		invStatus     int
+		progLocal     bool
+		invLocal      bool
+		wantCode      int
+		wantSubstr    []string
+	}{
+		{
+			name:       "both_upstream",
+			progStatus: http.StatusNotFound,
+			invStatus:  http.StatusInternalServerError,
+			wantCode:   http.StatusBadGateway,
+			wantSubstr: []string{"progress sync:", "HTTP 404", "inventory sync:", "HTTP 500"},
+		},
+		{
+			name:       "upstream_progress_local_inventory",
+			progStatus: http.StatusNotFound,
+			invStatus:  http.StatusOK,
+			invLocal:   true,
+			wantCode:   http.StatusBadGateway,
+			wantSubstr: []string{"progress sync:", "HTTP 404", "inventory sync failed"},
+		},
+		{
+			name:       "local_progress_upstream_inventory",
+			progStatus: http.StatusOK,
+			invStatus:  http.StatusInternalServerError,
+			progLocal:  true,
+			wantCode:   http.StatusBadGateway,
+			wantSubstr: []string{"progress sync failed", "inventory sync:", "HTTP 500"},
+		},
+		{
+			name:       "both_local_db",
+			progStatus: http.StatusOK,
+			invStatus:  http.StatusOK,
+			progLocal:  true,
+			invLocal:   true,
+			wantCode:   http.StatusInternalServerError,
+			wantSubstr: []string{"progress sync failed", "inventory sync failed"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+			if err != nil {
+				t.Fatalf("open db: %v", err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+
+			authStore := auth.NewStore(conn)
+			libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
+			alice, aliceKey := createUserAndToken(t, authStore, "alice@example.test", "Alice", "member", true)
+			bob, bobKey := createUserAndToken(t, authStore, "bob@example.test", "Bob", "member", false)
+
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") == "Bearer "+testBobABSToken {
+					switch r.URL.Path {
+					case "/api/me":
+						_, _ = w.Write([]byte(`{"id":"bob","mediaProgress":[]}`))
+					case "/api/libraries":
+						_, _ = w.Write([]byte(`{"libraries":[]}`))
+					default:
+						w.WriteHeader(http.StatusNotFound)
+					}
+					return
+				}
+				switch r.URL.Path {
+				case "/api/me":
+					_, _ = w.Write([]byte(`{"id":"alice","mediaProgress":[{"id":"mp1","libraryItemId":"li_1","progress":1,"isFinished":true}]}`))
+				case "/api/items/li_1":
+					if tc.progStatus != http.StatusOK {
+						http.Error(w, rawProgLeak, tc.progStatus)
+						return
+					}
+					_, _ = w.Write([]byte(`{"id":"li_1","mediaType":"book","media":{"metadata":{"title":"Earthsea","authorName":"Ursula K. Le Guin"},"duration":32000,"audioFiles":[{"ino":"1"}]}}`))
+				case "/api/libraries":
+					if tc.invStatus != http.StatusOK {
+						http.Error(w, rawInvLeak, tc.invStatus)
+						return
+					}
+					_, _ = w.Write([]byte(`{"libraries":[{"id":"books","mediaType":"book"}]}`))
+				case "/api/libraries/books/items":
+					_, _ = w.Write([]byte(`{"page":0,"limit":100,"total":1,"results":[{"id":"li_inv","mediaType":"book","media":{"metadata":{"title":"Wizard","authorName":"Ursula K. Le Guin"},"numAudioFiles":1}}]}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(upstream.Close)
+
+			svc, err := audiobookshelf.NewService(audiobookshelf.Config{
+				DB: conn, Library: libStore, DataDir: dir, AllowedURLsEnv: upstream.URL,
+			})
+			if err != nil {
+				t.Fatalf("new service: %v", err)
+			}
+			t.Cleanup(svc.Stop)
+
+			h := &apiTestHarness{t: t, db: conn, aliceID: alice.ID, bobID: bob.ID, srv: NewServer(Config{
+				Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: svc,
+			})}
+			for _, who := range []struct{ key, tok string }{{aliceKey, testAliceSecret}, {bobKey, testBobABSToken}} {
+				if r := h.doJSON("PUT", "/api/v1/audiobookshelf", map[string]string{"server_url": upstream.URL, "token": who.tok}, who.key); r.Code != http.StatusOK {
+					t.Fatalf("link PUT = %d: %s", r.Code, r.Body.String())
+				}
+			}
+			if r := h.doJSON("POST", "/api/v1/audiobookshelf/sync", nil, bobKey); r.Code != http.StatusOK {
+				t.Fatalf("bob sync = %d: %s", r.Code, r.Body.String())
+			}
+
+			if tc.progLocal {
+				if _, err := conn.Exec(`CREATE TRIGGER fail_api_prog BEFORE INSERT ON read_runs BEGIN SELECT RAISE(ABORT, '` + sqlProgLeak + `'); END;`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.invLocal {
+				if _, err := conn.Exec(`CREATE TRIGGER fail_api_inv BEFORE INSERT ON audiobookshelf_copy_observations BEGIN SELECT RAISE(ABORT, '` + sqlInvLeak + `'); END;`); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			rec := h.doJSON("POST", "/api/v1/audiobookshelf/sync", nil, aliceKey)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("POST /sync = %d, want %d: %s", rec.Code, tc.wantCode, rec.Body.String())
+			}
+			h.assertNoLeak(rec, rawProgLeak, rawInvLeak, sqlProgLeak, sqlInvLeak)
+			for _, want := range tc.wantSubstr {
+				if !strings.Contains(rec.Body.String(), want) {
+					t.Fatalf("response body %s missing %q", rec.Body.String(), want)
+				}
+			}
+
+			aliceRow := h.connRow(h.aliceID)
+			bobRow := h.connRow(h.bobID)
+			if bobRow.LastError != "" {
+				t.Fatalf("bob last_error polluted: %q", bobRow.LastError)
+			}
+			for _, want := range tc.wantSubstr {
+				if !strings.Contains(aliceRow.LastError, want) {
+					t.Fatalf("alice last_error %q missing %q", aliceRow.LastError, want)
+				}
+			}
+			for _, secret := range []string{testAliceSecret, testBobABSToken, rawProgLeak, rawInvLeak, sqlProgLeak, sqlInvLeak} {
+				if strings.Contains(aliceRow.LastError, secret) {
+					t.Fatalf("alice last_error leaked secret %q: %q", secret, aliceRow.LastError)
+				}
+			}
+		})
+	}
+}

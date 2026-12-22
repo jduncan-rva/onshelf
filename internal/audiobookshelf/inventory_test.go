@@ -1,13 +1,16 @@
 package audiobookshelf
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -738,13 +741,13 @@ func TestServiceInventoryRefreshesDespiteProgressFailures(t *testing.T) {
 		t.Fatalf("expected stale work and copy retired, got n=%d works=%+v err=%v", n, staleWorks, err)
 	}
 
-	// Failed inventory enumeration still preserves existing managed copies and avoids waking enrichment.
+	// Failed inventory enumeration still preserves existing managed copies, reports both errors, and avoids waking enrichment.
 	mu.Lock()
 	inventoryCode = http.StatusInternalServerError
 	mu.Unlock()
 	fx.advance(15 * time.Minute)
-	if _, err := svc.SyncUser(ctx, fx.alice.ID); err == nil || strings.Contains(err.Error(), "SECRET_") {
-		t.Fatalf("expected redacted failure with failed inventory, got %v", err)
+	if _, err := svc.SyncUser(ctx, fx.alice.ID); err == nil || strings.Contains(err.Error(), "SECRET_") || !strings.Contains(err.Error(), "HTTP 404") || !strings.Contains(err.Error(), "HTTP 500") {
+		t.Fatalf("expected redacted combined 404+500 failure, got %v", err)
 	}
 	if got := notifies.Load(); got != 2 {
 		t.Fatalf("unexpected OnWorksSynced wake when neither phase committed, got %d", got)
@@ -820,5 +823,422 @@ func TestServiceInventoryRefreshesDespiteProgressFailures(t *testing.T) {
 	mu.Unlock()
 	if calls != 5 {
 		t.Fatalf("expected 5 Alice inventory attempts, got %d", calls)
+	}
+}
+
+func installFailTrigger(t *testing.T, conn *sql.DB, name, table, msg string) {
+	t.Helper()
+	stmt := fmt.Sprintf(`CREATE TRIGGER %s BEFORE INSERT ON %s BEGIN SELECT RAISE(ABORT, '%s'); END;`, name, table, msg)
+	if _, err := conn.ExecContext(context.Background(), stmt); err != nil {
+		t.Fatalf("install trigger %s: %v", name, err)
+	}
+	t.Cleanup(func() {
+		_, _ = conn.ExecContext(context.Background(), "DROP TRIGGER IF EXISTS "+name)
+	})
+}
+
+func TestServiceSyncSnapshotSimultaneousFailures(t *testing.T) {
+	t.Parallel()
+	const (
+		aliceToken = "tok_alice_dual_secret"
+		bobToken   = "tok_bob_dual_secret"
+		rawProg    = "RAW_PROGRESS_BODY_SECRET"
+		rawInv     = "RAW_INVENTORY_BODY_SECRET"
+		sqlProg    = "SQLITE_PROGRESS_SECRET"
+		sqlInv     = "SQLITE_INVENTORY_SECRET"
+	)
+
+	cases := []struct {
+		name           string
+		progressStatus int
+		invStatus      int
+		invBlock       bool
+		progressLocal  bool
+		invLocal       bool
+		wantUpstream   bool
+		wantContains   []string
+	}{
+		{
+			name:           "upstream_progress_and_upstream_inventory",
+			progressStatus: http.StatusNotFound,
+			invStatus:      http.StatusInternalServerError,
+			wantUpstream:   true,
+			wantContains:   []string{"progress sync:", "HTTP 404", "inventory sync:", "HTTP 500"},
+		},
+		{
+			name:           "upstream_progress_and_local_inventory",
+			progressStatus: http.StatusNotFound,
+			invStatus:      http.StatusOK,
+			invLocal:       true,
+			wantUpstream:   true,
+			wantContains:   []string{"progress sync:", "HTTP 404", "inventory sync failed"},
+		},
+		{
+			name:           "local_progress_and_upstream_inventory",
+			progressStatus: http.StatusOK,
+			invStatus:      http.StatusInternalServerError,
+			progressLocal:  true,
+			wantUpstream:   true,
+			wantContains:   []string{"progress sync failed", "inventory sync:", "HTTP 500"},
+		},
+		{
+			name:           "local_progress_and_local_inventory",
+			progressStatus: http.StatusOK,
+			invStatus:      http.StatusOK,
+			progressLocal:  true,
+			invLocal:       true,
+			wantUpstream:   false,
+			wantContains:   []string{"progress sync failed", "inventory sync failed"},
+		},
+		{
+			name:           "upstream_progress_and_inventory_deadline",
+			progressStatus: http.StatusNotFound,
+			invBlock:       true,
+			wantUpstream:   true,
+			wantContains:   []string{"progress sync:", "HTTP 404", "inventory sync:", "timed out"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			fx := newServiceFixture(t)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") == "Bearer "+bobToken {
+					switch r.URL.Path {
+					case "/api/me":
+						fmt.Fprint(w, `{"id":"bob","mediaProgress":[]}`)
+					case "/api/libraries":
+						fmt.Fprint(w, `{"libraries":[]}`)
+					default:
+						w.WriteHeader(http.StatusNotFound)
+					}
+					return
+				}
+				switch r.URL.Path {
+				case "/api/me":
+					fmt.Fprint(w, `{"id":"alice","mediaProgress":[{"libraryItemId":"item1","duration":120,"progress":1,"isFinished":true}]}`)
+				case "/api/items/item1":
+					if tc.progressStatus != http.StatusOK {
+						http.Error(w, rawProg, tc.progressStatus)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(inventoryBook("item1", "Progress Book", true))
+				case "/api/libraries":
+					if tc.invBlock {
+						<-r.Context().Done()
+						return
+					}
+					if tc.invStatus != http.StatusOK {
+						http.Error(w, rawInv, tc.invStatus)
+						return
+					}
+					fmt.Fprint(w, `{"libraries":[{"id":"books","mediaType":"book"}]}`)
+				case "/api/libraries/books/items":
+					writeInventoryPage(w, 0, 1, []map[string]any{inventoryBook("inv1", "Inventory Book", true)})
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(upstream.Close)
+
+			syncTimeout := 2 * time.Second
+			if tc.invBlock {
+				syncTimeout = 80 * time.Millisecond
+			}
+			svc, err := NewService(Config{
+				DB: fx.conn, Library: fx.lib, DataDir: fx.dir, AllowedURLsEnv: upstream.URL,
+				SyncTimeout: syncTimeout, Now: fx.now,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(svc.Stop)
+			if _, err := svc.SaveCredentials(ctx, fx.alice.ID, upstream.URL, aliceToken); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.SaveCredentials(ctx, fx.bob.ID, upstream.URL, bobToken); err != nil {
+				t.Fatal(err)
+			}
+			syncInventoryUser(t, svc, fx.bob.ID)
+
+			if tc.progressLocal {
+				installFailTrigger(t, fx.conn, "fail_dual_progress", "read_runs", sqlProg)
+			}
+			if tc.invLocal {
+				installFailTrigger(t, fx.conn, "fail_dual_inventory", "audiobookshelf_copy_observations", sqlInv)
+			}
+
+			_, err = svc.SyncUser(ctx, fx.alice.ID)
+			if err == nil {
+				t.Fatal("expected combined sync error, got nil")
+			}
+			var upErr *UpstreamError
+			if gotUpstream := errors.As(err, &upErr); gotUpstream != tc.wantUpstream {
+				t.Fatalf("errors.As(*UpstreamError) = %v, want %v (err=%T %v)", gotUpstream, tc.wantUpstream, err, err)
+			}
+			if !tc.wantUpstream {
+				var safeErr *SafeError
+				if !errors.As(err, &safeErr) {
+					t.Fatalf("expected *SafeError for local-only failures, got %T %v", err, err)
+				}
+			}
+
+			stAlice, errSt := svc.Status(ctx, fx.alice.ID)
+			if errSt != nil {
+				t.Fatalf("alice status: %v", errSt)
+			}
+			stBob, errBob := svc.Status(ctx, fx.bob.ID)
+			if errBob != nil {
+				t.Fatalf("bob status: %v", errBob)
+			}
+			if stBob.LastError != "" {
+				t.Fatalf("bob last_error polluted by alice failure: %q", stBob.LastError)
+			}
+
+			for label, got := range map[string]string{"err": err.Error(), "last_error": stAlice.LastError} {
+				for _, want := range tc.wantContains {
+					if !strings.Contains(got, want) {
+						t.Fatalf("%s %q missing %q", label, got, want)
+					}
+				}
+				for _, secret := range []string{aliceToken, bobToken, rawProg, rawInv, sqlProg, sqlInv} {
+					if strings.Contains(got, secret) {
+						t.Fatalf("%s leaked secret %q: %q", label, secret, got)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestServicePollUserLogsCombinedFailures(t *testing.T) {
+	// Serial: temporarily redirects the global standard logger.
+	ctx := context.Background()
+	fx := newServiceFixture(t)
+	const (
+		aliceToken = "tok_poll_log_secret"
+		rawProg    = "RAW_POLL_PROGRESS_SECRET"
+		rawInv     = "RAW_POLL_INVENTORY_SECRET"
+	)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/me":
+			fmt.Fprint(w, `{"id":"alice","mediaProgress":[{"libraryItemId":"missing","duration":120,"progress":1,"isFinished":true}]}`)
+		case "/api/items/missing":
+			http.Error(w, rawProg, http.StatusNotFound)
+		case "/api/libraries":
+			http.Error(w, rawInv, http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	svc, err := NewService(Config{
+		DB: fx.conn, Library: fx.lib, DataDir: fx.dir, AllowedURLsEnv: upstream.URL, Now: fx.now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(svc.Stop)
+	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, upstream.URL, aliceToken); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(origOut) })
+
+	svc.pollUser(ctx, fx.alice.ID)
+
+	logged := buf.String()
+	for _, want := range []string{"progress sync:", "HTTP 404", "inventory sync:", "HTTP 500"} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("background log %q missing %q", logged, want)
+		}
+	}
+	for _, secret := range []string{aliceToken, rawProg, rawInv} {
+		if strings.Contains(logged, secret) {
+			t.Fatalf("background log leaked secret %q: %q", secret, logged)
+		}
+	}
+}
+
+type postProgressErrCtx struct {
+	context.Context
+	errVal error
+	fired  atomic.Bool
+}
+
+func (c *postProgressErrCtx) Err() error {
+	if c.fired.Load() {
+		return c.errVal
+	}
+	var pcs [4]uintptr
+	n := runtime.Callers(2, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		f, more := frames.Next()
+		if strings.HasSuffix(f.Function, ".(*Service).syncSnapshot") {
+			c.fired.Store(true)
+			return c.errVal
+		}
+		if !more {
+			break
+		}
+	}
+	return c.Context.Err()
+}
+
+func TestServiceSyncSnapshotPostProgressContextDone(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		cancelErr error
+	}{
+		{name: "deadline_exceeded", cancelErr: context.DeadlineExceeded},
+		{name: "canceled", cancelErr: context.Canceled},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			fx := newServiceFixture(t)
+			var (
+				meCalls   atomic.Int32
+				invCalls  atomic.Int32
+				invAction func(context.Context)
+			)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/me":
+					meCalls.Add(1)
+					fmt.Fprint(w, `{"id":"alice","mediaProgress":[]}`)
+				case "/api/libraries":
+					invCalls.Add(1)
+					if invAction != nil {
+						invAction(r.Context())
+						return
+					}
+					fmt.Fprint(w, `{"libraries":[]}`)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(upstream.Close)
+
+			svc, err := NewService(Config{
+				DB: fx.conn, Library: fx.lib, DataDir: fx.dir, AllowedURLsEnv: upstream.URL, Now: fx.now,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(svc.Stop)
+			if _, err := svc.SaveCredentials(ctx, fx.alice.ID, upstream.URL, "tok_post_progress"); err != nil {
+				t.Fatal(err)
+			}
+
+			// Verify syncSnapshot returns the context error (never nil) strictly after syncProgress
+			// returns nil and before syncInventory starts.
+			syncCtx := &postProgressErrCtx{Context: ctx, errVal: tc.cancelErr}
+			_, err = svc.syncSnapshot(syncCtx, fx.alice.ID, upstream.URL, "tok_post_progress")
+			if !errors.Is(err, tc.cancelErr) {
+				t.Fatalf("syncSnapshot err = %v, want %v", err, tc.cancelErr)
+			}
+			if meCalls.Load() != 1 || invCalls.Load() != 0 {
+				t.Fatalf("syncSnapshot calls: me=%d inv=%d, want me=1 inv=0", meCalls.Load(), invCalls.Load())
+			}
+
+			// Also verify syncUser's error classification and last_error behavior:
+			// deadline persists last_error, cancellation skips last_error.
+			if tc.cancelErr == context.DeadlineExceeded {
+				svcDeadline, err := NewService(Config{
+					DB: fx.conn, Library: fx.lib, DataDir: fx.dir, AllowedURLsEnv: upstream.URL,
+					SyncTimeout: 100 * time.Millisecond, Now: fx.now,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(svcDeadline.Stop)
+				invAction = func(rctx context.Context) { <-rctx.Done() }
+				_, err = svcDeadline.SyncUser(ctx, fx.alice.ID)
+				var upErr *UpstreamError
+				if !errors.As(err, &upErr) || !strings.Contains(upErr.Message, "timed out") {
+					t.Fatalf("SyncUser deadline err = %T %v, want timeout *UpstreamError", err, err)
+				}
+				st, errSt := svcDeadline.Status(ctx, fx.alice.ID)
+				if errSt != nil || !strings.Contains(st.LastError, "timed out") {
+					t.Fatalf("expected timeout persisted in last_error, got %+v (err=%v)", st, errSt)
+				}
+			} else {
+				if err := svc.creds.RecordSyncError(ctx, fx.alice.ID, "prior error"); err != nil {
+					t.Fatal(err)
+				}
+				reqCtx, reqCancel := context.WithCancel(ctx)
+				defer reqCancel()
+				invAction = func(context.Context) { reqCancel() }
+				_, err = svc.SyncUser(reqCtx, fx.alice.ID)
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("SyncUser cancel err = %v, want context.Canceled", err)
+				}
+				st, errSt := svc.Status(ctx, fx.alice.ID)
+				if errSt != nil || st.LastError != "prior error" {
+					t.Fatalf("expected cancellation to skip last_error update, got %+v (err=%v)", st, errSt)
+				}
+			}
+		})
+	}
+}
+
+func TestCombineSyncErrorsDeadlineAndCancellation(t *testing.T) {
+	t.Parallel()
+	const sqlProg = "SQLITE_PROGRESS_SECRET"
+	progErr := errors.New("upsert audiobook run: " + sqlProg)
+	invErr := sql.ErrTxDone
+
+	// Expired syncCtx with non-context DB phase errors must classify as timeout *UpstreamError (HTTP 502)
+	// while preserving both redacted phase messages.
+	deadlineCtx, cancelDeadline := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelDeadline()
+
+	err := classifySyncErr(deadlineCtx, combineSyncErrors(deadlineCtx, progErr, invErr))
+	var upErr *UpstreamError
+	if !errors.As(err, &upErr) {
+		t.Fatalf("expected *UpstreamError for deadline-expired combined DB errors, got %T %v", err, err)
+	}
+	for _, want := range []string{"progress sync failed", "inventory sync failed", "timed out"} {
+		if !strings.Contains(upErr.Message, want) {
+			t.Fatalf("combined timeout message %q missing %q", upErr.Message, want)
+		}
+	}
+	for _, secret := range []string{sqlProg, sql.ErrTxDone.Error()} {
+		if strings.Contains(upErr.Message, secret) {
+			t.Fatalf("combined timeout message leaked %q: %q", secret, upErr.Message)
+		}
+	}
+
+	// A combined local *SafeError created before expiry is also promoted if syncCtx expires before classifySyncErr.
+	preExpiry := combineSyncErrors(context.Background(), progErr, invErr)
+	var safeErr *SafeError
+	if !errors.As(preExpiry, &safeErr) || errors.As(preExpiry, &upErr) {
+		t.Fatalf("expected *SafeError before deadline expiry, got %T %v", preExpiry, preExpiry)
+	}
+	promoted := classifySyncErr(deadlineCtx, preExpiry)
+	if !errors.As(promoted, &upErr) || !strings.Contains(upErr.Message, "progress sync failed") ||
+		!strings.Contains(upErr.Message, "inventory sync failed") || !strings.Contains(upErr.Message, "timed out") {
+		t.Fatalf("expected promoted timeout *UpstreamError, got %T %v", promoted, promoted)
+	}
+
+	// Cancellation still takes precedence over both combined DB errors and deadline promotion.
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := combineSyncErrors(cancelCtx, progErr, invErr); !errors.Is(got, context.Canceled) {
+		t.Fatalf("combineSyncErrors(canceled) = %v, want context.Canceled", got)
+	}
+	if got := classifySyncErr(cancelCtx, preExpiry); !errors.Is(got, context.Canceled) {
+		t.Fatalf("classifySyncErr(canceled) = %v, want context.Canceled", got)
 	}
 }
