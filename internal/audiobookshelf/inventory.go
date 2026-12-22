@@ -142,7 +142,10 @@ func inventoryPageItems(base, libraryID string, results []inventoryItem, seen ma
 			return nil, invalidInventory()
 		}
 		if !item.hasAudio(ProgressEntry{}) {
-			continue
+			if item.IsEbookOnly(ProgressEntry{}) {
+				continue
+			}
+			return nil, invalidInventory()
 		}
 		items = append(items, library.AudiobookInventoryItem{
 			Title:   strings.TrimSpace(item.Media.Metadata.Title),
