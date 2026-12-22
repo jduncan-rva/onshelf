@@ -2,9 +2,13 @@ package api
 
 import (
 	"bytes"
+	"database/sql"
+	"encoding/csv"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -69,6 +73,164 @@ func TestExportRoutes(t *testing.T) {
 		}
 		if !strings.Contains(rec.Body.String(), "Exported Book") {
 			t.Fatalf("%s body missing book", tc.path)
+		}
+	}
+}
+
+// exportFixture is a file-backed server with an admin (alice) and a member (bob), each with an API key.
+type exportFixture struct {
+	srv              *Server
+	conn             *sql.DB
+	alice, bob       *auth.User
+	aliceKey, bobKey string
+}
+
+func newExportFixture(t *testing.T) exportFixture {
+	t.Helper()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	authStore := auth.NewStore(conn)
+	srv := NewServer(Config{
+		Auth:     authStore,
+		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
+		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
+	})
+	ctx := t.Context()
+	alice, err := authStore.SetupAdmin(ctx, "alice@example.test", "Alice", "password123")
+	if err != nil {
+		t.Fatalf("setup admin: %v", err)
+	}
+	bob, err := authStore.CreateUser(ctx, "bob@example.test", "Bob", "password123", "member")
+	if err != nil {
+		t.Fatalf("create bob: %v", err)
+	}
+	_, aliceKey, err := authStore.CreateAPIKey(ctx, alice.ID, "test")
+	if err != nil {
+		t.Fatalf("alice key: %v", err)
+	}
+	_, bobKey, err := authStore.CreateAPIKey(ctx, bob.ID, "test")
+	if err != nil {
+		t.Fatalf("bob key: %v", err)
+	}
+	return exportFixture{srv: srv, conn: conn, alice: alice, bob: bob, aliceKey: aliceKey, bobKey: bobKey}
+}
+
+// bearerDo sends a JSON request authenticated with an API key and returns the recorder.
+func (f exportFixture) bearerDo(method, path, body, key string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+key)
+	rec := httptest.NewRecorder()
+	f.srv.ServeHTTP(rec, req)
+	return rec
+}
+
+// createWorkWithState adds an owned work and records the caller's personal state on it.
+func (f exportFixture) createWorkWithState(t *testing.T, key, title, state string) {
+	t.Helper()
+	rec := f.bearerDo("POST", "/api/v1/works", `{"title":"`+title+`","authors":["Shared Author"],"owned":true}`, key)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create %s = %d: %s", title, rec.Code, rec.Body.String())
+	}
+	var work library.WorkDetail
+	if err := json.Unmarshal(rec.Body.Bytes(), &work); err != nil {
+		t.Fatalf("decode work: %v", err)
+	}
+	rec = f.bearerDo("PUT", "/api/v1/works/"+work.ID+"/user-state", state, key)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("user-state %s = %d: %s", title, rec.Code, rec.Body.String())
+	}
+}
+
+// csvRowsByTitle parses a StoryGraph export into rows keyed by title, with header-indexed access.
+func csvRowsByTitle(t *testing.T, body string) (header []string, rows map[string][]string) {
+	t.Helper()
+	records, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(body, "\xEF\xBB\xBF"))).ReadAll()
+	if err != nil {
+		t.Fatalf("parse csv: %v", err)
+	}
+	rows = map[string][]string{}
+	for _, rec := range records[1:] {
+		rows[rec[0]] = rec
+	}
+	return records[0], rows
+}
+
+func TestExportTwoUserIsolation(t *testing.T) {
+	t.Parallel()
+	f := newExportFixture(t)
+	f.createWorkWithState(t, f.aliceKey, "Alice Book", `{"status":"read","rating":4.5,"review":"ALICE_REVIEW","private_notes":"ALICE_PRIVATE"}`)
+	f.createWorkWithState(t, f.bobKey, "Bob Book", `{"status":"tbr","rating":2,"review":"BOB_REVIEW","private_notes":"BOB_PRIVATE"}`)
+
+	for _, tc := range []struct {
+		name, key, otherTitle, ownNote, otherNote, otherReview, otherEmail string
+	}{
+		{"alice", f.aliceKey, "Bob Book", "ALICE_PRIVATE", "BOB_PRIVATE", "BOB_REVIEW", "bob@example.test"},
+		{"bob", f.bobKey, "Alice Book", "BOB_PRIVATE", "ALICE_PRIVATE", "ALICE_REVIEW", "alice@example.test"},
+	} {
+		// JSON backup: caller's private notes present; the other user's state and identity absent.
+		rec := f.bearerDo("GET", "/api/v1/export/json", "", tc.key)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s json = %d: %s", tc.name, rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, tc.ownNote) {
+			t.Fatalf("%s json missing own private notes", tc.name)
+		}
+		for _, leak := range []string{tc.otherNote, tc.otherReview, tc.otherEmail} {
+			if strings.Contains(body, leak) {
+				t.Fatalf("%s json leaks %q", tc.name, leak)
+			}
+		}
+
+		// StoryGraph CSV: no private notes at all; the other user's status, rating and review never appear.
+		rec = f.bearerDo("GET", "/api/v1/export/storygraph", "", tc.key)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s csv = %d: %s", tc.name, rec.Code, rec.Body.String())
+		}
+		body = rec.Body.String()
+		for _, leak := range []string{tc.ownNote, tc.otherNote, tc.otherReview} {
+			if strings.Contains(body, leak) {
+				t.Fatalf("%s csv leaks %q", tc.name, leak)
+			}
+		}
+		header, rows := csvRowsByTitle(t, body)
+		status, rating, review := slices.Index(header, "Read Status"), slices.Index(header, "Star Rating"), slices.Index(header, "Review")
+		otherRow, ok := rows[tc.otherTitle]
+		if !ok {
+			t.Fatalf("%s csv missing shared work %q", tc.name, tc.otherTitle)
+		}
+		if otherRow[status] != "" || otherRow[rating] != "" || otherRow[review] != "" {
+			t.Fatalf("%s csv discloses other user's state for %q: %v", tc.name, tc.otherTitle, otherRow)
+		}
+	}
+}
+
+func TestExportFailureAfterAuthReturnsJSONError(t *testing.T) {
+	t.Parallel()
+	f := newExportFixture(t)
+	// Authentication tables stay intact; the catalog read fails once user_books is gone.
+	if _, err := f.conn.Exec("DROP TABLE user_books"); err != nil {
+		t.Fatalf("drop user_books: %v", err)
+	}
+	for _, path := range []string{"/api/v1/export/storygraph", "/api/v1/export/json"} {
+		rec := f.bearerDo("GET", path, "", f.aliceKey)
+		if rec.Code < 500 {
+			t.Fatalf("%s = %d, want server error: %s", path, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Content-Disposition"); got != "" {
+			t.Fatalf("%s set attachment header %q on failure", path, got)
+		}
+		if got := rec.Header().Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
+			t.Fatalf("%s content type = %q, want JSON error", path, got)
+		}
+		var out map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out["error"] == "" {
+			t.Fatalf("%s body is not a JSON error: %q (%v)", path, rec.Body.String(), err)
 		}
 	}
 }
