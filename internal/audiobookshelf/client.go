@@ -249,6 +249,10 @@ func (c *Client) FetchMe(ctx context.Context, serverURL, token string) (*MeRespo
 	return &me, nil
 }
 
+func invalidItemResponse() error {
+	return &UpstreamError{Message: "audiobookshelf returned invalid item response"}
+}
+
 // FetchItem calls GET /api/items/{id} with a validated item ID.
 func (c *Client) FetchItem(ctx context.Context, serverURL, token, itemID string) (*ItemResponse, error) {
 	if !safeABSIdentifier(itemID) {
@@ -257,6 +261,9 @@ func (c *Client) FetchItem(ctx context.Context, serverURL, token, itemID string)
 	var item ItemResponse
 	if err := c.getJSON(ctx, serverURL, "/api/items/"+itemID, token, &item); err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(item.MediaType) == "" {
+		return nil, invalidItemResponse()
 	}
 	return &item, nil
 }

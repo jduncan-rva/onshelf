@@ -94,7 +94,14 @@ func isEligibleProgress(p ProgressEntry) bool {
 }
 
 func buildAudiobookRunInput(canonicalURL, upstreamUserID string, p ProgressEntry, item *ItemResponse) (library.AudiobookRunInput, bool, error) {
-	if !strings.EqualFold(strings.TrimSpace(item.MediaType), "book") {
+	if item == nil {
+		return library.AudiobookRunInput{}, false, invalidItemResponse()
+	}
+	mediaType := strings.TrimSpace(item.MediaType)
+	if mediaType == "" {
+		return library.AudiobookRunInput{}, false, invalidItemResponse()
+	}
+	if !strings.EqualFold(mediaType, "book") {
 		return library.AudiobookRunInput{}, false, nil
 	}
 	if item.IsEbookOnly(p) {
