@@ -94,35 +94,46 @@ func (e *Extractor) ProcessPending() {
 			}
 			return
 		}
-		if len(jobs) == 0 {
+		if len(jobs) == 0 || !e.processBatch(jobs) {
 			return
-		}
-		cfg, err := e.settings.Config(e.ctx)
-		var client *Client
-		failure := ""
-		switch {
-		case errors.Is(err, ErrDecrypt):
-			failure = err.Error()
-		case err != nil:
-			log.Printf("impression extractor: load llm settings: %v", err)
-			return
-		case !cfg.Enabled:
-			failure = "household LLM extraction is disabled"
-		default:
-			client = NewClient(cfg)
-		}
-		for _, job := range jobs {
-			if e.ctx.Err() != nil {
-				return
-			}
-			if client == nil {
-				e.record(job, nil, failure)
-				continue
-			}
-			imp, msg := extract(e.ctx, client, job)
-			e.record(job, imp, msg)
 		}
 	}
+}
+
+// processBatch handles one batch and reports whether draining should continue.
+func (e *Extractor) processBatch(jobs []library.ExtractionJob) bool {
+	client, failure, err := e.client()
+	if err != nil {
+		log.Printf("impression extractor: load llm settings: %v", err)
+		return false
+	}
+	for _, job := range jobs {
+		if e.ctx.Err() != nil {
+			return false
+		}
+		if client == nil {
+			e.record(job, nil, failure)
+			continue
+		}
+		imp, msg := extract(e.ctx, client, job)
+		e.record(job, imp, msg)
+	}
+	return true
+}
+
+// client returns a client for the saved settings, or the redacted failure to
+// record on every job when extraction cannot run.
+func (e *Extractor) client() (*Client, string, error) {
+	cfg, err := e.settings.Config(e.ctx)
+	switch {
+	case errors.Is(err, ErrDecrypt):
+		return nil, err.Error(), nil
+	case err != nil:
+		return nil, "", err
+	case !cfg.Enabled:
+		return nil, "household LLM extraction is disabled", nil
+	}
+	return NewClient(cfg), "", nil
 }
 
 // record persists an outcome even after a slow LLM call, but never records shutdown as a failure.
