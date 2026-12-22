@@ -170,6 +170,7 @@
           </div>
           <button
             type="button"
+            data-work-id={work.id}
             class="min-h-[44px] min-w-0 flex-1 text-left"
             onclick={() => onSelectWork(work.id)}
             aria-label={`Open details for ${work.title}`}

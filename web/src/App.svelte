@@ -411,6 +411,10 @@
   }
 
   $effect(() => {
+    const prevScrollRestoration = 'scrollRestoration' in window.history ? window.history.scrollRestoration : null;
+    if (prevScrollRestoration !== null) {
+      window.history.scrollRestoration = 'manual';
+    }
     onUnauthorized(() => {
       store.clear();
       if (mode === 'online') signedOut('Your session has ended. Sign in again.', false);
@@ -428,6 +432,9 @@
     window.addEventListener('keydown', onGlobalKeydown);
     untrack(() => void init());
     return () => {
+      if (prevScrollRestoration !== null) {
+        window.history.scrollRestoration = prevScrollRestoration;
+      }
       onUnauthorized(null);
       clearInterval(tickTimer);
       window.removeEventListener('online', wake);

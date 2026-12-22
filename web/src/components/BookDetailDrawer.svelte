@@ -8,7 +8,14 @@
   import WrapUpSheet, { type WrapUpDraft } from './WrapUpSheet.svelte';
   import ImpressionDisplay from './ImpressionDisplay.svelte';
   import { pickEditionISBN, pickPreferredISBN } from '../lib/buyback.mjs';
-  import { trapTabKey, restoreFocus } from '../lib/dialog.mjs';
+  import {
+    captureFocusNeighbors,
+    findWorkTrigger,
+    hasExternalFocus,
+    lockBodyScroll,
+    restoreFocus,
+    trapTabKey
+  } from '../lib/dialog.mjs';
   import { addIndexTags, buildCopyPayload, buildReadRunPayload, buildUpdateWorkPayload, formatDuration, removeIndexTag, secondsToDurationParts } from '../lib/book_workflows.mjs';
   import { chooseStatus, createDetailSession, readRunFormValues } from '../lib/book_detail.mjs';
   import { hasSavedImpression } from '../lib/impression.mjs';
@@ -69,6 +76,10 @@
 
   let drawer: HTMLElement;
   let trigger: Element | null = null;
+  let triggerNeighbors: Element[] = [];
+  let openedWorkId: string | null = null;
+  let deletedWorkId: string | null = null;
+  let drawerOpen = $derived(Boolean(workId));
   let prompt = $state<Status | null>(null);
   let promptMode = $state<'auto' | 'manual'>('auto');
   let promptOpener: HTMLElement | null = null;
@@ -249,10 +260,24 @@
   let topAbsUrl = $derived(detail ? audiobookLinkUrl(detail) : '');
   let preferredBuyBackIsbn = $derived(detail ? pickPreferredISBN(detail) : '');
 
+  // Lock background scroll on mobile while the full-height sheet is open.
+  // Declared before focus restoration so unlocking and scroll restore run first on close.
+  $effect(() => {
+    if (!drawerOpen || typeof window === 'undefined') return;
+    if (!window.matchMedia('(max-width: 767px)').matches) return;
+    return lockBodyScroll();
+  });
+
   $effect(() => {
     if (workId) {
-      trigger = document.activeElement;
-      void tick().then(() => drawer?.focus());
+      if (!openedWorkId) {
+        openedWorkId = workId;
+        trigger = findWorkTrigger(workId) ?? document.activeElement;
+        triggerNeighbors = captureFocusNeighbors(trigger);
+      }
+      void tick().then(() => {
+        if (workId) drawer?.focus({ preventScroll: true });
+      });
       editingMeta = false;
       showAddCopy = false;
       showAddRun = false;
@@ -270,7 +295,31 @@
       prompt = null;
       promptOpener = null;
       untrack(() => session.close());
-      if (trigger) { restoreFocus(trigger); trigger = null; }
+      if (openedWorkId || trigger || triggerNeighbors.length > 0) {
+        const lastWorkId = openedWorkId;
+        const wasDeleted = Boolean(deletedWorkId);
+        const rawTrigger = wasDeleted
+          ? null
+          : (trigger && trigger !== document.body && trigger !== document.documentElement
+            ? trigger
+            : findWorkTrigger(lastWorkId) ?? trigger);
+        const neighbors = triggerNeighbors;
+        openedWorkId = null;
+        trigger = null;
+        triggerNeighbors = [];
+        deletedWorkId = null;
+        if (wasDeleted) {
+          void tick().then(() => {
+            const current = document.activeElement;
+            const onFallback = Boolean(current?.hasAttribute?.('data-focus-fallback'));
+            if (!workId && (onFallback || !hasExternalFocus(document, drawer))) {
+              restoreFocus(null, undefined, neighbors);
+            }
+          });
+        } else {
+          restoreFocus(rawTrigger, undefined, neighbors);
+        }
+      }
     }
   });
 
@@ -435,23 +484,12 @@
       run: async () => {
         await api(`/api/v1/works/${id}`, { method: 'DELETE' });
         feedback.success(`Deleted “${title}”`);
+        deletedWorkId = id;
         onChanged();
         onClose();
       }
     });
   }
-
-  // Lock background scroll on mobile while the full-height sheet is open.
-  $effect(() => {
-    if (!workId || typeof window === 'undefined') return;
-    const isMobile = window.matchMedia('(max-width: 767px)').matches;
-    if (!isMobile) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = prevOverflow;
-    };
-  });
 
   // Escape closes the drawer, but not while the confirm dialog or wrap-up sheet owns the key.
   function onKeydown(e: KeyboardEvent) {

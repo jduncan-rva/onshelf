@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { restoreDialogFallback } from '../lib/dialog.mjs';
   import { confirmer } from '../lib/feedback.mjs';
   import { validateNewPassword } from '../lib/passwords.mjs';
 
@@ -34,11 +35,7 @@
     } else if (!state && dialog.open) {
       clearPasswords();
       dialog.close();
-      const target = trigger?.isConnected ? trigger : [...document.querySelectorAll<HTMLElement>('[data-focus-fallback]')].at(-1);
-      if (target) {
-        if (!target.matches('button, a, input, select, textarea, [tabindex]')) target.tabIndex = -1;
-        target.focus();
-      }
+      restoreDialogFallback(trigger, dialog);
       trigger = null;
     }
   });

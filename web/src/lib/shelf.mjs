@@ -191,6 +191,83 @@ export function hasMoreWorks(loadedCount, total) {
   return loaded < expected;
 }
 
+/**
+ * Guard pagination appends so they never cancel a pending in-place refresh
+ * and append from a stale offset.
+ */
+export function canStartShelfAppend({
+  queueMode = false,
+  loading = false,
+  loadingMore = false,
+  refreshing = false,
+  loadError = '',
+  loadedCount = 0,
+  total = 0
+} = {}) {
+  return (
+    !queueMode &&
+    !loading &&
+    !loadingMore &&
+    !refreshing &&
+    !loadError &&
+    hasMoreWorks(loadedCount, total)
+  );
+}
+
+/**
+ * Compute how many works to fetch on an in-place Shelf refresh.
+ * Always requests at least one page and keeps every already-loaded item.
+ */
+export function shelfRefreshTarget(loadedCount, pageSize = SHELF_PAGE_SIZE) {
+  const minPage = clampPageLimit(pageSize);
+  const loaded = Math.max(0, Math.floor(Number(loadedCount) || 0));
+  return Math.max(minPage, loaded);
+}
+
+/**
+ * Fetch matching works from offset 0 up to `targetCount` (or server total, whichever is smaller),
+ * paging in chunks of at most MAX_SHELF_PAGE_SIZE so in-place refreshes preserve deep pagination.
+ */
+export async function fetchWorksUpTo(
+  filters,
+  targetCount,
+  fetchPage,
+  { signal, pageSize = MAX_SHELF_PAGE_SIZE } = {}
+) {
+  if (typeof fetchPage !== 'function') {
+    throw new Error('fetchWorksUpTo requires a fetchPage function');
+  }
+  const snapshot = snapshotShelfFilters(filters);
+  const desired = shelfRefreshTarget(targetCount);
+  const chunkCap = clampPageLimit(pageSize);
+  let collected = [];
+  let offset = 0;
+  let total = null;
+
+  while (collected.length < desired && (total === null || offset < total)) {
+    if (signal?.aborted) throw abortError();
+    const limit = Math.min(chunkCap, desired - collected.length);
+    const url = buildWorksUrl({ ...snapshot, limit, offset });
+    const res = await fetchPage(url, { signal });
+    if (signal?.aborted) throw abortError();
+
+    if (!res || !Array.isArray(res.works) || !Number.isFinite(res.total) || res.total < 0) {
+      throw new Error('Received an incomplete response while refreshing shelf books. Try again.');
+    }
+
+    total = Math.floor(res.total);
+    if (res.works.length === 0) break;
+
+    collected = mergeWorksPage(collected, res.works, offset);
+    offset += res.works.length;
+  }
+
+  return {
+    works: collected,
+    total: total ?? 0
+  };
+}
+
 /** Format the honest subtitle count for the current Shelf state. */
 export function formatShelfCount(loadedCount, total, { queueMode = false, loading = false, error = '' } = {}) {
   if (loading) return 'Loading books…';
