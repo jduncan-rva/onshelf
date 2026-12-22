@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
@@ -488,8 +489,11 @@ func TestUpdateWorkDuplicateISBNRollsBack(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected error on duplicate ISBN %q", tc.dupISBN)
 			}
-			if errors.Is(err, ErrConflict) {
-				t.Fatalf("duplicate ISBN must not return ErrConflict, got %v", err)
+			if !errors.Is(err, ErrConflict) {
+				t.Fatalf("duplicate ISBN err = %v, want ErrConflict", err)
+			}
+			if !strings.Contains(err.Error(), "9780441172719") || strings.Contains(err.Error(), "UNIQUE constraint") {
+				t.Fatalf("duplicate ISBN err = %q, want clear message naming 9780441172719", err.Error())
 			}
 
 			ownerAfter, err := store.GetWork(ctx, user, owner.ID)
@@ -543,6 +547,103 @@ func settle(t *testing.T, store *Store, workID string) enrichRow {
 		t.Fatal(committed, err)
 	}
 	return readEnrichRow(t, store, workID)
+}
+
+func TestUpdateWorkRequiresVisibleWork(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	authStore := auth.NewStore(conn)
+	alice, err := authStore.SetupAdmin(ctx, "alice@example.test", "Alice", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := authStore.CreateUser(ctx, "bob@example.test", "Bob", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(conn, filepath.Join(dir, "covers"))
+
+	// Wishlist-only work created by Alice (no copies, no Bob state).
+	work, err := store.CreateWork(ctx, alice.ID, CreateWorkInput{
+		Title:       "Alice Wishlist",
+		Authors:     []string{"Original Author"},
+		Description: "Original description",
+		SeriesName:  "Original Series",
+		ISBN:        "9780441172719",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrichBefore := readEnrichRow(t, store, work.ID)
+
+	title := "Hijacked Title"
+	desc := "Hijacked description"
+	series := "Hijacked Series"
+	isbn := "9780316769488"
+	genres := []string{"Hijacked"}
+	pages := 999
+	if _, err := store.UpdateWork(ctx, bob.ID, work.ID, UpdateWorkInput{
+		Title:       &title,
+		Description: &desc,
+		SetAuthors:  true,
+		Authors:     []string{"Hijacked Author"},
+		SeriesName:  &series,
+		Genres:      &genres,
+		ISBN:        &isbn,
+		PageCount:   &pages,
+	}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bob UpdateWork on alice wishlist = %v, want ErrNotFound", err)
+	}
+
+	got, err := store.GetWork(ctx, alice.ID, work.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != "Alice Wishlist" ||
+		got.Description != "Original description" ||
+		len(got.Authors) != 1 || got.Authors[0].Name != "Original Author" ||
+		len(got.Series) != 1 || got.Series[0].Name != "Original Series" ||
+		len(got.Genres) != 0 ||
+		len(got.MetadataOverrides) != 0 ||
+		len(got.Editions) != 1 || got.Editions[0].ISBN13 != "9780441172719" || got.Editions[0].PageCount != nil {
+		t.Fatalf("alice wishlist mutated after rejected UpdateWork: %+v editions=%+v", got, got.Editions)
+	}
+	if enrichAfter := readEnrichRow(t, store, work.ID); enrichAfter != enrichBefore {
+		t.Fatalf("enrichment row changed after rejected UpdateWork: before=%+v after=%+v", enrichBefore, enrichAfter)
+	}
+
+	if _, err := store.UpdateWork(ctx, alice.ID, "nonexistent-work", UpdateWorkInput{Title: &title}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateWork nonexistent = %v, want ErrNotFound", err)
+	}
+}
+
+func TestUpdateWorkISBNConflictLegacyISBN10Only(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user := catalogFixture(t)
+
+	owner, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO editions (id, work_id, isbn10, isbn13, format, title, created_at) VALUES (?, ?, '0441172717', '', 'unknown', 'Owner', 0)`, db.NewID(), owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	target, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Target"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dup := "9780441172719"
+	_, err = store.UpdateWork(ctx, user, target.ID, UpdateWorkInput{ISBN: &dup})
+	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "0441172717") {
+		t.Fatalf("legacy isbn10-only conflict err = %v, want ErrConflict naming 0441172717", err)
+	}
 }
 
 func TestPatchISBNRequeuesEnrichment(t *testing.T) {

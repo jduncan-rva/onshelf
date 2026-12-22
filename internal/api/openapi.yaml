@@ -1189,6 +1189,8 @@ paths:
       responses:
         "200": { description: Updated work detail }
         "400": { description: Invalid input (e.g. empty title, invalid series name, or malformed ISBN) }
+        "404": { description: Work missing or not visible to caller; nothing changed }
+        "409": { description: Supplied ISBN is already assigned to another edition; nothing changed }
     delete:
       summary: Delete a work and its cached cover
       responses:
