@@ -421,7 +421,7 @@ func (s *Service) syncSnapshot(syncCtx context.Context, userID, canonicalURL, to
 	inventoryChanged, inventoryErr := s.syncInventory(syncCtx, userID, canonicalURL, token)
 	persisted := progressPersisted || inventoryChanged
 	if progressErr != nil && inventoryErr != nil {
-		return persisted, combineSyncErrors(syncCtx, progressErr, inventoryErr)
+		return persisted, combineSyncErrors(progressErr, inventoryErr)
 	}
 	if progressErr != nil {
 		return persisted, progressErr
@@ -436,10 +436,7 @@ type combinedSyncError struct {
 func (e *combinedSyncError) Error() string { return e.err.Error() }
 func (e *combinedSyncError) Unwrap() error { return e.err }
 
-func combineSyncErrors(syncCtx context.Context, progressErr, inventoryErr error) error {
-	if isSyncCanceled(syncCtx, progressErr) || isSyncCanceled(syncCtx, inventoryErr) {
-		return context.Canceled
-	}
+func combineSyncErrors(progressErr, inventoryErr error) error {
 	msg := formatPhaseSyncError("progress sync", progressErr) + "; " + formatPhaseSyncError("inventory sync", inventoryErr)
 	var upErr *UpstreamError
 	var base error = &SafeError{Message: msg}
@@ -447,7 +444,7 @@ func combineSyncErrors(syncCtx context.Context, progressErr, inventoryErr error)
 		errors.Is(progressErr, context.DeadlineExceeded) || errors.Is(inventoryErr, context.DeadlineExceeded) {
 		base = &UpstreamError{Message: msg}
 	}
-	return promoteCombinedTimeout(syncCtx, &combinedSyncError{err: base})
+	return &combinedSyncError{err: base}
 }
 
 func promoteCombinedTimeout(syncCtx context.Context, combined *combinedSyncError) error {
