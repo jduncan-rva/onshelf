@@ -62,12 +62,13 @@ func csvRow(d library.WorkDetail) []string {
 	if d.Owned {
 		owned = "Yes"
 	}
+	moods, pace := d.UserBook.LegacyMoodPace()
 	return []string{
 		d.Title, strings.Join(authors, ", "), strings.Join(contributors, ", "), d.PrimaryISBN,
 		exportFormat(d), statusNames[d.UserBook.Status], csvDate(d.UserBook.DateAdded),
 		csvDate(lastRead), strings.Join(dates, ", "), strconv.Itoa(finished),
-		strings.Join(d.UserBook.Moods, ", "), d.UserBook.Pace, "", "", "", "", "",
-		rating, d.UserBook.Review, "", "", strings.Join(d.UserBook.Tags, ", "), owned,
+		strings.Join(moods, ", "), pace, "", "", "", "", "",
+		rating, d.UserBook.Reflection, "", "", strings.Join(d.UserBook.Tags, ", "), owned,
 	}
 }
 

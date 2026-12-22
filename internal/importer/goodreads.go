@@ -58,11 +58,8 @@ func interpretGoodreadsRow(get func(string) string) importRow {
 	if owned := positiveInt(get("Owned Copies")); owned != nil {
 		in.ownedMin = *owned
 	}
-	if review := plainText(get("My Review")); review != "" {
-		in.state.Review = &review
-	}
-	if notes := plainText(get("Private Notes")); notes != "" {
-		in.state.PrivateNotes = &notes
+	if reflection := library.MergeReflection(plainText(get("My Review")), plainText(get("Private Notes"))); reflection != "" {
+		in.state.Reflection = &reflection
 	}
 	if dateAdded := normalizeDate(get("Date Added")); dateAdded != "" {
 		in.state.DateAdded = &dateAdded

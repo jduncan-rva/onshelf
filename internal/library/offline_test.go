@@ -23,7 +23,7 @@ func TestOfflineWorksVisibilityAndVerdict(t *testing.T) {
 	rating := 4.5
 	shared := create(bob, CreateWorkInput{Title: "Shared", ISBN: "9780441172719", Authors: []string{"Author"}, SeriesName: "Series", Owned: true, Status: "read", Rating: &rating, Tags: []string{"secret-tag"}})
 	secret, reading := "secret-review-and-notes", "reading"
-	if _, err := s.UpsertUserState(ctx, bob, shared.ID, UserStateInput{Review: &secret, PrivateNotes: &secret}); err != nil {
+	if _, err := s.UpsertUserState(ctx, bob, shared.ID, UserStateInput{Reflection: &secret}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.UpsertUserState(ctx, alice, shared.ID, UserStateInput{Status: &reading}); err != nil {
@@ -71,7 +71,7 @@ func TestOfflineWorksVisibilityAndVerdict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, forbidden := range []string{secret, "secret-tag", "Bob private work", bob, "rating", "read_runs", "private_notes", "household_activity"} {
+	for _, forbidden := range []string{secret, "secret-tag", "Bob private work", bob, "rating", "read_runs", "reflection", "impression", "household_activity"} {
 		if strings.Contains(string(raw), forbidden) {
 			t.Fatalf("snapshot leaked %q: %s", forbidden, raw)
 		}

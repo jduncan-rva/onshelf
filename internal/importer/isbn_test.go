@@ -108,7 +108,7 @@ func TestImportISBNsIdempotencyAndWorkLevel(t *testing.T) {
 		t.Fatal(err)
 	}
 	note := "Keep private"
-	if _, err := store.UpsertUserState(ctx, member.ID, tbr.ID, library.UserStateInput{PrivateNotes: &note}); err != nil {
+	if _, err := store.UpsertUserState(ctx, member.ID, tbr.ID, library.UserStateInput{Reflection: &note}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -133,7 +133,7 @@ func TestImportISBNsIdempotencyAndWorkLevel(t *testing.T) {
 	if err != nil || len(tbrAfter.Copies) != 1 || tbrAfter.Copies[0].Format != "paperback" || tbrAfter.Copies[0].Source != "isbn_import" {
 		t.Fatalf("tbr copies = %+v err=%v", tbrAfter, err)
 	}
-	if tbrAfter.UserBook.Status != "tbr" || tbrAfter.UserBook.PrivateNotes != note {
+	if tbrAfter.UserBook.Status != "tbr" || tbrAfter.UserBook.Reflection != note {
 		t.Fatalf("member state changed: %+v", tbrAfter.UserBook)
 	}
 	tbrAdmin, err := store.GetWork(ctx, admin.ID, tbr.ID)

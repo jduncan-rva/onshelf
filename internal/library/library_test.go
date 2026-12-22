@@ -5,7 +5,6 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -258,30 +257,23 @@ func TestDeleteWorkGuardsOtherUsersHistory(t *testing.T) {
 		t.Fatalf("run delete err=%v count=%d", err, count(rr))
 	}
 
-	// Other user's private_notes, review, rating, moods, or pace alone (status='none', no tags/runs/queue) each block and stay intact.
-	note := "Keep this private note"
-	review := "Keep this review"
+	// Other user's reflection, rating or impression alone each block deletion.
+	note := "Keep this private reflection"
 	rating := 4.5
-	moods := []string{"adventurous", "hopeful"}
 	pace := "fast"
 	for _, tc := range []struct {
-		name   string
-		input  UserStateInput
-		notes  string
-		review string
-		rating *float64
-		moods  []string
-		pace   string
+		name  string
+		input UserStateInput
 	}{
-		{name: "NotesOnly", input: UserStateInput{PrivateNotes: &note}, notes: note},
-		{name: "ReviewOnly", input: UserStateInput{Review: &review}, review: review},
-		{name: "RatingOnly", input: UserStateInput{Rating: &rating}, rating: &rating},
-		{name: "MoodsOnly", input: UserStateInput{Moods: moods}, moods: moods},
-		{name: "PaceOnly", input: UserStateInput{Pace: &pace}, pace: pace},
+		{"ReflectionOnly", UserStateInput{Reflection: &note}},
+		{"RatingOnly", UserStateInput{Rating: &rating}},
+		{"MoodsOnly", UserStateInput{Impression: &Impression{Moods: []string{"adventurous", "hopeful"}}}},
+		{"PaceOnly", UserStateInput{Impression: &Impression{Pace: &pace}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := mk(tc.name)
-			if _, err := store.UpsertUserState(ctx, bob.ID, id, tc.input); err != nil {
+			before, err := store.UpsertUserState(ctx, bob.ID, id, tc.input)
+			if err != nil {
 				t.Fatalf("upsert state: %v", err)
 			}
 			if err := store.DeleteWork(ctx, alice.ID, id); !errors.Is(err, ErrConflict) || count(id) != 1 {
@@ -291,11 +283,8 @@ func TestDeleteWorkGuardsOtherUsersHistory(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s get work: %v", tc.name, err)
 			}
-			if got.UserBook.Status != "none" || got.UserBook.PrivateNotes != tc.notes || got.UserBook.Review != tc.review || len(got.UserBook.Tags) != 0 || !slices.Equal(got.UserBook.Moods, tc.moods) || got.UserBook.Pace != tc.pace {
+			if !reflect.DeepEqual(got.UserBook, *before) {
 				t.Fatalf("%s state altered: user_book=%+v", tc.name, got.UserBook)
-			}
-			if (got.UserBook.Rating == nil) != (tc.rating == nil) || (tc.rating != nil && *got.UserBook.Rating != *tc.rating) {
-				t.Fatalf("%s rating altered: got=%v want=%v", tc.name, got.UserBook.Rating, tc.rating)
 			}
 		})
 	}

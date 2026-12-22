@@ -63,7 +63,7 @@ func TestCheckCLIJSONOwnershipAndPrivacy(t *testing.T) {
 		t.Fatal(err)
 	}
 	secret := "alice-secret"
-	if _, err := lib.UpsertUserState(ctx, alice.ID, dual.ID, library.UserStateInput{PrivateNotes: &secret}); err != nil {
+	if _, err := lib.UpsertUserState(ctx, alice.ID, dual.ID, library.UserStateInput{Reflection: &secret}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := lib.CreateWork(ctx, alice.ID, library.CreateWorkInput{

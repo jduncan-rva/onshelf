@@ -251,19 +251,52 @@ components:
         language: { type: string }
     UserBook:
       type: object
-      required: [user_id, work_id, status, review, private_notes, tags, moods, pace, date_added, updated_at]
+      required: [user_id, work_id, status, reflection, tags, impression, impression_locked, impression_overflow, date_added, updated_at]
       properties:
         user_id: { type: string }
         work_id: { type: string }
         status: { type: string, enum: [none, tbr, reading, read, dnf] }
         rating: { type: number }
-        review: { type: string }
-        private_notes: { type: string }
+        reflection: { type: string }
         tags: { type: array, items: { type: string } }
-        moods: { type: array, items: { type: string } }
-        pace: { type: string }
+        impression:
+          oneOf:
+            - $ref: '#/components/schemas/Impression'
+            - type: 'null'
+        impression_locked: { type: boolean, readOnly: true }
+        impression_overflow:
+          readOnly: true
+          type: [object, 'null']
+          required: [moods, pace]
+          properties:
+            moods: { type: array, items: { type: string } }
+            pace: { type: [string, 'null'] }
         date_added: { type: string }
         updated_at: { type: integer, format: int64 }
+    Impression:
+      type: object
+      additionalProperties: false
+      description: Worked and dragged must be disjoint. DNF reason is null unless status is dnf; reread is invalid for dnf.
+      properties:
+        summary: { type: string, maxLength: 140 }
+        moods:
+          type: array
+          maxItems: 3
+          uniqueItems: true
+          items: { type: string, enum: [adventurous, challenging, dark, emotional, funny, hopeful, informative, inspiring, lighthearted, mysterious, reflective, relaxing, sad, tense] }
+        pace: { type: [string, 'null'], enum: [slow, medium, fast, null] }
+        worked:
+          type: array
+          maxItems: 3
+          uniqueItems: true
+          items: { type: string, enum: [writing, characters, plot, pacing, atmosphere, ending, ideas, narration] }
+        dragged:
+          type: array
+          maxItems: 3
+          uniqueItems: true
+          items: { type: string, enum: [writing, characters, plot, pacing, atmosphere, ending, ideas, narration] }
+        dnf_reason: { type: [string, 'null'], enum: [wrong_time, pacing, writing, characters, narration, lost_interest, content, null] }
+        keep: { type: [string, 'null'], enum: [reread, one_and_done, unhaul, null] }
     ReadRun:
       type: object
       required: [id, user_id, work_id, format, status, started_at, finished_at, source, created_at]
@@ -296,11 +329,11 @@ components:
         status: { type: string, enum: [none, tbr, reading, read, dnf] }
         rating: { type: number, minimum: 0.25, maximum: 5, multipleOf: 0.25 }
         clear_rating: { type: boolean }
-        review: { type: string }
-        private_notes: { type: string }
+        reflection: { type: string }
         tags: { type: array, items: { type: string } }
-        moods: { type: array, items: { type: string } }
-        pace: { type: string }
+        impression:
+          $ref: '#/components/schemas/Impression'
+          description: Manual write sets the impression lock. Omission preserves current impression.
         date_added: { type: string, description: Date YYYY-MM-DD. }
         log_completion: { type: boolean, default: false, description: "Only with `status: read`; otherwise 400. Omitted or false keeps snapshot-only behavior." }
     ReadRunInput:
@@ -500,7 +533,7 @@ components:
             display_name: { type: string }
         works:
           type: array
-          description: Full work details visible to the caller, including their private_notes and read runs
+          description: Full work details visible to the caller, including their reflection and impression and read runs
           items: { $ref: "#/components/schemas/WorkDetail" }
     ErrorResponse:
       type: object
@@ -1049,7 +1082,7 @@ paths:
         "409": { description: Managed Audiobookshelf copy cannot be deleted manually }
   /works/{id}/user-state:
     put:
-      summary: Update caller reading status, quarter-star rating, review, notes, tags
+      summary: Update caller reading status, quarter-star rating, reflection, impression, tags
       description: Snapshot update of the caller's state. Pass `log_completion` with `status` `read` to also record today's finished run when the caller has none; omitted or false never creates history.
       requestBody:
         required: true
@@ -1412,7 +1445,7 @@ paths:
         "413": { description: Request exceeds 25 MiB }
   /export/storygraph:
     get:
-      summary: Download the caller's library as a StoryGraph-shaped CSV (lossy; never includes private notes)
+      summary: Download the caller's library as a StoryGraph-shaped CSV (lossy; includes caller reflection)
       responses:
         "200":
           description: UTF-8 CSV with BOM, served as an attachment named onshelf-storygraph-YYYY-MM-DD.csv
@@ -1426,7 +1459,7 @@ paths:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
   /export/json:
     get:
-      summary: Download the caller's lossless versioned JSON backup (includes private notes, no credentials)
+      summary: Download the caller's lossless versioned JSON backup (includes caller reflection and impression, no credentials)
       responses:
         "200":
           description: Backup attachment named onshelf-backup-YYYY-MM-DD.json

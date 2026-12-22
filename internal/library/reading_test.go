@@ -236,7 +236,7 @@ func TestReadingQueueRollback(t *testing.T) {
 			snapshot := func() (string, string) {
 				t.Helper()
 				var state, runs string
-				err := s.db.QueryRow(`SELECT COALESCE((SELECT json_array(status,rating,review,private_notes,tags_json,moods_json,pace,date_added,updated_at) FROM user_books WHERE user_id=? AND work_id=?),'absent'), COALESCE((SELECT json_group_array(json_array(id,status,format,started_at,finished_at,pages_read,duration_seconds,source,source_key,created_at)) FROM read_runs WHERE user_id=? AND work_id=?),'[]')`, user, ids[0], user, ids[0]).Scan(&state, &runs)
+				err := s.db.QueryRow(`SELECT COALESCE((SELECT json_array(status,rating,reflection,tags_json,impression_json,impression_locked,impression_overflow_json,date_added,updated_at) FROM user_books WHERE user_id=? AND work_id=?),'absent'), COALESCE((SELECT json_group_array(json_array(id,status,format,started_at,finished_at,pages_read,duration_seconds,source,source_key,created_at)) FROM read_runs WHERE user_id=? AND work_id=?),'[]')`, user, ids[0], user, ids[0]).Scan(&state, &runs)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -248,7 +248,7 @@ func TestReadingQueueRollback(t *testing.T) {
 				switch operation {
 				case "upsert-existing", "upsert-absent":
 					status, note := "reading", "changed"
-					_, err := s.UpsertUserState(ctx, user, ids[0], UserStateInput{Status: &status, PrivateNotes: &note})
+					_, err := s.UpsertUserState(ctx, user, ids[0], UserStateInput{Status: &status, Reflection: &note})
 					return err
 				case "upsert-complete":
 					status := "read"
@@ -406,7 +406,7 @@ func TestRemovingLastFinishedRunReconcilesRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	note := "keep me"
-	if _, err := s.UpsertUserState(ctx, alice, work.ID, UserStateInput{PrivateNotes: &note}); err != nil {
+	if _, err := s.UpsertUserState(ctx, alice, work.ID, UserStateInput{Reflection: &note}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.AddReadRun(ctx, bob, work.ID, ReadRunInput{Status: "finished"}); err != nil {
@@ -443,7 +443,7 @@ func TestRemovingLastFinishedRunReconcilesRead(t *testing.T) {
 	if err := s.DeleteReadRun(ctx, alice, second); err != nil {
 		t.Fatal(err)
 	}
-	if got := state(alice); got.Status != "none" || got.PrivateNotes != note {
+	if got := state(alice); got.Status != "none" || got.Reflection != note {
 		t.Fatalf("last delete state = %+v", got)
 	}
 	if got := state(bob); got.Status != "read" {

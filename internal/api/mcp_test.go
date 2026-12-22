@@ -293,11 +293,11 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 
 	// All four work statuses round-trip through REST; omitted fields are preserved.
 	var ub library.UserBook
-	f.ok(key, "set_reading_status", map[string]any{"work_id": f.workB, "status": "tbr", "rating": 4.5, "review": "Gripping", "private_notes": "gift from mom"}, &ub)
+	f.ok(key, "set_reading_status", map[string]any{"work_id": f.workB, "status": "tbr", "rating": 4.5, "reflection": "Gripping\n\ngift from mom"}, &ub)
 	for _, st := range []string{"reading", "read", "dnf"} {
 		f.ok(key, "set_reading_status", map[string]any{"work_id": f.workB, "status": st}, &ub)
 		got := f.restWork(key, f.workB).UserBook
-		if got.Status != st || got.Review != "Gripping" || got.PrivateNotes != "gift from mom" || got.Rating == nil || *got.Rating != 4.5 {
+		if got.Status != st || got.Reflection != "Gripping\n\ngift from mom" || got.Rating == nil || *got.Rating != 4.5 {
 			t.Fatalf("after status %s: REST user_book = %+v", st, got)
 		}
 	}
@@ -354,9 +354,9 @@ func TestMCPHouseholdPrivacy(t *testing.T) {
 	f := newMCPFixture(t)
 	var ub library.UserBook
 	var run library.ReadRun
-	f.ok(f.adminKey, "set_reading_status", map[string]any{"work_id": f.workA, "status": "read", "review": "admin review", "private_notes": "admin secret", "rating": 5}, &ub)
+	f.ok(f.adminKey, "set_reading_status", map[string]any{"work_id": f.workA, "status": "read", "reflection": "admin review\n\nadmin secret", "rating": 5}, &ub)
 	f.ok(f.adminKey, "log_read_run", map[string]any{"work_id": f.workA, "finished_at": "2025-01-01"}, &run)
-	f.ok(f.memberKey, "set_reading_status", map[string]any{"work_id": f.workA, "status": "reading", "review": "sam review", "private_notes": "sam secret"}, &ub)
+	f.ok(f.memberKey, "set_reading_status", map[string]any{"work_id": f.workA, "status": "reading", "reflection": "sam review\n\nsam secret"}, &ub)
 	f.ok(f.memberKey, "log_read_run", map[string]any{"work_id": f.workA, "status": "reading", "started_at": "2026-12-01"}, &run)
 
 	noAdminData := func(name string, tr toolResult) {
@@ -374,7 +374,7 @@ func TestMCPHouseholdPrivacy(t *testing.T) {
 	var chk library.CheckResult
 	_ = json.Unmarshal(tr.StructuredContent, &chk)
 	w := chk.Work
-	if chk.Verdict != "owned_reading" || w.UserBook.PrivateNotes != "sam secret" || len(w.ReadRuns) != 1 || w.ReadRuns[0].ID != run.ID {
+	if chk.Verdict != "owned_reading" || w.UserBook.Reflection != "sam review\n\nsam secret" || len(w.ReadRuns) != 1 || w.ReadRuns[0].ID != run.ID {
 		t.Fatalf("member check = %+v", chk)
 	}
 	if len(chk.HouseholdActivity) != 1 || chk.HouseholdActivity[0].DisplayName != "Jamie" || chk.HouseholdActivity[0].Status != "read" {
@@ -390,7 +390,7 @@ func TestMCPHouseholdPrivacy(t *testing.T) {
 	}
 	var detail library.WorkDetail
 	_ = json.Unmarshal(tr.StructuredContent, &detail)
-	if len(detail.Copies) != 1 || detail.Copies[0].Format != "paperback" || detail.Copies[0].Quantity != 1 || detail.UserBook.Review != "sam review" {
+	if len(detail.Copies) != 1 || detail.Copies[0].Format != "paperback" || detail.Copies[0].Quantity != 1 || detail.UserBook.Reflection != "sam review\n\nsam secret" {
 		t.Fatalf("member get_work copies=%+v user_book=%+v", detail.Copies, detail.UserBook)
 	}
 
@@ -406,7 +406,7 @@ func TestMCPHouseholdPrivacy(t *testing.T) {
 	f.fails(f.memberKey, "set_reading_status", map[string]any{"work_id": f.workA, "status": "dnf", "user_id": ub.UserID}, "user_id")
 	f.fails(f.memberKey, "log_read_run", map[string]any{"work_id": f.workA, "user_id": "x"}, "user_id")
 	admin := f.restWork(f.adminKey, f.workA)
-	if admin.UserBook.Status != "read" || admin.UserBook.PrivateNotes != "admin secret" || len(admin.ReadRuns) != 1 || admin.ReadRuns[0].FinishedAt != "2025-01-01" {
+	if admin.UserBook.Status != "read" || admin.UserBook.Reflection != "admin review\n\nadmin secret" || len(admin.ReadRuns) != 1 || admin.ReadRuns[0].FinishedAt != "2025-01-01" {
 		t.Fatalf("admin state altered: %+v runs=%+v", admin.UserBook, admin.ReadRuns)
 	}
 }
@@ -823,5 +823,45 @@ func TestMCPComposableFilters(t *testing.T) {
 	}
 	if _, total := idsOf(f.adminKey, map[string]any{"ownership": "owned", "reading_state": "tbr"}); total != 2 {
 		t.Fatalf("owned+tbr after mark_copy_owned total=%d; want 2", total)
+	}
+}
+
+func TestPersonalReflectionContract(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	path := "/api/v1/works/" + f.workA + "/user-state"
+	for _, field := range []string{"review", "private_notes", "moods", "pace"} {
+		args := map[string]any{field: nil}
+		res, body := f.rest("PUT", path, f.adminCookie, args)
+		if res.StatusCode != 400 || !strings.Contains(string(body), "reflection") || !strings.Contains(string(body), "impression") {
+			t.Fatalf("REST %s: %d %s", field, res.StatusCode, body)
+		}
+		args["work_id"] = f.workA
+		args["status"] = "read"
+		f.fails(f.adminKey, "set_reading_status", args, "reflection and impression")
+	}
+	i := library.Impression{Summary: "Beautiful prose", Moods: []string{"reflective"}, Worked: []string{"writing"}, Dragged: []string{}}
+	args := map[string]any{"status": "read", "reflection": "Personal thought", "impression": i}
+	res, body := f.rest("PUT", path, f.adminCookie, args)
+	if res.StatusCode != 200 {
+		t.Fatalf("REST impression: %d %s", res.StatusCode, body)
+	}
+	var ub library.UserBook
+	if err := json.Unmarshal(body, &ub); err != nil || !ub.ImpressionLocked || ub.Impression == nil || ub.Impression.Summary != i.Summary || ub.Reflection != "Personal thought" {
+		t.Fatalf("REST state: %s %v", body, err)
+	}
+	args["work_id"] = f.workA
+	args["reflection"] = "MCP thought"
+	f.ok(f.adminKey, "set_reading_status", args, &ub)
+	if !ub.ImpressionLocked || ub.Reflection != "MCP thought" || ub.Impression == nil || ub.Impression.Summary != i.Summary {
+		t.Fatalf("MCP state: %+v", ub)
+	}
+	i.Dragged = []string{"writing"}
+	args["impression"] = i
+	f.fails(f.adminKey, "set_reading_status", args, "disjoint")
+	delete(args, "work_id")
+	res, body = f.rest("PUT", path, f.adminCookie, args)
+	if res.StatusCode != 400 || !strings.Contains(string(body), "disjoint") {
+		t.Fatalf("invalid impression: %d %s", res.StatusCode, body)
 	}
 }
