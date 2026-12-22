@@ -298,6 +298,13 @@ func applyUserStateInput(cur *UserBook, in UserStateInput) {
 	if in.Tags != nil {
 		cur.Tags = in.Tags
 	}
+	applyImpressionInput(cur, in)
+	if in.DateAdded != nil {
+		cur.DateAdded = strings.TrimSpace(*in.DateAdded)
+	}
+}
+
+func applyImpressionInput(cur *UserBook, in UserStateInput) {
 	if in.Impression != nil {
 		cur.Impression = in.Impression
 		cur.ImpressionLocked = true
@@ -311,9 +318,6 @@ func applyUserStateInput(cur *UserBook, in UserStateInput) {
 		if cur.Status == "dnf" && cur.Impression.Keep != nil && *cur.Impression.Keep == "reread" {
 			cur.Impression.Keep = nil
 		}
-	}
-	if in.DateAdded != nil {
-		cur.DateAdded = strings.TrimSpace(*in.DateAdded)
 	}
 }
 

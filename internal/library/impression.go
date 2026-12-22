@@ -61,6 +61,10 @@ func ValidateImpression(i *Impression, status string) error {
 			return fmt.Errorf("%w: impression worked and dragged must be disjoint", ErrInvalidInput)
 		}
 	}
+	return validateImpressionDisposition(i, status)
+}
+
+func validateImpressionDisposition(i *Impression, status string) error {
 	if i.Pace != nil && !slices.Contains([]string{"slow", "medium", "fast"}, *i.Pace) {
 		return fmt.Errorf("%w: invalid impression pace", ErrInvalidInput)
 	}

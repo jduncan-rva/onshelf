@@ -89,23 +89,7 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 		Description: "Full details for a household-owned or personally tracked work: editions, household copies, owned_formats, optional read-only audiobookshelf_url (links do not grant Audiobookshelf access), and your own reading state and read runs.",
 		InputSchema: mcpSchema[workIDArgs](nil),
 	}, s.mcpGetWork)
-	srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
-		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			if call, ok := req.(*mcp.CallToolRequest); ok && call.Params.Name == "set_reading_status" {
-				var args map[string]json.RawMessage
-				if err := json.Unmarshal(call.Params.Arguments, &args); err == nil {
-					for _, field := range []string{"review", "private_notes", "moods", "pace"} {
-						if _, exists := args[field]; exists {
-							result := &mcp.CallToolResult{}
-							result.SetError(fmt.Errorf("removed field %s; use reflection and impression", field))
-							return result, nil
-						}
-					}
-				}
-			}
-			return next(ctx, method, req)
-		}
-	})
+	srv.AddReceivingMiddleware(rejectLegacyReadingFields)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "set_reading_status",
 		Description: "Set your reading status on an existing work (creates your personal entry if needed). Omitted rating/reflection/impression keep their current values. Status changes alone never create read history; pass log_completion=true with status read to also record today's finished run when you have none (removes the work from Up Next).",
@@ -126,6 +110,24 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{Name: "remove_from_up_next", Description: "Remove a work from your reading queue.", InputSchema: mcpSchema[workIDArgs](nil)}, s.mcpRemoveUpNext)
 	mcp.AddTool(srv, &mcp.Tool{Name: "reorder_up_next", Description: "Replace your queue order with every currently queued work ID exactly once.", InputSchema: mcpSchema[reorderUpNextArgs](nil)}, s.mcpReorderUpNext)
 
+}
+
+func rejectLegacyReadingFields(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if call, ok := req.(*mcp.CallToolRequest); ok && call.Params.Name == "set_reading_status" {
+			var args map[string]json.RawMessage
+			if err := json.Unmarshal(call.Params.Arguments, &args); err == nil {
+				for _, field := range []string{"review", "private_notes", "moods", "pace"} {
+					if _, exists := args[field]; exists {
+						result := &mcp.CallToolResult{}
+						result.SetError(fmt.Errorf("removed field %s; use reflection and impression", field))
+						return result, nil
+					}
+				}
+			}
+		}
+		return next(ctx, method, req)
+	}
 }
 
 // mcpSchema infers the input schema for T and restricts the named properties to enums.
