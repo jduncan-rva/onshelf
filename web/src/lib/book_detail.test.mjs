@@ -69,22 +69,22 @@ test('payload builders keep rating and status saves separate', () => {
   assert.deepEqual(buildStatusPayload('reading'), { status: 'reading' });
 });
 
-test('new read form defaults to local today and page count; edits keep saved values', () => {
+test('new read form opens with blank dates and no pages field; edits keep saved dates', () => {
   const lateEvening = new Date(2026, 11, 31, 23, 30);
   assert.equal(localDateString(lateEvening), '2026-12-31');
-  assert.deepEqual(readRunFormValues(null, 412, lateEvening), {
-    status: 'finished', format: '', started_at: '', finished_at: '2026-12-31', pages_read: '412'
+  assert.deepEqual(readRunFormValues(null), { status: 'finished', format: '', started_at: '', finished_at: '' });
+  assert.deepEqual(readRunFormValues({ status: 'dnf', format: 'ebook', started_at: '2025-01-02', finished_at: '', pages_read: 40 }), {
+    status: 'dnf', format: 'ebook', started_at: '2025-01-02', finished_at: ''
   });
-  assert.equal(readRunFormValues(null, undefined, lateEvening).pages_read, '');
-  const completion = { status: 'finished', format: '', started_at: '', finished_at: '2026-12-01', pages_read: 0 };
-  const form = readRunFormValues(completion, 412, lateEvening);
-  assert.equal(form.format, '', 'auto-logged run keeps an unspecified format');
-  assert.equal(form.pages_read, '0');
-  const { payload } = buildReadRunPayload({ ...form, finished_at: '2026-11-30', duration_hours: '', duration_minutes: '' }, completion);
-  assert.deepEqual(payload, { status: 'finished', format: '', started_at: '', finished_at: '2026-11-30', pages_read: 0, duration_seconds: null });
-  assert.deepEqual(readRunFormValues({ status: 'dnf', format: 'ebook', started_at: '2025-01-02', finished_at: '', pages_read: 40 }, 412, lateEvening), {
-    status: 'dnf', format: 'ebook', started_at: '2025-01-02', finished_at: '', pages_read: '40'
-  });
+});
+
+test('editing a read run never changes its stored pages_read, including 0 and null', () => {
+  for (const stored of [0, null, 412]) {
+    const run = { status: 'finished', format: 'paperback', started_at: '', finished_at: '2026-12-01', pages_read: stored, duration_seconds: null };
+    const form = readRunFormValues(run);
+    const { payload } = buildReadRunPayload({ ...form, finished_at: '2026-11-30', duration_hours: '', duration_minutes: '' }, run);
+    assert.deepEqual(payload, { status: 'finished', format: 'paperback', started_at: '', finished_at: '2026-11-30', pages_read: stored, duration_seconds: null });
+  }
 });
 
 test('rating saves immediately and clears via clear_rating', async () => {
