@@ -135,13 +135,14 @@ func inventoryPageItems(base, libraryID string, results []inventoryItem, seen ma
 		if item.MediaType == "podcast" {
 			continue
 		}
-		if item.MediaType != "book" || strings.TrimSpace(item.Media.Metadata.Title) == "" {
+		if item.MediaType != "book" {
 			return nil, invalidInventory()
 		}
-		if !validAudioFields(item.Media) {
-			return nil, invalidInventory()
+		include, err := classifyInventoryBook(item.ItemResponse)
+		if err != nil {
+			return nil, err
 		}
-		if !item.hasAudio(ProgressEntry{}) {
+		if !include {
 			continue
 		}
 		items = append(items, library.AudiobookInventoryItem{
@@ -153,6 +154,21 @@ func inventoryPageItems(base, libraryID string, results []inventoryItem, seen ma
 		})
 	}
 	return items, nil
+}
+
+// classifyInventoryBook distinguishes positive audiobook items from explicitly
+// non-audio books and rejects books missing enough media data to classify.
+func classifyInventoryBook(item *ItemResponse) (bool, error) {
+	if strings.TrimSpace(item.Media.Metadata.Title) == "" || !validAudioFields(item.Media) {
+		return false, invalidInventory()
+	}
+	if item.hasAudio(ProgressEntry{}) {
+		return true, nil
+	}
+	if item.IsEbookOnly(ProgressEntry{}) {
+		return false, nil
+	}
+	return false, invalidInventory()
 }
 
 // Counts and durations are nonnegative; audio lists must contain objects, not
