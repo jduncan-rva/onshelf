@@ -333,3 +333,34 @@ test('choosing Read commits status immediately; prompt saves only rating and ref
   await h.answer('PUT', undefined, {});
   assert.deepEqual(h.calls.at(-1).body, { reflection: 'Stopped' });
 });
+
+test('impressions wait for entering and leaving DNF, and failures do not block later saves', async () => {
+  const h = harness();
+  const opened = h.session.open('w1');
+  await h.answer('GET', undefined, work('w1'));
+  await opened;
+
+  const entering = h.session.setStatus('dnf');
+  const reason = h.session.saveImpression({ dnf_reason: 'pacing' });
+  assert.deepEqual(h.calls.filter((c) => c.method === 'PUT').map((c) => c.body), [{ status: 'dnf' }]);
+  await h.answer('PUT', undefined, {});
+  assert.deepEqual(h.calls.at(-1).body, { impression: { dnf_reason: 'pacing' } });
+  await h.answer('PUT', undefined, {});
+  await h.answer('GET', undefined, work('w1', { status: 'dnf' }));
+  await Promise.all([entering, reason]);
+  assert.ok(h.toasts.includes('Saved impression'));
+
+  const leaving = h.session.setStatus('read');
+  const reread = h.session.saveImpression({ keep: 'reread' });
+  const later = h.session.setRating(4);
+  assert.deepEqual(h.calls.at(-1).body, { status: 'read', log_completion: true });
+  await h.answer('PUT', undefined, {});
+  assert.deepEqual(h.calls.at(-1).body, { impression: { keep: 'reread' } });
+  await h.answer('PUT', undefined, new Error('Impression rejected'));
+  assert.deepEqual(h.calls.at(-1).body, { rating: 4 });
+  await h.answer('PUT', undefined, {});
+  await h.answer('GET', undefined, work('w1', { status: 'read', rating: 4 }));
+  const [, err] = await Promise.all([leaving, reread, later]);
+  assert.equal(err.message, 'Impression rejected');
+  assert.equal(h.state.error, '', 'impression error is returned to the editor, not the drawer');
+});
