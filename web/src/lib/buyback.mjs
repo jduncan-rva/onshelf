@@ -346,5 +346,10 @@ export async function executeCopyStep({
 
 /** Build a caller-scoped snapshot for owned physical copies. */
 export function buyBackScopeSnapshot({ unread = false, tag = '' } = {}) {
-  return snapshotShelfFilters({ filter: unread ? 'owned_unread' : 'owned', format: 'physical', tag });
+  return snapshotShelfFilters({
+    ownership: 'owned',
+    reading_state: unread ? 'unread' : 'all',
+    format: 'physical',
+    tag
+  });
 }

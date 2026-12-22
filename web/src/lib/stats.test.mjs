@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { backlogComparison, yearOptions, yearComparisonRows, createLatestRequest, runLatest, lengthDistributionRows, labelCountRows, formatRatingRows, proportionalPct, maxCount, unownedTbrShelfHref, unownedTbrShelfRoute } from './stats.mjs';
+import { yearOptions, yearComparisonRows, createLatestRequest, runLatest, lengthDistributionRows, labelCountRows, formatRatingRows, proportionalPct, maxCount, librarySnapshotItems, shelfAxesHref, shelfAxesRoute } from './stats.mjs';
 import { DEFAULT_SHELF_FILTERS, parseRoute } from './route.mjs';
 
 test('yearOptions merges discovered, selected and current years newest first', () => {
@@ -201,57 +201,64 @@ test('formatRatingRows returns [] for empty or missing input', () => {
   assert.deepEqual(formatRatingRows(null), []);
 });
 
-test('backlogComparison computes counts, total, and integer percentage shares summing to 100', () => {
-  assert.deepEqual(backlogComparison(3, 1), {
-    ownedUnread: 3,
-    unownedTbr: 1,
-    total: 4,
-    ownedPct: 75,
-    unownedPct: 25
+test('librarySnapshotItems returns distinct Owned, TBR, Wishlist and Owned & Unread counts with exact routes and links', () => {
+  const items = librarySnapshotItems({
+    owned_works: 42,
+    owned_copies: 47,
+    tbr_count: 15,
+    unowned_tbr: 9,
+    owned_unread: 11
   });
-  const third = backlogComparison(1, 2);
-  assert.deepEqual(third, {
-    ownedUnread: 1,
-    unownedTbr: 2,
-    total: 3,
-    ownedPct: 33,
-    unownedPct: 67
-  });
-  assert.equal(third.ownedPct + third.unownedPct, 100);
+  assert.deepEqual(
+    items.map((item) => [item.key, item.label, item.value, item.href]),
+    [
+      ['owned', 'Owned', 42, '/shelf?ownership=owned'],
+      ['tbr', 'TBR', 15, '/shelf?reading_state=tbr'],
+      ['wishlist', 'Wishlist', 9, '/shelf?ownership=not_owned&reading_state=tbr'],
+      ['owned_unread', 'Owned & Unread', 11, '/shelf?ownership=owned&reading_state=unread']
+    ]
+  );
+  assert.equal(items[0].sub, '47 copies');
+  for (const item of items) {
+    assert.doesNotMatch(item.label, /Unowned TBR/i);
+    assert.doesNotMatch(item.sub, /Unowned TBR|Wanted, not owned|no household copy/i);
+    const parsed = new URL(item.href, 'https://onshelf.local');
+    assert.deepEqual(parseRoute({ pathname: parsed.pathname, search: parsed.search }), item.route);
+  }
 });
 
-test('backlogComparison handles single-sided totals', () => {
-  assert.deepEqual(backlogComparison(4, 0), {
-    ownedUnread: 4,
-    unownedTbr: 0,
-    total: 4,
-    ownedPct: 100,
-    unownedPct: 0
+test('librarySnapshotItems preserves clickable exact links for zero and invalid counts', () => {
+  const items = librarySnapshotItems({
+    owned_works: 0,
+    owned_copies: 1,
+    tbr_count: 0,
+    unowned_tbr: -3,
+    owned_unread: Number.NaN
   });
-  assert.deepEqual(backlogComparison(0, 5), {
-    ownedUnread: 0,
-    unownedTbr: 5,
-    total: 5,
-    ownedPct: 0,
-    unownedPct: 100
-  });
+  assert.deepEqual(
+    items.map((item) => [item.key, item.value, item.href]),
+    [
+      ['owned', 0, '/shelf?ownership=owned'],
+      ['tbr', 0, '/shelf?reading_state=tbr'],
+      ['wishlist', 0, '/shelf?ownership=not_owned&reading_state=tbr'],
+      ['owned_unread', 0, '/shelf?ownership=owned&reading_state=unread']
+    ]
+  );
+  assert.equal(items[0].sub, '1 copy');
+  assert.equal(items[2].ariaLabel, 'View 0 wishlist books on Your Shelf');
 });
 
-test('backlogComparison returns 0/0 shares with no NaN for zero or invalid totals', () => {
-  assert.deepEqual(backlogComparison(0, 0), {
-    ownedUnread: 0,
-    unownedTbr: 0,
-    total: 0,
-    ownedPct: 0,
-    unownedPct: 0
+test('shelfAxesRoute and shelfAxesHref round-trip exact axis combinations', () => {
+  const route = shelfAxesRoute({ ownership: 'not_owned', reading_state: 'tbr' });
+  assert.deepEqual(route, {
+    view: 'shelf',
+    filters: { ...DEFAULT_SHELF_FILTERS, ownership: 'not_owned', reading_state: 'tbr' },
+    book: null
   });
-  assert.deepEqual(backlogComparison(-2, Number.NaN), {
-    ownedUnread: 0,
-    unownedTbr: 0,
-    total: 0,
-    ownedPct: 0,
-    unownedPct: 0
-  });
+  assert.equal(shelfAxesHref({ ownership: 'not_owned', reading_state: 'tbr' }), '/shelf?ownership=not_owned&reading_state=tbr');
+  assert.equal(shelfAxesHref({ ownership: 'owned', reading_state: 'unread' }), '/shelf?ownership=owned&reading_state=unread');
+  assert.equal(shelfAxesHref({ ownership: 'owned' }), '/shelf?ownership=owned');
+  assert.equal(shelfAxesHref({ reading_state: 'tbr' }), '/shelf?reading_state=tbr');
 });
 
 test('proportionalPct is exact for unequal, tiny, zero and all-zero data', () => {
@@ -286,17 +293,4 @@ test('monthly books/pages and rating counts scale against one common maximum in 
   const max = maxCount(ratings.map((r) => r.count));
   assert.deepEqual(ratings.map((r) => r.label), ['0.5', '4', '5']);
   assert.deepEqual(ratings.map((r) => proportionalPct(r.count, max)), [0, 100, (1 / 3) * 100]);
-});
-
-test('unownedTbrShelfRoute and unownedTbrShelfHref build the Stats to Shelf unowned_tbr link', () => {
-  const route = unownedTbrShelfRoute();
-  assert.deepEqual(route, {
-    view: 'shelf',
-    filters: { ...DEFAULT_SHELF_FILTERS, filter: 'unowned_tbr' },
-    book: null
-  });
-  const href = unownedTbrShelfHref();
-  assert.equal(href, '/shelf?filter=unowned_tbr');
-  const parsed = new URL(href, 'https://onshelf.local');
-  assert.deepEqual(parseRoute({ pathname: parsed.pathname, search: parsed.search }), route);
 });

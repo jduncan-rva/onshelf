@@ -4,18 +4,73 @@
  */
 import { defaultShelfFilters, formatRoute } from './route.mjs';
 
-/** Route object for opening Your Shelf filtered to Unowned TBR works. */
-export function unownedTbrShelfRoute() {
+/** Route object for opening Your Shelf filtered to an Ownership × Reading State combination. */
+export function shelfAxesRoute({ ownership = 'all', reading_state = 'all' } = {}) {
   return {
     view: 'shelf',
-    filters: { ...defaultShelfFilters(), filter: 'unowned_tbr' },
+    filters: { ...defaultShelfFilters(), ownership, reading_state },
     book: null
   };
 }
 
-/** Canonical href for opening Your Shelf filtered to Unowned TBR works. */
-export function unownedTbrShelfHref() {
-  return formatRoute(unownedTbrShelfRoute());
+/** Canonical href for opening Your Shelf filtered to an Ownership × Reading State combination. */
+export function shelfAxesHref(axes) {
+  return formatRoute(shelfAxesRoute(axes));
+}
+
+function safeCount(value) {
+  return Math.max(0, Number.isFinite(value) ? Math.trunc(value) : 0);
+}
+
+/**
+ * Present-day library snapshot counts and exact Shelf navigation links.
+ * Independent of the selected year; uses existing StatsResponse.summary fields.
+ */
+export function librarySnapshotItems(summary) {
+  const owned = safeCount(summary?.owned_works);
+  const copies = safeCount(summary?.owned_copies);
+  const tbr = safeCount(summary?.tbr_count);
+  const wishlist = safeCount(summary?.unowned_tbr);
+  const ownedUnread = safeCount(summary?.owned_unread);
+
+  return [
+    {
+      key: 'owned',
+      label: 'Owned',
+      value: owned,
+      sub: `${copies} ${copies === 1 ? 'copy' : 'copies'}`,
+      route: shelfAxesRoute({ ownership: 'owned', reading_state: 'all' }),
+      href: shelfAxesHref({ ownership: 'owned', reading_state: 'all' }),
+      ariaLabel: `View ${owned} owned ${owned === 1 ? 'book' : 'books'} on Your Shelf`
+    },
+    {
+      key: 'tbr',
+      label: 'TBR',
+      value: tbr,
+      sub: 'on your reading list',
+      route: shelfAxesRoute({ ownership: 'all', reading_state: 'tbr' }),
+      href: shelfAxesHref({ ownership: 'all', reading_state: 'tbr' }),
+      ariaLabel: `View ${tbr} TBR ${tbr === 1 ? 'book' : 'books'} on Your Shelf`
+    },
+    {
+      key: 'wishlist',
+      label: 'Wishlist',
+      value: wishlist,
+      sub: 'TBR, not owned',
+      route: shelfAxesRoute({ ownership: 'not_owned', reading_state: 'tbr' }),
+      href: shelfAxesHref({ ownership: 'not_owned', reading_state: 'tbr' }),
+      ariaLabel: `View ${wishlist} wishlist ${wishlist === 1 ? 'book' : 'books'} on Your Shelf`
+    },
+    {
+      key: 'owned_unread',
+      label: 'Owned & Unread',
+      value: ownedUnread,
+      sub: 'owned, unread by you',
+      route: shelfAxesRoute({ ownership: 'owned', reading_state: 'unread' }),
+      href: shelfAxesHref({ ownership: 'owned', reading_state: 'unread' }),
+      ariaLabel: `View ${ownedUnread} owned and unread ${ownedUnread === 1 ? 'book' : 'books'} on Your Shelf`
+    }
+  ];
 }
 
 /** Server-discovered years plus the selected/current ones, deduplicated, newest first. */
@@ -133,20 +188,4 @@ export function formatRatingRows(items) {
     count: i.count,
     pct: Math.min(100, Math.max(0, Math.round((i.average / 5) * 100)))
   }));
-}
-
-/**
- * Present-day unread backlog comparison between owned-unread works and unowned TBR works.
- * Returns both counts, their total, and integer percentage shares summing to 100 when total > 0 (0/0 when total is 0).
- */
-export function backlogComparison(ownedUnread, unownedTbr) {
-  const owned = Math.max(0, Number.isFinite(ownedUnread) ? Math.trunc(ownedUnread) : 0);
-  const unowned = Math.max(0, Number.isFinite(unownedTbr) ? Math.trunc(unownedTbr) : 0);
-  const total = owned + unowned;
-  if (total === 0) {
-    return { ownedUnread: 0, unownedTbr: 0, total: 0, ownedPct: 0, unownedPct: 0 };
-  }
-  const ownedPct = Math.round((owned / total) * 100);
-  const unownedPct = 100 - ownedPct;
-  return { ownedUnread: owned, unownedTbr: unowned, total, ownedPct, unownedPct };
 }

@@ -41,18 +41,33 @@ export const PRIMARY_NAV_ITEMS = Object.freeze([
   }
 ]);
 
-export const SHELF_FILTERS = Object.freeze(['all', 'owned', 'owned_unread', 'up_next', 'tbr', 'unowned_tbr', 'reading', 'read', 'dnf']);
+export const SHELF_OWNERSHIP_FILTERS = Object.freeze(['all', 'owned', 'not_owned']);
+export const SHELF_READING_STATES = Object.freeze(['all', 'unread', 'tbr', 'up_next', 'reading', 'read', 'dnf']);
 export const SHELF_FORMAT_FILTERS = Object.freeze(['all', 'physical', 'audiobook']);
 export const SHELF_SORTS = Object.freeze(['updated', 'added', 'title', 'author', 'rating', 'finished']);
 export const SETTINGS_SECTIONS = Object.freeze(['personal', 'data', 'household']);
 
-const SHELF_FILTER_SET = new Set(SHELF_FILTERS);
+const SHELF_OWNERSHIP_SET = new Set(SHELF_OWNERSHIP_FILTERS);
+const SHELF_READING_STATE_SET = new Set(SHELF_READING_STATES);
 const SHELF_FORMAT_FILTER_SET = new Set(SHELF_FORMAT_FILTERS);
 const SHELF_SORT_SET = new Set(SHELF_SORTS);
 
+const LEGACY_FILTER_AXES = Object.freeze({
+  all: { ownership: 'all', reading_state: 'all' },
+  owned: { ownership: 'owned', reading_state: 'all' },
+  owned_unread: { ownership: 'owned', reading_state: 'unread' },
+  up_next: { ownership: 'all', reading_state: 'up_next' },
+  tbr: { ownership: 'all', reading_state: 'tbr' },
+  unowned_tbr: { ownership: 'not_owned', reading_state: 'tbr' },
+  reading: { ownership: 'all', reading_state: 'reading' },
+  read: { ownership: 'all', reading_state: 'read' },
+  dnf: { ownership: 'all', reading_state: 'dnf' }
+});
+
 export const DEFAULT_SHELF_FILTERS = Object.freeze({
   q: '',
-  filter: 'all',
+  ownership: 'all',
+  reading_state: 'all',
   format: 'all',
   sort: '',
   genre: '',
@@ -84,14 +99,40 @@ function cleanString(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function normalizeShelfFilters(raw) {
-  const filter = SHELF_FILTER_SET.has(raw?.filter) ? raw.filter : DEFAULT_SHELF_FILTERS.filter;
+export function isWishlistFilters(filters) {
+  return filters?.ownership === 'not_owned' && filters?.reading_state === 'tbr';
+}
+
+export function normalizeShelfFilters(raw) {
+  const rawLegacy = cleanString(raw?.filter).toLowerCase();
+  const legacy = Object.hasOwn(LEGACY_FILTER_AXES, rawLegacy) ? LEGACY_FILTER_AXES[rawLegacy] : null;
+
+  const rawOwnership = cleanString(raw?.ownership).toLowerCase();
+  const rawReadingState = cleanString(raw?.reading_state).toLowerCase();
+
+  let ownership = rawOwnership
+    ? (SHELF_OWNERSHIP_SET.has(rawOwnership) ? rawOwnership : DEFAULT_SHELF_FILTERS.ownership)
+    : (legacy ? legacy.ownership : DEFAULT_SHELF_FILTERS.ownership);
+
+  const reading_state = rawReadingState
+    ? (SHELF_READING_STATE_SET.has(rawReadingState) ? rawReadingState : DEFAULT_SHELF_FILTERS.reading_state)
+    : (legacy ? legacy.reading_state : DEFAULT_SHELF_FILTERS.reading_state);
+
   const rawFormat = cleanString(raw?.format).toLowerCase();
-  const format = SHELF_FORMAT_FILTER_SET.has(rawFormat) ? rawFormat : DEFAULT_SHELF_FILTERS.format;
+  let format = SHELF_FORMAT_FILTER_SET.has(rawFormat) ? rawFormat : DEFAULT_SHELF_FILTERS.format;
+
+  // Copy format (Physical/Audio) is strictly scoped to Owned books.
+  if (ownership === 'not_owned') {
+    format = DEFAULT_SHELF_FILTERS.format;
+  } else if (format !== DEFAULT_SHELF_FILTERS.format && ownership === DEFAULT_SHELF_FILTERS.ownership) {
+    ownership = 'owned';
+  }
+
   const sort = SHELF_SORT_SET.has(raw?.sort) ? raw.sort : DEFAULT_SHELF_FILTERS.sort;
   return {
     q: cleanString(raw?.q),
-    filter,
+    ownership,
+    reading_state,
     format,
     sort,
     genre: cleanString(raw?.genre),
@@ -104,6 +145,8 @@ function normalizeShelfFilters(raw) {
 function shelfFiltersFromParams(params) {
   return normalizeShelfFilters({
     q: params.get('q') ?? '',
+    ownership: params.get('ownership') ?? '',
+    reading_state: params.get('reading_state') ?? '',
     filter: params.get('filter') ?? '',
     format: params.get('format') ?? '',
     sort: params.get('sort') ?? '',
@@ -117,7 +160,8 @@ function shelfFiltersFromParams(params) {
 function appendShelfFilterParams(params, rawFilters) {
   const f = normalizeShelfFilters(rawFilters);
   if (f.q) params.set('q', f.q);
-  if (f.filter !== DEFAULT_SHELF_FILTERS.filter) params.set('filter', f.filter);
+  if (f.ownership !== DEFAULT_SHELF_FILTERS.ownership) params.set('ownership', f.ownership);
+  if (f.reading_state !== DEFAULT_SHELF_FILTERS.reading_state) params.set('reading_state', f.reading_state);
   if (f.format !== DEFAULT_SHELF_FILTERS.format) params.set('format', f.format);
   if (f.sort !== DEFAULT_SHELF_FILTERS.sort) params.set('sort', f.sort);
   if (f.genre) params.set('genre', f.genre);

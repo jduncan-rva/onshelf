@@ -3,7 +3,7 @@
  * Shared by ShelfView.svelte and node:test unit tests.
  */
 import { runLatest } from './stats.mjs';
-import { DEFAULT_SHELF_FILTERS } from './route.mjs';
+import { DEFAULT_SHELF_FILTERS, isWishlistFilters, normalizeShelfFilters } from './route.mjs';
 
 export const SHELF_PAGE_SIZE = 60;
 export const MAX_SHELF_PAGE_SIZE = 500;
@@ -16,12 +16,43 @@ function clampPageLimit(limit) {
 }
 
 /**
+ * Apply a partial filter patch to the current Shelf filters.
+ * Changing Ownership away from 'owned' clears any format filter so it is never stranded;
+ * selecting Physical/Audio promotes Ownership to 'owned' via normalizeShelfFilters.
+ */
+export function applyShelfFilterPatch(current, patch = {}) {
+  const next = {
+    q: current?.q ?? '',
+    ownership: current?.ownership ?? 'all',
+    reading_state: current?.reading_state ?? 'all',
+    format: current?.format ?? 'all',
+    sort: current?.sort ?? '',
+    genre: current?.genre ?? '',
+    author: current?.author ?? '',
+    tag: current?.tag ?? '',
+    series: current?.series ?? '',
+    ...patch
+  };
+  if ('ownership' in patch && patch.ownership !== 'owned' && !('format' in patch)) {
+    next.format = 'all';
+  }
+  if ('format' in patch && !('ownership' in patch)) {
+    const rawFormat = String(patch.format ?? '').trim().toLowerCase();
+    if (rawFormat === 'physical' || rawFormat === 'audiobook') {
+      next.ownership = 'owned';
+    }
+  }
+  return normalizeShelfFilters(next);
+}
+
+/**
  * Build the /api/v1/works URL for a Shelf view request with explicit limit and offset.
  * Filtered Up Next views always request sort=up_next.
  */
 export function buildWorksUrl({
   q = '',
-  filter = 'all',
+  ownership = 'all',
+  reading_state = 'all',
   format = 'all',
   sort = '',
   genre = '',
@@ -31,23 +62,19 @@ export function buildWorksUrl({
   limit = SHELF_PAGE_SIZE,
   offset = 0
 } = {}) {
+  const f = normalizeShelfFilters({ q, ownership, reading_state, format, sort, genre, author: authorId, series: seriesId, tag });
   const p = new URLSearchParams();
-  const trimmedQ = String(q ?? '').trim();
-  const trimmedFormat = String(format ?? '').trim().toLowerCase();
-  const trimmedSort = String(sort ?? '').trim();
-  const trimmedGenre = String(genre ?? '').trim();
-  const trimmedAuthor = String(authorId ?? '').trim();
-  const trimmedTag = String(tag ?? '').trim();
 
-  if (trimmedQ) p.set('q', trimmedQ);
-  if (filter && filter !== 'all') p.set('filter', filter);
-  if (trimmedFormat === 'physical' || trimmedFormat === 'audiobook') p.set('format', trimmedFormat);
-  if (trimmedAuthor) p.set('author_id', trimmedAuthor);
-  if (seriesId) p.set('series_id', seriesId);
-  if (trimmedGenre) p.set('genre', trimmedGenre);
-  if (trimmedTag) p.set('tag', trimmedTag);
-  if (filter === 'up_next') p.set('sort', 'up_next');
-  else if (trimmedSort) p.set('sort', trimmedSort);
+  if (f.q) p.set('q', f.q);
+  if (f.ownership !== 'all') p.set('ownership', f.ownership);
+  if (f.reading_state !== 'all') p.set('reading_state', f.reading_state);
+  if (f.format !== 'all') p.set('format', f.format);
+  if (f.author) p.set('author_id', f.author);
+  if (f.series) p.set('series_id', f.series);
+  if (f.genre) p.set('genre', f.genre);
+  if (f.tag) p.set('tag', f.tag);
+  if (f.reading_state === 'up_next') p.set('sort', 'up_next');
+  else if (f.sort) p.set('sort', f.sort);
 
   const safeLimit = clampPageLimit(limit);
   const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
@@ -234,16 +261,17 @@ export function loadPersonalTags(latest, fetchTags, onState) {
   );
 }
 
-export function hasActiveShelfFilters({ q = '', filter = 'all', format = 'all', genre = '', author = '', tag = '', series = '' } = {}) {
-  const trimmedFormat = String(format ?? '').trim().toLowerCase();
+export function hasActiveShelfFilters({ q = '', ownership = 'all', reading_state = 'all', format = 'all', genre = '', author = '', tag = '', series = '' } = {}) {
+  const f = normalizeShelfFilters({ q, ownership, reading_state, format, genre, author, tag, series });
   return Boolean(
-    String(q ?? '').trim() ||
-    (filter && filter !== 'all') ||
-    (trimmedFormat && trimmedFormat !== 'all') ||
-    String(genre ?? '').trim() ||
-    String(author ?? '').trim() ||
-    String(series ?? '').trim() ||
-    String(tag ?? '').trim()
+    f.q ||
+    f.ownership !== 'all' ||
+    f.reading_state !== 'all' ||
+    f.format !== 'all' ||
+    f.genre ||
+    f.author ||
+    f.series ||
+    f.tag
   );
 }
 
@@ -253,7 +281,8 @@ export function hasActiveShelfFilters({ q = '', filter = 'all', format = 'all', 
  */
 export function snapshotShelfFilters({
   q = '',
-  filter = 'all',
+  ownership = 'all',
+  reading_state = 'all',
   format = 'all',
   sort = '',
   genre = '',
@@ -261,17 +290,17 @@ export function snapshotShelfFilters({
   seriesId = '',
   tag = ''
 } = {}) {
-  const safeFilter = String(filter ?? 'all').trim() || 'all';
-  const safeFormat = String(format ?? 'all').trim().toLowerCase();
+  const f = normalizeShelfFilters({ q, ownership, reading_state, format, sort, genre, author: authorId, series: seriesId, tag });
   return Object.freeze({
-    q: String(q ?? '').trim(),
-    filter: safeFilter,
-    format: safeFormat === 'physical' || safeFormat === 'audiobook' ? safeFormat : 'all',
-    sort: safeFilter === 'up_next' ? 'up_next' : String(sort ?? '').trim(),
-    genre: String(genre ?? '').trim(),
-    authorId: String(authorId ?? '').trim(),
-    seriesId: String(seriesId ?? '').trim(),
-    tag: String(tag ?? '').trim()
+    q: f.q,
+    ownership: f.ownership,
+    reading_state: f.reading_state,
+    format: f.format,
+    sort: f.reading_state === 'up_next' ? 'up_next' : f.sort,
+    genre: f.genre,
+    authorId: f.author,
+    seriesId: f.series,
+    tag: f.tag
   });
 }
 
@@ -354,21 +383,30 @@ export async function fetchAllWorksPages(
   };
 }
 
-const FILTER_LABELS = {
-  all: 'All books',
+export const OWNERSHIP_LABELS = Object.freeze({
+  all: 'All',
   owned: 'Owned',
-  owned_unread: 'Owned & Unread',
-  up_next: 'Up Next',
+  not_owned: 'Not owned'
+});
+
+export const READING_STATE_LABELS = Object.freeze({
+  all: 'All',
+  unread: 'Unread',
   tbr: 'TBR',
-  unowned_tbr: 'Unowned TBR',
+  up_next: 'Up Next',
   reading: 'Reading',
   read: 'Read',
   dnf: 'DNF'
-};
+});
 
-/** Human-readable label for a shelf filter enum value. */
-export function shelfFilterLabel(filter) {
-  return FILTER_LABELS[filter] ?? filter;
+/** Human-readable label for a shelf ownership value. */
+export function shelfOwnershipLabel(ownership) {
+  return OWNERSHIP_LABELS[ownership] ?? ownership;
+}
+
+/** Human-readable label for a shelf reading state value. */
+export function shelfReadingStateLabel(readingState) {
+  return READING_STATE_LABELS[readingState] ?? readingState;
 }
 
 const FORMAT_LABELS = {
@@ -393,7 +431,8 @@ const SORT_LABELS = {
  */
 export function buildShelfFilterState({
   q = '',
-  filter = 'all',
+  ownership = 'all',
+  reading_state = 'all',
   format = 'all',
   sort = '',
   genre = '',
@@ -405,31 +444,34 @@ export function buildShelfFilterState({
   tagLabel = '',
   tagUnavailable = false
 } = {}) {
-  const safeFilter = String(filter ?? 'all').trim() || 'all';
-  const rawFormat = String(format ?? 'all').trim().toLowerCase();
-  const safeFormat = rawFormat === 'physical' || rawFormat === 'audiobook' ? rawFormat : 'all';
-  const safeQ = String(q ?? '').trim();
-  const safeGenre = String(genre ?? '').trim();
-  const safeAuthorId = String(authorId ?? '').trim();
-  const safeSeriesId = String(seriesId ?? '').trim();
-  const safeTag = String(tag ?? '').trim();
-  const safeSort = safeFilter === 'up_next' ? '' : String(sort ?? '').trim();
+  const f = normalizeShelfFilters({
+    q,
+    ownership,
+    reading_state,
+    format,
+    sort,
+    genre,
+    author: authorId,
+    series: seriesId,
+    tag
+  });
+  const safeSort = f.reading_state === 'up_next' ? '' : f.sort;
 
   const chips = [];
-  if (safeQ) {
+  if (f.q) {
     chips.push({
       key: 'q',
       label: 'Search',
-      value: `“${safeQ}”`,
-      ariaLabel: `Clear search filter ${safeQ}`,
+      value: `“${f.q}”`,
+      ariaLabel: `Clear search filter ${f.q}`,
       clearPatch: { q: '' },
       mode: 'replace',
       serif: false,
       unavailable: false
     });
   }
-  if (safeAuthorId) {
-    const value = String(authorLabel ?? '').trim() || safeAuthorId;
+  if (f.author) {
+    const value = String(authorLabel ?? '').trim() || f.author;
     chips.push({
       key: 'author',
       label: 'Author',
@@ -441,8 +483,8 @@ export function buildShelfFilterState({
       unavailable: false
     });
   }
-  if (safeSeriesId) {
-    const value = String(seriesLabel ?? '').trim() || safeSeriesId;
+  if (f.series) {
+    const value = String(seriesLabel ?? '').trim() || f.series;
     chips.push({
       key: 'series',
       label: 'Series',
@@ -454,8 +496,8 @@ export function buildShelfFilterState({
       unavailable: false
     });
   }
-  if (safeFormat !== 'all') {
-    const value = FORMAT_LABELS[safeFormat] ?? safeFormat;
+  if (f.format !== 'all') {
+    const value = FORMAT_LABELS[f.format] ?? f.format;
     chips.push({
       key: 'format',
       label: 'Format',
@@ -467,20 +509,20 @@ export function buildShelfFilterState({
       unavailable: false
     });
   }
-  if (safeGenre) {
+  if (f.genre) {
     chips.push({
       key: 'genre',
       label: 'Genre',
-      value: safeGenre,
-      ariaLabel: `Clear genre filter ${safeGenre}`,
+      value: f.genre,
+      ariaLabel: `Clear genre filter ${f.genre}`,
       clearPatch: { genre: '' },
       mode: 'push',
       serif: false,
       unavailable: false
     });
   }
-  if (safeTag) {
-    const value = String(tagLabel ?? '').trim() || safeTag;
+  if (f.tag) {
+    const value = String(tagLabel ?? '').trim() || f.tag;
     const isUnavailable = Boolean(tagUnavailable);
     chips.push({
       key: 'tag',
@@ -510,12 +552,15 @@ export function buildShelfFilterState({
   }
 
   const secondaryActiveCount =
-    (safeFormat !== 'all' ? 1 : 0) +
-    (safeGenre ? 1 : 0) +
-    (safeTag ? 1 : 0) +
+    (f.format !== 'all' ? 1 : 0) +
+    (f.genre ? 1 : 0) +
+    (f.tag ? 1 : 0) +
     (safeSort ? 1 : 0);
 
-  const activeCount = (safeFilter !== 'all' ? 1 : 0) + chips.length;
+  const axisActiveCount =
+    (f.ownership !== 'all' ? 1 : 0) +
+    (f.reading_state !== 'all' ? 1 : 0);
+  const activeCount = axisActiveCount + chips.length;
 
   return {
     chips,
@@ -536,14 +581,21 @@ export function defaultSortLabel(query = '') {
 export function describeShelfFilters(snapshot, { authorName = '', seriesName = '' } = {}) {
   const s = snapshotShelfFilters(snapshot);
   const parts = [];
-  parts.push(FILTER_LABELS[s.filter] ?? s.filter);
+  if (isWishlistFilters(s)) {
+    parts.push('Wishlist');
+  } else if (s.ownership === 'all' && s.reading_state === 'all') {
+    parts.push('All books');
+  } else {
+    if (s.ownership !== 'all') parts.push(OWNERSHIP_LABELS[s.ownership] ?? s.ownership);
+    if (s.reading_state !== 'all') parts.push(READING_STATE_LABELS[s.reading_state] ?? s.reading_state);
+  }
   if (s.format !== 'all') parts.push(FORMAT_LABELS[s.format] ?? s.format);
   if (s.q) parts.push(`Search: “${s.q}”`);
   if (s.authorId) parts.push(`Author: ${authorName || s.authorId}`);
   if (s.seriesId) parts.push(`Series: ${seriesName || s.seriesId}`);
   if (s.genre) parts.push(`Genre: ${s.genre}`);
   if (s.tag) parts.push(`Tag: ${s.tag}`);
-  if (s.sort && s.filter !== 'up_next') {
+  if (s.sort && s.reading_state !== 'up_next') {
     parts.push(`Sort: ${SORT_LABELS[s.sort] ?? s.sort}`);
   }
   return parts.join(' · ');

@@ -190,7 +190,7 @@ test('focus-visible, coarse-pointer 44px targets, and reduced-motion rules are i
 
   const coarseBlock = componentBlocks.find((b) => b.prelude === '@media (pointer: coarse)' && b.body !== null);
   assert.ok(coarseBlock, 'missing @media (pointer: coarse)');
-  for (const sel of ['.touch-target', '.btn-primary', '.btn-secondary', '.btn-quiet', '.btn-destructive', '.segment-btn', '.shelf-status-tab', '.filter-chip', '.input-field']) {
+  for (const sel of ['.touch-target', '.btn-primary', '.btn-secondary', '.btn-quiet', '.btn-destructive', '.segment-btn', '.shelf-status-tab', '.shelf-wishlist-btn', '.filter-chip', '.input-field']) {
     assert.ok(coarseBlock.body.includes(sel), `coarse-pointer block must include ${sel}`);
   }
   assert.match(coarseBlock.body, /min-height\s*:\s*2\.75rem/);
@@ -263,6 +263,14 @@ test('StatsView adopts the reference headers, segments, fields, and alerts', () 
     assert.match(tag, /\bclass="segment-btn"/, `segment button missing shared class: ${tag}`);
   }
   assert.doesNotMatch(stats, /background-color:\s*var\(--surface\)/, 'selected segment state must come from .segment-btn CSS, not inline style');
+
+  // Snapshot links replace the obsolete unread backlog disclaimer and duplicated KPIs.
+  assert.match(stats, /id="library-snapshot-heading"[^>]*>Library right now<\/h2>/);
+  assert.doesNotMatch(stats, /Unread backlog|Unowned TBR|Wanted, not owned|no household copy|backlogComparison|unownedTbrShelfHref/i);
+  assert.match(stats, /href=\{item\.href\}/);
+  assert.match(stats, /onOpenShelf\(targetRoute\)/);
+  assert.doesNotMatch(stats, /Owned works/);
+  assert.equal((stats.match(/Read in \$\{stats\.year\}/g) ?? []).length, 1);
 });
 
 test('GoalsPanel adopts shared headings, field labels, inputs, alerts, and action buttons', () => {
@@ -308,9 +316,16 @@ test('Shelf toolbar CSS stays non-wrapping hairline tabs and quiet chips with se
   assert.match(chipBody, /border\s*:\s*1px solid var\(--border\)/);
   assert.doesNotMatch(chipBody, /--border-strong/);
   assert.match(chipBody, /background-color\s*:\s*var\(--panel\)/);
+
+  const wishlistBody = componentBlocks[findRuleIndex(componentBlocks, '.shelf-wishlist-btn')].body;
+  assert.match(wishlistBody, /border\s*:\s*1px solid var\(--border\)/);
+  assert.match(wishlistBody, /min-height\s*:\s*2\.25rem/);
+  const wishlistActive = componentBlocks[findRuleIndex(componentBlocks, '.shelf-wishlist-btn[aria-pressed="true"]')].body;
+  assert.match(wishlistActive, /var\(--brass-soft\)/);
+  assert.match(wishlistActive, /var\(--brass-ink\)/);
 });
 
-test('ShelfView uses compact editorial toolbar, progressive disclosure, unified chips, and Escape focus restore', () => {
+test('ShelfView uses compact two-axis toolbar, Wishlist shortcut, progressive disclosure, unified chips, and Escape focus restore', () => {
   const shelf = readSrc('components/ShelfView.svelte');
 
   // Header shows only title and count (no stray unstyled Series button or action menu).
@@ -321,6 +336,13 @@ test('ShelfView uses compact editorial toolbar, progressive disclosure, unified 
   // Explicit visible Search label paired with #shelf-search.
   assert.match(shelf, /<label\s+for="shelf-search"\s+class="field-label\b[^"]*">[\s\S]*?Search[\s\S]*?<\/label>/);
   assert.match(shelf, /id="shelf-search"/);
+
+  // Independent Ownership and Reading State groups plus Wishlist shortcut; no obsolete Unowned TBR label.
+  assert.match(shelf, /id="shelf-ownership-label"/);
+  assert.match(shelf, /aria-label="Reading state"/);
+  assert.match(shelf, /class="shelf-wishlist-btn"/);
+  assert.match(shelf, /aria-pressed=\{isWishlist\}/);
+  assert.doesNotMatch(shelf, /Unowned TBR|unowned_tbr|owned_unread/i);
 
   // Filters disclosure button and overlay panel exist on all widths (no md:hidden split).
   assert.match(shelf, /aria-expanded=\{filtersOpen\}/);
@@ -334,11 +356,11 @@ test('ShelfView uses compact editorial toolbar, progressive disclosure, unified 
   assert.match(shelf, /closeFilters\(true\)/);
   assert.match(shelf, /filtersTriggerEl\?\.focus\(\)/);
 
-  // Status strip uses hairline tabs, not framed segmented pills.
+  // Reading state strip uses hairline tabs, not framed segmented pills.
   assert.match(shelf, /class="shelf-status-strip"/);
   assert.match(shelf, /class="shelf-status-tab"/);
 
-  // Format, Genre, Tag (no-store), and Sort live inside the disclosure panel.
+  // Format (scoped to Owned), Genre, Tag (no-store), and Sort live inside the disclosure panel.
   const panelStart = shelf.indexOf('id="shelf-filters-panel"');
   const stripStart = shelf.indexOf('class="shelf-status-strip"');
   assert.ok(panelStart !== -1 && stripStart !== -1 && panelStart < stripStart);
@@ -346,11 +368,15 @@ test('ShelfView uses compact editorial toolbar, progressive disclosure, unified 
   for (const id of ['shelf-format-label', 'shelf-genre', 'shelf-tag', 'shelf-sort']) {
     assert.ok(panelSrc.includes(id), `expected ${id} inside Filters disclosure panel`);
   }
+  assert.match(panelSrc, /Owned copies/);
   assert.match(shelf, /cache:\s*'no-store'/);
 
-  // Unified chip rendering uses .filter-chip from buildShelfFilterState and includes seriesId in routeKey.
+  // Queue restriction mentions ownership alongside other filters.
+  assert.match(shelf, /Clear the search, ownership, format, author, series, genre, or tag filter to reorder your full queue\./);
+
+  // Unified chip rendering uses .filter-chip from buildShelfFilterState and includes both axes + seriesId in routeKey.
   assert.match(shelf, /buildShelfFilterState\(/);
   assert.match(shelf, /class="filter-chip"/);
-  assert.match(shelf, /const routeKey = JSON\.stringify\(\[q, filter, format, sort, genre, authorId, tag, seriesId\]\)/);
+  assert.match(shelf, /const routeKey = JSON\.stringify\(\[q, ownership, readingState, format, sort, genre, authorId, tag, seriesId\]\)/);
   assert.match(shelf, /commitFilters\(filterState\.resetPatch/);
 });

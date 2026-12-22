@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_SHELF_FILTERS,
   PRIMARY_NAV_ITEMS,
-  SHELF_FILTERS,
   SHELF_FORMAT_FILTERS,
+  SHELF_OWNERSHIP_FILTERS,
+  SHELF_READING_STATES,
   SHELF_SORTS,
   defaultRoute,
   formatRoute,
   isEditableTarget,
+  isWishlistFilters,
+  normalizeShelfFilters,
   parseRoute,
   sameRoute,
   viewLabel,
@@ -70,16 +73,17 @@ test('parseRoute and formatRoute round-trip all settings sections and enforce ad
   assert.equal(formatRoute(household), '/settings/household?book=wrk_42');
 });
 
-test('shelf filters parse, normalize, omit defaults, and round-trip', () => {
+test('shelf two-axis filters parse, normalize, omit defaults, and round-trip', () => {
   const parsed = parseRoute({
     pathname: '/shelf',
-    search: '?q=Dune&filter=tbr&format=audiobook&sort=title&genre=Sci-Fi&author=auth_7&tag=comfort+read&series=ser_1'
+    search: '?q=Dune&ownership=owned&reading_state=tbr&format=audiobook&sort=title&genre=Sci-Fi&author=auth_7&tag=comfort+read&series=ser_1'
   });
   assert.deepEqual(parsed, {
     view: 'shelf',
     filters: {
       q: 'Dune',
-      filter: 'tbr',
+      ownership: 'owned',
+      reading_state: 'tbr',
       format: 'audiobook',
       sort: 'title',
       genre: 'Sci-Fi',
@@ -90,45 +94,73 @@ test('shelf filters parse, normalize, omit defaults, and round-trip', () => {
     book: null
   });
   const href = formatRoute(parsed);
-  assert.equal(href, '/shelf?q=Dune&filter=tbr&format=audiobook&sort=title&genre=Sci-Fi&author=auth_7&tag=comfort+read&series=ser_1');
+  assert.equal(href, '/shelf?q=Dune&ownership=owned&reading_state=tbr&format=audiobook&sort=title&genre=Sci-Fi&author=auth_7&tag=comfort+read&series=ser_1');
   assert.deepEqual(fromHref(href), parsed);
 
-  // Every valid filter, format filter, and sort enum survives round-trip.
-  for (const f of SHELF_FILTERS) {
-    const r = fromHref(formatRoute({ view: 'shelf', filters: { ...DEFAULT_SHELF_FILTERS, filter: f }, book: null }));
-    assert.equal(r.filters.filter, f);
+  // Every valid ownership, reading_state, cross-axis pair, format filter, and sort enum survives round-trip.
+  for (const ownership of SHELF_OWNERSHIP_FILTERS) {
+    for (const reading_state of SHELF_READING_STATES) {
+      const route = { view: 'shelf', filters: { ...DEFAULT_SHELF_FILTERS, ownership, reading_state }, book: null };
+      const r = fromHref(formatRoute(route));
+      assert.equal(r.filters.ownership, ownership);
+      assert.equal(r.filters.reading_state, reading_state);
+    }
   }
   for (const fmt of SHELF_FORMAT_FILTERS) {
     const formatted = formatRoute({ view: 'shelf', filters: { ...DEFAULT_SHELF_FILTERS, format: fmt }, book: null });
-    assert.equal(formatted, fmt === 'all' ? '/shelf' : `/shelf?format=${fmt}`);
-    assert.equal(fromHref(formatted).filters.format, fmt);
+    assert.equal(formatted, fmt === 'all' ? '/shelf' : `/shelf?ownership=owned&format=${fmt}`);
+    const parsedFmt = fromHref(formatted);
+    assert.equal(parsedFmt.filters.format, fmt);
+    assert.equal(parsedFmt.filters.ownership, fmt === 'all' ? 'all' : 'owned');
   }
   for (const s of SHELF_SORTS) {
     const r = fromHref(formatRoute({ view: 'shelf', filters: { ...DEFAULT_SHELF_FILTERS, sort: s }, book: null }));
     assert.equal(r.filters.sort, s);
   }
 
-  // Case-insensitive format normalization and omission of default 'all'.
-  assert.equal(parseRoute({ pathname: '/shelf', search: '?format=PHYSICAL' }).filters.format, 'physical');
+  // Wishlist is strictly the live intersection of not_owned + tbr.
+  assert.equal(isWishlistFilters({ ownership: 'not_owned', reading_state: 'tbr' }), true);
+  assert.equal(isWishlistFilters({ ownership: 'owned', reading_state: 'tbr' }), false);
+  assert.equal(isWishlistFilters({ ownership: 'all', reading_state: 'tbr' }), false);
+  assert.equal(isWishlistFilters({ ownership: 'not_owned', reading_state: 'read' }), false);
+
+  // Case-insensitive format normalization, scoping to Owned, and dropping stranded format on not_owned.
+  assert.deepEqual(parseRoute({ pathname: '/shelf', search: '?format=PHYSICAL' }).filters, {
+    ...DEFAULT_SHELF_FILTERS,
+    ownership: 'owned',
+    format: 'physical'
+  });
+  assert.deepEqual(parseRoute({ pathname: '/shelf', search: '?ownership=not_owned&format=physical' }).filters, {
+    ...DEFAULT_SHELF_FILTERS,
+    ownership: 'not_owned',
+    format: 'all'
+  });
+  assert.equal(formatRoute(parseRoute({ pathname: '/shelf', search: '?ownership=not_owned&format=audiobook' })), '/shelf?ownership=not_owned');
   assert.equal(parseRoute({ pathname: '/shelf', search: '?format=all' }).filters.format, 'all');
   assert.equal(formatRoute(parseRoute({ pathname: '/shelf', search: '?format=all' })), '/shelf');
   assert.equal(parseRoute({ pathname: '/shelf', search: '?format=bogus' }).filters.format, 'all');
   assert.equal(parseRoute({ pathname: '/stats', search: '?format=audiobook' }).filters.format, 'all');
 
+  // Case-insensitive axis normalization.
+  assert.deepEqual(
+    parseRoute({ pathname: '/shelf', search: '?ownership=NOT_OWNED&reading_state=READ' }).filters,
+    { ...DEFAULT_SHELF_FILTERS, ownership: 'not_owned', reading_state: 'read' }
+  );
+
   // Default values are omitted from formatted URLs.
   assert.equal(
-    formatRoute({ view: 'shelf', filters: { q: '  ', filter: 'all', sort: '', genre: '', author: '', tag: '   ' }, book: null }),
+    formatRoute({ view: 'shelf', filters: { q: '  ', ownership: 'all', reading_state: 'all', sort: '', genre: '', author: '', tag: '   ' }, book: null }),
     '/shelf'
   );
   // Explicit sort=added round-trips alone and alongside other filters/search.
   const explicitAdded = parseRoute({
     pathname: '/shelf',
-    search: '?q=Dune&filter=owned&format=physical&sort=added&genre=Sci-Fi&author=auth_7&tag=re-read&series=ser_1&book=wrk_3'
+    search: '?q=Dune&ownership=owned&format=physical&sort=added&genre=Sci-Fi&author=auth_7&tag=re-read&series=ser_1&book=wrk_3'
   });
   assert.equal(explicitAdded.filters.sort, 'added');
   assert.equal(
     formatRoute(explicitAdded),
-    '/shelf?q=Dune&filter=owned&format=physical&sort=added&genre=Sci-Fi&author=auth_7&tag=re-read&series=ser_1&book=wrk_3'
+    '/shelf?q=Dune&ownership=owned&format=physical&sort=added&genre=Sci-Fi&author=auth_7&tag=re-read&series=ser_1&book=wrk_3'
   );
   assert.deepEqual(fromHref(formatRoute(explicitAdded)), explicitAdded);
   assert.equal(
@@ -146,34 +178,70 @@ test('shelf filters parse, normalize, omit defaults, and round-trip', () => {
     '/shelf?sort=updated'
   );
   assert.equal(
-    formatRoute({ view: 'shelf', filters: { ...DEFAULT_SHELF_FILTERS, filter: 'tbr', sort: 'title' }, book: null }),
-    '/shelf?filter=tbr&sort=title'
+    formatRoute({ view: 'shelf', filters: { ...DEFAULT_SHELF_FILTERS, reading_state: 'tbr', sort: 'title' }, book: null }),
+    '/shelf?reading_state=tbr&sort=title'
   );
   assert.equal(
-    formatRoute(parseRoute({ pathname: '/shelf', search: '?filter=up_next' })),
-    '/shelf?filter=up_next'
+    formatRoute(parseRoute({ pathname: '/shelf', search: '?reading_state=up_next' })),
+    '/shelf?reading_state=up_next'
   );
   assert.equal(
-    formatRoute(parseRoute({ pathname: '/shelf', search: '?filter=unowned_tbr' })),
-    '/shelf?filter=unowned_tbr'
+    formatRoute(parseRoute({ pathname: '/shelf', search: '?ownership=not_owned&reading_state=tbr' })),
+    '/shelf?ownership=not_owned&reading_state=tbr'
   );
-  assert.deepEqual(
-    parseRoute({ pathname: '/shelf', search: '?filter=unowned_tbr&sort=title' }).filters,
-    { ...DEFAULT_SHELF_FILTERS, filter: 'unowned_tbr', sort: 'title' }
-  );
-  assert.equal(parseRoute({ pathname: '/stats', search: '?filter=unowned_tbr' }).filters.filter, 'all');
+  assert.equal(parseRoute({ pathname: '/stats', search: '?ownership=not_owned&reading_state=tbr' }).filters.ownership, 'all');
+  assert.equal(parseRoute({ pathname: '/stats', search: '?ownership=not_owned&reading_state=tbr' }).filters.reading_state, 'all');
   assert.equal(
     formatRoute(parseRoute({ pathname: '/shelf', search: '?tag=+re-read+' })),
     '/shelf?tag=re-read'
   );
+  assert.deepEqual(normalizeShelfFilters({ ownership: 'owned', reading_state: 'dnf' }), {
+    ...DEFAULT_SHELF_FILTERS,
+    ownership: 'owned',
+    reading_state: 'dnf'
+  });
+});
+
+test('legacy ?filter= links translate to equivalent canonical ownership and reading_state URLs', () => {
+  const cases = [
+    ['?filter=all', '/shelf', { ownership: 'all', reading_state: 'all' }],
+    ['?filter=owned', '/shelf?ownership=owned', { ownership: 'owned', reading_state: 'all' }],
+    ['?filter=owned_unread', '/shelf?ownership=owned&reading_state=unread', { ownership: 'owned', reading_state: 'unread' }],
+    ['?filter=up_next', '/shelf?reading_state=up_next', { ownership: 'all', reading_state: 'up_next' }],
+    ['?filter=tbr', '/shelf?reading_state=tbr', { ownership: 'all', reading_state: 'tbr' }],
+    ['?filter=unowned_tbr', '/shelf?ownership=not_owned&reading_state=tbr', { ownership: 'not_owned', reading_state: 'tbr' }],
+    ['?filter=unowned_tbr&sort=title', '/shelf?ownership=not_owned&reading_state=tbr&sort=title', { ownership: 'not_owned', reading_state: 'tbr', sort: 'title' }],
+    ['?filter=reading', '/shelf?reading_state=reading', { ownership: 'all', reading_state: 'reading' }],
+    ['?filter=read', '/shelf?reading_state=read', { ownership: 'all', reading_state: 'read' }],
+    ['?filter=dnf', '/shelf?reading_state=dnf', { ownership: 'all', reading_state: 'dnf' }]
+  ];
+
+  for (const [search, canonical, expected] of cases) {
+    const parsed = parseRoute({ pathname: '/shelf', search });
+    assert.deepEqual(parsed.filters, { ...DEFAULT_SHELF_FILTERS, ...expected }, search);
+    assert.equal(formatRoute(parsed), canonical, search);
+    assert.deepEqual(fromHref(canonical), parsed, search);
+  }
+
+  // Explicit new axis params override the corresponding legacy axis.
+  const overridden = parseRoute({ pathname: '/shelf', search: '?filter=unowned_tbr&ownership=owned' });
+  assert.equal(overridden.filters.ownership, 'owned');
+  assert.equal(overridden.filters.reading_state, 'tbr');
+  assert.equal(formatRoute(overridden), '/shelf?ownership=owned&reading_state=tbr');
+
+  // Legacy filter on non-shelf view is ignored.
+  assert.deepEqual(parseRoute({ pathname: '/stats', search: '?filter=unowned_tbr' }).filters, DEFAULT_SHELF_FILTERS);
+  // Stranded format with legacy unowned_tbr drops cleanly.
+  assert.equal(formatRoute(parseRoute({ pathname: '/shelf', search: '?filter=unowned_tbr&format=physical' })), '/shelf?ownership=not_owned&reading_state=tbr');
 });
 
 test('encoded, case-variant, and unavailable tags round-trip while preserving other Shelf filters', () => {
   const specialTag = 'sci-fi / space&time+1 #café';
-  const encodedHref = `/shelf?q=Dune&filter=up_next&format=physical&sort=rating&genre=Sci-Fi&author=auth_7&tag=${encodeURIComponent(specialTag)}&series=ser_1&book=wrk_9`;
+  const encodedHref = `/shelf?q=Dune&ownership=owned&reading_state=up_next&format=physical&sort=rating&genre=Sci-Fi&author=auth_7&tag=${encodeURIComponent(specialTag)}&series=ser_1&book=wrk_9`;
   const parsed = fromHref(encodedHref);
   assert.equal(parsed.filters.tag, specialTag);
-  assert.equal(parsed.filters.filter, 'up_next');
+  assert.equal(parsed.filters.ownership, 'owned');
+  assert.equal(parsed.filters.reading_state, 'up_next');
   assert.equal(parsed.filters.format, 'physical');
   assert.equal(parsed.filters.sort, 'rating');
   assert.equal(parsed.filters.genre, 'Sci-Fi');
@@ -186,11 +254,11 @@ test('encoded, case-variant, and unavailable tags round-trip while preserving ot
   assert.deepEqual(roundTripped, parsed);
 
   // Leading/trailing whitespace trims without altering case or special characters.
-  const caseVariant = parseRoute({ pathname: '/shelf', search: '?tag=%20%20COMFORT%20READ%20%20&filter=tbr&genre=Fantasy' });
+  const caseVariant = parseRoute({ pathname: '/shelf', search: '?tag=%20%20COMFORT%20READ%20%20&reading_state=tbr&genre=Fantasy' });
   assert.deepEqual(caseVariant.filters, {
     ...DEFAULT_SHELF_FILTERS,
     tag: 'COMFORT READ',
-    filter: 'tbr',
+    reading_state: 'tbr',
     genre: 'Fantasy'
   });
 
@@ -202,6 +270,7 @@ test('encoded, case-variant, and unavailable tags round-trip while preserving ot
   });
   const updatedFilter = { ...caseVariant, filters: { ...caseVariant.filters, format: 'audiobook', sort: 'title' } };
   assert.equal(fromHref(formatRoute(updatedFilter)).filters.tag, 'COMFORT READ');
+  assert.equal(fromHref(formatRoute(updatedFilter)).filters.ownership, 'owned');
   assert.equal(fromHref(formatRoute(updatedFilter)).filters.format, 'audiobook');
   assert.equal(fromHref(formatRoute(updatedFilter)).filters.sort, 'title');
 
@@ -222,7 +291,7 @@ test('encoded, case-variant, and unavailable tags round-trip while preserving ot
 test('?book works on top of any view and round-trips cleanly', () => {
   const urls = [
     '/shelf?book=wrk_1',
-    '/shelf?filter=owned_unread&sort=rating&book=wrk_2',
+    '/shelf?ownership=owned&reading_state=unread&sort=rating&book=wrk_2',
     '/scan?book=wrk_3',
     '/series?book=wrk_4',
     '/authors?book=wrk_5',
@@ -255,13 +324,13 @@ test('invalid and unknown paths, enum values, trailing slashes, and stray params
   // Invalid filter/sort values and unknown query params drop cleanly.
   const messy = parseRoute({
     pathname: '/shelf',
-    search: '?filter=not_a_status&sort=random&q=%20%20&book=%20&sso_error=cancelled&utm=1'
+    search: '?filter=not_a_status&ownership=maybe&reading_state=later&sort=random&q=%20%20&book=%20&sso_error=cancelled&utm=1'
   });
   assert.deepEqual(messy, defaultRoute());
   assert.equal(formatRoute(messy), '/shelf');
 
   // Shelf filters on non-shelf views are ignored and not formatted.
-  const onStats = parseRoute({ pathname: '/stats', search: '?filter=tbr&sort=title&author=a1&tag=favorites&book=wrk_9' });
+  const onStats = parseRoute({ pathname: '/stats', search: '?ownership=owned&reading_state=tbr&sort=title&author=a1&tag=favorites&book=wrk_9' });
   assert.equal(onStats.view, 'stats');
   assert.deepEqual(onStats.filters, DEFAULT_SHELF_FILTERS);
   assert.equal(onStats.book, 'wrk_9');
@@ -276,10 +345,11 @@ test('invalid and unknown paths, enum values, trailing slashes, and stray params
 
 test('sameRoute compares canonical routes regardless of raw representation', () => {
   const a = parseRoute({ pathname: '/', search: '?filter=all' });
-  const b = parseRoute({ pathname: '/shelf', search: '' });
+  const b = parseRoute({ pathname: '/shelf', search: '?ownership=all&reading_state=all' });
   assert.equal(sameRoute(a, b), true);
+  assert.equal(sameRoute(parseRoute({ pathname: '/shelf', search: '?filter=unowned_tbr' }), parseRoute({ pathname: '/shelf', search: '?ownership=not_owned&reading_state=tbr' })), true);
   assert.equal(sameRoute(a, parseRoute({ pathname: '/shelf', search: '?sort=updated' })), false);
-  assert.equal(sameRoute(a, parseRoute({ pathname: '/shelf', search: '?filter=tbr' })), false);
+  assert.equal(sameRoute(a, parseRoute({ pathname: '/shelf', search: '?reading_state=tbr' })), false);
 });
 
 test('viewLabel and viewTitle produce consistent titles for every view and settings section', () => {

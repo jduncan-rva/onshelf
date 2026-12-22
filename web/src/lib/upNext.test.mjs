@@ -43,15 +43,19 @@ test('formatReorderAnnouncement', () => {
   assert.equal(formatReorderAnnouncement('Dune', 2, 5), 'Dune moved to position 2 of 5');
 });
 
-test('canReorderUpNext requires unfiltered up_next', () => {
-  assert.equal(canReorderUpNext({ filter: 'up_next' }), true);
-  assert.equal(canReorderUpNext({ filter: 'up_next', format: 'all', query: '  ', tag: '  ' }), true);
-  assert.equal(canReorderUpNext({ filter: 'up_next', format: 'physical' }), false);
-  assert.equal(canReorderUpNext({ filter: 'up_next', format: 'audiobook' }), false);
-  assert.equal(canReorderUpNext({ filter: 'up_next', query: 'x' }), false);
-  assert.equal(canReorderUpNext({ filter: 'up_next', authorId: 'a1' }), false);
-  assert.equal(canReorderUpNext({ filter: 'up_next', genre: 'Sci-Fi' }), false);
-  assert.equal(canReorderUpNext({ filter: 'up_next', tag: 'favorites' }), false);
-  assert.equal(canReorderUpNext({ filter: 'up_next', tag: '  comfort  ' }), false);
-  assert.equal(canReorderUpNext({ filter: 'all' }), false);
+test('canReorderUpNext requires full, unfiltered up_next queue including ownership=all', () => {
+  assert.equal(canReorderUpNext({ reading_state: 'up_next' }), true);
+  assert.equal(canReorderUpNext({ ownership: 'all', reading_state: 'up_next', format: 'all', query: '  ', tag: '  ' }), true);
+  assert.equal(canReorderUpNext({ ownership: 'owned', reading_state: 'up_next' }), false);
+  assert.equal(canReorderUpNext({ ownership: 'not_owned', reading_state: 'up_next' }), false);
+  assert.equal(canReorderUpNext({ reading_state: 'up_next', format: 'physical' }), false);
+  assert.equal(canReorderUpNext({ reading_state: 'up_next', format: 'audiobook' }), false);
+  assert.equal(canReorderUpNext({ reading_state: 'up_next', query: 'x' }), false);
+  assert.equal(canReorderUpNext({ reading_state: 'up_next', authorId: 'a1' }), false);
+  assert.equal(canReorderUpNext({ reading_state: 'up_next', seriesId: 's1' }), false);
+  assert.equal(canReorderUpNext({ reading_state: 'up_next', genre: 'Sci-Fi' }), false);
+  assert.equal(canReorderUpNext({ reading_state: 'up_next', tag: 'favorites' }), false);
+  assert.equal(canReorderUpNext({ reading_state: 'up_next', tag: '  comfort  ' }), false);
+  assert.equal(canReorderUpNext({ reading_state: 'all' }), false);
+  assert.equal(canReorderUpNext({}), false);
 });

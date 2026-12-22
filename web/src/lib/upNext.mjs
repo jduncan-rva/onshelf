@@ -35,12 +35,24 @@ export function formatReorderAnnouncement(title, position, total) {
   return `${title} moved to position ${position} of ${total}`;
 }
 
-/** Reordering is only valid on the full, unfiltered queue. */
-export function canReorderUpNext({ filter, format = 'all', query = '', authorId = '', genre = '', tag = '', seriesId = '' }) {
-  const normalizedFormat = String(format ?? '').trim().toLowerCase();
+/** Reordering is only valid on the full, unfiltered Up Next queue. */
+export function canReorderUpNext({
+  ownership = 'all',
+  reading_state = 'all',
+  format = 'all',
+  query = '',
+  authorId = '',
+  genre = '',
+  tag = '',
+  seriesId = ''
+} = {}) {
+  const normalizedOwnership = String(ownership ?? '').trim().toLowerCase() || 'all';
+  const normalizedReadingState = String(reading_state ?? '').trim().toLowerCase() || 'all';
+  const normalizedFormat = String(format ?? '').trim().toLowerCase() || 'all';
   return (
-    filter === 'up_next' &&
-    (!normalizedFormat || normalizedFormat === 'all') &&
+    normalizedReadingState === 'up_next' &&
+    normalizedOwnership === 'all' &&
+    normalizedFormat === 'all' &&
     !String(query ?? '').trim() &&
     !String(authorId ?? '').trim() &&
     !String(seriesId ?? '').trim() &&

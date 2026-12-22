@@ -7,10 +7,12 @@
   import { api } from '../lib/api';
   import { confirmer } from '../lib/feedback.mjs';
   import { formatRating, statusLabel } from '../lib/format.mjs';
+  import { isWishlistFilters } from '../lib/route.mjs';
   import { scrollFadeState } from '../lib/series.mjs';
   import {
     SEARCH_DEBOUNCE_MS,
     SHELF_PAGE_SIZE,
+    applyShelfFilterPatch,
     buildShelfFilterState,
     buildTagSelectorState,
     buildWorksUrl,
@@ -22,19 +24,22 @@
     loadPersonalTags,
     mergeWorksPage,
     resolveAuthorName,
-    shelfFilterLabel
+    shelfOwnershipLabel,
+    shelfReadingStateLabel
   } from '../lib/shelf.mjs';
   import { createLatestRequest, runLatest } from '../lib/stats.mjs';
   import { canReorderUpNext, formatUpNextBadge } from '../lib/upNext.mjs';
   import type { AuthorListItem, GenreCount, LabelCount, UpNextResponse, WorkSummary } from '../lib/types';
 
-  type ShelfFilter = 'all' | 'owned' | 'owned_unread' | 'up_next' | 'tbr' | 'unowned_tbr' | 'reading' | 'read' | 'dnf';
+  type ShelfOwnership = 'all' | 'owned' | 'not_owned';
+  type ShelfReadingState = 'all' | 'unread' | 'tbr' | 'up_next' | 'reading' | 'read' | 'dnf';
   type ShelfFormatFilter = 'all' | 'physical' | 'audiobook';
   type ShelfSort = '' | 'updated' | 'added' | 'title' | 'author' | 'rating' | 'finished';
 
   interface ShelfFilters {
     q: string;
-    filter: ShelfFilter;
+    ownership: ShelfOwnership;
+    reading_state: ShelfReadingState;
     format: ShelfFormatFilter;
     sort: ShelfSort;
     genre: string;
@@ -45,7 +50,8 @@
 
   interface Props {
     q: string;
-    filter: ShelfFilter;
+    ownership: ShelfOwnership;
+    readingState: ShelfReadingState;
     format: ShelfFormatFilter;
     sort: ShelfSort;
     genre: string;
@@ -58,7 +64,7 @@
     onSelectWork: (id: string) => void;
     onOpenAdd: () => void;
   }
-  let { q, filter, format, sort, genre, authorId, tag, seriesId, seriesName, refreshTick, onFiltersChange, onSelectWork, onOpenAdd }: Props = $props();
+  let { q, ownership, readingState, format, sort, genre, authorId, tag, seriesId, seriesName, refreshTick, onFiltersChange, onSelectWork, onOpenAdd }: Props = $props();
 
   let works = $state<WorkSummary[]>([]);
   let total = $state(0);
@@ -97,9 +103,10 @@
     }
   }, SEARCH_DEBOUNCE_MS);
 
-  let queueMode = $derived(canReorderUpNext({ filter, format, query: q, authorId, genre, tag, seriesId }));
-  let queueFiltered = $derived(filter === 'up_next' && !queueMode);
-  let hasActiveFilters = $derived(hasActiveShelfFilters({ q, filter, format, genre, author: authorId, tag, series: seriesId }));
+  let isWishlist = $derived(isWishlistFilters({ ownership, reading_state: readingState }));
+  let queueMode = $derived(canReorderUpNext({ ownership, reading_state: readingState, format, query: q, authorId, genre, tag, seriesId }));
+  let queueFiltered = $derived(readingState === 'up_next' && !queueMode);
+  let hasActiveFilters = $derived(hasActiveShelfFilters({ q, ownership, reading_state: readingState, format, genre, author: authorId, tag, series: seriesId }));
   let activeAuthorName = $derived(resolveAuthorName(authors, authorId));
   let authorChipLabel = $derived(
     activeAuthorName || (authorsLoading ? 'Loading…' : 'Selected author')
@@ -108,7 +115,8 @@
   let filterState = $derived(
     buildShelfFilterState({
       q,
-      filter,
+      ownership,
+      reading_state: readingState,
       format,
       sort,
       genre,
@@ -126,19 +134,21 @@
   let remainingCount = $derived(Math.max(0, total - works.length));
 
   function commitFilters(patch: Partial<ShelfFilters>, mode: 'push' | 'replace' = 'push') {
-    onFiltersChange(
+    const next = applyShelfFilterPatch(
       {
-        q: patch.q !== undefined ? patch.q : searchDraft.trim(),
-        filter: patch.filter !== undefined ? patch.filter : filter,
-        format: patch.format !== undefined ? patch.format : format,
-        sort: patch.sort !== undefined ? patch.sort : sort,
-        genre: patch.genre !== undefined ? patch.genre : genre,
-        author: patch.author !== undefined ? patch.author : authorId,
-        tag: patch.tag !== undefined ? patch.tag : tag,
-        series: patch.series !== undefined ? patch.series : seriesId
+        q: searchDraft.trim(),
+        ownership,
+        reading_state: readingState,
+        format,
+        sort,
+        genre,
+        author: authorId,
+        tag,
+        series: seriesId
       },
-      mode
+      patch
     );
+    onFiltersChange(next as ShelfFilters, mode);
   }
 
   function updateFilters(patch: Partial<ShelfFilters>, mode: 'push' | 'replace' = 'push') {
@@ -189,9 +199,17 @@
     updateFilters(chip.clearPatch as Partial<ShelfFilters>, chip.mode as 'push' | 'replace');
   }
 
+  function toggleWishlist() {
+    if (isWishlist) {
+      updateFilters({ ownership: 'all', reading_state: 'all' }, 'push');
+    } else {
+      updateFilters({ ownership: 'not_owned', reading_state: 'tbr' }, 'push');
+    }
+  }
+
   function resetSecondaryFilters() {
     updateFilters(
-      filter === 'up_next'
+      readingState === 'up_next'
         ? { format: 'all', genre: '', tag: '' }
         : { format: 'all', genre: '', tag: '', sort: '' },
       'push'
@@ -207,7 +225,7 @@
   function clearQueueFilters() {
     searchDebouncer.cancel();
     searchDraft = '';
-    commitFilters({ q: '', filter: 'up_next', format: 'all', genre: '', author: '', tag: '', series: '' }, 'push');
+    commitFilters({ q: '', ownership: 'all', reading_state: 'up_next', format: 'all', genre: '', author: '', tag: '', series: '' }, 'push');
   }
 
   async function toggleFilters(e: MouseEvent) {
@@ -268,7 +286,7 @@
 
   function loadWorks(offset: number) {
     const isReset = offset <= 0;
-    const isQueue = canReorderUpNext({ filter, format, query: q, authorId, genre, tag, seriesId });
+    const isQueue = canReorderUpNext({ ownership, reading_state: readingState, format, query: q, authorId, genre, tag, seriesId });
 
     return runLatest(
       worksLatest,
@@ -278,7 +296,8 @@
         }
         const url = buildWorksUrl({
           q,
-          filter,
+          ownership,
+          reading_state: readingState,
           format,
           sort,
           genre,
@@ -377,7 +396,7 @@
 
   // Cancel pending live search drafts and sync inputs whenever the route changes (including back/forward).
   $effect(() => {
-    const routeKey = JSON.stringify([q, filter, format, sort, genre, authorId, tag, seriesId]);
+    const routeKey = JSON.stringify([q, ownership, readingState, format, sort, genre, authorId, tag, seriesId]);
     if (routeKey !== prevRouteKey) {
       const isFirst = prevRouteKey === '';
       prevRouteKey = routeKey;
@@ -415,7 +434,8 @@
   $effect(() => {
     void refreshTick;
     void q;
-    void filter;
+    void ownership;
+    void readingState;
     void format;
     void sort;
     void genre;
@@ -438,16 +458,20 @@
     }
   }
 
-  const filterOptions: { value: ShelfFilter; label: string }[] = [
-    { value: 'all', label: 'All' },
-    { value: 'owned', label: 'Owned' },
-    { value: 'owned_unread', label: 'Owned & Unread' },
-    { value: 'up_next', label: 'Up Next' },
-    { value: 'tbr', label: 'TBR' },
-    { value: 'unowned_tbr', label: shelfFilterLabel('unowned_tbr') },
-    { value: 'reading', label: 'Reading' },
-    { value: 'read', label: 'Read' },
-    { value: 'dnf', label: 'DNF' }
+  const ownershipOptions: { value: ShelfOwnership; label: string }[] = [
+    { value: 'all', label: shelfOwnershipLabel('all') },
+    { value: 'owned', label: shelfOwnershipLabel('owned') },
+    { value: 'not_owned', label: shelfOwnershipLabel('not_owned') }
+  ];
+
+  const readingStateOptions: { value: ShelfReadingState; label: string }[] = [
+    { value: 'all', label: shelfReadingStateLabel('all') },
+    { value: 'unread', label: shelfReadingStateLabel('unread') },
+    { value: 'tbr', label: shelfReadingStateLabel('tbr') },
+    { value: 'up_next', label: shelfReadingStateLabel('up_next') },
+    { value: 'reading', label: shelfReadingStateLabel('reading') },
+    { value: 'read', label: shelfReadingStateLabel('read') },
+    { value: 'dnf', label: shelfReadingStateLabel('dnf') }
   ];
 
   const formatOptions: { value: ShelfFormatFilter; label: string }[] = [
@@ -496,9 +520,9 @@
         </div>
       {/if}
 
-      <!-- Row 1: Inline labeled search + progressive Filters disclosure (all widths) -->
-      <div class="flex items-center gap-2 sm:gap-2.5">
-        <form onsubmit={submitSearch} class="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
+      <!-- Row 1: Inline labeled search, Ownership axis + Wishlist shortcut (inline on lg+), and Filters disclosure -->
+      <div class="flex flex-wrap items-center gap-2 sm:gap-2.5 lg:flex-nowrap">
+        <form onsubmit={submitSearch} class="order-1 flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
           <label for="shelf-search" class="field-label shrink-0">
             Search
           </label>
@@ -537,10 +561,40 @@
           </div>
         </form>
 
+        <!-- Ownership axis + Wishlist shortcut (row 2 on compact widths, inline on desktop) -->
+        <div class="order-3 flex w-full flex-wrap items-center gap-2 lg:order-2 lg:w-auto lg:flex-nowrap lg:shrink-0">
+          <span id="shelf-ownership-label" class="sr-only">Ownership</span>
+          <div
+            role="group"
+            aria-labelledby="shelf-ownership-label"
+            class="segmented flex flex-1 lg:flex-none"
+          >
+            {#each ownershipOptions as opt (opt.value)}
+              <button
+                type="button"
+                onclick={() => updateFilters({ ownership: opt.value }, 'push')}
+                aria-pressed={ownership === opt.value}
+                class="segment-btn flex-1 px-2.5 lg:flex-none"
+              >
+                {opt.label}
+              </button>
+            {/each}
+          </div>
+          <button
+            type="button"
+            onclick={toggleWishlist}
+            aria-pressed={isWishlist}
+            title="TBR books without a household copy"
+            class="shelf-wishlist-btn"
+          >
+            Wishlist
+          </button>
+        </div>
+
         <div
           bind:this={filtersContainerEl}
           onfocusout={onFiltersFocusOut}
-          class="relative shrink-0"
+          class="order-2 relative shrink-0 lg:order-3"
         >
           <button
             bind:this={filtersTriggerEl}
@@ -600,9 +654,12 @@
               </div>
 
               <div class="space-y-3.5">
-                <!-- Format -->
+                <!-- Format (scoped to Owned) -->
                 <div>
-                  <span id="shelf-format-label" class="field-label mb-1.5">Format</span>
+                  <div class="mb-1.5 flex items-baseline justify-between gap-2">
+                    <span id="shelf-format-label" class="field-label">Format</span>
+                    <span class="text-[11px]" style="color: var(--ink-muted);">Owned copies</span>
+                  </div>
                   <div
                     role="group"
                     aria-labelledby="shelf-format-label"
@@ -620,6 +677,11 @@
                       </button>
                     {/each}
                   </div>
+                  {#if ownership === 'not_owned'}
+                    <p class="mt-1 text-[11px]" style="color: var(--ink-muted);">
+                      Choosing Physical or Audio switches Ownership to Owned.
+                    </p>
+                  {/if}
                 </div>
 
                 <!-- Genre -->
@@ -689,7 +751,7 @@
                 </div>
 
                 <!-- Sort -->
-                {#if filter !== 'up_next'}
+                {#if readingState !== 'up_next'}
                   <div>
                     <label for="shelf-sort" class="field-label mb-1">
                       Sort
@@ -723,19 +785,19 @@
         </div>
       </div>
 
-      <!-- Row 2: Single non-wrapping horizontally scrollable hairline status strip -->
+      <!-- Row 2: Single non-wrapping horizontally scrollable hairline reading-state strip -->
       <div class="shelf-status-wrap">
         <div
           role="group"
-          aria-label="Reading and ownership status"
+          aria-label="Reading state"
           class="shelf-status-strip"
           {@attach statusFades}
         >
-          {#each filterOptions as opt (opt.value)}
+          {#each readingStateOptions as opt (opt.value)}
             <button
               type="button"
-              onclick={() => updateFilters({ filter: opt.value }, 'push')}
-              aria-pressed={filter === opt.value}
+              onclick={() => updateFilters({ reading_state: opt.value }, 'push')}
+              aria-pressed={readingState === opt.value}
               class="shelf-status-tab"
             >
               {opt.label}
@@ -776,7 +838,7 @@
 
   {#if queueFiltered}
     <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-3 text-xs" style="border-color: var(--border); color: var(--ink-muted);">
-      <p>Showing a read-only filtered Up Next view. Clear the search, format, author, series, genre, or tag filter to reorder your full queue.</p>
+      <p>Showing a read-only filtered Up Next view. Clear the search, ownership, format, author, series, genre, or tag filter to reorder your full queue.</p>
       <button type="button" onclick={clearQueueFilters} class="btn-quiet">
         Clear filters to reorder
       </button>
@@ -825,8 +887,8 @@
       <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">Your Up Next queue is empty</p>
       <p class="mt-1 text-sm" style="color: var(--ink-muted);">Browse TBR or All books and add a title to Up Next from its details.</p>
       <div class="mt-4 flex flex-wrap justify-center gap-2">
-        <button type="button" onclick={() => updateFilters({ filter: 'tbr' }, 'push')} class="btn-secondary min-h-11">Browse TBR</button>
-        <button type="button" onclick={() => updateFilters({ filter: 'all' }, 'push')} class="btn-secondary min-h-11">Browse all books</button>
+        <button type="button" onclick={() => updateFilters({ ownership: 'all', reading_state: 'tbr' }, 'push')} class="btn-secondary min-h-11">Browse TBR</button>
+        <button type="button" onclick={() => updateFilters({ ownership: 'all', reading_state: 'all' }, 'push')} class="btn-secondary min-h-11">Browse all books</button>
       </div>
     </div>
   {:else if queueMode}
