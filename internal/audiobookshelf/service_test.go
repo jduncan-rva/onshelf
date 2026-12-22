@@ -1272,3 +1272,165 @@ func TestServicePartialLocalPersistenceFailureAndRetry(t *testing.T) {
 		t.Fatalf("converged counts: read_runs=%d read user_books=%d, want 3 and 3", runCount, readBooks)
 	}
 }
+
+func TestServiceMalformedItemResponseFailsSync(t *testing.T) {
+	t.Parallel()
+	const secretToken = "tok_secret_item_validation"
+	const payloadLeak = "SECRET_ITEM_BODY_DO_NOT_LEAK"
+
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{name: "null", raw: `null`},
+		{name: "empty_object", raw: `{}`},
+		{name: "missing_media_type", raw: `{"id":"li_target","media":{"metadata":{"title":"Missing Type"}},"secret":"` + payloadLeak + `"}`},
+		{name: "blank_media_type", raw: `{"id":"li_target","mediaType":"   ","secret":"` + payloadLeak + `"}`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			fx := newServiceFixture(t)
+
+			var includeTarget atomic.Bool
+			var targetBody atomic.Value
+			targetBody.Store(tc.raw)
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/libraries":
+					_, _ = w.Write([]byte(`{"libraries":[]}`))
+				case "/api/me":
+					if !includeTarget.Load() {
+						_, _ = w.Write([]byte(`{"id":"abs_u1","mediaProgress":[{"id":"mp_prior","libraryItemId":"li_prior","duration":3600,"progress":1,"currentTime":3600,"isFinished":true,"startedAt":1735689600000,"finishedAt":1735776000000}]}`))
+						return
+					}
+					_, _ = w.Write([]byte(`{"id":"abs_u1","mediaProgress":[
+						{"id":"mp_prior","libraryItemId":"li_prior","duration":3600,"progress":1,"currentTime":3600,"isFinished":true,"startedAt":1735689600000,"finishedAt":1735776000000},
+						{"id":"mp_target","libraryItemId":"li_target","duration":7200,"progress":0.5,"currentTime":3600,"isFinished":false,"startedAt":1735862400000}
+					]}`))
+				case "/api/items/li_prior":
+					_, _ = w.Write([]byte(`{"id":"li_prior","mediaType":"book","media":{"metadata":{"title":"Prior Book","authorName":"A. Author"},"duration":3600,"audioFiles":[{"ino":"1"}]}}`))
+				case "/api/items/li_target":
+					_, _ = w.Write([]byte(targetBody.Load().(string)))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			svc, err := NewService(Config{
+				DB: fx.conn, Library: fx.lib, DataDir: fx.dir, AllowedURLsEnv: srv.URL, Now: fx.now,
+			})
+			if err != nil {
+				t.Fatalf("new service: %v", err)
+			}
+			t.Cleanup(svc.Stop)
+			if _, err := svc.SaveCredentials(ctx, fx.alice.ID, srv.URL, secretToken); err != nil {
+				t.Fatalf("save creds: %v", err)
+			}
+
+			st0, err := svc.SyncUser(ctx, fx.alice.ID)
+			if err != nil || st0.LastSyncAt == nil {
+				t.Fatalf("seed sync: %+v (%v)", st0, err)
+			}
+			priorSyncAt := *st0.LastSyncAt
+			assertWorkCount(t, fx.lib, fx.alice.ID, 1)
+
+			includeTarget.Store(true)
+			fx.advance(15 * time.Minute)
+			_, err = svc.SyncUser(ctx, fx.alice.ID)
+			var upErr *UpstreamError
+			if !errors.As(err, &upErr) || upErr.Message != "audiobookshelf returned invalid item response" {
+				t.Fatalf("expected *UpstreamError invalid item response, got %T %v", err, err)
+			}
+			if strings.Contains(err.Error(), secretToken) || strings.Contains(err.Error(), payloadLeak) {
+				t.Fatalf("sync error leaked secret: %v", err)
+			}
+
+			stFail, err := svc.Status(ctx, fx.alice.ID)
+			if err != nil {
+				t.Fatalf("status after failure: %v", err)
+			}
+			if stFail.LastSyncAt == nil || *stFail.LastSyncAt != priorSyncAt {
+				t.Fatalf("expected last_sync_at %q unchanged, got %+v", priorSyncAt, stFail)
+			}
+			if stFail.LastError != "audiobookshelf returned invalid item response" {
+				t.Fatalf("unexpected last_error: %q", stFail.LastError)
+			}
+			assertWorkCount(t, fx.lib, fx.alice.ID, 1)
+			assertWorkRunState(t, fx.lib, fx.alice.ID, "Prior Book", "read", "finished", "2025-01-02T00:00:00Z", 3600)
+		})
+	}
+
+	t.Run("explicit_non_book_and_ebook_skip_cleanly", func(t *testing.T) {
+		ctx := context.Background()
+		fx := newServiceFixture(t)
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/libraries":
+				_, _ = w.Write([]byte(`{"libraries":[]}`))
+			case "/api/me":
+				_, _ = w.Write([]byte(`{"id":"abs_u1","mediaProgress":[
+					{"id":"mp_prior","libraryItemId":"li_prior","duration":3600,"progress":1,"currentTime":3600,"isFinished":true,"startedAt":1735689600000,"finishedAt":1735776000000},
+					{"id":"mp_pod","libraryItemId":"li_pod","progress":0.5,"currentTime":300,"isFinished":false,"startedAt":1735776000000},
+					{"id":"mp_vid","libraryItemId":"li_vid","progress":0.5,"currentTime":300,"isFinished":false,"startedAt":1735776000000},
+					{"id":"mp_eb","libraryItemId":"li_eb","progress":1,"currentTime":0,"isFinished":true,"ebookProgress":1,"startedAt":1735776000000,"finishedAt":1735862400000}
+				]}`))
+			case "/api/items/li_prior":
+				_, _ = w.Write([]byte(`{"id":"li_prior","mediaType":"book","media":{"metadata":{"title":"Prior Book","authorName":"A. Author"},"duration":3600,"audioFiles":[{"ino":"1"}]}}`))
+			case "/api/items/li_pod":
+				_, _ = w.Write([]byte(`{"id":"li_pod","mediaType":"podcast","media":{"metadata":{"title":"Tech Podcast"},"duration":1800}}`))
+			case "/api/items/li_vid":
+				_, _ = w.Write([]byte(`{"id":"li_vid","mediaType":"video","media":{"metadata":{"title":"Lecture Video"},"duration":1800}}`))
+			case "/api/items/li_eb":
+				_, _ = w.Write([]byte(`{"id":"li_eb","mediaType":"book","media":{"metadata":{"title":"Pure Ebook","authorName":"E. Reader"},"duration":0,"audioFiles":[],"tracks":[],"ebookFile":{"ino":"eb1"},"ebookFormat":"epub"}}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(srv.Close)
+
+		svc, err := NewService(Config{
+			DB: fx.conn, Library: fx.lib, DataDir: fx.dir, AllowedURLsEnv: srv.URL, Now: fx.now,
+		})
+		if err != nil {
+			t.Fatalf("new service: %v", err)
+		}
+		t.Cleanup(svc.Stop)
+		if _, err := svc.SaveCredentials(ctx, fx.alice.ID, srv.URL, secretToken); err != nil {
+			t.Fatalf("save creds: %v", err)
+		}
+
+		st, err := svc.SyncUser(ctx, fx.alice.ID)
+		if err != nil {
+			t.Fatalf("sync failed: %v", err)
+		}
+		if st.LastError != "" || st.LastSyncAt == nil || *st.LastSyncAt != "2026-06-01T10:00:00Z" {
+			t.Fatalf("unexpected sync status: %+v", st)
+		}
+		assertWorkCount(t, fx.lib, fx.alice.ID, 1)
+		assertWorkRunState(t, fx.lib, fx.alice.ID, "Prior Book", "read", "finished", "2025-01-02T00:00:00Z", 3600)
+	})
+}
+
+func TestBuildAudiobookRunInputRejectsMissingMediaType(t *testing.T) {
+	t.Parallel()
+	p := ProgressEntry{LibraryItemID: "li_1", Progress: 0.5, CurrentTime: 100}
+	for _, tc := range []struct {
+		name string
+		item *ItemResponse
+	}{
+		{name: "nil_item", item: nil},
+		{name: "zero_item", item: &ItemResponse{}},
+		{name: "blank_media_type", item: &ItemResponse{MediaType: "   "}},
+	} {
+		_, ok, err := buildAudiobookRunInput("https://abs.example", "u1", p, tc.item)
+		var upErr *UpstreamError
+		if ok || !errors.As(err, &upErr) || upErr.Message != "audiobookshelf returned invalid item response" {
+			t.Fatalf("%s: got ok=%v err=%T %v; want ok=false *UpstreamError", tc.name, ok, err, err)
+		}
+	}
+}

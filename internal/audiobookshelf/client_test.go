@@ -396,3 +396,54 @@ func TestClientTokenControlCharsRejected(t *testing.T) {
 		t.Fatalf("expected 0 requests reaching upstream, got %d", hits.Load())
 	}
 }
+
+func TestClientFetchItemRejectsIndeterminateResponses(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const token = "abs_secret_item_token_999"
+	const payloadLeak = "UPSTREAM_ITEM_PAYLOAD_SECRET"
+
+	var body atomic.Value
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(body.Load().(string)))
+	}))
+	t.Cleanup(upstream.Close)
+
+	client, err := NewClient([]string{upstream.URL}, nil)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{name: "null", raw: `null`},
+		{name: "empty_object", raw: `{}`},
+		{name: "missing_media_type", raw: `{"id":"li_bad","media":{"metadata":{"title":"Untitled"}},"extra":"` + payloadLeak + `"}`},
+		{name: "blank_media_type", raw: `{"id":"li_bad","mediaType":"   ","extra":"` + payloadLeak + `"}`},
+		{name: "null_media_type", raw: `{"id":"li_bad","mediaType":null,"extra":"` + payloadLeak + `"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body.Store(tc.raw)
+			item, err := client.FetchItem(ctx, upstream.URL, token, "li_bad")
+			if item != nil {
+				t.Fatalf("expected nil item, got %+v", item)
+			}
+			var upErr *UpstreamError
+			if !errors.As(err, &upErr) || upErr.Message != "audiobookshelf returned invalid item response" {
+				t.Fatalf("FetchItem(%s) err = %T %v; want *UpstreamError invalid item response", tc.name, err, err)
+			}
+			if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), payloadLeak) {
+				t.Fatalf("FetchItem(%s) leaked secret: %v", tc.name, err)
+			}
+		})
+	}
+
+	body.Store(`{"id":"li_pod","mediaType":"podcast","media":{"metadata":{"title":"Show"}}}`)
+	pod, err := client.FetchItem(ctx, upstream.URL, token, "li_pod")
+	if err != nil || pod == nil || pod.MediaType != "podcast" {
+		t.Fatalf("FetchItem(podcast) = %+v, %v", pod, err)
+	}
+}
