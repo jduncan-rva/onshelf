@@ -1204,9 +1204,11 @@ func TestAPICredentialLookupErrorsSurface(t *testing.T) {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
+	authStore := auth.NewStore(conn)
+	libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
 	srv := NewServer(Config{
-		Auth:     auth.NewStore(conn),
-		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
+		Auth:     authStore,
+		Library:  libStore,
 		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
 	})
 	call := func(ctx context.Context, method, path, body string, cookie *http.Cookie, authHdr string) *httptest.ResponseRecorder {
@@ -1282,6 +1284,42 @@ func TestAPICredentialLookupErrorsSurface(t *testing.T) {
 		}
 	}
 
+	// Seed a real API key and work so the MCP check uses a valid request.
+	jamie, err := authStore.AuthenticatePassword(bg, "jamie@example.test", "password123")
+	if err != nil {
+		t.Fatalf("authenticate jamie: %v", err)
+	}
+	work, err := libStore.CreateWork(bg, jamie.ID, library.CreateWorkInput{Title: "Credential Side Effect", Authors: []string{"Test Author"}})
+	if err != nil {
+		t.Fatalf("create work: %v", err)
+	}
+	_, mcpKey, err := authStore.CreateAPIKey(bg, jamie.ID, "mcp")
+	if err != nil {
+		t.Fatalf("create api key: %v", err)
+	}
+	mcpCall := func(status string) *httptest.ResponseRecorder {
+		t.Helper()
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_reading_status","arguments":{"work_id":%q,"status":%q}}}`, work.ID, status)
+		req := httptest.NewRequest("POST", "/api/v1/mcp", strings.NewReader(body)).WithContext(bg)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+mcpKey)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+	readingStatus := func() string {
+		t.Helper()
+		var st string
+		if err := conn.QueryRow(`SELECT status FROM user_books WHERE user_id = ? AND work_id = ?`, jamie.ID, work.ID).Scan(&st); err != nil {
+			t.Fatalf("read user_books status: %v", err)
+		}
+		return st
+	}
+	if rec := mcpCall("reading"); rec.Code != http.StatusOK {
+		t.Fatalf("MCP tools/call before break = %d: %s", rec.Code, rec.Body.String())
+	}
+
 	// Break the credential tables while the user table still answers UserCount.
 	for _, q := range []string{`DROP TABLE sessions`, `DROP TABLE api_keys`} {
 		if _, err := conn.Exec(q); err != nil {
@@ -1304,6 +1342,19 @@ func TestAPICredentialLookupErrorsSurface(t *testing.T) {
 			}
 		}
 	}
+	// A lookup failure must not be reported as a bad key, and must not run the tool.
+	mcpRec := mcpCall("read")
+	var mcpBody map[string]string
+	if mcpRec.Code != http.StatusInternalServerError || json.Unmarshal(mcpRec.Body.Bytes(), &mcpBody) != nil || mcpBody["error"] == "" {
+		t.Fatalf("MCP tools/call with broken store = %d %s, want 500 JSON error", mcpRec.Code, mcpRec.Body.String())
+	}
+	if h := mcpRec.Header().Get("WWW-Authenticate"); h != "" {
+		t.Fatalf("MCP broken store set WWW-Authenticate=%q, want none", h)
+	}
+	if st := readingStatus(); st != "reading" {
+		t.Fatalf("MCP tool ran with broken store: status = %s, want reading", st)
+	}
+
 	if rec := call(bg, "GET", "/api/v1/auth/me", "", nil, ""); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("no credentials with broken store: GET /auth/me = %d, want 401", rec.Code)
 	}
