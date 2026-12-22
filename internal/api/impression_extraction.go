@@ -3,7 +3,16 @@ package api
 import (
 	"log"
 	"net/http"
+
+	"github.com/jduncan-rva/onshelf/internal/library"
 )
+
+// wakeExtraction wakes the worker after a save that left an extraction pending.
+func (s *Server) wakeExtraction(ub *library.UserBook) {
+	if ub.ImpressionExtraction != nil && ub.ImpressionExtraction.Status == library.ExtractionPending {
+		s.cfg.Extractor.Notify()
+	}
+}
 
 // llmEnabled writes 409 (or 500) and returns false unless the household LLM is enabled.
 func (s *Server) llmEnabled(w http.ResponseWriter, r *http.Request) bool {

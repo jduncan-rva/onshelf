@@ -234,6 +234,7 @@ func (s *Server) mcpSetReadingStatus(ctx context.Context, _ *mcp.CallToolRequest
 	if err != nil {
 		return nil, nil, toolErr("set_reading_status", err)
 	}
+	s.wakeExtraction(ub)
 	return nil, ub, nil
 }
 
