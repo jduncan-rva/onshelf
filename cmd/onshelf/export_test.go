@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
@@ -120,6 +121,63 @@ func TestExportFileReplacesExistingOutput(t *testing.T) {
 		t.Fatalf("json export did not replace output: err=%v body=%q", err, b)
 	}
 	assertOnlyFiles(t, dir, "backup.json")
+}
+
+// setUmask changes the process umask, which is global state: callers must not run in parallel.
+func setUmask(t *testing.T, mask int) {
+	t.Helper()
+	old := syscall.Umask(mask)
+	t.Cleanup(func() { syscall.Umask(old) })
+}
+
+func assertMode(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != want {
+		t.Fatalf("%s mode = %o, want %o", filepath.Base(path), got, want)
+	}
+}
+
+func TestPublishExportNewFileRespectsUmask(t *testing.T) {
+	setUmask(t, 0o077)
+	dir := t.TempDir()
+	private := filepath.Join(dir, "private.json")
+	if err := publishExport(private, func(w io.Writer) error { _, err := w.Write([]byte("{}")); return err }); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, private, 0o600)
+
+	setUmask(t, 0o022)
+	shared := filepath.Join(dir, "shared.json")
+	if err := publishExport(shared, func(w io.Writer) error { _, err := w.Write([]byte("{}")); return err }); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, shared, 0o644)
+}
+
+func TestPublishExportOverwritePreservesMode(t *testing.T) {
+	setUmask(t, 0o022)
+	dir := t.TempDir()
+	write := func(w io.Writer) error { _, err := w.Write([]byte("fresh")); return err }
+	for _, tc := range []struct {
+		name string
+		mode os.FileMode
+	}{{"private.json", 0o600}, {"group.json", 0o640}} {
+		output := filepath.Join(dir, tc.name)
+		if err := os.WriteFile(output, []byte("stale"), tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(output, tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := publishExport(output, write); err != nil {
+			t.Fatal(err)
+		}
+		assertMode(t, output, tc.mode)
+	}
 }
 
 func assertOnlyFiles(t *testing.T, dir string, want ...string) {

@@ -72,9 +72,15 @@ func exportFile(ctx context.Context, kind string, write exportFunc, authStore *a
 }
 
 // publishExport writes through a sibling temp file and renames it over path only after a complete write,
-// so a failed export never truncates or replaces an existing file.
+// so a failed export never truncates or replaces an existing file. A new file is created with 0666 so the
+// process umask applies; an existing file keeps its permission bits rather than being widened.
 func publishExport(path string, write func(io.Writer) error) (err error) {
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	info, statErr := os.Stat(path)
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return statErr
+	}
+	tmpPath := filepath.Join(filepath.Dir(path), fmt.Sprintf(".%s.%d.tmp", filepath.Base(path), os.Getpid()))
+	f, err := os.OpenFile(tmpPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
 	if err != nil {
 		return err
 	}
@@ -87,8 +93,10 @@ func publishExport(path string, write func(io.Writer) error) (err error) {
 	if err = write(f); err != nil {
 		return err
 	}
-	if err = f.Chmod(0o644); err != nil {
-		return err
+	if info != nil {
+		if err = f.Chmod(info.Mode().Perm()); err != nil {
+			return err
+		}
 	}
 	if err = f.Close(); err != nil {
 		return err
