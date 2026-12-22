@@ -50,7 +50,7 @@ func (s *Store) fillVerdict(ctx context.Context, userID string, detail *WorkDeta
 	}
 	v.Work = detail
 	v.MatchedBy = by
-	v.Verdict, v.Headline = s.computeVerdict(detail)
+	v.Verdict, v.Headline = verdictForOwnership(detail.Owned, detail.OwnedFormats, detail.UserStatus)
 	if !detail.Owned {
 		return nil
 	}

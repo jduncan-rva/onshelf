@@ -31,8 +31,6 @@ func NewStore(conn *sql.DB, coversDir string) *Store {
 	}
 }
 
-func (s *Store) CoversDir() string { return s.coversDir }
-
 // Resolver is satisfied by metadata.Resolver so CheckBook can resolve unknown
 // ISBNs and missed text queries to upstream catalog candidates.
 type Resolver interface {
