@@ -2,13 +2,17 @@ package llm
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -181,5 +185,226 @@ func TestEmbeddingIndexerCatalogOnlyHashSkipModelChangeAndBackoff(t *testing.T) 
 	x.ProcessPending()
 	if b := takeBatches(); len(b) != 0 {
 		t.Fatalf("disabled indexer called provider: %v", b)
+	}
+}
+
+type indexerFixture struct {
+	conn *sql.DB
+	lib  *library.Store
+	x    *EmbeddingIndexer
+	ids  []string // work ids in indexer processing order
+}
+
+// newIndexerFixture creates n fresh due works titled "Work 000"... and an
+// enabled indexer pointed at handler. Cleanups run Stop, server close, then DB
+// close, so nothing outlives the database.
+func newIndexerFixture(t *testing.T, n int, handler http.HandlerFunc) *indexerFixture {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+
+	admin, err := auth.NewStore(conn).SetupAdmin(ctx, "a@test.test", "Admin", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
+	for i := range n {
+		if _, err := lib.CreateWork(ctx, admin.ID, library.CreateWorkInput{Title: fmt.Sprintf("Work %03d", i), Authors: []string{"Author"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings, err := NewEmbeddingStore(ctx, conn, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := settings.Save(ctx, EmbeddingUpdate{Enabled: true, BaseURL: srv.URL, ModelID: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	f := &indexerFixture{conn: conn, lib: lib, x: NewEmbeddingIndexer(lib, settings)}
+	t.Cleanup(f.x.Stop)
+	jobs, err := lib.ListWorkEmbeddingJobs(ctx, "m", 0)
+	if err != nil || len(jobs) != n {
+		t.Fatalf("due jobs = %d, %v; want %d", len(jobs), err, n)
+	}
+	for _, j := range jobs {
+		f.ids = append(f.ids, j.WorkID)
+	}
+	return f
+}
+
+// rowCount returns the number of work_embeddings rows matching where.
+func (f *indexerFixture) rowCount(t *testing.T, where string) int {
+	t.Helper()
+	var n int
+	if err := f.conn.QueryRow(`SELECT COUNT(*) FROM work_embeddings WHERE ` + where).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// recordingProvider records each request's inputs and fails request number
+// failAt (1-based; 0 = never) with 503.
+func recordingProvider(failAt int) (http.HandlerFunc, func() [][]string) {
+	var mu sync.Mutex
+	var batches [][]string
+	h := func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Input []string `json:"input"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		batches = append(batches, body.Input)
+		n := len(batches)
+		mu.Unlock()
+		if n == failAt {
+			http.Error(w, "overloaded", http.StatusServiceUnavailable)
+			return
+		}
+		vecs := map[int][]float32{}
+		for i, in := range body.Input {
+			vecs[i] = []float32{1, float32(len(in))}
+		}
+		_, _ = w.Write(embeddingResponse(vecs))
+	}
+	return h, func() [][]string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([][]string(nil), batches...)
+	}
+}
+
+// wantBatchTitles asserts the recorded requests are consecutive embeddingBatch
+// slices of the "Work NNN" catalog texts in [from, to).
+func wantBatchTitles(t *testing.T, got [][]string, from, to int) {
+	t.Helper()
+	var want [][]string
+	for lo := from; lo < to; lo += embeddingBatch {
+		var b []string
+		for i := lo; i < min(lo+embeddingBatch, to); i++ {
+			b = append(b, fmt.Sprintf("Title: Work %03d", i))
+		}
+		want = append(want, b)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("requests = %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if len(got[i]) != len(want[i]) {
+			t.Fatalf("request %d has %d inputs, want %d", i, len(got[i]), len(want[i]))
+		}
+		for j, title := range want[i] {
+			if !strings.HasPrefix(got[i][j], title) {
+				t.Fatalf("request %d input %d = %q, want prefix %q", i, j, got[i][j], title)
+			}
+		}
+	}
+}
+
+func TestEmbeddingIndexerDrainsAllDueBatchesInOneWake(t *testing.T) {
+	t.Parallel()
+	const n = 2*embeddingBatch + 5
+	h, requests := recordingProvider(0)
+	f := newIndexerFixture(t, n, h)
+
+	f.x.ProcessPending()
+
+	wantBatchTitles(t, requests(), 0, n)
+	if got := f.rowCount(t, `vector IS NOT NULL AND error = '' AND attempts = 0`); got != n {
+		t.Fatalf("persisted vectors = %d, want %d", got, n)
+	}
+	vecs, err := f.lib.WorkEmbeddings(context.Background(), "m", f.ids)
+	if err != nil || len(vecs) != n {
+		t.Fatalf("WorkEmbeddings = %d, %v; want %d", len(vecs), err, n)
+	}
+}
+
+func TestEmbeddingIndexerStopsWakeAtFirstFailedBatch(t *testing.T) {
+	t.Parallel()
+	const n = 3*embeddingBatch + 4
+	h, requests := recordingProvider(2)
+	f := newIndexerFixture(t, n, h)
+	ctx := context.Background()
+
+	f.x.ProcessPending()
+
+	// Batch 1 saved, batch 2 failed, batches 3 and 4 never sent.
+	wantBatchTitles(t, requests(), 0, 2*embeddingBatch)
+	if got := f.rowCount(t, `vector IS NOT NULL`); got != embeddingBatch {
+		t.Fatalf("persisted vectors = %d, want %d", got, embeddingBatch)
+	}
+	if got := f.rowCount(t, `vector IS NULL AND attempts = 1 AND next_at > 0 AND error LIKE '%HTTP 503%'`); got != embeddingBatch {
+		t.Fatalf("failed rows = %d, want %d", got, embeddingBatch)
+	}
+	if got := f.rowCount(t, `1=1`); got != 2*embeddingBatch {
+		t.Fatalf("total rows = %d, want %d", got, 2*embeddingBatch)
+	}
+	vecs, err := f.lib.WorkEmbeddings(ctx, "m", f.ids[:embeddingBatch])
+	if err != nil || len(vecs) != embeddingBatch {
+		t.Fatalf("first-batch vectors = %d, %v", len(vecs), err)
+	}
+	// The failed batch is backed off; only the unsent jobs remain due.
+	jobs, err := f.lib.ListWorkEmbeddingJobs(ctx, "m", 0)
+	if err != nil || len(jobs) != n-2*embeddingBatch {
+		t.Fatalf("due jobs = %d, %v; want %d", len(jobs), err, n-2*embeddingBatch)
+	}
+	for i, j := range jobs {
+		if j.WorkID != f.ids[2*embeddingBatch+i] {
+			t.Fatalf("due job %d = %s, want %s", i, j.WorkID, f.ids[2*embeddingBatch+i])
+		}
+	}
+}
+
+func TestEmbeddingIndexerStopCancelsInFlightRequestWithoutFailureRows(t *testing.T) {
+	t.Parallel()
+	const n = 3
+	entered := make(chan struct{}, 1)
+	canceled := make(chan struct{}, 1)
+	release := make(chan struct{})
+	f := newIndexerFixture(t, n, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // lets the server notice the client disconnect
+		entered <- struct{}{}
+		select {
+		case <-r.Context().Done():
+			canceled <- struct{}{}
+		case <-release:
+		}
+	})
+	// Registered after the fixture's cleanups, so it runs first and lets
+	// srv.Close return even if the test fails before cancellation.
+	t.Cleanup(func() { close(release) })
+
+	f.x.Start()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("provider never received the embedding request")
+	}
+
+	stopped := make(chan struct{})
+	go func() { f.x.Stop(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Stop did not join the worker")
+	}
+	select {
+	case <-canceled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("provider never observed request cancellation")
+	}
+
+	if got := f.rowCount(t, `1=1`); got != 0 {
+		t.Fatalf("embedding rows after shutdown = %d, want none", got)
+	}
+	jobs, err := f.lib.ListWorkEmbeddingJobs(context.Background(), "m", 0)
+	if err != nil || len(jobs) != n {
+		t.Fatalf("due jobs after shutdown = %d, %v; want %d", len(jobs), err, n)
 	}
 }
