@@ -53,19 +53,26 @@ func (s *Server) requireMCPKey(next http.Handler) http.Handler {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		if grant != nil {
-			scope, err := mcpRequiredScope(r)
-			if err != nil {
-				writeErr(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			if !grant.Allows(scope) {
-				writeInsufficientScope(w, scope)
-				return
-			}
+		if grant != nil && !mcpGrantAllows(w, r, grant) {
+			return
 		}
 		next.ServeHTTP(w, withCaller(r, u, grant))
 	})
+}
+
+// mcpGrantAllows checks an OIDC grant against the scope the request needs,
+// writing the error response when it does not.
+func mcpGrantAllows(w http.ResponseWriter, r *http.Request, grant *auth.AccessTokenGrant) bool {
+	scope, err := mcpRequiredScope(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	if !grant.Allows(scope) {
+		writeInsufficientScope(w, scope)
+		return false
+	}
+	return true
 }
 
 // mcpRequiredScope peeks at the JSON-RPC body (restoring it for the SDK) and
