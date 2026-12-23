@@ -15,6 +15,7 @@ var ssoEnvNames = []string{
 	"AUTH_URL", "TOKEN_URL", "USERINFO_URL", "NAMESPACE",
 	"SCOPES", "LABEL", "AUTO_REDIRECT",
 	"ALLOW_EMAIL_LINKING", "ALLOW_PROVISIONING", "TRUST_ADMIN_ROLE", "ADMIN_GROUP",
+	"RESOURCE_URI", "INTROSPECTION",
 }
 
 // ssoProviderFromEnv builds the optional SSO provider from ONSHELF_SSO_*
@@ -43,12 +44,14 @@ func ssoProviderFromEnv(getenv func(string) string) (*auth.SSOProvider, error) {
 		Scopes:       strings.Fields(env["SCOPES"]),
 		Label:        env["LABEL"],
 		AdminGroup:   env["ADMIN_GROUP"],
+		ResourceURI:  env["RESOURCE_URI"],
 	}
 	for name, dst := range map[string]*bool{
 		"AUTO_REDIRECT":       &cfg.AutoRedirect,
 		"ALLOW_EMAIL_LINKING": &cfg.Policy.AllowEmailLinking,
 		"ALLOW_PROVISIONING":  &cfg.Policy.AllowProvisioning,
 		"TRUST_ADMIN_ROLE":    &cfg.Policy.TrustAdminRole,
+		"INTROSPECTION":       &cfg.Introspect,
 	} {
 		switch env[name] {
 		case "", "0":

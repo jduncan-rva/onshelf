@@ -73,6 +73,13 @@ type SSOConfig struct {
 	// AdminGroup is the exact group name mapped to admin (defaults to "admin").
 	AdminGroup string
 
+	// ResourceURI opts discovery mode into accepting RFC 9068 access tokens
+	// whose aud contains this exact canonical RFC 8707 resource URI.
+	ResourceURI string
+	// Introspect additionally requires every access token to be reported
+	// active by the discovered RFC 7662 introspection endpoint.
+	Introspect bool
+
 	// Transport overrides the base HTTP transport (tests trust a mock CA with
 	// it). HTTPS-only, timeout, size and redirect limits always apply on top.
 	Transport http.RoundTripper
@@ -92,6 +99,9 @@ func (c SSOConfig) validate() error {
 	}
 	if len(c.AdminGroup) > ssoMaxClaimLength {
 		return errors.New("sso: admin group is oversized")
+	}
+	if err := c.validateAccessTokens(); err != nil {
+		return err
 	}
 	if c.discovery() {
 		return c.validateDiscovery()
@@ -189,6 +199,10 @@ type ssoEndpoints struct {
 	oauth       oauth2.Config
 	userInfoURL string
 	verifier    *oidc.IDTokenVerifier // nil for explicit endpoints
+
+	// Set only when access tokens are enabled (discovery mode).
+	accessKeys       *oidc.RemoteKeySet
+	introspectionURL string // set only when introspection is enabled
 }
 
 // SSOProvider runs the authorization code flow against the configured provider.
@@ -288,11 +302,15 @@ func (p *SSOProvider) resolveEndpoints() (*ssoEndpoints, error) {
 			return nil, fmt.Errorf("%w: %v", ErrSSOUpstream, err)
 		}
 	}
-	p.endpoints = &ssoEndpoints{
+	ep := &ssoEndpoints{
 		oauth:       p.oauthConfig(endpoint),
 		userInfoURL: provider.UserInfoEndpoint(),
 		verifier:    provider.Verifier(&oidc.Config{ClientID: p.cfg.ClientID}),
 	}
+	if err := p.resolveAccessTokenEndpoints(ctx, provider, ep); err != nil {
+		return nil, err
+	}
+	p.endpoints = ep
 	return p.endpoints, nil
 }
 

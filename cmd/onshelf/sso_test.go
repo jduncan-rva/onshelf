@@ -85,7 +85,18 @@ func TestSSOProviderFromEnv(t *testing.T) {
 	if pol := p.Policy(); pol != (auth.SSOPolicy{AllowEmailLinking: true, TrustAdminRole: true}) {
 		t.Fatalf("explicit policy: %+v", pol)
 	}
+	if p.AccessTokensEnabled() {
+		t.Fatal("access tokens must stay disabled without a resource URI")
+	}
+	p, err = ssoProviderFromEnv(envFrom(ssoAccessTokenEnv))
+	if err != nil || p == nil || !p.AccessTokensEnabled() {
+		t.Fatalf("access token config: provider=%v err=%v", p, err)
+	}
 }
+
+var ssoAccessTokenEnv = withEnv(withEnv(ssoDiscoveryEnv,
+	"ONSHELF_SSO_RESOURCE_URI", "https://onshelf.example.test/api/v1"),
+	"ONSHELF_SSO_INTROSPECTION", "1")
 
 func TestSSOProviderFromEnvRejectsPartialOrInvalid(t *testing.T) {
 	t.Parallel()
@@ -107,6 +118,14 @@ func TestSSOProviderFromEnvRejectsPartialOrInvalid(t *testing.T) {
 		"non-boolean auto-redirect": withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_AUTO_REDIRECT", "true"),
 		"oversized label":           withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_LABEL", strings.Repeat("a", 65)),
 		"control char label":        withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_LABEL", "Sadie\x00Auth"),
+		"resource uri only":         {"ONSHELF_SSO_RESOURCE_URI": "https://onshelf.example.test/api/v1"},
+		"introspection only":        {"ONSHELF_SSO_INTROSPECTION": "1"},
+		"resource uri explicit":     withEnv(ssoExplicitEnv, "ONSHELF_SSO_RESOURCE_URI", "https://onshelf.example.test/api/v1"),
+		"introspection no resource": withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_INTROSPECTION", "1"),
+		"http resource uri":         withEnv(ssoAccessTokenEnv, "ONSHELF_SSO_RESOURCE_URI", "http://onshelf.example.test/api/v1"),
+		"relative resource uri":     withEnv(ssoAccessTokenEnv, "ONSHELF_SSO_RESOURCE_URI", "/api/v1"),
+		"resource uri fragment":     withEnv(ssoAccessTokenEnv, "ONSHELF_SSO_RESOURCE_URI", "https://onshelf.example.test/api/v1#x"),
+		"non-boolean introspection": withEnv(ssoAccessTokenEnv, "ONSHELF_SSO_INTROSPECTION", "yes"),
 	} {
 		p, err := ssoProviderFromEnv(envFrom(env))
 		if err == nil || p != nil {
