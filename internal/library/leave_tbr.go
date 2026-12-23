@@ -37,45 +37,8 @@ func (s *Store) LeaveTBR(ctx context.Context, userID, workID string, confirmed [
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := requireVisibleWork(ctx, tx, userID, workID); err != nil {
+	if err := s.leaveTBRTx(ctx, tx, userID, workID, confirmed); err != nil {
 		return false, err
-	}
-	var status string
-	err = tx.QueryRowContext(ctx, `SELECT status FROM user_books WHERE user_id = ? AND work_id = ?`, userID, workID).Scan(&status)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, fmt.Errorf("load status: %w", err)
-	}
-	if status != "tbr" {
-		return false, errLeaveTBRStatus
-	}
-	if err := matchConfirmedPrintTx(ctx, tx, userID, workID, confirmed); err != nil {
-		return false, err
-	}
-	now := s.now().UnixMilli()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM copies WHERE work_id = ? AND owner_user_id = ? AND audiobookshelf_url = '' AND format IN ('hardcover', 'paperback')`, workID, userID); err != nil {
-		return false, fmt.Errorf("delete print copies: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE user_books SET status = 'none', updated_at = ? WHERE user_id = ? AND work_id = ?`, now, userID, workID); err != nil {
-		return false, fmt.Errorf("clear tbr: %w", err)
-	}
-	res, err := tx.ExecContext(ctx, `
-		DELETE FROM user_books AS ub
-		WHERE ub.user_id = ? AND ub.work_id = ? AND ub.rating IS NULL AND ub.reflection = ''
-			AND ub.impression_json IS NULL AND ub.impression_overflow_json IS NULL AND json_array_length(ub.tags_json) = 0
-			AND NOT EXISTS (SELECT 1 FROM read_runs rr WHERE rr.user_id = ub.user_id AND rr.work_id = ub.work_id)
-			AND NOT EXISTS (SELECT 1 FROM copies c WHERE c.work_id = ub.work_id AND `+ownedCopy+`)`, userID, workID, userID)
-	if err != nil {
-		return false, fmt.Errorf("remove empty personal entry: %w", err)
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return false, err
-	} else if n > 0 {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM user_up_next WHERE user_id = ? AND work_id = ?`, userID, workID); err != nil {
-			return false, fmt.Errorf("remove up next entry: %w", err)
-		}
-		if err := compactQueue(ctx, tx, userID); err != nil {
-			return false, err
-		}
 	}
 	visible := true
 	if err := requireVisibleWork(ctx, tx, userID, workID); errors.Is(err, ErrNotFound) {
@@ -87,6 +50,54 @@ func (s *Store) LeaveTBR(ctx context.Context, userID, workID string, confirmed [
 		return false, err
 	}
 	return visible, nil
+}
+
+// leaveTBRTx validates and applies LeaveTBR inside tx.
+func (s *Store) leaveTBRTx(ctx context.Context, tx *sql.Tx, userID, workID string, confirmed []ConfirmedCopy) error {
+	if err := requireVisibleWork(ctx, tx, userID, workID); err != nil {
+		return err
+	}
+	var status string
+	err := tx.QueryRowContext(ctx, `SELECT status FROM user_books WHERE user_id = ? AND work_id = ?`, userID, workID).Scan(&status)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("load status: %w", err)
+	}
+	if status != "tbr" {
+		return errLeaveTBRStatus
+	}
+	if err := matchConfirmedPrintTx(ctx, tx, userID, workID, confirmed); err != nil {
+		return err
+	}
+	now := s.now().UnixMilli()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM copies WHERE work_id = ? AND owner_user_id = ? AND audiobookshelf_url = '' AND format IN ('hardcover', 'paperback')`, workID, userID); err != nil {
+		return fmt.Errorf("delete print copies: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE user_books SET status = 'none', updated_at = ? WHERE user_id = ? AND work_id = ?`, now, userID, workID); err != nil {
+		return fmt.Errorf("clear tbr: %w", err)
+	}
+	return removeEmptyEntryTx(ctx, tx, userID, workID)
+}
+
+// removeEmptyEntryTx deletes the caller's personal row when nothing personal
+// remains, then removes the work from the caller's queue and compacts it.
+func removeEmptyEntryTx(ctx context.Context, tx *sql.Tx, userID, workID string) error {
+	res, err := tx.ExecContext(ctx, `
+		DELETE FROM user_books AS ub
+		WHERE ub.user_id = ? AND ub.work_id = ? AND ub.rating IS NULL AND ub.reflection = ''
+			AND ub.impression_json IS NULL AND ub.impression_overflow_json IS NULL AND json_array_length(ub.tags_json) = 0
+			AND NOT EXISTS (SELECT 1 FROM read_runs rr WHERE rr.user_id = ub.user_id AND rr.work_id = ub.work_id)
+			AND NOT EXISTS (SELECT 1 FROM copies c WHERE c.work_id = ub.work_id AND `+ownedCopy+`)`, userID, workID, userID)
+	if err != nil {
+		return fmt.Errorf("remove empty personal entry: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM user_up_next WHERE user_id = ? AND work_id = ?`, userID, workID); err != nil {
+		return fmt.Errorf("remove up next entry: %w", err)
+	}
+	return compactQueue(ctx, tx, userID)
 }
 
 // matchConfirmedPrintTx requires confirmed to list exactly the caller's
