@@ -583,3 +583,72 @@ func TestDiscoverDueUserRulesAndStatusPreservation(t *testing.T) {
 		t.Fatalf("expected ErrInvalidInput for ready in SetDiscoverStatus, got %v", err)
 	}
 }
+
+func TestDiscoverProfileCapPrioritizesSignalAndKeepsExclusions(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, _, aliceID, _, _ := newDiscoverTestEnv(t)
+
+	create := func(title, key, status string) *WorkDetail {
+		t.Helper()
+		w, err := store.CreateWork(ctx, aliceID, CreateWorkInput{
+			Title: title, Authors: []string{"Author"}, OpenLibraryWorkKey: key, Status: status,
+		})
+		if err != nil {
+			t.Fatalf("create %s: %v", title, err)
+		}
+		return w
+	}
+	for i := 0; i < 50; i++ {
+		create(fmt.Sprintf("Read %02d", i), fmt.Sprintf("/works/OLR%dW", i), "read")
+	}
+	rich := create("Zed Rich", "/works/OLZ1W", "read")
+	if _, err := store.UpsertUserState(ctx, aliceID, rich.ID, UserStateInput{
+		Impression: &Impression{Moods: []string{"reflective"}, Worked: []string{}, Dragged: []string{}},
+	}); err != nil {
+		t.Fatalf("impression: %v", err)
+	}
+	create("Zed DNF", "/works/OLZ2W", "dnf")
+	for i := 0; i < 15; i++ {
+		create(fmt.Sprintf("TBR %02d", i), fmt.Sprintf("/works/OLT%dW", i), "tbr")
+	}
+
+	profile, err := store.GetDiscoverProfile(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("profile: %v", err)
+	}
+	if len(profile.Books) != DiscoverProfileMaxBooks {
+		t.Fatalf("books = %d, want %d", len(profile.Books), DiscoverProfileMaxBooks)
+	}
+	if profile.HistoryCount != 51 {
+		t.Fatalf("history count = %d, want uncapped 51", profile.HistoryCount)
+	}
+	tbr := 0
+	seen := map[string]bool{}
+	for _, b := range profile.Books {
+		seen[b.Title] = true
+		if strings.HasPrefix(b.Title, "TBR") {
+			tbr++
+		}
+	}
+	if !seen["Zed Rich"] || !seen["Zed DNF"] || !seen["Read 49"] {
+		t.Fatalf("high-signal books missing: rich=%v dnf=%v", seen["Zed Rich"], seen["Zed DNF"])
+	}
+	if tbr != DiscoverProfileMaxBooks-52 || seen["TBR 14"] {
+		t.Fatalf("tbr in profile = %d (TBR 14 present=%v)", tbr, seen["TBR 14"])
+	}
+	if profile.Books[0].Title != "Zed Rich" {
+		t.Fatalf("impression-rich book should lead, got %q", profile.Books[0].Title)
+	}
+
+	kept, err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
+		{Title: "TBR 14", Authors: []string{"Author"}, OpenLibraryWorkKey: "/works/OLT14W"},
+		{Title: "Fresh", Authors: []string{"New"}, OpenLibraryWorkKey: "/works/OLF1W"},
+	}, profile.HistoryCount)
+	if err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	if len(kept) != 1 || kept[0].Title != "Fresh" {
+		t.Fatalf("omitted library book must stay excluded, got %+v", kept)
+	}
+}
