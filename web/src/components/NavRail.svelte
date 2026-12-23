@@ -1,10 +1,10 @@
 <script lang="ts">
   import BrandMark from './BrandMark.svelte';
   import AccountMenu from './AccountMenu.svelte';
-  import { PRIMARY_NAV_ITEMS } from '../lib/route.mjs';
+  import { PRIMARY_NAV_ITEMS, navItemIdForView } from '../lib/route.mjs';
   import type { User } from '../lib/types';
 
-  type PrimaryView = 'shelf' | 'scan' | 'series' | 'authors' | 'stats';
+  type PrimaryView = 'catalog' | 'shelf' | 'scan' | 'stats';
   type SettingsSection = 'personal' | 'data' | 'household';
 
   interface Props {
@@ -116,13 +116,13 @@
     {/if}
   </button>
 
-  <!-- Five primary views -->
+  <!-- Primary views -->
   <nav aria-label="Primary" class="flex-1 space-y-1">
     {#each PRIMARY_NAV_ITEMS as item (item.id)}
       <a
         href={item.path}
         onclick={(e) => handleNavClick(e, item.id as PrimaryView)}
-        aria-current={activeView === item.id ? 'page' : undefined}
+        aria-current={navItemIdForView(activeView) === item.id ? 'page' : undefined}
         aria-label={collapsed ? item.label : undefined}
         class="nav-item rail-tip-host flex min-h-11 w-full items-center rounded-xl py-2.5 text-sm font-medium {collapsed ? 'justify-center px-2' : 'gap-3 px-3'}"
       >

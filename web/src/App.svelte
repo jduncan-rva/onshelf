@@ -9,6 +9,7 @@
   import ScanView from './components/ScanView.svelte';
   import SeriesView from './components/SeriesView.svelte';
   import AuthorsView from './components/AuthorsView.svelte';
+  import CatalogModeSwitcher from './components/CatalogModeSwitcher.svelte';
   import StatsView from './components/StatsView.svelte';
   import SettingsView from './components/SettingsView.svelte';
   import BookDetailDrawer from './components/BookDetailDrawer.svelte';
@@ -32,8 +33,10 @@
   } from './lib/offline.mjs';
   import {
     defaultRoute,
+    catalogModeRoute,
     defaultShelfFilters,
     formatRoute,
+    isCatalogView,
     isEditableTarget,
     parseRoute,
     sameRoute,
@@ -43,7 +46,8 @@
   import { clearSSOGuards, markSSOAttempt, markSSOLogout, ssoErrorFromSearch, tryStartAutoSSO } from './lib/sso.mjs';
   import type { ImpressionFilters, OfflineSnapshot, ShelfFilters, ShellStatus, User } from './lib/types';
 
-  type PrimaryView = 'shelf' | 'scan' | 'series' | 'authors' | 'stats';
+  type PrimaryView = 'catalog' | 'shelf' | 'scan' | 'stats';
+  type CatalogView = 'shelf' | 'series' | 'authors';
   type SettingsSection = 'personal' | 'data' | 'household';
 
   interface Route {
@@ -160,7 +164,8 @@
     }
   }
 
-  function navigateView(view: PrimaryView) {
+  function navigateView(target: PrimaryView) {
+    const view = target === 'catalog' ? 'shelf' : target;
     commitRoute({ view, filters: defaultShelfFilters() as ShelfFilters, book: null }, 'push');
   }
 
@@ -170,6 +175,18 @@
 
   function updateShelfFilters(filters: ShelfFilters, historyMode: 'push' | 'replace' = 'push') {
     commitRoute({ view: 'shelf', filters, book: route.book }, historyMode);
+  }
+
+  function selectCatalogMode(view: CatalogView) {
+    commitRoute(catalogModeRoute(route, view) as Route, 'push');
+  }
+
+  function updateCatalogQuery(q: string) {
+    commitRoute({ ...route, filters: { ...(defaultShelfFilters() as ShelfFilters), q } }, 'replace', window.history.state);
+  }
+
+  function openSeriesMatches(series: { id: string; name: string }) {
+    commitRoute(catalogModeRoute({ ...route, filters: { ...(defaultShelfFilters() as ShelfFilters), q: series.name } }, 'series') as Route, 'push');
   }
 
   function selectAuthor(authorId: string) {
@@ -231,12 +248,13 @@
       document.getElementById('scan-manual-input')?.focus();
       return;
     }
-    if (route.view !== 'shelf' || route.book) {
-      const filters = route.view === 'shelf' ? route.filters : (defaultShelfFilters() as ShelfFilters);
-      commitRoute({ view: 'shelf', filters, book: null }, 'push');
+    if (!isCatalogView(route.view)) {
+      commitRoute({ view: 'shelf', filters: defaultShelfFilters() as ShelfFilters, book: null }, 'push');
+    } else if (route.book) {
+      commitRoute({ ...route, book: null }, 'push');
     }
     await tick();
-    const input = document.getElementById('shelf-search');
+    const input = document.getElementById('catalog-search');
     if (input instanceof HTMLInputElement) {
       input.focus();
       input.select();
@@ -564,6 +582,11 @@
         class="mx-auto w-full max-w-7xl flex-1 px-5 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] sm:px-8 md:pt-8 md:pb-8 {route.view === 'authors' && route.author ? 'pt-[calc(0.5rem+env(safe-area-inset-top,0px))]' : 'pt-2 sm:pt-3'}"
         data-focus-fallback
       >
+        {#if isCatalogView(route.view) && !(route.view === 'authors' && route.author)}
+          <div class="mb-4 md:mb-6">
+            <CatalogModeSwitcher activeView={route.view as CatalogView} q={route.filters.q} onSelect={selectCatalogMode} />
+          </div>
+        {/if}
         {#if route.view === 'shelf'}
           <ShelfView
             q={route.filters.q}
@@ -596,6 +619,8 @@
             onFiltersChange={updateShelfFilters}
             onSelectWork={openBook}
             onOpenAdd={() => { addPrefill = null; addOpen = true; }}
+            onSelectAuthor={selectAuthor}
+            onOpenSeries={openSeriesMatches}
           />
         {:else if route.view === 'scan'}
           <ScanView
@@ -608,12 +633,16 @@
         {:else if route.view === 'series'}
           <SeriesView
             {refreshTick}
+            q={route.filters.q}
+            onQueryChange={updateCatalogQuery}
             onSelectWork={openBook}
             onAddMissing={(prefill) => { addPrefill = prefill; addOpen = true; }}
           />
         {:else if route.view === 'authors'}
           <AuthorsView
             {refreshTick}
+            q={route.filters.q}
+            onQueryChange={updateCatalogQuery}
             selectedAuthorId={route.author ?? null}
             onSelectAuthor={selectAuthor}
             onBackToAuthors={backToAuthors}

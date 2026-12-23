@@ -2,6 +2,7 @@
   import AuthorAvatar from './AuthorAvatar.svelte';
   import AuthorDetailView from './AuthorDetailView.svelte';
   import Skeleton from './Skeleton.svelte';
+  import CatalogSearchField from './CatalogSearchField.svelte';
   import { api } from '../lib/api';
   import {
     filterAuthors,
@@ -31,6 +32,8 @@
 
   interface Props {
     refreshTick: number;
+    q: string;
+    onQueryChange: (q: string) => void;
     selectedAuthorId?: string | null;
     onSelectAuthor: (authorId: string) => void;
     onBackToAuthors?: () => void;
@@ -40,6 +43,8 @@
   }
   let {
     refreshTick,
+    q,
+    onQueryChange,
     selectedAuthorId = null,
     onSelectAuthor,
     onBackToAuthors = () => {},
@@ -49,7 +54,6 @@
   }: Props = $props();
 
   let authors = $state<AuthorListItem[]>([]);
-  let q = $state('');
   let sortKey = $state<SortKey>('name');
   let sortDir = $state<SortDir>('asc');
   let loading = $state(true);
@@ -107,20 +111,13 @@
       </div>
 
       <div class="flex w-full items-center gap-2 sm:w-auto">
-        <div class="flex min-w-0 flex-1 items-center gap-1.5 sm:flex-none">
-          <label for="authors-filter" class="field-label sr-only shrink-0 sm:not-sr-only">Filter</label>
-          <div class="relative flex min-w-0 flex-1 items-center">
-            <svg class="pointer-events-none absolute left-3 h-4 w-4" style="color: var(--ink-faint);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" d="m21 21-4.35-4.35m0 0A7.5 7.5 0 1 0 6.05 6.05a7.5 7.5 0 0 0 10.6 10.6Z" />
-            </svg>
-            <input
-              id="authors-filter"
-              type="search"
-              bind:value={q}
-              placeholder="Filter authors…"
-              class="input-field search-input w-full pl-9 sm:w-64"
-            />
-          </div>
+        <div class="min-w-0 flex-1 sm:w-64 sm:flex-none">
+          <CatalogSearchField
+            value={q}
+            placeholder="Filter authors…"
+            oninput={(e) => onQueryChange(e.currentTarget.value)}
+            onclear={() => onQueryChange('')}
+          />
         </div>
         <div class="flex shrink-0 items-center gap-1.5 sm:hidden">
           <label for="authors-sort" class="sr-only">Sort by</label>
