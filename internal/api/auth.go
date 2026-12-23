@@ -271,11 +271,11 @@ func requiredRESTScope(method string) string {
 }
 
 // denyAccessTokens blocks OIDC callers from minting credentials (API keys,
-// passwords) that would escape their scope and lifetime limits.
+// accounts, passwords) that would escape their scope and lifetime limits.
 func denyAccessTokens(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if accessTokenGrant(r.Context()) != nil {
-			writeErr(w, http.StatusForbidden, "OIDC access tokens cannot create API keys or change passwords")
+			writeErr(w, http.StatusForbidden, "OIDC access tokens cannot create API keys, create accounts, or change passwords")
 			return
 		}
 		next(w, r)

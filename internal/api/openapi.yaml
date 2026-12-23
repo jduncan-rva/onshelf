@@ -38,8 +38,8 @@ components:
         SSO sign-in (never provisioned or email-linked here), and optionally reported
         active by RFC 7662 introspection (ONSHELF_SSO_INTROSPECTION). Its `scope` claim
         grants `onshelf:read` (GET/HEAD routes, read MCP tools) and/or `onshelf:write`
-        (all routes and tools; implies read). OIDC callers cannot create API keys or
-        change passwords. Failures return RFC 6750 challenges: 401
+        (all routes and tools; implies read). OIDC callers cannot create API keys,
+        create accounts, or change passwords (403, even for admins). Failures return RFC 6750 challenges: 401
         `WWW-Authenticate: Bearer error="invalid_token"` for invalid, expired,
         wrong-audience, inactive or unlinked tokens, and 403
         `error="insufficient_scope", scope="..."` when the scope is missing.
@@ -942,12 +942,15 @@ paths:
         "200": { description: User list }
     post:
       summary: Create a household user (admin only)
+      description: Session and API key admins only; OIDC access tokens are rejected with 403.
       responses:
         "201": { description: User created }
+        "401": { description: Authentication required }
+        "403": { description: Admin access required, or the caller is an OIDC access token }
   /users/{id}/password:
     put:
       summary: Reset another user's local password (admin only)
-      description: Revokes all target sessions but preserves API keys and SSO links.
+      description: Revokes all target sessions but preserves API keys and SSO links. Session and API key admins only; OIDC access tokens are rejected with 403.
       parameters:
         - name: id
           in: path
@@ -967,7 +970,7 @@ paths:
         "200": { description: "Password reset; returns {ok:true}" }
         "400": { description: Invalid body or password length or attempted self-reset }
         "401": { description: Authentication required }
-        "403": { description: Admin access required }
+        "403": { description: Admin access required, or the caller is an OIDC access token }
         "404": { description: Target user not found }
   /household/search-links:
     get:
