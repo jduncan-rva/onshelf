@@ -31,8 +31,12 @@ type Config struct {
 	Audiobookshelf *audiobookshelf.Service
 	LLM            *llm.Store
 	// Extractor is the impression-extraction worker; nil only skips the immediate wake.
-	Extractor    *llm.Extractor
-	CookieSecure bool
+	Extractor *llm.Extractor
+	// Embeddings is the household embedding provider settings store.
+	Embeddings *llm.EmbeddingStore
+	// EmbeddingIndexer is the catalog embedding worker; nil only skips the immediate wake.
+	EmbeddingIndexer *llm.EmbeddingIndexer
+	CookieSecure     bool
 	// SSO is the optional single sign-on provider; nil disables SSO.
 	SSO *auth.SSOProvider
 }
@@ -125,6 +129,7 @@ func (s *Server) routes() {
 
 	s.registerAudiobookshelfRoutes(m)
 	s.registerLLMRoutes(m)
+	s.registerEmbeddingRoutes(m)
 	s.registerImpressionExtractionRoutes(m)
 	s.registerUpNextRoutes(m)
 

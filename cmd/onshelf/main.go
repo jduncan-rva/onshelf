@@ -106,8 +106,19 @@ func runServe() {
 		log.Fatalf("init llm settings: %v", err)
 	}
 
+	embeddingStore, err := llm.NewEmbeddingStore(context.Background(), conn, dataDir)
+	if err != nil {
+		closeDB()
+		log.Fatalf("init embedding settings: %v", err)
+	}
+	embeddingIndexer := llm.NewEmbeddingIndexer(libStore, embeddingStore)
+
 	extractor := llm.NewExtractor(libStore, llmStore)
-	enricher.OnCatalogEnriched = extractor.Notify
+	extractor.OnTagsIndexed = embeddingIndexer.Notify
+	enricher.OnCatalogEnriched = func() {
+		extractor.Notify()
+		embeddingIndexer.Notify()
+	}
 
 	enricher.Start()
 	defer enricher.Stop()
@@ -115,19 +126,24 @@ func runServe() {
 	extractor.Start()
 	defer extractor.Stop()
 
+	embeddingIndexer.Start()
+	defer embeddingIndexer.Stop()
+
 	absSvc.Start()
 	defer absSvc.Stop()
 
 	handler := api.NewServer(api.Config{
-		Auth:           authStore,
-		Library:        libStore,
-		Resolver:       resolver,
-		Enricher:       enricher,
-		Audiobookshelf: absSvc,
-		LLM:            llmStore,
-		Extractor:      extractor,
-		CookieSecure:   cookieSecure,
-		SSO:            sso,
+		Auth:             authStore,
+		Library:          libStore,
+		Resolver:         resolver,
+		Enricher:         enricher,
+		Audiobookshelf:   absSvc,
+		LLM:              llmStore,
+		Extractor:        extractor,
+		Embeddings:       embeddingStore,
+		EmbeddingIndexer: embeddingIndexer,
+		CookieSecure:     cookieSecure,
+		SSO:              sso,
 	})
 	httpSrv := &http.Server{
 		Addr:              addr,
