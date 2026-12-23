@@ -195,6 +195,22 @@ func (s *Server) handleUpsertUserState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ub)
 }
 
+func (s *Server) handleLeaveTBR(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Copies []library.ConfirmedCopy `json:"copies"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	visible, err := s.cfg.Library.LeaveTBR(r.Context(), currentUser(r).ID, r.PathValue("id"), in.Copies)
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"visible": visible})
+}
+
 func (s *Server) handleAddReadRun(w http.ResponseWriter, r *http.Request) {
 	var in library.ReadRunInput
 	if err := decodeJSON(r, &in); err != nil {

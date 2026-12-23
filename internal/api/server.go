@@ -97,6 +97,7 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/v1/copies/{id}", s.requireAuth(s.handleDeleteCopy))
 
 	m.HandleFunc("PUT /api/v1/works/{id}/user-state", s.requireAuth(s.handleUpsertUserState))
+	m.HandleFunc("POST /api/v1/works/{id}/leave-tbr", s.requireAuth(s.handleLeaveTBR))
 
 	m.HandleFunc("POST /api/v1/works/{id}/read-runs", s.requireAuth(s.handleAddReadRun))
 	m.HandleFunc("PATCH /api/v1/read-runs/{id}", s.requireAuth(s.handleUpdateReadRun))

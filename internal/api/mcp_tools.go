@@ -62,6 +62,11 @@ type copyArgs struct {
 	AcquiredAt string `json:"acquired_at,omitempty" jsonschema:"acquisition date YYYY-MM-DD"`
 }
 
+type leaveTBRArgs struct {
+	WorkID string                  `json:"work_id" jsonschema:"existing OnShelf work ID currently on your TBR"`
+	Copies []library.ConfirmedCopy `json:"copies" jsonschema:"exactly your current manual hardcover/paperback copies of the work as {id, format, quantity} from get_work; empty array when you own none"`
+}
+
 type readRunArgs struct {
 	WorkID          string `json:"work_id" jsonschema:"existing OnShelf work ID"`
 	Status          string `json:"status,omitempty" jsonschema:"run status (default finished); finished sets your work status to read, reading sets it to reading"`
@@ -102,6 +107,11 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 		Description: "Add a caller-owned copy of an existing work, owned by you. Additive: each call adds another copy record. A hardcover or paperback copy also puts your unset (missing or none) status on TBR; tbr, reading, read, and dnf are kept, and ebook or audiobook copies never change status. Returns the copy.",
 		InputSchema: mcpSchema[copyArgs](nil),
 	}, s.mcpMarkCopyOwned)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "leave_tbr",
+		Description: "Take a work off your TBR (for a print book you gave away, sold or donated). Atomically deletes exactly the confirmed caller-owned manual hardcover/paperback copies and clears your status; ebooks, Audiobookshelf-managed audiobooks, ownerless and other members' copies are kept. If you then own no copies and have no runs, rating, reflection, impression or tags, your empty entry and Up Next membership are removed so the work leaves your Shelf and Wishlist. Fails with a conflict and changes nothing when the work is no longer on your TBR or copies does not match your current print copies. Returns {visible} telling whether the work remains in your Shelf. Use set_reading_status for ordinary transitions; they never remove copies.",
+		InputSchema: mcpSchema[leaveTBRArgs](nil),
+	}, s.mcpLeaveTBR)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "log_read_run",
 		Description: "Log one of your read-throughs of an existing work. A non-empty edition_id must belong to work_id.",
@@ -255,6 +265,22 @@ func (s *Server) mcpMarkCopyOwned(ctx context.Context, _ *mcp.CallToolRequest, i
 		return nil, nil, toolErr("mark_copy_owned", err)
 	}
 	return nil, c, nil
+}
+
+func (s *Server) mcpLeaveTBR(ctx context.Context, _ *mcp.CallToolRequest, in leaveTBRArgs) (*mcp.CallToolResult, any, error) {
+	uid, err := mcpUserID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	id, err := requireWorkID(in.WorkID)
+	if err != nil {
+		return nil, nil, err
+	}
+	visible, err := s.cfg.Library.LeaveTBR(ctx, uid, id, in.Copies)
+	if err != nil {
+		return nil, nil, toolErr("leave_tbr", err)
+	}
+	return nil, map[string]bool{"visible": visible}, nil
 }
 
 func (s *Server) mcpLogReadRun(ctx context.Context, _ *mcp.CallToolRequest, in readRunArgs) (*mcp.CallToolResult, any, error) {

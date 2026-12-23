@@ -1416,6 +1416,56 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
+  /works/{id}/leave-tbr:
+    post:
+      summary: Take a work off the caller's TBR, removing confirmed print copies
+      description: "Distinct from `PUT /works/{id}/user-state`, which never removes copies. In one transaction, requires the caller's status to be `tbr`, requires `copies` to list exactly the caller's current manual `hardcover`/`paperback` copies of the work with unchanged `format` and `quantity` (empty array when there are none), deletes those copies, and sets the caller's status to internal `none`. Ebook, Audiobookshelf-managed, ownerless, and other members' copies, other members' state, and the shared catalog are never touched. If the caller then owns no copies and has no read runs, rating, reflection, impression (including legacy overflow), or personal tags, the empty personal entry (with any impression extraction job) and the caller's Up Next membership are removed and remaining queue positions are compacted to 1..N, so the work leaves Shelf and Wishlist; otherwise personal data is kept."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [copies]
+              properties:
+                copies:
+                  type: array
+                  description: Exactly the caller's confirmed manual hardcover/paperback copy rows.
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [id, format, quantity]
+                    properties:
+                      id: { type: string }
+                      format: { type: string, enum: [hardcover, paperback] }
+                      quantity: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Committed; `visible` reports whether the work remains in the caller's Shelf.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [visible]
+                properties:
+                  visible: { type: boolean }
+        "400":
+          description: Invalid JSON, unknown field, missing `copies`, or blank/duplicate copy id
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "404":
+          description: Work not found or not in the caller's library
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "409":
+          description: Caller status is no longer `tbr`, or `copies` does not match current print inventory; nothing changed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /works/{id}/read-runs:
     post:
       summary: Log a read run for the caller
