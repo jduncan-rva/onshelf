@@ -38,6 +38,9 @@ type Extractor struct {
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
 	interval time.Duration
+	// OnTagsIndexed, when set before Start, is called after LLM index tags are
+	// committed for a work; it must not block.
+	OnTagsIndexed func()
 }
 
 func NewExtractor(lib *library.Store, settings *Store) *Extractor {

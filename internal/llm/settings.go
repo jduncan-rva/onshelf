@@ -146,7 +146,7 @@ func (s *Store) Save(ctx context.Context, in Update) (Settings, error) {
 	keyClause := "encrypted_api_key = encrypted_api_key"
 	var insertBlob any // nil binds SQL NULL (no key)
 	if in.APIKey != nil {
-		blob, err := s.sealKey(*in.APIKey)
+		blob, err := sealAPIKey(s.box, *in.APIKey, apiKeyAAD)
 		if err != nil {
 			return Settings{}, err
 		}
@@ -170,18 +170,6 @@ func (s *Store) Save(ctx context.Context, in Update) (Settings, error) {
 		return Settings{}, fmt.Errorf("save llm settings: %w", err)
 	}
 	return s.Get(ctx)
-}
-
-// sealKey returns nil for a cleared key and the ciphertext otherwise.
-func (s *Store) sealKey(raw string) ([]byte, error) {
-	key := strings.TrimSpace(raw)
-	if key == "" {
-		return nil, nil
-	}
-	if len(key) > maxAPIKeyLen || strings.IndexFunc(key, unicode.IsSpace) >= 0 || strings.IndexFunc(key, unicode.IsControl) >= 0 {
-		return nil, invalid("api_key must be at most %d characters without whitespace", maxAPIKeyLen)
-	}
-	return s.box.Seal([]byte(key), apiKeyAAD)
 }
 
 func normalizeBaseURL(raw string) (string, error) {

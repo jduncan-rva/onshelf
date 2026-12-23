@@ -68,6 +68,9 @@ func (e *Extractor) recordTagIndex(job library.WorkIndexJob, tags []string, fail
 	if err != nil && e.ctx.Err() == nil {
 		log.Printf("tag indexer: record %s: %v", job.WorkID, err)
 	}
+	if err == nil && failure == "" && e.OnTagsIndexed != nil {
+		e.OnTagsIndexed()
+	}
 }
 
 func indexTags(ctx context.Context, client *Client, job library.WorkIndexJob) ([]string, string) {

@@ -277,6 +277,37 @@ components:
           type: [string, "null"]
           maxLength: 4096
           description: Omit or null to keep the stored key, "" to clear it, any other value to replace it (encrypted at rest).
+    EmbeddingSettings:
+      type: object
+      additionalProperties: false
+      required: [enabled, base_url, model_id, api_key_set]
+      description: Embedding provider settings, separate from the chat LLM settings. The API key and its ciphertext are never returned.
+      properties:
+        enabled: { type: boolean }
+        base_url:
+          type: string
+          description: OpenAI-compatible API base (requests go to {base_url}/embeddings); empty when unset.
+        model_id:
+          type: string
+          description: Embedding model; changing it re-embeds every work under the new model.
+        api_key_set: { type: boolean }
+    EmbeddingSettingsUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        enabled: { type: boolean, default: false }
+        base_url:
+          type: string
+          maxLength: 2048
+          description: Absolute http(s) URL without credentials, query, or fragment; trailing "/" trimmed. Required when enabled.
+        model_id:
+          type: string
+          maxLength: 200
+          description: Required when enabled.
+        api_key:
+          type: [string, "null"]
+          maxLength: 4096
+          description: Omit or null to keep the stored key, "" to clear it, any other value to replace it (encrypted at rest).
     LLMError:
       type: object
       required: [error, code]
@@ -978,6 +1009,86 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/LLMError" }
+  /household/embeddings:
+    get:
+      summary: Get embedding provider settings (admin only)
+      description: Returns the redacted settings; only api_key_set reveals whether a key is stored.
+      responses:
+        "200":
+          description: Current settings (defaults when never saved)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EmbeddingSettings" }
+        "401": { description: Authentication required }
+        "403": { description: Admin access required }
+    put:
+      summary: Replace embedding provider settings (admin only)
+      description: >-
+        Full replacement; omitted booleans are false. api_key keeps, replaces,
+        or clears the encrypted key. Saving enabled wakes the catalog embedding indexer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EmbeddingSettingsUpdate" }
+      responses:
+        "200":
+          description: Saved settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EmbeddingSettings" }
+        "400": { description: Invalid JSON, unknown field, invalid base_url/model_id/api_key, or enabled without base_url and model_id }
+        "401": { description: Authentication required }
+        "403": { description: Admin access required }
+  /household/embeddings/test:
+    post:
+      summary: Test the saved embedding connection (admin only)
+      description: >-
+        Embeds one fixed test string with the saved settings (even when
+        disabled) via {base_url}/embeddings. No request body is accepted; no redirects.
+      responses:
+        "200":
+          description: Connection works
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, model_id, dimensions]
+                properties:
+                  ok: { type: boolean, const: true }
+                  model_id: { type: string }
+                  dimensions: { type: integer, minimum: 1 }
+        "400": { description: Request body supplied }
+        "401": { description: Authentication required }
+        "403": { description: Admin access required }
+        "409": { description: base_url and model_id not saved, or the stored API key cannot be decrypted }
+        "502":
+          description: Distinct redacted upstream failure (including an invalid or empty vector as bad_response)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LLMError" }
+  /household/embeddings/backfill:
+    post:
+      summary: Re-queue catalog embeddings (admin only)
+      description: >-
+        Clears every recorded embedding failure (including works that exhausted
+        their retries) and wakes the background indexer. queued counts the works
+        whose catalog text has no current embedding under the saved model. No
+        request body is accepted.
+      responses:
+        "202":
+          description: Indexer woken
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [queued]
+                properties:
+                  queued: { type: integer, minimum: 0 }
+        "400": { description: Request body supplied }
+        "401": { description: Authentication required }
+        "403": { description: Admin access required }
+        "409": { description: Embeddings are disabled }
   /offline-snapshot:
     get:
       summary: Synchronize the browser's read-only bookstore cache
