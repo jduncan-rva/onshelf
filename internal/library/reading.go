@@ -180,7 +180,10 @@ func (s *Store) UpsertUserState(ctx context.Context, userID, workID string, in U
 
 func (s *Store) upsertUserStateTx(ctx context.Context, tx *sql.Tx, userID, workID string, in UserStateInput) (*UserBook, error) {
 	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM works WHERE id = ?`, workID).Scan(&exists); err != nil || exists == 0 {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM works WHERE id = ?`, workID).Scan(&exists); err != nil {
+		return nil, fmt.Errorf("check work exists: %w", err)
+	}
+	if exists == 0 {
 		return nil, ErrNotFound
 	}
 

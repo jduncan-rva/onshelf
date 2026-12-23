@@ -541,3 +541,97 @@ func TestRemovingLastFinishedRunReconcilesRead(t *testing.T) {
 		t.Fatalf("tbr overwritten: %q", got.Status)
 	}
 }
+
+func TestUpsertUserStateExistenceCheckErrorIsNotNotFound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, user := catalogFixture(t)
+	work, err := s.CreateWork(ctx, user, CreateWorkInput{Title: "Live"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	status := "reading"
+	_, err = s.upsertUserStateTx(canceled, tx, user, work.ID, UserStateInput{Status: &status})
+	_ = tx.Rollback()
+	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrNotFound) {
+		t.Fatalf("existence-check failure = %v, want wrapped context.Canceled and not ErrNotFound", err)
+	}
+	if _, err := s.UpsertUserState(ctx, user, "missing-work", UserStateInput{Status: &status}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing work = %v, want ErrNotFound", err)
+	}
+}
+
+func TestStatusOnlyChangeCleansImpressionFields(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	reading, dnf := "reading", "dnf"
+	manual := "manual"
+	base := func() Impression {
+		pace := "slow"
+		return Impression{Summary: "slow start", Moods: []string{"tense"}, Pace: &pace, Worked: []string{"writing"}, Dragged: []string{"pacing"}}
+	}
+	reason, keep := "pacing", "reread"
+	seed := func(t *testing.T, s *Store, user, title, status string, imp Impression) string {
+		t.Helper()
+		w, err := s.CreateWork(ctx, user, CreateWorkInput{Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.UpsertUserState(ctx, user, w.ID, UserStateInput{Status: &status, Impression: &imp}); err != nil {
+			t.Fatal(err)
+		}
+		return w.ID
+	}
+	assertImpression := func(t *testing.T, s *Store, user, workID string, want Impression) {
+		t.Helper()
+		d, err := s.GetWork(ctx, user, workID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.UserBook.Impression == nil || !reflect.DeepEqual(*d.UserBook.Impression, want) || !d.UserBook.ImpressionLocked {
+			t.Fatalf("impression = %+v locked=%v, want %+v locked", d.UserBook.Impression, d.UserBook.ImpressionLocked, want)
+		}
+	}
+
+	t.Run("leave dnf via upsert clears dnf_reason", func(t *testing.T) {
+		s, user := catalogFixture(t)
+		imp := base()
+		imp.DNFReason = &reason
+		id := seed(t, s, user, "Leave DNF", dnf, imp)
+		if _, err := s.UpsertUserState(ctx, user, id, UserStateInput{Status: &reading}); err != nil {
+			t.Fatal(err)
+		}
+		want := base()
+		assertImpression(t, s, user, id, want)
+	})
+
+	t.Run("leave dnf via manual run clears dnf_reason", func(t *testing.T) {
+		s, user := catalogFixture(t)
+		imp := base()
+		imp.DNFReason = &reason
+		id := seed(t, s, user, "Finish DNF", dnf, imp)
+		if _, err := s.AddReadRun(ctx, user, id, ReadRunInput{Status: "finished", Source: manual}); err != nil {
+			t.Fatal(err)
+		}
+		want := base()
+		assertImpression(t, s, user, id, want)
+	})
+
+	t.Run("enter dnf clears keep reread", func(t *testing.T) {
+		s, user := catalogFixture(t)
+		imp := base()
+		imp.Keep = &keep
+		id := seed(t, s, user, "Enter DNF", reading, imp)
+		if _, err := s.UpsertUserState(ctx, user, id, UserStateInput{Status: &dnf}); err != nil {
+			t.Fatal(err)
+		}
+		want := base()
+		assertImpression(t, s, user, id, want)
+	})
+}
