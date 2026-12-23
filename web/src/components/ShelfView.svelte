@@ -468,7 +468,7 @@
     const filtersSnapshot = {
       q,
       ownership,
-      reading_state: readingState,
+      reading_state: isTbr ? 'tbr' : readingState,
       format,
       sort: isTbr ? effectiveTbrSort(sort, q) : sort,
       genre,
