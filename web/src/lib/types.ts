@@ -470,3 +470,23 @@ export interface ProviderSettings {
   model_id: string;
   api_key_set: boolean;
 }
+
+export type DiscoverStatus = 'ready' | 'pending' | 'insufficient_history' | 'unavailable';
+
+export interface DiscoverCandidate {
+  id: string;
+  title: string;
+  authors: string[];
+  openlibrary_work_key?: string;
+  isbn10?: string;
+  isbn13?: string;
+  cover_url?: string;
+  first_published_year?: number;
+  reason: string;
+}
+
+export interface DiscoverRailResponse {
+  status: DiscoverStatus;
+  generated_at: number | null;
+  candidates: DiscoverCandidate[];
+}

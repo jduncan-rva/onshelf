@@ -2,6 +2,7 @@
   import AudiobookIndicator from './AudiobookIndicator.svelte';
   import BookCover from './BookCover.svelte';
   import CoverRail from './CoverRail.svelte';
+  import DiscoverRail from './DiscoverRail.svelte';
   import Skeleton from './Skeleton.svelte';
   import UpNextQueue from './UpNextQueue.svelte';
   import { api } from '../lib/api';
@@ -258,5 +259,7 @@
         {/if}
       </section>
     {/if}
+
+    <DiscoverRail {refreshTick} onWishlisted={() => retry('tbr')} />
   {/if}
 </div>
