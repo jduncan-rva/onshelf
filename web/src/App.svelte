@@ -182,7 +182,7 @@
   }
 
   function updateCatalogQuery(q: string) {
-    commitRoute({ ...route, filters: { ...(defaultShelfFilters() as ShelfFilters), q: q.trim() } }, 'replace', window.history.state);
+    commitRoute({ ...route, filters: { ...(defaultShelfFilters() as ShelfFilters), q } }, 'replace', window.history.state);
   }
 
   function openSeriesMatches(series: { id: string; name: string }) {
