@@ -19,6 +19,7 @@ import {
   isEditableTarget,
   isWishlistFilters,
   navItemIdForView,
+  normalizeRoute,
   normalizeShelfFilters,
   normalizeTbrFilters,
   parseRoute,
@@ -744,4 +745,87 @@ test('/tbr parses, formats, omits defaults, enforces TBR-only params, and preser
   assert.equal(formatRoute(legacyShelfTbr), '/shelf?reading_state=tbr');
   assert.ok(SHELF_SORTS.includes('year'));
   assert.equal(formatRoute(parseRoute({ pathname: '/shelf', search: '?sort=year' })), '/shelf?sort=year');
+});
+
+test('normalizeRoute enforces TBR scope across navigation, ownership switches, resets, and leaves other views unchanged', () => {
+  // Navigating to /tbr with defaultShelfFilters() (reading_state: 'all') yields reading_state: 'tbr' and clean /tbr URL.
+  const navigated = normalizeRoute({ view: 'tbr', filters: defaultShelfFilters(), book: null });
+  assert.deepEqual(navigated, parseRoute({ pathname: '/tbr', search: '' }));
+  assert.equal(navigated.filters.reading_state, 'tbr');
+  assert.equal(formatRoute(navigated), '/tbr');
+
+  const withBook = normalizeRoute({ view: 'tbr', filters: defaultShelfFilters(), book: 'wrk_7' });
+  assert.equal(withBook.filters.reading_state, 'tbr');
+  assert.equal(withBook.book, 'wrk_7');
+  assert.equal(formatRoute(withBook), '/tbr?book=wrk_7');
+
+  // Switching ownership tabs (All / Owned / Wishlist) keeps reading_state: 'tbr' and matches a hard reload.
+  for (const [ownership, expectedHref] of [
+    ['all', '/tbr'],
+    ['owned', '/tbr?ownership=owned'],
+    ['not_owned', '/tbr?ownership=not_owned']
+  ]) {
+    const switched = normalizeRoute({
+      view: 'tbr',
+      filters: { ...defaultShelfFilters(), ownership, reading_state: 'all', format: ownership === 'not_owned' ? 'physical' : 'all' },
+      book: null
+    });
+    assert.equal(switched.filters.reading_state, 'tbr');
+    assert.equal(switched.filters.ownership, ownership);
+    assert.equal(switched.filters.format, 'all');
+    assert.equal(isWishlistFilters(switched.filters), ownership === 'not_owned');
+    assert.equal(formatRoute(switched), expectedHref);
+    assert.deepEqual(switched, fromHref(expectedHref));
+  }
+
+  // Filter panel reset, clear-all patch (preserving ownership), chip dismissal, and stray non-TBR params keep TBR scope.
+  const panelReset = normalizeRoute({
+    view: 'tbr',
+    filters: {
+      ...defaultShelfFilters(),
+      ownership: 'all',
+      reading_state: 'all',
+      format: 'all',
+      genre: [],
+      tag: [],
+      sort: '',
+      mood: 'dark',
+      min_rating: '4'
+    },
+    book: null
+  });
+  assert.deepEqual(panelReset, navigated);
+  assert.equal(formatRoute(panelReset), '/tbr');
+
+  const clearAllKeepingOwnership = normalizeRoute({
+    view: 'tbr',
+    filters: { ...defaultShelfFilters(), ownership: 'owned', reading_state: 'all', sort: 'rating', author: 'auth_1' },
+    book: null
+  });
+  assert.deepEqual(clearAllKeepingOwnership, parseRoute({ pathname: '/tbr', search: '?ownership=owned' }));
+  assert.equal(formatRoute(clearAllKeepingOwnership), '/tbr?ownership=owned');
+
+  const chipDismissed = normalizeRoute({
+    view: 'tbr',
+    filters: { ...defaultShelfFilters(), q: 'Dune', ownership: 'owned', reading_state: 'all', genre: [], tag: ['cozy'] },
+    book: null
+  });
+  assert.equal(chipDismissed.filters.reading_state, 'tbr');
+  assert.equal(chipDismissed.filters.q, 'Dune');
+  assert.equal(chipDismissed.filters.ownership, 'owned');
+  assert.deepEqual(chipDismissed.filters.tag, ['cozy']);
+  assert.equal(formatRoute(chipDismissed), '/tbr?q=Dune&ownership=owned&tag=cozy');
+
+  const missingFilters = normalizeRoute({ view: 'tbr', book: null });
+  assert.deepEqual(missingFilters, navigated);
+
+  // Other views are returned unchanged by reference.
+  const shelfRoute = { view: 'shelf', filters: defaultShelfFilters(), book: null };
+  assert.equal(normalizeRoute(shelfRoute), shelfRoute);
+  const readingRoute = defaultRoute();
+  assert.equal(normalizeRoute(readingRoute), readingRoute);
+  const statsRoute = { view: 'stats', filters: { ...defaultShelfFilters(), reading_state: 'read' }, book: null };
+  assert.equal(normalizeRoute(statsRoute), statsRoute);
+  assert.equal(normalizeRoute(null), null);
+  assert.equal(normalizeRoute(undefined), undefined);
 });
