@@ -835,3 +835,39 @@ func TestGoodreadsImportCanceled(t *testing.T) {
 		t.Fatalf("mid-import cancel summary = %+v, db counts = %v", sum, c)
 	}
 }
+
+func TestGoodreadsImportPrintTBRLifecycle(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, store, userID := importFixture(t)
+	reading := "reading"
+	active, err := store.CreateWork(ctx, userID, library.CreateWorkInput{Title: "Active", Authors: []string{"Writer"}, Status: reading})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := func(title, binding, shelf, owned string) map[string]string {
+		return map[string]string{"Title": title, "Author": "Writer", "Binding": binding, "Exclusive Shelf": shelf, "Owned Copies": owned}
+	}
+	data := goodreadsCSV(t,
+		row("Paperback", "Paperback", "owned-books", "1"),
+		row("Hardcover", "Hardcover", "", "2"),
+		row("Kindle", "Kindle Edition", "", "1"),
+		row("Finished", "Hardcover", "read", "1"),
+		row("Active", "Paperback", "", "1"),
+	)
+	want := map[string]string{"Paperback": "tbr", "Hardcover": "tbr", "Kindle": "none", "Finished": "read", "Active": reading}
+	for i := range 2 {
+		sum, err := ImportGoodreadsCSV(ctx, store, userID, strings.NewReader(data))
+		if err != nil || len(sum.Errors) != 0 || sum.CopiesAdded != 5*(1-i) {
+			t.Fatalf("import %d: %+v %v", i, sum, err)
+		}
+		for title, status := range want {
+			if w := findWork(t, store, userID, title); w.UserBook.Status != status {
+				t.Fatalf("import %d %s: status %q want %q", i, title, w.UserBook.Status, status)
+			}
+		}
+	}
+	if w := findWork(t, store, userID, "Active"); w.ID != active.ID {
+		t.Fatalf("active work not matched: %s", w.ID)
+	}
+}

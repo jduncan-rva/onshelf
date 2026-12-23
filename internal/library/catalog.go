@@ -175,13 +175,6 @@ func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInpu
 	if err != nil {
 		return CommitResult{}, err
 	}
-	if in.Owned {
-		if _, err := insertCopyTx(ctx, tx, userID, workID, CopyInput{
-			EditionID: editionID, Format: in.Format, Quantity: 1, Source: "manual",
-		}, now); err != nil {
-			return CommitResult{}, err
-		}
-	}
 	queueStatus, err := conditionalCreateStatus(ctx, tx, userID, workID, &status, in.StatusIfUnset)
 	if err != nil {
 		return CommitResult{}, err
@@ -192,6 +185,14 @@ func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInpu
 
 	if err := syncUserStateQueue(ctx, tx, userID, workID, queueStatus); err != nil {
 		return CommitResult{}, fmt.Errorf("sync work state: %w", err)
+	}
+	// Acquire after the explicit state lands so print defaults only an unset status.
+	if in.Owned {
+		if _, err := s.insertCopyTx(ctx, tx, userID, workID, CopyInput{
+			EditionID: editionID, Format: in.Format, Quantity: 1, Source: "manual",
+		}, now); err != nil {
+			return CommitResult{}, err
+		}
 	}
 	if created {
 		if _, err := s.maybeQueueWorkTagIndexingTx(ctx, tx, workID); err != nil {

@@ -146,7 +146,7 @@ func TestImportISBNFileMemberTopUp(t *testing.T) {
 		}
 	}
 	got, err := store.GetWork(ctx, member.ID, work.ID)
-	if err != nil || len(got.Copies) != 1 || got.Copies[0].OwnerUserID != member.ID || got.Copies[0].Format != "paperback" || got.UserBook.UpdatedAt != 0 {
+	if err != nil || len(got.Copies) != 1 || got.Copies[0].OwnerUserID != member.ID || got.Copies[0].Format != "paperback" || got.UserBook.Status != "tbr" {
 		t.Fatalf("member detail %+v %v", got, err)
 	}
 	got, err = store.GetWork(ctx, admin.ID, work.ID)

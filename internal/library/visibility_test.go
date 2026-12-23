@@ -264,7 +264,11 @@ func TestLegacyOwnerlessCopyDoesNotConferOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Legacy rows are ownerless and carry no acquisition state.
 	if _, err := s.db.ExecContext(ctx, `UPDATE copies SET owner_user_id=NULL WHERE work_id=?`, work.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM user_books WHERE work_id=?`, work.ID); err != nil {
 		t.Fatal(err)
 	}
 	for _, uid := range []string{alice, bob} {

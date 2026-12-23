@@ -295,8 +295,9 @@ func hasOutcomeRunTx(ctx context.Context, tx *sql.Tx, userID, workID, runStatus 
 	return n > 0, nil
 }
 
-// reconcileOutcomeStatusTx moves a current Read or DNF status to none once the
-// user has no matching run left for the work; other statuses and fields are untouched.
+// reconcileOutcomeStatusTx moves a current Read or DNF status back once the
+// user has no matching run left for the work: to TBR when the user owns a
+// hardcover or paperback copy, otherwise to none. Other statuses and fields are untouched.
 func (s *Store) reconcileOutcomeStatusTx(ctx context.Context, tx *sql.Tx, userID, workID, runStatus string) error {
 	userStatus := ""
 	switch runStatus {
@@ -311,7 +312,10 @@ func (s *Store) reconcileOutcomeStatusTx(ctx context.Context, tx *sql.Tx, userID
 	if err != nil || exists {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE user_books SET status = 'none', updated_at = ? WHERE user_id = ? AND work_id = ? AND status = ?`, s.now().UnixMilli(), userID, workID, userStatus); err != nil {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE user_books SET updated_at = ?,
+			status = CASE WHEN EXISTS (SELECT 1 FROM copies c WHERE c.work_id = user_books.work_id AND `+ownedPrintCopy+`) THEN 'tbr' ELSE 'none' END
+		WHERE user_id = ? AND work_id = ? AND status = ?`, s.now().UnixMilli(), userID, userID, workID, userStatus); err != nil {
 		return fmt.Errorf("reconcile %s status: %w", userStatus, err)
 	}
 	return nil
@@ -484,8 +488,8 @@ func applyReadRunPatch(r *ReadRun, in ReadRunPatch) error {
 	return nil
 }
 
-// DeleteReadRun removes one of the user's runs; deleting the last finished run
-// reconciles a current Read status to none.
+// DeleteReadRun removes one of the user's runs; deleting the last finished or
+// dnf run reconciles a matching Read or DNF status (see reconcileOutcomeStatusTx).
 func (s *Store) DeleteReadRun(ctx context.Context, userID, runID string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
