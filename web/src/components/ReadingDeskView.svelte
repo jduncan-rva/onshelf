@@ -33,7 +33,6 @@
   let series = $state<Rail<SeriesDetail[]>>(idle());
   let tbr = $state<Rail<WorkSummary[]>>(idle());
   let reorder = $state(false);
-  let reloads = $state(0);
 
   // Each rail loads independently; a failed rail keeps its own inline retry.
   async function load<T>(rail: Rail<T>, fetcher: () => Promise<T>, signal: AbortSignal) {
@@ -67,7 +66,6 @@
 
   $effect(() => {
     void refreshTick;
-    void reloads;
     const ctrl = new AbortController();
     for (const run of Object.values(loaders)) void run(ctrl.signal);
     return () => ctrl.abort();
@@ -204,9 +202,14 @@
       {/if}
     </section>
 
-    {#if nextItems.length > 0}
+    {#if series.error || (series.loading && !series.data) || nextItems.length > 0}
       <section class="border-t pt-4 md:pt-5" style="border-color: var(--border);" aria-labelledby="desk-series">
         <h2 id="desk-series" class="section-heading mb-3">Next in Series</h2>
+        {#if series.error}
+          {@render railError('series', series.error)}
+        {:else if series.loading && !series.data}
+          {@render railSkeleton()}
+        {:else}
         <CoverRail label="Next in series">
           {#each nextItems as item (item.kind === 'book' ? item.work.id : `${item.series.id}-${item.position}`)}
             {#if item.kind === 'book'}
@@ -232,6 +235,7 @@
             {/if}
           {/each}
         </CoverRail>
+        {/if}
       </section>
     {/if}
 
