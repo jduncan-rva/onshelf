@@ -1,7 +1,11 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -14,7 +18,8 @@ import (
 const mcpMaxBodyBytes = 2 << 20
 
 // mcpHandler serves the stateless MCP Streamable HTTP endpoint. Every request
-// must carry a Bearer API key; session cookies are never accepted here.
+// must carry a Bearer API key or OIDC access token; session cookies are never
+// accepted here.
 func (s *Server) mcpHandler() http.Handler {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "onshelf", Version: version.Current().Version}, nil)
 	s.registerMCPTools(srv)
@@ -35,7 +40,11 @@ func (s *Server) requireMCPKey(next http.Handler) http.Handler {
 			mcpUnauthorized(w)
 			return
 		}
-		u, err := s.cfg.Auth.AuthenticateAPIKey(r.Context(), token)
+		u, grant, err := s.authenticateBearer(r.Context(), token)
+		if errors.Is(err, auth.ErrInvalidAccessToken) {
+			writeInvalidToken(w, err)
+			return
+		}
 		if errors.Is(err, auth.ErrUnauthorized) {
 			mcpUnauthorized(w)
 			return
@@ -44,8 +53,60 @@ func (s *Server) requireMCPKey(next http.Handler) http.Handler {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), u)))
+		if grant != nil && !mcpGrantAllows(w, r, grant) {
+			return
+		}
+		next.ServeHTTP(w, withCaller(r, u, grant))
 	})
+}
+
+// mcpGrantAllows checks an OIDC grant against the scope the request needs,
+// writing the error response when it does not.
+func mcpGrantAllows(w http.ResponseWriter, r *http.Request, grant *auth.AccessTokenGrant) bool {
+	scope, err := mcpRequiredScope(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	if !grant.Allows(scope) {
+		writeInsufficientScope(w, scope)
+		return false
+	}
+	return true
+}
+
+// mcpRequiredScope peeks at the JSON-RPC body (restoring it for the SDK) and
+// returns onshelf:write when any message calls a mutating tool, otherwise
+// onshelf:read. Oversized bodies are left for the SDK to reject.
+func mcpRequiredScope(r *http.Request) (string, error) {
+	if r.Method != http.MethodPost {
+		return auth.ScopeRead, nil
+	}
+	buf, err := io.ReadAll(io.LimitReader(r.Body, mcpMaxBodyBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("read request body: %w", err)
+	}
+	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(buf), r.Body))
+	type message struct {
+		Method string `json:"method"`
+		Params struct {
+			Name string `json:"name"`
+		} `json:"params"`
+	}
+	var msgs []message
+	if err := json.Unmarshal(buf, &msgs); err != nil {
+		var one message
+		if json.Unmarshal(buf, &one) != nil {
+			return auth.ScopeRead, nil // malformed: the SDK rejects it
+		}
+		msgs = []message{one}
+	}
+	for _, m := range msgs {
+		if m.Method == "tools/call" && mcpToolScope(m.Params.Name) == auth.ScopeWrite {
+			return auth.ScopeWrite, nil
+		}
+	}
+	return auth.ScopeRead, nil
 }
 
 // bearerToken accepts exactly one "Bearer <token>" header (scheme case-insensitive).
@@ -63,5 +124,5 @@ func bearerToken(values []string) (string, bool) {
 
 func mcpUnauthorized(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", `Bearer realm="onshelf"`)
-	writeErr(w, http.StatusUnauthorized, "authentication required: send Authorization: Bearer <onshelf API key>")
+	writeErr(w, http.StatusUnauthorized, "authentication required: send Authorization: Bearer <onshelf API key or OIDC access token>")
 }

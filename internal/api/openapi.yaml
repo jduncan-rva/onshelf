@@ -2,12 +2,21 @@ openapi: 3.1.0
 info:
   title: OnShelf API
   version: 0.1.0
-  description: Self-hosted home library and reading essentials tracker API.
+  description: >-
+    Self-hosted home library and reading essentials tracker API.
+    Authenticated routes accept an `onshelf_session` cookie, an `onshelf_` API key,
+    or (when configured) an OIDC RFC 9068 access token. API keys and cookies are
+    never scope-limited; OIDC callers need `onshelf:read` (or `onshelf:write`) for
+    GET/HEAD routes and `onshelf:write` for every other method, and scopes never
+    change the caller's role. The MCP endpoint `/api/v1/mcp` accepts the same
+    Bearer credentials (never cookies); OIDC callers need `onshelf:write` for the
+    mutating tools and `onshelf:read` for the rest.
 servers:
   - url: /api/v1
 security:
   - bearerAuth: []
   - sessionCookie: []
+  - oidcAccessToken: [onshelf:read, onshelf:write]
 components:
   securitySchemes:
     bearerAuth:
@@ -18,6 +27,38 @@ components:
       type: apiKey
       in: cookie
       name: onshelf_session
+    oidcAccessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        Opt-in OIDC access token (ONSHELF_SSO_RESOURCE_URI in issuer-discovery SSO mode):
+        an RS256 RFC 9068 JWT (`typ` `at+jwt`) from the configured issuer whose `aud`
+        contains the resource URI, with `sub` already linked to an OnShelf account by
+        SSO sign-in (never provisioned or email-linked here), and optionally reported
+        active by RFC 7662 introspection (ONSHELF_SSO_INTROSPECTION). Its `scope` claim
+        grants `onshelf:read` (GET/HEAD routes, read MCP tools) and/or `onshelf:write`
+        (all routes and tools; implies read). OIDC callers cannot create API keys or
+        change passwords. Failures return RFC 6750 challenges: 401
+        `WWW-Authenticate: Bearer error="invalid_token"` for invalid, expired,
+        wrong-audience, inactive or unlinked tokens, and 403
+        `error="insufficient_scope", scope="..."` when the scope is missing.
+  responses:
+    InvalidToken:
+      description: >-
+        Authentication required. Rejected OIDC access tokens carry
+        `WWW-Authenticate: Bearer realm="onshelf", error="invalid_token"`.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    InsufficientScope:
+      description: >-
+        OIDC access token lacks the required scope; carries
+        `WWW-Authenticate: Bearer realm="onshelf", error="insufficient_scope", scope="onshelf:write"`
+        (or `onshelf:read` for GET/HEAD).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
   schemas:
     User:
       type: object
@@ -769,10 +810,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/User'
+        "401": { $ref: "#/components/responses/InvalidToken" }
+        "403": { $ref: "#/components/responses/InsufficientScope" }
   /auth/password:
     put:
       summary: Change the caller's local password
-      description: Keeps the calling cookie session only; Bearer requests revoke all sessions. API keys and SSO links are preserved.
+      description: Keeps the calling cookie session only; Bearer requests revoke all sessions. API keys and SSO links are preserved. OIDC access tokens are rejected with 403.
       requestBody:
         required: true
         content:
@@ -788,7 +831,7 @@ paths:
         "200": { description: "Password changed; returns {ok:true}" }
         "400": { description: Invalid body or password length }
         "401": { description: Authentication required }
-        "403": { description: Current password is incorrect }
+        "403": { description: Current password is incorrect, or the caller is an OIDC access token }
         "404": { description: User not found }
         "409": { description: Password changed concurrently }
   /api-keys:
@@ -798,8 +841,10 @@ paths:
         "200": { description: API key list }
     post:
       summary: Create a revocable API key
+      description: Session and API key callers only; OIDC access tokens are rejected with 403 so they cannot mint unscoped credentials.
       responses:
         "201": { description: API key created (plaintext returned once) }
+        "403": { description: Caller authenticated with an OIDC access token }
   /api-keys/{id}:
     delete:
       summary: Revoke an API key
@@ -1413,6 +1458,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401": { $ref: "#/components/responses/InvalidToken" }
+        "403": { $ref: "#/components/responses/InsufficientScope" }
         "404":
           description: Work not found
           content:
@@ -1488,6 +1535,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401": { $ref: "#/components/responses/InvalidToken" }
+        "403": { $ref: "#/components/responses/InsufficientScope" }
   /read-runs/{id}:
     patch:
       summary: Update a caller-owned read run

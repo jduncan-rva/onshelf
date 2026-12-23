@@ -62,6 +62,8 @@ OnShelf can sign users in through **one** external OAuth2/OIDC provider using th
 | `ONSHELF_SSO_ALLOW_PROVISIONING` | `0` | Set to `1` to create a new member account for a first-time SSO identity with no matching local account |
 | `ONSHELF_SSO_TRUST_ADMIN_ROLE` | `0` | Set to `1` to create newly provisioned accounts as `admin` when the provider reports membership in the configured admin group; otherwise provision as `member`. Existing linked accounts keep their role |
 | `ONSHELF_SSO_ADMIN_GROUP` | `admin` | Exact, case-sensitive group name in the UserInfo `groups` array that maps to admin membership (up to 255 bytes) |
+| `ONSHELF_SSO_RESOURCE_URI` | *(unset)* | **Discovery mode only:** canonical absolute `https` URL of this API (for example `https://onshelf.example.com/api/v1`, no query or fragment) that opts in to accepting OIDC access tokens whose `aud` contains it exactly (see [OIDC access tokens](#oidc-access-tokens)). Setting it in explicit mode or without full provider config fails startup |
+| `ONSHELF_SSO_INTROSPECTION` | `0` | Set to `1` to also require the provider's discovered RFC 7662 introspection endpoint to report every access token active (authenticated with the SSO client credentials; any provider error rejects the token). Requires `ONSHELF_SSO_RESOURCE_URI` |
 
 Set either the issuer URL **or** the explicit endpoints plus namespace, never both. In discovery mode the identity namespace is the issuer URL exactly as configured.
 
@@ -127,6 +129,12 @@ ONSHELF_SSO_ALLOW_EMAIL_LINKING=1
 ONSHELF_SSO_ALLOW_PROVISIONING=1
 ```
 
+#### OIDC access tokens
+
+With `ONSHELF_SSO_RESOURCE_URI` set, REST routes and the MCP endpoint also accept `Authorization: Bearer <access token>` issued by the configured OIDC provider, alongside `onshelf_...` API keys and (REST only) session cookies. Tokens must be RS256 RFC 9068 JWTs (`typ` `at+jwt`) signed by a key in the discovered JWKS (rotated keys are refetched), from the exact issuer, with `aud` containing the resource URI, valid `exp`/`iat`/`nbf` (one minute of skew), and non-empty `sub` and `jti`; key-location headers (`jku`, `x5u`, `jwk`, `x5c`) and `crit` are rejected. The token's issuer + `sub` must already be linked to an OnShelf account by a previous SSO sign-in—access tokens never provision or email-link accounts.
+
+The token's `scope` claim limits what it can do: `onshelf:read` allows `GET`/`HEAD` routes and the read-only MCP tools; `onshelf:write` (which implies read) also allows every other method and the mutating MCP tools (`set_reading_status`, `mark_copy_owned`, `leave_tbr`, `log_read_run`, `add_to_up_next`, `remove_from_up_next`, `reorder_up_next`). Scopes never change the account's role, so admin-only routes still require an admin account. Access tokens cannot create API keys or change passwords. Rejected tokens (invalid, expired, wrong audience, inactive, or unlinked) get `401` with `WWW-Authenticate: Bearer error="invalid_token"`; a missing scope gets `403` with `error="insufficient_scope", scope="onshelf:write"` (or `onshelf:read`). Responses never echo the token or provider details. API keys and session cookies are not scope-limited.
+
 ### Production Host-Local Environment (Podman Quadlet)
 
 Because `deploy/deploy.sh` replaces `/etc/containers/systemd/onshelf.container` with the tracked `deploy/onshelf.container` on every production deploy, host-local secrets and operator overrides live outside the repository and Quadlet unit at `/etc/onshelf/onshelf.env`.
@@ -161,7 +169,7 @@ OnShelf exposes a [Model Context Protocol](https://modelcontextprotocol.io) serv
 POST http://<host>:8085/api/v1/mcp      # Streamable HTTP, stateless, JSON responses
 ```
 
-**Authentication is a Bearer API key only.** Create a key under **Settings → API Keys** (or `POST /api/v1/api-keys` while signed in) and send it on every request as `Authorization: Bearer onshelf_...`. Session cookies are never accepted on this endpoint and there is no OAuth flow; requests without a valid key (including revoked keys) get `401` with a `WWW-Authenticate: Bearer` challenge. Every tool acts as the key's owner. Revoking the key in Settings cuts off access immediately.
+**Authentication is a Bearer credential.** Create a key under **Settings → API Keys** (or `POST /api/v1/api-keys` while signed in) and send it on every request as `Authorization: Bearer onshelf_...`, or, when `ONSHELF_SSO_RESOURCE_URI` is configured, send an OIDC access token from your provider (see [OIDC access tokens](#oidc-access-tokens)); OnShelf runs no OAuth authorization server itself. Session cookies are never accepted on this endpoint; requests without a valid key (including revoked keys) get `401` with a `WWW-Authenticate: Bearer` challenge, and rejected access tokens get `401` `error="invalid_token"`. Access tokens need `onshelf:read` for read tools and `onshelf:write` for mutating tools, otherwise the HTTP request gets `403` `error="insufficient_scope"`. Every tool acts as the credential's owner. Revoking the key in Settings cuts off access immediately.
 
 Settings also shows the endpoint URL and a copyable connection snippet next to your API keys.
 

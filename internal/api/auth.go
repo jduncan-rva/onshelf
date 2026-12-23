@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 
@@ -198,4 +200,84 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, u)
+}
+
+// apiKeyPrefix marks OnShelf API keys; other Bearer tokens are OIDC access
+// tokens when the SSO provider accepts them.
+const apiKeyPrefix = "onshelf_"
+
+type accessTokenGrantKey struct{}
+
+// accessTokenGrant returns the OIDC access-token grant that authenticated r,
+// or nil for API key and session callers (which are never scope-limited).
+func accessTokenGrant(ctx context.Context) *auth.AccessTokenGrant {
+	g, _ := ctx.Value(accessTokenGrantKey{}).(*auth.AccessTokenGrant)
+	return g
+}
+
+// withCaller stores the authenticated user and, for OIDC callers, the grant.
+func withCaller(r *http.Request, u *auth.User, grant *auth.AccessTokenGrant) *http.Request {
+	ctx := auth.WithUser(r.Context(), u)
+	if grant != nil {
+		ctx = context.WithValue(ctx, accessTokenGrantKey{}, grant)
+	}
+	return r.WithContext(ctx)
+}
+
+// authenticateBearer resolves a Bearer token: onshelf_ API keys always, and
+// any other token as an OIDC access token when the SSO provider accepts them.
+func (s *Server) authenticateBearer(ctx context.Context, token string) (*auth.User, *auth.AccessTokenGrant, error) {
+	if strings.HasPrefix(token, apiKeyPrefix) || !s.cfg.SSO.AccessTokensEnabled() {
+		u, err := s.cfg.Auth.AuthenticateAPIKey(ctx, token)
+		return u, nil, err
+	}
+	g, err := s.cfg.Auth.AuthenticateAccessToken(ctx, s.cfg.SSO, token)
+	if err != nil {
+		return nil, nil, err
+	}
+	return g.User, &g, nil
+}
+
+// resolveRESTCaller authenticates a REST request by session cookie, API key or
+// OIDC access token.
+func (s *Server) resolveRESTCaller(r *http.Request) (*auth.User, *auth.AccessTokenGrant, error) {
+	if token, ok := bearerToken(r.Header.Values("Authorization")); ok && !strings.HasPrefix(token, apiKeyPrefix) && s.cfg.SSO.AccessTokensEnabled() {
+		return s.authenticateBearer(r.Context(), token)
+	}
+	u, err := s.cfg.Auth.ResolveRequestUser(r)
+	return u, nil, err
+}
+
+// writeInvalidToken answers a rejected OIDC access token with an RFC 6750
+// challenge; the reason is logged, never returned (it holds no raw token).
+func writeInvalidToken(w http.ResponseWriter, err error) {
+	log.Printf("api: rejected OIDC access token: %v", err)
+	w.Header().Set("WWW-Authenticate", `Bearer realm="onshelf", error="invalid_token"`)
+	writeErr(w, http.StatusUnauthorized, "invalid_token")
+}
+
+// writeInsufficientScope answers an OIDC caller lacking scope (RFC 6750).
+func writeInsufficientScope(w http.ResponseWriter, scope string) {
+	w.Header().Set("WWW-Authenticate", `Bearer realm="onshelf", error="insufficient_scope", scope="`+scope+`"`)
+	writeErr(w, http.StatusForbidden, "insufficient_scope: requires "+scope)
+}
+
+// requiredRESTScope is onshelf:read for safe methods, else onshelf:write.
+func requiredRESTScope(method string) string {
+	if method == http.MethodGet || method == http.MethodHead {
+		return auth.ScopeRead
+	}
+	return auth.ScopeWrite
+}
+
+// denyAccessTokens blocks OIDC callers from minting credentials (API keys,
+// passwords) that would escape their scope and lifetime limits.
+func denyAccessTokens(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if accessTokenGrant(r.Context()) != nil {
+			writeErr(w, http.StatusForbidden, "OIDC access tokens cannot create API keys or change passwords")
+			return
+		}
+		next(w, r)
+	}
 }
