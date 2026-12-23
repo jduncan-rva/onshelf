@@ -4,6 +4,7 @@
   import BookCover from './BookCover.svelte';
   import AudiobookIndicator from './AudiobookIndicator.svelte';
   import UpNextQueue from './UpNextQueue.svelte';
+  import UpNextToggle from './UpNextToggle.svelte';
   import CatalogSearchField from './CatalogSearchField.svelte';
   import CatalogMatches from './CatalogMatches.svelte';
   import ShelfStructuredFilters from './ShelfStructuredFilters.svelte';
@@ -47,7 +48,7 @@
   } from '../lib/shelf.mjs';
   import { degradedSearchNotice } from '../lib/embeddings.mjs';
   import { createLatestRequest, runLatest } from '../lib/stats.mjs';
-  import { canReorderUpNext, formatUpNextBadge } from '../lib/upNext.mjs';
+  import { applyQueuePositions, canReorderUpNext, compactAfterRemoval, formatUpNextBadge } from '../lib/upNext.mjs';
   import type {
     AuthorListItem,
     GenreCount,
@@ -693,6 +694,16 @@
     });
   });
 
+  function handleUpNextChange(
+    change: { kind: 'added'; queue: WorkSummary[] } | { kind: 'removed'; workId: string; position: number }
+  ) {
+    works = (
+      change.kind === 'added'
+        ? applyQueuePositions(works, change.queue)
+        : compactAfterRemoval(works, change.workId, change.position)
+    ) as WorkSummary[];
+  }
+
   function statusStyle(status: string) {
     switch (status) {
       case 'tbr': return 'background-color: var(--brass-soft); color: var(--brass-ink);';
@@ -1334,7 +1345,7 @@
   {:else if queueMode && works.length === 0}
     <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong);">
       <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">Your Up Next queue is empty</p>
-      <p class="mt-1 text-sm" style="color: var(--ink-muted);">Browse TBR or All books and add a title to Up Next from its details.</p>
+      <p class="mt-1 text-sm" style="color: var(--ink-muted);">Browse TBR and use + Up Next on any title, or add one from its details.</p>
       <div class="mt-4 flex flex-wrap justify-center gap-2">
         <button type="button" onclick={() => updateFilters({ ownership: 'all', reading_state: 'tbr' }, 'push')} class="btn-secondary min-h-11">Browse TBR</button>
         <button type="button" onclick={() => updateFilters({ ownership: 'all', reading_state: 'all' }, 'push')} class="btn-secondary min-h-11">Browse all books</button>
@@ -1387,7 +1398,7 @@
                 {work.authors.map((a) => a.name).join(', ') || 'Unknown author'}
               </div>
               <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
-                {#if work.up_next_position}
+                {#if work.up_next_position && !isTbr}
                   <span class="font-mono-meta rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums" style="background-color: var(--brass-soft); color: var(--brass-ink);">
                     {formatUpNextBadge(work.up_next_position)}
                   </span>
@@ -1415,6 +1426,16 @@
               </div>
             </div>
           </button>
+          {#if isTbr}
+            <div class="mt-0.5 -ml-3.5">
+              <UpNextToggle
+                workId={work.id}
+                title={work.title}
+                position={work.up_next_position}
+                onChange={handleUpNextChange}
+              />
+            </div>
+          {/if}
           <AudiobookIndicator ownedFormats={work.owned_formats} />
         </article>
       {/each}
