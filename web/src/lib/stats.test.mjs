@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { yearOptions, yearComparisonRows, createLatestRequest, runLatest, lengthDistributionRows, labelCountRows, formatRatingRows, proportionalPct, maxCount, librarySnapshotItems, shelfAxesHref, shelfAxesRoute } from './stats.mjs';
+import { yearOptions, yearComparisonRows, createLatestRequest, runLatest, lengthDistributionRows, labelCountRows, formatRatingRows, proportionalPct, maxCount, librarySnapshotItems, shelfAxesHref, shelfAxesRoute, tbrRoute } from './stats.mjs';
 import { DEFAULT_SHELF_FILTERS, parseRoute } from './route.mjs';
 
 test('yearOptions merges discovered, selected and current years newest first', () => {
@@ -213,8 +213,8 @@ test('librarySnapshotItems returns distinct Owned, TBR, Wishlist and Owned & Unr
     items.map((item) => [item.key, item.label, item.value, item.href]),
     [
       ['owned', 'Owned', 42, '/shelf?ownership=owned'],
-      ['tbr', 'TBR', 15, '/shelf?reading_state=tbr'],
-      ['wishlist', 'Wishlist', 9, '/shelf?ownership=not_owned&reading_state=tbr'],
+      ['tbr', 'TBR', 15, '/tbr'],
+      ['wishlist', 'Wishlist', 9, '/tbr?ownership=not_owned'],
       ['owned_unread', 'Owned & Unread', 11, '/shelf?ownership=owned&reading_state=unread']
     ]
   );
@@ -239,13 +239,15 @@ test('librarySnapshotItems preserves clickable exact links for zero and invalid 
     items.map((item) => [item.key, item.value, item.href]),
     [
       ['owned', 0, '/shelf?ownership=owned'],
-      ['tbr', 0, '/shelf?reading_state=tbr'],
-      ['wishlist', 0, '/shelf?ownership=not_owned&reading_state=tbr'],
+      ['tbr', 0, '/tbr'],
+      ['wishlist', 0, '/tbr?ownership=not_owned'],
       ['owned_unread', 0, '/shelf?ownership=owned&reading_state=unread']
     ]
   );
   assert.equal(items[0].sub, '1 copy');
-  assert.equal(items[2].ariaLabel, 'View 0 wishlist books on Your Shelf');
+  assert.equal(items[2].ariaLabel, 'View 0 wishlist books on TBR');
+  assert.deepEqual(tbrRoute(), { view: 'tbr', filters: { ...DEFAULT_SHELF_FILTERS, reading_state: 'tbr' }, book: null });
+  assert.deepEqual(tbrRoute({ ownership: 'not_owned' }), { view: 'tbr', filters: { ...DEFAULT_SHELF_FILTERS, ownership: 'not_owned', reading_state: 'tbr' }, book: null });
 });
 
 test('shelfAxesRoute and shelfAxesHref round-trip exact axis combinations', () => {

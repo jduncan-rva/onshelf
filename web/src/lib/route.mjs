@@ -13,6 +13,13 @@ export const PRIMARY_NAV_ITEMS = Object.freeze([
     icon: 'M4 6a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6Zm6 0a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2V6Zm6.5 1.2 1.9-.5a2 2 0 0 1 2.4 1.4l2.1 8a2 2 0 0 1-1.4 2.4l-1.9.5a2 2 0 0 1-2.4-1.4l-2.1-8a2 2 0 0 1 1.4-2.4Z'
   },
   {
+    id: 'tbr',
+    label: 'TBR',
+    shortLabel: 'TBR',
+    path: '/tbr',
+    icon: 'M17.593 3.322c1.1.128 1.907 1.077 1.907 2.185V21L12 17.25 4.5 21V5.507c0-1.108.806-2.057 1.907-2.185a48.507 48.507 0 0 1 11.186 0Z'
+  },
+  {
     id: 'scan',
     label: 'Scan & Check',
     shortLabel: 'Scan',
@@ -54,7 +61,9 @@ export function catalogModeRoute(route, view) {
 export const SHELF_OWNERSHIP_FILTERS = Object.freeze(['all', 'owned', 'not_owned']);
 export const SHELF_READING_STATES = Object.freeze(['all', 'unread', 'tbr', 'up_next', 'reading', 'read', 'dnf']);
 export const SHELF_FORMAT_FILTERS = Object.freeze(['all', 'physical', 'audiobook']);
-export const SHELF_SORTS = Object.freeze(['updated', 'added', 'title', 'author', 'rating', 'finished']);
+export const SHELF_SORTS = Object.freeze(['updated', 'added', 'title', 'author', 'rating', 'finished', 'year']);
+export const TBR_SORTS = Object.freeze(['added', 'title', 'author', 'updated', 'year']);
+export const TBR_DEFAULT_SORT = 'added';
 export const SHELF_LENGTH_BUCKETS = Object.freeze(['short', 'medium', 'long']);
 export const SHELF_RATED_FILTERS = Object.freeze(['true', 'false']);
 export const SHELF_IMPRESSION_FILTER_KEYS = Object.freeze(['mood', 'pace', 'worked', 'dragged', 'dnf_reason', 'keep']);
@@ -64,6 +73,7 @@ const SHELF_OWNERSHIP_SET = new Set(SHELF_OWNERSHIP_FILTERS);
 const SHELF_READING_STATE_SET = new Set(SHELF_READING_STATES);
 const SHELF_FORMAT_FILTER_SET = new Set(SHELF_FORMAT_FILTERS);
 const SHELF_SORT_SET = new Set(SHELF_SORTS);
+const TBR_SORT_SET = new Set(TBR_SORTS);
 const SHELF_LENGTH_SET = new Set(SHELF_LENGTH_BUCKETS);
 const SHELF_RATED_SET = new Set(SHELF_RATED_FILTERS);
 const SHELF_IMPRESSION_SETS = Object.freeze({
@@ -255,6 +265,70 @@ export function normalizeShelfFilters(raw) {
   };
 }
 
+/**
+ * Resolve the effective API sort for the TBR view.
+ * When browsing without a search query, defaults to 'added'.
+ * When searching without an explicit sort, returns '' so backend FTS relevance takes over.
+ */
+export function effectiveTbrSort(sort = '', q = '') {
+  const s = cleanString(sort).toLowerCase();
+  if (TBR_SORT_SET.has(s)) return s;
+  return cleanString(q) ? '' : TBR_DEFAULT_SORT;
+}
+
+/**
+ * Normalize filters for the dedicated `/tbr` view.
+ * Forces `reading_state = 'tbr'`, restricts to TBR-allowed params/sorts,
+ * and omits `sort='added'` when no search query is active (since it is the default).
+ */
+export function normalizeTbrFilters(raw) {
+  const base = normalizeShelfFilters({
+    q: raw?.q,
+    ownership: raw?.ownership,
+    reading_state: 'tbr',
+    format: raw?.format,
+    sort: raw?.sort,
+    genre: raw?.genre,
+    tag: raw?.tag
+  });
+  const rawSort = cleanString(raw?.sort).toLowerCase();
+  let sort = TBR_SORT_SET.has(rawSort) ? rawSort : '';
+  if (sort === TBR_DEFAULT_SORT && !base.q) {
+    sort = '';
+  }
+  return {
+    ...defaultShelfFilters(),
+    q: base.q,
+    ownership: base.ownership,
+    reading_state: 'tbr',
+    format: base.format,
+    sort,
+    genre: base.genre,
+    tag: base.tag
+  };
+}
+
+function tbrFiltersFromParams(params) {
+  return normalizeTbrFilters({
+    q: params.get('q') ?? '',
+    ownership: params.get('ownership') ?? '',
+    format: params.get('format') ?? '',
+    sort: params.get('sort') ?? '',
+    genre: params.getAll('genre'),
+    tag: params.getAll('tag')
+  });
+}
+
+function appendTbrFilterParams(params, rawFilters) {
+  const f = normalizeTbrFilters(rawFilters);
+  if (f.q) params.set('q', f.q);
+  if (f.ownership !== DEFAULT_SHELF_FILTERS.ownership) params.set('ownership', f.ownership);
+  if (f.format !== DEFAULT_SHELF_FILTERS.format) params.set('format', f.format);
+  if (f.sort) params.set('sort', f.sort);
+  for (const g of f.genre) params.append('genre', g);
+  for (const t of f.tag) params.append('tag', t);
+}
+
 function shelfFiltersFromParams(params) {
   const impressions = {};
   for (const key of SHELF_IMPRESSION_FILTER_KEYS) {
@@ -324,6 +398,9 @@ export function parseRoute(location) {
     case '/shelf':
       view = 'shelf';
       break;
+    case '/tbr':
+      view = 'tbr';
+      break;
     case '/scan':
       view = 'scan';
       break;
@@ -359,9 +436,11 @@ export function parseRoute(location) {
   const filters =
     view === 'shelf'
       ? shelfFiltersFromParams(params)
-      : isCatalogView(view)
-        ? { ...defaultShelfFilters(), q: cleanString(params.get('q')) }
-        : defaultShelfFilters();
+      : view === 'tbr'
+        ? tbrFiltersFromParams(params)
+        : isCatalogView(view)
+          ? { ...defaultShelfFilters(), q: cleanString(params.get('q')) }
+          : defaultShelfFilters();
 
   if (view === 'settings') {
     return { view, settingsSection, filters, book };
@@ -388,6 +467,10 @@ export function formatRoute(route) {
     case 'shelf':
       pathname = '/shelf';
       isShelf = true;
+      break;
+    case 'tbr':
+      pathname = '/tbr';
+      isShelf = false;
       break;
     case 'scan':
       pathname = '/scan';
@@ -420,6 +503,8 @@ export function formatRoute(route) {
   const params = new URLSearchParams();
   if (isShelf && route?.filters) {
     appendShelfFilterParams(params, route.filters);
+  } else if (view === 'tbr' && route?.filters) {
+    appendTbrFilterParams(params, route.filters);
   } else if (isCatalogView(view)) {
     const q = cleanString(route?.filters?.q);
     if (q) params.set('q', q);
@@ -446,6 +531,8 @@ export function viewLabel(route) {
     case 'series':
     case 'authors':
       return 'Catalog';
+    case 'tbr':
+      return 'TBR';
     case 'scan':
       return 'Scan & Check';
     case 'stats':

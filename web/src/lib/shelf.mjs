@@ -8,6 +8,8 @@ import { label as impressionValueLabel } from './impression.mjs';
 import {
   DEFAULT_SHELF_FILTERS,
   SHELF_IMPRESSION_FILTER_KEYS,
+  TBR_DEFAULT_SORT,
+  TBR_SORTS,
   isWishlistFilters,
   normalizeFilterList,
   normalizeGenreKey,
@@ -223,6 +225,64 @@ export function applyShelfFilterPatch(current, patch = {}) {
   return normalizeShelfFilters(next);
 }
 
+const FACET_ENDPOINTS = Object.freeze({
+  genres: '/api/v1/genres',
+  tags: '/api/v1/tags'
+});
+
+/**
+ * Build a /api/v1/genres or /api/v1/tags URL with optional reading_state and ownership scoping.
+ * Uses the same parameter names and values as /api/v1/works and omits 'all'.
+ */
+export function buildFacetUrl(facet, { reading_state = 'all', ownership = 'all' } = {}) {
+  const path = FACET_ENDPOINTS[facet];
+  if (!path) {
+    throw new Error(`Unknown facet endpoint: ${facet}`);
+  }
+  const f = normalizeShelfFilters({ reading_state, ownership });
+  const p = new URLSearchParams();
+  if (f.reading_state !== 'all') p.set('reading_state', f.reading_state);
+  if (f.ownership !== 'all') p.set('ownership', f.ownership);
+  const qs = p.toString();
+  return qs ? `${path}?${qs}` : path;
+}
+
+/**
+ * Select honest empty-state copy for the TBR view based on active filters.
+ * Distinguishes empty TBR, empty Wishlist (ownership=not_owned), and filtered no-matches.
+ */
+export function tbrEmptyState(filters = {}) {
+  const f = normalizeShelfFilters({ ...filters, reading_state: 'tbr' });
+  const hasSecondaryFilters = Boolean(
+    f.q ||
+    f.format !== 'all' ||
+    f.genre.length > 0 ||
+    f.tag.length > 0
+  );
+  if (!hasSecondaryFilters && f.ownership === 'all') {
+    return {
+      kind: 'empty_tbr',
+      title: 'Your TBR is empty',
+      description: 'Mark a book as TBR from Catalog or Scan & Check to build your reading list.',
+      ctaLabel: '+ Add a book'
+    };
+  }
+  if (!hasSecondaryFilters && f.ownership === 'not_owned') {
+    return {
+      kind: 'empty_wishlist',
+      title: 'No wishlist books',
+      description: 'Books you mark TBR without owning a copy appear here.',
+      ctaLabel: ''
+    };
+  }
+  return {
+    kind: 'no_matches',
+    title: 'No TBR books match these filters',
+    description: 'Try adjusting or clearing your search, ownership, format, genre, or tag filters.',
+    ctaLabel: 'Clear filters'
+  };
+}
+
 /**
  * Build the /api/v1/works URL for a Shelf view request with explicit limit and offset.
  * Filtered Up Next views always request sort=up_next.
@@ -419,10 +479,10 @@ export async function fetchWorksUpTo(
   };
 }
 
-/** Format the honest subtitle count for the current Shelf state. */
-export function formatShelfCount(loadedCount, total, { queueMode = false, loading = false, error = '' } = {}) {
+/** Format the honest subtitle count for the current Shelf or TBR state. */
+export function formatShelfCount(loadedCount, total, { queueMode = false, loading = false, error = '', variant = 'shelf' } = {}) {
   if (loading) return 'Loading books…';
-  if (error) return 'Could not load shelf count';
+  if (error) return variant === 'tbr' ? 'Could not load TBR count' : 'Could not load shelf count';
   const count = Math.max(0, Number(total) || 0);
   const noun = count === 1 ? 'book' : 'books';
   if (queueMode) {
@@ -430,9 +490,9 @@ export function formatShelfCount(loadedCount, total, { queueMode = false, loadin
   }
   const loaded = Math.max(0, Number(loadedCount) || 0);
   if (loaded < count) {
-    return `Showing ${loaded} of ${count} ${noun}`;
+    return variant === 'tbr' ? `Showing ${loaded} of ${count}` : `Showing ${loaded} of ${count} ${noun}`;
   }
-  return `${count} ${noun}`;
+  return variant === 'tbr' ? `${count} ${noun} on your TBR` : `${count} ${noun}`;
 }
 
 /** Resolve an active author ID against the caller-scoped /api/v1/authors list. */
@@ -1011,8 +1071,17 @@ const SORT_LABELS = {
   author: 'Author (A–Z)',
   rating: 'Highest rated',
   finished: 'Recently finished',
+  year: 'Published year',
   up_next: 'Queue order'
 };
+
+export const TBR_SORT_LABELS = Object.freeze(
+  Object.fromEntries(TBR_SORTS.map((key) => [key, SORT_LABELS[key]]))
+);
+
+export const TBR_SORT_OPTIONS = Object.freeze(
+  TBR_SORTS.map((value) => Object.freeze({ value, label: SORT_LABELS[value] }))
+);
 
 function makeChip(key, label, value, clearPatch, { ariaLabel, mode = 'push', serif = false, unavailable = false } = {}) {
   return {
@@ -1262,8 +1331,9 @@ export function buildShelfFilterState({
 }
 
 /** Label for the automatic (omitted-param) sort option depending on whether a text search is active. */
-export function defaultSortLabel(query = '') {
-  return String(query ?? '').trim() ? 'Relevance (default)' : 'Recently updated (default)';
+export function defaultSortLabel(query = '', { variant = 'shelf' } = {}) {
+  if (String(query ?? '').trim()) return 'Relevance (default)';
+  return variant === 'tbr' ? `${SORT_LABELS[TBR_DEFAULT_SORT]} (default)` : 'Recently updated (default)';
 }
 
 /** Concise human-readable description of a committed shelf filter snapshot. */

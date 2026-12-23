@@ -8,14 +8,18 @@ import {
   SHELF_OWNERSHIP_FILTERS,
   SHELF_READING_STATES,
   SHELF_SORTS,
+  TBR_DEFAULT_SORT,
+  TBR_SORTS,
   catalogModeRoute,
   defaultRoute,
+  effectiveTbrSort,
   formatRoute,
   isCatalogView,
   isEditableTarget,
   isWishlistFilters,
   navItemIdForView,
   normalizeShelfFilters,
+  normalizeTbrFilters,
   parseRoute,
   sameRoute,
   viewLabel,
@@ -27,11 +31,12 @@ function fromHref(href, options) {
   return parseRoute({ pathname: url.pathname, search: url.search }, options);
 }
 
-test('PRIMARY_NAV_ITEMS defines exactly the three primary views with Catalog pointing to /shelf', () => {
+test('PRIMARY_NAV_ITEMS defines four primary views with TBR between Catalog and Scan', () => {
   assert.deepEqual(
     PRIMARY_NAV_ITEMS.map((item) => ({ id: item.id, label: item.label, path: item.path })),
     [
       { id: 'catalog', label: 'Catalog', path: '/shelf' },
+      { id: 'tbr', label: 'TBR', path: '/tbr' },
       { id: 'scan', label: 'Scan & Check', path: '/scan' },
       { id: 'stats', label: 'Stats', path: '/stats' }
     ]
@@ -48,6 +53,7 @@ test('CATALOG_MODES, isCatalogView, navItemIdForView, and catalogModeRoute manag
   assert.equal(isCatalogView('shelf'), true);
   assert.equal(isCatalogView('series'), true);
   assert.equal(isCatalogView('authors'), true);
+  assert.equal(isCatalogView('tbr'), false);
   assert.equal(isCatalogView('scan'), false);
   assert.equal(isCatalogView('stats'), false);
   assert.equal(isCatalogView('settings'), false);
@@ -56,6 +62,7 @@ test('CATALOG_MODES, isCatalogView, navItemIdForView, and catalogModeRoute manag
   assert.equal(navItemIdForView('shelf'), 'catalog');
   assert.equal(navItemIdForView('series'), 'catalog');
   assert.equal(navItemIdForView('authors'), 'catalog');
+  assert.equal(navItemIdForView('tbr'), 'tbr');
   assert.equal(navItemIdForView('scan'), 'scan');
   assert.equal(navItemIdForView('stats'), 'stats');
   assert.equal(navItemIdForView('settings'), 'settings');
@@ -481,6 +488,7 @@ test('sameRoute compares canonical routes regardless of raw representation', () 
 test('viewLabel and viewTitle produce consistent titles for every view and settings section', () => {
   const cases = [
     [{ view: 'shelf' }, 'Catalog', 'Catalog · OnShelf'],
+    [{ view: 'tbr' }, 'TBR', 'TBR · OnShelf'],
     [{ view: 'scan' }, 'Scan & Check', 'Scan & Check · OnShelf'],
     [{ view: 'series' }, 'Catalog', 'Catalog · OnShelf'],
     [{ view: 'authors' }, 'Catalog', 'Catalog · OnShelf'],
@@ -623,4 +631,96 @@ test('structured filters round-trip repeated genre/tag, text, length, and rating
   });
   assert.deepEqual(stats.filters, DEFAULT_SHELF_FILTERS);
   assert.equal(formatRoute(stats), '/stats');
+});
+
+test('/tbr parses, formats, omits defaults, enforces TBR-only params, and preserves /shelf?reading_state=tbr', () => {
+  // Bare /tbr and trailing slash implicitly set reading_state=tbr without serializing it.
+  const bare = parseRoute({ pathname: '/tbr', search: '' });
+  assert.deepEqual(bare, {
+    view: 'tbr',
+    filters: { ...DEFAULT_SHELF_FILTERS, reading_state: 'tbr' },
+    book: null
+  });
+  assert.equal(formatRoute(bare), '/tbr');
+  assert.equal(parseRoute({ pathname: '/tbr/', search: '' }).view, 'tbr');
+
+  // Full allowed query params round-trip cleanly; reading_state is never serialized.
+  const fullHref = '/tbr?q=Dune&ownership=owned&format=audiobook&sort=year&genre=Sci-Fi&genre=Classic&tag=cozy&tag=summer&book=wrk_42';
+  const full = fromHref(fullHref);
+  assert.deepEqual(full, {
+    view: 'tbr',
+    filters: {
+      ...DEFAULT_SHELF_FILTERS,
+      q: 'Dune',
+      ownership: 'owned',
+      reading_state: 'tbr',
+      format: 'audiobook',
+      sort: 'year',
+      genre: ['Sci-Fi', 'Classic'],
+      tag: ['cozy', 'summer']
+    },
+    book: 'wrk_42'
+  });
+  assert.equal(formatRoute(full), fullHref);
+  assert.deepEqual(fromHref(formatRoute(full)), full);
+
+  // Wishlist on /tbr is /tbr?ownership=not_owned, and stranded format is dropped.
+  const wishlist = parseRoute({ pathname: '/tbr', search: '?ownership=not_owned&format=physical' });
+  assert.equal(wishlist.filters.reading_state, 'tbr');
+  assert.equal(wishlist.filters.ownership, 'not_owned');
+  assert.equal(wishlist.filters.format, 'all');
+  assert.equal(isWishlistFilters(wishlist.filters), true);
+  assert.equal(formatRoute(wishlist), '/tbr?ownership=not_owned');
+
+  // Format alone promotes ownership to owned, matching Shelf.
+  assert.equal(formatRoute(parseRoute({ pathname: '/tbr', search: '?format=physical' })), '/tbr?ownership=owned&format=physical');
+
+  // Non-TBR params (reading_state, ratings, length, impressions, author, series, title, author_name) are ignored.
+  const stripped = parseRoute({
+    pathname: '/tbr',
+    search: '?reading_state=read&filter=owned&title=X&author_name=Y&author=a1&series=s1&length=short&min_pages=100&min_rating=4&rated=true&mood=dark&sort=rating'
+  });
+  assert.deepEqual(stripped, bare);
+  assert.equal(formatRoute(stripped), '/tbr');
+  assert.equal(formatRoute({ view: 'tbr', filters: { ...DEFAULT_SHELF_FILTERS, reading_state: 'read', sort: 'finished' }, book: null }), '/tbr');
+
+  // TBR sort options, defaulting to 'added' (omitted when !q), and relevance taking over when q is set.
+  assert.equal(TBR_DEFAULT_SORT, 'added');
+  assert.deepEqual(TBR_SORTS, ['added', 'title', 'author', 'updated', 'year']);
+  for (const s of TBR_SORTS) {
+    const r = parseRoute({ pathname: '/tbr', search: `?sort=${s}` });
+    assert.equal(r.filters.sort, s === 'added' ? '' : s);
+    assert.equal(formatRoute(r), s === 'added' ? '/tbr' : `/tbr?sort=${s}`);
+  }
+  assert.equal(sameRoute(parseRoute({ pathname: '/tbr', search: '' }), parseRoute({ pathname: '/tbr', search: '?sort=added' })), true);
+
+  // With q set, omitted sort yields relevance; explicit sort=added is preserved so it overrides relevance.
+  const searchDefault = parseRoute({ pathname: '/tbr', search: '?q=Dune' });
+  assert.equal(searchDefault.filters.sort, '');
+  assert.equal(formatRoute(searchDefault), '/tbr?q=Dune');
+  const searchExplicitAdded = parseRoute({ pathname: '/tbr', search: '?q=Dune&sort=added' });
+  assert.equal(searchExplicitAdded.filters.sort, 'added');
+  assert.equal(formatRoute(searchExplicitAdded), '/tbr?q=Dune&sort=added');
+  assert.equal(sameRoute(searchDefault, searchExplicitAdded), false);
+  // Clearing q drops default sort=added back to omitted.
+  assert.deepEqual(normalizeTbrFilters({ q: '', sort: 'added' }), { ...DEFAULT_SHELF_FILTERS, reading_state: 'tbr', sort: '' });
+  // Case-insensitive sort normalization.
+  assert.equal(parseRoute({ pathname: '/tbr', search: '?sort=YEAR' }).filters.sort, 'year');
+
+  assert.equal(effectiveTbrSort('', ''), 'added');
+  assert.equal(effectiveTbrSort('added', ''), 'added');
+  assert.equal(effectiveTbrSort('year', ''), 'year');
+  assert.equal(effectiveTbrSort('rating', ''), 'added');
+  assert.equal(effectiveTbrSort('', 'Dune'), '');
+  assert.equal(effectiveTbrSort('added', 'Dune'), 'added');
+  assert.equal(effectiveTbrSort('title', 'Dune'), 'title');
+  assert.equal(effectiveTbrSort('finished', 'Dune'), '');
+
+  // Back-compat: /shelf?reading_state=tbr keeps working unchanged.
+  const legacyShelfTbr = parseRoute({ pathname: '/shelf', search: '?reading_state=tbr' });
+  assert.equal(legacyShelfTbr.view, 'shelf');
+  assert.equal(legacyShelfTbr.filters.reading_state, 'tbr');
+  assert.equal(formatRoute(legacyShelfTbr), '/shelf?reading_state=tbr');
+  assert.ok(SHELF_SORTS.includes('year'));
+  assert.equal(formatRoute(parseRoute({ pathname: '/shelf', search: '?sort=year' })), '/shelf?sort=year');
 });

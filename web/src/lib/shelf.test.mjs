@@ -4,8 +4,11 @@ import {
   MAX_SHELF_PAGE_SIZE,
   SEARCH_DEBOUNCE_MS,
   SHELF_PAGE_SIZE,
+  TBR_SORT_LABELS,
+  TBR_SORT_OPTIONS,
   addFilterListValue,
   applyShelfFilterPatch,
+  buildFacetUrl,
   buildImpressionSelectorState,
   buildImpressionSelectorsState,
   buildMultiGenreSelectorState,
@@ -38,6 +41,7 @@ import {
   shelfReadingStateLabel,
   shelfRefreshTarget,
   snapshotShelfFilters,
+  tbrEmptyState,
   validateStructuredFilters
 } from './shelf.mjs';
 import { createLatestRequest, runLatest } from './stats.mjs';
@@ -65,10 +69,12 @@ test('buildWorksUrl sets explicit limit and offset and omits empty defaults incl
   );
 });
 
-test('defaultSortLabel distinguishes search relevance from browsing recency', () => {
+test('defaultSortLabel distinguishes search relevance from browsing recency and TBR default', () => {
   assert.equal(defaultSortLabel(''), 'Recently updated (default)');
   assert.equal(defaultSortLabel('   '), 'Recently updated (default)');
   assert.equal(defaultSortLabel('Dune'), 'Relevance (default)');
+  assert.equal(defaultSortLabel('', { variant: 'tbr' }), 'Date added (default)');
+  assert.equal(defaultSortLabel('Dune', { variant: 'tbr' }), 'Relevance (default)');
 });
 
 test('buildWorksUrl encodes two-axis filters, format scoping, tag, author_id, genre and offsets beyond 200', () => {
@@ -229,6 +235,12 @@ test('formatShelfCount avoids stale totals while loading or errored', () => {
   assert.equal(formatShelfCount(205, 205), '205 books');
   assert.equal(formatShelfCount(1, 1), '1 book');
   assert.equal(formatShelfCount(3, 3, { queueMode: true }), '3 books in Up Next');
+  assert.equal(formatShelfCount(60, 205, { variant: 'tbr', loading: true }), 'Loading books…');
+  assert.equal(formatShelfCount(60, 205, { variant: 'tbr', error: 'boom' }), 'Could not load TBR count');
+  assert.equal(formatShelfCount(60, 205, { variant: 'tbr' }), 'Showing 60 of 205');
+  assert.equal(formatShelfCount(205, 205, { variant: 'tbr' }), '205 books on your TBR');
+  assert.equal(formatShelfCount(1, 1, { variant: 'tbr' }), '1 book on your TBR');
+  assert.equal(formatShelfCount(0, 0, { variant: 'tbr' }), '0 books on your TBR');
 });
 
 test('resolveAuthorName finds author names from caller-scoped list', () => {
@@ -1476,4 +1488,58 @@ test('structured filters build API queries, chips, counts, clear patches, and ha
     }),
     'All books · Title: “Earthsea” · Author: Le Guin · Genre: Fantasy, YA · Tag: cozy, classic · Length: Short · Min pages: 150 · Rating: Rated · Min rating: 4.5'
   );
+});
+
+test('buildFacetUrl scopes /genres and /tags with /works params and omits all', () => {
+  assert.equal(buildFacetUrl('genres'), '/api/v1/genres');
+  assert.equal(buildFacetUrl('tags'), '/api/v1/tags');
+  assert.equal(buildFacetUrl('genres', { reading_state: 'all', ownership: 'all' }), '/api/v1/genres');
+  assert.equal(buildFacetUrl('tags', { reading_state: 'all', ownership: 'all' }), '/api/v1/tags');
+  assert.equal(buildFacetUrl('genres', { reading_state: 'tbr' }), '/api/v1/genres?reading_state=tbr');
+  assert.equal(buildFacetUrl('tags', { reading_state: 'tbr', ownership: 'not_owned' }), '/api/v1/tags?reading_state=tbr&ownership=not_owned');
+  assert.equal(buildFacetUrl('genres', { ownership: 'OWNED' }), '/api/v1/genres?ownership=owned');
+  assert.equal(buildFacetUrl('tags', { reading_state: 'bogus', ownership: 'bogus' }), '/api/v1/tags');
+  assert.throws(() => buildFacetUrl('authors'), /Unknown facet endpoint/);
+});
+
+test('TBR sort options/labels and year sort label match backend contract', () => {
+  assert.deepEqual(
+    TBR_SORT_OPTIONS.map((o) => [o.value, o.label]),
+    [
+      ['added', 'Date added'],
+      ['title', 'Title (A–Z)'],
+      ['author', 'Author (A–Z)'],
+      ['updated', 'Recently updated'],
+      ['year', 'Published year']
+    ]
+  );
+  assert.equal(TBR_SORT_LABELS.year, 'Published year');
+  assert.equal(buildWorksUrl({ reading_state: 'tbr', sort: 'year' }), `/api/v1/works?reading_state=tbr&sort=year&limit=${SHELF_PAGE_SIZE}&offset=0`);
+  assert.equal(describeShelfFilters({ reading_state: 'tbr', sort: 'year' }), 'TBR · Sort: Published year');
+  const yearChip = buildShelfFilterState({ sort: 'year' });
+  assert.equal(yearChip.chips[0].value, 'Published year');
+});
+
+test('tbrEmptyState distinguishes empty TBR, empty Wishlist, and filtered no-matches', () => {
+  const emptyTbr = tbrEmptyState();
+  assert.equal(emptyTbr.kind, 'empty_tbr');
+  assert.equal(emptyTbr.title, 'Your TBR is empty');
+  assert.equal(emptyTbr.ctaLabel, '+ Add a book');
+  assert.equal(tbrEmptyState({ ownership: 'all', sort: 'title' }).kind, 'empty_tbr');
+
+  const emptyWishlist = tbrEmptyState({ ownership: 'not_owned' });
+  assert.equal(emptyWishlist.kind, 'empty_wishlist');
+  assert.equal(emptyWishlist.title, 'No wishlist books');
+  assert.equal(emptyWishlist.ctaLabel, '');
+  assert.equal(tbrEmptyState({ ownership: 'not_owned', format: 'physical' }).kind, 'empty_wishlist');
+
+  const noMatches = tbrEmptyState({ q: 'Dune' });
+  assert.equal(noMatches.kind, 'no_matches');
+  assert.equal(noMatches.title, 'No TBR books match these filters');
+  assert.equal(noMatches.ctaLabel, 'Clear filters');
+  assert.equal(tbrEmptyState({ ownership: 'owned' }).kind, 'no_matches');
+  assert.equal(tbrEmptyState({ ownership: 'not_owned', q: 'Dune' }).kind, 'no_matches');
+  assert.equal(tbrEmptyState({ ownership: 'not_owned', genre: ['Fantasy'] }).kind, 'no_matches');
+  assert.equal(tbrEmptyState({ ownership: 'not_owned', tag: ['summer'] }).kind, 'no_matches');
+  assert.equal(tbrEmptyState({ format: 'audiobook' }).kind, 'no_matches');
 });

@@ -15,6 +15,15 @@ export function shelfAxesRoute({ ownership = 'all', reading_state = 'all' } = {}
   };
 }
 
+/** Route object for opening TBR filtered by ownership. */
+export function tbrRoute({ ownership = 'all' } = {}) {
+  return {
+    view: 'tbr',
+    filters: { ...defaultShelfFilters(), ownership, reading_state: 'tbr' },
+    book: null
+  };
+}
+
 /** Canonical href for opening Your Shelf filtered to an Ownership × Reading State combination. */
 export function shelfAxesHref(axes) {
   return formatRoute(shelfAxesRoute(axes));
@@ -50,18 +59,18 @@ export function librarySnapshotItems(summary) {
       label: 'TBR',
       value: tbr,
       sub: 'on your reading list',
-      route: shelfAxesRoute({ ownership: 'all', reading_state: 'tbr' }),
-      href: shelfAxesHref({ ownership: 'all', reading_state: 'tbr' }),
-      ariaLabel: `View ${tbr} TBR ${tbr === 1 ? 'book' : 'books'} on Your Shelf`
+      route: tbrRoute(),
+      href: formatRoute(tbrRoute()),
+      ariaLabel: `View ${tbr} TBR ${tbr === 1 ? 'book' : 'books'} on TBR`
     },
     {
       key: 'wishlist',
       label: 'Wishlist',
       value: wishlist,
       sub: 'TBR, not owned',
-      route: shelfAxesRoute({ ownership: 'not_owned', reading_state: 'tbr' }),
-      href: shelfAxesHref({ ownership: 'not_owned', reading_state: 'tbr' }),
-      ariaLabel: `View ${wishlist} wishlist ${wishlist === 1 ? 'book' : 'books'} on Your Shelf`
+      route: tbrRoute({ ownership: 'not_owned' }),
+      href: formatRoute(tbrRoute({ ownership: 'not_owned' })),
+      ariaLabel: `View ${wishlist} wishlist ${wishlist === 1 ? 'book' : 'books'} on TBR`
     },
     {
       key: 'owned_unread',
