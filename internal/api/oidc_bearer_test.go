@@ -138,6 +138,10 @@ func newBearerFixture(t *testing.T) *bearerFixture {
 	if _, err := store.ResolveSSOIdentity(t.Context(), link, auth.SSOPolicy{AllowEmailLinking: true}); err != nil {
 		t.Fatalf("link sam: %v", err)
 	}
+	adminLink := auth.SSOIdentity{Provider: idp.srv.URL, Subject: "jamie-sub", Email: "jamie@example.test", DisplayName: "Jamie", Role: "admin"}
+	if _, err := store.ResolveSSOIdentity(t.Context(), adminLink, auth.SSOPolicy{AllowEmailLinking: true}); err != nil {
+		t.Fatalf("link jamie: %v", err)
+	}
 	f.workA = f.createWork(map[string]any{
 		"title": "The Left Hand of Darkness", "authors": []string{"Ursula K. Le Guin"},
 		"isbn": "9780441478125", "format": "paperback", "owned": true, "status": "tbr",
@@ -254,6 +258,55 @@ func TestOIDCBearerWriteScopeActsAsLinkedUser(t *testing.T) {
 	}
 	if tr := f.call(f.memberKey, "set_reading_status", map[string]any{"work_id": f.workB, "status": "read"}); tr.IsError {
 		t.Fatalf("api key set_reading_status: %+v", tr.Content)
+	}
+}
+
+func TestOIDCBearerAdminCannotMintAccountsOrPasswords(t *testing.T) {
+	t.Parallel()
+	f := newBearerFixture(t)
+	write := f.idp.mint(t, "jamie-sub", "onshelf:write", nil)
+
+	res, body := f.bearer("GET", "/api/v1/users", write, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("admin list users = %d: %s", res.StatusCode, body)
+	}
+	var list struct {
+		Users []auth.User `json:"users"`
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decode users: %v", err)
+	}
+	var samID string
+	for _, u := range list.Users {
+		if u.Email == "sam@example.test" {
+			samID = u.ID
+		}
+	}
+	if samID == "" {
+		t.Fatalf("sam missing from users: %s", body)
+	}
+
+	newUser := map[string]string{"email": "eve@example.test", "display_name": "Eve", "password": "password123"}
+	if res, body := f.bearer("POST", "/api/v1/users", write, newUser); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("token create user = %d: %s", res.StatusCode, body)
+	}
+	reset := map[string]string{"new_password": "hijacked123"}
+	if res, body := f.bearer("PUT", "/api/v1/users/"+samID+"/password", write, reset); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("token reset password = %d: %s", res.StatusCode, body)
+	}
+	if res, body := f.rest("POST", "/api/v1/auth/login", nil, map[string]string{"email": "eve@example.test", "password": "password123"}); res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("eve login = %d: %s", res.StatusCode, body)
+	}
+	if res, body := f.rest("POST", "/api/v1/auth/login", nil, map[string]string{"email": "sam@example.test", "password": "password123"}); res.StatusCode != http.StatusOK {
+		t.Fatalf("sam old password login = %d: %s", res.StatusCode, body)
+	}
+
+	// Session and API-key admins keep both routes.
+	if res, body := f.bearer("POST", "/api/v1/users", f.adminKey, newUser); res.StatusCode != http.StatusCreated {
+		t.Fatalf("api key create user = %d: %s", res.StatusCode, body)
+	}
+	if res, body := f.rest("PUT", "/api/v1/users/"+samID+"/password", f.adminCookie, map[string]string{"new_password": "password456"}); res.StatusCode != http.StatusOK {
+		t.Fatalf("session reset password = %d: %s", res.StatusCode, body)
 	}
 }
 
