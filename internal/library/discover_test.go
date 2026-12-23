@@ -1,0 +1,585 @@
+package library
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jduncan-rva/onshelf/internal/auth"
+	"github.com/jduncan-rva/onshelf/internal/db"
+)
+
+func newDiscoverTestEnv(t *testing.T) (*Store, *auth.Store, string, string, *time.Time) {
+	t.Helper()
+	conn, err := db.Open(filepath.Join(t.TempDir(), "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	authStore := auth.NewStore(conn)
+	ctx := context.Background()
+	alice, err := authStore.SetupAdmin(ctx, "alice@example.test", "Alice", "password123")
+	if err != nil {
+		t.Fatalf("setup alice: %v", err)
+	}
+	bob, err := authStore.CreateUser(ctx, "bob@example.test", "Bob", "password123", "member")
+	if err != nil {
+		t.Fatalf("create bob: %v", err)
+	}
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	store := NewStore(conn, t.TempDir())
+	store.now = func() time.Time { return now }
+	return store, authStore, alice.ID, bob.ID, &now
+}
+
+func ptrFloat(v float64) *float64 { return &v }
+func ptrStr(v string) *string     { return &v }
+
+func TestDiscoverTwoUserIsolation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, _, aliceID, bobID, _ := newDiscoverTestEnv(t)
+
+	// Alice owns and rated a book; Bob has no library activity.
+	aliceWork, err := store.CreateWork(ctx, aliceID, CreateWorkInput{
+		Title:              "Piranesi",
+		Authors:            []string{"Susanna Clarke"},
+		OpenLibraryWorkKey: "/works/OL20807447W",
+		Owned:              true,
+		Status:             "read",
+		Rating:             ptrFloat(5.0),
+	})
+	if err != nil {
+		t.Fatalf("create alice work: %v", err)
+	}
+	if aliceWork.ID == "" {
+		t.Fatal("expected alice work id")
+	}
+
+	aliceKept, err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
+		{
+			Title:              "The Starless Sea",
+			Authors:            []string{"Erin Morgenstern"},
+			OpenLibraryWorkKey: "/works/OL20000001W",
+			Reason:             "Matches your love of labyrinthine atmosphere.",
+		},
+		{
+			Title:              "Jonathan Strange & Mr Norrell",
+			Authors:            []string{"Susanna Clarke"},
+			OpenLibraryWorkKey: "/works/OL20000002W",
+			Reason:             "Same author as Piranesi.",
+		},
+	}, 1)
+	if err != nil {
+		t.Fatalf("replace alice candidates: %v", err)
+	}
+	if len(aliceKept) != 2 {
+		t.Fatalf("expected 2 alice candidates, got %d", len(aliceKept))
+	}
+
+	// Alice dismisses Jonathan Strange.
+	if err := store.DismissDiscoverCandidate(ctx, aliceID, aliceKept[1].ID); err != nil {
+		t.Fatalf("alice dismiss: %v", err)
+	}
+
+	// Bob starts pending with no candidates.
+	bobRail, err := store.GetDiscoverRail(ctx, bobID)
+	if err != nil {
+		t.Fatalf("get bob rail: %v", err)
+	}
+	if bobRail.Status != DiscoverStatusPending || bobRail.GeneratedAt != nil || len(bobRail.Candidates) != 0 {
+		t.Fatalf("unexpected initial bob rail: %+v", bobRail)
+	}
+
+	// Bob cannot dismiss or wishlist Alice's candidate.
+	if err := store.DismissDiscoverCandidate(ctx, bobID, aliceKept[0].ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bob dismiss alice candidate: got %v, want ErrNotFound", err)
+	}
+	if _, err := store.WishlistDiscoverCandidate(ctx, bobID, aliceKept[0].ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bob wishlist alice candidate: got %v, want ErrNotFound", err)
+	}
+
+	// Bob's rail does NOT exclude Alice's owned work or Alice's dismissed book.
+	bobKept, err := store.ReplaceDiscoverCandidates(ctx, bobID, []DiscoverCandidate{
+		{Title: "Piranesi", Authors: []string{"Susanna Clarke"}, OpenLibraryWorkKey: "/works/OL20807447W"},
+		{Title: "Jonathan Strange & Mr Norrell", Authors: []string{"Susanna Clarke"}, OpenLibraryWorkKey: "/works/OL20000002W"},
+	}, 0)
+	if err != nil {
+		t.Fatalf("replace bob candidates: %v", err)
+	}
+	if len(bobKept) != 2 {
+		t.Fatalf("expected Bob to keep both books (Alice isolation), got %d", len(bobKept))
+	}
+
+	// Bob's profile contains none of Alice's books.
+	bobProfile, err := store.GetDiscoverProfile(ctx, bobID)
+	if err != nil {
+		t.Fatalf("get bob profile: %v", err)
+	}
+	if bobProfile.HistoryCount != 0 || len(bobProfile.Books) != 0 {
+		t.Fatalf("expected empty bob profile, got %+v", bobProfile)
+	}
+
+	// Deleting a user cascades Discover state, candidates, and dismissals.
+	if _, err := store.db.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, aliceID); err != nil {
+		t.Fatalf("delete alice: %v", err)
+	}
+	var leftover int
+	if err := store.db.QueryRowContext(ctx, `
+		SELECT (SELECT COUNT(*) FROM discover_state WHERE user_id = ?) +
+		       (SELECT COUNT(*) FROM discover_candidates WHERE user_id = ?) +
+		       (SELECT COUNT(*) FROM discover_dismissals WHERE user_id = ?)
+	`, aliceID, aliceID, aliceID).Scan(&leftover); err != nil {
+		t.Fatalf("check cascade: %v", err)
+	}
+	if leftover != 0 {
+		t.Fatalf("expected 0 leftover discover rows for deleted user, got %d", leftover)
+	}
+	rows, err := store.db.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	if err != nil {
+		t.Fatalf("foreign_key_check: %v", err)
+	}
+	defer rows.Close()
+	if rows.Next() {
+		t.Fatal("expected zero foreign key violations")
+	}
+}
+
+func TestDiscoverOwnLibraryAndDismissalExclusion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, _, aliceID, bobID, _ := newDiscoverTestEnv(t)
+
+	// Owned copy (OL key match).
+	if _, err := store.CreateWork(ctx, aliceID, CreateWorkInput{
+		Title: "Dune", Authors: []string{"Frank Herbert"}, OpenLibraryWorkKey: "/works/OL1W", Owned: true, Status: "none",
+	}); err != nil {
+		t.Fatalf("create owned: %v", err)
+	}
+	// Non-none user_book without copy (ISBN-13 stored, candidate uses ISBN-10).
+	if _, err := store.CreateWork(ctx, aliceID, CreateWorkInput{
+		Title: "Neuromancer", Authors: []string{"William Gibson"}, ISBN: "9780441569595", Status: "tbr",
+	}); err != nil {
+		t.Fatalf("create tbr: %v", err)
+	}
+	// Read book matched only by normalized title/first author.
+	if _, err := store.CreateWork(ctx, aliceID, CreateWorkInput{
+		Title: "The Hobbit", Authors: []string{"J.R.R. Tolkien"}, Status: "read",
+	}); err != nil {
+		t.Fatalf("create read: %v", err)
+	}
+	// Up Next work (status=none, no copy, only queued in Up Next).
+	upNextWork, err := store.CreateWork(ctx, aliceID, CreateWorkInput{
+		Title: "Solaris", Authors: []string{"Stanislaw Lem"}, OpenLibraryWorkKey: "/works/OL4W", Status: "none",
+	})
+	if err != nil {
+		t.Fatalf("create up next work: %v", err)
+	}
+	// Add temporary copy to make it visible so AddToUpNext accepts it, then remove copy.
+	if _, err := store.AddCopy(ctx, aliceID, upNextWork.ID, CopyInput{Format: "paperback", Quantity: 1}); err != nil {
+		t.Fatalf("add temp copy: %v", err)
+	}
+	if err := store.AddToUpNext(ctx, aliceID, upNextWork.ID, nil); err != nil {
+		t.Fatalf("add up next: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `DELETE FROM copies WHERE work_id = ?`, upNextWork.ID); err != nil {
+		t.Fatalf("delete temp copy: %v", err)
+	}
+	// Unset user_book (status='none', no copy/run/up_next) must NOT be excluded.
+	if _, err := store.CreateWork(ctx, aliceID, CreateWorkInput{
+		Title: "Cleared Entry", Authors: []string{"Pat Test"}, OpenLibraryWorkKey: "/works/OL5W", Status: "none",
+	}); err != nil {
+		t.Fatalf("create none work: %v", err)
+	}
+	// Another user's owned copy must NOT be excluded.
+	if _, err := store.CreateWork(ctx, bobID, CreateWorkInput{
+		Title: "Bob Only Book", Authors: []string{"Bob Author"}, OpenLibraryWorkKey: "/works/OL6W", Owned: true, Status: "read",
+	}); err != nil {
+		t.Fatalf("create bob work: %v", err)
+	}
+	// Ownerless legacy copy must NOT be excluded.
+	ownerless, err := store.CommitWork(ctx, "", CreateWorkInput{
+		Title: "Legacy Copy Book", Authors: []string{"Legacy Author"}, OpenLibraryWorkKey: "/works/OL7W",
+	})
+	if err != nil {
+		t.Fatalf("create ownerless work: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO copies (id, work_id, format, quantity, owner_user_id, created_at, updated_at) VALUES (?, ?, 'paperback', 1, NULL, 1, 1)`, db.NewID(), ownerless.WorkID); err != nil {
+		t.Fatalf("insert ownerless copy: %v", err)
+	}
+
+	batch := []DiscoverCandidate{
+		{Title: "Dune", Authors: []string{"Frank Herbert"}, OpenLibraryWorkKey: "/works/OL1W"},
+		{Title: "Something Else", Authors: []string{"Other"}, ISBN10: "0441569595"}, // matches Neuromancer ISBN-13
+		{Title: "Hobbit", Authors: []string{"J. R. R. Tolkien"}},
+		{Title: "Solaris", Authors: []string{"Stanislaw Lem"}, OpenLibraryWorkKey: "/works/OL4W"},
+		{Title: "Cleared Entry", Authors: []string{"Pat Test"}, OpenLibraryWorkKey: "/works/OL5W"},
+		{Title: "Bob Only Book", Authors: []string{"Bob Author"}, OpenLibraryWorkKey: "/works/OL6W"},
+		{Title: "Legacy Copy Book", Authors: []string{"Legacy Author"}, OpenLibraryWorkKey: "/works/OL7W"},
+		{Title: "Keep 1", Authors: []string{"A"}, OpenLibraryWorkKey: "/works/OL101W"},
+		{Title: "Keep 1 Duplicate", Authors: []string{"A"}, OpenLibraryWorkKey: "/works/OL101W"},
+	}
+	for i := 2; i <= 10; i++ {
+		batch = append(batch, DiscoverCandidate{
+			Title:              fmt.Sprintf("Keep %d", i),
+			Authors:            []string{"A"},
+			OpenLibraryWorkKey: fmt.Sprintf("/works/OL%dW", 100+i),
+		})
+	}
+
+	kept, err := store.ReplaceDiscoverCandidates(ctx, aliceID, batch, 1)
+	if err != nil {
+		t.Fatalf("replace candidates: %v", err)
+	}
+	if len(kept) != DiscoverMaxCandidates {
+		t.Fatalf("expected cap %d, got %d: %+v", DiscoverMaxCandidates, len(kept), kept)
+	}
+	gotTitles := make([]string, len(kept))
+	for i, c := range kept {
+		gotTitles[i] = c.Title
+	}
+	wantTitles := []string{"Cleared Entry", "Bob Only Book", "Legacy Copy Book", "Keep 1", "Keep 2", "Keep 3", "Keep 4", "Keep 5"}
+	if !reflect.DeepEqual(gotTitles, wantTitles) {
+		t.Fatalf("kept titles = %v, want %v", gotTitles, wantTitles)
+	}
+
+	// Dismiss "Keep 1" and confirm dismissal survives future replaces by both OL key and normalized title/author.
+	if err := store.DismissDiscoverCandidate(ctx, aliceID, kept[3].ID); err != nil {
+		t.Fatalf("dismiss keep 1: %v", err)
+	}
+	keptAfter, err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
+		{Title: "Keep 1 Renamed Edition", Authors: []string{"Someone"}, OpenLibraryWorkKey: "/works/OL101W"},
+		{Title: "The Keep 1", Authors: []string{"a."}, OpenLibraryWorkKey: "/works/OL999W"},
+		{Title: "Fresh Pick", Authors: []string{"New Author"}, OpenLibraryWorkKey: "/works/OL888W"},
+	}, 1)
+	if err != nil {
+		t.Fatalf("replace after dismiss: %v", err)
+	}
+	if len(keptAfter) != 1 || keptAfter[0].Title != "Fresh Pick" {
+		t.Fatalf("expected only Fresh Pick after dismissal, got %+v", keptAfter)
+	}
+}
+
+func TestDiscoverWishlistBehavior(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, _, aliceID, bobID, _ := newDiscoverTestEnv(t)
+
+	// Existing work Alice already read, and another Alice DNF'd.
+	readWork, err := store.CreateWork(ctx, aliceID, CreateWorkInput{
+		Title: "Already Read", Authors: []string{"Author R"}, OpenLibraryWorkKey: "/works/OLR1W", Status: "read",
+	})
+	if err != nil {
+		t.Fatalf("create read work: %v", err)
+	}
+	dnfWork, err := store.CreateWork(ctx, aliceID, CreateWorkInput{
+		Title: "Already DNF", Authors: []string{"Author D"}, OpenLibraryWorkKey: "/works/OLD1W", Status: "dnf",
+	})
+	if err != nil {
+		t.Fatalf("create dnf work: %v", err)
+	}
+	// Existing work owned only by Bob.
+	bobWork, err := store.CreateWork(ctx, bobID, CreateWorkInput{
+		Title: "Bob Owned", Authors: []string{"Author B"}, OpenLibraryWorkKey: "/works/OLB1W", Owned: true, Status: "read",
+	})
+	if err != nil {
+		t.Fatalf("create bob work: %v", err)
+	}
+
+	// Seed candidates directly so we can exercise wishlisting even for works matching existing read/dnf status.
+	now := store.now().UnixMilli()
+	seed := []struct {
+		id, title, author, olKey, isbn13, cover string
+	}{
+		{"cand-new", "Brand New Book", "New Author", "/works/OLNEW1W", "9780441172719", "https://covers.openlibrary.org/b/id/123-L.jpg?default=false"},
+		{"cand-read", "Already Read", "Author R", "/works/OLR1W", "", ""},
+		{"cand-dnf", "Already DNF", "Author D", "/works/OLD1W", "", ""},
+		{"cand-bob", "Bob Owned", "Author B", "/works/OLB1W", "", ""},
+	}
+	for i, s := range seed {
+		if _, err := store.db.ExecContext(ctx, `
+			INSERT INTO discover_candidates (id, user_id, position, title, authors_json, openlibrary_work_key, isbn13, cover_url, first_published_year, reason, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1999, 'Great match', ?)
+		`, s.id, aliceID, i, s.title, encodeStringSlice([]string{s.author}), s.olKey, s.isbn13, s.cover, now); err != nil {
+			t.Fatalf("seed candidate %s: %v", s.id, err)
+		}
+	}
+
+	// 1. Brand new book -> unowned TBR with OL key, ISBN, and cover_source_url.
+	wNew, err := store.WishlistDiscoverCandidate(ctx, aliceID, "cand-new")
+	if err != nil {
+		t.Fatalf("wishlist new: %v", err)
+	}
+	if wNew.Owned || wNew.UserStatus != "tbr" || wNew.OpenLibraryWorkKey != "/works/OLNEW1W" || wNew.PrimaryISBN != "9780441172719" {
+		t.Fatalf("unexpected wishlisted new work: %+v", wNew)
+	}
+	var coverSource string
+	if err := store.db.QueryRowContext(ctx, `SELECT cover_source_url FROM works WHERE id = ?`, wNew.ID).Scan(&coverSource); err != nil {
+		t.Fatalf("load cover_source_url: %v", err)
+	}
+	if coverSource != "https://covers.openlibrary.org/b/id/123-L.jpg?default=false" {
+		t.Fatalf("cover_source_url = %q", coverSource)
+	}
+
+	// 2. Existing read work -> status preserved as read, unowned.
+	wRead, err := store.WishlistDiscoverCandidate(ctx, aliceID, "cand-read")
+	if err != nil {
+		t.Fatalf("wishlist read: %v", err)
+	}
+	if wRead.ID != readWork.ID || wRead.UserStatus != "read" || wRead.Owned {
+		t.Fatalf("expected preserved read status on %s, got %+v", readWork.ID, wRead)
+	}
+
+	// 3. Existing dnf work -> status preserved as dnf, unowned.
+	wDNF, err := store.WishlistDiscoverCandidate(ctx, aliceID, "cand-dnf")
+	if err != nil {
+		t.Fatalf("wishlist dnf: %v", err)
+	}
+	if wDNF.ID != dnfWork.ID || wDNF.UserStatus != "dnf" || wDNF.Owned {
+		t.Fatalf("expected preserved dnf status on %s, got %+v", dnfWork.ID, wDNF)
+	}
+
+	// 4. Work owned only by Bob -> unowned TBR for Alice; Bob's copy/status untouched.
+	wBob, err := store.WishlistDiscoverCandidate(ctx, aliceID, "cand-bob")
+	if err != nil {
+		t.Fatalf("wishlist bob work: %v", err)
+	}
+	if wBob.ID != bobWork.ID || wBob.UserStatus != "tbr" || wBob.Owned {
+		t.Fatalf("expected unowned tbr for alice on bob work, got %+v", wBob)
+	}
+	bobView, err := store.GetWork(ctx, bobID, bobWork.ID)
+	if err != nil {
+		t.Fatalf("bob view: %v", err)
+	}
+	if !bobView.Owned || bobView.UserStatus != "read" {
+		t.Fatalf("bob ownership/status altered: %+v", bobView)
+	}
+
+	// All four candidates were deleted from Discover.
+	rail, err := store.GetDiscoverRail(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("get rail: %v", err)
+	}
+	if len(rail.Candidates) != 0 {
+		t.Fatalf("expected empty candidates after wishlisting all, got %+v", rail.Candidates)
+	}
+}
+
+func TestDiscoverProfileExcludesReflectionAndSummary(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, _, aliceID, bobID, _ := newDiscoverTestEnv(t)
+
+	w1, err := store.CreateWork(ctx, aliceID, CreateWorkInput{
+		Title: "The Dispossessed", Authors: []string{"Ursula K. Le Guin"}, Status: "read", Rating: ptrFloat(4.75),
+	})
+	if err != nil {
+		t.Fatalf("create w1: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE works SET genres_json = ? WHERE id = ?`, `["science fiction","philosophical"]`, w1.ID); err != nil {
+		t.Fatalf("set genres: %v", err)
+	}
+	const (
+		secretReflection = "SECRET_REFLECTION_DO_NOT_LEAK"
+		secretSummary    = "SECRET_SUMMARY_DO_NOT_LEAK"
+	)
+	if _, err := store.UpsertUserState(ctx, aliceID, w1.ID, UserStateInput{
+		Reflection: ptrStr(secretReflection),
+		Impression: &Impression{
+			Summary: secretSummary,
+			Moods:   []string{"reflective", "challenging"},
+			Pace:    ptrStr("medium"),
+			Worked:  []string{"ideas", "characters"},
+			Dragged: []string{"pacing"},
+			Keep:    ptrStr("reread"),
+		},
+	}); err != nil {
+		t.Fatalf("upsert state w1: %v", err)
+	}
+	if _, err := store.AddReadRun(ctx, aliceID, w1.ID, ReadRunInput{
+		Status: "finished", FinishedAt: "2026-03-14", Source: "manual",
+	}); err != nil {
+		t.Fatalf("add read run: %v", err)
+	}
+
+	w2, err := store.CreateWork(ctx, aliceID, CreateWorkInput{
+		Title: "Stopped Book", Authors: []string{"Other Author"}, Status: "dnf",
+	})
+	if err != nil {
+		t.Fatalf("create w2: %v", err)
+	}
+	if _, err := store.UpsertUserState(ctx, aliceID, w2.ID, UserStateInput{
+		Impression: &Impression{
+			Moods:     []string{"dark"},
+			DNFReason: ptrStr("pacing"),
+			Keep:      ptrStr("unhaul"),
+		},
+	}); err != nil {
+		t.Fatalf("upsert state w2: %v", err)
+	}
+
+	// Bob's book must never appear in Alice's profile.
+	if _, err := store.CreateWork(ctx, bobID, CreateWorkInput{
+		Title: "Bob Secret Read", Authors: []string{"Bob Author"}, Status: "read", Rating: ptrFloat(5.0),
+	}); err != nil {
+		t.Fatalf("create bob book: %v", err)
+	}
+
+	profile, err := store.GetDiscoverProfile(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("get profile: %v", err)
+	}
+	if profile.HistoryCount != 1 || len(profile.Books) != 2 {
+		t.Fatalf("unexpected profile counts: %+v", profile)
+	}
+	raw, err := json.Marshal(profile)
+	if err != nil {
+		t.Fatalf("marshal profile: %v", err)
+	}
+	js := string(raw)
+	for _, forbidden := range []string{secretReflection, secretSummary, `"reflection"`, `"summary"`, "Bob Secret Read"} {
+		if strings.Contains(js, forbidden) {
+			t.Fatalf("profile JSON leaked %q: %s", forbidden, js)
+		}
+	}
+	first := profile.Books[0]
+	if first.Title != "The Dispossessed" || first.ReadCount != 1 || first.FinishedAt != "2026-03-14" ||
+		first.Pace != "medium" || first.Keep != "reread" ||
+		!reflect.DeepEqual(first.Moods, []string{"reflective", "challenging"}) ||
+		!reflect.DeepEqual(first.Worked, []string{"ideas", "characters"}) ||
+		!reflect.DeepEqual(first.Dragged, []string{"pacing"}) ||
+		!reflect.DeepEqual(first.Genres, []string{"science fiction", "philosophical"}) {
+		t.Fatalf("unexpected first profile book: %+v", first)
+	}
+	if profile.Books[1].DNFReason != "pacing" || profile.Books[1].Keep != "unhaul" {
+		t.Fatalf("unexpected dnf profile book: %+v", profile.Books[1])
+	}
+}
+
+func TestDiscoverDueUserRulesAndStatusPreservation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, _, aliceID, bobID, now := newDiscoverTestEnv(t)
+
+	// Mark Bob evaluated so we only check Alice cleanly.
+	if err := store.SetDiscoverStatus(ctx, bobID, DiscoverStatusInsufficientHistory, "", 0); err != nil {
+		t.Fatalf("set bob status: %v", err)
+	}
+	isDue := func(userID string) bool {
+		t.Helper()
+		due, err := store.ListDueDiscoverUsers(ctx)
+		if err != nil {
+			t.Fatalf("list due: %v", err)
+		}
+		for _, u := range due {
+			if u.UserID == userID {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Never evaluated -> due immediately.
+	if !isDue(aliceID) {
+		t.Fatal("expected never-evaluated user to be due")
+	}
+
+	// Mark insufficient_history with current count 0 -> NOT due even 30 days later.
+	if err := store.SetDiscoverStatus(ctx, aliceID, DiscoverStatusInsufficientHistory, "", 0); err != nil {
+		t.Fatalf("set insufficient_history: %v", err)
+	}
+	if isDue(aliceID) {
+		t.Fatal("expected insufficient_history with unchanged count not to be due")
+	}
+	*now = now.Add(30 * 24 * time.Hour)
+	if isDue(aliceID) {
+		t.Fatal("expected insufficient_history to stay quiet after 30 days without count change")
+	}
+
+	// Adding a finished/rated book changes count -> now due.
+	if _, err := store.CreateWork(ctx, aliceID, CreateWorkInput{
+		Title: "Finished One", Authors: []string{"Auth"}, Status: "read",
+	}); err != nil {
+		t.Fatalf("create finished work: %v", err)
+	}
+	if !isDue(aliceID) {
+		t.Fatal("expected insufficient_history user to be due after count change")
+	}
+
+	// Update count to 1 -> quiet again until manual refresh.
+	if err := store.SetDiscoverStatus(ctx, aliceID, DiscoverStatusInsufficientHistory, "", 1); err != nil {
+		t.Fatalf("set insufficient_history count 1: %v", err)
+	}
+	if isDue(aliceID) {
+		t.Fatal("expected quiet after updating insufficient_history count")
+	}
+	if err := store.RequestDiscoverRefresh(ctx, aliceID); err != nil {
+		t.Fatalf("request refresh: %v", err)
+	}
+	if !isDue(aliceID) {
+		t.Fatal("expected user to be due after manual refresh")
+	}
+
+	// Replace candidates -> ready, generated_at set, not due until > 7 days.
+	genTime := now.UnixMilli()
+	if _, err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
+		{Title: "Cached Pick", Authors: []string{"Cached Author"}, OpenLibraryWorkKey: "/works/OLC1W", Reason: "Cached."},
+	}, 1); err != nil {
+		t.Fatalf("replace candidates: %v", err)
+	}
+	if isDue(aliceID) {
+		t.Fatal("expected fresh ready user not to be due")
+	}
+	*now = now.Add(6 * 24 * time.Hour)
+	if isDue(aliceID) {
+		t.Fatal("expected ready user at 6d not to be due")
+	}
+	*now = now.Add(24*time.Hour + time.Minute)
+	if !isDue(aliceID) {
+		t.Fatal("expected ready user past 7d to be due")
+	}
+
+	// Mark unavailable -> keeps cached candidates and original generated_at; retry after > 6h.
+	if err := store.SetDiscoverStatus(ctx, aliceID, DiscoverStatusUnavailable, "provider timeout", 1); err != nil {
+		t.Fatalf("set unavailable: %v", err)
+	}
+	rail, err := store.GetDiscoverRail(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("get rail unavailable: %v", err)
+	}
+	if rail.Status != DiscoverStatusUnavailable || rail.GeneratedAt == nil || *rail.GeneratedAt != genTime || len(rail.Candidates) != 1 {
+		t.Fatalf("expected cached candidate and generated_at preserved on unavailable, got %+v", rail)
+	}
+	*now = now.Add(5 * time.Hour)
+	if isDue(aliceID) {
+		t.Fatal("expected unavailable user at 5h not to be due")
+	}
+	*now = now.Add(time.Hour + time.Minute)
+	if !isDue(aliceID) {
+		t.Fatal("expected unavailable user past 6h to be due")
+	}
+
+	// Manual refresh keeps cached candidates and generated_at visible while pending.
+	if err := store.RequestDiscoverRefresh(ctx, aliceID); err != nil {
+		t.Fatalf("request refresh with cache: %v", err)
+	}
+	rail, err = store.GetDiscoverRail(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("get rail pending: %v", err)
+	}
+	if rail.Status != DiscoverStatusPending || rail.GeneratedAt == nil || *rail.GeneratedAt != genTime || len(rail.Candidates) != 1 {
+		t.Fatalf("expected cached candidate and generated_at preserved on pending, got %+v", rail)
+	}
+
+	// SetDiscoverStatus rejects ready.
+	if err := store.SetDiscoverStatus(ctx, aliceID, DiscoverStatusReady, "", 1); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for ready in SetDiscoverStatus, got %v", err)
+	}
+}
