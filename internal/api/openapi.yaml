@@ -204,6 +204,21 @@ components:
           type: array
           items: { $ref: "#/components/schemas/WorkSummary" }
         total: { type: integer, minimum: 0 }
+    WorkSearchResult:
+      type: object
+      required: [works, total, search_mode]
+      properties:
+        works:
+          type: array
+          items: { $ref: "#/components/schemas/WorkSummary" }
+        total: { type: integer, minimum: 0 }
+        search_mode:
+          type: string
+          enum: [lexical, hybrid, degraded]
+          description: lexical (empty/ISBN query or embeddings off), hybrid (full-text fused with semantic similarity), or degraded (embedding provider failed; lexical results only).
+        search_warning:
+          type: string
+          description: Present only when search_mode is degraded; redacted human-readable reason.
     ReadingGoalInput:
       type: object
       additionalProperties: false
@@ -1281,7 +1296,19 @@ paths:
         updated order. If strict prefix matching finds no eligible work, a
         conservative typo fallback matches each term within one edit (4-7
         letters) or two edits (8+) of a title or author word; it never consults
-        tags. Explicit sorts always win. The added sort uses the caller’s date_added newest first; blank or missing dates come last, with sort title and work ID breaking ties.
+        tags. When an admin enables household embeddings, a free-text `q`
+        (never an empty or ISBN query) is also embedded once (recent query
+        vectors are cached per model, so paging and filter changes do not
+        re-embed) and fused by reciprocal rank with exact cosine similarity
+        over the catalog-text vectors of works that already pass visibility
+        and every other filter; semantic-only hits need similarity of at least
+        0.35 (at most 50 are added), every lexical match is kept, and exact
+        title matches stay first. `total` and pagination cover the fused set.
+        `search_mode` reports `lexical`, `hybrid`, or `degraded`; degraded
+        means embeddings are enabled but the provider failed, timed out, or
+        returned an invalid vector, so only lexical results are returned and
+        `search_warning` explains why without secrets or upstream bodies.
+        Explicit sorts always win. The added sort uses the caller’s date_added newest first; blank or missing dates come last, with sort title and work ID breaking ties.
         The format filter narrows by caller-owned copy format (physical matches
         hardcover or paperback; audiobook matches any audiobook copy;
         mixed-format works match both; ebook-only and unknown formats appear
@@ -1325,7 +1352,7 @@ paths:
           description: Paginated work summaries
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/WorkListResult" }
+              schema: { $ref: "#/components/schemas/WorkSearchResult" }
         "400":
           description: Invalid ownership, reading_state, legacy filter, format, impression, length, page/duration bound, rating, or rated parameter, or disallowed combination of non-default legacy filter with ownership/reading_state
           content:

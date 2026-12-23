@@ -81,12 +81,12 @@ func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
-	items, total, err := s.cfg.Library.ListWorks(r.Context(), currentUser(r).ID, f)
+	res, err := s.cfg.Library.SearchWorks(r.Context(), currentUser(r).ID, f, s.queryEmbedder)
 	if err != nil {
 		mapErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"works": items, "total": total})
+	writeJSON(w, http.StatusOK, res)
 }
 
 // parseStructuredBounds parses the typed length and rating query parameters;

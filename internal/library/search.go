@@ -78,11 +78,17 @@ func (s *Store) typoMatch(ctx context.Context, userID string, f ListFilter, q st
 	for i, h := range hits {
 		ids[i] = h.id
 	}
+	match, err := idListMatch(q, ids)
+	return &match, err
+}
+
+// idListMatch restricts a listing to ids, ranked in the given order.
+func idListMatch(q string, ids []string) (searchMatch, error) {
 	idsJSON, err := json.Marshal(ids)
 	if err != nil {
-		return nil, err
+		return searchMatch{}, err
 	}
-	return &searchMatch{
+	return searchMatch{
 		text:     q,
 		where:    []string{`w.id IN (SELECT value FROM json_each(?))`},
 		args:     []any{string(idsJSON)},

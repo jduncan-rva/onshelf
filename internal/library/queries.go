@@ -161,36 +161,25 @@ func (s *Store) getWork(ctx context.Context, userID, workID string, family bool)
 	return &d, nil
 }
 
+// ListWorks is the plain lexical works listing (no query embedding).
 func (s *Store) ListWorks(ctx context.Context, userID string, f ListFilter) ([]WorkSummary, int, error) {
-	if f.Limit <= 0 {
-		f.Limit = 200
-	}
-	if f.Limit > 500 {
-		f.Limit = 500
-	}
-
-	return s.listWorks(ctx, userID, f)
+	res, err := s.SearchWorks(ctx, userID, f, nil)
+	return res.Works, res.Total, err
 }
 
+// listWorks is ListWorks without the page-size clamp.
 func (s *Store) listWorks(ctx context.Context, userID string, f ListFilter) ([]WorkSummary, int, error) {
-	f, err := normalizeListFilter(f)
-	if err != nil {
-		return nil, 0, err
-	}
-	m := newSearchMatch(userID, f.Query)
-	if f.Sort == "" {
-		switch {
-		case f.ReadingState == "up_next":
-			f.Sort = "up_next"
-		case m.text != "":
-			f.Sort = "relevance"
-		}
-	}
+	res, err := s.searchWorks(ctx, userID, f, nil)
+	return res.Works, res.Total, err
+}
+
+// lexicalWorks runs the FTS5 match, retrying with conservative typo tolerance
+// when strict prefix matching found no eligible work.
+func (s *Store) lexicalWorks(ctx context.Context, userID string, f ListFilter, m searchMatch) ([]WorkSummary, int, error) {
 	items, total, err := s.queryWorks(ctx, userID, f, m)
 	if err != nil || total > 0 || m.text == "" {
 		return items, total, err
 	}
-	// Strict prefix matching found nothing eligible: retry with conservative typo tolerance.
 	fuzzy, err := s.typoMatch(ctx, userID, f, m.text)
 	if err != nil || fuzzy == nil {
 		return items, total, err

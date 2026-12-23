@@ -130,7 +130,7 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	}, s.mcpCheckBook)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "search_library",
-		Description: "Search caller-owned works and works you personally track with independent ownership (all, owned, not_owned) and reading_state (all, unread, tbr, up_next, reading, read, dnf) filters; Wishlist is ownership=not_owned with reading_state=tbr (matching Stats summary.unowned_tbr) and Owned & Unread is ownership=owned with reading_state=unread (matching summary.owned_unread). Legacy filter values remain supported as aliases, but non-default filter values cannot be combined with non-default ownership or reading_state. Owned copy format (all, physical, or audiobook) intersects ownership. Text queries search title, authors, series, ISBNs, genres, LLM-indexed subject tags, synopsis/description, and your personal tags, ranking by relevance (with a conservative typo fallback) unless sort is given; omitted sort with reading_state/filter up_next keeps queue order. Returns {works, total} with owned_formats, index_tags, and optional read-only audiobookshelf_url; links do not grant Audiobookshelf access, and status and rating fields are yours only. Optional mood, pace, worked, dragged, dnf_reason and keep filter only your current canonical impression. Structured filters: title and author (case-insensitive substrings), genre (string or array, OR), tag (string or array, AND; catalog index tags or your personal tags), length (short/medium/long on canonical pages or audio duration; format physical or audiobook selects the unit; unknown lengths never match), inclusive min/max_pages and min/max_duration_minutes, and your own min/max_rating (quarter steps) and rated. Every supplied filter intersects all others; invalid or contradictory values fail. Summaries expose canonical page_count and duration_seconds. Omit or leave empty to disable.",
+		Description: "Search caller-owned works and works you personally track with independent ownership (all, owned, not_owned) and reading_state (all, unread, tbr, up_next, reading, read, dnf) filters; Wishlist is ownership=not_owned with reading_state=tbr (matching Stats summary.unowned_tbr) and Owned & Unread is ownership=owned with reading_state=unread (matching summary.owned_unread). Legacy filter values remain supported as aliases, but non-default filter values cannot be combined with non-default ownership or reading_state. Owned copy format (all, physical, or audiobook) intersects ownership. Text queries search title, authors, series, ISBNs, genres, LLM-indexed subject tags, synopsis/description, and your personal tags, ranking by relevance (with a conservative typo fallback) unless sort is given; when the household enables embeddings, free-text queries (never empty or ISBN queries) also fuse semantic similarity over catalog text within the same filtered set, so related works match without shared keywords; omitted sort with reading_state/filter up_next keeps queue order. Returns {works, total, search_mode, search_warning?}: search_mode is lexical, hybrid, or degraded (embedding provider failed; keyword results only, with a human-readable search_warning). Works carry owned_formats, index_tags, and optional read-only audiobookshelf_url; links do not grant Audiobookshelf access, and status and rating fields are yours only. Optional mood, pace, worked, dragged, dnf_reason and keep filter only your current canonical impression. Structured filters: title and author (case-insensitive substrings), genre (string or array, OR), tag (string or array, AND; catalog index tags or your personal tags), length (short/medium/long on canonical pages or audio duration; format physical or audiobook selects the unit; unknown lengths never match), inclusive min/max_pages and min/max_duration_minutes, and your own min/max_rating (quarter steps) and rated. Every supplied filter intersects all others; invalid or contradictory values fail. Summaries expose canonical page_count and duration_seconds. Omit or leave empty to disable.",
 		InputSchema: mcpSearchLibrarySchema(),
 	}, s.mcpSearchLibrary)
 
@@ -245,18 +245,18 @@ func (s *Server) mcpSearchLibrary(ctx context.Context, _ *mcp.CallToolRequest, i
 	if in.Limit < 0 || in.Offset < 0 {
 		return nil, nil, errors.New("search_library: limit and offset must be non-negative")
 	}
-	works, total, err := s.cfg.Library.ListWorks(ctx, uid, library.ListFilter{
+	res, err := s.cfg.Library.SearchWorks(ctx, uid, library.ListFilter{
 		Mood: in.Mood, Pace: in.Pace, Worked: in.Worked, Dragged: in.Dragged, DNFReason: in.DNFReason, Keep: in.Keep,
 		Query: in.Q, Filter: in.Filter, Ownership: in.Ownership, ReadingState: in.ReadingState, Format: in.Format,
 		AuthorID: in.AuthorID, SeriesID: in.SeriesID, Sort: in.Sort, Limit: in.Limit, Offset: in.Offset,
 		Title: in.Title, Author: in.Author, Genres: in.Genre, Tags: in.Tag, Length: in.Length,
 		MinPages: in.MinPages, MaxPages: in.MaxPages, MinDurationMinutes: in.MinDuration, MaxDurationMinutes: in.MaxDuration,
 		MinRating: in.MinRating, MaxRating: in.MaxRating, Rated: in.Rated,
-	})
+	}, s.queryEmbedder)
 	if err != nil {
 		return nil, nil, toolErr("search_library", err)
 	}
-	return nil, map[string]any{"works": works, "total": total}, nil
+	return nil, res, nil
 }
 
 func (s *Server) mcpGetWork(ctx context.Context, _ *mcp.CallToolRequest, in workIDArgs) (*mcp.CallToolResult, any, error) {
