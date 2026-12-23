@@ -1,16 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CATALOG_MODES,
   DEFAULT_SHELF_FILTERS,
   PRIMARY_NAV_ITEMS,
   SHELF_FORMAT_FILTERS,
   SHELF_OWNERSHIP_FILTERS,
   SHELF_READING_STATES,
   SHELF_SORTS,
+  catalogModeRoute,
   defaultRoute,
   formatRoute,
+  isCatalogView,
   isEditableTarget,
   isWishlistFilters,
+  navItemIdForView,
   normalizeShelfFilters,
   parseRoute,
   sameRoute,
@@ -23,11 +27,117 @@ function fromHref(href, options) {
   return parseRoute({ pathname: url.pathname, search: url.search }, options);
 }
 
-test('PRIMARY_NAV_ITEMS defines exactly the five primary views without import or settings', () => {
+test('PRIMARY_NAV_ITEMS defines exactly the three primary views with Catalog pointing to /shelf', () => {
   assert.deepEqual(
-    PRIMARY_NAV_ITEMS.map((item) => item.id),
-    ['shelf', 'scan', 'series', 'authors', 'stats']
+    PRIMARY_NAV_ITEMS.map((item) => ({ id: item.id, label: item.label, path: item.path })),
+    [
+      { id: 'catalog', label: 'Catalog', path: '/shelf' },
+      { id: 'scan', label: 'Scan & Check', path: '/scan' },
+      { id: 'stats', label: 'Stats', path: '/stats' }
+    ]
   );
+});
+
+test('CATALOG_MODES, isCatalogView, navItemIdForView, and catalogModeRoute manage catalog navigation', () => {
+  assert.deepEqual(CATALOG_MODES, [
+    { view: 'shelf', label: 'Books' },
+    { view: 'series', label: 'Series' },
+    { view: 'authors', label: 'Authors' }
+  ]);
+
+  assert.equal(isCatalogView('shelf'), true);
+  assert.equal(isCatalogView('series'), true);
+  assert.equal(isCatalogView('authors'), true);
+  assert.equal(isCatalogView('scan'), false);
+  assert.equal(isCatalogView('stats'), false);
+  assert.equal(isCatalogView('settings'), false);
+  assert.equal(isCatalogView(null), false);
+
+  assert.equal(navItemIdForView('shelf'), 'catalog');
+  assert.equal(navItemIdForView('series'), 'catalog');
+  assert.equal(navItemIdForView('authors'), 'catalog');
+  assert.equal(navItemIdForView('scan'), 'scan');
+  assert.equal(navItemIdForView('stats'), 'stats');
+  assert.equal(navItemIdForView('settings'), 'settings');
+
+  const fromShelf = catalogModeRoute(
+    {
+      view: 'shelf',
+      filters: { ...DEFAULT_SHELF_FILTERS, q: '  Earthsea  ', ownership: 'owned', sort: 'title', genre: ['Fantasy'] },
+      book: 'wrk_1'
+    },
+    'series'
+  );
+  assert.deepEqual(fromShelf, {
+    view: 'series',
+    filters: { ...DEFAULT_SHELF_FILTERS, q: 'Earthsea' },
+    book: null
+  });
+  assert.equal('author' in fromShelf, false);
+
+  const fromAuthorDetail = catalogModeRoute(
+    {
+      view: 'authors',
+      filters: { ...DEFAULT_SHELF_FILTERS, q: 'Le Guin' },
+      author: 'auth_9',
+      book: 'wrk_2'
+    },
+    'authors'
+  );
+  assert.deepEqual(fromAuthorDetail, {
+    view: 'authors',
+    filters: { ...DEFAULT_SHELF_FILTERS, q: 'Le Guin' },
+    book: null
+  });
+  assert.equal('author' in fromAuthorDetail, false);
+
+  assert.deepEqual(catalogModeRoute(null, 'shelf'), defaultRoute());
+  assert.deepEqual(catalogModeRoute({ filters: { q: 'Dune' } }, 'bogus'), {
+    view: 'shelf',
+    filters: { ...DEFAULT_SHELF_FILTERS, q: 'Dune' },
+    book: null
+  });
+});
+
+test('?q= round-trips on /series and /authors while excluding other shelf params', () => {
+  const series = parseRoute({
+    pathname: '/series',
+    search: '?q=%20Earthsea%20&ownership=owned&sort=title&genre=Fantasy&book=wrk_4'
+  });
+  assert.deepEqual(series, {
+    view: 'series',
+    filters: { ...DEFAULT_SHELF_FILTERS, q: 'Earthsea' },
+    book: 'wrk_4'
+  });
+  assert.equal(formatRoute(series), '/series?q=Earthsea&book=wrk_4');
+  assert.deepEqual(fromHref(formatRoute(series)), series);
+
+  assert.equal(
+    formatRoute({ view: 'series', filters: { ...DEFAULT_SHELF_FILTERS, q: '   ', ownership: 'owned' }, book: null }),
+    '/series'
+  );
+
+  const authors = parseRoute({
+    pathname: '/authors',
+    search: '?q=Le+Guin&author=auth_9&ownership=owned&tag=fav&book=wrk_5'
+  });
+  assert.deepEqual(authors, {
+    view: 'authors',
+    filters: { ...DEFAULT_SHELF_FILTERS, q: 'Le Guin' },
+    author: 'auth_9',
+    book: 'wrk_5'
+  });
+  assert.equal(formatRoute(authors), '/authors?q=Le+Guin&author=auth_9&book=wrk_5');
+  assert.deepEqual(fromHref(formatRoute(authors)), authors);
+
+  const authorsSearchOnly = parseRoute({ pathname: '/authors', search: '?q=Butler' });
+  assert.equal(formatRoute(authorsSearchOnly), '/authors?q=Butler');
+  assert.equal('author' in authorsSearchOnly, false);
+
+  // Non-catalog views still ignore ?q=.
+  const stats = parseRoute({ pathname: '/stats', search: '?q=Dune' });
+  assert.equal(stats.filters.q, '');
+  assert.equal(formatRoute(stats), '/stats');
 });
 
 test('parseRoute and formatRoute round-trip every primary view', () => {
@@ -370,15 +480,15 @@ test('sameRoute compares canonical routes regardless of raw representation', () 
 
 test('viewLabel and viewTitle produce consistent titles for every view and settings section', () => {
   const cases = [
-    [{ view: 'shelf' }, 'Shelf', 'Shelf · OnShelf'],
+    [{ view: 'shelf' }, 'Catalog', 'Catalog · OnShelf'],
     [{ view: 'scan' }, 'Scan & Check', 'Scan & Check · OnShelf'],
-    [{ view: 'series' }, 'Series', 'Series · OnShelf'],
-    [{ view: 'authors' }, 'Authors', 'Authors · OnShelf'],
+    [{ view: 'series' }, 'Catalog', 'Catalog · OnShelf'],
+    [{ view: 'authors' }, 'Catalog', 'Catalog · OnShelf'],
     [{ view: 'stats' }, 'Stats', 'Stats · OnShelf'],
     [{ view: 'settings', settingsSection: 'personal' }, 'Settings', 'Settings · OnShelf'],
     [{ view: 'settings', settingsSection: 'data' }, 'Import & Export', 'Import & Export · OnShelf'],
     [{ view: 'settings', settingsSection: 'household' }, 'Household', 'Household · OnShelf'],
-    [null, 'Shelf', 'Shelf · OnShelf']
+    [null, 'Catalog', 'Catalog · OnShelf']
   ];
 
   for (const [route, label, title] of cases) {
