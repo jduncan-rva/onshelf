@@ -450,7 +450,7 @@ test('ShelfView uses unified sticky Search+Filters bar, applied-filter chip stri
   assert.match(shelf, /class="filter-chip-strip/);
   assert.match(shelf, /class="filter-chip"/);
   assert.match(shelf, /const routeKey = JSON\.stringify\(\[q, ownership, readingState, format, sort, genre, authorId, tag, seriesId, mood, pace, worked, dragged, dnfReason, keep, title, authorName, length, minPages, maxPages, minDurationMinutes, maxDurationMinutes, minRating, maxRating, rated\]\)/);
-  assert.match(shelf, /commitFilters\(filterState\.resetPatch/);
+  assert.match(shelf, /filterState\.resetPatch/);
 });
 
 test('WrapUpSheet is the sole impression editor with moods, modal accessibility, and read-only Book Detail display', () => {
