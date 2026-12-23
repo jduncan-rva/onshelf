@@ -6,11 +6,11 @@ import { DNF_REASONS, FACETS, KEEP, MOODS, PACE } from './impression.mjs';
 
 export const PRIMARY_NAV_ITEMS = Object.freeze([
   {
-    id: 'catalog',
-    label: 'Catalog',
-    shortLabel: 'Catalog',
-    path: '/shelf',
-    icon: 'M4 6a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6Zm6 0a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2V6Zm6.5 1.2 1.9-.5a2 2 0 0 1 2.4 1.4l2.1 8a2 2 0 0 1-1.4 2.4l-1.9.5a2 2 0 0 1-2.4-1.4l-2.1-8a2 2 0 0 1 1.4-2.4Z'
+    id: 'reading',
+    label: 'Reading',
+    shortLabel: 'Reading',
+    path: '/',
+    icon: 'M12 6.042A8.967 8.967 0 0 0 6 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 0 1 6 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 0 1 6-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0 0 18 18a8.967 8.967 0 0 0-6 2.292m0-14.25v14.25'
   },
   {
     id: 'tbr',
@@ -21,10 +21,17 @@ export const PRIMARY_NAV_ITEMS = Object.freeze([
   },
   {
     id: 'scan',
-    label: 'Scan & Check',
+    label: 'Scan',
     shortLabel: 'Scan',
     path: '/scan',
     icon: 'M3 7V5a2 2 0 0 1 2-2h2m10 0h2a2 2 0 0 1 2 2v2m0 10v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8m4-8v8m3-8v8m3-8v8'
+  },
+  {
+    id: 'catalog',
+    label: 'Catalog',
+    shortLabel: 'Catalog',
+    path: '/shelf',
+    icon: 'M4 6a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6Zm6 0a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2V6Zm6.5 1.2 1.9-.5a2 2 0 0 1 2.4 1.4l2.1 8a2 2 0 0 1-1.4 2.4l-1.9.5a2 2 0 0 1-2.4-1.4l-2.1-8a2 2 0 0 1 1.4-2.4Z'
   },
   {
     id: 'stats',
@@ -133,7 +140,7 @@ export function defaultShelfFilters() {
 
 export function defaultRoute() {
   return {
-    view: 'shelf',
+    view: 'reading',
     filters: defaultShelfFilters(),
     book: null
   };
@@ -391,10 +398,12 @@ function appendShelfFilterParams(params, rawFilters) {
 export function parseRoute(location) {
   const path = normalizePath(location?.pathname);
 
-  let view = 'shelf';
+  let view = 'reading';
   let settingsSection;
   switch (path) {
     case '/':
+      view = 'reading';
+      break;
     case '/shelf':
       view = 'shelf';
       break;
@@ -426,7 +435,7 @@ export function parseRoute(location) {
       settingsSection = 'household';
       break;
     default:
-      view = 'shelf';
+      view = 'reading';
       break;
   }
 
@@ -464,6 +473,10 @@ export function formatRoute(route) {
   let isShelf = true;
 
   switch (view) {
+    case 'reading':
+      pathname = '/';
+      isShelf = false;
+      break;
     case 'shelf':
       pathname = '/shelf';
       isShelf = true;
@@ -527,6 +540,8 @@ export function sameRoute(a, b) {
 
 export function viewLabel(route) {
   switch (route?.view) {
+    case 'reading':
+      return 'Reading';
     case 'shelf':
     case 'series':
     case 'authors':
@@ -542,7 +557,7 @@ export function viewLabel(route) {
       if (route?.settingsSection === 'household') return 'Household';
       return 'Settings';
     default:
-      return 'Catalog';
+      return 'Reading';
   }
 }
 

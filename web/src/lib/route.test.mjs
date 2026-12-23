@@ -12,6 +12,7 @@ import {
   TBR_SORTS,
   catalogModeRoute,
   defaultRoute,
+  defaultShelfFilters,
   effectiveTbrSort,
   formatRoute,
   isCatalogView,
@@ -31,16 +32,35 @@ function fromHref(href, options) {
   return parseRoute({ pathname: url.pathname, search: url.search }, options);
 }
 
-test('PRIMARY_NAV_ITEMS defines four primary views with TBR between Catalog and Scan', () => {
+test('PRIMARY_NAV_ITEMS defines five primary views with Reading as the landing view', () => {
   assert.deepEqual(
     PRIMARY_NAV_ITEMS.map((item) => ({ id: item.id, label: item.label, path: item.path })),
     [
-      { id: 'catalog', label: 'Catalog', path: '/shelf' },
+      { id: 'reading', label: 'Reading', path: '/' },
       { id: 'tbr', label: 'TBR', path: '/tbr' },
-      { id: 'scan', label: 'Scan & Check', path: '/scan' },
+      { id: 'scan', label: 'Scan', path: '/scan' },
+      { id: 'catalog', label: 'Catalog', path: '/shelf' },
       { id: 'stats', label: 'Stats', path: '/stats' }
     ]
   );
+  for (const item of PRIMARY_NAV_ITEMS) assert.equal(item.shortLabel, item.label);
+});
+
+test('"/" is the Reading view and round-trips with ?book=; /shelf stays Catalog Books', () => {
+  assert.deepEqual(parseRoute({ pathname: '/', search: '' }), { view: 'reading', filters: defaultShelfFilters(), book: null });
+  assert.deepEqual(defaultRoute(), parseRoute({ pathname: '/', search: '' }));
+  assert.equal(formatRoute(defaultRoute()), '/');
+  assert.equal(viewLabel(defaultRoute()), 'Reading');
+  assert.equal(viewTitle({ view: 'reading' }), 'Reading · OnShelf');
+  assert.equal(navItemIdForView('reading'), 'reading');
+
+  const withBook = fromHref('/?book=wrk_1');
+  assert.deepEqual(withBook, { view: 'reading', filters: defaultShelfFilters(), book: 'wrk_1' });
+  assert.equal(formatRoute(withBook), '/?book=wrk_1');
+  assert.deepEqual(fromHref(formatRoute(withBook)), withBook);
+
+  assert.equal(parseRoute({ pathname: '/shelf', search: '' }).view, 'shelf');
+  assert.equal(navItemIdForView(parseRoute({ pathname: '/shelf', search: '' }).view), 'catalog');
 });
 
 test('CATALOG_MODES, isCatalogView, navItemIdForView, and catalogModeRoute manage catalog navigation', () => {
@@ -98,7 +118,7 @@ test('CATALOG_MODES, isCatalogView, navItemIdForView, and catalogModeRoute manag
   });
   assert.equal('author' in fromAuthorDetail, false);
 
-  assert.deepEqual(catalogModeRoute(null, 'shelf'), defaultRoute());
+  assert.deepEqual(catalogModeRoute(null, 'shelf'), { view: 'shelf', filters: defaultShelfFilters(), book: null });
   assert.deepEqual(catalogModeRoute({ filters: { q: 'Dune' } }, 'bogus'), {
     view: 'shelf',
     filters: { ...DEFAULT_SHELF_FILTERS, q: 'Dune' },
@@ -149,7 +169,7 @@ test('?q= round-trips on /series and /authors while excluding other shelf params
 
 test('parseRoute and formatRoute round-trip every primary view', () => {
   const cases = [
-    { pathname: '/', expectedView: 'shelf', canonical: '/shelf' },
+    { pathname: '/', expectedView: 'reading', canonical: '/' },
     { pathname: '/shelf', expectedView: 'shelf', canonical: '/shelf' },
     { pathname: '/scan', expectedView: 'scan', canonical: '/scan' },
     { pathname: '/series', expectedView: 'series', canonical: '/series' },
@@ -443,11 +463,11 @@ test('?book works on top of any view and round-trips cleanly', () => {
 });
 
 test('invalid and unknown paths, enum values, trailing slashes, and stray params are sanitized', () => {
-  // Unknown paths fall back to shelf.
+  // Unknown paths fall back to the default (Reading) route.
   for (const badPath of ['/unknown', '/import', '/settings/bogus', '/a/b/c', '']) {
     const parsed = parseRoute({ pathname: badPath, search: '' });
     assert.deepEqual(parsed, defaultRoute());
-    assert.equal(formatRoute(parsed), '/shelf');
+    assert.equal(formatRoute(parsed), '/');
   }
 
   // Trailing slashes normalize cleanly.
@@ -459,7 +479,7 @@ test('invalid and unknown paths, enum values, trailing slashes, and stray params
     pathname: '/shelf',
     search: '?filter=not_a_status&ownership=maybe&reading_state=later&sort=random&q=%20%20&book=%20&sso_error=cancelled&utm=1'
   });
-  assert.deepEqual(messy, defaultRoute());
+  assert.deepEqual(messy, { view: 'shelf', filters: defaultShelfFilters(), book: null });
   assert.equal(formatRoute(messy), '/shelf');
 
   // Shelf filters on non-shelf views are ignored and not formatted.
@@ -477,7 +497,7 @@ test('invalid and unknown paths, enum values, trailing slashes, and stray params
 });
 
 test('sameRoute compares canonical routes regardless of raw representation', () => {
-  const a = parseRoute({ pathname: '/', search: '?filter=all' });
+  const a = parseRoute({ pathname: '/shelf', search: '?filter=all' });
   const b = parseRoute({ pathname: '/shelf', search: '?ownership=all&reading_state=all' });
   assert.equal(sameRoute(a, b), true);
   assert.equal(sameRoute(parseRoute({ pathname: '/shelf', search: '?filter=unowned_tbr' }), parseRoute({ pathname: '/shelf', search: '?ownership=not_owned&reading_state=tbr' })), true);
@@ -487,6 +507,7 @@ test('sameRoute compares canonical routes regardless of raw representation', () 
 
 test('viewLabel and viewTitle produce consistent titles for every view and settings section', () => {
   const cases = [
+    [{ view: 'reading' }, 'Reading', 'Reading · OnShelf'],
     [{ view: 'shelf' }, 'Catalog', 'Catalog · OnShelf'],
     [{ view: 'tbr' }, 'TBR', 'TBR · OnShelf'],
     [{ view: 'scan' }, 'Scan & Check', 'Scan & Check · OnShelf'],
@@ -496,7 +517,7 @@ test('viewLabel and viewTitle produce consistent titles for every view and setti
     [{ view: 'settings', settingsSection: 'personal' }, 'Settings', 'Settings · OnShelf'],
     [{ view: 'settings', settingsSection: 'data' }, 'Import & Export', 'Import & Export · OnShelf'],
     [{ view: 'settings', settingsSection: 'household' }, 'Household', 'Household · OnShelf'],
-    [null, 'Catalog', 'Catalog · OnShelf']
+    [null, 'Reading', 'Reading · OnShelf']
   ];
 
   for (const [route, label, title] of cases) {
@@ -569,7 +590,7 @@ test('impression filters round-trip, normalize, sanitize invalid values, stay sh
     pathname: '/shelf',
     search: '?mood=bogus&pace=glacial&worked=font&dragged=cover&dnf_reason=aliens&keep=burn'
   });
-  assert.deepEqual(invalid, defaultRoute());
+  assert.deepEqual(invalid, { view: 'shelf', filters: defaultShelfFilters(), book: null });
   assert.equal(formatRoute(invalid), '/shelf');
 });
 
@@ -609,7 +630,7 @@ test('structured filters round-trip repeated genre/tag, text, length, and rating
     pathname: '/shelf',
     search: '?length=novella&min_pages=-5&max_pages=300.5&min_duration_minutes=1e3&max_duration_minutes=abc&min_rating=0&max_rating=4.3&rated=maybe'
   });
-  assert.deepEqual(sanitized, defaultRoute());
+  assert.deepEqual(sanitized, { view: 'shelf', filters: defaultShelfFilters(), book: null });
   assert.equal(formatRoute(sanitized), '/shelf');
 
   // Case-insensitive valid length/rated and canonical rating/integer formatting.

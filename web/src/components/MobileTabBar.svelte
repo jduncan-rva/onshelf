@@ -1,7 +1,7 @@
 <script lang="ts">
   import { PRIMARY_NAV_ITEMS, navItemIdForView } from '../lib/route.mjs';
 
-  type PrimaryView = 'catalog' | 'tbr' | 'shelf' | 'scan' | 'stats';
+  type PrimaryView = 'reading' | 'catalog' | 'tbr' | 'shelf' | 'scan' | 'stats';
 
   interface Props {
     activeView: string;
@@ -41,7 +41,7 @@
             <path d={item.icon} />
           </svg>
         </span>
-        <span class="truncate">{item.shortLabel}</span>
+        <span>{item.shortLabel}</span>
       </a>
     {/each}
   </div>

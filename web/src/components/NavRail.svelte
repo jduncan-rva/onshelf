@@ -4,7 +4,7 @@
   import { PRIMARY_NAV_ITEMS, navItemIdForView } from '../lib/route.mjs';
   import type { User } from '../lib/types';
 
-  type PrimaryView = 'catalog' | 'tbr' | 'shelf' | 'scan' | 'stats';
+  type PrimaryView = 'reading' | 'catalog' | 'tbr' | 'shelf' | 'scan' | 'stats';
   type SettingsSection = 'personal' | 'data' | 'household';
 
   interface Props {
@@ -52,8 +52,8 @@
   <!-- Brand + collapse toggle -->
   <div class="mb-4 flex items-center {collapsed ? 'flex-col gap-2' : 'justify-between gap-2 px-1'}">
     <a
-      href="/shelf"
-      onclick={(e) => handleNavClick(e, 'shelf')}
+      href="/"
+      onclick={(e) => handleNavClick(e, 'reading')}
       aria-label={collapsed ? 'OnShelf home' : undefined}
       class="flex items-center gap-2.5 rounded-lg focus-visible:outline-2"
     >
