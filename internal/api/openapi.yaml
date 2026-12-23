@@ -206,7 +206,7 @@ components:
         total: { type: integer, minimum: 0 }
     WorkSearchResult:
       type: object
-      required: [works, total, search_mode]
+      required: [works, total, search_mode, reranked]
       properties:
         works:
           type: array
@@ -215,10 +215,13 @@ components:
         search_mode:
           type: string
           enum: [lexical, hybrid, degraded]
-          description: lexical (empty/ISBN query or embeddings off), hybrid (full-text fused with semantic similarity), or degraded (embedding provider failed; lexical results only).
+          description: lexical (empty/ISBN query or embeddings off), hybrid (full-text fused with semantic similarity), or degraded (embedding provider failed so results are lexical only, and/or reranker failed so results keep their pre-rerank order).
         search_warning:
           type: string
-          description: Present only when search_mode is degraded; redacted human-readable reason.
+          description: Present only when search_mode is degraded; redacted human-readable reason(s), naming the embedding provider and/or the reranker.
+        reranked:
+          type: boolean
+          description: True when the household reranker rescored the top of this relevance-ranked result set.
     ReadingGoalInput:
       type: object
       additionalProperties: false
@@ -1397,6 +1400,15 @@ paths:
         means embeddings are enabled but the provider failed, timed out, or
         returned an invalid vector, so only lexical results are returned and
         `search_warning` explains why without secrets or upstream bodies.
+        When an admin enables the household reranker, a free-text `q` whose
+        effective sort is relevance (no explicit sort and not the default
+        up_next queue order) also rescores the top 40 of that already filtered
+        order by cross-encoder relevance over shared catalog text only; exact
+        title matches stay first, ties and later works keep their order, and
+        the result set and `total` are unchanged. Scores are cached for five
+        minutes, so paging reuses one reranker call. `reranked` reports whether
+        this happened; a reranker failure or timeout keeps the pre-rerank order
+        with `search_mode: degraded` and a redacted `search_warning`.
         Explicit sorts always win. The added sort uses the caller’s date_added newest first; blank or missing dates come last, with sort title and work ID breaking ties.
         The format filter narrows by caller-owned copy format (physical matches
         hardcover or paperback; audiobook matches any audiobook copy;

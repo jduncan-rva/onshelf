@@ -15,7 +15,7 @@ import (
 const (
 	SearchModeLexical  = "lexical"  // FTS5 only: empty/ISBN query or embeddings off
 	SearchModeHybrid   = "hybrid"   // FTS5 fused with semantic similarity
-	SearchModeDegraded = "degraded" // embeddings enabled but the query could not be embedded
+	SearchModeDegraded = "degraded" // the embedding or rerank provider failed; see SearchWarning
 )
 
 const (
@@ -44,55 +44,105 @@ type SearchResult struct {
 	Total         int           `json:"total"`
 	SearchMode    string        `json:"search_mode"`
 	SearchWarning string        `json:"search_warning,omitempty"`
+	Reranked      bool          `json:"reranked"`
 }
 
-// SearchWorks lists works for userID. A free-text query with emb configured
-// fuses FTS5 matches with cosine similarity over the eligible works' vectors,
-// after visibility and every structured filter are applied, so total and
-// pagination cover the fused set. Empty and ISBN queries never embed.
-func (s *Store) SearchWorks(ctx context.Context, userID string, f ListFilter, emb QueryEmbedder) (SearchResult, error) {
+func (r *SearchResult) degrade(warning string) {
+	r.SearchMode = SearchModeDegraded
+	r.SearchWarning = strings.TrimSpace(r.SearchWarning + " " + warning)
+}
+
+// SearchWorks lists works for userID. A free-text query with an embedder
+// configured fuses FTS5 matches with cosine similarity over the eligible
+// works' vectors, after visibility and every structured filter are applied, so
+// total and pagination cover the fused set. A relevance-sorted free-text query
+// with a reranker configured then rescores the top of that order. Empty and
+// ISBN queries never call either provider.
+func (s *Store) SearchWorks(ctx context.Context, userID string, f ListFilter, p SearchProviders) (SearchResult, error) {
 	if f.Limit <= 0 {
 		f.Limit = 200
 	}
 	f.Limit = min(f.Limit, 500)
-	return s.searchWorks(ctx, userID, f, emb)
+	return s.searchWorks(ctx, userID, f, p)
 }
 
-func (s *Store) searchWorks(ctx context.Context, userID string, f ListFilter, emb QueryEmbedder) (SearchResult, error) {
+func (s *Store) searchWorks(ctx context.Context, userID string, f ListFilter, p SearchProviders) (SearchResult, error) {
 	f, err := normalizeListFilter(f)
 	if err != nil {
 		return SearchResult{}, err
 	}
 	m := newSearchMatch(userID, f.Query)
-	if f.Sort == "" {
-		switch {
-		case f.ReadingState == "up_next":
-			f.Sort = "up_next"
-		case m.text != "":
-			f.Sort = "relevance"
-		}
-	}
+	f.Sort = effectiveSort(f, m)
 	res := SearchResult{SearchMode: SearchModeLexical}
-	if m.text != "" && emb != nil {
-		fused, warning, err := s.hybridMatch(ctx, userID, f, m, emb)
-		switch {
-		case err != nil:
+	var ranked []string // pre-rerank id order, when known
+	if m.text != "" && p.Embedder != nil {
+		var warning string
+		if ranked, warning, err = s.hybridMatch(ctx, userID, f, m, p.Embedder); err != nil {
 			return SearchResult{}, err
-		case fused != nil:
+		}
+		if ranked != nil {
 			res.SearchMode = SearchModeHybrid
-			res.Works, res.Total, err = s.queryWorks(ctx, userID, f, *fused)
-			return res, err
-		case warning != "":
-			res.SearchMode, res.SearchWarning = SearchModeDegraded, warning
+		} else if warning != "" {
+			res.degrade(warning)
 		}
 	}
-	res.Works, res.Total, err = s.lexicalWorks(ctx, userID, f, m)
+	if m.text != "" && f.Sort == "relevance" && p.Reranker != nil {
+		if ranked, err = s.rerankStage(ctx, userID, f, m, ranked, p.Reranker, &res); err != nil {
+			return SearchResult{}, err
+		}
+	}
+	if ranked == nil {
+		res.Works, res.Total, err = s.lexicalWorks(ctx, userID, f, m)
+		return res, err
+	}
+	match, err := idListMatch(m.text, ranked)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	res.Works, res.Total, err = s.queryWorks(ctx, userID, f, match)
 	return res, err
 }
 
-// hybridMatch returns the fused id-list match, or nil with a warning when the
+// effectiveSort defaults to queue order for Up Next and relevance for text queries.
+func effectiveSort(f ListFilter, m searchMatch) string {
+	switch {
+	case f.Sort != "":
+		return f.Sort
+	case f.ReadingState == "up_next":
+		return "up_next"
+	case m.text != "":
+		return "relevance"
+	}
+	return ""
+}
+
+// rerankStage reranks the pre-rerank order (the fused list, else the lexical
+// or typo-fallback ranking) and records the outcome on res. It returns nil
+// when there is nothing to rank, leaving the plain lexical listing.
+func (s *Store) rerankStage(ctx context.Context, userID string, f ListFilter, m searchMatch, ranked []string, rr Reranker, res *SearchResult) ([]string, error) {
+	if ranked == nil {
+		lexical, err := s.lexicalRanking(ctx, userID, f, m)
+		if err != nil || len(lexical) == 0 {
+			return nil, err
+		}
+		for _, w := range lexical {
+			ranked = append(ranked, w.id)
+		}
+	}
+	out, err := s.rerankIDs(ctx, m.text, ranked, rr)
+	if err != nil {
+		return nil, err
+	}
+	res.Reranked = out.reranked
+	if out.warning != "" {
+		res.degrade(out.warning)
+	}
+	return out.ids, nil
+}
+
+// hybridMatch returns the fused id order, or nil with a warning when the
 // query cannot be embedded (nil and no warning when embeddings are off).
-func (s *Store) hybridMatch(ctx context.Context, userID string, f ListFilter, m searchMatch, emb QueryEmbedder) (*searchMatch, string, error) {
+func (s *Store) hybridMatch(ctx context.Context, userID string, f ListFilter, m searchMatch, emb QueryEmbedder) ([]string, string, error) {
 	modelID, qv, err := emb.EmbedQuery(ctx, m.text)
 	if errors.Is(err, ErrSemanticSearchOff) {
 		return nil, "", nil
@@ -118,8 +168,7 @@ func (s *Store) hybridMatch(ctx context.Context, userID string, f ListFilter, m 
 	if err != nil {
 		return nil, "", err
 	}
-	match, err := idListMatch(m.text, fuseRankings(m.text, lexical, semantic))
-	return &match, "", err
+	return fuseRankings(m.text, lexical, semantic), "", nil
 }
 
 // rankedWork is one ranked hit; title is set only for lexical hits.
