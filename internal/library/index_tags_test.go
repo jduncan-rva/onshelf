@@ -207,6 +207,7 @@ func TestWorkIndexTagsAutoBackfillAndRetryBackoff(t *testing.T) {
 			if err != nil || len(due) != 1 || due[0].WorkID != unindexed.ID {
 				t.Fatalf("attempt %d not promoted at due time: %+v err=%v", attempt, due, err)
 			}
+			jobs = due
 		} else {
 			if nextAt != 0 {
 				t.Fatalf("final failure scheduled retry nextAt=%d, want 0", nextAt)
@@ -217,4 +218,127 @@ func TestWorkIndexTagsAutoBackfillAndRetryBackoff(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestWorkIndexTagsFollowEnrichment checks that automatic tags always end up
+// generated from enriched catalog metadata, whatever the worker ordering.
+func TestWorkIndexTagsFollowEnrichment(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	year := 1911
+	enriched := &CandidateBook{
+		Authors:            []string{"Ada Keeper"},
+		Description:        "A lighthouse keeper guards a storm island.",
+		FirstPublishedYear: &year,
+		Genres:             []string{"Maritime Fiction"},
+		SeriesName:         "Beacon Cycle",
+	}
+	wantPrompt := WorkIndexPrompt{
+		Title: "The Lamp", Authors: []string{"Ada Keeper"}, Series: []string{"Beacon Cycle"},
+		FirstPublishedYear: &year, Genres: []string{"Maritime Fiction"}, Description: enriched.Description,
+	}
+	// Frozen clock: requeues within the same millisecond must still supersede stale jobs.
+	setup := func(t *testing.T) (*Store, string, string) {
+		store, user, _ := clockStore(t)
+		enableLLM(t, store, true)
+		w, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "The Lamp", Owned: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Indexing is queued immediately, so it still runs when enrichment is disabled.
+		if w.IndexTagsStatus != "pending" {
+			t.Fatalf("new work index_tags_status = %q, want pending", w.IndexTagsStatus)
+		}
+		return store, user, w.ID
+	}
+	enrich := func(t *testing.T, store *Store, id string, cand *CandidateBook, enrichErr string) {
+		t.Helper()
+		if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, id), cand, "", enrichErr); !committed || err != nil {
+			t.Fatalf("ApplyEnrichment committed=%v err=%v", committed, err)
+		}
+	}
+	listOne := func(t *testing.T, store *Store) WorkIndexJob {
+		t.Helper()
+		jobs, err := store.ListPendingWorkTagIndexing(ctx, 10, true)
+		if err != nil || len(jobs) != 1 {
+			t.Fatalf("ListPendingWorkTagIndexing = %+v, %v; want one job", jobs, err)
+		}
+		return jobs[0]
+	}
+	applyEnriched := func(t *testing.T, store *Store, user, id string) {
+		t.Helper()
+		job := listOne(t, store)
+		if got := job.Prompt(); !reflect.DeepEqual(got, wantPrompt) {
+			t.Fatalf("prompt = %+v, want enriched %+v", got, wantPrompt)
+		}
+		if err := store.ApplyWorkIndexTags(ctx, job, []string{"storm island"}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.GetWork(ctx, user, id)
+		if err != nil || got.IndexTagsStatus != "complete" || !reflect.DeepEqual(got.IndexTags, []string{"storm island"}) {
+			t.Fatalf("indexed work status=%q tags=%v err=%v", got.IndexTagsStatus, got.IndexTags, err)
+		}
+		works, total, err := store.ListWorks(ctx, user, ListFilter{Query: "storm island"})
+		if err != nil || total != 1 || works[0].ID != id {
+			t.Fatalf("search enriched tag = %d %+v err=%v", total, works, err)
+		}
+	}
+
+	t.Run("enrichment before indexing", func(t *testing.T) {
+		t.Parallel()
+		store, user, id := setup(t)
+		enrich(t, store, id, enriched, "")
+		applyEnriched(t, store, user, id)
+	})
+
+	t.Run("indexing completed before enrichment", func(t *testing.T) {
+		t.Parallel()
+		store, user, id := setup(t)
+		if err := store.ApplyWorkIndexTags(ctx, listOne(t, store), []string{"title only guess"}); err != nil {
+			t.Fatal(err)
+		}
+		enrich(t, store, id, enriched, "")
+		applyEnriched(t, store, user, id)
+		if _, total, err := store.ListWorks(ctx, user, ListFilter{Query: "title only guess"}); err != nil || total != 0 {
+			t.Fatalf("pre-enrichment tags still searchable: total=%d err=%v", total, err)
+		}
+	})
+
+	t.Run("indexing in flight during enrichment", func(t *testing.T) {
+		t.Parallel()
+		store, user, id := setup(t)
+		stale := listOne(t, store)
+		enrich(t, store, id, enriched, "")
+		if err := store.FailWorkIndexTags(ctx, stale, "late failure"); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ApplyWorkIndexTags(ctx, stale, []string{"stale guess"}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := store.GetWork(ctx, user, id); err != nil || got.IndexTagsStatus != "pending" || len(got.IndexTags) != 0 {
+			t.Fatalf("stale job result landed: status=%q tags=%v err=%v", got.IndexTagsStatus, got.IndexTags, err)
+		}
+		applyEnriched(t, store, user, id)
+	})
+
+	t.Run("manual override and failed enrichment never requeue", func(t *testing.T) {
+		t.Parallel()
+		store, user, id := setup(t)
+		manual := []string{"hand picked"}
+		if _, err := store.UpdateWork(ctx, user, id, UpdateWorkInput{IndexTags: &manual}); err != nil {
+			t.Fatal(err)
+		}
+		enrich(t, store, id, enriched, "")
+		if err := store.QueueEnrichment(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		enrich(t, store, id, nil, "upstream 503")
+		if jobs, err := store.ListPendingWorkTagIndexing(ctx, 10, true); err != nil || len(jobs) != 0 {
+			t.Fatalf("locked work requeued: %+v err=%v", jobs, err)
+		}
+		got, err := store.GetWork(ctx, user, id)
+		if err != nil || got.IndexTagsStatus != "complete" || !reflect.DeepEqual(got.IndexTags, manual) {
+			t.Fatalf("manual tags status=%q tags=%v err=%v", got.IndexTagsStatus, got.IndexTags, err)
+		}
+	})
 }

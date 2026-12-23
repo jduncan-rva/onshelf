@@ -564,3 +564,34 @@ func TestEnricherReclaimsUncommittedCovers(t *testing.T) {
 		})
 	}
 }
+
+func TestEnricherNotifiesTagIndexerAfterCommit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e, store, user, _ := enricherFixture(t, map[string]string{
+		"/isbn/9780441172719.json": `{"title":"Dune"}`,
+	})
+	notified := 0
+	e.OnCatalogEnriched = func() { notified++ }
+	ok, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Dune", ISBN: "9780441172719"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.processOnce()
+	if got, err := store.GetWork(ctx, user, ok.ID); err != nil || got.EnrichmentStatus != "complete" || notified != 1 {
+		t.Fatalf("after success: status=%q notified=%d err=%v", got.EnrichmentStatus, notified, err)
+	}
+
+	// A failed lookup commits a failure but brings no new metadata to index.
+	if err := store.QueueEnrichment(ctx, ok.ID); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := store.ListPendingEnrichment(ctx, 1)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending=%+v err=%v", pending, err)
+	}
+	e.persistResult(pending[0], nil, "", "upstream 503")
+	if got, err := store.GetWork(ctx, user, ok.ID); err != nil || got.EnrichmentStatus != "failed" || notified != 1 {
+		t.Fatalf("after failure: status=%q notified=%d err=%v", got.EnrichmentStatus, notified, err)
+	}
+}
