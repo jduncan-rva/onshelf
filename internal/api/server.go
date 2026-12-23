@@ -34,6 +34,8 @@ type Config struct {
 	Extractor *llm.Extractor
 	// Embeddings is the household embedding provider settings store.
 	Embeddings *llm.EmbeddingStore
+	// Reranker is the household reranker provider settings store.
+	Reranker *llm.RerankerStore
 	// EmbeddingIndexer is the catalog embedding worker; nil only skips the immediate wake.
 	EmbeddingIndexer *llm.EmbeddingIndexer
 	CookieSecure     bool
@@ -135,6 +137,7 @@ func (s *Server) routes() {
 	s.registerAudiobookshelfRoutes(m)
 	s.registerLLMRoutes(m)
 	s.registerEmbeddingRoutes(m)
+	s.registerRerankerRoutes(m)
 	s.registerImpressionExtractionRoutes(m)
 	s.registerUpNextRoutes(m)
 

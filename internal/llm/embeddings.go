@@ -17,7 +17,7 @@ import (
 
 const (
 	embeddingTimeout      = 60 * time.Second
-	maxEmbeddingResponse  = 16 << 20
+	maxEmbeddingResponse  = int64(16 << 20)
 	maxEmbeddingBatchSize = 32
 )
 
@@ -30,12 +30,7 @@ type EmbeddingClient struct {
 
 // NewEmbeddingClient builds a client from decrypted settings.
 func NewEmbeddingClient(cfg EmbeddingConfig) *EmbeddingClient {
-	return &EmbeddingClient{cfg: cfg, http: &http.Client{
-		Timeout: embeddingTimeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}}
+	return &EmbeddingClient{cfg: cfg, http: noRedirectClient(embeddingTimeout)}
 }
 
 // ModelID is the configured model the returned vectors belong to.
@@ -68,41 +63,65 @@ func (c *EmbeddingClient) Embed(ctx context.Context, inputs []string) ([][]float
 }
 
 func (c *EmbeddingClient) post(ctx context.Context, inputs []string) ([]byte, error) {
-	body, err := json.Marshal(map[string]any{"model": c.cfg.ModelID, "input": inputs})
+	return postProviderJSON(ctx, c.http, c.cfg, providerCall{
+		noun: "embedding", path: "/embeddings", timeout: embeddingTimeout, maxBytes: maxEmbeddingResponse,
+	}, map[string]any{"model": c.cfg.ModelID, "input": inputs})
+}
+
+// providerCall describes one bounded JSON POST to a provider endpoint.
+type providerCall struct {
+	noun     string
+	path     string
+	timeout  time.Duration
+	maxBytes int64
+}
+
+// postProviderJSON posts payload to <base_url><path> and returns the 2xx body.
+// Every failure is a redacted *Error (or the context error) that never contains
+// the API key or upstream response bodies.
+func postProviderJSON(ctx context.Context, hc *http.Client, cfg ProviderConfig, call providerCall, payload any) ([]byte, error) {
+	body, err := json.Marshal(payload)
 	if err != nil {
-		return nil, fmt.Errorf("encode embedding request: %w", err)
+		return nil, fmt.Errorf("encode %s request: %w", call.noun, err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.BaseURL+"/embeddings", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.BaseURL+call.path, bytes.NewReader(body))
 	if err != nil {
-		return nil, newError(KindUnreachable, "embedding base_url is not a valid request URL")
+		return nil, newError(KindUnreachable, "%s base_url is not a valid request URL", call.noun)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	if c.cfg.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.cfg.apiKey)
+	if cfg.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.apiKey)
 	}
-	resp, err := c.http.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
-			return nil, newError(KindUnreachable, "embedding server timed out after %s", embeddingTimeout)
+			return nil, newError(KindUnreachable, "%s server timed out after %s", call.noun, call.timeout)
 		}
-		return nil, newError(KindUnreachable, "embedding server is unreachable at the configured base_url")
+		return nil, newError(KindUnreachable, "%s server is unreachable at the configured base_url", call.noun)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxEmbeddingResponse+1))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, call.maxBytes+1))
 	if err != nil {
-		return nil, newError(KindUnreachable, "embedding server connection failed while reading the response")
+		return nil, newError(KindUnreachable, "%s server connection failed while reading the response", call.noun)
 	}
-	if len(raw) > maxEmbeddingResponse {
-		return nil, newError(KindUpstream, "embedding response exceeded %d bytes", maxEmbeddingResponse)
+	if int64(len(raw)) > call.maxBytes {
+		return nil, newError(KindUpstream, "%s response exceeded %d bytes", call.noun, call.maxBytes)
 	}
-	if err := classifyEmbeddingStatus(resp.StatusCode, raw); err != nil {
+	if err := classifyProviderStatus(call.noun, resp.StatusCode, raw); err != nil {
 		return nil, err
 	}
 	return raw, nil
+}
+
+// noRedirectClient never follows redirects (which could leak the key).
+func noRedirectClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
 }
 
 // decodeEmbeddings validates an OpenAI-style {"data":[{"index","embedding"}]}
@@ -139,23 +158,23 @@ func decodeEmbeddings(raw []byte, n int) ([][]float32, error) {
 	return vecs, nil
 }
 
-// classifyEmbeddingStatus maps non-2xx responses to redacted errors.
-func classifyEmbeddingStatus(status int, raw []byte) error {
+// classifyProviderStatus maps non-2xx responses to redacted errors.
+func classifyProviderStatus(noun string, status int, raw []byte) error {
 	switch {
 	case status >= 200 && status < 300:
 		return nil
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return newError(KindAuthRejected, "embedding server rejected the API key (HTTP %d)", status)
+		return newError(KindAuthRejected, "%s server rejected the API key (HTTP %d)", noun, status)
 	case status == http.StatusNotFound:
-		return newError(KindUnknownModel, "embedding server does not know the configured model or endpoint (HTTP 404)")
+		return newError(KindUnknownModel, "%s server does not know the configured model or endpoint (HTTP 404)", noun)
 	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
 		if strings.Contains(strings.ToLower(string(raw)), "model") {
-			return newError(KindUnknownModel, "embedding server rejected the configured model (HTTP %d)", status)
+			return newError(KindUnknownModel, "%s server rejected the configured model (HTTP %d)", noun, status)
 		}
-		return newError(KindUpstream, "embedding server rejected the request (HTTP %d)", status)
+		return newError(KindUpstream, "%s server rejected the request (HTTP %d)", noun, status)
 	case status >= 300 && status < 400:
-		return newError(KindUpstream, "embedding server redirected (HTTP %d); set base_url to the final API URL", status)
+		return newError(KindUpstream, "%s server redirected (HTTP %d); set base_url to the final API URL", noun, status)
 	default:
-		return newError(KindUpstream, "embedding server request failed (HTTP %d)", status)
+		return newError(KindUpstream, "%s server request failed (HTTP %d)", noun, status)
 	}
 }
