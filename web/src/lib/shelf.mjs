@@ -263,20 +263,23 @@ export function tbrEmptyState(filters = {}) {
     return {
       kind: 'empty_tbr',
       title: 'Your TBR is empty',
-      description: 'Mark a book as TBR from Catalog or Scan & Check to build your reading list.'
+      description: 'Mark a book as TBR from Catalog or Scan & Check to build your reading list.',
+      ctaLabel: '+ Add a book'
     };
   }
   if (!hasSecondaryFilters && f.ownership === 'not_owned') {
     return {
       kind: 'empty_wishlist',
-      title: 'Your Wishlist is empty',
-      description: 'Books you mark TBR without owning a copy appear here.'
+      title: 'No wishlist books',
+      description: 'Books you mark TBR without owning a copy appear here.',
+      ctaLabel: ''
     };
   }
   return {
     kind: 'no_matches',
     title: 'No TBR books match these filters',
-    description: 'Try adjusting or clearing your search, ownership, format, genre, or tag filters.'
+    description: 'Try adjusting or clearing your search, ownership, format, genre, or tag filters.',
+    ctaLabel: 'Clear filters'
   };
 }
 
@@ -476,10 +479,10 @@ export async function fetchWorksUpTo(
   };
 }
 
-/** Format the honest subtitle count for the current Shelf state. */
-export function formatShelfCount(loadedCount, total, { queueMode = false, loading = false, error = '' } = {}) {
+/** Format the honest subtitle count for the current Shelf or TBR state. */
+export function formatShelfCount(loadedCount, total, { queueMode = false, loading = false, error = '', variant = 'shelf' } = {}) {
   if (loading) return 'Loading books…';
-  if (error) return 'Could not load shelf count';
+  if (error) return variant === 'tbr' ? 'Could not load TBR count' : 'Could not load shelf count';
   const count = Math.max(0, Number(total) || 0);
   const noun = count === 1 ? 'book' : 'books';
   if (queueMode) {
@@ -487,9 +490,9 @@ export function formatShelfCount(loadedCount, total, { queueMode = false, loadin
   }
   const loaded = Math.max(0, Number(loadedCount) || 0);
   if (loaded < count) {
-    return `Showing ${loaded} of ${count} ${noun}`;
+    return variant === 'tbr' ? `Showing ${loaded} of ${count}` : `Showing ${loaded} of ${count} ${noun}`;
   }
-  return `${count} ${noun}`;
+  return variant === 'tbr' ? `${count} ${noun} on your TBR` : `${count} ${noun}`;
 }
 
 /** Resolve an active author ID against the caller-scoped /api/v1/authors list. */

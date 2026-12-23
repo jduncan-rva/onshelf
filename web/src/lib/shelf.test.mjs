@@ -235,6 +235,12 @@ test('formatShelfCount avoids stale totals while loading or errored', () => {
   assert.equal(formatShelfCount(205, 205), '205 books');
   assert.equal(formatShelfCount(1, 1), '1 book');
   assert.equal(formatShelfCount(3, 3, { queueMode: true }), '3 books in Up Next');
+  assert.equal(formatShelfCount(60, 205, { variant: 'tbr', loading: true }), 'Loading books…');
+  assert.equal(formatShelfCount(60, 205, { variant: 'tbr', error: 'boom' }), 'Could not load TBR count');
+  assert.equal(formatShelfCount(60, 205, { variant: 'tbr' }), 'Showing 60 of 205');
+  assert.equal(formatShelfCount(205, 205, { variant: 'tbr' }), '205 books on your TBR');
+  assert.equal(formatShelfCount(1, 1, { variant: 'tbr' }), '1 book on your TBR');
+  assert.equal(formatShelfCount(0, 0, { variant: 'tbr' }), '0 books on your TBR');
 });
 
 test('resolveAuthorName finds author names from caller-scoped list', () => {
@@ -1515,13 +1521,23 @@ test('TBR sort options/labels and year sort label match backend contract', () =>
 });
 
 test('tbrEmptyState distinguishes empty TBR, empty Wishlist, and filtered no-matches', () => {
-  assert.equal(tbrEmptyState().kind, 'empty_tbr');
+  const emptyTbr = tbrEmptyState();
+  assert.equal(emptyTbr.kind, 'empty_tbr');
+  assert.equal(emptyTbr.title, 'Your TBR is empty');
+  assert.equal(emptyTbr.ctaLabel, '+ Add a book');
   assert.equal(tbrEmptyState({ ownership: 'all', sort: 'title' }).kind, 'empty_tbr');
-  assert.equal(tbrEmptyState({ ownership: 'not_owned' }).kind, 'empty_wishlist');
+
+  const emptyWishlist = tbrEmptyState({ ownership: 'not_owned' });
+  assert.equal(emptyWishlist.kind, 'empty_wishlist');
+  assert.equal(emptyWishlist.title, 'No wishlist books');
+  assert.equal(emptyWishlist.ctaLabel, '');
   assert.equal(tbrEmptyState({ ownership: 'not_owned', format: 'physical' }).kind, 'empty_wishlist');
 
+  const noMatches = tbrEmptyState({ q: 'Dune' });
+  assert.equal(noMatches.kind, 'no_matches');
+  assert.equal(noMatches.title, 'No TBR books match these filters');
+  assert.equal(noMatches.ctaLabel, 'Clear filters');
   assert.equal(tbrEmptyState({ ownership: 'owned' }).kind, 'no_matches');
-  assert.equal(tbrEmptyState({ q: 'Dune' }).kind, 'no_matches');
   assert.equal(tbrEmptyState({ ownership: 'not_owned', q: 'Dune' }).kind, 'no_matches');
   assert.equal(tbrEmptyState({ ownership: 'not_owned', genre: ['Fantasy'] }).kind, 'no_matches');
   assert.equal(tbrEmptyState({ ownership: 'not_owned', tag: ['summer'] }).kind, 'no_matches');
