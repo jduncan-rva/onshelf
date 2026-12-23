@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { embeddingPayload, canBackfill, degradedSearchNotice, backfillMessage } from './embeddings.mjs';
+import { providerPayload, canBackfill, degradedSearchNotice, backfillMessage } from './embeddings.mjs';
 
 const s = { enabled: true, base_url: 'http://x', model_id: 'm', api_key_set: true };
 
-test('embeddingPayload keeps, replaces, or clears the key', () => {
-  assert.deepEqual(embeddingPayload(s, ''), { enabled: true, base_url: 'http://x', model_id: 'm' });
-  assert.equal(embeddingPayload(s, 'k').api_key, 'k');
-  assert.equal(embeddingPayload(s, 'k', true).api_key, '');
+test('providerPayload keeps, replaces, or clears the key', () => {
+  assert.deepEqual(providerPayload(s, ''), { enabled: true, base_url: 'http://x', model_id: 'm' });
+  assert.equal(providerPayload(s, 'k').api_key, 'k');
+  assert.equal(providerPayload(s, 'k', true).api_key, '');
 });
 
 test('canBackfill requires enabled saved settings', () => {
@@ -22,7 +22,12 @@ test('degradedSearchNotice only reports degraded mode', () => {
   assert.equal(degradedSearchNotice({ search_mode: 'lexical' }), '');
   assert.equal(degradedSearchNotice({}), '');
   assert.equal(degradedSearchNotice({ search_mode: 'degraded', search_warning: 'down' }), 'down');
-  assert.notEqual(degradedSearchNotice({ search_mode: 'degraded' }), '');
+});
+
+test('degradedSearchNotice fallback copy is stage-neutral', () => {
+  const notice = degradedSearchNotice({ search_mode: 'degraded' });
+  assert.match(notice, /keyword results/);
+  assert.doesNotMatch(notice, /embedding|semantic|rerank/i);
 });
 
 test('backfillMessage pluralizes', () => {

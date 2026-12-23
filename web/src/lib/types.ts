@@ -66,6 +66,7 @@ export interface UpNextResponse {
 export interface WorksResponse extends UpNextResponse {
   search_mode?: 'lexical' | 'hybrid' | 'degraded';
   search_warning?: string;
+  reranked?: boolean;
 }
 
 export interface Edition {
@@ -463,7 +464,7 @@ export interface IsbnImportSummary {
   errors?: string[];
 }
 
-export interface EmbeddingSettings {
+export interface ProviderSettings {
   enabled: boolean;
   base_url: string;
   model_id: string;
