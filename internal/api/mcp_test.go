@@ -273,7 +273,7 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 		names = append(names, tl.Name)
 	}
 	slices.Sort(names)
-	want := []string{"add_to_up_next", "check_book", "get_impression_stats", "get_up_next", "get_work", "log_read_run", "mark_copy_owned", "remove_from_up_next", "reorder_up_next", "search_library", "set_reading_status"}
+	want := []string{"add_to_up_next", "check_book", "get_impression_stats", "get_up_next", "get_work", "leave_tbr", "log_read_run", "mark_copy_owned", "remove_from_up_next", "reorder_up_next", "search_library", "set_reading_status"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("tools = %v, want %v", names, want)
 	}
