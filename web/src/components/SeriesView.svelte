@@ -1,21 +1,23 @@
 <script lang="ts">
   import Skeleton from './Skeleton.svelte';
   import SeriesStrip from './SeriesStrip.svelte';
+  import CatalogSearchField from './CatalogSearchField.svelte';
   import { api } from '../lib/api';
   import { filterSeries } from '../lib/series.mjs';
   import type { SeriesDetail } from '../lib/types';
 
   interface Props {
     refreshTick: number;
+    q: string;
+    onQueryChange: (q: string) => void;
     onSelectWork: (id: string) => void;
     onAddMissing: (prefill: { seriesName: string; seriesPosition: number }) => void;
   }
-  let { refreshTick, onSelectWork, onAddMissing }: Props = $props();
+  let { refreshTick, q, onQueryChange, onSelectWork, onAddMissing }: Props = $props();
 
   let seriesList = $state<SeriesDetail[]>([]);
   let loading = $state(true);
   let loadError = $state('');
-  let q = $state('');
   let missingOnly = $state(false);
   let filtered = $derived(filterSeries(seriesList, { q, missingOnly }));
 
@@ -48,34 +50,12 @@
 
   {#if seriesList.length > 0 || q || missingOnly}
     <div class="flex items-center gap-2 sm:gap-2.5">
-      <div class="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
-        <label for="series-search" class="field-label sr-only shrink-0 sm:not-sr-only">Search</label>
-        <div class="relative flex min-w-0 flex-1 items-center">
-          <svg class="pointer-events-none absolute left-3 h-4 w-4" style="color: var(--ink-faint);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-            <path stroke-linecap="round" stroke-linejoin="round" d="m21 21-4.35-4.35m0 0A7.5 7.5 0 1 0 6.05 6.05a7.5 7.5 0 0 0 10.6 10.6Z" />
-          </svg>
-          <input
-            id="series-search"
-            type="search"
-            bind:value={q}
-            placeholder="Search series…"
-            class="input-field search-input w-full pl-9 {q ? 'pr-11' : 'pr-3'}"
-          />
-          {#if q}
-            <button
-              type="button"
-              onclick={() => { q = ''; }}
-              aria-label="Clear series search"
-              class="absolute right-0 flex h-full min-w-11 items-center justify-center rounded-r-[10px]"
-              style="color: var(--ink-muted);"
-            >
-              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M6 18 18 6M6 6l12 12" />
-              </svg>
-            </button>
-          {/if}
-        </div>
-      </div>
+      <CatalogSearchField
+        value={q}
+        placeholder="Search series…"
+        oninput={(e) => onQueryChange(e.currentTarget.value)}
+        onclear={() => onQueryChange('')}
+      />
       <button
         type="button"
         aria-pressed={missingOnly}
