@@ -2,7 +2,7 @@
   import { api } from '../lib/api';
   import BookCover from './BookCover.svelte';
   import { trapTabKey, restoreFocus } from '../lib/dialog.mjs';
-  import { buildCreateWorkPayload, defaultOwnedForStatus } from '../lib/book_workflows.mjs';
+  import { buildCreateWorkPayload, defaultManualStatus, defaultOwnedForStatus, resolveManualCreateStatus } from '../lib/book_workflows.mjs';
   import { tick, untrack } from 'svelte';
   import { confirmer, feedback } from '../lib/feedback.mjs';
   import type { CandidateBook, WorkDetail } from '../lib/types';
@@ -58,6 +58,7 @@
     seriesPos = c.series_position !== undefined ? String(c.series_position) : prefill ? String(prefill.seriesPosition) : '';
     if (c.format && ['hardcover', 'paperback', 'ebook', 'audiobook'].includes(c.format)) {
       format = c.format;
+      if (!statusTouched) status = defaultManualStatus(owned, format);
     }
   }
   function keydown(e: KeyboardEvent) {
@@ -92,7 +93,8 @@
     busy = true;
     error = '';
     try {
-      const payload = buildCreateWorkPayload({ title, authors, isbn, format, series_name: seriesName, series_position: seriesPos, owned, status, status_if_unset: !statusTouched, page_count: pageCount }, selected);
+      const resolvedStatus = resolveManualCreateStatus({ owned, status, statusTouched });
+      const payload = buildCreateWorkPayload({ title, authors, isbn, format, series_name: seriesName, series_position: seriesPos, owned, status: resolvedStatus.status, status_if_unset: resolvedStatus.status_if_unset, page_count: pageCount }, selected);
       const created = await api<WorkDetail>('/api/v1/works', {
         method: 'POST',
         body: JSON.stringify(payload)
@@ -193,7 +195,7 @@
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div>
             <label for="add-format" class="field-label">Format</label>
-            <select id="add-format" bind:value={format} class="input-field mt-1.5 w-full">
+            <select id="add-format" bind:value={format} onchange={(e) => { if (!statusTouched) status = defaultManualStatus(owned, e.currentTarget.value); }} class="input-field mt-1.5 w-full">
               <option value="hardcover">Hardcover</option>
               <option value="paperback">Paperback</option>
               <option value="ebook">Ebook</option>
@@ -221,6 +223,7 @@
             <input type="checkbox" checked={owned} onchange={(e) => {
               owned = e.currentTarget.checked;
               ownedTouched = true;
+              if (!statusTouched) status = defaultManualStatus(owned, format);
             }} class="h-4 w-4 accent-[var(--pine)]" />
             We own a copy ({format})
           </label>

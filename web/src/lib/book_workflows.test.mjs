@@ -12,6 +12,8 @@ import {
   buildReadRunPayload,
   isPhysicalFormat,
   defaultOwnedForStatus,
+  defaultManualStatus,
+  resolveManualCreateStatus,
   normalizeISBNKey,
   isValidISBN,
   buildUpdateWorkPayload,
@@ -368,17 +370,44 @@ test('addIndexTags and removeIndexTag normalize, deduplicate, cap, and remove ca
 });
 
 
-test('manual default TBR is conditional regardless of ownership; selected statuses are explicit', () => {
+test('manual entry delegates untouched owned status, keeps unowned TBR default, and preserves explicit statuses', () => {
+  // Default displayed status: unowned (any format) and owned print -> TBR; owned digital -> Unlisted
+  assert.equal(defaultManualStatus(false, 'hardcover'), 'tbr');
+  assert.equal(defaultManualStatus(false, 'paperback'), 'tbr');
+  assert.equal(defaultManualStatus(false, 'ebook'), 'tbr');
+  assert.equal(defaultManualStatus(false, 'audiobook'), 'tbr');
+  assert.equal(defaultManualStatus(true, 'hardcover'), 'tbr');
+  assert.equal(defaultManualStatus(true, 'paperback'), 'tbr');
+  assert.equal(defaultManualStatus(true, 'ebook'), 'none');
+  assert.equal(defaultManualStatus(true, 'audiobook'), 'none');
+
+  // Untouched unowned entry keeps conditional TBR capture
+  for (const format of ['hardcover', 'paperback', 'ebook', 'audiobook']) {
+    const resolved = resolveManualCreateStatus({ owned: false, status: defaultManualStatus(false, format), statusTouched: false });
+    const payload = buildCreateWorkPayload({ title: 'Dune', format, owned: false, ...resolved });
+    assert.equal(payload.owned, false);
+    assert.equal(payload.status, 'tbr');
+    assert.equal(payload.status_if_unset, true);
+  }
+
+  // Untouched owned entry (print or digital) sends status 'none' with no status_if_unset
+  // so print delegates automatic TBR to the domain layer and digital stays unset.
+  for (const format of ['hardcover', 'paperback', 'ebook', 'audiobook']) {
+    const resolved = resolveManualCreateStatus({ owned: true, status: defaultManualStatus(true, format), statusTouched: false });
+    const payload = buildCreateWorkPayload({ title: 'Dune', format, owned: true, ...resolved });
+    assert.equal(payload.owned, true);
+    assert.equal(payload.status, 'none');
+    assert.equal('status_if_unset' in payload, false);
+  }
+
+  // Explicit status selection passes through without status_if_unset regardless of ownership/format
   for (const owned of [false, true]) {
-    const initial = buildCreateWorkPayload({ title: 'Dune', owned, status: 'tbr', status_if_unset: true });
-    assert.equal(initial.owned, owned);
-    assert.equal(initial.status, 'tbr');
-    assert.equal(initial.status_if_unset, true);
     for (const status of ['tbr', 'reading', 'read', 'dnf', 'none']) {
-      const explicit = buildCreateWorkPayload({ title: 'Dune', owned, status, status_if_unset: false });
-      assert.equal(explicit.status, status);
-      assert.equal(explicit.owned, owned);
-      assert.equal('status_if_unset' in explicit, false);
+      const resolved = resolveManualCreateStatus({ owned, status, statusTouched: true });
+      const payload = buildCreateWorkPayload({ title: 'Dune', owned, ...resolved });
+      assert.equal(payload.status, status);
+      assert.equal(payload.owned, owned);
+      assert.equal('status_if_unset' in payload, false);
     }
   }
 });

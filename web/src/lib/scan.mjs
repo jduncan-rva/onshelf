@@ -2,7 +2,7 @@
  * Pure state transitions, format defaulting, request planning, and metadata
  * formatting for the camera-first Scan & Check workflow.
  */
-import { buildCreateWorkPayload, computeWorkVerdict } from './book_workflows.mjs';
+import { buildCreateWorkPayload, computeWorkVerdict, isPhysicalFormat } from './book_workflows.mjs';
 import { formatISBN, formatOwnedFormats, formatRating, isDigitalOnlyOwned, ownedFormatsLabel, statusLabel } from './format.mjs';
 
 export const DEFAULT_LOCK_COOLDOWN_MS = 2000;
@@ -412,13 +412,6 @@ export function planAddToLibrary(result, { format, markRead = false } = {}) {
         body: { status: 'read' }
       });
     }
-    if (!read && (!result.work.user_status || result.work.user_status === 'none')) {
-      requests.push({
-        method: 'PUT',
-        path: `/api/v1/works/${result.work.id}/user-state`,
-        body: { status: 'tbr', status_if_unset: true }
-      });
-    }
     const toast = addingPhysicalToDigital
       ? (read ? 'Physical copy added and marked read' : 'Physical copy added')
       : (read ? 'Added to library and marked read' : 'Added to library');
@@ -437,11 +430,10 @@ export function planAddToLibrary(result, { format, markRead = false } = {}) {
       isbn: candidateOrQueryISBN(result),
       format: copyFormat,
       owned: true,
-      status: read ? 'read' : 'tbr'
+      status: read ? 'read' : 'none'
     },
     c
   );
-  if (!read) payload.status_if_unset = true;
   return {
     kind: 'create_work',
     requests: [{ method: 'POST', path: '/api/v1/works', body: payload }],
@@ -734,11 +726,89 @@ export async function executeWriteRequests(plan, { result, candidateIndex, callA
     copySaved,
     targetWorkId,
     result: latestResult,
-    toast: plan?.requests?.some((req) => req.body?.status_if_unset) && (latestResult?.work?.user_book?.status ?? latestResult?.work?.user_status) === 'tbr'
-      ? `${plan.toast} and added to TBR`
-      : plan?.toast ?? '',
+    toast: resolveOutcomeToast(plan, latestResult),
     error: ''
   };
+}
+
+function resolveOutcomeToast(plan, latestResult) {
+  const base = plan?.toast ?? '';
+  const createdPrint = plan?.requests?.some(
+    (req) =>
+      req.method === 'POST' &&
+      req.path === '/api/v1/works' &&
+      req.body?.owned &&
+      isPhysicalFormat(req.body?.format) &&
+      req.body?.status === 'none'
+  );
+  const committedStatus = latestResult?.work?.user_book?.status ?? latestResult?.work?.user_status;
+  return createdPrint && committedStatus === 'tbr' ? `${base} and added to TBR` : base;
+}
+
+function mergeRefreshedResult(refreshed, { matches, candidates, candidateIndex, selectedCandidate }) {
+  if (matches?.length) return { ...refreshed, matches };
+  if (candidates?.length) return reconcileCandidateList(refreshed, candidates, candidateIndex, selectedCandidate);
+  return refreshed;
+}
+
+function refreshFailureMessage(outcome, err) {
+  const detail = err instanceof Error && err.message ? err.message : 'Could not refresh book details';
+  if (outcome.copySaved) {
+    return `Copy was saved to your library, but refreshing your reading status failed: ${detail}. Open the record to check its status.`;
+  }
+  return `Saved to your library, but refreshing details failed: ${detail}.`;
+}
+
+/**
+ * Refreshes a CheckResult after a committed write, falling back to a direct
+ * work read when check fails or returns a different work. Keeps outcome.result
+ * intact and returns an honest error when refresh fails.
+ */
+export async function refreshAfterWrite(
+  outcome,
+  { query, matches, candidates, candidateIndex, fetchCheck, fetchWork }
+) {
+  const reconciledCandidates = outcome.result.candidates ?? candidates;
+  const mergeOpts = {
+    matches,
+    candidates: reconciledCandidates,
+    candidateIndex,
+    selectedCandidate: outcome.result.candidate
+  };
+  const targetId = outcome.targetWorkId;
+  let refreshErr = null;
+
+  try {
+    const refreshed = await fetchCheck(query);
+    if (!targetId || refreshed?.work?.id === targetId) {
+      return { ok: true, result: mergeRefreshedResult(refreshed, mergeOpts), error: '' };
+    }
+  } catch (err) {
+    refreshErr = err;
+  }
+
+  if (!targetId) {
+    return { ok: false, result: outcome.result, error: refreshFailureMessage(outcome, refreshErr) };
+  }
+
+  try {
+    const work = await fetchWork(targetId);
+    const fallbackResult = {
+      query,
+      matched_by: 'selection',
+      work,
+      household_activity: outcome.result.household_activity,
+      series_context: outcome.result.series_context,
+      matches,
+      candidate: outcome.result.candidate,
+      candidates: reconciledCandidates,
+      lookup_error: outcome.result.lookup_error,
+      ...computeWorkVerdict(work)
+    };
+    return { ok: true, result: mergeRefreshedResult(fallbackResult, mergeOpts), error: '' };
+  } catch (err) {
+    return { ok: false, result: outcome.result, error: refreshFailureMessage(outcome, err ?? refreshErr) };
+  }
 }
 
 /**

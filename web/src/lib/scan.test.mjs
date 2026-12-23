@@ -26,6 +26,7 @@ import {
   planAddToTBR,
   applyCommittedMutation,
   executeWriteRequests,
+  refreshAfterWrite,
   buildResultMetadata,
   formatCopySummary,
   buildCallerReadSummary,
@@ -146,15 +147,15 @@ test('planAddToLibrary handles new candidate and existing unowned work with Read
     }
   };
 
-  // New book, Read unchecked -> owned=true, status='none'
+  // New book, Read unchecked -> owned=true, status='none' (no status_if_unset; domain defaults print to TBR)
   const createUnread = planAddToLibrary(newCandidateResult, { format: 'hardcover', markRead: false });
   assert.equal(createUnread.kind, 'create_work');
   assert.equal(createUnread.requests.length, 1);
   assert.equal(createUnread.requests[0].method, 'POST');
   assert.equal(createUnread.requests[0].path, '/api/v1/works');
   assert.equal(createUnread.requests[0].body.owned, true);
-  assert.equal(createUnread.requests[0].body.status, 'tbr');
-  assert.equal(createUnread.requests[0].body.status_if_unset, true);
+  assert.equal(createUnread.requests[0].body.status, 'none');
+  assert.equal('status_if_unset' in createUnread.requests[0].body, false);
   assert.equal(createUnread.requests[0].body.format, 'hardcover');
   assert.equal(createUnread.requests[0].body.isbn, '9780441172719');
 
@@ -534,7 +535,8 @@ test('selecting a non-first candidate drives payloads, clears stale fields, and 
   assert.equal(libPlan.requests[0].body.title, 'Dune Messiah');
   assert.equal(libPlan.requests[0].body.isbn, '');
   assert.equal(libPlan.requests[0].body.owned, true);
-  assert.equal(libPlan.requests[0].body.status, 'tbr');
+  assert.equal(libPlan.requests[0].body.status, 'none');
+  assert.equal('status_if_unset' in libPlan.requests[0].body, false);
 
   const outcome = await executeWriteRequests(libPlan, {
     result: selected1,
@@ -652,23 +654,20 @@ test('family-only matches show own verdict plus family alert, prevent 404 Open r
   assert.equal(resolved.work.id, 'w_shared');
   assert.equal(resolved.household_activity.length, 2);
 
-  // Adding a copy targets the shared work, preserves family alert, defaults unset status to TBR, and unlocks Open record.
+  // Adding a copy targets the shared work with no separate TBR write, preserves family alert, and unlocks Open record.
   const addPlan = planAddToLibrary(check, { format: 'paperback', markRead: false });
   assert.equal(addPlan.kind, 'add_copy');
   assert.deepEqual(addPlan.requests, [
-    { method: 'POST', path: '/api/v1/works/w_shared/copies', body: { format: 'paperback', quantity: 1 } },
-    { method: 'PUT', path: '/api/v1/works/w_shared/user-state', body: { status: 'tbr', status_if_unset: true } }
+    { method: 'POST', path: '/api/v1/works/w_shared/copies', body: { format: 'paperback', quantity: 1 } }
   ]);
   const copyOutcome = await executeWriteRequests(addPlan, {
     result: check,
     candidateIndex: 0,
-    callApi: async (req) =>
-      req.method === 'POST'
-        ? { id: 'c_me', work_id: 'w_shared', format: 'paperback', quantity: 1 }
-        : { status: 'tbr' }
+    callApi: async () => ({ id: 'c_me', work_id: 'w_shared', format: 'paperback', quantity: 1 })
   });
   assert.equal(copyOutcome.ok, true);
   assert.equal(copyOutcome.result.verdict, 'owned_unread');
+  assert.equal(copyOutcome.result.work.user_status, 'none');
   assert.equal(copyOutcome.result.household_activity.length, 2);
   assert.equal(canOpenRecordForResult(copyOutcome.result), true);
 
@@ -730,13 +729,12 @@ test('audio/ebook-only action gating, manual copy writes, partial failure, and c
   assert.equal(canAddToLibraryForResult(audioWork, { cachedOnly: true }), false);
   assert.equal(canAddToTBRForResult({ query: 'New', candidate: { title: 'New' } }, { cachedOnly: true }), false);
 
-  // Unchecked Read -> POST manual copy only, leaving managed copy and user_status untouched
+  // Unchecked Read -> POST manual copy only; backend handles print TBR and leaves managed copy untouched
   const copyOnly = planAddToLibrary(audioWork, { format: 'hardcover', markRead: false });
   assert.equal(copyOnly.kind, 'add_copy');
   assert.equal(copyOnly.toast, 'Physical copy added');
   assert.deepEqual(copyOnly.requests, [
-    { method: 'POST', path: '/api/v1/works/w_abs/copies', body: { format: 'hardcover', quantity: 1 } },
-    { method: 'PUT', path: '/api/v1/works/w_abs/user-state', body: { status: 'tbr', status_if_unset: true } }
+    { method: 'POST', path: '/api/v1/works/w_abs/copies', body: { format: 'hardcover', quantity: 1 } }
   ]);
 
   // Checked Read -> POST manual copy + PUT user-state read; partial failure reconciles copy and blocks duplicate adds
@@ -763,30 +761,101 @@ test('audio/ebook-only action gating, manual copy writes, partial failure, and c
 });
 
 
-test('acquisition defaults only unset statuses and reconciles the committed status', async () => {
+test('acquisition delegates print TBR to domain, does not guess status from copy response, and refreshes honestly', async () => {
   for (const status of [undefined, 'none', 'tbr', 'reading', 'read', 'dnf']) {
-    const result = { work: { id: 'w', owned: false, user_status: status } };
+    const result = { query: 'Dune', work: { id: 'w', owned: false, user_status: status } };
     const plan = planAddToLibrary(result);
-    assert.equal(plan.requests.length, !status || status === 'none' ? 2 : 1);
-    if (plan.requests.length === 2) {
-      assert.deepEqual(plan.requests[1].body, { status: 'tbr', status_if_unset: true });
-      const outcome = await executeWriteRequests(plan, { result, callApi: async (req) =>
-        req.method === 'POST' ? { id: 'c', format: 'paperback', quantity: 1 } : { status: 'tbr' }
-      });
-      assert.equal(outcome.result.work.user_status, 'tbr');
-      assert.equal(canAddToTBRForResult(outcome.result), false);
-      assert.match(outcome.toast, /TBR/);
-      const preserved = await executeWriteRequests(plan, { result, callApi: async (req) =>
-        req.method === 'POST' ? { id: 'c', format: 'paperback', quantity: 1 } : { status: 'reading' }
-      });
-      assert.doesNotMatch(preserved.toast, /TBR/);
-      const partial = await executeWriteRequests(plan, { result, callApi: async (req) => {
-        if (req.method === 'PUT') throw new Error('failed');
-        return { id: 'c', format: 'paperback', quantity: 1 };
-      }});
-      assert.equal(partial.ok, false);
-      assert.equal(partial.result.work.owned, true);
-      assert.equal(partial.toast, '');
-    }
+    assert.deepEqual(plan.requests, [
+      { method: 'POST', path: '/api/v1/works/w/copies', body: { format: 'paperback', quantity: 1 } }
+    ]);
+    const outcome = await executeWriteRequests(plan, {
+      result,
+      callApi: async () => ({ id: 'c', format: 'paperback', quantity: 1 })
+    });
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.copySaved, true);
+    assert.equal(outcome.result.work.owned, true);
+    assert.equal(outcome.result.work.user_status, status);
+    assert.equal(canAddToLibraryForResult(outcome.result), false);
+    assert.doesNotMatch(outcome.toast, /TBR/);
+
+    // Successful check refresh surfaces the committed caller status.
+    const checked = await refreshAfterWrite(outcome, {
+      query: 'Dune',
+      fetchCheck: async () => ({
+        query: 'Dune',
+        matched_by: 'isbn',
+        verdict: 'owned_unread',
+        headline: 'Owned (print) · Unread (on your TBR)',
+        work: { id: 'w', owned: true, owned_formats: ['paperback'], user_status: status === 'reading' ? 'reading' : 'tbr' }
+      }),
+      fetchWork: async () => {
+        throw new Error('should not fall back');
+      }
+    });
+    assert.equal(checked.ok, true);
+    assert.equal(checked.result.work.user_status, status === 'reading' ? 'reading' : 'tbr');
   }
+
+  // Fallback work read runs when check returns a different work or throws.
+  const base = { query: 'Dune', work: { id: 'w1', title: 'Dune', owned: false, owned_copies: 0, copies: [], user_status: 'none' } };
+  const outcome = await executeWriteRequests(planAddToLibrary(base), {
+    result: base,
+    callApi: async () => ({ id: 'c1', work_id: 'w1', format: 'paperback', quantity: 1 })
+  });
+  const fallback = await refreshAfterWrite(outcome, {
+    query: 'Dune',
+    fetchCheck: async () => ({ query: 'Dune', work: { id: 'w_other' } }),
+    fetchWork: async (id) => ({
+      id,
+      title: 'Dune',
+      owned: true,
+      owned_copies: 1,
+      owned_formats: ['paperback'],
+      user_status: 'tbr',
+      user_book: { status: 'tbr' }
+    })
+  });
+  assert.equal(fallback.ok, true);
+  assert.equal(fallback.result.work.id, 'w1');
+  assert.equal(fallback.result.work.user_status, 'tbr');
+  assert.equal(fallback.result.headline, 'Owned (print) · Unread (on your TBR)');
+  assert.equal(canAddToTBRForResult(fallback.result), false);
+
+  // When both refresh calls fail, keep committed copy (no duplicate retry), do not guess status, and return an error.
+  const failed = await refreshAfterWrite(outcome, {
+    query: 'Dune',
+    fetchCheck: async () => {
+      throw new Error('check timeout');
+    },
+    fetchWork: async () => {
+      throw new Error('network down');
+    }
+  });
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /Copy was saved/i);
+  assert.match(failed.error, /network down/);
+  assert.equal(failed.result.work.owned, true);
+  assert.equal(failed.result.work.user_status, 'none');
+  assert.equal(canAddToLibraryForResult(failed.result), false);
+  assert.equal(planAddToLibrary(failed.result), null);
+
+  // Matched create_work preserving an active status does not claim TBR in the toast.
+  const createCandidate = { query: 'Dune', candidate: { title: 'Dune', authors: ['Frank Herbert'] } };
+  const preservedCreate = await executeWriteRequests(planAddToLibrary(createCandidate, { format: 'hardcover', markRead: false }), {
+    result: createCandidate,
+    callApi: async () => ({
+      id: 'w_existing',
+      title: 'Dune',
+      owned: true,
+      owned_copies: 1,
+      owned_formats: ['hardcover'],
+      copies: [{ id: 'c_new', format: 'hardcover', quantity: 1 }],
+      user_status: 'reading',
+      user_book: { status: 'reading' }
+    })
+  });
+  assert.equal(preservedCreate.ok, true);
+  assert.equal(preservedCreate.result.work.user_status, 'reading');
+  assert.equal(preservedCreate.toast, 'Added to library');
 });

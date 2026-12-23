@@ -14,7 +14,7 @@
     pauseDetection,
     planAddToLibrary,
     planAddToTBR,
-    reconcileCandidateList,
+    refreshAfterWrite,
     resolveSelectedCheckMatch,
     resumeDetection,
     selectCheckCandidate,
@@ -509,45 +509,22 @@
 
       if (outcome.committedCount === 0) return;
 
-      const reconciledCandidates = outcome.result.candidates ?? existingCandidates;
-      const targetId = outcome.targetWorkId;
-      try {
-        const refreshed = await api<CheckResult>(`/api/v1/check?q=${encodeURIComponent(prevQuery)}`, {
-          signal: AbortSignal.timeout(CHECK_TIMEOUT_MS)
-        });
-        if (seq !== requestSeq) return;
-        if (!targetId || refreshed.work?.id === targetId) {
-          result = existingMatches?.length
-            ? { ...refreshed, matches: existingMatches }
-            : reconciledCandidates?.length
-              ? reconcileCandidateList(refreshed, reconciledCandidates, candidateIdx, outcome.result.candidate)
-              : refreshed;
-          return;
-        }
-      } catch {
-        // Keep reconciled committed state and try direct work fetch below.
-      }
-      if (seq !== requestSeq || !targetId) return;
-      try {
-        const work = await api<WorkDetail>(`/api/v1/works/${targetId}`);
-        if (seq !== requestSeq) return;
-        const fallbackResult: CheckResult = {
-          query: prevQuery,
-          matched_by: 'selection',
-          work,
-          household_activity: outcome.result.household_activity,
-          series_context: outcome.result.series_context,
-          matches: existingMatches,
-          candidate: outcome.result.candidate,
-          candidates: reconciledCandidates,
-          lookup_error: outcome.result.lookup_error,
-          ...computeWorkVerdict(work)
-        };
-        result = reconciledCandidates?.length
-          ? reconcileCandidateList(fallbackResult, reconciledCandidates, candidateIdx, outcome.result.candidate)
-          : fallbackResult;
-      } catch {
-        // Keep reconciled outcome.result already displayed above.
+      const refreshed = await refreshAfterWrite(outcome, {
+        query: prevQuery,
+        matches: existingMatches,
+        candidates: existingCandidates,
+        candidateIndex: candidateIdx,
+        fetchCheck: (q: string) =>
+          api<CheckResult>(`/api/v1/check?q=${encodeURIComponent(q)}`, {
+            signal: AbortSignal.timeout(CHECK_TIMEOUT_MS)
+          }),
+        fetchWork: (id: string) => api<WorkDetail>(`/api/v1/works/${id}`)
+      });
+      if (seq !== requestSeq) return;
+      if (refreshed.ok) {
+        result = refreshed.result;
+      } else if (!sheetError) {
+        sheetError = refreshed.error;
       }
     } finally {
       if (seq === requestSeq) busy = false;
