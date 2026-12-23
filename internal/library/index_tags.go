@@ -122,10 +122,10 @@ func (s *Store) editIndexTagsTx(ctx context.Context, tx *sql.Tx, workID string, 
 // while an LLM provider is enabled. Without refresh only never-indexed works are
 // queued; refresh requeues regardless of prior tags or status so new catalog
 // metadata replaces automatic tags and supersedes any in-flight job.
-func (s *Store) maybeQueueWorkTagIndexingTx(ctx context.Context, tx *sql.Tx, workID string, refresh bool) (bool, error) {
+func (s *Store) maybeQueueWorkTagIndexingTx(ctx context.Context, tx *sql.Tx, workID string, refresh bool) error {
 	enabled, err := llmEnabledTx(ctx, tx)
 	if err != nil || !enabled {
-		return false, err
+		return err
 	}
 	var title, tagsJSON, status, overridesJSON string
 	err = tx.QueryRowContext(ctx, `
@@ -133,19 +133,19 @@ func (s *Store) maybeQueueWorkTagIndexingTx(ctx context.Context, tx *sql.Tx, wor
 		FROM works WHERE id = ?
 	`, workID).Scan(&title, &tagsJSON, &status, &overridesJSON)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("load work for tag indexing: %w", err)
+		return fmt.Errorf("load work for tag indexing: %w", err)
 	}
 	unindexed := status == "" && len(decodeStringSlice(tagsJSON)) == 0
 	if !(unindexed || refresh) || !autoIndexable(title, overridesJSON) {
-		return false, nil
+		return nil
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE works SET `+queueTagIndexingSet+` WHERE id = ?`, s.now().UnixMilli(), workID); err != nil {
-		return false, fmt.Errorf("queue work tag indexing: %w", err)
+	if err := s.queueTagIndexingIDsTx(ctx, tx, []string{workID}); err != nil {
+		return fmt.Errorf("queue work tag indexing: %w", err)
 	}
-	return true, nil
+	return nil
 }
 
 func hasOverride(overridesJSON, key string) bool {
@@ -215,29 +215,42 @@ func (s *Store) BackfillWorkTagIndexing(ctx context.Context, userID string) (int
 	if err != nil {
 		return 0, fmt.Errorf("list tag backfill candidates: %w", err)
 	}
-	var ids []string
-	for rows.Next() {
-		var id, title, overridesJSON string
-		if err := rows.Scan(&id, &title, &overridesJSON); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		if !autoIndexable(title, overridesJSON) {
-			continue
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	ids, err := collectAutoIndexableIDs(rows, 0)
+	if err != nil {
 		return 0, err
 	}
+	if err := s.queueTagIndexingIDsTx(ctx, tx, ids); err != nil {
+		return 0, err
+	}
+	return len(ids), tx.Commit()
+}
+
+// collectAutoIndexableIDs drains rows of (id, title, overrides) and closes them,
+// returning ids that pass autoIndexable, capped at limit when limit > 0.
+func collectAutoIndexableIDs(rows *sql.Rows, limit int) ([]string, error) {
+	defer rows.Close()
+	var ids []string
+	for rows.Next() && (limit <= 0 || len(ids) < limit) {
+		var id, title, overridesJSON string
+		if err := rows.Scan(&id, &title, &overridesJSON); err != nil {
+			return nil, err
+		}
+		if autoIndexable(title, overridesJSON) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, rows.Err()
+}
+
+// queueTagIndexingIDsTx marks each work pending with the shared transition.
+func (s *Store) queueTagIndexingIDsTx(ctx context.Context, tx *sql.Tx, ids []string) error {
 	now := s.now().UnixMilli()
 	for _, id := range ids {
 		if _, err := tx.ExecContext(ctx, `UPDATE works SET `+queueTagIndexingSet+` WHERE id = ?`, now, id); err != nil {
-			return 0, fmt.Errorf("queue tag backfill for %s: %w", id, err)
+			return fmt.Errorf("queue tag indexing for %s: %w", id, err)
 		}
 	}
-	return len(ids), tx.Commit()
+	return nil
 }
 
 // ListPendingWorkTagIndexing promotes due retries, optionally promotes a batch
@@ -253,54 +266,60 @@ func (s *Store) ListPendingWorkTagIndexing(ctx context.Context, limit int, autoB
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	now := s.now().UnixMilli()
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE works
 		SET index_tags_status = 'pending', index_tags_error = '', index_tags_next_at = 0
 		WHERE index_tags_status = 'failed' AND index_tags_next_at > 0 AND index_tags_next_at <= ?
-	`, now); err != nil {
+	`, s.now().UnixMilli()); err != nil {
 		return nil, fmt.Errorf("promote due work tag retries: %w", err)
 	}
-
 	if autoBackfill {
-		var pendingCount int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM works WHERE index_tags_status = 'pending'`).Scan(&pendingCount); err != nil {
-			return nil, fmt.Errorf("count pending work tag indexing: %w", err)
-		}
-		if pendingCount == 0 {
-			candRows, err := tx.QueryContext(ctx, `
-				SELECT id, title, metadata_overrides_json
-				FROM works
-				WHERE index_tags_status = '' AND index_tags_json = '[]'
-				ORDER BY created_at ASC, id ASC
-			`)
-			if err != nil {
-				return nil, fmt.Errorf("list auto-backfill tag candidates: %w", err)
-			}
-			var promoteIDs []string
-			for candRows.Next() && len(promoteIDs) < limit {
-				var id, title, overridesJSON string
-				if err := candRows.Scan(&id, &title, &overridesJSON); err != nil {
-					candRows.Close()
-					return nil, err
-				}
-				if !autoIndexable(title, overridesJSON) {
-					continue
-				}
-				promoteIDs = append(promoteIDs, id)
-			}
-			candRows.Close()
-			if err := candRows.Err(); err != nil {
-				return nil, err
-			}
-			for _, id := range promoteIDs {
-				if _, err := tx.ExecContext(ctx, `UPDATE works SET `+queueTagIndexingSet+` WHERE id = ? AND index_tags_status = ''`, now, id); err != nil {
-					return nil, fmt.Errorf("promote work %s for tag backfill: %w", id, err)
-				}
-			}
+		if err := s.autoBackfillTagIndexingTx(ctx, tx, limit); err != nil {
+			return nil, err
 		}
 	}
+	jobs, err := listPendingTagJobsTx(ctx, tx, limit)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit pending work tag indexing: %w", err)
+	}
+	if err := s.hydrateTagJobs(ctx, jobs); err != nil {
+		return nil, err
+	}
+	return jobs, nil
+}
 
+// autoBackfillTagIndexingTx promotes up to limit oldest unindexed works, only
+// when nothing is already pending.
+func (s *Store) autoBackfillTagIndexingTx(ctx context.Context, tx *sql.Tx, limit int) error {
+	var pendingCount int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM works WHERE index_tags_status = 'pending'`).Scan(&pendingCount); err != nil {
+		return fmt.Errorf("count pending work tag indexing: %w", err)
+	}
+	if pendingCount > 0 {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, title, metadata_overrides_json
+		FROM works
+		WHERE index_tags_status = '' AND index_tags_json = '[]'
+		ORDER BY created_at ASC, id ASC
+	`)
+	if err != nil {
+		return fmt.Errorf("list auto-backfill tag candidates: %w", err)
+	}
+	ids, err := collectAutoIndexableIDs(rows, limit)
+	if err != nil {
+		return err
+	}
+	return s.queueTagIndexingIDsTx(ctx, tx, ids)
+}
+
+// listPendingTagJobsTx reads pending works (oldest revision first) with their
+// scalar catalog fields; authors and series are hydrated separately.
+func listPendingTagJobsTx(ctx context.Context, tx *sql.Tx, limit int) ([]WorkIndexJob, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT w.id, w.index_tags_updated_at, w.title, w.first_published_year, w.genres_json, w.description
 		FROM works w
@@ -311,12 +330,12 @@ func (s *Store) ListPendingWorkTagIndexing(ctx context.Context, limit int, autoB
 	if err != nil {
 		return nil, fmt.Errorf("list pending work tag indexing: %w", err)
 	}
+	defer rows.Close()
 	var jobs []WorkIndexJob
 	for rows.Next() {
 		var j WorkIndexJob
 		var genres string
 		if err := rows.Scan(&j.WorkID, &j.revision, &j.Title, &j.FirstPublishedYear, &genres, &j.Description); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		j.Genres = decodeStringSlice(genres)
@@ -324,15 +343,13 @@ func (s *Store) ListPendingWorkTagIndexing(ctx context.Context, limit int, autoB
 		j.Series = []string{}
 		jobs = append(jobs, j)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit pending work tag indexing: %w", err)
-	}
+	return jobs, rows.Err()
+}
+
+// hydrateTagJobs fills catalog-only authors (by position) and series (by name).
+func (s *Store) hydrateTagJobs(ctx context.Context, jobs []WorkIndexJob) error {
 	if len(jobs) == 0 {
-		return jobs, nil
+		return nil
 	}
 	ids := make([]string, len(jobs))
 	byID := make(map[string]*WorkIndexJob, len(jobs))
@@ -353,9 +370,9 @@ func (s *Store) ListPendingWorkTagIndexing(ctx context.Context, limit int, autoB
 		byID[wid].Authors = append(byID[wid].Authors, name)
 		return nil
 	}); err != nil {
-		return nil, err
+		return err
 	}
-	if err := s.eachRow(ctx, `
+	return s.eachRow(ctx, `
 		SELECT ws.work_id, se.name FROM work_series ws
 		JOIN series se ON se.id = ws.series_id
 		WHERE ws.work_id IN (`+in+`) ORDER BY ws.work_id, se.name ASC
@@ -366,10 +383,7 @@ func (s *Store) ListPendingWorkTagIndexing(ctx context.Context, limit int, autoB
 		}
 		byID[wid].Series = append(byID[wid].Series, name)
 		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return jobs, nil
+	})
 }
 
 // ApplyWorkIndexTags persists LLM-generated index tags and rebuilds FTS unless

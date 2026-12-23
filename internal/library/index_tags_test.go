@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -341,4 +342,84 @@ func TestWorkIndexTagsFollowEnrichment(t *testing.T) {
 			t.Fatalf("manual tags status=%q tags=%v err=%v", got.IndexTagsStatus, got.IndexTags, err)
 		}
 	})
+}
+
+func TestRequestWorkTagIndexingClearsOnlyIndexTagsOverride(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	users := auth.NewStore(conn)
+	alice, err := users.SetupAdmin(ctx, "alice@test.test", "Alice", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := users.CreateUser(ctx, "bob@test.test", "Bob", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(conn, filepath.Join(dir, "covers"))
+
+	work, err := s.CreateWork(ctx, alice.ID, CreateWorkInput{Title: "Locked Tags", Owned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manual := []string{"manual-theme"}
+	genres := []string{"Mystery"}
+	if _, err := s.UpdateWork(ctx, alice.ID, work.ID, UpdateWorkInput{IndexTags: &manual, Genres: &genres}); err != nil {
+		t.Fatal(err)
+	}
+	overrides := func() []string {
+		var j string
+		if err := conn.QueryRowContext(ctx, `SELECT metadata_overrides_json FROM works WHERE id = ?`, work.ID).Scan(&j); err != nil {
+			t.Fatal(err)
+		}
+		return decodeStringSlice(j)
+	}
+	if !hasOverrideKey(overrides(), "index_tags") || !hasOverrideKey(overrides(), "genres") {
+		t.Fatalf("setup overrides = %v", overrides())
+	}
+
+	// A caller who cannot see the work changes nothing.
+	if _, err := s.RequestWorkTagIndexing(ctx, bob.ID, work.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("hidden RequestWorkTagIndexing err = %v, want ErrNotFound", err)
+	}
+	if got, err := s.GetWork(ctx, alice.ID, work.ID); err != nil || !reflect.DeepEqual(got.IndexTags, manual) || !hasOverrideKey(overrides(), "index_tags") {
+		t.Fatalf("after hidden request tags=%v overrides=%v err=%v", got.IndexTags, overrides(), err)
+	}
+
+	if _, err := s.RequestWorkTagIndexing(ctx, alice.ID, work.ID); err != nil {
+		t.Fatal(err)
+	}
+	if hasOverrideKey(overrides(), "index_tags") || !hasOverrideKey(overrides(), "genres") {
+		t.Fatalf("overrides after request = %v, want only genres", overrides())
+	}
+	jobs, err := s.ListPendingWorkTagIndexing(ctx, 10, false)
+	if err != nil || len(jobs) != 1 || jobs[0].WorkID != work.ID {
+		t.Fatalf("ListPendingWorkTagIndexing = %+v, %v", jobs, err)
+	}
+	if err := s.ApplyWorkIndexTags(ctx, jobs[0], []string{"llm-sleuth"}); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	if err := conn.QueryRowContext(ctx, `SELECT index_tags_status FROM works WHERE id = ?`, work.ID).Scan(&status); err != nil || status != "complete" {
+		t.Fatalf("status = %q, err=%v", status, err)
+	}
+	found, total, err := s.ListWorks(ctx, alice.ID, ListFilter{Query: "llm-sleuth"})
+	if err != nil || total != 1 || found[0].ID != work.ID {
+		t.Fatalf("search llm tag = %d %+v err=%v", total, found, err)
+	}
+}
+
+func hasOverrideKey(keys []string, key string) bool {
+	for _, k := range keys {
+		if k == key {
+			return true
+		}
+	}
+	return false
 }
