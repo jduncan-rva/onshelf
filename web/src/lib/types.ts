@@ -63,6 +63,11 @@ export interface UpNextResponse {
   total: number;
 }
 
+export interface WorksResponse extends UpNextResponse {
+  search_mode?: 'lexical' | 'hybrid' | 'degraded';
+  search_warning?: string;
+}
+
 export interface Edition {
   id: string;
   work_id: string;
@@ -456,4 +461,11 @@ export interface IsbnImportSummary {
   matched: number;
   invalid: string[];
   errors?: string[];
+}
+
+export interface EmbeddingSettings {
+  enabled: boolean;
+  base_url: string;
+  model_id: string;
+  api_key_set: boolean;
 }
