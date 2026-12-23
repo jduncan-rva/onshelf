@@ -527,11 +527,13 @@ components:
         400. On create, blank or unknown `format` defaults to `paperback` and
         non-positive `quantity` defaults to 1. On update, `edition_id` and
         `source` are ignored and non-positive `quantity` keeps the existing
-        quantity.
+        quantity. On update, omitted `lent_to`, `notes`, and `acquired_at` are
+        preserved; explicitly empty strings clear them. Omitted or whitespace-only
+        `format` preserves the existing format; `unknown` is rejected with 400.
       properties:
         edition_id: { type: string }
         format: { type: string, description: "Canonical format accepted by NormalizeFormat (e.g. hardcover, paperback, ebook, audiobook)." }
-        quantity: { type: integer, minimum: 1 }
+        quantity: { type: integer, description: "Non-positive values use the create default or preserve the existing quantity on update." }
         lent_to: { type: string }
         notes: { type: string }
         acquired_at: { type: string }

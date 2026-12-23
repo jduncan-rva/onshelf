@@ -13,6 +13,8 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/db"
 )
 
+func strptr(s string) *string { return &s }
+
 func copiesFixture(t *testing.T) (*Store, string, *Copy, func(time.Time)) {
 	t.Helper()
 	dir := t.TempDir()
@@ -75,10 +77,10 @@ func TestUpdateCopyPreservesOmittedFieldsAndNormalizes(t *testing.T) {
 
 	t1 := time.Date(2026, 6, 16, 9, 30, 0, 0, time.UTC)
 	setNow(t1)
-	got, err := store.UpdateCopy(ctx, userID, initial.ID, CopyInput{
-		LentTo:     "  Bob  ",
-		Notes:      "  signed  ",
-		AcquiredAt: " 2026-02-03 ",
+	got, err := store.UpdateCopy(ctx, userID, initial.ID, CopyUpdate{
+		LentTo:     strptr("  Bob  "),
+		Notes:      strptr("  signed  "),
+		AcquiredAt: strptr(" 2026-02-03 "),
 	})
 	if err != nil {
 		t.Fatalf("update copy omitting format/quantity: %v", err)
@@ -96,10 +98,10 @@ func TestUpdateCopyPreservesOmittedFieldsAndNormalizes(t *testing.T) {
 		t.Fatalf("unexpected timestamps/source: got=%+v want updated_at=%d", got, t1.UnixMilli())
 	}
 
-	// Non-positive quantity keeps current DB value; explicit format normalizes; omitted text fields clear.
+	// Non-positive quantity and omitted text fields keep current values; format normalizes.
 	t2 := t1.Add(time.Minute)
 	setNow(t2)
-	got2, err := store.UpdateCopy(ctx, userID, initial.ID, CopyInput{
+	got2, err := store.UpdateCopy(ctx, userID, initial.ID, CopyUpdate{
 		Format:   "Kindle",
 		Quantity: -2,
 	})
@@ -109,8 +111,8 @@ func TestUpdateCopyPreservesOmittedFieldsAndNormalizes(t *testing.T) {
 	if got2.Format != "ebook" || got2.Quantity != 3 {
 		t.Fatalf("expected (ebook, 3), got (%q, %d)", got2.Format, got2.Quantity)
 	}
-	if got2.LentTo != "" || got2.Notes != "" || got2.AcquiredAt != "" || got2.UpdatedAt != t2.UnixMilli() {
-		t.Fatalf("expected cleared text fields and updated_at=%d, got %+v", t2.UnixMilli(), got2)
+	if got2.LentTo != "Bob" || got2.Notes != "signed" || got2.AcquiredAt != "2026-02-03" || got2.UpdatedAt != t2.UnixMilli() {
+		t.Fatalf("expected preserved text fields and updated_at=%d, got %+v", t2.UnixMilli(), got2)
 	}
 
 	// Confirm the persisted row matches what UpdateCopy returned.
@@ -136,7 +138,7 @@ func TestUpdateAndDeleteCopyNotFound(t *testing.T) {
 	ctx := context.Background()
 	store, userID, initial, _ := copiesFixture(t)
 
-	if _, err := store.UpdateCopy(ctx, userID, "missing-copy-id", CopyInput{Notes: "ghost"}); !errors.Is(err, ErrNotFound) {
+	if _, err := store.UpdateCopy(ctx, userID, "missing-copy-id", CopyUpdate{}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("update missing copy: got err=%v, want ErrNotFound", err)
 	}
 	if err := store.DeleteCopy(ctx, userID, initial.ID); err != nil {
@@ -145,7 +147,7 @@ func TestUpdateAndDeleteCopyNotFound(t *testing.T) {
 	if err := store.DeleteCopy(ctx, userID, initial.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("delete already-deleted copy: got err=%v, want ErrNotFound", err)
 	}
-	if _, err := store.UpdateCopy(ctx, userID, initial.ID, CopyInput{Format: "hardcover", Quantity: 2}); !errors.Is(err, ErrNotFound) {
+	if _, err := store.UpdateCopy(ctx, userID, initial.ID, CopyUpdate{Format: "hardcover", Quantity: 2}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("update deleted copy: got err=%v, want ErrNotFound", err)
 	}
 }
@@ -168,10 +170,10 @@ func TestManagedVsManualCopyMutations(t *testing.T) {
 	if manualABS.AudiobookshelfURL != "" {
 		t.Fatalf("manual copy unexpectedly has audiobookshelf_url=%q", manualABS.AudiobookshelfURL)
 	}
-	updatedManual, err := store.UpdateCopy(ctx, userID, manualABS.ID, CopyInput{
+	updatedManual, err := store.UpdateCopy(ctx, userID, manualABS.ID, CopyUpdate{
 		Format:   "audiobook",
 		Quantity: 2,
-		Notes:    "edited manual audio",
+		Notes:    strptr("edited manual audio"),
 	})
 	if err != nil {
 		t.Fatalf("update manual audiobookshelf-sourced copy: %v", err)
@@ -230,7 +232,7 @@ func TestManagedVsManualCopyMutations(t *testing.T) {
 	}
 
 	// Managed copies reject manual edit and delete with ErrConflict and remain untouched.
-	if _, err := store.UpdateCopy(ctx, userID, managed.ID, CopyInput{Notes: "blocked", Quantity: 3}); !errors.Is(err, ErrConflict) {
+	if _, err := store.UpdateCopy(ctx, userID, managed.ID, CopyUpdate{Quantity: 3}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("update managed copy err = %v, want ErrConflict", err)
 	}
 	if err := store.DeleteCopy(ctx, userID, managed.ID); !errors.Is(err, ErrConflict) {
@@ -278,9 +280,29 @@ func TestDirectCreateAddEditDigitalCopyFormats(t *testing.T) {
 		if err != nil || added.Format != tc.want {
 			t.Fatalf("AddCopy(%q) = (%+v, %v), want %q", tc.input, added, err, tc.want)
 		}
-		updated, err := store.UpdateCopy(ctx, userID, added.ID, CopyInput{Format: tc.input, Quantity: 2})
+		updated, err := store.UpdateCopy(ctx, userID, added.ID, CopyUpdate{Format: tc.input, Quantity: 2})
 		if err != nil || updated.Format != tc.want || updated.Quantity != 2 {
 			t.Fatalf("UpdateCopy(%q) = (%+v, %v), want (%q, 2)", tc.input, updated, err, tc.want)
 		}
+	}
+}
+
+func TestUpdateCopyPartialFields(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, userID, c, _ := copiesFixture(t)
+	if _, err := s.db.ExecContext(ctx, `UPDATE copies SET lent_to = 'Carol', notes = 'new', acquired_at = '2026-03-01' WHERE id = ?`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.UpdateCopy(ctx, userID, c.ID, CopyUpdate{Format: "  ", Quantity: 2})
+	if err != nil || got.Format != "paperback" || got.Quantity != 2 || got.LentTo != "Carol" || got.Notes != "new" || got.AcquiredAt != "2026-03-01" {
+		t.Fatalf("partial update: %+v, %v", got, err)
+	}
+	got, err = s.UpdateCopy(ctx, userID, c.ID, CopyUpdate{LentTo: strptr(""), Notes: strptr(" "), AcquiredAt: strptr("")})
+	if err != nil || got.LentTo != "" || got.Notes != "" || got.AcquiredAt != "" {
+		t.Fatalf("clear fields: %+v, %v", got, err)
+	}
+	if _, err := s.UpdateCopy(ctx, userID, c.ID, CopyUpdate{Format: "unknown"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("unknown format: %v", err)
 	}
 }

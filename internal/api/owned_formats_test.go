@@ -415,6 +415,11 @@ func TestOwnedFormatsOpenAPISpecParity(t *testing.T) {
 	if !strings.Contains(copyInput, "additionalProperties: false") || strings.Contains(copyInput, "audiobookshelf_url:") {
 		t.Fatalf("CopyInput must forbid unknown fields and omit audiobookshelf_url property:\n%s", copyInput)
 	}
+	for _, want := range []string{"omitted `lent_to`, `notes`, and `acquired_at`", "explicitly empty strings clear them", "`format` preserves the existing format", "`unknown` is rejected with 400"} {
+		if !strings.Contains(copyInput, want) {
+			t.Fatalf("CopyInput missing partial update semantics %q:\n%s", want, copyInput)
+		}
+	}
 	worksPath := yamlBlock(t, spec, "/works", 2)
 	for _, want := range []string{
 		"name: ownership", "enum: [all, owned, not_owned]",
