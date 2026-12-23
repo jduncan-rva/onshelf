@@ -196,6 +196,31 @@ export function defaultOwnedForStatus(status, currentOwned, userTouchedOwned) {
 }
 
 /**
+ * Default status displayed in manual entry before the user explicitly chooses one.
+ * Unowned entries and owned print books display TBR; owned digital books display Unlisted.
+ */
+export function defaultManualStatus(owned, format) {
+  if (owned && !isPhysicalFormat(format)) return 'none';
+  return 'tbr';
+}
+
+/**
+ * Resolves the status fields sent by manual book entry on create.
+ * Explicit selections pass through; untouched owned entries send status 'none'
+ * so the domain layer applies its print-only automatic TBR rule; untouched
+ * unowned entries send conditional TBR.
+ */
+export function resolveManualCreateStatus({ owned, status, statusTouched } = {}) {
+  if (statusTouched) {
+    return { status: String(status ?? 'none').trim() || 'none', status_if_unset: false };
+  }
+  if (owned) {
+    return { status: 'none', status_if_unset: false };
+  }
+  return { status: 'tbr', status_if_unset: true };
+}
+
+/**
  * Strips spaces and hyphens and uppercases an ISBN candidate for comparison.
  */
 export function normalizeISBNKey(raw) {
