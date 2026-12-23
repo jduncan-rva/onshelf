@@ -26,3 +26,8 @@ Canonical specs: [`BRAND.md`](BRAND.md), [`UX.md`](UX.md), [`DESIGN.md`](DESIGN.
 - **Contract & doc parity:** Keep REST routes, `internal/api/openapi.yaml`, MCP tools, CLI behavior, and canonical docs aligned in the same change.
 - **Go test parallelism & fixtures:** Place `t.Parallel()` at the entry of isolated top-level `Test*` functions. Give each test its own `t.TempDir()`, file-backed SQLite (never `db.Open(":memory:")`), and clean `t.Cleanup` teardown order. Do not parallelize tests mutating process-global state.
 - **Embedded assets invariant:** Keep `web/dist/.keep` tracked in git so `go build` / `go test` compile `web/embed.go` without running Vite first.
+
+## Engineer Pre-Submit
+
+- Before running any Go tests, including focused `go test -run ...` runs, execute `make fmt-check`. It runs `gofmt -l` over the repo and fails on unformatted Go files (fix with `gofmt -w`) before tests start.
+- The existing full Go gate is `make test-go`: it runs `fmt-check`, `go vet ./...`, and `go test ./...`. Use it before reporting Go changes done. `make test` additionally runs the web tests and build, so it is not required for Go-only changes.
