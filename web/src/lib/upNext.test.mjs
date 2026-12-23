@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   moveItem, moveWorkByDelta, removeWorkFromQueue, reorderWorkIds,
-  formatUpNextBadge, formatReorderAnnouncement, canReorderUpNext
+  formatUpNextBadge, formatReorderAnnouncement, canReorderUpNext,
+  applyQueuePositions, compactAfterRemoval, toggleUpNextMembership
 } from './upNext.mjs';
 
 const q = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
@@ -79,4 +80,55 @@ test('canReorderUpNext requires full, unfiltered up_next queue including ownersh
   assert.equal(canReorderUpNext({ reading_state: 'up_next', keep: 'reread' }), false);
   assert.equal(canReorderUpNext({ reading_state: 'all' }), false);
   assert.equal(canReorderUpNext({}), false);
+});
+
+const spyNotify = () => {
+  const calls = [];
+  return { calls, success: (m) => calls.push(['success', m]), error: (e, f) => calls.push(['error', e.message, f]) };
+};
+
+test('toggleUpNextMembership adds and returns the queue', async () => {
+  const notify = spyNotify();
+  const reqs = [];
+  const request = async (path, init) => (reqs.push([path, init.method]), { works: [{ id: 'x' }] });
+  const out = await toggleUpNextMembership({ workId: 'x', title: 'X', position: null, request, notify });
+  assert.deepEqual(out, { kind: 'added', queue: [{ id: 'x' }] });
+  assert.deepEqual(reqs, [['/api/v1/up-next', 'POST']]);
+  assert.deepEqual(notify.calls, [['success', 'Added to Up Next']]);
+});
+
+test('toggleUpNextMembership removes', async () => {
+  const notify = spyNotify();
+  const reqs = [];
+  const request = async (path, init) => void reqs.push([path, init.method]);
+  const out = await toggleUpNextMembership({ workId: 'x', title: 'X', position: 2, request, notify });
+  assert.deepEqual(out, { kind: 'removed', workId: 'x', position: 2 });
+  assert.deepEqual(reqs, [['/api/v1/up-next/x', 'DELETE']]);
+  assert.deepEqual(notify.calls, [['success', 'Removed from Up Next']]);
+});
+
+test('toggleUpNextMembership failure notifies error, returns null, no success', async () => {
+  for (const position of [null, 1]) {
+    const notify = spyNotify();
+    const request = async () => { throw new Error('boom'); };
+    const out = await toggleUpNextMembership({ workId: 'x', title: 'X', position, request, notify });
+    assert.equal(out, null);
+    assert.equal(notify.calls.length, 1);
+    assert.equal(notify.calls[0][0], 'error');
+    assert.equal(notify.calls[0][1], 'boom');
+  }
+});
+
+test('applyQueuePositions sets and clears positions without mutating', () => {
+  const works = [{ id: 'a', up_next_position: 1 }, { id: 'b' }, { id: 'c', up_next_position: 2 }];
+  const out = applyQueuePositions(works, [{ id: 'b' }, { id: 'a' }]);
+  assert.deepEqual(out.map((w) => w.up_next_position), [2, 1, null]);
+  assert.equal(works[0].up_next_position, 1);
+});
+
+test('compactAfterRemoval clears target and decrements later positions without mutating', () => {
+  const works = [{ id: 'a', up_next_position: 1 }, { id: 'b', up_next_position: 2 }, { id: 'c', up_next_position: 3 }, { id: 'd' }];
+  const out = compactAfterRemoval(works, 'b', 2);
+  assert.deepEqual(out.map((w) => w.up_next_position), [1, null, 2, undefined]);
+  assert.equal(works[1].up_next_position, 2);
 });

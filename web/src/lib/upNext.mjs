@@ -101,3 +101,41 @@ export function canReorderUpNext({
     keep
   ].some(hasFilterValue);
 }
+
+/** Set up_next_position from queue order; clear it for works absent from the queue. Pure. */
+export function applyQueuePositions(works, queue) {
+  const positions = new Map(queue.map((w, i) => [w.id, i + 1]));
+  return works.map((w) => ({ ...w, up_next_position: positions.get(w.id) ?? null }));
+}
+
+/** Clear the removed work's position and close the gap behind it. Pure. */
+export function compactAfterRemoval(works, workId, position) {
+  return works.map((w) => {
+    if (w.id === workId) return { ...w, up_next_position: null };
+    const p = w.up_next_position;
+    return Number.isInteger(p) && p > position ? { ...w, up_next_position: p - 1 } : w;
+  });
+}
+
+/**
+ * Add/remove a work in Up Next. `request(path, init)` resolves to the parsed body
+ * (POST returns the updated ordered queue as `{works}`); `notify` is `{success, error}`.
+ * Returns the change, or null after notifying the error (caller restores its state).
+ */
+export async function toggleUpNextMembership({ workId, title, position, request, notify }) {
+  const queued = Number.isInteger(position) && position > 0;
+  try {
+    if (queued) {
+      await request(`/api/v1/up-next/${workId}`, { method: 'DELETE' });
+    } else {
+      const res = await request('/api/v1/up-next', { method: 'POST', body: JSON.stringify({ work_id: workId }) });
+      notify.success('Added to Up Next');
+      return { kind: 'added', queue: res.works };
+    }
+  } catch (err) {
+    notify.error(err, queued ? `Could not remove ${title} from Up Next` : `Could not add ${title} to Up Next`);
+    return null;
+  }
+  notify.success('Removed from Up Next');
+  return { kind: 'removed', workId, position };
+}
