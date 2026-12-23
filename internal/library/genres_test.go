@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -195,5 +196,116 @@ func TestMigration005UpgradeExistingDB(t *testing.T) {
 	}
 	if w.EnrichmentStatus != "complete" || w.Genres == nil || len(w.Genres) != 0 {
 		t.Fatalf("unexpected upgraded work: status=%q genres=%#v", w.EnrichmentStatus, w.Genres)
+	}
+}
+
+func TestListGenresScoped(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store, alice, bob := audiobookFixture(t)
+
+	ownedTBR, err := store.CreateWork(ctx, alice, CreateWorkInput{Title: "Owned TBR", Owned: true, Status: "tbr"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wish, err := store.CreateWork(ctx, alice, CreateWorkInput{Title: "Wishlist Book", Status: "tbr"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readBook, err := store.CreateWork(ctx, alice, CreateWorkInput{Title: "Read Book", Owned: true, Status: "read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownedNone, err := store.CreateWork(ctx, alice, CreateWorkInput{Title: "Owned None", Owned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Remove the auto-TBR user_books row so ownedNone represents an unset ('none') owned book.
+	if _, err := store.db.ExecContext(ctx, `DELETE FROM user_books WHERE user_id = ? AND work_id = ?`, alice, ownedNone.ID); err != nil {
+		t.Fatal(err)
+	}
+	bobOnly, err := store.CreateWork(ctx, bob, CreateWorkInput{Title: "Bob Only", Owned: true, Status: "tbr"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, genres := range map[string][]string{
+		ownedTBR.ID:  {"Sci-Fi", "Owned Only"},
+		wish.ID:      {"sci-fi", "Fantasy"},
+		readBook.ID:  {"Literary"},
+		ownedNone.ID: {"History"},
+		bobOnly.ID:   {"Bob Secret"},
+	} {
+		g := genres
+		if _, err := store.UpdateWork(ctx, alice, id, UpdateWorkInput{Genres: &g}); err != nil && id != bobOnly.ID {
+			t.Fatal(err)
+		}
+		if id == bobOnly.ID {
+			if _, err := store.UpdateWork(ctx, bob, id, UpdateWorkInput{Genres: &g}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := store.AddToUpNext(ctx, alice, wish.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	assertGenres := func(name string, got []LabelCount, err error, want []LabelCount) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", name, err)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s = %+v, want %+v", name, got, want)
+		}
+	}
+
+	allWant := []LabelCount{
+		{Label: "Sci-Fi", Count: 2},
+		{Label: "Fantasy", Count: 1},
+		{Label: "History", Count: 1},
+		{Label: "Literary", Count: 1},
+		{Label: "Owned Only", Count: 1},
+	}
+	got, err := store.ListGenres(ctx, alice)
+	assertGenres("omitted", got, err, allWant)
+	got, err = store.ListGenres(ctx, alice, FacetScope{Ownership: "all", ReadingState: "all"})
+	assertGenres("explicit all", got, err, allWant)
+	got, err = store.ListGenres(ctx, alice, FacetScope{ReadingState: "tbr"})
+	assertGenres("tbr", got, err, []LabelCount{
+		{Label: "Sci-Fi", Count: 2},
+		{Label: "Fantasy", Count: 1},
+		{Label: "Owned Only", Count: 1},
+	})
+	got, err = store.ListGenres(ctx, alice, FacetScope{Ownership: "owned", ReadingState: "tbr"})
+	assertGenres("owned tbr", got, err, []LabelCount{
+		{Label: "Owned Only", Count: 1},
+		{Label: "Sci-Fi", Count: 1},
+	})
+	got, err = store.ListGenres(ctx, alice, FacetScope{Ownership: "not_owned", ReadingState: "tbr"})
+	assertGenres("wishlist", got, err, []LabelCount{
+		{Label: "Fantasy", Count: 1},
+		{Label: "sci-fi", Count: 1},
+	})
+	got, err = store.ListGenres(ctx, alice, FacetScope{Ownership: "owned", ReadingState: "unread"})
+	assertGenres("owned unread", got, err, []LabelCount{
+		{Label: "History", Count: 1},
+		{Label: "Owned Only", Count: 1},
+		{Label: "Sci-Fi", Count: 1},
+	})
+	got, err = store.ListGenres(ctx, alice, FacetScope{ReadingState: "up_next"})
+	assertGenres("up_next", got, err, []LabelCount{
+		{Label: "Fantasy", Count: 1},
+		{Label: "sci-fi", Count: 1},
+	})
+	got, err = store.ListGenres(ctx, alice, FacetScope{ReadingState: "dnf"})
+	assertGenres("dnf empty", got, err, []LabelCount{})
+
+	for _, bad := range []FacetScope{
+		{Ownership: "borrowed"},
+		{ReadingState: "someday"},
+	} {
+		if _, err := store.ListGenres(ctx, alice, bad); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("scope %+v: err = %v, want ErrInvalidInput", bad, err)
+		}
 	}
 }
