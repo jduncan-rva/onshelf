@@ -61,6 +61,7 @@
               </div>
             </button>
           {:else}
+            {@const meta = [slot.entry.work.owned ? 'Owned' : '', statusLabel(slot.entry.work.user_status)].filter(Boolean).join(' · ')}
             <div class="snap-start relative w-[6.5rem] shrink-0 sm:w-32">
               <button
                 type="button"
@@ -76,7 +77,6 @@
                 <span class="font-serif-editorial mt-0.5 text-xs font-semibold leading-snug line-clamp-2" style="color: var(--ink);">
                   {slot.entry.work.title}
                 </span>
-                {@const meta = [slot.entry.work.owned ? 'Owned' : '', statusLabel(slot.entry.work.user_status)].filter(Boolean).join(' · ')}
                 {#if meta}
                   <span class="mt-0.5 text-xs" style="color: var(--ink-muted);">{meta}</span>
                 {/if}

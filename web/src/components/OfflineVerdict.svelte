@@ -14,6 +14,7 @@
   const LIST_LIMIT = 8;
   let single = $derived(match.matches.length === 1 ? match.matches[0] : null);
   let singleAbsUrl = $derived(single ? audiobookLinkUrl(single) : '');
+  let singleStatus = $derived(single ? statusLabel(single.user_status) : '');
   let syncedLabel = $derived(new Date(syncedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }));
 
   function palette(work: OfflineWork | null) {
@@ -73,7 +74,6 @@
           {/if}
           <p class="pt-1 text-sm font-semibold" style="color: {single.owned_copies > 0 ? 'var(--pine-ink)' : 'var(--ink)'};">{ownership(single)}</p>
           <p class="text-sm" style="color: var(--ink-body);">{verdictActionHint(single.verdict, single.owned_formats)}</p>
-          {@const singleStatus = statusLabel(single.user_status)}
           {#if singleStatus}
             <p class="text-sm" style="color: var(--ink-body);">Your status: {singleStatus}</p>
           {/if}
