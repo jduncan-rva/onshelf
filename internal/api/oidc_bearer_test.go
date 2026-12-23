@@ -290,7 +290,7 @@ func TestOIDCBearerAdminCannotMintAccountsOrPasswords(t *testing.T) {
 	if res, body := f.bearer("POST", "/api/v1/users", write, newUser); res.StatusCode != http.StatusForbidden {
 		t.Fatalf("token create user = %d: %s", res.StatusCode, body)
 	}
-	reset := map[string]string{"new_password": "hijacked123"}
+	reset := map[string]string{"password": "hijacked123"}
 	if res, body := f.bearer("PUT", "/api/v1/users/"+samID+"/password", write, reset); res.StatusCode != http.StatusForbidden {
 		t.Fatalf("token reset password = %d: %s", res.StatusCode, body)
 	}
@@ -305,7 +305,7 @@ func TestOIDCBearerAdminCannotMintAccountsOrPasswords(t *testing.T) {
 	if res, body := f.bearer("POST", "/api/v1/users", f.adminKey, newUser); res.StatusCode != http.StatusCreated {
 		t.Fatalf("api key create user = %d: %s", res.StatusCode, body)
 	}
-	if res, body := f.rest("PUT", "/api/v1/users/"+samID+"/password", f.adminCookie, map[string]string{"new_password": "password456"}); res.StatusCode != http.StatusOK {
+	if res, body := f.rest("PUT", "/api/v1/users/"+samID+"/password", f.adminCookie, map[string]string{"password": "password456"}); res.StatusCode != http.StatusOK {
 		t.Fatalf("session reset password = %d: %s", res.StatusCode, body)
 	}
 }
