@@ -1468,3 +1468,50 @@ func TestAPIUpdateWorkVisibilityAndISBNConflict(t *testing.T) {
 		t.Fatalf("bare mutated after 409 PATCH: %+v editions=%+v", bareAfter, bareAfter.Editions)
 	}
 }
+
+func TestAPIStructuredFilters(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	printID, audio := f.seedStructuredWorks()
+	get := func(q string) (int, searchOut) {
+		t.Helper()
+		res, body := f.restAs(f.adminKey, "GET", "/api/v1/works?"+q, nil)
+		var out searchOut
+		if res.StatusCode == http.StatusOK {
+			if err := json.Unmarshal(body, &out); err != nil {
+				t.Fatalf("decode %s: %v", q, err)
+			}
+		}
+		return res.StatusCode, out
+	}
+	for q, want := range map[string]string{
+		"genre=nope&genre=FANTASY":                              printID,
+		"tag=space&tag=Comfort":                                 printID,
+		"tag=comfort&length=short&sort=title":                   printID,
+		"title=PRINT&author=leckie&min_pages=120":               printID,
+		"min_rating=4.5&max_rating=5&rated=true":                printID,
+		"length=long&format=audiobook&max_duration_minutes=900": audio,
+		"rated=false&length=long":                               audio,
+	} {
+		status, out := get(q)
+		if status != http.StatusOK || out.Total != 1 || len(out.Works) != 1 || out.Works[0].ID != want {
+			t.Errorf("GET ?%s = %d %+v, want only %s", q, status, out, want)
+		}
+	}
+	_, out := get("tag=space&tag=missing")
+	if out.Total != 0 {
+		t.Fatalf("AND tags matched %+v", out)
+	}
+	_, out = get("genre=fantasy")
+	if w := out.Works; len(w) != 1 || w[0].PageCount == nil || *w[0].PageCount != 120 || w[0].DurationSeconds != nil {
+		t.Fatalf("printID summary lengths = %+v", w)
+	}
+	for _, q := range []string{
+		"length=epic", "min_pages=1.5", "min_pages=-1", "max_duration_minutes=abc", "min_pages=5&max_pages=1",
+		"min_rating=abc", "min_rating=3.1", "max_rating=5.25", "rated=yes", "rated=false&min_rating=3",
+	} {
+		if status, _ := get(q); status != http.StatusBadRequest {
+			t.Errorf("GET ?%s = %d, want 400", q, status)
+		}
+	}
+}

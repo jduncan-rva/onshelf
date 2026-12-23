@@ -25,6 +25,7 @@ type WorkSummary struct {
 	Genres             []string    `json:"genres"`
 	PrimaryISBN        string      `json:"primary_isbn,omitempty"`
 	PageCount          *int        `json:"page_count,omitempty"`
+	DurationSeconds    *int        `json:"duration_seconds,omitempty"`
 	LastFinishedAt     string      `json:"last_finished_at,omitempty"`
 	UpNextPosition     *int        `json:"up_next_position,omitempty"`
 	ReadCount          int         `json:"read_count"`
@@ -253,25 +254,35 @@ type SeriesDetail struct {
 }
 
 type ListFilter struct {
-	family       bool // Bookstore Check only
-	Mood         string
-	Pace         string
-	Worked       string
-	Dragged      string
-	DNFReason    string
-	Keep         string
-	Query        string
-	Filter       string // legacy: all, owned, owned_unread, unowned_tbr, tbr, reading, read, dnf, up_next
-	Ownership    string // all, owned, not_owned
-	ReadingState string // all, unread, tbr, up_next, reading, read, dnf
-	Format       string // all, physical, audiobook
-	AuthorID     string
-	SeriesID     string
-	Tag          string
-	Genre        string
-	Sort         string // updated, title, author, rating, finished, added, year, up_next
-	Limit        int
-	Offset       int
+	family             bool // Bookstore Check only
+	Mood               string
+	Pace               string
+	Worked             string
+	Dragged            string
+	DNFReason          string
+	Keep               string
+	Query              string
+	Filter             string // legacy: all, owned, owned_unread, unowned_tbr, tbr, reading, read, dnf, up_next
+	Ownership          string // all, owned, not_owned
+	ReadingState       string // all, unread, tbr, up_next, reading, read, dnf
+	Format             string // all, physical, audiobook
+	AuthorID           string
+	SeriesID           string
+	Title              string   // case-insensitive substring of the work title
+	Author             string   // case-insensitive substring of any credited author name
+	Genres             []string // OR: any shared catalog genre, case-insensitive
+	Tags               []string // AND: each an index tag or the caller's personal tag
+	Length             string   // short, medium, long (pages or duration unless Format selects the unit)
+	MinPages           *int     // inclusive canonical page bounds
+	MaxPages           *int
+	MinDurationMinutes *int // inclusive canonical duration bounds
+	MaxDurationMinutes *int
+	MinRating          *float64 // inclusive caller rating bounds, 0.25–5 quarter steps
+	MaxRating          *float64
+	Rated              *bool  // caller has (true) or lacks (false) a rating
+	Sort               string // updated, title, author, rating, finished, added, year, up_next
+	Limit              int
+	Offset             int
 }
 
 type StatsSummary struct {

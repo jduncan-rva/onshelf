@@ -49,7 +49,7 @@ func (s *Store) hydrateCatalogBatch(ctx context.Context, ids []string, byID map[
 			ws.CoverURL = "/api/v1/covers/" + ws.ID
 		}
 		ws.Authors, ws.Series, ws.Genres, ws.IndexTags = []AuthorRef{}, []SeriesRef{}, []string{}, []string{}
-		ws.PrimaryISBN, ws.PageCount = "", nil
+		ws.PrimaryISBN, ws.PageCount, ws.DurationSeconds = "", nil, nil
 	}
 	err := s.eachRow(ctx, `
 		SELECT wa.work_id, a.id, a.name, wa.role FROM work_authors wa
@@ -89,23 +89,26 @@ func (s *Store) hydrateCatalogBatch(ctx context.Context, ids []string, byID map[
 	return s.hydrateGenresAndEditions(ctx, in, args, byID)
 }
 
-// hydrateGenresAndEditions fills genres and the primary edition's ISBN and page count.
+// hydrateGenresAndEditions fills genres, canonical lengths and the primary edition's ISBN.
 func (s *Store) hydrateGenresAndEditions(ctx context.Context, in string, args []any, byID map[string]*WorkSummary) error {
-	err := s.eachRow(ctx, `SELECT id, genres_json, index_tags_json FROM works WHERE id IN (`+in+`)`, args, func(rows *sql.Rows) error {
+	err := s.eachRow(ctx, `SELECT w.id, w.genres_json, w.index_tags_json, `+canonicalPagesSQL+`, `+canonicalDurationSQL+`
+		FROM works w WHERE w.id IN (`+in+`)`, args, func(rows *sql.Rows) error {
 		var workID, rawGenres, rawIndexTags string
-		if err := rows.Scan(&workID, &rawGenres, &rawIndexTags); err != nil {
+		var pages, seconds *int
+		if err := rows.Scan(&workID, &rawGenres, &rawIndexTags, &pages, &seconds); err != nil {
 			return err
 		}
-		byID[workID].Genres = decodeStringSlice(rawGenres)
-		byID[workID].IndexTags = decodeStringSlice(rawIndexTags)
+		ws := byID[workID]
+		ws.Genres, ws.IndexTags = decodeStringSlice(rawGenres), decodeStringSlice(rawIndexTags)
+		ws.PageCount, ws.DurationSeconds = pages, seconds
 		return nil
 	})
 	if err != nil {
 		return err
 	}
 	return s.eachRow(ctx, `
-		SELECT work_id, isbn, page_count FROM (
-			SELECT work_id, COALESCE(NULLIF(isbn13, ''), isbn10, '') AS isbn, page_count,
+		SELECT work_id, isbn FROM (
+			SELECT work_id, COALESCE(NULLIF(isbn13, ''), isbn10, '') AS isbn,
 			       ROW_NUMBER() OVER (PARTITION BY work_id ORDER BY
 			           (CASE WHEN isbn13 != '' THEN 0 WHEN isbn10 != '' THEN 1 ELSE 2 END),
 			           (CASE WHEN page_count IS NOT NULL THEN 0 ELSE 1 END), created_at ASC, id ASC) AS rn
@@ -114,11 +117,10 @@ func (s *Store) hydrateGenresAndEditions(ctx context.Context, in string, args []
 	`, args, func(rows *sql.Rows) error {
 		var workID string
 		var isbn string
-		var pages *int
-		if err := rows.Scan(&workID, &isbn, &pages); err != nil {
+		if err := rows.Scan(&workID, &isbn); err != nil {
 			return err
 		}
-		byID[workID].PrimaryISBN, byID[workID].PageCount = isbn, pages
+		byID[workID].PrimaryISBN = isbn
 		return nil
 	})
 }

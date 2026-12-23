@@ -1,7 +1,9 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -57,7 +59,7 @@ func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
-	items, total, err := s.cfg.Library.ListWorks(r.Context(), currentUser(r).ID, library.ListFilter{
+	f := library.ListFilter{
 		Query: q.Get("q"),
 		Mood:  q.Get("mood"), Pace: q.Get("pace"), Worked: q.Get("worked"), Dragged: q.Get("dragged"), DNFReason: q.Get("dnf_reason"), Keep: q.Get("keep"),
 		Filter:       q.Get("filter"),
@@ -66,17 +68,60 @@ func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {
 		Format:       q.Get("format"),
 		AuthorID:     q.Get("author_id"),
 		SeriesID:     q.Get("series_id"),
-		Tag:          q.Get("tag"),
-		Genre:        q.Get("genre"),
+		Title:        q.Get("title"),
+		Author:       q.Get("author"),
+		Genres:       q["genre"],
+		Tags:         q["tag"],
+		Length:       q.Get("length"),
 		Sort:         q.Get("sort"),
 		Limit:        limit,
 		Offset:       offset,
-	})
+	}
+	if err := parseStructuredBounds(q, &f); err != nil {
+		mapErr(w, err)
+		return
+	}
+	items, total, err := s.cfg.Library.ListWorks(r.Context(), currentUser(r).ID, f)
 	if err != nil {
 		mapErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"works": items, "total": total})
+}
+
+// parseStructuredBounds parses the typed length and rating query parameters;
+// range and consistency checks live in library.ListWorks.
+func parseStructuredBounds(q url.Values, f *library.ListFilter) error {
+	for name, dst := range map[string]**int{
+		"min_pages": &f.MinPages, "max_pages": &f.MaxPages,
+		"min_duration_minutes": &f.MinDurationMinutes, "max_duration_minutes": &f.MaxDurationMinutes,
+	} {
+		if raw := q.Get(name); raw != "" {
+			v, err := strconv.Atoi(raw)
+			if err != nil {
+				return fmt.Errorf("%w: %s must be a non-negative integer, got %q", library.ErrInvalidInput, name, raw)
+			}
+			*dst = &v
+		}
+	}
+	for name, dst := range map[string]**float64{"min_rating": &f.MinRating, "max_rating": &f.MaxRating} {
+		if raw := q.Get(name); raw != "" {
+			v, err := strconv.ParseFloat(raw, 64)
+			if err != nil {
+				return fmt.Errorf("%w: %s must be a number, got %q", library.ErrInvalidInput, name, raw)
+			}
+			*dst = &v
+		}
+	}
+	switch raw := q.Get("rated"); raw {
+	case "":
+	case "true", "false":
+		rated := raw == "true"
+		f.Rated = &rated
+	default:
+		return fmt.Errorf("%w: rated must be true or false, got %q", library.ErrInvalidInput, raw)
+	}
+	return nil
 }
 
 func (s *Server) handleCreateWork(w http.ResponseWriter, r *http.Request) {

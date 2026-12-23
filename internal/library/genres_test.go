@@ -101,11 +101,11 @@ func TestGenresFilterAndListVisibility(t *testing.T) {
 	}
 
 	// Case-insensitive, trimmed exact match respects visibility.
-	aliceList, total, err := store.ListWorks(ctx, alice, ListFilter{Genre: "  SCI-FI "})
+	aliceList, total, err := store.ListWorks(ctx, alice, ListFilter{Genres: []string{"  SCI-FI "}})
 	if err != nil || total != 2 || len(aliceList) != 2 {
 		t.Fatalf("alice sci-fi filter: total=%d works=%+v err=%v", total, aliceList, err)
 	}
-	bobSecret, total, err := store.ListWorks(ctx, bob, ListFilter{Genre: "secret genre"})
+	bobSecret, total, err := store.ListWorks(ctx, bob, ListFilter{Genres: []string{"secret genre"}})
 	if err != nil || total != 0 || len(bobSecret) != 0 {
 		t.Fatalf("bob saw alice's non-owned genre: total=%d works=%+v err=%v", total, bobSecret, err)
 	}

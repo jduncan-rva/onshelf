@@ -54,7 +54,7 @@ func TestListWorksFiltersAndSortsBeforePagination(t *testing.T) {
 		t.Run(tc.sort+"/"+tc.tag, func(t *testing.T) {
 			var got []string
 			for offset := 0; offset <= len(tc.want); offset += 2 {
-				page, total, err := s.ListWorks(ctx, alice, ListFilter{Sort: tc.sort, Tag: tc.tag, Limit: 2, Offset: offset})
+				page, total, err := s.ListWorks(ctx, alice, ListFilter{Sort: tc.sort, Tags: []string{tc.tag}, Limit: 2, Offset: offset})
 				if err != nil || total != len(tc.want) || len(page) != min(2, len(tc.want)-offset) {
 					t.Fatalf("offset %d: page=%+v total=%d err=%v", offset, page, total, err)
 				}
@@ -151,7 +151,7 @@ func TestListWorksUnownedTBRMatchesStats(t *testing.T) {
 	if want := []string{"Alpha wish", "Bravo wish"}; !reflect.DeepEqual(got, want) || total != stats.Summary.UnownedTBR {
 		t.Fatalf("unowned_tbr = %v total=%d; want %v total=stats %d", got, total, want, stats.Summary.UnownedTBR)
 	}
-	page, total, err = s.ListWorks(ctx, alice, ListFilter{Filter: "unowned_tbr", Tag: "focus", Sort: "title", Limit: 50})
+	page, total, err = s.ListWorks(ctx, alice, ListFilter{Filter: "unowned_tbr", Tags: []string{"focus"}, Sort: "title", Limit: 50})
 	if err != nil || total != 1 || len(page) != 1 || page[0].Title != "Bravo wish" {
 		t.Fatalf("unowned_tbr with tag: %+v total=%d err=%v", page, total, err)
 	}
@@ -320,7 +320,7 @@ func TestListWorksComposableAxesAndStats(t *testing.T) {
 		{"not_owned_audiobook_empty", ListFilter{Ownership: "not_owned", Format: "audiobook", Sort: "title"}, []string{}},
 		{"filter_all_with_axes", ListFilter{Filter: "all", Ownership: "owned", ReadingState: "read", Sort: "title"}, []string{"Owned Read"}},
 		{"axes_with_explicit_all_legacy", ListFilter{Filter: "owned_unread", Ownership: "all", ReadingState: "all", Sort: "title"}, []string{"Owned MissingRow", "Owned None", "Owned TBR"}},
-		{"compose_genre_tag_query", ListFilter{Ownership: "not_owned", ReadingState: "tbr", Genre: "sci-fi", Tag: "focus", Query: "unowned"}, []string{"Unowned TBR"}},
+		{"compose_genre_tag_query", ListFilter{Ownership: "not_owned", ReadingState: "tbr", Genres: []string{"sci-fi"}, Tags: []string{"focus"}, Query: "unowned"}, []string{"Unowned TBR"}},
 		{"typo_respects_axes", ListFilter{Ownership: "not_owned", ReadingState: "read", Query: "unownd"}, []string{"Unowned Read"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
