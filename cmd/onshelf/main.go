@@ -139,7 +139,7 @@ func runServe() {
 	defer stop()
 
 	go func() {
-		log.Printf("onshelf %s listening on %s (data: %s, enrichment: %v, sso: %v)", version.Version, addr, dataDir, resolver.Enabled(), sso != nil)
+		log.Printf("onshelf %s listening on %s (data: %s, enrichment: %v, sso: %v, sso access tokens: %v)", version.Version, addr, dataDir, resolver.Enabled(), sso != nil, sso.AccessTokensEnabled())
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("listen: %v", err)
 		}

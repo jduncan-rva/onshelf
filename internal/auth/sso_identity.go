@@ -56,12 +56,7 @@ func (s *Store) ResolveSSOIdentity(ctx context.Context, id SSOIdentity, policy S
 }
 
 func (s *Store) resolveSSOIdentityTx(ctx context.Context, tx *sql.Tx, id SSOIdentity, policy SSOPolicy) (*User, error) {
-	u, err := scanSSOUser(tx.QueryRowContext(ctx, `
-		SELECT u.id, u.email, u.display_name, u.role, u.created_at, u.password_hash != ''
-		FROM sso_identities i
-		JOIN users u ON u.id = i.user_id
-		WHERE i.provider = ? AND i.subject = ?
-	`, id.Provider, id.Subject))
+	u, err := scanSSOUser(tx.QueryRowContext(ctx, linkedSSOUserQuery, id.Provider, id.Subject))
 	if err != nil || u != nil {
 		return u, err
 	}
@@ -84,6 +79,19 @@ func (s *Store) resolveSSOIdentityTx(ctx context.Context, tx *sql.Tx, id SSOIden
 		return u, s.linkSSOUserTx(ctx, tx, id, u.ID, policy)
 	}
 	return s.provisionSSOUserTx(ctx, tx, id, policy)
+}
+
+const linkedSSOUserQuery = `
+	SELECT u.id, u.email, u.display_name, u.role, u.created_at, u.password_hash != ''
+	FROM sso_identities i
+	JOIN users u ON u.id = i.user_id
+	WHERE i.provider = ? AND i.subject = ?
+`
+
+// linkedSSOUser returns the local user already linked to provider+subject,
+// or nil when there is no link. It never links or provisions.
+func (s *Store) linkedSSOUser(ctx context.Context, provider, subject string) (*User, error) {
+	return scanSSOUser(s.db.QueryRowContext(ctx, linkedSSOUserQuery, provider, subject))
 }
 
 func scanSSOUser(row *sql.Row) (*User, error) {
