@@ -11,7 +11,6 @@ import {
   buildMultiGenreSelectorState,
   buildMultiTagSelectorState,
   buildShelfFilterState,
-  buildTagSelectorState,
   buildWorksUrl,
   canStartShelfAppend,
   createDebouncer,
@@ -839,102 +838,88 @@ test('parseTagsResponse validates payloads, preserves order, and rejects malform
   }
 });
 
-test('buildTagSelectorState distinguishes loading, empty, ready, error, equivalent, and unavailable tags', () => {
+test('buildMultiTagSelectorState distinguishes loading, empty, ready, error, equivalent, and unavailable tags', () => {
   // Initial loading state never marks deep-linked tag unavailable.
-  const loadingState = buildTagSelectorState({ activeTag: 'comfort', loading: true, loaded: false });
+  const loadingState = buildMultiTagSelectorState({ activeTags: ['comfort'], loading: true, loaded: false });
   assert.equal(loadingState.status, 'loading');
-  assert.deepEqual(loadingState.clearOption, { value: '', text: 'All tags' });
-  assert.deepEqual(loadingState.options, []);
-  assert.equal(loadingState.selectValue, 'comfort');
-  assert.equal(loadingState.activeUnavailable, false);
-  assert.deepEqual(loadingState.unavailableOption, {
-    value: 'comfort',
-    text: 'comfort (loading…)',
-    reason: 'loading'
-  });
+  assert.deepEqual(loadingState.availableOptions, []);
+  assert.equal(loadingState.hasUnavailable, false);
+  assert.deepEqual(loadingState.selectedItems, [
+    { value: 'comfort', label: 'comfort', unavailable: false, reason: 'loading', text: 'comfort (loading…)' }
+  ]);
   assert.equal(loadingState.statusMessage, 'Loading tags…');
 
   // Genuine empty response with and without active URL tag.
-  const emptyClean = buildTagSelectorState({ tags: [], loading: false, loaded: true });
+  const emptyClean = buildMultiTagSelectorState({ tags: [], loading: false, loaded: true });
   assert.equal(emptyClean.status, 'empty');
-  assert.deepEqual(emptyClean.options, []);
-  assert.equal(emptyClean.unavailableOption, null);
-  assert.equal(emptyClean.activeUnavailable, false);
+  assert.deepEqual(emptyClean.availableOptions, []);
+  assert.deepEqual(emptyClean.selectedItems, []);
+  assert.equal(emptyClean.hasUnavailable, false);
   assert.equal(emptyClean.statusMessage, 'No tags indexed yet');
 
-  const emptyWithTag = buildTagSelectorState({ tags: [], activeTag: 'gone', loading: false, loaded: true });
+  const emptyWithTag = buildMultiTagSelectorState({ tags: [], activeTags: ['gone'], loading: false, loaded: true });
   assert.equal(emptyWithTag.status, 'empty');
-  assert.deepEqual(emptyWithTag.options, []);
-  assert.equal(emptyWithTag.selectValue, 'gone');
-  assert.equal(emptyWithTag.activeUnavailable, true);
-  assert.deepEqual(emptyWithTag.unavailableOption, {
-    value: 'gone',
-    text: 'gone (unavailable)',
-    reason: 'unavailable'
-  });
-  assert.equal(emptyWithTag.activeChipLabel, 'gone');
+  assert.deepEqual(emptyWithTag.availableOptions, []);
+  assert.equal(emptyWithTag.hasUnavailable, true);
+  assert.deepEqual(emptyWithTag.selectedItems, [
+    { value: 'gone', label: 'gone', unavailable: true, reason: 'unavailable', text: 'gone (unavailable)' }
+  ]);
+  assert.equal(emptyWithTag.labelByKey.gone, 'gone');
+  assert.equal(emptyWithTag.unavailableMap.gone, true);
 
-  // Populated response: sole selectable options in server order, case/whitespace-equivalent match.
+  // Populated response: selected tag matched case/whitespace-insensitively and omitted from availableOptions.
   const fetched = [
     { label: 'Comfort Read', count: 5 },
     { label: 'Re-Read', count: 2 },
     { label: 'café', count: 1 }
   ];
-  const matched = buildTagSelectorState({
+  const matched = buildMultiTagSelectorState({
     tags: fetched,
-    activeTag: '  COMFORT READ  ',
+    activeTags: ['  COMFORT READ  '],
     loading: false,
     loaded: true
   });
   assert.equal(matched.status, 'ready');
-  assert.deepEqual(matched.options, [
-    { value: 'Comfort Read', label: 'Comfort Read', count: 5, text: 'Comfort Read (5)' },
+  assert.deepEqual(matched.availableOptions, [
     { value: 'Re-Read', label: 'Re-Read', count: 2, text: 'Re-Read (2)' },
     { value: 'café', label: 'café', count: 1, text: 'café (1)' }
   ]);
-  assert.equal(matched.selectValue, 'Comfort Read');
-  assert.deepEqual(matched.matchedTag, { label: 'Comfort Read', count: 5 });
-  assert.equal(matched.activeUnavailable, false);
-  assert.equal(matched.unavailableOption, null);
-  assert.equal(matched.activeChipLabel, 'Comfort Read');
+  assert.deepEqual(matched.selectedItems, [
+    { value: 'COMFORT READ', label: 'Comfort Read', unavailable: false, reason: '', text: 'Comfort Read' }
+  ]);
+  assert.equal(matched.hasUnavailable, false);
+  assert.equal(matched.labelByKey['comfort read'], 'Comfort Read');
   assert.equal(matched.statusMessage, '');
 
   // Unavailable deep-linked tag (including non-ASCII case mismatch under SQLite rules).
-  const unavailable = buildTagSelectorState({
+  const unavailable = buildMultiTagSelectorState({
     tags: fetched,
-    activeTag: 'CAFÉ',
+    activeTags: ['CAFÉ'],
     loading: false,
     loaded: true
   });
   assert.equal(unavailable.status, 'ready');
-  assert.equal(unavailable.options.length, 3);
-  assert.equal(unavailable.options.some((o) => o.value === 'CAFÉ'), false);
-  assert.equal(unavailable.selectValue, 'CAFÉ');
-  assert.equal(unavailable.activeUnavailable, true);
-  assert.deepEqual(unavailable.unavailableOption, {
-    value: 'CAFÉ',
-    text: 'CAFÉ (unavailable)',
-    reason: 'unavailable'
-  });
+  assert.equal(unavailable.availableOptions.length, 3);
+  assert.equal(unavailable.hasUnavailable, true);
+  assert.deepEqual(unavailable.selectedItems, [
+    { value: 'CAFÉ', label: 'CAFÉ', unavailable: true, reason: 'unavailable', text: 'CAFÉ (unavailable)' }
+  ]);
   assert.equal(unavailable.statusMessage, 'Selected tag unavailable');
 
   // Error state drops stale options and labels active filter unverified (not unavailable).
-  const errored = buildTagSelectorState({
+  const errored = buildMultiTagSelectorState({
     tags: fetched,
-    activeTag: 'Comfort Read',
+    activeTags: ['Comfort Read'],
     loading: false,
     loaded: true,
     error: 'Service unavailable'
   });
   assert.equal(errored.status, 'error');
-  assert.deepEqual(errored.options, []);
-  assert.equal(errored.selectValue, 'Comfort Read');
-  assert.equal(errored.activeUnavailable, false);
-  assert.deepEqual(errored.unavailableOption, {
-    value: 'Comfort Read',
-    text: 'Comfort Read (unverified)',
-    reason: 'error'
-  });
+  assert.deepEqual(errored.availableOptions, []);
+  assert.equal(errored.hasUnavailable, false);
+  assert.deepEqual(errored.selectedItems, [
+    { value: 'Comfort Read', label: 'Comfort Read', unavailable: false, reason: 'error', text: 'Comfort Read (unverified)' }
+  ]);
   assert.equal(errored.statusMessage, 'Could not load tags');
   assert.equal(errored.error, 'Service unavailable');
 });
@@ -942,7 +927,7 @@ test('buildTagSelectorState distinguishes loading, empty, ready, error, equivale
 test('loadPersonalTags handles refresh, malformed payloads, errors, retry, stale responses, and cancel', async () => {
   const latest = createLatestRequest();
   let state = { tags: [], loading: true, loaded: false, error: '' };
-  const activeTag = 'favorites';
+  const activeTags = ['favorites'];
 
   // Initial success.
   const first = deferred();
@@ -950,30 +935,30 @@ test('loadPersonalTags handles refresh, malformed payloads, errors, retry, stale
   assert.equal(state.loading, true);
   first.resolve({ tags: [{ label: 'Favorites', count: 3 }] });
   await p1;
-  assert.equal(buildTagSelectorState({ ...state, activeTag }).selectValue, 'Favorites');
+  assert.equal(buildMultiTagSelectorState({ ...state, activeTags }).selectedItems[0].label, 'Favorites');
 
-  // Failed refresh clears prior options instead of showing stale labels, while keeping activeTag intact.
+  // Failed refresh clears prior options instead of showing stale labels, while keeping activeTags intact.
   const failing = deferred();
   const p2 = loadPersonalTags(latest, () => failing.promise, (next) => { state = next; });
   assert.deepEqual(state.tags, []);
   assert.equal(state.loading, true);
   failing.reject(new Error('HTTP 503'));
   await p2;
-  const errView = buildTagSelectorState({ ...state, activeTag });
+  const errView = buildMultiTagSelectorState({ ...state, activeTags });
   assert.equal(errView.status, 'error');
   assert.equal(errView.error, 'HTTP 503');
-  assert.deepEqual(errView.options, []);
-  assert.equal(errView.selectValue, 'favorites');
+  assert.deepEqual(errView.availableOptions, []);
+  assert.equal(errView.selectedItems[0].text, 'favorites (unverified)');
 
   // Malformed payload surfaces error rather than claiming empty library.
   await loadPersonalTags(latest, async () => ({ tags: null }), (next) => { state = next; });
-  assert.equal(buildTagSelectorState({ ...state, activeTag }).status, 'error');
+  assert.equal(buildMultiTagSelectorState({ ...state, activeTags }).status, 'error');
 
-  // Retry succeeds with empty list -> genuinely empty and activeTag is now unavailable.
+  // Retry succeeds with empty list -> genuinely empty and active tag is now unavailable.
   await loadPersonalTags(latest, async () => ({ tags: [] }), (next) => { state = next; });
-  const emptyView = buildTagSelectorState({ ...state, activeTag });
+  const emptyView = buildMultiTagSelectorState({ ...state, activeTags });
   assert.equal(emptyView.status, 'empty');
-  assert.equal(emptyView.activeUnavailable, true);
+  assert.equal(emptyView.hasUnavailable, true);
 
   // Stale success and stale error cannot overwrite a newer refresh.
   const oldReq = deferred();
