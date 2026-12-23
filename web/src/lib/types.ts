@@ -284,7 +284,7 @@ export type ImpressionFilterKey = 'mood' | 'pace' | 'worked' | 'dragged' | 'dnf_
 export type ShelfOwnership = 'all' | 'owned' | 'not_owned';
 export type ShelfReadingState = 'all' | 'unread' | 'tbr' | 'up_next' | 'reading' | 'read' | 'dnf';
 export type ShelfFormatFilter = 'all' | 'physical' | 'audiobook';
-export type ShelfSort = '' | 'updated' | 'added' | 'title' | 'author' | 'rating' | 'finished';
+export type ShelfSort = '' | 'updated' | 'added' | 'title' | 'author' | 'rating' | 'finished' | 'year';
 export type ShelfLengthBucket = '' | 'short' | 'medium' | 'long';
 export type ShelfRatedFilter = '' | 'true' | 'false';
 
