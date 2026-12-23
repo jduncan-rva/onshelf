@@ -1142,7 +1142,7 @@ paths:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
     post:
       summary: Create or reuse a shared catalog work and attach caller state (with optional edition and copy)
-      description: With `status_if_unset: true` and `status: tbr`, set the caller's status to TBR only if missing or none, including on matched works. Other statuses and queue state are preserved. The flag defaults to false and is invalid with any other or omitted status. No read history is created. The response includes the committed caller state.
+      description: With `status_if_unset: true` and `status: tbr`, set the caller's status to TBR only if missing or none, including on matched works. Other statuses and queue state are preserved. The flag defaults to false and is invalid with any other or omitted status. With `owned: true`, the copy is added after any explicit status applies, so a hardcover or paperback (the default copy format) puts a missing or `none` caller status on `tbr` while an explicit `reading`, `read`, or `dnf` wins; ebook and audiobook copies never change status. No read history is created. The response includes the committed caller state.
       requestBody:
         required: true
         content:
@@ -1334,6 +1334,7 @@ paths:
   /works/{id}/copies:
     post:
       summary: Add a caller-owned copy
+      description: "A hardcover or paperback acquisition also sets the caller's missing or `none` status to `tbr` in the same transaction; active statuses (`tbr`, `reading`, `read`, `dnf`), other personal fields, Up Next, and read history are preserved. Ebook and audiobook copies never change status. The response is the created copy only."
       requestBody:
         required: true
         content:
@@ -1438,7 +1439,7 @@ paths:
   /read-runs/{id}:
     patch:
       summary: Update a caller-owned read run
-      description: Presence-aware partial update preserving omitted history, clearing dates on `""` and nullable metrics on `null`, persisting `0`, rejecting immutable/unknown fields with 400, and returning the committed run including its original `edition_id` and nullable metrics. Changing the caller's last finished run to another status reconciles a current `read` status to `none`.
+      description: Presence-aware partial update preserving omitted history, clearing dates on `""` and nullable metrics on `null`, persisting `0`, rejecting immutable/unknown fields with 400, and returning the committed run including its original `edition_id` and nullable metrics. Changing the caller's last finished run to another status reconciles a current `read` status (or last dnf run and `dnf` status) to `tbr` when the caller owns a hardcover or paperback copy of the work, otherwise to `none`.
       requestBody:
         required: true
         content:
@@ -1462,7 +1463,7 @@ paths:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
     delete:
       summary: Delete a read run
-      description: Deletes a caller-owned run. Removing the caller's last finished run for the work (or patching it away from `finished`) changes a current `read` status to `none`; other statuses, personal fields, and other users' state are unchanged.
+      description: Deletes a caller-owned run. Removing the caller's last finished run for the work (or patching it away from `finished`) changes a current `read` status to `tbr` when the caller owns a hardcover or paperback copy and to `none` otherwise (other users', ownerless, ebook, and Audiobookshelf-managed copies do not count); the last dnf run reconciles a `dnf` status the same way. Other statuses, personal fields, read history, and other users' state are unchanged.
       responses:
         "204": { description: Deleted }
         "404":
@@ -1770,7 +1771,7 @@ paths:
   /import/storygraph:
     post:
       summary: Idempotent StoryGraph CSV import
-      description: Maximum total request body is 25 MiB, including multipart framing and epilogue. Completed imports can include row errors.
+      description: Maximum total request body is 25 MiB, including multipart framing and epilogue. Completed imports can include row errors. A blank or unrecognized Read Status keeps the caller's current status; a newly added owned hardcover or paperback copy puts a missing or `none` status on `tbr`, while an explicit row status wins.
       requestBody:
         required: true
         content:
@@ -1794,7 +1795,7 @@ paths:
   /import/goodreads:
     post:
       summary: Idempotent Goodreads CSV import
-      description: Maximum total request body is 25 MiB, including multipart framing and epilogue. Completed imports can include row errors. Missing reading dates stay unknown; re-importing reconciles Goodreads finished runs non-destructively (enriching an undated run or correcting the most recent dated run in place when read count is unchanged, adding only genuine deficits on count growth, and never removing known dates or pruning existing history).
+      description: Maximum total request body is 25 MiB, including multipart framing and epilogue. Completed imports can include row errors. An unrecognized or blank Exclusive Shelf keeps the caller's current status; a newly added owned hardcover or paperback copy puts a missing or `none` status on `tbr`, while an explicit shelf status wins. Missing reading dates stay unknown; re-importing reconciles Goodreads finished runs non-destructively (enriching an undated run or correcting the most recent dated run in place when read count is unchanged, adding only genuine deficits on count growth, and never removing known dates or pruning existing history).
       requestBody:
         required: true
         content:
@@ -1818,7 +1819,7 @@ paths:
   /import/isbns:
     post:
       summary: Idempotent bulk ISBN import for the caller
-      description: Accepts a raw text/plain ISBN list or multipart file upload (25 MiB max total request body, including multipart framing and epilogue). Strips UTF-8 BOM, splits on newlines/whitespace/commas/semicolons, unwraps quotes and Excel ="..." wrappers, normalizes and deduplicates valid ISBN-10/13 values, and ensures one caller-owned copy per matched or created work without touching personal reading state. Newly created works receive a placeholder title replaced asynchronously by background enrichment.
+      description: Accepts a raw text/plain ISBN list or multipart file upload (25 MiB max total request body, including multipart framing and epilogue). Strips UTF-8 BOM, splits on newlines/whitespace/commas/semicolons, unwraps quotes and Excel ="..." wrappers, normalizes and deduplicates valid ISBN-10/13 values, and ensures one caller-owned copy per matched or created work. Each newly added print copy puts the caller's missing or `none` status on `tbr`; works the caller already owns and active statuses are unchanged. Newly created works receive a placeholder title replaced asynchronously by background enrichment.
       parameters:
         - name: format
           in: query

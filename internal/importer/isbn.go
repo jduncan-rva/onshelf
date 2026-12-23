@@ -84,8 +84,9 @@ func ParseISBNList(raw []byte) (valid []string, invalid []string) {
 }
 
 // ImportISBNs idempotently imports bare ISBN-10/13 values as caller-owned copies.
-// It matches existing works/editions by ISBN without creating duplicates or
-// touching personal reading state, and never performs upstream metadata lookups.
+// It matches existing works/editions by ISBN without creating duplicates and
+// never performs upstream metadata lookups. A newly added print copy puts an
+// unset reading status on TBR (library acquisition seam); matched copies change nothing.
 func ImportISBNs(ctx context.Context, store *library.Store, userID, format string, r io.Reader) (*ISBNSummary, error) {
 	copyFormat, err := NormalizeISBNImportFormat(format)
 	if err != nil {
@@ -118,7 +119,7 @@ func importOneISBN(ctx context.Context, store *library.Store, userID, copyFormat
 	report := func(_ string, err error) {
 		sum.Errors = append(sum.Errors, fmt.Sprintf("%s: %v", isbn13, err))
 	}
-	// Pass empty userID so CommitWork never creates or updates personal reading state.
+	// Pass empty userID so catalog matching never touches personal state; the copy seam owns TBR.
 	res, err := store.CommitWork(ctx, "", library.CreateWorkInput{
 		Title:            library.ISBNPlaceholderTitle(isbn13),
 		ISBN:             isbn13,

@@ -603,3 +603,40 @@ func TestStoryGraphImportSignalsEnrichment(t *testing.T) {
 		settle()
 	}
 }
+
+func TestStoryGraphImportPrintTBRLifecycle(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, store, userID := importFixture(t)
+	for title, status := range map[string]string{"Kept Active": "reading", "Owned Active": "dnf"} {
+		w, err := store.CreateWork(ctx, userID, library.CreateWorkInput{Title: title, Authors: []string{"Writer"}, Status: status})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.UpsertUserState(ctx, userID, w.ID, library.UserStateInput{Status: &status}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	csvData := "Title,Authors,Format,Read Status,Owned?\n" +
+		"Owned Blank,Writer,paperback,,Yes\n" +
+		"Owned Hardcover,Writer,hardcover,unknown-shelf,Yes\n" +
+		"Owned Ebook,Writer,ebook,,Yes\n" +
+		"Owned Read,Writer,hardcover,read,Yes\n" +
+		"Kept Active,Writer,paperback,,No\n" +
+		"Owned Active,Writer,paperback,,Yes\n"
+	want := map[string]string{
+		"Owned Blank": "tbr", "Owned Hardcover": "tbr", "Owned Ebook": "none",
+		"Owned Read": "read", "Kept Active": "reading", "Owned Active": "dnf",
+	}
+	for i := range 2 {
+		sum, err := ImportStoryGraphCSV(ctx, store, userID, strings.NewReader(csvData))
+		if err != nil || len(sum.Errors) != 0 || sum.CopiesAdded != 5*(1-i) {
+			t.Fatalf("import %d: %+v %v", i, sum, err)
+		}
+		for title, status := range want {
+			if w := findWork(t, store, userID, title); w.UserBook.Status != status {
+				t.Fatalf("import %d %s: status %q want %q", i, title, w.UserBook.Status, status)
+			}
+		}
+	}
+}

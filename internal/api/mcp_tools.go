@@ -94,12 +94,12 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	srv.AddReceivingMiddleware(rejectLegacyReadingFields)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "set_reading_status",
-		Description: "Set your reading status on an existing work (creates your personal entry if needed). Omitted rating/reflection/impression keep their current values. A supplied impression object replaces the entire impression and locks it; legacy overflow is read-only. Status changes alone never create read history; pass log_completion=true with status read or dnf to also record today's finished or dnf run when you have no matching run for the work (removes the work from Up Next).",
+		Description: "Set your reading status on an existing work (creates your personal entry if needed). Omitted rating/reflection/impression keep their current values. A supplied impression object replaces the entire impression and locks it; legacy overflow is read-only. Status changes alone never create read history; deleting or editing away your last finished or dnf run returns a matching read or dnf status to TBR if you own a hardcover or paperback copy, otherwise to none; pass log_completion=true with status read or dnf to also record today's finished or dnf run when you have no matching run for the work (removes the work from Up Next).",
 		InputSchema: mcpSchema[readingStatusArgs](map[string][]any{"status": {"tbr", "reading", "read", "dnf"}}),
 	}, s.mcpSetReadingStatus)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "mark_copy_owned",
-		Description: "Add a caller-owned copy of an existing work, owned by you. Additive: each call adds another copy record.",
+		Description: "Add a caller-owned copy of an existing work, owned by you. Additive: each call adds another copy record. A hardcover or paperback copy also puts your unset (missing or none) status on TBR; tbr, reading, read, and dnf are kept, and ebook or audiobook copies never change status. Returns the copy.",
 		InputSchema: mcpSchema[copyArgs](nil),
 	}, s.mcpMarkCopyOwned)
 	mcp.AddTool(srv, &mcp.Tool{

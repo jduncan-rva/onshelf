@@ -679,7 +679,8 @@ func TestAPIMarkReadLogCompletion(t *testing.T) {
 	if res, body := f.send("DELETE", "/api/v1/read-runs/"+w.ReadRuns[0].ID, admin, nil); res.StatusCode != http.StatusNoContent {
 		t.Fatalf("DELETE last finished run = %d: %s", res.StatusCode, body)
 	}
-	if w := f.restWork(f.adminKey, f.workA); w.UserBook.Status != "none" || len(w.ReadRuns) != 0 {
+	// The admin still owns the paperback, so the outcome falls back to TBR.
+	if w := f.restWork(f.adminKey, f.workA); w.UserBook.Status != "tbr" || len(w.ReadRuns) != 0 {
 		t.Fatalf("after delete: status=%q runs=%+v", w.UserBook.Status, w.ReadRuns)
 	}
 
@@ -702,11 +703,25 @@ func TestAPIMarkReadLogCompletion(t *testing.T) {
 	if res, body := f.send("DELETE", "/api/v1/read-runs/"+dw.ReadRuns[0].ID, admin, nil); res.StatusCode != http.StatusNoContent {
 		t.Fatalf("DELETE last dnf run = %d: %s", res.StatusCode, body)
 	}
-	if w := f.restWork(f.adminKey, f.workA); w.UserBook.Status != "none" || len(w.ReadRuns) != 0 {
+	if w := f.restWork(f.adminKey, f.workA); w.UserBook.Status != "tbr" || len(w.ReadRuns) != 0 {
 		t.Fatalf("after delete dnf: status=%q runs=%+v", w.UserBook.Status, w.ReadRuns)
 	}
 	if mw := f.restWork(f.memberKey, f.workA); mw.UserBook.Status != "read" {
 		t.Fatalf("member status changed to %q", mw.UserBook.Status)
+	}
+	// The member owns no copy (the admin's paperback does not count), so it falls back to none.
+	if res, body := f.send("PUT", path, member, map[string]any{"status": "dnf", "log_completion": true}); res.StatusCode != http.StatusOK {
+		t.Fatalf("member dnf completion = %d: %s", res.StatusCode, body)
+	}
+	mw := f.restWork(f.memberKey, f.workA)
+	if len(mw.ReadRuns) != 1 {
+		t.Fatalf("member runs = %+v", mw.ReadRuns)
+	}
+	if res, body := f.send("DELETE", "/api/v1/read-runs/"+mw.ReadRuns[0].ID, member, nil); res.StatusCode != http.StatusNoContent {
+		t.Fatalf("member DELETE last dnf run = %d: %s", res.StatusCode, body)
+	}
+	if mw := f.restWork(f.memberKey, f.workA); mw.UserBook.Status != "none" {
+		t.Fatalf("unowned member after delete dnf: status=%q", mw.UserBook.Status)
 	}
 }
 

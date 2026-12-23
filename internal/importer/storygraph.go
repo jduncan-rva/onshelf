@@ -38,10 +38,13 @@ func interpretStoryGraphRow(get func(string) string) importRow {
 			Rating: rating, Tags: tags, EnrichmentStatus: "pending",
 		},
 		state: library.UserStateInput{
-			Status: &status, Rating: rating, Tags: tags,
+			Rating: rating, Tags: tags,
 			Impression: impression, ImpressionOverflow: overflow,
 		},
 		runs: parseDatesRead(get("Dates Read"), normalizeDate(get("Last Date Read")), status),
+	}
+	if status != "none" {
+		in.state.Status = &status // a blank or unknown status keeps the current status
 	}
 	if parseBool(get("Owned?")) {
 		in.ownedMin = 1

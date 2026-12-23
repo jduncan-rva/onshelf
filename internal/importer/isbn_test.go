@@ -137,8 +137,13 @@ func TestImportISBNsIdempotencyAndWorkLevel(t *testing.T) {
 		t.Fatalf("member state changed: %+v", tbrAfter.UserBook)
 	}
 	tbrAdmin, err := store.GetWork(ctx, admin.ID, tbr.ID)
-	if err != nil || tbrAdmin.UserBook.Status != "none" || tbrAdmin.UserBook.UpdatedAt != 0 || len(tbrAdmin.Copies) != 1 || tbrAdmin.Copies[0].OwnerUserID != admin.ID || tbrAdmin.Copies[0].Source != "isbn_import" {
-		t.Fatalf("admin personal state created for existing work: %+v err=%v", tbrAdmin.UserBook, err)
+	// The new print copy puts the admin's unset status on TBR without other personal fields.
+	if err != nil || tbrAdmin.UserBook.Status != "tbr" || tbrAdmin.UserBook.Reflection != "" || len(tbrAdmin.Copies) != 1 || tbrAdmin.Copies[0].OwnerUserID != admin.ID || tbrAdmin.Copies[0].Source != "isbn_import" {
+		t.Fatalf("admin acquisition state for existing work: %+v err=%v", tbrAdmin.UserBook, err)
+	}
+	dnf := "dnf"
+	if _, err := store.UpsertUserState(ctx, member.ID, hc.ID, library.UserStateInput{Status: &dnf}); err != nil {
+		t.Fatal(err)
 	}
 
 	memberSum, err := ImportISBNs(ctx, store, member.ID, "paperback", strings.NewReader("9780553293357\n9780441172719"))
@@ -149,7 +154,10 @@ func TestImportISBNsIdempotencyAndWorkLevel(t *testing.T) {
 	if err != nil || tbrAfter.OwnedCopies != 1 || tbrAfter.UserStatus != "tbr" || tbrAfter.UserBook.Reflection != note {
 		t.Fatalf("member detail %+v %v", tbrAfter, err)
 	}
-	// New bare ISBN created a work with placeholder title, 1 copy, pending enrichment, and no personal state.
+	if duneMember, err := store.GetWork(ctx, member.ID, hc.ID); err != nil || duneMember.OwnedCopies != 1 || duneMember.UserStatus != "dnf" {
+		t.Fatalf("member active status not preserved: %+v %v", duneMember, err)
+	}
+	// New bare ISBN created a work with placeholder title, 1 copy, pending enrichment, and an acquisition TBR.
 	newWorks, total, err := store.ListWorks(ctx, admin.ID, library.ListFilter{Query: "9780316769488"})
 	if err != nil || total != 1 {
 		t.Fatalf("lookup new work total=%d err=%v", total, err)
@@ -158,7 +166,7 @@ func TestImportISBNsIdempotencyAndWorkLevel(t *testing.T) {
 	if err != nil || nw.Title != library.ISBNPlaceholderTitle("9780316769488") || nw.EnrichmentStatus != "pending" {
 		t.Fatalf("new work = %+v err=%v", nw, err)
 	}
-	if len(nw.Copies) != 1 || nw.Copies[0].Format != "paperback" || nw.UserBook.UpdatedAt != 0 {
+	if len(nw.Copies) != 1 || nw.Copies[0].Format != "paperback" || nw.UserBook.Status != "tbr" {
 		t.Fatalf("new work copies/state = %+v %+v", nw.Copies, nw.UserBook)
 	}
 
@@ -220,8 +228,8 @@ func TestImportISBNsFailureBranches(t *testing.T) {
 			t.Fatalf("counts (works,editions,copies,runs) = %v, want works=2 copies=2", c)
 		}
 		var userBooks int
-		if err := conn.QueryRow(`SELECT COUNT(*) FROM user_books`).Scan(&userBooks); err != nil || userBooks != 0 {
-			t.Fatalf("user_books = %d, err=%v, want 0", userBooks, err)
+		if err := conn.QueryRow(`SELECT COUNT(*) FROM user_books WHERE status = 'tbr'`).Scan(&userBooks); err != nil || userBooks != 2 {
+			t.Fatalf("tbr user_books = %d, err=%v, want one per acquired copy", userBooks, err)
 		}
 
 		exec(`DROP TRIGGER fail_isbn_work`)
@@ -232,8 +240,8 @@ func TestImportISBNsFailureBranches(t *testing.T) {
 		if c := counts(t, conn); c[0] != 3 || c[2] != 3 {
 			t.Fatalf("retry counts (works,editions,copies,runs) = %v, want works=3 copies=3", c)
 		}
-		if err := conn.QueryRow(`SELECT COUNT(*) FROM user_books`).Scan(&userBooks); err != nil || userBooks != 0 {
-			t.Fatalf("retry user_books = %d, err=%v, want 0", userBooks, err)
+		if err := conn.QueryRow(`SELECT COUNT(*) FROM user_books WHERE status = 'tbr'`).Scan(&userBooks); err != nil || userBooks != 3 {
+			t.Fatalf("retry tbr user_books = %d, err=%v, want 3", userBooks, err)
 		}
 	})
 
@@ -272,9 +280,10 @@ func TestImportISBNsFailureBranches(t *testing.T) {
 		if c := counts(t, conn); c[0] != 3 || c[2] != 2 {
 			t.Fatalf("counts (works,editions,copies,runs) = %v, want works=3 copies=2", c)
 		}
+		// The failed copy rolled back its TBR default with it.
 		var userBooks int
-		if err := conn.QueryRow(`SELECT COUNT(*) FROM user_books`).Scan(&userBooks); err != nil || userBooks != 0 {
-			t.Fatalf("user_books = %d, err=%v, want 0", userBooks, err)
+		if err := conn.QueryRow(`SELECT COUNT(*) FROM user_books WHERE status = 'tbr'`).Scan(&userBooks); err != nil || userBooks != 2 {
+			t.Fatalf("tbr user_books = %d, err=%v, want 2", userBooks, err)
 		}
 
 		exec(`DROP TRIGGER fail_isbn_copy`)
@@ -285,8 +294,8 @@ func TestImportISBNsFailureBranches(t *testing.T) {
 		if c := counts(t, conn); c[0] != 3 || c[2] != 3 {
 			t.Fatalf("retry counts (works,editions,copies,runs) = %v, want works=3 copies=3", c)
 		}
-		if err := conn.QueryRow(`SELECT COUNT(*) FROM user_books`).Scan(&userBooks); err != nil || userBooks != 0 {
-			t.Fatalf("retry user_books = %d, err=%v, want 0", userBooks, err)
+		if err := conn.QueryRow(`SELECT COUNT(*) FROM user_books WHERE status = 'tbr'`).Scan(&userBooks); err != nil || userBooks != 3 {
+			t.Fatalf("retry tbr user_books = %d, err=%v, want 3", userBooks, err)
 		}
 	})
 }

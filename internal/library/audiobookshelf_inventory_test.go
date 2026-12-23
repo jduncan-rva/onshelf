@@ -126,7 +126,8 @@ func TestAudiobookInventoryMatchingReuseAndRetries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotNew.EnrichmentStatus != "pending" || len(gotNew.Editions) != 0 || len(gotNew.Copies) != 1 {
+	// Managed audiobook acquisition never defaults the reader onto TBR.
+	if gotNew.EnrichmentStatus != "pending" || len(gotNew.Editions) != 0 || len(gotNew.Copies) != 1 || gotNew.UserBook.Status != "none" {
 		t.Fatalf("new work state: %+v", gotNew)
 	}
 	if gotNew.Copies[0].AudiobookshelfURL != server+"/item/li_new" {

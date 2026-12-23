@@ -39,7 +39,12 @@ func validateEditionTx(ctx context.Context, tx *sql.Tx, workID, editionID string
 	return sql.NullString{String: editionID, Valid: true}, nil
 }
 
-func insertCopyTx(ctx context.Context, tx *sql.Tx, userID, workID string, in CopyInput, now int64) (*Copy, error) {
+// ownedPrintCopy narrows ownedCopy (alias c, bind the caller ID) to print formats.
+const ownedPrintCopy = ownedCopy + ` AND c.format IN ('hardcover', 'paperback')`
+
+// insertCopyTx is the manual acquisition seam: adding a hardcover or paperback
+// also puts the owner's missing or none status on TBR in the same transaction.
+func (s *Store) insertCopyTx(ctx context.Context, tx *sql.Tx, userID, workID string, in CopyInput, now int64) (*Copy, error) {
 	qty := in.Quantity
 	if qty <= 0 {
 		qty = 1
@@ -77,7 +82,27 @@ func insertCopyTx(ctx context.Context, tx *sql.Tx, userID, workID string, in Cop
 	if err != nil {
 		return nil, fmt.Errorf("insert copy: %w", err)
 	}
+	if userID != "" && (format == "hardcover" || format == "paperback") {
+		if err := s.defaultPrintTBRTx(ctx, tx, userID, workID, now); err != nil {
+			return nil, err
+		}
+	}
 	return c, nil
+}
+
+// defaultPrintTBRTx sets a missing or none status to TBR, preserving every
+// other personal field and any active status.
+func (s *Store) defaultPrintTBRTx(ctx context.Context, tx *sql.Tx, userID, workID string, now int64) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO user_books (user_id, work_id, status, date_added, updated_at)
+		VALUES (?, ?, 'tbr', ?, ?)
+		ON CONFLICT(user_id, work_id) DO UPDATE SET status = 'tbr', updated_at = excluded.updated_at
+		WHERE user_books.status = 'none'
+	`, userID, workID, s.now().Format("2006-01-02"), now)
+	if err != nil {
+		return fmt.Errorf("default print acquisition to tbr: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) AddCopy(ctx context.Context, userID, workID string, in CopyInput) (*Copy, error) {
@@ -93,7 +118,7 @@ func (s *Store) AddCopy(ctx context.Context, userID, workID string, in CopyInput
 	if exists == 0 {
 		return nil, ErrNotFound
 	}
-	c, err := insertCopyTx(ctx, tx, userID, workID, in, s.now().UnixMilli())
+	c, err := s.insertCopyTx(ctx, tx, userID, workID, in, s.now().UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +151,7 @@ func (s *Store) EnsureOwnedCopies(ctx context.Context, userID, workID string, mi
 		return nil, false, nil
 	}
 	in.Quantity = minQuantity - have
-	c, err := insertCopyTx(ctx, tx, userID, workID, in, s.now().UnixMilli())
+	c, err := s.insertCopyTx(ctx, tx, userID, workID, in, s.now().UnixMilli())
 	if err != nil {
 		return nil, false, err
 	}
