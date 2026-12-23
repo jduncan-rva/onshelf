@@ -1,0 +1,499 @@
+package discover
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jduncan-rva/onshelf/internal/auth"
+	"github.com/jduncan-rva/onshelf/internal/db"
+	"github.com/jduncan-rva/onshelf/internal/library"
+	"github.com/jduncan-rva/onshelf/internal/llm"
+	"github.com/jduncan-rva/onshelf/internal/metadata"
+)
+
+type testEnv struct {
+	conn     *sql.DB
+	lib      *library.Store
+	settings *llm.Store
+	dir      string
+	aliceID  string
+	bobID    string
+}
+
+func newTestEnv(t *testing.T) *testEnv {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
+	settings, err := llm.NewStore(ctx, conn, dir)
+	if err != nil {
+		t.Fatalf("new llm store: %v", err)
+	}
+	authStore := auth.NewStore(conn)
+	alice, err := authStore.SetupAdmin(ctx, "alice@example.test", "Alice", "password123")
+	if err != nil {
+		t.Fatalf("create alice: %v", err)
+	}
+	bob, err := authStore.CreateUser(ctx, "bob@example.test", "Bob", "password123", "member")
+	if err != nil {
+		t.Fatalf("create bob: %v", err)
+	}
+	return &testEnv{
+		conn:     conn,
+		lib:      lib,
+		settings: settings,
+		dir:      dir,
+		aliceID:  alice.ID,
+		bobID:    bob.ID,
+	}
+}
+
+func ptrFloat(v float64) *float64 { return &v }
+func ptrStr(v string) *string     { return &v }
+
+func (e *testEnv) seedHistory(t *testing.T, userID string, count int) {
+	t.Helper()
+	ctx := context.Background()
+	for i := 1; i <= count; i++ {
+		w, err := e.lib.CreateWork(ctx, userID, library.CreateWorkInput{
+			Title:   fmt.Sprintf("Read Book %d", i),
+			Authors: []string{fmt.Sprintf("Author %d", i)},
+			Status:  "read",
+			Rating:  ptrFloat(4.5),
+		})
+		if err != nil {
+			t.Fatalf("seed book %d: %v", i, err)
+		}
+		if i == 1 {
+			if _, err := e.conn.ExecContext(ctx, `UPDATE works SET genres_json = ? WHERE id = ?`, `["science fiction"]`, w.ID); err != nil {
+				t.Fatalf("set genres: %v", err)
+			}
+			if _, err := e.lib.UpsertUserState(ctx, userID, w.ID, library.UserStateInput{
+				Reflection: ptrStr("PRIVATE_REFLECTION_SECRET"),
+				Impression: &library.Impression{
+					Summary: "PRIVATE_SUMMARY_SECRET",
+					Moods:   []string{"reflective"},
+					Pace:    ptrStr("medium"),
+					Worked:  []string{"ideas"},
+					Dragged: []string{"pacing"},
+					Keep:    ptrStr("reread"),
+				},
+			}); err != nil {
+				t.Fatalf("upsert impression: %v", err)
+			}
+		}
+	}
+}
+
+func (e *testEnv) discoverState(t *testing.T, userID string) (status, lastError string) {
+	t.Helper()
+	if err := e.conn.QueryRow(`SELECT status, last_error FROM discover_state WHERE user_id = ?`, userID).Scan(&status, &lastError); err != nil {
+		t.Fatalf("load discover_state for %s: %v", userID, err)
+	}
+	return status, lastError
+}
+
+func writeLLMJSON(w http.ResponseWriter, content string) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"choices": []map[string]any{
+			{"message": map[string]any{"content": content}},
+		},
+	})
+}
+
+func mockOLServer(t *testing.T, docsByQuery map[string][]map[string]any) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/search.json" {
+			http.NotFound(w, r)
+			return
+		}
+		q := r.URL.Query().Get("q")
+		docs := docsByQuery[q]
+		if docs == nil {
+			docs = []map[string]any{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"docs": docs})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestWorkerVerifiesAndFiltersCandidates(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := newTestEnv(t)
+	env.seedHistory(t, env.aliceID, 6)
+
+	// Bob owns a book Alice does not own; Bob's data must not leak into Alice's prompt,
+	// and Bob's ownership must not exclude that book from Alice's rail.
+	if _, err := env.lib.CreateWork(ctx, env.bobID, library.CreateWorkInput{
+		Title:   "Bob Only Book",
+		Authors: []string{"Shared Writer"},
+		Status:  "read",
+		Owned:   true,
+	}); err != nil {
+		t.Fatalf("create bob work: %v", err)
+	}
+
+	// Dismiss one valid candidate for Alice before the worker runs.
+	seeded, err := env.lib.ReplaceDiscoverCandidates(ctx, env.aliceID, []library.DiscoverCandidate{
+		{
+			Title:              "Dismissed Pick",
+			Authors:            []string{"Skip Author"},
+			OpenLibraryWorkKey: "/works/OL999W",
+			Reason:             "old",
+		},
+	}, 6)
+	if err != nil {
+		t.Fatalf("seed dismissed candidate: %v", err)
+	}
+	if err := env.lib.DismissDiscoverCandidate(ctx, env.aliceID, seeded[0].ID); err != nil {
+		t.Fatalf("dismiss candidate: %v", err)
+	}
+	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
+		t.Fatalf("request refresh: %v", err)
+	}
+
+	// Pre-mark Bob as insufficient_history with 1 read so only Alice is due.
+	if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 1); err != nil {
+		t.Fatalf("set bob status: %v", err)
+	}
+
+	validBooks := []struct {
+		title  string
+		author string
+		olKey  string
+		isbn   string
+		cover  int
+		year   int
+		reason string
+	}{
+		{"Bob Only Book", "Shared Writer", "/works/OL1W", "9780441172719", 101, 2020, "Fits your reflective\nscience fiction mood."},
+		{"The Verified Two", "Author Two", "/works/OL2W", "9780140449136", 102, 2021, "Strong ideas facet like Read Book 1."},
+		{"Verified Three", "Author Three", "/works/OL3W", "", 103, 2019, "Reason three"},
+		{"Verified Four", "Author Four", "/works/OL4W", "", 104, 2018, "Reason four"},
+		{"Verified Five", "Author Five", "/works/OL5W", "", 105, 2017, "Reason five"},
+		{"Verified Six", "Author Six", "/works/OL6W", "", 106, 2016, "Reason six"},
+		{"Verified Seven", "Author Seven", "/works/OL7W", "", 107, 2015, "Reason seven"},
+		{"Verified Eight", "Author Eight", "/works/OL8W", "", 108, 2014, "Reason eight"},
+		{"Verified Nine", "Author Nine", "/works/OL9W", "", 109, 2013, "Reason nine (capped out)"},
+	}
+
+	docs := map[string][]map[string]any{
+		"Read Book 1 Author 1": {{
+			"key": "OL100W", "title": "Read Book 1", "author_name": []string{"Author 1"},
+		}},
+		"Dismissed Pick Skip Author": {{
+			"key": "/works/OL999W", "title": "Dismissed Pick", "author_name": []string{"Skip Author"},
+		}},
+		"Wrong Author Book Expected Author": {{
+			"key": "/works/OL777W", "title": "Wrong Author Book", "author_name": []string{"Completely Different"},
+		}},
+		"Missing Key Book Ghost Author": {{
+			"key": "", "title": "Missing Key Book", "author_name": []string{"Ghost Author"},
+		}},
+	}
+	suggestions := []map[string]string{
+		{"title": "Read Book 1", "author": "Author 1", "reason": "Already owned"},
+		{"title": "Dismissed Pick", "author": "Skip Author", "reason": "Already dismissed"},
+		{"title": "Hallucinated Book", "author": "Nobody Real", "reason": "Does not exist"},
+		{"title": "Wrong Author Book", "author": "Expected Author", "reason": "Wrong author in OL"},
+		{"title": "Missing Key Book", "author": "Ghost Author", "reason": "No OL work key"},
+	}
+	for _, b := range validBooks {
+		suggestions = append(suggestions, map[string]string{
+			"title": b.title, "author": b.author, "reason": b.reason,
+		})
+		q := b.title + " " + b.author
+		if b.olKey == "/works/OL1W" {
+			// Put a bare match first and a cover+ISBN match second to verify best-match selection.
+			docs[q] = []map[string]any{
+				{"key": "/works/OL1ALT", "title": b.title, "author_name": []string{b.author}},
+				{
+					"key": b.olKey, "title": "Bob Only Book", "author_name": []string{b.author},
+					"isbn": []string{b.isbn}, "cover_i": b.cover, "first_publish_year": b.year,
+				},
+			}
+			continue
+		}
+		doc := map[string]any{
+			"key": b.olKey, "title": b.title, "author_name": []string{b.author},
+			"cover_i": b.cover, "first_publish_year": b.year,
+		}
+		if b.isbn != "" {
+			doc["isbn"] = []string{b.isbn}
+		}
+		docs[q] = []map[string]any{doc}
+	}
+	olSrv := mockOLServer(t, docs)
+
+	var seenUserPrompt string
+	var seenSchemaName string
+	var llmCalls atomic.Int32
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		llmCalls.Add(1)
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode llm body: %v", err)
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		rf, _ := body["response_format"].(map[string]any)
+		js, _ := rf["json_schema"].(map[string]any)
+		seenSchemaName, _ = js["name"].(string)
+		msgs, _ := body["messages"].([]any)
+		if len(msgs) >= 2 {
+			seenUserPrompt, _ = msgs[1].(map[string]any)["content"].(string)
+		}
+		raw, _ := json.Marshal(map[string]any{"suggestions": suggestions})
+		writeLLMJSON(w, string(raw))
+	}))
+	t.Cleanup(llmSrv.Close)
+
+	if _, err := env.settings.Save(ctx, llm.Update{
+		Enabled: true, BaseURL: llmSrv.URL + "/v1", ModelID: "test-model", APIKey: ptrStr("sk-test"),
+	}); err != nil {
+		t.Fatalf("save llm settings: %v", err)
+	}
+	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL})
+	worker := NewWorker(env.lib, env.settings, resolver)
+	worker.ProcessPending()
+
+	if llmCalls.Load() != 1 {
+		t.Fatalf("llm calls = %d, want 1", llmCalls.Load())
+	}
+	if seenSchemaName != "discover_suggestions" {
+		t.Fatalf("schema name = %q, want discover_suggestions", seenSchemaName)
+	}
+	for _, want := range []string{"Read Book 1", "science fiction", "reflective", "ideas", "pacing", "reread"} {
+		if !strings.Contains(seenUserPrompt, want) {
+			t.Fatalf("prompt missing %q: %s", want, seenUserPrompt)
+		}
+	}
+	for _, forbidden := range []string{"PRIVATE_REFLECTION_SECRET", "PRIVATE_SUMMARY_SECRET", "Bob Only Book", "Shared Writer"} {
+		if strings.Contains(seenUserPrompt, forbidden) {
+			t.Fatalf("prompt leaked %q: %s", forbidden, seenUserPrompt)
+		}
+	}
+
+	rail, err := env.lib.GetDiscoverRail(ctx, env.aliceID)
+	if err != nil {
+		t.Fatalf("get rail: %v", err)
+	}
+	if rail.Status != library.DiscoverStatusReady || rail.GeneratedAt == nil {
+		t.Fatalf("unexpected rail state: %+v", rail)
+	}
+	if len(rail.Candidates) != library.DiscoverMaxCandidates {
+		t.Fatalf("candidates len = %d, want %d: %+v", len(rail.Candidates), library.DiscoverMaxCandidates, rail.Candidates)
+	}
+	first := rail.Candidates[0]
+	if first.OpenLibraryWorkKey != "/works/OL1W" || first.ISBN13 != "9780441172719" ||
+		first.CoverURL != "https://covers.openlibrary.org/b/id/101-L.jpg?default=false" ||
+		first.Reason != "Fits your reflective science fiction mood." {
+		t.Fatalf("unexpected first candidate: %+v", first)
+	}
+	for _, c := range rail.Candidates {
+		if c.Title == "Read Book 1" || c.Title == "Dismissed Pick" || c.Title == "Hallucinated Book" ||
+			c.Title == "Wrong Author Book" || c.Title == "Missing Key Book" || c.Title == "Verified Nine" {
+			t.Fatalf("unexpected filtered candidate in rail: %+v", c)
+		}
+	}
+}
+
+func TestWorkerRejectsNonOpenLibraryResults(t *testing.T) {
+	t.Parallel()
+	_, ok := matchOpenLibrary("Dune", "Frank Herbert", []library.CandidateBook{
+		{Title: "Dune", Authors: []string{"Frank Herbert"}, OpenLibraryWorkKey: "/works/OL1W", Source: "googlebooks"},
+		{Title: "Dune", Authors: []string{"Frank Herbert"}, OpenLibraryWorkKey: "/works/OL1W", Source: "hardcover"},
+	})
+	if ok {
+		t.Fatal("expected non-openlibrary candidates to be rejected")
+	}
+	got, ok := matchOpenLibrary("The Dune", "Frank Herbert", []library.CandidateBook{
+		{Title: "Dune", Authors: []string{"Frank Herbert"}, OpenLibraryWorkKey: "/works/OL1W", Source: "openlibrary"},
+	})
+	if !ok || got.OpenLibraryWorkKey != "/works/OL1W" {
+		t.Fatalf("expected openlibrary match, got (%+v, %v)", got, ok)
+	}
+}
+
+func TestWorkerLowHistoryAndUnavailablePaths(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := newTestEnv(t)
+
+	// Bob has only 4 books (< 5).
+	env.seedHistory(t, env.bobID, 4)
+	// Alice has 6 books and one previously cached candidate that must survive every failure.
+	env.seedHistory(t, env.aliceID, 6)
+	if _, err := env.lib.ReplaceDiscoverCandidates(ctx, env.aliceID, []library.DiscoverCandidate{
+		{Title: "Cached Keep", Authors: []string{"Keep Author"}, OpenLibraryWorkKey: "/works/OLKEEPW", Reason: "Keep me"},
+	}, 6); err != nil {
+		t.Fatalf("seed cached candidate: %v", err)
+	}
+
+	assertCachedKept := func(name string) {
+		t.Helper()
+		rail, err := env.lib.GetDiscoverRail(ctx, env.aliceID)
+		if err != nil {
+			t.Fatalf("%s: get rail: %v", name, err)
+		}
+		if rail.Status != library.DiscoverStatusUnavailable || len(rail.Candidates) != 1 || rail.Candidates[0].Title != "Cached Keep" {
+			t.Fatalf("%s: expected unavailable with Cached Keep preserved, got %+v", name, rail)
+		}
+	}
+
+	// 1. LLM disabled: Bob -> insufficient_history, Alice -> unavailable (keeps cache).
+	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
+		t.Fatal(err)
+	}
+	var llmCalls atomic.Int32
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		llmCalls.Add(1)
+		http.Error(w, `{"error":"bad key sk-secret-leak"}`, http.StatusUnauthorized)
+	}))
+	t.Cleanup(llmSrv.Close)
+	olOK := mockOLServer(t, map[string][]map[string]any{
+		"Picked Book Pick Author": {{"key": "/works/OL2W", "title": "Picked Book", "author_name": []string{"Pick Author"}}},
+	})
+	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: olOK.URL})
+	worker := NewWorker(env.lib, env.settings, resolver)
+	worker.ProcessPending()
+
+	if status, _ := env.discoverState(t, env.bobID); status != library.DiscoverStatusInsufficientHistory {
+		t.Fatalf("bob status = %q, want insufficient_history", status)
+	}
+	assertCachedKept("llm disabled")
+	if llmCalls.Load() != 0 {
+		t.Fatalf("expected 0 llm calls when disabled, got %d", llmCalls.Load())
+	}
+
+	// 2. Resolver disabled with LLM enabled: Alice -> unavailable without calling LLM.
+	if _, err := env.settings.Save(ctx, llm.Update{
+		Enabled: true, BaseURL: llmSrv.URL + "/v1", ModelID: "m", APIKey: ptrStr("sk-secret-leak"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
+		t.Fatal(err)
+	}
+	NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{Disabled: true})).ProcessPending()
+	assertCachedKept("resolver disabled")
+	if llmCalls.Load() != 0 {
+		t.Fatalf("expected 0 llm calls when resolver disabled, got %d", llmCalls.Load())
+	}
+
+	// 3. LLM HTTP 401: unavailable with redacted error, keeps cache.
+	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
+		t.Fatal(err)
+	}
+	worker.ProcessPending()
+	assertCachedKept("llm 401")
+	if _, lastErr := env.discoverState(t, env.aliceID); strings.Contains(lastErr, "sk-secret-leak") || !strings.Contains(lastErr, "rejected the API key") {
+		t.Fatalf("unexpected llm 401 error: %q", lastErr)
+	}
+
+	// 4. LLM returns empty suggestions: unavailable, keeps cache.
+	emptyLLMSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeLLMJSON(w, `{"suggestions":[]}`)
+	}))
+	t.Cleanup(emptyLLMSrv.Close)
+	if _, err := env.settings.Save(ctx, llm.Update{
+		Enabled: true, BaseURL: emptyLLMSrv.URL + "/v1", ModelID: "m",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
+		t.Fatal(err)
+	}
+	worker.ProcessPending()
+	assertCachedKept("empty suggestions")
+
+	// 5. Open Library returns HTTP 500 during verification: unavailable, NOT empty ready.
+	goodLLMSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeLLMJSON(w, `{"suggestions":[{"title":"Picked Book","author":"Pick Author","reason":"Good fit"}]}`)
+	}))
+	t.Cleanup(goodLLMSrv.Close)
+	olErrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	t.Cleanup(olErrSrv.Close)
+	if _, err := env.settings.Save(ctx, llm.Update{
+		Enabled: true, BaseURL: goodLLMSrv.URL + "/v1", ModelID: "m",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
+		t.Fatal(err)
+	}
+	NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olErrSrv.URL})).ProcessPending()
+	assertCachedKept("ol 500")
+
+	// 6. Undecryptable LLM API key: unavailable, keeps cache.
+	if _, err := env.conn.ExecContext(ctx, `UPDATE household_llm_settings SET encrypted_api_key = X'010203' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
+		t.Fatal(err)
+	}
+	worker.ProcessPending()
+	assertCachedKept("undecryptable key")
+}
+
+func TestWorkerLifecycleAndNilNotify(t *testing.T) {
+	t.Parallel()
+	var nilWorker *Worker
+	nilWorker.Notify()
+
+	ctx := context.Background()
+	env := newTestEnv(t)
+	done := make(chan struct{}, 1)
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeLLMJSON(w, `{"suggestions":[{"title":"Fresh Pick","author":"Fresh Author","reason":"Matches mood"}]}`)
+		select {
+		case done <- struct{}{}:
+		default:
+		}
+	}))
+	t.Cleanup(llmSrv.Close)
+	olSrv := mockOLServer(t, map[string][]map[string]any{
+		"Fresh Pick Fresh Author": {{"key": "/works/OL55W", "title": "Fresh Pick", "author_name": []string{"Fresh Author"}}},
+	})
+	env.seedHistory(t, env.aliceID, 6)
+	if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.settings.Save(ctx, llm.Update{
+		Enabled: true, BaseURL: llmSrv.URL + "/v1", ModelID: "m",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	worker := NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL}))
+	worker.Start()
+	defer worker.Stop()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for startup discover run")
+	}
+	worker.Notify()
+}
