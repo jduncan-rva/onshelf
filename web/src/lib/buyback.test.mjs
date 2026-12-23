@@ -355,6 +355,6 @@ test('executeCopyStep guards advancement, boundaries, and stale completions', as
 
 test('BuyBack scope snapshots only owned physical copies and optional personal filters', async () => {
   const { buyBackScopeSnapshot } = await import('./buyback.mjs');
-  assert.deepEqual(buyBackScopeSnapshot(), { q: '', ownership: 'owned', reading_state: 'all', format: 'physical', sort: '', genre: '', authorId: '', seriesId: '', tag: '', mood: '', pace: '', worked: '', dragged: '', dnf_reason: '', keep: '' });
-  assert.deepEqual(buyBackScopeSnapshot({ unread: true, tag: ' gifts ' }), { q: '', ownership: 'owned', reading_state: 'unread', format: 'physical', sort: '', genre: '', authorId: '', seriesId: '', tag: 'gifts', mood: '', pace: '', worked: '', dragged: '', dnf_reason: '', keep: '' });
+  assert.deepEqual(buyBackScopeSnapshot(), { q: '', title: '', author_name: '', ownership: 'owned', reading_state: 'all', format: 'physical', sort: '', genre: [], authorId: '', seriesId: '', tag: [], length: '', min_pages: '', max_pages: '', min_duration_minutes: '', max_duration_minutes: '', min_rating: '', max_rating: '', rated: '', mood: '', pace: '', worked: '', dragged: '', dnf_reason: '', keep: '' });
+  assert.deepEqual(buyBackScopeSnapshot({ unread: true, tag: ' gifts ' }), { q: '', title: '', author_name: '', ownership: 'owned', reading_state: 'unread', format: 'physical', sort: '', genre: [], authorId: '', seriesId: '', tag: ['gifts'], length: '', min_pages: '', max_pages: '', min_duration_minutes: '', max_duration_minutes: '', min_rating: '', max_rating: '', rated: '', mood: '', pace: '', worked: '', dragged: '', dnf_reason: '', keep: '' });
 });

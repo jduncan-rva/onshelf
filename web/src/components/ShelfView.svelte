@@ -4,6 +4,7 @@
   import BookCover from './BookCover.svelte';
   import AudiobookIndicator from './AudiobookIndicator.svelte';
   import UpNextQueue from './UpNextQueue.svelte';
+  import ShelfStructuredFilters from './ShelfStructuredFilters.svelte';
   import { api } from '../lib/api';
   import { createPendingFocusRestore, lockBodyScroll } from '../lib/dialog.mjs';
   import { confirmer } from '../lib/feedback.mjs';
@@ -12,10 +13,12 @@
   import {
     SEARCH_DEBOUNCE_MS,
     SHELF_PAGE_SIZE,
+    addFilterListValue,
     applyShelfFilterPatch,
     buildImpressionSelectorsState,
+    buildMultiGenreSelectorState,
+    buildMultiTagSelectorState,
     buildShelfFilterState,
-    buildTagSelectorState,
     buildWorksUrl,
     canStartShelfAppend,
     createDebouncer,
@@ -28,10 +31,14 @@
     loadImpressionFacets,
     loadPersonalTags,
     mergeWorksPage,
+    normalizeGenreKey,
+    normalizeTagKey,
+    removeFilterListValue,
     resolveAuthorName,
     shelfOwnershipLabel,
     shelfReadingStateLabel,
-    shelfRefreshTarget
+    shelfRefreshTarget,
+    validateStructuredFilters
   } from '../lib/shelf.mjs';
   import { createLatestRequest, runLatest } from '../lib/stats.mjs';
   import { canReorderUpNext, formatUpNextBadge } from '../lib/upNext.mjs';
@@ -41,38 +48,38 @@
     ImpressionFacetsResponse,
     ImpressionFilters,
     LabelCount,
+    ShelfFilters,
+    ShelfFormatFilter,
+    ShelfLengthBucket,
+    ShelfOwnership,
+    ShelfRatedFilter,
+    ShelfReadingState,
+    ShelfSort,
     UpNextResponse,
     WorkSummary
   } from '../lib/types';
 
-  type ShelfOwnership = 'all' | 'owned' | 'not_owned';
-  type ShelfReadingState = 'all' | 'unread' | 'tbr' | 'up_next' | 'reading' | 'read' | 'dnf';
-  type ShelfFormatFilter = 'all' | 'physical' | 'audiobook';
-  type ShelfSort = '' | 'updated' | 'added' | 'title' | 'author' | 'rating' | 'finished';
-
-  interface ShelfFilters extends ImpressionFilters {
-    q: string;
-    ownership: ShelfOwnership;
-    reading_state: ShelfReadingState;
-    format: ShelfFormatFilter;
-    sort: ShelfSort;
-    genre: string;
-    author: string;
-    tag: string;
-    series: string;
-  }
-
   interface Props {
     q: string;
+    title: string;
+    authorName: string;
     ownership: ShelfOwnership;
     readingState: ShelfReadingState;
     format: ShelfFormatFilter;
     sort: ShelfSort;
-    genre: string;
+    genre: string[];
     authorId: string;
-    tag: string;
+    tag: string[];
     seriesId: string;
     seriesName: string;
+    length: ShelfLengthBucket;
+    minPages: string;
+    maxPages: string;
+    minDurationMinutes: string;
+    maxDurationMinutes: string;
+    minRating: string;
+    maxRating: string;
+    rated: ShelfRatedFilter;
     mood: string;
     pace: string;
     worked: string;
@@ -86,6 +93,8 @@
   }
   let {
     q,
+    title,
+    authorName,
     ownership,
     readingState,
     format,
@@ -95,6 +104,14 @@
     tag,
     seriesId,
     seriesName,
+    length,
+    minPages,
+    maxPages,
+    minDurationMinutes,
+    maxDurationMinutes,
+    minRating,
+    maxRating,
+    rated,
     mood,
     pace,
     worked,
@@ -122,6 +139,8 @@
   let filtersPanelEl = $state<HTMLDivElement | null>(null);
   let filtersDesktopStyle = $state('');
   let genres = $state<GenreCount[]>([]);
+  let genresLoading = $state(true);
+  let genresLoaded = $state(false);
   let genreError = $state('');
   let authors = $state<AuthorListItem[]>([]);
   let authorsLoading = $state(true);
@@ -155,19 +174,62 @@
 
   let isWishlist = $derived(isWishlistFilters({ ownership, reading_state: readingState }));
   let impressionFilters = $derived({ mood, pace, worked, dragged, dnf_reason: dnfReason, keep });
-  let queueMode = $derived(canReorderUpNext({ ownership, reading_state: readingState, format, query: q, authorId, genre, tag, seriesId, ...impressionFilters }));
+  let structuredFilters = $derived({
+    title,
+    author_name: authorName,
+    length,
+    min_pages: minPages,
+    max_pages: maxPages,
+    min_duration_minutes: minDurationMinutes,
+    max_duration_minutes: maxDurationMinutes,
+    min_rating: minRating,
+    max_rating: maxRating,
+    rated
+  });
+  let structuredErrors = $derived(validateStructuredFilters(structuredFilters));
+  let queueMode = $derived(
+    canReorderUpNext({
+      ownership,
+      reading_state: readingState,
+      format,
+      query: q,
+      authorId,
+      genre,
+      tag,
+      seriesId,
+      ...structuredFilters,
+      ...impressionFilters
+    })
+  );
   let queueFiltered = $derived(readingState === 'up_next' && !queueMode);
-  let hasActiveFilters = $derived(hasActiveShelfFilters({ q, ownership, reading_state: readingState, format, genre, author: authorId, tag, series: seriesId, ...impressionFilters }));
+  let hasActiveFilters = $derived(
+    hasActiveShelfFilters({
+      q,
+      ownership,
+      reading_state: readingState,
+      format,
+      genre,
+      author: authorId,
+      tag,
+      series: seriesId,
+      ...structuredFilters,
+      ...impressionFilters
+    })
+  );
   let activeAuthorName = $derived(resolveAuthorName(authors, authorId));
   let authorChipLabel = $derived(
     activeAuthorName || (authorsLoading ? 'Loading…' : 'Selected author')
   );
-  let tagView = $derived(buildTagSelectorState({ ...tagState, activeTag: tag }));
+  let genreView = $derived(
+    buildMultiGenreSelectorState({ genres, activeGenres: genre, loading: genresLoading, loaded: genresLoaded, error: genreError })
+  );
+  let tagView = $derived(buildMultiTagSelectorState({ ...tagState, activeTags: tag }));
   let impressionView = $derived(buildImpressionSelectorsState({ ...impressionState, filters: impressionFilters }));
   let visibleImpressionSelectors = $derived(
     impressionView.selectors.filter((sel) => sel.options.length > 0 || Boolean(sel.activeValue) || sel.status === 'error')
   );
-  let showTagSelect = $derived(tagState.loading || tagState.error || tagState.tags.length > 0 || Boolean(tag));
+  let showGenreSelect = $derived(genresLoading || Boolean(genreError) || genres.length > 0 || genre.length > 0);
+  let showTagSelect = $derived(tagState.loading || Boolean(tagState.error) || tagState.tags.length > 0 || tag.length > 0);
   let filterState = $derived(
     buildShelfFilterState({
       q,
@@ -176,13 +238,16 @@
       format,
       sort,
       genre,
+      genreLabels: genreView.labelByKey,
+      genreUnavailable: genreView.unavailableMap,
       authorId,
       authorLabel: authorChipLabel,
       seriesId,
       seriesLabel: seriesName || seriesId,
       tag,
-      tagLabel: tagView.activeChipLabel,
-      tagUnavailable: tagView.activeUnavailable,
+      tagLabels: tagView.labelByKey,
+      tagUnavailable: tagView.unavailableMap,
+      ...structuredFilters,
       ...impressionFilters,
       impressionUnavailable: impressionView.unavailable
     })
@@ -203,6 +268,7 @@
         author: authorId,
         tag,
         series: seriesId,
+        ...structuredFilters,
         ...impressionFilters
       },
       patch
@@ -269,7 +335,25 @@
   function resetPanelFilters() {
     const clearImpressions: ImpressionFilters = { mood: '', pace: '', worked: '', dragged: '', dnf_reason: '', keep: '' };
     updateFilters(
-      { ownership: 'all', reading_state: 'all', format: 'all', genre: '', tag: '', sort: '', ...clearImpressions },
+      {
+        title: '',
+        author_name: '',
+        ownership: 'all',
+        reading_state: 'all',
+        format: 'all',
+        genre: [],
+        tag: [],
+        sort: '',
+        length: '',
+        min_pages: '',
+        max_pages: '',
+        min_duration_minutes: '',
+        max_duration_minutes: '',
+        min_rating: '',
+        max_rating: '',
+        rated: '',
+        ...clearImpressions
+      },
       'push'
     );
   }
@@ -283,7 +367,7 @@
   function clearQueueFilters() {
     searchDebouncer.cancel();
     searchDraft = '';
-    commitFilters({ q: '', ownership: 'all', reading_state: 'up_next', format: 'all', genre: '', author: '', tag: '', series: '', mood: '', pace: '', worked: '', dragged: '', dnf_reason: '', keep: '' }, 'push');
+    commitFilters({ ...(filterState.resetPatch as ShelfFilters), reading_state: 'up_next' }, 'push');
   }
 
   function updateFiltersAnchor() {
@@ -372,6 +456,7 @@
       authorId,
       tag,
       seriesId,
+      ...structuredFilters,
       ...impressionFilters
     };
     const isQueue = canReorderUpNext({ ...filtersSnapshot, query: filtersSnapshot.q });
@@ -457,12 +542,21 @@
       genresLatest,
       (signal) => api<{ genres: GenreCount[] }>('/api/v1/genres', { signal }),
       {
+        onStart: () => {
+          genresLoading = true;
+        },
         onSuccess: (gr) => {
           genres = gr.genres;
+          genresLoaded = true;
           genreError = '';
         },
         onError: (err) => {
+          genres = [];
+          genresLoaded = false;
           genreError = err instanceof Error ? err.message : 'Could not load genres';
+        },
+        onSettled: () => {
+          genresLoading = false;
         }
       }
     );
@@ -512,7 +606,7 @@
 
   // Cancel pending live search drafts and sync inputs whenever the route changes (including back/forward).
   $effect(() => {
-    const routeKey = JSON.stringify([q, ownership, readingState, format, sort, genre, authorId, tag, seriesId, mood, pace, worked, dragged, dnfReason, keep]);
+    const routeKey = JSON.stringify([q, ownership, readingState, format, sort, genre, authorId, tag, seriesId, mood, pace, worked, dragged, dnfReason, keep, title, authorName, length, minPages, maxPages, minDurationMinutes, maxDurationMinutes, minRating, maxRating, rated]);
     if (routeKey !== prevRouteKey) {
       const isFirst = prevRouteKey === '';
       prevRouteKey = routeKey;
@@ -553,7 +647,7 @@
   let prevRefreshTick = untrack(() => refreshTick);
 
   $effect(() => {
-    const queryKey = JSON.stringify([q, ownership, readingState, format, sort, genre, authorId, tag, seriesId, mood, pace, worked, dragged, dnfReason, keep, queueMode]);
+    const queryKey = JSON.stringify([q, ownership, readingState, format, sort, genre, authorId, tag, seriesId, mood, pace, worked, dragged, dnfReason, keep, title, authorName, length, minPages, maxPages, minDurationMinutes, maxDurationMinutes, minRating, maxRating, rated, queueMode]);
     const tickChanged = refreshTick !== prevRefreshTick;
     const queryChanged = queryKey !== prevQueryKey;
     prevQueryKey = queryKey;
@@ -891,36 +985,71 @@
             </p>
           {/if}
 
-          <!-- Genre -->
-          {#if genres.length > 0 || genre}
+          <!-- Genre (multi-select, Match any) -->
+          {#if showGenreSelect}
             <div>
-              <label for="shelf-genre" class="field-label mb-1">
-                Genre
-              </label>
+              <div class="mb-1 flex items-baseline justify-between gap-2">
+                <label for="shelf-genre" class="field-label">
+                  Genre <span class="font-normal">(any)</span>
+                </label>
+                {#if genreView.statusMessage}
+                  <span
+                    id="shelf-genre-status"
+                    class="truncate text-xs"
+                    style={genreView.status === 'error' ? 'color: var(--danger);' : 'color: var(--ink-muted);'}
+                    aria-live="polite"
+                  >
+                    {genreView.statusMessage}
+                  </span>
+                {/if}
+              </div>
+              {#if genreView.selectedItems.length > 0}
+                <div class="mb-2 flex flex-wrap gap-1.5" role="group" aria-label="Selected genres">
+                  {#each genreView.selectedItems as item (normalizeGenreKey(item.value))}
+                    <button
+                      type="button"
+                      onclick={() => updateFilters({ genre: removeFilterListValue(genre, item.value, normalizeGenreKey) }, 'push')}
+                      aria-label={item.unavailable ? `Remove unavailable genre ${item.label}` : `Remove genre ${item.label}`}
+                      class="filter-pill min-h-11 gap-1.5 px-2.5 text-xs"
+                      aria-pressed="true"
+                    >
+                      <span>{item.text}</span>
+                      <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M6 6l12 12" /></svg>
+                    </button>
+                  {/each}
+                </div>
+              {/if}
               <select
                 id="shelf-genre"
                 name="genre"
-                value={genre}
-                onchange={(e) => updateFilters({ genre: e.currentTarget.value }, 'push')}
+                value=""
+                aria-describedby={genreView.statusMessage ? 'shelf-genre-status' : undefined}
+                disabled={genreView.availableOptions.length === 0}
+                onchange={(e) => {
+                  const picked = e.currentTarget.value;
+                  e.currentTarget.value = '';
+                  if (picked) {
+                    updateFilters({ genre: addFilterListValue(genre, picked, normalizeGenreKey) }, 'push');
+                  }
+                }}
                 class="input-field w-full"
               >
-                <option value="">All genres</option>
-                {#if genre && !genres.some((g) => g.label === genre)}
-                  <option value={genre}>{genre}</option>
-                {/if}
-                {#each genres as g (g.label)}
-                  <option value={g.label}>{g.label} ({g.count})</option>
+                <option value="">
+                  {genre.length > 0 ? 'Add another genre…' : genreView.status === 'loading' ? 'Loading genres…' : 'Select genre…'}
+                </option>
+                {#each genreView.availableOptions as opt (opt.value)}
+                  <option value={opt.value}>{opt.text}</option>
                 {/each}
               </select>
             </div>
           {/if}
 
-          <!-- Personal tag (collapsed when empty) -->
+          <!-- Tag (multi-select, Match all; collapsed when empty) -->
           {#if showTagSelect}
             <div>
               <div class="mb-1 flex items-baseline justify-between gap-2">
                 <label for="shelf-tag" class="field-label">
-                  Tag
+                  Tag <span class="font-normal">(all)</span>
                 </label>
                 {#if tagView.statusMessage}
                   <span
@@ -933,26 +1062,41 @@
                   </span>
                 {/if}
               </div>
+              {#if tagView.selectedItems.length > 0}
+                <div class="mb-2 flex flex-wrap gap-1.5" role="group" aria-label="Selected tags">
+                  {#each tagView.selectedItems as item (normalizeTagKey(item.value))}
+                    <button
+                      type="button"
+                      onclick={() => updateFilters({ tag: removeFilterListValue(tag, item.value, normalizeTagKey) }, 'push')}
+                      aria-label={item.unavailable ? `Remove unavailable tag ${item.label}` : `Remove tag ${item.label}`}
+                      class="filter-pill min-h-11 gap-1.5 px-2.5 text-xs"
+                      aria-pressed="true"
+                    >
+                      <span>{item.text}</span>
+                      <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M6 6l12 12" /></svg>
+                    </button>
+                  {/each}
+                </div>
+              {/if}
               <select
                 id="shelf-tag"
                 name="tag"
-                value={tagView.selectValue}
+                value=""
                 aria-describedby={tagView.statusMessage ? 'shelf-tag-status' : undefined}
+                disabled={tagView.availableOptions.length === 0}
                 onchange={(e) => {
-                  const nextTag = e.currentTarget.value;
-                  if (nextTag !== tag) {
-                    updateFilters({ tag: nextTag }, 'push');
+                  const picked = e.currentTarget.value;
+                  e.currentTarget.value = '';
+                  if (picked) {
+                    updateFilters({ tag: addFilterListValue(tag, picked, normalizeTagKey) }, 'push');
                   }
                 }}
                 class="input-field w-full"
               >
-                <option value={tagView.clearOption.value}>{tagView.clearOption.text}</option>
-                {#if tagView.unavailableOption}
-                  <option value={tagView.unavailableOption.value} disabled>
-                    {tagView.unavailableOption.text}
-                  </option>
-                {/if}
-                {#each tagView.options as opt (opt.value)}
+                <option value="">
+                  {tag.length > 0 ? 'Add another tag…' : tagView.status === 'loading' ? 'Loading tags…' : 'Select tag…'}
+                </option>
+                {#each tagView.availableOptions as opt (opt.value)}
                   <option value={opt.value}>{opt.text}</option>
                 {/each}
               </select>
@@ -963,6 +1107,23 @@
               <span class="text-xs" style="color: var(--ink-muted);">No tags indexed yet</span>
             </div>
           {/if}
+
+          <!-- Structured filters: Title, Author name, Length, Rating -->
+          <ShelfStructuredFilters
+            {title}
+            {authorName}
+            {format}
+            {length}
+            {minPages}
+            {maxPages}
+            {minDurationMinutes}
+            {maxDurationMinutes}
+            {minRating}
+            {maxRating}
+            {rated}
+            validationErrors={structuredErrors}
+            onPatch={updateFilters}
+          />
 
           <!-- Personal impressions (collapsed to one line when empty) -->
           <div class="border-t pt-3" style="border-color: var(--border);">
@@ -1067,7 +1228,7 @@
 
   {#if queueFiltered}
     <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-3 text-xs" style="border-color: var(--border); color: var(--ink-muted);">
-      <p>Showing a read-only filtered Up Next view. Clear the search, ownership, format, author, series, genre, tag, or impression filter to reorder your full queue.</p>
+      <p>Showing a read-only filtered Up Next view. Clear the search, ownership, format, author, series, genre, tag, title, length, rating, or impression filter to reorder your full queue.</p>
       <button type="button" onclick={clearQueueFilters} class="btn-quiet">
         Clear filters to reorder
       </button>
@@ -1133,7 +1294,7 @@
   {:else if works.length === 0 && hasActiveFilters}
     <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong);">
       <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">No books match these filters</p>
-      <p class="mt-1 text-sm" style="color: var(--ink-muted);">Try adjusting or clearing your search, status, format, genre, author, series, tag, or impression filters.</p>
+      <p class="mt-1 text-sm" style="color: var(--ink-muted);">Try adjusting or clearing your search, status, format, genre, author, series, tag, title, length, rating, or impression filters.</p>
       <button type="button" onclick={clearAllFilters} class="btn-secondary touch-target mt-4 min-h-11">
         Clear all filters
       </button>

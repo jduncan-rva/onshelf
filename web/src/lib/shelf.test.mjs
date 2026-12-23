@@ -4,9 +4,12 @@ import {
   MAX_SHELF_PAGE_SIZE,
   SEARCH_DEBOUNCE_MS,
   SHELF_PAGE_SIZE,
+  addFilterListValue,
   applyShelfFilterPatch,
   buildImpressionSelectorState,
   buildImpressionSelectorsState,
+  buildMultiGenreSelectorState,
+  buildMultiTagSelectorState,
   buildShelfFilterState,
   buildTagSelectorState,
   buildWorksUrl,
@@ -21,17 +24,22 @@ import {
   formatShelfCount,
   hasActiveShelfFilters,
   hasMoreWorks,
+  hasStructuredShelfFilters,
+  lengthBucketHint,
   loadImpressionFacets,
   loadPersonalTags,
   mergeWorksPage,
+  normalizeGenreKey,
   normalizeTagKey,
   parseImpressionFacetsResponse,
   parseTagsResponse,
+  removeFilterListValue,
   resolveAuthorName,
   shelfOwnershipLabel,
   shelfReadingStateLabel,
   shelfRefreshTarget,
-  snapshotShelfFilters
+  snapshotShelfFilters,
+  validateStructuredFilters
 } from './shelf.mjs';
 import { createLatestRequest, runLatest } from './stats.mjs';
 
@@ -114,14 +122,24 @@ test('buildWorksUrl encodes two-axis filters, format scoping, tag, author_id, ge
 test('applyShelfFilterPatch scopes format to Owned without stranded filters', () => {
   const ownedPhysical = {
     q: '',
+    title: '',
+    author_name: '',
     ownership: 'owned',
     reading_state: 'read',
     format: 'physical',
     sort: '',
-    genre: '',
+    genre: [],
     author: '',
-    tag: '',
+    tag: [],
     series: '',
+    length: '',
+    min_pages: '',
+    max_pages: '',
+    min_duration_minutes: '',
+    max_duration_minutes: '',
+    min_rating: '',
+    max_rating: '',
+    rated: '',
     mood: 'dark',
     pace: 'slow',
     worked: '',
@@ -252,14 +270,24 @@ test('buildShelfFilterState tracks unified panel counts, chips, axes, Wishlist, 
   assert.deepEqual(empty.chips, []);
   assert.deepEqual(empty.resetPatch, {
     q: '',
+    title: '',
+    author_name: '',
     ownership: 'all',
     reading_state: 'all',
     format: 'all',
     sort: '',
-    genre: '',
+    genre: [],
     author: '',
-    tag: '',
+    tag: [],
     series: '',
+    length: '',
+    min_pages: '',
+    max_pages: '',
+    min_duration_minutes: '',
+    max_duration_minutes: '',
+    min_rating: '',
+    max_rating: '',
+    rated: '',
     mood: '',
     pace: '',
     worked: '',
@@ -361,12 +389,12 @@ test('buildShelfFilterState tracks unified panel counts, chips, axes, Wishlist, 
       ['author', 'Frank Herbert', true, false, { author: '' }],
       ['series', 'Dune Chronicles', true, false, { series: '' }],
       ['format', 'Audio', false, false, { format: 'all' }],
-      ['genre', 'Science Fiction', false, false, { genre: '' }],
-      ['tag', 'gone', false, true, { tag: '' }],
+      ['genre:science fiction', 'Science Fiction', false, false, { genre: [] }],
+      ['tag:gone', 'gone', false, true, { tag: [] }],
       ['sort', 'Highest rated', false, false, { sort: '' }]
     ]
   );
-  assert.equal(full.chips.find((c) => c.key === 'tag').ariaLabel, 'Clear unavailable tag filter gone');
+  assert.equal(full.chips.find((c) => c.key === 'tag:gone').ariaLabel, 'Clear unavailable tag filter gone');
   assert.equal(full.chips.find((c) => c.key === 'series').ariaLabel, 'Clear series filter Dune Chronicles');
 
   // In Up Next, queue order overrides sort so explicit sort is neither counted nor chipped.
@@ -480,14 +508,24 @@ test('snapshotShelfFilters freezes committed filters and forces up_next sort', (
   raw.q = 'mutated';
   assert.deepEqual(snap, {
     q: 'dune',
+    title: '',
+    author_name: '',
     ownership: 'owned',
     reading_state: 'up_next',
     format: 'audiobook',
     sort: 'up_next',
-    genre: 'Sci-Fi',
+    genre: ['Sci-Fi'],
     authorId: 'a1',
     seriesId: 's1',
-    tag: 'to-sell',
+    tag: ['to-sell'],
+    length: '',
+    min_pages: '',
+    max_pages: '',
+    min_duration_minutes: '',
+    max_duration_minutes: '',
+    min_rating: '',
+    max_rating: '',
+    rated: '',
     mood: '',
     pace: '',
     worked: '',
@@ -1102,7 +1140,7 @@ test('impression filters compose in buildWorksUrl, active counts, chips, removal
   assert.equal(removed.mood, 'tense');
   assert.equal(removed.keep, 'one_and_done');
   assert.equal(removed.format, 'physical');
-  assert.equal(removed.tag, 'fav');
+  assert.deepEqual(removed.tag, ['fav']);
 });
 
 test('parseImpressionFacetsResponse validates every dimension and rejects malformed payloads loudly', () => {
@@ -1289,4 +1327,168 @@ test('canStartShelfAppend blocks pagination appends while an in-place refresh is
   assert.equal(canStartShelfAppend({ ...base, queueMode: true }), false);
   assert.equal(canStartShelfAppend({ ...base, loadError: 'boom' }), false);
   assert.equal(canStartShelfAppend({ ...base, loadedCount: 180, total: 180 }), false);
+});
+
+test('structured filters build API queries, chips, counts, clear patches, and handle validation honestly', () => {
+  const url = new URL(
+    buildWorksUrl({
+      title: ' Wizard ',
+      author_name: ' Le Guin ',
+      authorId: 'auth_4',
+      genre: ['Fantasy', 'Sci-Fi', 'fantasy'],
+      tag: ['Cozy', 'standalone', 'cozy'],
+      length: 'short',
+      min_pages: '100',
+      max_pages: '299',
+      min_duration_minutes: '60',
+      max_duration_minutes: '479',
+      min_rating: '4.25',
+      max_rating: '5.0',
+      rated: 'true'
+    }),
+    'https://onshelf.local'
+  );
+  assert.equal(url.searchParams.get('title'), 'Wizard');
+  assert.equal(url.searchParams.get('author'), 'Le Guin');
+  assert.equal(url.searchParams.get('author_id'), 'auth_4');
+  assert.deepEqual(url.searchParams.getAll('genre'), ['Fantasy', 'Sci-Fi']);
+  assert.deepEqual(url.searchParams.getAll('tag'), ['Cozy', 'standalone']);
+  assert.equal(url.searchParams.get('length'), 'short');
+  assert.equal(url.searchParams.get('min_pages'), '100');
+  assert.equal(url.searchParams.get('max_pages'), '299');
+  assert.equal(url.searchParams.get('min_duration_minutes'), '60');
+  assert.equal(url.searchParams.get('max_duration_minutes'), '479');
+  assert.equal(url.searchParams.get('min_rating'), '4.25');
+  assert.equal(url.searchParams.get('max_rating'), '5');
+  assert.equal(url.searchParams.get('rated'), 'true');
+
+  // Active-filter count and individual chip clear patches for every new filter.
+  const state = buildShelfFilterState({
+    title: 'Wizard',
+    author_name: 'Le Guin',
+    genre: ['Fantasy', 'Sci-Fi'],
+    genreLabels: { fantasy: 'Fantasy', 'sci-fi': 'Sci-Fi' },
+    tag: ['Cozy', 'gone'],
+    tagLabels: { cozy: 'Cozy', gone: 'gone' },
+    tagUnavailable: { cozy: false, gone: true },
+    length: 'medium',
+    min_pages: '300',
+    max_pages: '499',
+    min_duration_minutes: '480',
+    max_duration_minutes: '899',
+    rated: 'true',
+    min_rating: '4.5',
+    max_rating: '5'
+  });
+  assert.equal(state.panelActiveCount, 14);
+  assert.equal(state.activeCount, 14);
+  assert.equal(state.showClearAll, true);
+  assert.deepEqual(
+    state.chips.map((c) => [c.key, c.label, c.value, c.clearPatch]),
+    [
+      ['title', 'Title', '“Wizard”', { title: '' }],
+      ['author_name', 'Author', 'Le Guin', { author_name: '' }],
+      ['genre:fantasy', 'Genre', 'Fantasy', { genre: ['Sci-Fi'] }],
+      ['genre:sci-fi', 'Genre', 'Sci-Fi', { genre: ['Fantasy'] }],
+      ['tag:cozy', 'Tag', 'Cozy', { tag: ['gone'] }],
+      ['tag:gone', 'Tag', 'gone', { tag: ['Cozy'] }],
+      ['length', 'Length', 'Medium', { length: '' }],
+      ['min_pages', 'Min pages', '300', { min_pages: '' }],
+      ['max_pages', 'Max pages', '499', { max_pages: '' }],
+      ['min_duration_minutes', 'Min audio', '480 min', { min_duration_minutes: '' }],
+      ['max_duration_minutes', 'Max audio', '899 min', { max_duration_minutes: '' }],
+      ['rated', 'Rating', 'Rated', { rated: '' }],
+      ['min_rating', 'Min rating', '4.5', { min_rating: '' }],
+      ['max_rating', 'Max rating', '5.0', { max_rating: '' }]
+    ]
+  );
+  assert.equal(state.chips.find((c) => c.key === 'tag:gone').unavailable, true);
+
+  // hasActiveShelfFilters and hasStructuredShelfFilters detect each new constraint.
+  for (const patch of [
+    { title: 'Dune' },
+    { author_name: 'Herbert' },
+    { length: 'long' },
+    { min_pages: '200' },
+    { max_pages: '400' },
+    { min_duration_minutes: '120' },
+    { max_duration_minutes: '600' },
+    { min_rating: '4' },
+    { max_rating: '4.75' },
+    { rated: 'false' }
+  ]) {
+    assert.equal(hasActiveShelfFilters(patch), true);
+    assert.equal(hasStructuredShelfFilters(patch), true);
+  }
+  assert.equal(hasStructuredShelfFilters({ q: 'dune', genre: ['Fantasy'] }), false);
+
+  // applyShelfFilterPatch avoids creating contradictory rated=false + bounds from UI clicks.
+  const withRating = applyShelfFilterPatch({ min_rating: '4', max_rating: '5' }, { rated: 'false' });
+  assert.equal(withRating.rated, 'false');
+  assert.equal(withRating.min_rating, '');
+  assert.equal(withRating.max_rating, '');
+  const clearedUnrated = applyShelfFilterPatch({ rated: 'false' }, { min_rating: '3.5' });
+  assert.equal(clearedUnrated.rated, '');
+  assert.equal(clearedUnrated.min_rating, '3.5');
+
+  // validateStructuredFilters flags contradictory valid URL inputs honestly.
+  assert.deepEqual(validateStructuredFilters({ min_pages: '500', max_pages: '200' }), [
+    'Minimum pages cannot exceed maximum pages.'
+  ]);
+  assert.deepEqual(validateStructuredFilters({ min_duration_minutes: '900', max_duration_minutes: '300' }), [
+    'Minimum audio duration cannot exceed maximum audio duration.'
+  ]);
+  assert.deepEqual(validateStructuredFilters({ min_rating: '4.5', max_rating: '3' }), [
+    'Minimum rating cannot exceed maximum rating.'
+  ]);
+  assert.deepEqual(validateStructuredFilters({ rated: 'false', min_rating: '4' }), [
+    'Unrated cannot be combined with a minimum or maximum rating.'
+  ]);
+  assert.deepEqual(validateStructuredFilters({ min_pages: '300', max_pages: '300', min_rating: '4', max_rating: '4', rated: 'true' }), []);
+
+  // Multi-select list helpers and selector view models.
+  assert.deepEqual(addFilterListValue(['Fantasy'], 'fantasy', normalizeGenreKey), ['Fantasy']);
+  assert.deepEqual(addFilterListValue(['Fantasy'], 'Sci-Fi', normalizeGenreKey), ['Fantasy', 'Sci-Fi']);
+  assert.deepEqual(removeFilterListValue(['Fantasy', 'Sci-Fi'], 'FANTASY', normalizeGenreKey), ['Sci-Fi']);
+
+  const genreView = buildMultiGenreSelectorState({
+    genres: [
+      { label: 'Fantasy', count: 12 },
+      { label: 'Sci-Fi', count: 8 }
+    ],
+    activeGenres: ['fantasy', 'Missing'],
+    loaded: true
+  });
+  assert.equal(genreView.status, 'ready');
+  assert.deepEqual(genreView.availableOptions.map((o) => o.value), ['Sci-Fi']);
+  assert.equal(genreView.selectedItems[0].label, 'Fantasy');
+  assert.equal(genreView.selectedItems[0].unavailable, false);
+  assert.equal(genreView.selectedItems[1].unavailable, true);
+  assert.equal(genreView.selectedItems[1].text, 'Missing (unavailable)');
+
+  const tagView = buildMultiTagSelectorState({
+    tags: [{ label: 'Comfort Read', count: 3 }],
+    activeTags: ['COMFORT READ'],
+    error: 'HTTP 503'
+  });
+  assert.equal(tagView.status, 'error');
+  assert.deepEqual(tagView.availableOptions, []);
+  assert.equal(tagView.selectedItems[0].text, 'COMFORT READ (unverified)');
+
+  assert.match(lengthBucketHint('physical'), /300–499 pp/);
+  assert.match(lengthBucketHint('audiobook'), /8–<15h/);
+  assert.match(lengthBucketHint('all'), /pp or/);
+  assert.equal(
+    describeShelfFilters({
+      title: 'Earthsea',
+      author_name: 'Le Guin',
+      genre: ['Fantasy', 'YA'],
+      tag: ['cozy', 'classic'],
+      length: 'short',
+      min_pages: '150',
+      min_rating: '4.5',
+      rated: 'true'
+    }),
+    'All books · Title: “Earthsea” · Author: Le Guin · Genre: Fantasy, YA · Tag: cozy, classic · Length: Short · Min pages: 150 · Rating: Rated · Min rating: 4.5'
+  );
 });

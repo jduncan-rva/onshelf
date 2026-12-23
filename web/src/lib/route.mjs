@@ -46,6 +46,8 @@ export const SHELF_OWNERSHIP_FILTERS = Object.freeze(['all', 'owned', 'not_owned
 export const SHELF_READING_STATES = Object.freeze(['all', 'unread', 'tbr', 'up_next', 'reading', 'read', 'dnf']);
 export const SHELF_FORMAT_FILTERS = Object.freeze(['all', 'physical', 'audiobook']);
 export const SHELF_SORTS = Object.freeze(['updated', 'added', 'title', 'author', 'rating', 'finished']);
+export const SHELF_LENGTH_BUCKETS = Object.freeze(['short', 'medium', 'long']);
+export const SHELF_RATED_FILTERS = Object.freeze(['true', 'false']);
 export const SHELF_IMPRESSION_FILTER_KEYS = Object.freeze(['mood', 'pace', 'worked', 'dragged', 'dnf_reason', 'keep']);
 export const SETTINGS_SECTIONS = Object.freeze(['personal', 'data', 'household']);
 
@@ -53,6 +55,8 @@ const SHELF_OWNERSHIP_SET = new Set(SHELF_OWNERSHIP_FILTERS);
 const SHELF_READING_STATE_SET = new Set(SHELF_READING_STATES);
 const SHELF_FORMAT_FILTER_SET = new Set(SHELF_FORMAT_FILTERS);
 const SHELF_SORT_SET = new Set(SHELF_SORTS);
+const SHELF_LENGTH_SET = new Set(SHELF_LENGTH_BUCKETS);
+const SHELF_RATED_SET = new Set(SHELF_RATED_FILTERS);
 const SHELF_IMPRESSION_SETS = Object.freeze({
   mood: new Set(MOODS),
   pace: new Set(PACE),
@@ -74,16 +78,28 @@ const LEGACY_FILTER_AXES = Object.freeze({
   dnf: { ownership: 'all', reading_state: 'dnf' }
 });
 
+const EMPTY_LIST = Object.freeze([]);
+
 export const DEFAULT_SHELF_FILTERS = Object.freeze({
   q: '',
+  title: '',
+  author_name: '',
   ownership: 'all',
   reading_state: 'all',
   format: 'all',
   sort: '',
-  genre: '',
+  genre: EMPTY_LIST,
   author: '',
-  tag: '',
+  tag: EMPTY_LIST,
   series: '',
+  length: '',
+  min_pages: '',
+  max_pages: '',
+  min_duration_minutes: '',
+  max_duration_minutes: '',
+  min_rating: '',
+  max_rating: '',
+  rated: '',
   mood: '',
   pace: '',
   worked: '',
@@ -93,7 +109,7 @@ export const DEFAULT_SHELF_FILTERS = Object.freeze({
 });
 
 export function defaultShelfFilters() {
-  return { ...DEFAULT_SHELF_FILTERS };
+  return { ...DEFAULT_SHELF_FILTERS, genre: [], tag: [] };
 }
 
 export function defaultRoute() {
@@ -115,8 +131,75 @@ function cleanString(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+/**
+ * Normalize a tag label for equality matching using the same trim and ASCII case-folding
+ * semantics as the backend's SQLite `lower(trim(...))` tag filter.
+ */
+export function normalizeTagKey(tag) {
+  return String(tag ?? '')
+    .trim()
+    .replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
+}
+
+/** Normalize a genre label for case-insensitive deduplication. */
+export function normalizeGenreKey(genre) {
+  return String(genre ?? '').trim().toLowerCase();
+}
+
+/** Accept a single string or array of strings, returning trimmed, deduplicated values (first spelling wins). */
+export function normalizeFilterList(raw, keyFn = normalizeGenreKey) {
+  const items = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : [];
+  const seen = new Set();
+  const out = [];
+  for (const item of items) {
+    const val = cleanString(item);
+    if (!val) continue;
+    const key = keyFn(val);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(val);
+  }
+  return out;
+}
+
+/** Parse a non-negative integer filter string, returning canonical digits or '' when invalid. */
+export function normalizeNonNegativeInt(raw) {
+  const text = typeof raw === 'number' && Number.isFinite(raw) ? String(raw) : cleanString(raw);
+  if (!/^\d+$/.test(text)) return '';
+  const n = Number(text);
+  return Number.isSafeInteger(n) && n >= 0 ? String(n) : '';
+}
+
+/** Parse a quarter-star rating in [0.25, 5.0], returning a canonical string or '' when invalid. */
+export function normalizeQuarterRating(raw) {
+  const text = typeof raw === 'number' && Number.isFinite(raw) ? String(raw) : cleanString(raw);
+  if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(text)) return '';
+  const n = Number(text);
+  if (!Number.isFinite(n) || n < 0.25 || n > 5 || !Number.isInteger(n * 4)) return '';
+  return String(n);
+}
+
 export function isWishlistFilters(filters) {
   return filters?.ownership === 'not_owned' && filters?.reading_state === 'tbr';
+}
+
+function normalizeStructuredAxes(raw) {
+  const rawLength = cleanString(raw?.length).toLowerCase();
+  const rawRated = cleanString(raw?.rated).toLowerCase();
+  return {
+    title: cleanString(raw?.title),
+    author_name: cleanString(raw?.author_name),
+    genre: normalizeFilterList(raw?.genre, normalizeGenreKey),
+    tag: normalizeFilterList(raw?.tag, normalizeTagKey),
+    length: SHELF_LENGTH_SET.has(rawLength) ? rawLength : DEFAULT_SHELF_FILTERS.length,
+    min_pages: normalizeNonNegativeInt(raw?.min_pages),
+    max_pages: normalizeNonNegativeInt(raw?.max_pages),
+    min_duration_minutes: normalizeNonNegativeInt(raw?.min_duration_minutes),
+    max_duration_minutes: normalizeNonNegativeInt(raw?.max_duration_minutes),
+    min_rating: normalizeQuarterRating(raw?.min_rating),
+    max_rating: normalizeQuarterRating(raw?.max_rating),
+    rated: SHELF_RATED_SET.has(rawRated) ? rawRated : DEFAULT_SHELF_FILTERS.rated
+  };
 }
 
 export function normalizeShelfFilters(raw) {
@@ -156,10 +239,9 @@ export function normalizeShelfFilters(raw) {
     reading_state,
     format,
     sort,
-    genre: cleanString(raw?.genre),
     author: cleanString(raw?.author),
-    tag: cleanString(raw?.tag),
     series: cleanString(raw?.series),
+    ...normalizeStructuredAxes(raw),
     ...impressions
   };
 }
@@ -171,15 +253,25 @@ function shelfFiltersFromParams(params) {
   }
   return normalizeShelfFilters({
     q: params.get('q') ?? '',
+    title: params.get('title') ?? '',
+    author_name: params.get('author_name') ?? '',
     ownership: params.get('ownership') ?? '',
     reading_state: params.get('reading_state') ?? '',
     filter: params.get('filter') ?? '',
     format: params.get('format') ?? '',
     sort: params.get('sort') ?? '',
-    genre: params.get('genre') ?? '',
+    genre: params.getAll('genre'),
     author: params.get('author') ?? '',
-    tag: params.get('tag') ?? '',
+    tag: params.getAll('tag'),
     series: params.get('series') ?? '',
+    length: params.get('length') ?? '',
+    min_pages: params.get('min_pages') ?? '',
+    max_pages: params.get('max_pages') ?? '',
+    min_duration_minutes: params.get('min_duration_minutes') ?? '',
+    max_duration_minutes: params.get('max_duration_minutes') ?? '',
+    min_rating: params.get('min_rating') ?? '',
+    max_rating: params.get('max_rating') ?? '',
+    rated: params.get('rated') ?? '',
     ...impressions
   });
 }
@@ -187,14 +279,24 @@ function shelfFiltersFromParams(params) {
 function appendShelfFilterParams(params, rawFilters) {
   const f = normalizeShelfFilters(rawFilters);
   if (f.q) params.set('q', f.q);
+  if (f.title) params.set('title', f.title);
+  if (f.author_name) params.set('author_name', f.author_name);
   if (f.ownership !== DEFAULT_SHELF_FILTERS.ownership) params.set('ownership', f.ownership);
   if (f.reading_state !== DEFAULT_SHELF_FILTERS.reading_state) params.set('reading_state', f.reading_state);
   if (f.format !== DEFAULT_SHELF_FILTERS.format) params.set('format', f.format);
   if (f.sort !== DEFAULT_SHELF_FILTERS.sort) params.set('sort', f.sort);
-  if (f.genre) params.set('genre', f.genre);
+  for (const g of f.genre) params.append('genre', g);
   if (f.author) params.set('author', f.author);
-  if (f.tag) params.set('tag', f.tag);
+  for (const t of f.tag) params.append('tag', t);
   if (f.series) params.set('series', f.series);
+  if (f.length) params.set('length', f.length);
+  if (f.min_pages) params.set('min_pages', f.min_pages);
+  if (f.max_pages) params.set('max_pages', f.max_pages);
+  if (f.min_duration_minutes) params.set('min_duration_minutes', f.min_duration_minutes);
+  if (f.max_duration_minutes) params.set('max_duration_minutes', f.max_duration_minutes);
+  if (f.min_rating) params.set('min_rating', f.min_rating);
+  if (f.max_rating) params.set('max_rating', f.max_rating);
+  if (f.rated) params.set('rated', f.rated);
   for (const key of SHELF_IMPRESSION_FILTER_KEYS) {
     if (f[key]) params.set(key, f[key]);
   }

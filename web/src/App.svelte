@@ -41,26 +41,10 @@
     viewTitle
   } from './lib/route.mjs';
   import { clearSSOGuards, markSSOAttempt, markSSOLogout, ssoErrorFromSearch, tryStartAutoSSO } from './lib/sso.mjs';
-  import type { ImpressionFilters, OfflineSnapshot, ShellStatus, User } from './lib/types';
+  import type { ImpressionFilters, OfflineSnapshot, ShelfFilters, ShellStatus, User } from './lib/types';
 
   type PrimaryView = 'shelf' | 'scan' | 'series' | 'authors' | 'stats';
   type SettingsSection = 'personal' | 'data' | 'household';
-  type ShelfOwnership = 'all' | 'owned' | 'not_owned';
-  type ShelfReadingState = 'all' | 'unread' | 'tbr' | 'up_next' | 'reading' | 'read' | 'dnf';
-  type ShelfFormatFilter = 'all' | 'physical' | 'audiobook';
-  type ShelfSort = '' | 'updated' | 'added' | 'title' | 'author' | 'rating' | 'finished';
-
-  interface ShelfFilters extends ImpressionFilters {
-    q: string;
-    ownership: ShelfOwnership;
-    reading_state: ShelfReadingState;
-    format: ShelfFormatFilter;
-    sort: ShelfSort;
-    genre: string;
-    author: string;
-    tag: string;
-    series: string;
-  }
 
   interface Route {
     view: PrimaryView | 'settings';
@@ -583,6 +567,8 @@
         {#if route.view === 'shelf'}
           <ShelfView
             q={route.filters.q}
+            title={route.filters.title}
+            authorName={route.filters.author_name}
             ownership={route.filters.ownership}
             readingState={route.filters.reading_state}
             format={route.filters.format}
@@ -592,6 +578,14 @@
             tag={route.filters.tag}
             seriesId={route.filters.series}
             seriesName={route.filters.series === selectedSeriesId ? selectedSeriesName : ''}
+            length={route.filters.length}
+            minPages={route.filters.min_pages}
+            maxPages={route.filters.max_pages}
+            minDurationMinutes={route.filters.min_duration_minutes}
+            maxDurationMinutes={route.filters.max_duration_minutes}
+            minRating={route.filters.min_rating}
+            maxRating={route.filters.max_rating}
+            rated={route.filters.rated}
             mood={route.filters.mood}
             pace={route.filters.pace}
             worked={route.filters.worked}
@@ -659,7 +653,7 @@
       onChanged={bump}
       onFilterAuthor={(author) => selectAuthor(author.id)}
       onFilterSeries={(series) => { selectedSeriesId = series.id; selectedSeriesName = series.name; commitRoute({ view: 'shelf', filters: { ...(defaultShelfFilters() as ShelfFilters), series: series.id }, book: null }, 'push'); }}
-      onFilterTag={(tag) => commitRoute({ view: 'shelf', filters: { ...(defaultShelfFilters() as ShelfFilters), tag }, book: null }, 'push')}
+      onFilterTag={(tag) => commitRoute({ view: 'shelf', filters: { ...(defaultShelfFilters() as ShelfFilters), tag: [tag] }, book: null }, 'push')}
     />
     <AddBookModal
       open={addOpen}
