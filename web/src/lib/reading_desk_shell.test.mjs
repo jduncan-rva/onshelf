@@ -60,3 +60,44 @@ test('DiscoverRail renders last inside the non-empty branch without Owned badges
   assert.doesNotMatch(rail, /#[0-9a-fA-F]{3,8}\b/);
   assert.doesNotMatch(rail, /gradient/i);
 });
+
+test('Empty Up Next offers Browse TBR CTA and unread rails wire UpNextToggle without gaps', () => {
+  const desk = read('components/ReadingDeskView.svelte');
+
+  // Empty Up Next CTA wired to onOpenTbr.
+  const upNextSection = desk.slice(desk.indexOf('id="desk-upnext"'), desk.indexOf('id="desk-series"'));
+  assert.match(
+    upNextSection,
+    /\{:else if \(upNext\.data \?\? \[\]\)\.length === 0\}[\s\S]*?<button[^>]*class="btn-secondary touch-target min-h-11"[^>]*onclick=\{onOpenTbr\}[^>]*>Browse TBR<\/button>/
+  );
+
+  // Toggle imports, position map derived from upNext.data, and added/removed handling.
+  assert.match(desk, /import UpNextToggle from '\.\/UpNextToggle\.svelte'/);
+  assert.match(desk, /compactAfterRemoval[\s\S]*removeWorkFromQueue/);
+  assert.match(desk, /let upNextPositions = \$derived\(\s*new Map\(\(upNext\.data \?\? \[\]\)\.map\(/);
+  assert.match(desk, /if \(change\.kind === 'added'\)\s*\{\s*upNext\.data = change\.queue;/);
+  assert.match(desk, /removeWorkFromQueue\(compactAfterRemoval\(upNext\.data \?\? \[\], change\.workId, change\.position\), change\.workId\)/);
+
+  // UpNextToggle renders inside tile after the open-detail button (never nested or over cover).
+  const tileStart = desk.indexOf('{#snippet tile(');
+  const tileEnd = desk.indexOf('{/snippet}', tileStart);
+  const tileBlock = desk.slice(tileStart, tileEnd);
+  const closeBtnIdx = tileBlock.indexOf('</button>');
+  const toggleIdx = tileBlock.indexOf('<UpNextToggle');
+  assert.ok(closeBtnIdx !== -1 && toggleIdx > closeBtnIdx, 'UpNextToggle must sit outside the open-detail button');
+  assert.match(tileBlock, /\{#if showUpNext\}\s*<UpNextToggle[\s\S]*?position=\{upNextPositions\.get\(work\.id\) \?\? null\}[\s\S]*?onChange=\{handleUpNextChange\}/);
+  assert.doesNotMatch(tileBlock, /position=\{work\.up_next_position/);
+
+  // Only Next in Series book tiles and From Your TBR tiles enable UpNextToggle; gap tiles never do.
+  const readingSection = desk.slice(desk.indexOf('id="desk-reading"'), desk.indexOf('id="desk-upnext"'));
+  assert.doesNotMatch(readingSection, /@render tile\([^)]*,\s*true\)/);
+  assert.doesNotMatch(upNextSection, /@render tile\([^)]*,\s*true\)/);
+
+  const seriesSection = desk.slice(desk.indexOf('id="desk-series"'), desk.indexOf('id="desk-tbr"'));
+  const gapBranch = seriesSection.slice(seriesSection.indexOf('{:else}', seriesSection.indexOf("item.kind === 'book'")));
+  assert.match(seriesSection, /\{#if item\.kind === 'book'\}\s*\{@render tile\(item\.work, '', `\$\{item\.series\.name\} #\$\{item\.label\}`, true\)\}/);
+  assert.doesNotMatch(gapBranch, /UpNextToggle|@render tile/);
+
+  const tbrSection = desk.slice(desk.indexOf('id="desk-tbr"'));
+  assert.match(tbrSection, /\{@render tile\(work, '', seriesPosition\(work\), true\)\}/);
+});
