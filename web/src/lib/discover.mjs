@@ -76,6 +76,87 @@ export function restoreCandidate(candidates, removed, index) {
   return [...list.slice(0, pos), removed, ...list.slice(pos)];
 }
 
+export const DISCOVER_POLL_BASE_MS = 3000;
+export const DISCOVER_POLL_MAX_MS = 30000;
+export const DISCOVER_POLL_MAX_ATTEMPTS = 10;
+
+/**
+ * Returns the delay in ms before the next pending Discover poll for the
+ * given zero-based attempt index, or null once the attempt cap is reached.
+ */
+export function nextDiscoverPollDelay(attempt) {
+  if (!Number.isInteger(attempt) || attempt < 0 || attempt >= DISCOVER_POLL_MAX_ATTEMPTS) {
+    return null;
+  }
+  return Math.min(DISCOVER_POLL_BASE_MS * 2 ** attempt, DISCOVER_POLL_MAX_MS);
+}
+
+/**
+ * Quietly polls `fetchRail(signal)` on the bounded Discover backoff schedule
+ * until status leaves 'pending', the attempt cap is reached, or stop() runs.
+ * Failed polls are ignored so cached state is preserved and retried within the cap.
+ */
+export function createDiscoverPoller({
+  fetchRail,
+  onResult,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+  nextDelay = nextDiscoverPollDelay
+}) {
+  let timer = null;
+  let ctrl = null;
+  let gen = 0;
+
+  function stop() {
+    gen += 1;
+    if (timer !== null) {
+      clearTimer(timer);
+      timer = null;
+    }
+    if (ctrl !== null) {
+      ctrl.abort();
+      ctrl = null;
+    }
+  }
+
+  function schedule(attempt, runGen) {
+    if (runGen !== gen) return;
+    const delay = nextDelay(attempt);
+    if (delay === null) return;
+    timer = setTimer(async () => {
+      timer = null;
+      if (runGen !== gen) return;
+      const ac = new AbortController();
+      ctrl = ac;
+      try {
+        const data = await fetchRail(ac.signal);
+        if (ac.signal.aborted || runGen !== gen) return;
+        const next = normalizeDiscoverRail(data);
+        onResult(next);
+        if (next.status === 'pending') {
+          schedule(attempt + 1, runGen);
+        }
+      } catch {
+        if (ac.signal.aborted || runGen !== gen) return;
+        schedule(attempt + 1, runGen);
+      } finally {
+        if (ctrl === ac) ctrl = null;
+      }
+    }, delay);
+  }
+
+  return {
+    stop,
+    start() {
+      stop();
+      schedule(0, gen);
+    },
+    currentGen() {
+      return gen;
+    }
+  };
+}
+
 export function formatDiscoverAuthor(candidate) {
   if (!Array.isArray(candidate?.authors)) return '';
   return candidate.authors.filter(Boolean).join(', ');
