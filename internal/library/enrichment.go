@@ -259,7 +259,7 @@ func (s *Store) applyEnrichmentResultTx(ctx context.Context, tx *sql.Tx, pending
 	}
 	if enrichErr == "" {
 		// New catalog metadata refreshes automatic tags, superseding any in-flight job.
-		if _, err := s.maybeQueueWorkTagIndexingTx(ctx, tx, workID, cand != nil); err != nil {
+		if err := s.maybeQueueWorkTagIndexingTx(ctx, tx, workID, cand != nil); err != nil {
 			return err
 		}
 	}
