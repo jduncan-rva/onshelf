@@ -157,15 +157,15 @@ func (w *Worker) processUser(userID string, client *llm.Client, llmFailure strin
 		return
 	}
 	if msg != "" {
+		log.Printf("discover worker: suggest %s: %s", userID, msg)
 		w.recordStatus(userID, library.DiscoverStatusUnavailable, msg, profile.HistoryCount)
 		return
 	}
-	verified, err := w.verifySuggestions(suggestions)
+	verified, err := w.verifySuggestions(userID, suggestions)
 	if w.ctx.Err() != nil {
 		return
 	}
-	if err != nil {
-		log.Printf("discover worker: verify suggestions %s: %v", userID, err)
+	if len(verified) == 0 && err != nil {
 		w.recordStatus(userID, library.DiscoverStatusUnavailable, resolverSearchError, profile.HistoryCount)
 		return
 	}
@@ -188,9 +188,10 @@ func (w *Worker) client() (*llm.Client, string, error) {
 	return llm.NewClient(cfg), "", nil
 }
 
-func (w *Worker) verifySuggestions(suggestions []suggestion) ([]library.DiscoverCandidate, error) {
+func (w *Worker) verifySuggestions(userID string, suggestions []suggestion) ([]library.DiscoverCandidate, error) {
 	seen := make(map[string]bool, len(suggestions))
 	out := make([]library.DiscoverCandidate, 0, len(suggestions))
+	var firstErr error
 	for _, s := range suggestions {
 		title := strings.TrimSpace(s.Title)
 		author := strings.TrimSpace(s.Author)
@@ -202,26 +203,43 @@ func (w *Worker) verifySuggestions(suggestions []suggestion) ([]library.Discover
 			continue
 		}
 		seen[key] = true
-		results, err := w.resolver.Search(w.ctx, title+" "+author)
-		if err != nil {
-			return nil, err
+		cand, ok, err := w.verifyOne(userID, title, author, s.Reason)
+		if w.ctx.Err() != nil {
+			return nil, w.ctx.Err()
 		}
-		cb, ok := matchOpenLibrary(title, author, results)
-		if !ok {
+		if err != nil {
+			firstErr = errors.Join(firstErr, err)
 			continue
 		}
-		out = append(out, library.DiscoverCandidate{
-			Title:              cb.Title,
-			Authors:            cb.Authors,
-			OpenLibraryWorkKey: cb.OpenLibraryWorkKey,
-			ISBN10:             cb.ISBN10,
-			ISBN13:             cb.ISBN13,
-			CoverURL:           cb.CoverURL,
-			FirstPublishedYear: cb.FirstPublishedYear,
-			Reason:             strings.Join(strings.Fields(s.Reason), " "),
-		})
+		if ok {
+			out = append(out, cand)
+		}
 	}
-	return out, nil
+	return out, firstErr
+}
+
+func (w *Worker) verifyOne(userID, title, author, reason string) (library.DiscoverCandidate, bool, error) {
+	results, err := w.resolver.Search(w.ctx, title+" "+author)
+	if err != nil {
+		if w.ctx.Err() == nil {
+			log.Printf("discover worker: verify suggestion %s: %v", userID, err)
+		}
+		return library.DiscoverCandidate{}, false, err
+	}
+	cb, ok := matchOpenLibrary(title, author, results)
+	if !ok {
+		return library.DiscoverCandidate{}, false, nil
+	}
+	return library.DiscoverCandidate{
+		Title:              cb.Title,
+		Authors:            cb.Authors,
+		OpenLibraryWorkKey: cb.OpenLibraryWorkKey,
+		ISBN10:             cb.ISBN10,
+		ISBN13:             cb.ISBN13,
+		CoverURL:           cb.CoverURL,
+		FirstPublishedYear: cb.FirstPublishedYear,
+		Reason:             strings.Join(strings.Fields(reason), " "),
+	}, true, nil
 }
 
 func (w *Worker) recordStatus(userID, status, lastError string, historyCount int) {
@@ -247,9 +265,10 @@ func (w *Worker) replaceCandidates(userID string, candidates []library.DiscoverC
 }
 
 func matchOpenLibrary(wantTitle, wantAuthor string, results []library.CandidateBook) (library.CandidateBook, bool) {
-	nt := library.SortTitle(library.NormalizeText(wantTitle))
-	na := library.NormalizeText(wantAuthor)
-	if nt == "" || na == "" {
+	wantFull := normalizeMatchTitle(wantTitle)
+	wantBase := normalizeMatchTitle(stripSubtitle(wantTitle))
+	na := normalizeMatchAuthor(wantAuthor)
+	if wantFull == "" || na == "" {
 		return library.CandidateBook{}, false
 	}
 	var best library.CandidateBook
@@ -258,7 +277,7 @@ func matchOpenLibrary(wantTitle, wantAuthor string, results []library.CandidateB
 		if cb.Source != "openlibrary" || strings.TrimSpace(cb.OpenLibraryWorkKey) == "" {
 			continue
 		}
-		if library.SortTitle(library.NormalizeText(cb.Title)) != nt || !hasAuthor(cb.Authors, na) {
+		if !titlesMatch(wantFull, wantBase, cb.Title) || !hasAuthor(cb.Authors, na) {
 			continue
 		}
 		if !found || candidateScore(cb) > candidateScore(best) {
@@ -269,9 +288,53 @@ func matchOpenLibrary(wantTitle, wantAuthor string, results []library.CandidateB
 	return best, found
 }
 
+func titlesMatch(wantFull, wantBase, gotTitle string) bool {
+	gotFull := normalizeMatchTitle(gotTitle)
+	if gotFull == "" {
+		return false
+	}
+	if gotFull == wantFull || gotFull == wantBase {
+		return true
+	}
+	return normalizeMatchTitle(stripSubtitle(gotTitle)) == wantFull
+}
+
+func stripSubtitle(raw string) string {
+	if head, _, ok := strings.Cut(raw, ":"); ok && strings.TrimSpace(head) != "" {
+		return head
+	}
+	return raw
+}
+
+func normalizeMatchTitle(raw string) string {
+	return library.SortTitle(library.NormalizeText(raw))
+}
+
+func normalizeMatchAuthor(raw string) string {
+	tokens := strings.Fields(library.NormalizeText(raw))
+	out := make([]string, 0, len(tokens))
+	for i := 0; i < len(tokens); i++ {
+		if !isASCIIInitial(tokens[i]) {
+			out = append(out, tokens[i])
+			continue
+		}
+		j := i + 1
+		for j < len(tokens) && isASCIIInitial(tokens[j]) {
+			j++
+		}
+		out = append(out, strings.Join(tokens[i:j], ""))
+		i = j - 1
+	}
+	return strings.Join(out, " ")
+}
+
+func isASCIIInitial(tok string) bool {
+	return len(tok) == 1 && tok[0] >= 'a' && tok[0] <= 'z'
+}
+
 func hasAuthor(authors []string, normWant string) bool {
 	for _, a := range authors {
-		if library.NormalizeText(a) == normWant {
+		if normalizeMatchAuthor(a) == normWant {
 			return true
 		}
 	}
