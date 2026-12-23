@@ -4,7 +4,7 @@
   import { PRIMARY_NAV_ITEMS, navItemIdForView } from '../lib/route.mjs';
   import type { User } from '../lib/types';
 
-  type PrimaryView = 'catalog' | 'shelf' | 'scan' | 'stats';
+  type PrimaryView = 'catalog' | 'tbr' | 'shelf' | 'scan' | 'stats';
   type SettingsSection = 'personal' | 'data' | 'household';
 
   interface Props {

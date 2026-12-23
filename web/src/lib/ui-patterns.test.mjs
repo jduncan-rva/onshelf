@@ -402,7 +402,7 @@ test('ShelfView uses unified sticky Search+Filters bar, applied-filter chip stri
   const field = readSrc('components/CatalogSearchField.svelte');
   assert.match(field, /<label\s+for="catalog-search"\s+class="field-label\b[^"]*">[\s\S]*?Search[\s\S]*?<\/label>/);
   assert.match(field, /id="catalog-search"/);
-  assert.match(shelf, /placeholder="Search books…"/);
+  assert.match(shelf, /placeholder=\{isTbr \? 'Search your TBR…' : 'Search books…'\}/);
 
   // Obsolete horizontal reading-state tab strip is gone.
   assert.doesNotMatch(shelf, /shelf-status-strip|shelf-status-tab/);

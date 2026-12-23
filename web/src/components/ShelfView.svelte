@@ -16,6 +16,7 @@
     SEARCH_DEBOUNCE_MS,
     SHELF_PAGE_SIZE,
     addFilterListValue,
+    buildFacetUrl,
     applyShelfFilterPatch,
     buildImpressionSelectorsState,
     buildMultiGenreSelectorState,
@@ -40,6 +41,8 @@
     shelfOwnershipLabel,
     shelfReadingStateLabel,
     shelfRefreshTarget,
+    tbrEmptyState,
+    TBR_SORT_OPTIONS,
     validateStructuredFilters
   } from '../lib/shelf.mjs';
   import { degradedSearchNotice } from '../lib/embeddings.mjs';
@@ -91,6 +94,7 @@
     dnfReason: string;
     keep: string;
     refreshTick: number;
+    variant?: 'shelf' | 'tbr';
     onFiltersChange: (next: ShelfFilters, mode?: 'push' | 'replace') => void;
     onSelectWork: (id: string) => void;
     onSelectAuthor: (id: string) => void;
@@ -125,6 +129,7 @@
     dnfReason,
     keep,
     refreshTick,
+    variant = 'shelf',
     onFiltersChange,
     onSelectWork,
     onSelectAuthor,
@@ -181,6 +186,8 @@
     }
   }, SEARCH_DEBOUNCE_MS);
 
+  let isTbr = $derived(variant === 'tbr');
+  let tbrEmpty = $derived(tbrEmptyState({ q, ownership, format, genre, tag }));
   let isWishlist = $derived(isWishlistFilters({ ownership, reading_state: readingState }));
   let impressionFilters = $derived({ mood, pace, worked, dragged, dnf_reason: dnfReason, keep });
   let structuredFilters = $derived({
@@ -242,8 +249,8 @@
   let filterState = $derived(
     buildShelfFilterState({
       q,
-      ownership,
-      reading_state: readingState,
+      ownership: isTbr ? 'all' : ownership,
+      reading_state: isTbr ? 'all' : readingState,
       format,
       sort,
       genre,
@@ -261,7 +268,7 @@
       impressionUnavailable: impressionView.unavailable
     })
   );
-  let countLabel = $derived(formatShelfCount(works.length, total, { queueMode, loading, error: loadError }));
+  let countLabel = $derived(formatShelfCount(works.length, total, { queueMode, loading, error: loadError, variant }));
   let canLoadMore = $derived(!queueMode && !loading && !loadError && hasMoreWorks(works.length, total));
   let remainingCount = $derived(Math.max(0, total - works.length));
 
@@ -370,7 +377,10 @@
   function clearAllFilters() {
     searchDebouncer.cancel();
     searchDraft = '';
-    commitFilters(filterState.resetPatch as ShelfFilters, 'push');
+    commitFilters(
+      (isTbr ? { ...filterState.resetPatch, ownership } : filterState.resetPatch) as ShelfFilters,
+      'push'
+    );
   }
 
   function clearQueueFilters() {
@@ -553,10 +563,15 @@
     );
   }
 
+  // TBR facets are scoped to the caller's TBR books (and current ownership) so selectors never offer read-only labels.
+  function facetScope() {
+    return isTbr ? { reading_state: 'tbr', ownership } : {};
+  }
+
   function fetchGenres() {
     return runLatest(
       genresLatest,
-      (signal) => api<{ genres: GenreCount[] }>('/api/v1/genres', { signal }),
+      (signal) => api<{ genres: GenreCount[] }>(buildFacetUrl('genres', facetScope()), { signal }),
       {
         onStart: () => {
           genresLoading = true;
@@ -603,7 +618,7 @@
   function fetchTags() {
     return loadPersonalTags(
       tagsLatest,
-      (signal: AbortSignal) => api<{ tags: LabelCount[] }>('/api/v1/tags', { signal, cache: 'no-store' }),
+      (signal: AbortSignal) => api<{ tags: LabelCount[] }>(buildFacetUrl('tags', facetScope()), { signal, cache: 'no-store' }),
       (next: { tags: LabelCount[]; loading: boolean; loaded: boolean; error: string }) => {
         tagState = next;
       }
@@ -651,11 +666,14 @@
 
   $effect(() => {
     void refreshTick;
+    void (isTbr ? ownership : '');
     untrack(() => {
       void fetchGenres();
-      void fetchAuthors();
       void fetchTags();
-      void fetchImpressionFacets();
+      if (!isTbr) {
+        void fetchAuthors();
+        void fetchImpressionFacets();
+      }
     });
   });
 
@@ -701,6 +719,12 @@
     { value: 'dnf', label: shelfReadingStateLabel('dnf') }
   ];
 
+  const tbrOwnershipOptions: { value: ShelfOwnership; label: string }[] = [
+    { value: 'all', label: 'All' },
+    { value: 'owned', label: 'Owned' },
+    { value: 'not_owned', label: 'Wishlist' }
+  ];
+
   const formatOptions: { value: ShelfFormatFilter; label: string }[] = [
     { value: 'all', label: 'All' },
     { value: 'physical', label: 'Physical' },
@@ -713,7 +737,7 @@
 <header class="page-header sr-only md:not-sr-only md:mb-4">
   <div>
     <h1 class="page-title">
-      Your Shelf
+      {isTbr ? 'TBR' : 'Your Shelf'}
     </h1>
     <p class="page-subtitle tabular-nums md:mt-1" aria-live="polite">
       <span class={loading || loadError ? '' : 'font-mono-meta'}>{countLabel}</span>
@@ -725,7 +749,7 @@
 
   <!-- Single sticky Search & Filters bar (mobile and desktop) -->
   <section
-    aria-label="Shelf search"
+    aria-label={isTbr ? 'TBR search' : 'Shelf search'}
     class="shelf-toolbar sticky -mx-5 border-b px-5 pb-2 sm:-mx-8 sm:px-8"
   >
     <div class="space-y-1.5">
@@ -747,7 +771,7 @@
           <button type="button" onclick={() => void fetchTags()} class="btn-quiet">Retry</button>
         </div>
       {/if}
-      {#if impressionState.error}
+      {#if impressionState.error && !isTbr}
         <div role="alert" class="alert alert-error">
           <span>Could not load impression filters: {impressionState.error}</span>
           <button type="button" onclick={() => void fetchImpressionFacets()} class="btn-quiet">Retry</button>
@@ -757,7 +781,7 @@
       <div class="flex items-center gap-2 sm:gap-2.5">
         <CatalogSearchField
           bind:value={searchDraft}
-          placeholder="Search books…"
+          placeholder={isTbr ? 'Search your TBR…' : 'Search books…'}
           oninput={onSearchInput}
           onclear={clearSearch}
           onsubmit={submitSearch}
@@ -822,6 +846,21 @@
     {/if}
   </div>
 
+  {#if isTbr}
+    <div role="group" aria-label="TBR ownership" class="segmented flex w-full sm:w-auto sm:inline-flex">
+      {#each tbrOwnershipOptions as opt (opt.value)}
+        <button
+          type="button"
+          onclick={() => updateFilters({ ownership: opt.value }, 'push')}
+          aria-pressed={ownership === opt.value}
+          class="segment-btn flex-1 px-4"
+        >
+          {opt.label}
+        </button>
+      {/each}
+    </div>
+  {/if}
+
   <!-- Unified Filters & sort overlay: bottom sheet on mobile (z-50), anchored popover on desktop -->
   {#if filtersOpen}
     <div class="fixed inset-0 z-50 flex items-end md:items-start md:justify-end">
@@ -858,6 +897,7 @@
         </div>
 
         <div class="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+          {#if !isTbr}
           <!-- 1. Reading state: wrapping pill grid (all 7 states visible with zero clipping) -->
           <div>
             <span id="shelf-reading-label" class="field-label mb-1.5 block">Reading state</span>
@@ -910,6 +950,7 @@
               </button>
             </div>
           </div>
+          {/if}
 
           <!-- 3. Format (scoped to Owned) -->
           <div>
@@ -925,6 +966,7 @@
               {#each formatOptions as opt (opt.value)}
                 <button
                   type="button"
+                  data-filters-first={isTbr && opt.value === 'all' ? '' : undefined}
                   onclick={() => updateFilters({ format: opt.value }, 'push')}
                   aria-pressed={format === opt.value}
                   class="segment-btn flex-1"
@@ -941,7 +983,23 @@
           </div>
 
           <!-- 4. Sort -->
-          {#if readingState !== 'up_next'}
+          {#if isTbr}
+            <div>
+              <label for="shelf-sort" class="field-label mb-1">Sort</label>
+              <select
+                id="shelf-sort"
+                name="sort"
+                value={sort}
+                onchange={(e) => updateFilters({ sort: e.currentTarget.value as ShelfSort }, 'push')}
+                class="input-field w-full"
+              >
+                <option value="">{defaultSortLabel(q, { variant })}</option>
+                {#each TBR_SORT_OPTIONS as opt (opt.value)}
+                  <option value={opt.value}>{opt.label}</option>
+                {/each}
+              </select>
+            </div>
+          {:else if readingState !== 'up_next'}
             <div>
               <label for="shelf-sort" class="field-label mb-1">
                 Sort
@@ -1093,6 +1151,7 @@
             </div>
           {/if}
 
+          {#if !isTbr}
           <!-- Structured filters: Title, Author name, Length, Rating -->
           <ShelfStructuredFilters
             {title}
@@ -1181,6 +1240,7 @@
               </div>
             {/if}
           </div>
+          {/if}
         </div>
 
         <!-- Sticky bottom action footer (Baymard thumb-zone apply/count) -->
@@ -1237,7 +1297,7 @@
   {/if}
   {#if loadError}
     <div role="alert" class="alert alert-error block">
-      <p class="text-sm font-semibold">Could not load your shelf</p>
+      <p class="text-sm font-semibold">Could not load your {isTbr ? 'TBR' : 'shelf'}</p>
       <p class="mt-1 text-xs">{loadError}</p>
       <button type="button" onclick={() => void loadWorks(0)} class="btn-secondary touch-target mt-3 min-h-11">
         Retry
@@ -1261,7 +1321,7 @@
       </div>
     {:else}
       <div class="grid grid-cols-2 gap-x-5 gap-y-8 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6" aria-busy="true">
-        <span class="sr-only" role="status">Loading your shelf…</span>
+        <span class="sr-only" role="status">Loading your {isTbr ? 'TBR' : 'shelf'}…</span>
         {#each Array(12) as _}
           <div class="space-y-2.5">
             <Skeleton class="aspect-[2/3] w-full" />
@@ -1282,6 +1342,16 @@
     </div>
   {:else if queueMode}
     <UpNextQueue {works} {onSelectWork} onChanged={(w) => { works = w; total = w.length; }} />
+  {:else if isTbr && works.length === 0}
+    <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong);">
+      <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">{tbrEmpty.title}</p>
+      <p class="mt-1 text-sm" style="color: var(--ink-muted);">{tbrEmpty.description}</p>
+      {#if tbrEmpty.kind === 'empty_tbr'}
+        <button type="button" onclick={onOpenAdd} class="btn-primary touch-target mt-4 min-h-11">{tbrEmpty.ctaLabel}</button>
+      {:else if tbrEmpty.kind === 'no_matches'}
+        <button type="button" onclick={clearAllFilters} class="btn-secondary touch-target mt-4 min-h-11">{tbrEmpty.ctaLabel}</button>
+      {/if}
+    </div>
   {:else if works.length === 0 && hasActiveFilters}
     <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong);">
       <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">No books match these filters</p>
