@@ -5,10 +5,11 @@
   import DiscoverRail from './DiscoverRail.svelte';
   import Skeleton from './Skeleton.svelte';
   import UpNextQueue from './UpNextQueue.svelte';
+  import UpNextToggle from './UpNextToggle.svelte';
   import { api } from '../lib/api';
   import { isEmptyLibrary, nextInSeries, tbrRediscovery, yearPulse } from '../lib/readingDesk.mjs';
   import { seriesGapPrefill } from '../lib/series.mjs';
-  import { formatUpNextBadge } from '../lib/upNext.mjs';
+  import { compactAfterRemoval, formatUpNextBadge, removeWorkFromQueue } from '../lib/upNext.mjs';
   import type { SeriesDetail, StatsResponse, UpNextResponse, WorkSummary, WorksResponse } from '../lib/types';
 
   interface Props {
@@ -76,6 +77,17 @@
   let empty = $derived(stats.data ? isEmptyLibrary(stats.data) : false);
   let nextItems = $derived(series.data ? nextInSeries(series.data) : []);
   let tbrItems = $derived(tbr.data ? tbrRediscovery(tbr.data, upNext.data ?? [], TBR_LIMIT) : []);
+  let upNextPositions = $derived(
+    new Map((upNext.data ?? []).map((w, i) => [w.id, i + 1]))
+  );
+
+  function handleUpNextChange(change: { kind: 'added'; queue: WorkSummary[] } | { kind: 'removed'; workId: string; position: number }) {
+    if (change.kind === 'added') {
+      upNext.data = change.queue;
+    } else {
+      upNext.data = removeWorkFromQueue(compactAfterRemoval(upNext.data ?? [], change.workId, change.position), change.workId);
+    }
+  }
 
   function author(w: WorkSummary) {
     return w.authors[0]?.name ?? '';
@@ -105,7 +117,7 @@
   </div>
 {/snippet}
 
-{#snippet tile(work: WorkSummary, badge: string, sub: string)}
+{#snippet tile(work: WorkSummary, badge: string, sub: string, showUpNext = false)}
   <div class="relative w-[6.5rem] shrink-0 snap-start sm:w-32" role="listitem">
     <button type="button" onclick={() => onSelectWork(work.id)} class="flex w-full flex-col rounded-[6px] text-left">
       <BookCover title={work.title} author={author(work)} coverUrl={work.cover_url} />
@@ -117,6 +129,14 @@
         <span class="font-mono-meta text-xs tabular-nums line-clamp-1" style="color: var(--ink-muted);">{sub}</span>
       {/if}
     </button>
+    {#if showUpNext}
+      <UpNextToggle
+        workId={work.id}
+        title={work.title}
+        position={upNextPositions.get(work.id) ?? null}
+        onChange={handleUpNextChange}
+      />
+    {/if}
     {#if badge}
       <span
         class="font-mono-meta pointer-events-none absolute left-1.5 top-1.5 z-10 rounded px-1.5 py-0.5 text-xs font-semibold tabular-nums"
@@ -191,7 +211,10 @@
       {:else if upNext.loading && !upNext.data}
         {@render railSkeleton()}
       {:else if (upNext.data ?? []).length === 0}
-        <p class="text-sm" style="color: var(--ink-muted);">Your queue is empty. Add books from your TBR to line up what's next.</p>
+        <div class="flex flex-wrap items-center gap-3">
+          <p class="text-sm" style="color: var(--ink-muted);">Your queue is empty. Add books from your TBR to line up what's next.</p>
+          <button type="button" class="btn-secondary touch-target min-h-11" onclick={onOpenTbr}>Browse TBR</button>
+        </div>
       {:else if reorder}
         <UpNextQueue works={upNext.data ?? []} {onSelectWork} onChanged={(w) => { upNext.data = w; }} />
       {:else}
@@ -214,7 +237,7 @@
         <CoverRail label="Next in series">
           {#each nextItems as item (item.kind === 'book' ? item.work.id : `${item.series.id}-${item.position}`)}
             {#if item.kind === 'book'}
-              {@render tile(item.work, '', `${item.series.name} #${item.label}`)}
+              {@render tile(item.work, '', `${item.series.name} #${item.label}`, true)}
             {:else}
               <div class="w-[6.5rem] shrink-0 snap-start sm:w-32" role="listitem">
                 <button
@@ -253,7 +276,7 @@
         {:else}
           <CoverRail label="From your TBR">
             {#each tbrItems as work (work.id)}
-              {@render tile(work, '', seriesPosition(work))}
+              {@render tile(work, '', seriesPosition(work), true)}
             {/each}
           </CoverRail>
         {/if}
