@@ -5,6 +5,7 @@
   import NavRail from './components/NavRail.svelte';
   import AccountMenu from './components/AccountMenu.svelte';
   import MobileTabBar from './components/MobileTabBar.svelte';
+  import ReadingDeskView from './components/ReadingDeskView.svelte';
   import ShelfView from './components/ShelfView.svelte';
   import ScanView from './components/ScanView.svelte';
   import SeriesView from './components/SeriesView.svelte';
@@ -46,7 +47,7 @@
   import { clearSSOGuards, markSSOAttempt, markSSOLogout, ssoErrorFromSearch, tryStartAutoSSO } from './lib/sso.mjs';
   import type { ImpressionFilters, OfflineSnapshot, ShelfFilters, ShellStatus, User } from './lib/types';
 
-  type PrimaryView = 'catalog' | 'tbr' | 'shelf' | 'scan' | 'stats';
+  type PrimaryView = 'reading' | 'catalog' | 'tbr' | 'shelf' | 'scan' | 'stats';
   type CatalogView = 'shelf' | 'series' | 'authors';
   type SettingsSection = 'personal' | 'data' | 'household';
 
@@ -587,7 +588,18 @@
             <CatalogModeSwitcher activeView={route.view as CatalogView} q={route.filters.q} onSelect={selectCatalogMode} />
           </div>
         {/if}
-        {#if route.view === 'shelf' || route.view === 'tbr'}
+        {#if route.view === 'reading'}
+          <ReadingDeskView
+            {refreshTick}
+            onSelectWork={openBook}
+            onOpenAdd={() => { addPrefill = null; addOpen = true; }}
+            onAddMissing={(prefill) => { addPrefill = prefill; addOpen = true; }}
+            onOpenTbr={() => navigateView('tbr')}
+            onOpenStats={() => navigateView('stats')}
+            onOpenScan={() => navigateView('scan')}
+            onOpenImport={() => navigateSettings('data')}
+          />
+        {:else if route.view === 'shelf' || route.view === 'tbr'}
           <ShelfView
             variant={route.view === 'tbr' ? 'tbr' : 'shelf'}
             q={route.filters.q}
