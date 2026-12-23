@@ -60,7 +60,7 @@ func TestSearchWorksHybrid(t *testing.T) {
 	}
 	search := func(emb QueryEmbedder, f ListFilter) SearchResult {
 		t.Helper()
-		res, err := store.SearchWorks(ctx, user, f, emb)
+		res, err := store.SearchWorks(ctx, user, f, SearchProviders{Embedder: emb})
 		if err != nil {
 			t.Fatal(err)
 		}

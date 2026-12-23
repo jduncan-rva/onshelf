@@ -75,20 +75,36 @@ func decodeVector(b []byte) []float32 {
 	return v
 }
 
-// catalogEmbeddingText renders the shared catalog fields embedded for a work.
-func catalogEmbeddingText(title string, authors, series, genres, indexTags []string, description string) string {
+// catalogTextColumns selects the shared catalog fields scanned by catalogFields.dest; keep them in sync.
+const catalogTextColumns = `w.title, w.genres_json, w.index_tags_json, w.description,
+	(SELECT json_group_array(name) FROM (SELECT a.name FROM work_authors wa
+		JOIN authors a ON a.id = wa.author_id WHERE wa.work_id = w.id ORDER BY wa.position)),
+	(SELECT json_group_array(name) FROM (SELECT se.name FROM work_series ws
+		JOIN series se ON se.id = ws.series_id WHERE ws.work_id = w.id ORDER BY se.name))`
+
+// catalogFields is a work's shared catalog text: never personal reading state,
+// ratings, reflections, impressions, or user tags.
+type catalogFields struct{ title, genres, tags, description, authors, series string }
+
+func (c *catalogFields) dest() []any {
+	return []any{&c.title, &c.genres, &c.tags, &c.description, &c.authors, &c.series}
+}
+
+// text renders the catalog fields embedded or reranked for a work, capping the
+// description at maxDescription bytes.
+func (c catalogFields) text(maxDescription int) string {
 	var b strings.Builder
 	line := func(label, value string) {
 		if value = strings.Join(strings.Fields(value), " "); value != "" {
 			b.WriteString(label + ": " + value + "\n")
 		}
 	}
-	line("Title", title)
-	line("Authors", strings.Join(authors, ", "))
-	line("Series", strings.Join(series, ", "))
-	line("Genres", strings.Join(genres, ", "))
-	line("Subjects", strings.Join(indexTags, ", "))
-	line("Description", truncateRunes(description, maxEmbeddingDescription))
+	line("Title", c.title)
+	line("Authors", strings.Join(decodeStringSlice(c.authors), ", "))
+	line("Series", strings.Join(decodeStringSlice(c.series), ", "))
+	line("Genres", strings.Join(decodeStringSlice(c.genres), ", "))
+	line("Subjects", strings.Join(decodeStringSlice(c.tags), ", "))
+	line("Description", truncateRunes(c.description, maxDescription))
 	return strings.TrimSpace(b.String())
 }
 
@@ -135,11 +151,7 @@ func (s *Store) ListWorkEmbeddingJobs(ctx context.Context, modelID string, limit
 	now := s.now().UnixMilli()
 	var jobs []EmbeddingJob
 	err := s.eachRow(ctx, `
-		SELECT w.id, w.title, w.genres_json, w.index_tags_json, w.description,
-			(SELECT json_group_array(name) FROM (SELECT a.name FROM work_authors wa
-				JOIN authors a ON a.id = wa.author_id WHERE wa.work_id = w.id ORDER BY wa.position)),
-			(SELECT json_group_array(name) FROM (SELECT se.name FROM work_series ws
-				JOIN series se ON se.id = ws.series_id WHERE ws.work_id = w.id ORDER BY se.name)),
+		SELECT w.id, `+catalogTextColumns+`,
 			COALESCE(e.model_id, ''), COALESCE(e.content_hash, ''), e.vector IS NOT NULL, COALESCE(e.next_at, 0)
 		FROM works w
 		LEFT JOIN work_embeddings e ON e.work_id = w.id
@@ -148,16 +160,16 @@ func (s *Store) ListWorkEmbeddingJobs(ctx context.Context, modelID string, limit
 		if limit > 0 && len(jobs) >= limit {
 			return nil
 		}
-		var id, title, genres, tags, desc, authors, series string
+		var id string
+		var c catalogFields
 		var st embeddingState
-		if err := r.Scan(&id, &title, &genres, &tags, &desc, &authors, &series, &st.modelID, &st.hash, &st.hasVector, &st.nextAt); err != nil {
+		if err := r.Scan(append([]any{&id}, append(c.dest(), &st.modelID, &st.hash, &st.hasVector, &st.nextAt)...)...); err != nil {
 			return err
 		}
-		if strings.TrimSpace(title) == "" || isISBNPlaceholderTitle(title) {
+		if strings.TrimSpace(c.title) == "" || isISBNPlaceholderTitle(c.title) {
 			return nil // placeholder works are embedded once enrichment gives them a title
 		}
-		text := catalogEmbeddingText(title, decodeStringSlice(authors), decodeStringSlice(series),
-			decodeStringSlice(genres), decodeStringSlice(tags), desc)
+		text := c.text(maxEmbeddingDescription)
 		if hash := contentHash(text); st.due(modelID, hash, now) {
 			jobs = append(jobs, EmbeddingJob{WorkID: id, Text: text, ContentHash: hash})
 		}

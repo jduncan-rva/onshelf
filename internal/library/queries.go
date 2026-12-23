@@ -161,15 +161,15 @@ func (s *Store) getWork(ctx context.Context, userID, workID string, family bool)
 	return &d, nil
 }
 
-// ListWorks is the plain lexical works listing (no query embedding).
+// ListWorks is the plain lexical works listing (no query embedding or reranking).
 func (s *Store) ListWorks(ctx context.Context, userID string, f ListFilter) ([]WorkSummary, int, error) {
-	res, err := s.SearchWorks(ctx, userID, f, nil)
+	res, err := s.SearchWorks(ctx, userID, f, SearchProviders{})
 	return res.Works, res.Total, err
 }
 
 // listWorks is ListWorks without the page-size clamp.
 func (s *Store) listWorks(ctx context.Context, userID string, f ListFilter) ([]WorkSummary, int, error) {
-	res, err := s.searchWorks(ctx, userID, f, nil)
+	res, err := s.searchWorks(ctx, userID, f, SearchProviders{})
 	return res.Works, res.Total, err
 }
 

@@ -47,14 +47,17 @@ type Server struct {
 	cfg         Config
 	mux         *http.ServeMux
 	ssoAttempts *ssoAttempts
-	// queryEmbedder powers hybrid works search; nil keeps search lexical.
-	queryEmbedder library.QueryEmbedder
+	// search holds the optional hybrid-search embedder and reranker; nil stages are skipped.
+	search library.SearchProviders
 }
 
 func NewServer(cfg Config) *Server {
 	s := &Server{cfg: cfg, mux: http.NewServeMux(), ssoAttempts: newSSOAttempts()}
 	if cfg.Embeddings != nil {
-		s.queryEmbedder = llm.NewQueryEmbedder(cfg.Embeddings)
+		s.search.Embedder = llm.NewQueryEmbedder(cfg.Embeddings)
+	}
+	if cfg.Reranker != nil {
+		s.search.Reranker = llm.NewQueryReranker(cfg.Reranker)
 	}
 	s.routes()
 	return s

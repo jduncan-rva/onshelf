@@ -81,7 +81,7 @@ func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
-	res, err := s.cfg.Library.SearchWorks(r.Context(), currentUser(r).ID, f, s.queryEmbedder)
+	res, err := s.cfg.Library.SearchWorks(r.Context(), currentUser(r).ID, f, s.search)
 	if err != nil {
 		mapErr(w, err)
 		return
