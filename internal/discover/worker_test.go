@@ -1,10 +1,12 @@
 package discover
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -496,4 +498,149 @@ func TestWorkerLifecycleAndNilNotify(t *testing.T) {
 		t.Fatal("timed out waiting for startup discover run")
 	}
 	worker.Notify()
+}
+
+func TestMatchOpenLibraryVariants(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		wantTitle  string
+		wantAuthor string
+		gotTitle   string
+		gotAuthors []string
+		wantMatch  bool
+	}{
+		{"ol subtitle", "Dune", "Frank Herbert", "Dune: Special Edition", []string{"Frank Herbert"}, true},
+		{"llm subtitle", "The Fifth Season: A Novel", "N.K. Jemisin", "The Fifth Season", []string{"N. K. Jemisin"}, true},
+		{"collapsed initials", "The Fifth Season", "N. K. Jemisin", "The Fifth Season", []string{"NK Jemisin"}, true},
+		{"triple initials", "The Hobbit", "J. R. R. Tolkien", "Hobbit", []string{"J.R.R. Tolkien"}, true},
+		{"prefix title rejected", "Dune", "Frank Herbert", "Dune Messiah", []string{"Frank Herbert"}, false},
+		{"different subtitles rejected", "Star Wars: A New Hope", "George Lucas", "Star Wars: The Empire Strikes Back", []string{"George Lucas"}, false},
+		{"unrelated title rejected", "Dune", "Frank Herbert", "Foundation", []string{"Frank Herbert"}, false},
+		{"wrong initial rejected", "The Fifth Season", "N.K. Jemisin", "The Fifth Season", []string{"N.M. Jemisin"}, false},
+		{"wrong author rejected", "Dune", "Frank Herbert", "Dune", []string{"Brian Herbert"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := matchOpenLibrary(tc.wantTitle, tc.wantAuthor, []library.CandidateBook{
+				{Title: tc.gotTitle, Authors: tc.gotAuthors, OpenLibraryWorkKey: "/works/OL1W", Source: "openlibrary"},
+			})
+			if ok != tc.wantMatch {
+				t.Fatalf("matchOpenLibrary(%q, %q) vs (%q, %v): ok = %v, want %v (got %+v)", tc.wantTitle, tc.wantAuthor, tc.gotTitle, tc.gotAuthors, ok, tc.wantMatch, got)
+			}
+		})
+	}
+}
+
+func TestWorkerPartialAndLoggedFailures(t *testing.T) {
+	// Not parallel: captures process-global log output.
+	ctx := context.Background()
+	env := newTestEnv(t)
+	env.seedHistory(t, env.aliceID, 6)
+	if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 0); err != nil {
+		t.Fatal(err)
+	}
+
+	var logBuf bytes.Buffer
+	prevOut := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(prevOut)
+
+	var llmBody string
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeLLMJSON(w, llmBody)
+	}))
+	t.Cleanup(llmSrv.Close)
+	olSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("q") {
+		case "Broken Pick Good Author":
+			http.Error(w, "OL_BODY_SECRET", http.StatusInternalServerError)
+		case "Good Pick Good Author":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"docs": []map[string]any{{"key": "/works/OLGOODW", "title": "Good Pick", "author_name": []string{"Good Author"}}},
+			})
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"docs": []map[string]any{}})
+		}
+	}))
+	t.Cleanup(olSrv.Close)
+
+	if _, err := env.settings.Save(ctx, llm.Update{Enabled: true, BaseURL: llmSrv.URL + "/v1", ModelID: "m", APIKey: ptrStr("sk-llm-log-secret")}); err != nil {
+		t.Fatal(err)
+	}
+	worker := NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL}))
+
+	// 1. One failing OL lookup with another verified -> ready with survivor; error logged without body/secrets.
+	llmBody = `{"suggestions":[{"title":"Broken Pick","author":"Good Author","reason":"Fails"},{"title":"Good Pick","author":"Good Author","reason":"Survives"}]}`
+	logBuf.Reset()
+	worker.ProcessPending()
+	rail, err := env.lib.GetDiscoverRail(ctx, env.aliceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rail.Status != library.DiscoverStatusReady || len(rail.Candidates) != 1 || rail.Candidates[0].Title != "Good Pick" {
+		t.Fatalf("partial failure: want ready with Good Pick, got %+v", rail)
+	}
+	if logs := logBuf.String(); !strings.Contains(logs, env.aliceID) || !strings.Contains(logs, "open library search") ||
+		strings.Contains(logs, "OL_BODY_SECRET") || strings.Contains(logs, "sk-llm-log-secret") {
+		t.Fatalf("unexpected partial failure logs: %q", logs)
+	}
+
+	// 2. All OL lookups failing -> unavailable, keeps prior survivor.
+	llmBody = `{"suggestions":[{"title":"Broken Pick","author":"Good Author","reason":"Fails"}]}`
+	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
+		t.Fatal(err)
+	}
+	logBuf.Reset()
+	worker.ProcessPending()
+	rail, err = env.lib.GetDiscoverRail(ctx, env.aliceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rail.Status != library.DiscoverStatusUnavailable || len(rail.Candidates) != 1 || rail.Candidates[0].Title != "Good Pick" {
+		t.Fatalf("all failed: want unavailable preserving Good Pick, got %+v", rail)
+	}
+	if _, lastErr := env.discoverState(t, env.aliceID); lastErr != resolverSearchError {
+		t.Fatalf("all failed last_error = %q, want %q", lastErr, resolverSearchError)
+	}
+	if logs := logBuf.String(); !strings.Contains(logs, env.aliceID) || strings.Contains(logs, "OL_BODY_SECRET") {
+		t.Fatalf("unexpected all-failed logs: %q", logs)
+	}
+
+	// 3. Zero verified with no OL errors -> ready empty.
+	llmBody = `{"suggestions":[{"title":"Hallucinated Title","author":"Nobody","reason":"Made up"}]}`
+	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
+		t.Fatal(err)
+	}
+	worker.ProcessPending()
+	rail, err = env.lib.GetDiscoverRail(ctx, env.aliceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rail.Status != library.DiscoverStatusReady || len(rail.Candidates) != 0 {
+		t.Fatalf("zero verified no errors: want ready empty, got %+v", rail)
+	}
+
+	// 4. LLM HTTP 401 -> unavailable and logged with user ID + redacted message, never key/prompt/body.
+	errLLMSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"RAW_LLM_BODY sk-llm-log-secret"}`, http.StatusUnauthorized)
+	}))
+	t.Cleanup(errLLMSrv.Close)
+	if _, err := env.settings.Save(ctx, llm.Update{Enabled: true, BaseURL: errLLMSrv.URL + "/v1", ModelID: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
+		t.Fatal(err)
+	}
+	logBuf.Reset()
+	worker.ProcessPending()
+	if status, _ := env.discoverState(t, env.aliceID); status != library.DiscoverStatusUnavailable {
+		t.Fatalf("llm 401 status = %q, want unavailable", status)
+	}
+	if logs := logBuf.String(); !strings.Contains(logs, env.aliceID) || !strings.Contains(logs, "rejected the API key") ||
+		strings.Contains(logs, "sk-llm-log-secret") || strings.Contains(logs, "RAW_LLM_BODY") || strings.Contains(logs, "PRIVATE_REFLECTION_SECRET") {
+		t.Fatalf("unexpected llm 401 logs: %q", logs)
+	}
 }
