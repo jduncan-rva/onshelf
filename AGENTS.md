@@ -11,6 +11,7 @@
 | `internal/metadata/` | Pluggable ISBN/work lookup (Open Library, Google Books, optional Hardcover `read:catalog`), local cover cache, background enrichment worker |
 | `internal/library/` | 4-layer book store (`works`, `editions`, `copies`, `user_books`, `read_runs`), `series` gap detection, ISBN normalization, `CheckBook` verdict, time-series stats, FTS5 sync |
 | `internal/importer/` | Idempotent StoryGraph CSV importer |
+| `internal/discover/` | Background Discover worker: per-user LLM suggestions verified against Open Library search, cached per user in SQLite, refreshed hourly and on demand |
 | `internal/audiobookshelf/` | Per-user encrypted Audiobookshelf connector and idempotent periodic sync |
 | `internal/api/` | JSON REST API (`/api/v1/`), built-in stateless MCP server (`/api/v1/mcp`), embedded OpenAPI 3.1 spec, cover serving, embedded SPA fallback |
 | `web/` | Svelte 5 + TypeScript + Tailwind CSS v4 SPA embedded via `web/embed.go` |
