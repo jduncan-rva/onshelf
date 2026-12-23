@@ -51,6 +51,7 @@ export interface WorkSummary {
   genres: string[];
   primary_isbn?: string;
   page_count?: number;
+  duration_seconds?: number;
   last_finished_at?: string;
   read_count: number;
   up_next_position?: number;
@@ -273,6 +274,35 @@ export interface ScopedLabelCounts {
 }
 
 export type ImpressionFilterKey = 'mood' | 'pace' | 'worked' | 'dragged' | 'dnf_reason' | 'keep';
+
+export type ShelfOwnership = 'all' | 'owned' | 'not_owned';
+export type ShelfReadingState = 'all' | 'unread' | 'tbr' | 'up_next' | 'reading' | 'read' | 'dnf';
+export type ShelfFormatFilter = 'all' | 'physical' | 'audiobook';
+export type ShelfSort = '' | 'updated' | 'added' | 'title' | 'author' | 'rating' | 'finished';
+export type ShelfLengthBucket = '' | 'short' | 'medium' | 'long';
+export type ShelfRatedFilter = '' | 'true' | 'false';
+
+export interface ShelfFilters extends ImpressionFilters {
+  q: string;
+  title: string;
+  author_name: string;
+  ownership: ShelfOwnership;
+  reading_state: ShelfReadingState;
+  format: ShelfFormatFilter;
+  sort: ShelfSort;
+  genre: string[];
+  author: string;
+  tag: string[];
+  series: string;
+  length: ShelfLengthBucket;
+  min_pages: string;
+  max_pages: string;
+  min_duration_minutes: string;
+  max_duration_minutes: string;
+  min_rating: string;
+  max_rating: string;
+  rated: ShelfRatedFilter;
+}
 
 export interface ImpressionFilters {
   mood: string;

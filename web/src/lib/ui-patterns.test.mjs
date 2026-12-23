@@ -434,8 +434,8 @@ test('ShelfView uses unified sticky Search+Filters bar, applied-filter chip stri
   assert.match(panelSrc, /Show \$\{total\}/);
   assert.match(shelf, /cache:\s*'no-store'/);
 
-  // Queue restriction mentions ownership and impressions alongside other filters.
-  assert.match(shelf, /Clear the search, ownership, format, author, series, genre, tag, or impression filter to reorder your full queue\./);
+  // Queue restriction mentions ownership, structured filters, and impressions alongside other filters.
+  assert.match(shelf, /Clear the search, ownership, format, author, series, genre, tag, title, length, rating, or impression filter to reorder your full queue\./);
 
   // Scroll-triggered loading stays guarded against error loops and keeps fallback button.
   assert.match(shelf, /new IntersectionObserver\(/);
@@ -446,7 +446,7 @@ test('ShelfView uses unified sticky Search+Filters bar, applied-filter chip stri
   assert.match(shelf, /buildShelfFilterState\(/);
   assert.match(shelf, /class="filter-chip-strip/);
   assert.match(shelf, /class="filter-chip"/);
-  assert.match(shelf, /const routeKey = JSON\.stringify\(\[q, ownership, readingState, format, sort, genre, authorId, tag, seriesId, mood, pace, worked, dragged, dnfReason, keep\]\)/);
+  assert.match(shelf, /const routeKey = JSON\.stringify\(\[q, ownership, readingState, format, sort, genre, authorId, tag, seriesId, mood, pace, worked, dragged, dnfReason, keep, title, authorName, length, minPages, maxPages, minDurationMinutes, maxDurationMinutes, minRating, maxRating, rated\]\)/);
   assert.match(shelf, /commitFilters\(filterState\.resetPatch/);
 });
 

@@ -35,16 +35,34 @@ export function formatReorderAnnouncement(title, position, total) {
   return `${title} moved to position ${position} of ${total}`;
 }
 
+function hasFilterValue(value) {
+  if (Array.isArray(value)) {
+    return value.some((item) => Boolean(String(item ?? '').trim()));
+  }
+  return Boolean(String(value ?? '').trim());
+}
+
 /** Reordering is only valid on the full, unfiltered Up Next queue. */
 export function canReorderUpNext({
   ownership = 'all',
   reading_state = 'all',
   format = 'all',
   query = '',
+  title = '',
+  author_name = '',
+  authorName = '',
   authorId = '',
   genre = '',
   tag = '',
   seriesId = '',
+  length = '',
+  min_pages = '',
+  max_pages = '',
+  min_duration_minutes = '',
+  max_duration_minutes = '',
+  min_rating = '',
+  max_rating = '',
+  rated = '',
   mood = '',
   pace = '',
   worked = '',
@@ -55,20 +73,31 @@ export function canReorderUpNext({
   const normalizedOwnership = String(ownership ?? '').trim().toLowerCase() || 'all';
   const normalizedReadingState = String(reading_state ?? '').trim().toLowerCase() || 'all';
   const normalizedFormat = String(format ?? '').trim().toLowerCase() || 'all';
-  return (
-    normalizedReadingState === 'up_next' &&
-    normalizedOwnership === 'all' &&
-    normalizedFormat === 'all' &&
-    !String(query ?? '').trim() &&
-    !String(authorId ?? '').trim() &&
-    !String(seriesId ?? '').trim() &&
-    !String(genre ?? '').trim() &&
-    !String(tag ?? '').trim() &&
-    !String(mood ?? '').trim() &&
-    !String(pace ?? '').trim() &&
-    !String(worked ?? '').trim() &&
-    !String(dragged ?? '').trim() &&
-    !String(dnf_reason ?? '').trim() &&
-    !String(keep ?? '').trim()
-  );
+  if (normalizedReadingState !== 'up_next' || normalizedOwnership !== 'all' || normalizedFormat !== 'all') {
+    return false;
+  }
+  return ![
+    query,
+    title,
+    author_name,
+    authorName,
+    authorId,
+    seriesId,
+    genre,
+    tag,
+    length,
+    min_pages,
+    max_pages,
+    min_duration_minutes,
+    max_duration_minutes,
+    min_rating,
+    max_rating,
+    rated,
+    mood,
+    pace,
+    worked,
+    dragged,
+    dnf_reason,
+    keep
+  ].some(hasFilterValue);
 }

@@ -96,21 +96,16 @@ test('shelf two-axis filters parse, normalize, omit defaults, and round-trip', (
   assert.deepEqual(parsed, {
     view: 'shelf',
     filters: {
+      ...DEFAULT_SHELF_FILTERS,
       q: 'Dune',
       ownership: 'owned',
       reading_state: 'tbr',
       format: 'audiobook',
       sort: 'title',
-      genre: 'Sci-Fi',
+      genre: ['Sci-Fi'],
       author: 'auth_7',
-      tag: 'comfort read',
-      series: 'ser_1',
-      mood: '',
-      pace: '',
-      worked: '',
-      dragged: '',
-      dnf_reason: '',
-      keep: ''
+      tag: ['comfort read'],
+      series: 'ser_1'
     },
     book: null
   });
@@ -260,12 +255,12 @@ test('encoded, case-variant, and unavailable tags round-trip while preserving ot
   const specialTag = 'sci-fi / space&time+1 #café';
   const encodedHref = `/shelf?q=Dune&ownership=owned&reading_state=up_next&format=physical&sort=rating&genre=Sci-Fi&author=auth_7&tag=${encodeURIComponent(specialTag)}&series=ser_1&book=wrk_9`;
   const parsed = fromHref(encodedHref);
-  assert.equal(parsed.filters.tag, specialTag);
+  assert.deepEqual(parsed.filters.tag, [specialTag]);
   assert.equal(parsed.filters.ownership, 'owned');
   assert.equal(parsed.filters.reading_state, 'up_next');
   assert.equal(parsed.filters.format, 'physical');
   assert.equal(parsed.filters.sort, 'rating');
-  assert.equal(parsed.filters.genre, 'Sci-Fi');
+  assert.deepEqual(parsed.filters.genre, ['Sci-Fi']);
   assert.equal(parsed.filters.author, 'auth_7');
   assert.equal(parsed.filters.series, 'ser_1');
   assert.equal(parsed.filters.q, 'Dune');
@@ -278,19 +273,19 @@ test('encoded, case-variant, and unavailable tags round-trip while preserving ot
   const caseVariant = parseRoute({ pathname: '/shelf', search: '?tag=%20%20COMFORT%20READ%20%20&reading_state=tbr&genre=Fantasy' });
   assert.deepEqual(caseVariant.filters, {
     ...DEFAULT_SHELF_FILTERS,
-    tag: 'COMFORT READ',
+    tag: ['COMFORT READ'],
     reading_state: 'tbr',
-    genre: 'Fantasy'
+    genre: ['Fantasy']
   });
 
   // Clearing only the tag preserves every other filter; setting another filter preserves the tag.
-  const clearedTag = { ...parsed, filters: { ...parsed.filters, tag: '' } };
+  const clearedTag = { ...parsed, filters: { ...parsed.filters, tag: [] } };
   assert.deepEqual(fromHref(formatRoute(clearedTag)).filters, {
     ...parsed.filters,
-    tag: ''
+    tag: []
   });
   const updatedFilter = { ...caseVariant, filters: { ...caseVariant.filters, format: 'audiobook', sort: 'title' } };
-  assert.equal(fromHref(formatRoute(updatedFilter)).filters.tag, 'COMFORT READ');
+  assert.deepEqual(fromHref(formatRoute(updatedFilter)).filters.tag, ['COMFORT READ']);
   assert.equal(fromHref(formatRoute(updatedFilter)).filters.ownership, 'owned');
   assert.equal(fromHref(formatRoute(updatedFilter)).filters.format, 'audiobook');
   assert.equal(fromHref(formatRoute(updatedFilter)).filters.sort, 'title');
@@ -458,4 +453,64 @@ test('impression filters round-trip, normalize, sanitize invalid values, stay sh
   });
   assert.deepEqual(invalid, defaultRoute());
   assert.equal(formatRoute(invalid), '/shelf');
+});
+
+test('structured filters round-trip repeated genre/tag, text, length, and rating params cleanly', () => {
+  const href =
+    '/shelf?title=Earthsea&author_name=Le+Guin&genre=Fantasy&genre=Sci-Fi&tag=cozy&tag=standalone&length=short&min_pages=120&max_pages=299&min_duration_minutes=60&max_duration_minutes=479&min_rating=4.25&max_rating=5&rated=true';
+  const parsed = fromHref(href);
+  assert.deepEqual(parsed.filters, {
+    ...DEFAULT_SHELF_FILTERS,
+    title: 'Earthsea',
+    author_name: 'Le Guin',
+    genre: ['Fantasy', 'Sci-Fi'],
+    tag: ['cozy', 'standalone'],
+    length: 'short',
+    min_pages: '120',
+    max_pages: '299',
+    min_duration_minutes: '60',
+    max_duration_minutes: '479',
+    min_rating: '4.25',
+    max_rating: '5',
+    rated: 'true'
+  });
+  const formatted = formatRoute(parsed);
+  assert.equal(formatted, href);
+  assert.deepEqual(fromHref(formatted), parsed);
+
+  // Deduplication keeps first spelling; SQLite ASCII-only folding keeps distinct non-ASCII case variants for tags.
+  const deduped = parseRoute({
+    pathname: '/shelf',
+    search: '?genre=Fantasy&genre=fantasy&genre=+&tag=Cozy&tag=cozy&tag=caf%C3%A9&tag=CAF%C3%89'
+  });
+  assert.deepEqual(deduped.filters.genre, ['Fantasy']);
+  assert.deepEqual(deduped.filters.tag, ['Cozy', 'café', 'CAFÉ']);
+
+  // Invalid hand-edited values normalize away honestly.
+  const sanitized = parseRoute({
+    pathname: '/shelf',
+    search: '?length=novella&min_pages=-5&max_pages=300.5&min_duration_minutes=1e3&max_duration_minutes=abc&min_rating=0&max_rating=4.3&rated=maybe'
+  });
+  assert.deepEqual(sanitized, defaultRoute());
+  assert.equal(formatRoute(sanitized), '/shelf');
+
+  // Case-insensitive valid length/rated and canonical rating/integer formatting.
+  const normalized = parseRoute({
+    pathname: '/shelf',
+    search: '?length=MEDIUM&min_pages=0300&min_rating=4.50&max_rating=5.00&rated=FALSE'
+  });
+  assert.equal(normalized.filters.length, 'medium');
+  assert.equal(normalized.filters.min_pages, '300');
+  assert.equal(normalized.filters.min_rating, '4.5');
+  assert.equal(normalized.filters.max_rating, '5');
+  assert.equal(normalized.filters.rated, 'false');
+  assert.equal(formatRoute(normalized), '/shelf?length=medium&min_pages=300&min_rating=4.5&max_rating=5&rated=false');
+
+  // Non-shelf views ignore structured filters.
+  const stats = parseRoute({
+    pathname: '/stats',
+    search: '?title=Dune&author_name=Herbert&genre=Sci-Fi&tag=fav&length=long&min_pages=500&min_rating=4&rated=true'
+  });
+  assert.deepEqual(stats.filters, DEFAULT_SHELF_FILTERS);
+  assert.equal(formatRoute(stats), '/stats');
 });

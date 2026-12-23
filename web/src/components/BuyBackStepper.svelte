@@ -21,10 +21,10 @@
     reading_state: string;
     format: string;
     sort: string;
-    genre: string;
+    genre: string[];
     authorId: string;
     seriesId: string;
-    tag: string;
+    tag: string[];
   }
 
   interface QueueItem {

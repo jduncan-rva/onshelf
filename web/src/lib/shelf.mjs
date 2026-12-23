@@ -3,8 +3,108 @@
  * Shared by ShelfView.svelte and node:test unit tests.
  */
 import { runLatest } from './stats.mjs';
+import { formatRating } from './format.mjs';
 import { label as impressionValueLabel } from './impression.mjs';
-import { DEFAULT_SHELF_FILTERS, SHELF_IMPRESSION_FILTER_KEYS, isWishlistFilters, normalizeShelfFilters } from './route.mjs';
+import {
+  DEFAULT_SHELF_FILTERS,
+  SHELF_IMPRESSION_FILTER_KEYS,
+  isWishlistFilters,
+  normalizeFilterList,
+  normalizeGenreKey,
+  normalizeShelfFilters,
+  normalizeTagKey
+} from './route.mjs';
+
+export { normalizeGenreKey, normalizeTagKey };
+
+export const LENGTH_BUCKET_OPTIONS = Object.freeze([
+  Object.freeze({ value: '', label: 'Any' }),
+  Object.freeze({ value: 'short', label: 'Short' }),
+  Object.freeze({ value: 'medium', label: 'Medium' }),
+  Object.freeze({ value: 'long', label: 'Long' })
+]);
+
+export const LENGTH_LABELS = Object.freeze({
+  short: 'Short',
+  medium: 'Medium',
+  long: 'Long'
+});
+
+export const RATED_OPTIONS = Object.freeze([
+  Object.freeze({ value: '', label: 'Any' }),
+  Object.freeze({ value: 'true', label: 'Rated' }),
+  Object.freeze({ value: 'false', label: 'Unrated' })
+]);
+
+export const QUARTER_RATING_OPTIONS = Object.freeze(
+  Array.from({ length: 20 }, (_, i) => {
+    const val = (i + 1) * 0.25;
+    return Object.freeze({ value: String(val), label: formatRating(val) });
+  })
+);
+
+/** Human-readable explanation of StoryGraph length buckets for the active copy format. */
+export function lengthBucketHint(format = 'all') {
+  const f = String(format ?? '').trim().toLowerCase();
+  if (f === 'physical') {
+    return 'Short: <300 pp · Medium: 300–499 pp · Long: 500+ pp';
+  }
+  if (f === 'audiobook') {
+    return 'Short: <8h · Medium: 8–<15h · Long: 15h+';
+  }
+  return 'Short: <300 pp or <8h · Medium: 300–499 pp or 8–<15h · Long: 500+ pp or 15h+';
+}
+
+/** Return honest validation errors for contradictory structured filter values. */
+export function validateStructuredFilters(filters = {}) {
+  const f = normalizeShelfFilters(filters);
+  const errors = [];
+  if (f.min_pages && f.max_pages && Number(f.min_pages) > Number(f.max_pages)) {
+    errors.push('Minimum pages cannot exceed maximum pages.');
+  }
+  if (
+    f.min_duration_minutes &&
+    f.max_duration_minutes &&
+    Number(f.min_duration_minutes) > Number(f.max_duration_minutes)
+  ) {
+    errors.push('Minimum audio duration cannot exceed maximum audio duration.');
+  }
+  if (f.min_rating && f.max_rating && Number(f.min_rating) > Number(f.max_rating)) {
+    errors.push('Minimum rating cannot exceed maximum rating.');
+  }
+  if (f.rated === 'false' && (f.min_rating || f.max_rating)) {
+    errors.push('Unrated cannot be combined with a minimum or maximum rating.');
+  }
+  return errors;
+}
+
+/** True when any structured filter added beyond basic axes/facets is active. */
+export function hasStructuredShelfFilters(filters = {}) {
+  const f = normalizeShelfFilters(filters);
+  return Boolean(
+    f.title ||
+    f.author_name ||
+    f.length ||
+    f.min_pages ||
+    f.max_pages ||
+    f.min_duration_minutes ||
+    f.max_duration_minutes ||
+    f.min_rating ||
+    f.max_rating ||
+    f.rated
+  );
+}
+
+/** Add `value` to a deduplicated filter list using `keyFn` equality. */
+export function addFilterListValue(list, value, keyFn = normalizeGenreKey) {
+  return normalizeFilterList([...(Array.isArray(list) ? list : list ? [list] : []), value], keyFn);
+}
+
+/** Remove `value` from a filter list using `keyFn` equality. */
+export function removeFilterListValue(list, value, keyFn = normalizeGenreKey) {
+  const target = keyFn(value);
+  return normalizeFilterList(list, keyFn).filter((item) => keyFn(item) !== target);
+}
 
 export const SHELF_PAGE_SIZE = 60;
 export const MAX_SHELF_PAGE_SIZE = 500;
@@ -76,18 +176,29 @@ function parseLabelCounts(list, errorMessage) {
  * Apply a partial filter patch to the current Shelf filters.
  * Changing Ownership away from 'owned' clears any format filter so it is never stranded;
  * selecting Physical/Audio promotes Ownership to 'owned' via normalizeShelfFilters.
+ * Switching Rated to 'false' clears rating bounds; setting a rating bound clears 'false'.
  */
 export function applyShelfFilterPatch(current, patch = {}) {
   const next = {
     q: current?.q ?? '',
+    title: current?.title ?? '',
+    author_name: current?.author_name ?? '',
     ownership: current?.ownership ?? 'all',
     reading_state: current?.reading_state ?? 'all',
     format: current?.format ?? 'all',
     sort: current?.sort ?? '',
-    genre: current?.genre ?? '',
+    genre: current?.genre ?? [],
     author: current?.author ?? '',
-    tag: current?.tag ?? '',
+    tag: current?.tag ?? [],
     series: current?.series ?? '',
+    length: current?.length ?? '',
+    min_pages: current?.min_pages ?? '',
+    max_pages: current?.max_pages ?? '',
+    min_duration_minutes: current?.min_duration_minutes ?? '',
+    max_duration_minutes: current?.max_duration_minutes ?? '',
+    min_rating: current?.min_rating ?? '',
+    max_rating: current?.max_rating ?? '',
+    rated: current?.rated ?? '',
     ...pickImpressionFilters(current),
     ...patch
   };
@@ -100,6 +211,15 @@ export function applyShelfFilterPatch(current, patch = {}) {
       next.ownership = 'owned';
     }
   }
+  if ('rated' in patch && patch.rated === 'false') {
+    if (!('min_rating' in patch)) next.min_rating = '';
+    if (!('max_rating' in patch)) next.max_rating = '';
+  }
+  if (('min_rating' in patch || 'max_rating' in patch) && !('rated' in patch)) {
+    if (next.rated === 'false' && (next.min_rating || next.max_rating)) {
+      next.rated = '';
+    }
+  }
   return normalizeShelfFilters(next);
 }
 
@@ -109,14 +229,25 @@ export function applyShelfFilterPatch(current, patch = {}) {
  */
 export function buildWorksUrl({
   q = '',
+  title = '',
+  author_name = '',
+  authorName = '',
   ownership = 'all',
   reading_state = 'all',
   format = 'all',
   sort = '',
-  genre = '',
+  genre = [],
   authorId = '',
   seriesId = '',
-  tag = '',
+  tag = [],
+  length = '',
+  min_pages = '',
+  max_pages = '',
+  min_duration_minutes = '',
+  max_duration_minutes = '',
+  min_rating = '',
+  max_rating = '',
+  rated = '',
   mood = '',
   pace = '',
   worked = '',
@@ -128,6 +259,8 @@ export function buildWorksUrl({
 } = {}) {
   const f = normalizeShelfFilters({
     q,
+    title,
+    author_name: author_name || authorName,
     ownership,
     reading_state,
     format,
@@ -136,6 +269,14 @@ export function buildWorksUrl({
     author: authorId,
     series: seriesId,
     tag,
+    length,
+    min_pages,
+    max_pages,
+    min_duration_minutes,
+    max_duration_minutes,
+    min_rating,
+    max_rating,
+    rated,
     mood,
     pace,
     worked,
@@ -146,13 +287,23 @@ export function buildWorksUrl({
   const p = new URLSearchParams();
 
   if (f.q) p.set('q', f.q);
+  if (f.title) p.set('title', f.title);
+  if (f.author_name) p.set('author', f.author_name);
   if (f.ownership !== 'all') p.set('ownership', f.ownership);
   if (f.reading_state !== 'all') p.set('reading_state', f.reading_state);
   if (f.format !== 'all') p.set('format', f.format);
   if (f.author) p.set('author_id', f.author);
   if (f.series) p.set('series_id', f.series);
-  if (f.genre) p.set('genre', f.genre);
-  if (f.tag) p.set('tag', f.tag);
+  for (const g of f.genre) p.append('genre', g);
+  for (const t of f.tag) p.append('tag', t);
+  if (f.length) p.set('length', f.length);
+  if (f.min_pages) p.set('min_pages', f.min_pages);
+  if (f.max_pages) p.set('max_pages', f.max_pages);
+  if (f.min_duration_minutes) p.set('min_duration_minutes', f.min_duration_minutes);
+  if (f.max_duration_minutes) p.set('max_duration_minutes', f.max_duration_minutes);
+  if (f.min_rating) p.set('min_rating', f.min_rating);
+  if (f.max_rating) p.set('max_rating', f.max_rating);
+  if (f.rated) p.set('rated', f.rated);
   for (const key of SHELF_IMPRESSION_FILTER_KEYS) {
     if (f[key]) p.set(key, f[key]);
   }
@@ -290,16 +441,6 @@ export function resolveAuthorName(authors, authorId) {
   if (!target || !Array.isArray(authors)) return '';
   const match = authors.find((a) => a && a.id === target);
   return typeof match?.name === 'string' ? match.name : '';
-}
-
-/**
- * Normalize a tag label for equality matching using the same trim and ASCII case-folding
- * semantics as the backend's SQLite `lower(trim(...))` tag filter.
- */
-export function normalizeTagKey(tag) {
-  return String(tag ?? '')
-    .trim()
-    .replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
 }
 
 /**
@@ -466,73 +607,119 @@ export function loadImpressionFacets(latest, fetchFacets, onState) {
   );
 }
 
-/**
- * Derive honest state, options, selected value, and chip copy for Shelf's personal tag selector.
- * Fetched tags from GET /api/v1/tags are the sole source of selectable tag choices.
- */
-export function buildTagSelectorState({
-  tags = [],
-  activeTag = '',
+function buildMultiFacetState({
+  items = [],
+  activeValues = [],
   loading = false,
   loaded = false,
-  error = ''
-} = {}) {
-  const trimmedActive = String(activeTag ?? '').trim();
+  error = '',
+  keyFn,
+  noun,
+  emptyText
+}) {
+  const normalizedActive = normalizeFilterList(activeValues, keyFn);
   const errorMessage = typeof error === 'string' ? error.trim() : '';
 
   let status = 'loading';
   if (loading) status = 'loading';
   else if (errorMessage) status = 'error';
   else if (!loaded) status = 'loading';
-  else if (!Array.isArray(tags) || tags.length === 0) status = 'empty';
+  else if (!Array.isArray(items) || items.length === 0) status = 'empty';
   else status = 'ready';
 
-  const safeTags = status === 'ready' ? tags : [];
-  const options = safeTags.map((t) => ({
-    value: t.label,
-    label: t.label,
-    count: t.count,
-    text: `${t.label} (${t.count})`
-  }));
+  const safeItems = status === 'ready' ? items : [];
+  const byKey = new Map(safeItems.map((item) => [keyFn(item.label), item]));
+  const selectedKeys = new Set(normalizedActive.map(keyFn));
 
-  const activeKey = normalizeTagKey(trimmedActive);
-  const matchedTag =
-    status === 'ready' && activeKey
-      ? safeTags.find((t) => normalizeTagKey(t.label) === activeKey) ?? null
-      : null;
-
-  const activeUnavailable = Boolean(trimmedActive) && (status === 'empty' || (status === 'ready' && !matchedTag));
-
-  let unavailableOption = null;
-  if (trimmedActive && !matchedTag) {
-    if (status === 'loading') {
-      unavailableOption = { value: trimmedActive, text: `${trimmedActive} (loading…)`, reason: 'loading' };
-    } else if (status === 'error') {
-      unavailableOption = { value: trimmedActive, text: `${trimmedActive} (unverified)`, reason: 'error' };
-    } else {
-      unavailableOption = { value: trimmedActive, text: `${trimmedActive} (unavailable)`, reason: 'unavailable' };
+  const selectedItems = normalizedActive.map((val) => {
+    const k = keyFn(val);
+    const matched = byKey.get(k) ?? null;
+    if (matched) {
+      return { value: val, label: matched.label, unavailable: false, reason: '', text: matched.label };
     }
+    if (status === 'loading') {
+      return { value: val, label: val, unavailable: false, reason: 'loading', text: `${val} (loading…)` };
+    }
+    if (status === 'error') {
+      return { value: val, label: val, unavailable: false, reason: 'error', text: `${val} (unverified)` };
+    }
+    return { value: val, label: val, unavailable: true, reason: 'unavailable', text: `${val} (unavailable)` };
+  });
+
+  const availableOptions = safeItems
+    .filter((item) => !selectedKeys.has(keyFn(item.label)))
+    .map((item) => ({
+      value: item.label,
+      label: item.label,
+      count: item.count,
+      text: `${item.label} (${item.count})`
+    }));
+
+  const labelByKey = {};
+  const unavailableMap = {};
+  for (const s of selectedItems) {
+    const k = keyFn(s.value);
+    labelByKey[k] = s.label;
+    unavailableMap[k] = s.unavailable;
   }
 
+  const hasUnavailable = selectedItems.some((s) => s.unavailable);
   let statusMessage = '';
-  if (status === 'loading') statusMessage = 'Loading tags…';
-  else if (status === 'error') statusMessage = 'Could not load tags';
-  else if (status === 'empty') statusMessage = 'No tags indexed yet';
-  else if (activeUnavailable) statusMessage = 'Selected tag unavailable';
+  if (status === 'loading') statusMessage = `Loading ${noun}s…`;
+  else if (status === 'error') statusMessage = `Could not load ${noun}s`;
+  else if (status === 'empty') statusMessage = emptyText;
+  else if (hasUnavailable) statusMessage = `Selected ${noun} unavailable`;
 
   return {
     status,
-    clearOption: { value: '', text: 'All tags' },
-    options,
-    selectValue: matchedTag ? matchedTag.label : trimmedActive,
-    activeTag: trimmedActive,
-    matchedTag,
-    activeUnavailable,
-    unavailableOption,
-    activeChipLabel: matchedTag ? matchedTag.label : trimmedActive,
     statusMessage,
-    error: status === 'error' ? errorMessage : ''
+    error: status === 'error' ? errorMessage : '',
+    availableOptions,
+    selectedItems,
+    labelByKey,
+    unavailableMap,
+    hasUnavailable
   };
+}
+
+/** Multi-select view model for Shelf's tag picker (AND semantics). */
+export function buildMultiTagSelectorState({
+  tags = [],
+  activeTags = [],
+  loading = false,
+  loaded = false,
+  error = ''
+} = {}) {
+  return buildMultiFacetState({
+    items: tags,
+    activeValues: activeTags,
+    loading,
+    loaded,
+    error,
+    keyFn: normalizeTagKey,
+    noun: 'tag',
+    emptyText: 'No tags indexed yet'
+  });
+}
+
+/** Multi-select view model for Shelf's genre picker (OR semantics). */
+export function buildMultiGenreSelectorState({
+  genres = [],
+  activeGenres = [],
+  loading = false,
+  loaded = false,
+  error = ''
+} = {}) {
+  return buildMultiFacetState({
+    items: genres,
+    activeValues: activeGenres,
+    loading,
+    loaded,
+    error,
+    keyFn: normalizeGenreKey,
+    noun: 'genre',
+    emptyText: 'No genres yet'
+  });
 }
 
 /**
@@ -560,13 +747,23 @@ export function loadPersonalTags(latest, fetchTags, onState) {
 
 export function hasActiveShelfFilters({
   q = '',
+  title = '',
+  author_name = '',
   ownership = 'all',
   reading_state = 'all',
   format = 'all',
-  genre = '',
+  genre = [],
   author = '',
-  tag = '',
+  tag = [],
   series = '',
+  length = '',
+  min_pages = '',
+  max_pages = '',
+  min_duration_minutes = '',
+  max_duration_minutes = '',
+  min_rating = '',
+  max_rating = '',
+  rated = '',
   mood = '',
   pace = '',
   worked = '',
@@ -576,6 +773,8 @@ export function hasActiveShelfFilters({
 } = {}) {
   const f = normalizeShelfFilters({
     q,
+    title,
+    author_name,
     ownership,
     reading_state,
     format,
@@ -583,6 +782,14 @@ export function hasActiveShelfFilters({
     author,
     tag,
     series,
+    length,
+    min_pages,
+    max_pages,
+    min_duration_minutes,
+    max_duration_minutes,
+    min_rating,
+    max_rating,
+    rated,
     mood,
     pace,
     worked,
@@ -595,10 +802,11 @@ export function hasActiveShelfFilters({
     f.ownership !== 'all' ||
     f.reading_state !== 'all' ||
     f.format !== 'all' ||
-    f.genre ||
+    f.genre.length > 0 ||
     f.author ||
     f.series ||
-    f.tag ||
+    f.tag.length > 0 ||
+    hasStructuredShelfFilters(f) ||
     SHELF_IMPRESSION_FILTER_KEYS.some((key) => f[key])
   );
 }
@@ -609,14 +817,25 @@ export function hasActiveShelfFilters({
  */
 export function snapshotShelfFilters({
   q = '',
+  title = '',
+  author_name = '',
+  authorName = '',
   ownership = 'all',
   reading_state = 'all',
   format = 'all',
   sort = '',
-  genre = '',
+  genre = [],
   authorId = '',
   seriesId = '',
-  tag = '',
+  tag = [],
+  length = '',
+  min_pages = '',
+  max_pages = '',
+  min_duration_minutes = '',
+  max_duration_minutes = '',
+  min_rating = '',
+  max_rating = '',
+  rated = '',
   mood = '',
   pace = '',
   worked = '',
@@ -626,6 +845,8 @@ export function snapshotShelfFilters({
 } = {}) {
   const f = normalizeShelfFilters({
     q,
+    title,
+    author_name: author_name || authorName,
     ownership,
     reading_state,
     format,
@@ -634,6 +855,14 @@ export function snapshotShelfFilters({
     author: authorId,
     series: seriesId,
     tag,
+    length,
+    min_pages,
+    max_pages,
+    min_duration_minutes,
+    max_duration_minutes,
+    min_rating,
+    max_rating,
+    rated,
     mood,
     pace,
     worked,
@@ -643,14 +872,24 @@ export function snapshotShelfFilters({
   });
   return Object.freeze({
     q: f.q,
+    title: f.title,
+    author_name: f.author_name,
     ownership: f.ownership,
     reading_state: f.reading_state,
     format: f.format,
     sort: f.reading_state === 'up_next' ? 'up_next' : f.sort,
-    genre: f.genre,
+    genre: Object.freeze(f.genre),
     authorId: f.author,
     seriesId: f.series,
-    tag: f.tag,
+    tag: Object.freeze(f.tag),
+    length: f.length,
+    min_pages: f.min_pages,
+    max_pages: f.max_pages,
+    min_duration_minutes: f.min_duration_minutes,
+    max_duration_minutes: f.max_duration_minutes,
+    min_rating: f.min_rating,
+    max_rating: f.max_rating,
+    rated: f.rated,
     ...pickImpressionFilters(f)
   });
 }
@@ -775,6 +1014,105 @@ const SORT_LABELS = {
   up_next: 'Queue order'
 };
 
+function makeChip(key, label, value, clearPatch, { ariaLabel, mode = 'push', serif = false, unavailable = false } = {}) {
+  return {
+    key,
+    label,
+    value,
+    ariaLabel: ariaLabel ?? `Clear ${label.toLowerCase()} filter ${value}`,
+    clearPatch,
+    mode,
+    serif,
+    unavailable
+  };
+}
+
+function appendStructuredChips(chips, f) {
+  let count = 0;
+  if (f.title) {
+    chips.push(makeChip('title', 'Title', `“${f.title}”`, { title: '' }, { ariaLabel: `Clear title filter ${f.title}`, serif: true }));
+    count += 1;
+  }
+  if (f.author_name) {
+    chips.push(makeChip('author_name', 'Author', f.author_name, { author_name: '' }, { serif: true }));
+    count += 1;
+  }
+  return count;
+}
+
+function appendLengthChips(chips, f) {
+  let count = 0;
+  if (f.length) {
+    chips.push(makeChip('length', 'Length', LENGTH_LABELS[f.length] ?? f.length, { length: '' }));
+    count += 1;
+  }
+  const rangeSpecs = [
+    ['min_pages', 'Min pages', f.min_pages, `Clear minimum pages filter ${f.min_pages}`],
+    ['max_pages', 'Max pages', f.max_pages, `Clear maximum pages filter ${f.max_pages}`],
+    ['min_duration_minutes', 'Min audio', f.min_duration_minutes ? `${f.min_duration_minutes} min` : '', `Clear minimum audio duration filter ${f.min_duration_minutes} minutes`],
+    ['max_duration_minutes', 'Max audio', f.max_duration_minutes ? `${f.max_duration_minutes} min` : '', `Clear maximum audio duration filter ${f.max_duration_minutes} minutes`]
+  ];
+  for (const [key, label, value, ariaLabel] of rangeSpecs) {
+    if (!value) continue;
+    chips.push(makeChip(key, label, value, { [key]: '' }, { ariaLabel }));
+    count += 1;
+  }
+  return count;
+}
+
+function appendRatingChips(chips, f) {
+  let count = 0;
+  if (f.rated) {
+    const value = f.rated === 'true' ? 'Rated' : 'Unrated';
+    chips.push(makeChip('rated', 'Rating', value, { rated: '' }, { ariaLabel: `Clear rating filter ${value}` }));
+    count += 1;
+  }
+  if (f.min_rating) {
+    const value = formatRating(Number(f.min_rating));
+    chips.push(makeChip('min_rating', 'Min rating', value, { min_rating: '' }, { ariaLabel: `Clear minimum rating filter ${value}` }));
+    count += 1;
+  }
+  if (f.max_rating) {
+    const value = formatRating(Number(f.max_rating));
+    chips.push(makeChip('max_rating', 'Max rating', value, { max_rating: '' }, { ariaLabel: `Clear maximum rating filter ${value}` }));
+    count += 1;
+  }
+  return count;
+}
+
+function appendMultiChips(chips, values, { prefix, label, keyFn, labelByKey, unavailableMap }) {
+  for (const raw of values) {
+    const k = keyFn(raw);
+    const value = String(labelByKey?.[k] ?? '').trim() || raw;
+    const isUnavailable = Boolean(unavailableMap?.[k]);
+    const clearPatch = { [prefix]: removeFilterListValue(values, raw, keyFn) };
+    const ariaLabel = isUnavailable
+      ? `Clear unavailable ${label.toLowerCase()} filter ${value}`
+      : `Clear ${label.toLowerCase()} filter ${value}`;
+    chips.push(makeChip(`${prefix}:${k}`, label, value, clearPatch, { ariaLabel, unavailable: isUnavailable }));
+  }
+  return values.length;
+}
+
+function appendAxisChips(chips, f, wishlist) {
+  if (wishlist) {
+    chips.push(makeChip('wishlist', 'View', 'Wishlist', { ownership: 'all', reading_state: 'all' }, { ariaLabel: 'Clear Wishlist filter' }));
+    return 1;
+  }
+  let count = 0;
+  if (f.reading_state !== 'all') {
+    const value = shelfReadingStateLabel(f.reading_state);
+    chips.push(makeChip('reading_state', 'Reading', value, { reading_state: 'all' }, { ariaLabel: `Clear reading state filter ${value}` }));
+    count += 1;
+  }
+  if (f.ownership !== 'all') {
+    const value = shelfOwnershipLabel(f.ownership);
+    chips.push(makeChip('ownership', 'Ownership', value, { ownership: 'all' }));
+    count += 1;
+  }
+  return count;
+}
+
 /**
  * Derive unified active-chip descriptors, Filters disclosure badge count, total active count,
  * and clean reset patch for Shelf's toolbar.
@@ -782,18 +1120,31 @@ const SORT_LABELS = {
  */
 export function buildShelfFilterState({
   q = '',
+  title = '',
+  author_name = '',
   ownership = 'all',
   reading_state = 'all',
   format = 'all',
   sort = '',
-  genre = '',
+  genre = [],
+  genreLabels = {},
+  genreUnavailable = {},
   authorId = '',
   authorLabel = '',
   seriesId = '',
   seriesLabel = '',
-  tag = '',
+  tag = [],
   tagLabel = '',
+  tagLabels = {},
   tagUnavailable = false,
+  length = '',
+  min_pages = '',
+  max_pages = '',
+  min_duration_minutes = '',
+  max_duration_minutes = '',
+  min_rating = '',
+  max_rating = '',
+  rated = '',
   mood = '',
   pace = '',
   worked = '',
@@ -804,6 +1155,8 @@ export function buildShelfFilterState({
 } = {}) {
   const f = normalizeShelfFilters({
     q,
+    title,
+    author_name,
     ownership,
     reading_state,
     format,
@@ -812,6 +1165,14 @@ export function buildShelfFilterState({
     author: authorId,
     series: seriesId,
     tag,
+    length,
+    min_pages,
+    max_pages,
+    min_duration_minutes,
+    max_duration_minutes,
+    min_rating,
+    max_rating,
+    rated,
     mood,
     pace,
     worked,
@@ -820,127 +1181,48 @@ export function buildShelfFilterState({
     keep
   });
   const safeSort = f.reading_state === 'up_next' ? '' : f.sort;
-
   const chips = [];
   if (f.q) {
-    chips.push({
-      key: 'q',
-      label: 'Search',
-      value: `“${f.q}”`,
-      ariaLabel: `Clear search filter ${f.q}`,
-      clearPatch: { q: '' },
-      mode: 'replace',
-      serif: false,
-      unavailable: false
-    });
+    chips.push(makeChip('q', 'Search', `“${f.q}”`, { q: '' }, { ariaLabel: `Clear search filter ${f.q}`, mode: 'replace' }));
   }
   const wishlist = isWishlistFilters(f);
-  if (wishlist) {
-    chips.push({
-      key: 'wishlist',
-      label: 'View',
-      value: 'Wishlist',
-      ariaLabel: 'Clear Wishlist filter',
-      clearPatch: { ownership: 'all', reading_state: 'all' },
-      mode: 'push',
-      serif: false,
-      unavailable: false
-    });
-  } else {
-    if (f.reading_state !== 'all') {
-      const value = shelfReadingStateLabel(f.reading_state);
-      chips.push({
-        key: 'reading_state',
-        label: 'Reading',
-        value,
-        ariaLabel: `Clear reading state filter ${value}`,
-        clearPatch: { reading_state: 'all' },
-        mode: 'push',
-        serif: false,
-        unavailable: false
-      });
-    }
-    if (f.ownership !== 'all') {
-      const value = shelfOwnershipLabel(f.ownership);
-      chips.push({
-        key: 'ownership',
-        label: 'Ownership',
-        value,
-        ariaLabel: `Clear ownership filter ${value}`,
-        clearPatch: { ownership: 'all' },
-        mode: 'push',
-        serif: false,
-        unavailable: false
-      });
-    }
-  }
+  const axisPanelCount = appendAxisChips(chips, f, wishlist);
+  const structuredCount = appendStructuredChips(chips, f);
   if (f.author) {
     const value = String(authorLabel ?? '').trim() || f.author;
-    chips.push({
-      key: 'author',
-      label: 'Author',
-      value,
-      ariaLabel: `Clear author filter ${value}`,
-      clearPatch: { author: '' },
-      mode: 'push',
-      serif: true,
-      unavailable: false
-    });
+    chips.push(makeChip('author', 'Author', value, { author: '' }, { serif: true }));
   }
   if (f.series) {
     const value = String(seriesLabel ?? '').trim() || f.series;
-    chips.push({
-      key: 'series',
-      label: 'Series',
-      value,
-      ariaLabel: `Clear series filter ${value}`,
-      clearPatch: { series: '' },
-      mode: 'push',
-      serif: true,
-      unavailable: false
-    });
+    chips.push(makeChip('series', 'Series', value, { series: '' }, { serif: true }));
   }
   if (f.format !== 'all') {
-    const value = FORMAT_LABELS[f.format] ?? f.format;
-    chips.push({
-      key: 'format',
-      label: 'Format',
-      value,
-      ariaLabel: `Clear format filter ${value}`,
-      clearPatch: { format: 'all' },
-      mode: 'push',
-      serif: false,
-      unavailable: false
-    });
+    chips.push(makeChip('format', 'Format', FORMAT_LABELS[f.format] ?? f.format, { format: 'all' }));
   }
-  if (f.genre) {
-    chips.push({
-      key: 'genre',
-      label: 'Genre',
-      value: f.genre,
-      ariaLabel: `Clear genre filter ${f.genre}`,
-      clearPatch: { genre: '' },
-      mode: 'push',
-      serif: false,
-      unavailable: false
-    });
+  const genreCount = appendMultiChips(chips, f.genre, {
+    prefix: 'genre',
+    label: 'Genre',
+    keyFn: normalizeGenreKey,
+    labelByKey: genreLabels,
+    unavailableMap: genreUnavailable
+  });
+  const resolvedTagLabels = { ...tagLabels };
+  const resolvedTagUnavail = typeof tagUnavailable === 'boolean' ? {} : { ...tagUnavailable };
+  if (f.tag.length === 1) {
+    const onlyKey = normalizeTagKey(f.tag[0]);
+    if (tagLabel && !resolvedTagLabels[onlyKey]) resolvedTagLabels[onlyKey] = tagLabel;
+    if (typeof tagUnavailable === 'boolean') resolvedTagUnavail[onlyKey] = tagUnavailable;
   }
-  if (f.tag) {
-    const value = String(tagLabel ?? '').trim() || f.tag;
-    const isUnavailable = Boolean(tagUnavailable);
-    chips.push({
-      key: 'tag',
-      label: 'Tag',
-      value,
-      ariaLabel: isUnavailable
-        ? `Clear unavailable tag filter ${value}`
-        : `Clear tag filter ${value}`,
-      clearPatch: { tag: '' },
-      mode: 'push',
-      serif: false,
-      unavailable: isUnavailable
-    });
-  }
+  const tagCount = appendMultiChips(chips, f.tag, {
+    prefix: 'tag',
+    label: 'Tag',
+    keyFn: normalizeTagKey,
+    labelByKey: resolvedTagLabels,
+    unavailableMap: resolvedTagUnavail
+  });
+  const lengthCount = appendLengthChips(chips, f);
+  const ratingCount = appendRatingChips(chips, f);
+
   let impressionActiveCount = 0;
   for (const field of IMPRESSION_FILTER_FIELDS) {
     if (!f[field.key]) continue;
@@ -948,53 +1230,34 @@ export function buildShelfFilterState({
     const value = formatImpressionLabel(f[field.key]);
     const isUnavailable = Boolean(impressionUnavailable?.[field.key]);
     const lowerLabel = field.label.toLowerCase();
-    chips.push({
-      key: field.key,
-      label: field.label,
-      value,
-      ariaLabel: isUnavailable
-        ? `Clear unavailable ${lowerLabel} filter ${value}`
-        : `Clear ${lowerLabel} filter ${value}`,
-      clearPatch: { [field.key]: '' },
-      mode: 'push',
-      serif: false,
+    chips.push(makeChip(field.key, field.label, value, { [field.key]: '' }, {
+      ariaLabel: isUnavailable ? `Clear unavailable ${lowerLabel} filter ${value}` : `Clear ${lowerLabel} filter ${value}`,
       unavailable: isUnavailable
-    });
+    }));
   }
   if (safeSort) {
     const value = SORT_LABELS[safeSort] ?? safeSort;
-    chips.push({
-      key: 'sort',
-      label: 'Sort',
-      value,
-      ariaLabel: `Clear sort ${value}`,
-      clearPatch: { sort: '' },
-      mode: 'push',
-      serif: false,
-      unavailable: false
-    });
+    chips.push(makeChip('sort', 'Sort', value, { sort: '' }, { ariaLabel: `Clear sort ${value}` }));
   }
 
-  const axisPanelCount = wishlist
-    ? 1
-    : (f.ownership !== 'all' ? 1 : 0) + (f.reading_state !== 'all' ? 1 : 0);
   const panelActiveCount =
     axisPanelCount +
+    structuredCount +
     (f.format !== 'all' ? 1 : 0) +
-    (f.genre ? 1 : 0) +
-    (f.tag ? 1 : 0) +
+    genreCount +
+    tagCount +
+    lengthCount +
+    ratingCount +
     impressionActiveCount +
     (safeSort ? 1 : 0);
-
-  const activeCount = chips.length;
 
   return {
     chips,
     panelActiveCount,
-    activeCount,
+    activeCount: chips.length,
     hasChips: chips.length > 0,
     showClearAll: chips.length > 1,
-    resetPatch: { ...DEFAULT_SHELF_FILTERS }
+    resetPatch: { ...DEFAULT_SHELF_FILTERS, genre: [], tag: [] }
   };
 }
 
@@ -1017,10 +1280,20 @@ export function describeShelfFilters(snapshot, { authorName = '', seriesName = '
   }
   if (s.format !== 'all') parts.push(FORMAT_LABELS[s.format] ?? s.format);
   if (s.q) parts.push(`Search: “${s.q}”`);
+  if (s.title) parts.push(`Title: “${s.title}”`);
+  if (s.author_name) parts.push(`Author: ${s.author_name}`);
   if (s.authorId) parts.push(`Author: ${authorName || s.authorId}`);
   if (s.seriesId) parts.push(`Series: ${seriesName || s.seriesId}`);
-  if (s.genre) parts.push(`Genre: ${s.genre}`);
-  if (s.tag) parts.push(`Tag: ${s.tag}`);
+  if (s.genre.length > 0) parts.push(`Genre: ${s.genre.join(', ')}`);
+  if (s.tag.length > 0) parts.push(`Tag: ${s.tag.join(', ')}`);
+  if (s.length) parts.push(`Length: ${LENGTH_LABELS[s.length] ?? s.length}`);
+  if (s.min_pages) parts.push(`Min pages: ${s.min_pages}`);
+  if (s.max_pages) parts.push(`Max pages: ${s.max_pages}`);
+  if (s.min_duration_minutes) parts.push(`Min audio: ${s.min_duration_minutes} min`);
+  if (s.max_duration_minutes) parts.push(`Max audio: ${s.max_duration_minutes} min`);
+  if (s.rated) parts.push(`Rating: ${s.rated === 'true' ? 'Rated' : 'Unrated'}`);
+  if (s.min_rating) parts.push(`Min rating: ${formatRating(Number(s.min_rating))}`);
+  if (s.max_rating) parts.push(`Max rating: ${formatRating(Number(s.max_rating))}`);
   for (const field of IMPRESSION_FILTER_FIELDS) {
     if (s[field.key]) parts.push(`${field.label}: ${formatImpressionLabel(s[field.key])}`);
   }
