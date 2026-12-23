@@ -46,7 +46,7 @@
   import { clearSSOGuards, markSSOAttempt, markSSOLogout, ssoErrorFromSearch, tryStartAutoSSO } from './lib/sso.mjs';
   import type { ImpressionFilters, OfflineSnapshot, ShelfFilters, ShellStatus, User } from './lib/types';
 
-  type PrimaryView = 'catalog' | 'shelf' | 'scan' | 'stats';
+  type PrimaryView = 'catalog' | 'tbr' | 'shelf' | 'scan' | 'stats';
   type CatalogView = 'shelf' | 'series' | 'authors';
   type SettingsSection = 'personal' | 'data' | 'household';
 
@@ -174,7 +174,7 @@
   }
 
   function updateShelfFilters(filters: ShelfFilters, historyMode: 'push' | 'replace' = 'push') {
-    commitRoute({ view: 'shelf', filters, book: route.book }, historyMode);
+    commitRoute({ view: route.view === 'tbr' ? 'tbr' : 'shelf', filters, book: route.book }, historyMode);
   }
 
   function selectCatalogMode(view: CatalogView) {
@@ -248,7 +248,7 @@
       document.getElementById('scan-manual-input')?.focus();
       return;
     }
-    if (!isCatalogView(route.view)) {
+    if (route.view !== 'tbr' && !isCatalogView(route.view)) {
       commitRoute({ view: 'shelf', filters: defaultShelfFilters() as ShelfFilters, book: null }, 'push');
     } else if (route.book) {
       commitRoute({ ...route, book: null }, 'push');
@@ -587,8 +587,9 @@
             <CatalogModeSwitcher activeView={route.view as CatalogView} q={route.filters.q} onSelect={selectCatalogMode} />
           </div>
         {/if}
-        {#if route.view === 'shelf'}
+        {#if route.view === 'shelf' || route.view === 'tbr'}
           <ShelfView
+            variant={route.view === 'tbr' ? 'tbr' : 'shelf'}
             q={route.filters.q}
             title={route.filters.title}
             authorName={route.filters.author_name}

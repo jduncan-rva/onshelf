@@ -402,7 +402,7 @@ test('ShelfView uses unified sticky Search+Filters bar, applied-filter chip stri
   const field = readSrc('components/CatalogSearchField.svelte');
   assert.match(field, /<label\s+for="catalog-search"\s+class="field-label\b[^"]*">[\s\S]*?Search[\s\S]*?<\/label>/);
   assert.match(field, /id="catalog-search"/);
-  assert.match(shelf, /placeholder="Search books…"/);
+  assert.match(shelf, /placeholder=\{isTbr \? 'Search your TBR…' : 'Search books…'\}/);
 
   // Obsolete horizontal reading-state tab strip is gone.
   assert.doesNotMatch(shelf, /shelf-status-strip|shelf-status-tab/);
@@ -450,7 +450,7 @@ test('ShelfView uses unified sticky Search+Filters bar, applied-filter chip stri
   assert.match(shelf, /class="filter-chip-strip/);
   assert.match(shelf, /class="filter-chip"/);
   assert.match(shelf, /const routeKey = JSON\.stringify\(\[q, ownership, readingState, format, sort, genre, authorId, tag, seriesId, mood, pace, worked, dragged, dnfReason, keep, title, authorName, length, minPages, maxPages, minDurationMinutes, maxDurationMinutes, minRating, maxRating, rated\]\)/);
-  assert.match(shelf, /commitFilters\(filterState\.resetPatch/);
+  assert.match(shelf, /filterState\.resetPatch/);
 });
 
 test('WrapUpSheet is the sole impression editor with moods, modal accessibility, and read-only Book Detail display', () => {

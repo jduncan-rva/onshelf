@@ -1,7 +1,7 @@
 <script lang="ts">
   import { PRIMARY_NAV_ITEMS, navItemIdForView } from '../lib/route.mjs';
 
-  type PrimaryView = 'catalog' | 'shelf' | 'scan' | 'stats';
+  type PrimaryView = 'catalog' | 'tbr' | 'shelf' | 'scan' | 'stats';
 
   interface Props {
     activeView: string;
