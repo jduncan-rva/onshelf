@@ -143,13 +143,19 @@ func TestServiceInventoryReconciliation(t *testing.T) {
 	mock.mode.Store(5)
 	syncInventoryUser(t, svc, fx.alice.ID)
 	assertWorkCount(t, fx.lib, fx.alice.ID, 1)
-	if id := assertInventoryShared(t, fx, manual.ID, base, true); id != sharedID {
-		t.Fatalf("Bob's retained observation changed managed copy ID: %s", id)
-	}
+	assertInventoryShared(t, fx, manual.ID, base, false)
+	assertBobSharedInventory(t, fx, manual.ID, sharedID, base)
 	if err := svc.DeleteCredentials(ctx, fx.bob.ID); err != nil {
 		t.Fatal(err)
 	}
 	assertInventoryShared(t, fx, manual.ID, base, false)
+	if _, err := fx.lib.GetWork(ctx, fx.bob.ID, manual.ID); !errors.Is(err, library.ErrNotFound) {
+		t.Fatalf("Bob still sees shared work after disconnect: %v", err)
+	}
+	var remaining int
+	if err := fx.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM copies WHERE id = ?`, sharedID).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("managed copy count after last observation removed = %d (%v)", remaining, err)
+	}
 }
 
 func syncInventoryUser(t *testing.T, svc *Service, user string) {
@@ -177,7 +183,19 @@ func assertInventoryShared(t *testing.T, fx *serviceFixture, workID, base string
 	if managed {
 		t.Fatalf("missing managed audiobook copy: %+v", d.Copies)
 	}
+	if d.Copies[0].OwnerUserID != fx.alice.ID || d.Copies[0].Format != "paperback" || d.Copies[0].AudiobookshelfURL != "" || d.AudiobookshelfURL != "" {
+		t.Fatalf("Alice should see only her manual copy: %+v", d)
+	}
 	return ""
+}
+
+func assertBobSharedInventory(t *testing.T, fx *serviceFixture, workID, copyID, base string) {
+	t.Helper()
+	d, err := fx.lib.GetWork(context.Background(), fx.bob.ID, workID)
+	if err != nil || len(d.Copies) != 1 || d.OwnedCopies != 1 || len(d.ReadRuns) != 0 ||
+		d.Copies[0].ID != copyID || d.Copies[0].Format != "audiobook" || d.Copies[0].AudiobookshelfURL != base+"/item/shared" {
+		t.Fatalf("Bob should retain only his observed managed copy: %+v (%v)", d, err)
+	}
 }
 
 func assertUnstartedInventory(t *testing.T, fx *serviceFixture, base string) {
@@ -730,10 +748,9 @@ func TestServiceInventoryRefreshesDespiteProgressFailures(t *testing.T) {
 		t.Fatalf("expected OnWorksSynced wake for committed inventory changes, got %d", got)
 	}
 	assertUnstartedInventory(t, fx, base)
-	// Shared retains manual copy, Bob's managed copy claim, and Alice's reading history.
-	if id := assertInventoryShared(t, fx, manual.ID, base, true); id != sharedID {
-		t.Fatalf("shared managed copy ID changed: %s -> %s", sharedID, id)
-	}
+	// Alice retains her manual copy and reading history; only Bob sees the managed copy.
+	assertInventoryShared(t, fx, manual.ID, base, false)
+	assertBobSharedInventory(t, fx, manual.ID, sharedID, base)
 	assertObservationCount(t, fx.conn, fx.alice.ID, 1)
 	assertObservationCount(t, fx.conn, fx.bob.ID, 1)
 	staleWorks, n, err := fx.lib.ListWorks(ctx, fx.alice.ID, library.ListFilter{Query: "Stale"})
