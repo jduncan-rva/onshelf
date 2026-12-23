@@ -293,19 +293,9 @@ func listWorksWhere(userID string, f ListFilter, m searchMatch) (string, []any) 
 		args = append(args, f.SeriesID)
 	}
 
-	if f.Tag != "" {
-		tagVal := strings.TrimSpace(f.Tag)
-		where = append(where, `(EXISTS (SELECT 1 FROM json_each(w.index_tags_json) t
-			WHERE lower(trim(t.value)) = lower(trim(?)))
-			OR EXISTS (SELECT 1 FROM user_books ub, json_each(ub.tags_json) tag
-			WHERE ub.work_id = w.id AND ub.user_id = ? AND lower(trim(tag.value)) = lower(trim(?))))`)
-		args = append(args, tagVal, userID, tagVal)
-	}
-	if genre := strings.TrimSpace(f.Genre); genre != "" {
-		where = append(where, `EXISTS (SELECT 1 FROM json_each(w.genres_json) g
-			WHERE lower(trim(g.value)) = lower(trim(?)))`)
-		args = append(args, genre)
-	}
+	structured, structuredArgs := structuredFilterClauses(userID, f)
+	where = append(where, structured...)
+	args = append(args, structuredArgs...)
 	clauses, impressionArgs := impressionFilterClauses(userID, f)
 	where = append(where, clauses...)
 	args = append(args, impressionArgs...)
@@ -387,7 +377,10 @@ func normalizeListFilter(f ListFilter) (ListFilter, error) {
 	f.Ownership = ownership
 	f.ReadingState = readingState
 	f.Format = format
-	return f, validateImpressionFilters(f)
+	if err := validateImpressionFilters(f); err != nil {
+		return f, err
+	}
+	return normalizeStructuredFilters(f)
 }
 
 // axisFilterClauses returns independent ownership and caller-scoped reading-state predicates.

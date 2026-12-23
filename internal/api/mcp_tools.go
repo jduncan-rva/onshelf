@@ -19,24 +19,34 @@ type checkBookArgs struct {
 }
 
 type searchLibraryArgs struct {
-	Mood         string `json:"mood,omitempty" jsonschema:"your current impression mood (canonical StoryGraph mood)"`
-	Pace         string `json:"pace,omitempty" jsonschema:"your current impression pace: slow, medium, fast"`
-	Worked       string `json:"worked,omitempty" jsonschema:"your current worked facet: writing, characters, plot, pacing, atmosphere, ending, ideas, narration"`
-	Dragged      string `json:"dragged,omitempty" jsonschema:"your current dragged facet (same values as worked)"`
-	DNFReason    string `json:"dnf_reason,omitempty" jsonschema:"your current DNF reason: wrong_time, pacing, writing, characters, narration, lost_interest, content"`
-	Keep         string `json:"keep,omitempty" jsonschema:"your current keep disposition: reread, one_and_done, unhaul"`
-	Q            string `json:"q,omitempty" jsonschema:"full-text title/author/series/genres/index_tags/description/personal-tag query or an exact ISBN"`
-	Ownership    string `json:"ownership,omitempty" jsonschema:"restrict by caller ownership: all, owned, or not_owned (default all)"`
-	ReadingState string `json:"reading_state,omitempty" jsonschema:"restrict by your reading state: all, unread (none/missing or tbr), tbr, up_next (your queue), reading, read, or dnf (default all)"`
-	Filter       string `json:"filter,omitempty" jsonschema:"legacy filter alias; non-default values cannot be combined with non-default ownership or reading_state"`
-	Format       string `json:"format,omitempty" jsonschema:"restrict by caller copy format: all, physical (hardcover or paperback), or audiobook (default all); intersects ownership"`
-	AuthorID     string `json:"author_id,omitempty" jsonschema:"only works by this author ID"`
-	SeriesID     string `json:"series_id,omitempty" jsonschema:"only works in this series ID"`
-	Tag          string `json:"tag,omitempty" jsonschema:"only works carrying this catalog index tag or personal tag of yours"`
-	Genre        string `json:"genre,omitempty" jsonschema:"only works carrying this catalog genre (shared across the household)"`
-	Sort         string `json:"sort,omitempty" jsonschema:"result order; added sorts your date added newest first, unknown dates last, then sort title and ID; omitted means queue order for reading_state/filter up_next, relevance for a text query, else updated"`
-	Limit        int    `json:"limit,omitempty" jsonschema:"page size (default 200, max 500)"`
-	Offset       int    `json:"offset,omitempty" jsonschema:"number of results to skip"`
+	Mood         string     `json:"mood,omitempty" jsonschema:"your current impression mood (canonical StoryGraph mood)"`
+	Pace         string     `json:"pace,omitempty" jsonschema:"your current impression pace: slow, medium, fast"`
+	Worked       string     `json:"worked,omitempty" jsonschema:"your current worked facet: writing, characters, plot, pacing, atmosphere, ending, ideas, narration"`
+	Dragged      string     `json:"dragged,omitempty" jsonschema:"your current dragged facet (same values as worked)"`
+	DNFReason    string     `json:"dnf_reason,omitempty" jsonschema:"your current DNF reason: wrong_time, pacing, writing, characters, narration, lost_interest, content"`
+	Keep         string     `json:"keep,omitempty" jsonschema:"your current keep disposition: reread, one_and_done, unhaul"`
+	Q            string     `json:"q,omitempty" jsonschema:"full-text title/author/series/genres/index_tags/description/personal-tag query or an exact ISBN"`
+	Ownership    string     `json:"ownership,omitempty" jsonschema:"restrict by caller ownership: all, owned, or not_owned (default all)"`
+	ReadingState string     `json:"reading_state,omitempty" jsonschema:"restrict by your reading state: all, unread (none/missing or tbr), tbr, up_next (your queue), reading, read, or dnf (default all)"`
+	Filter       string     `json:"filter,omitempty" jsonschema:"legacy filter alias; non-default values cannot be combined with non-default ownership or reading_state"`
+	Format       string     `json:"format,omitempty" jsonschema:"restrict by caller copy format: all, physical (hardcover or paperback), or audiobook (default all); intersects ownership"`
+	AuthorID     string     `json:"author_id,omitempty" jsonschema:"only works by this author ID"`
+	SeriesID     string     `json:"series_id,omitempty" jsonschema:"only works in this series ID"`
+	Title        string     `json:"title,omitempty" jsonschema:"case-insensitive substring of the work title"`
+	Author       string     `json:"author,omitempty" jsonschema:"case-insensitive substring of any credited author name"`
+	Tag          stringList `json:"tag,omitempty" jsonschema:"tag or tags (AND): each must be a catalog index tag or a personal tag of yours, ignoring case and surrounding spaces"`
+	Genre        stringList `json:"genre,omitempty" jsonschema:"genre or genres (OR) from the shared catalog, ignoring case and surrounding spaces"`
+	Length       string     `json:"length,omitempty" jsonschema:"length bucket: short (<300 pages or <8h), medium (300-499 pages or 8h to <15h), long (500+ pages or 15h+); matches pages or duration unless format physical (pages) or audiobook (duration) selects the unit; unknown lengths never match"`
+	MinPages     *int       `json:"min_pages,omitempty" jsonschema:"inclusive minimum canonical page count (non-negative)"`
+	MaxPages     *int       `json:"max_pages,omitempty" jsonschema:"inclusive maximum canonical page count (non-negative)"`
+	MinDuration  *int       `json:"min_duration_minutes,omitempty" jsonschema:"inclusive minimum canonical audio duration in minutes (non-negative)"`
+	MaxDuration  *int       `json:"max_duration_minutes,omitempty" jsonschema:"inclusive maximum canonical audio duration in minutes (non-negative)"`
+	MinRating    *float64   `json:"min_rating,omitempty" jsonschema:"inclusive minimum of your rating, 0.25 to 5 in quarter steps"`
+	MaxRating    *float64   `json:"max_rating,omitempty" jsonschema:"inclusive maximum of your rating, 0.25 to 5 in quarter steps"`
+	Rated        *bool      `json:"rated,omitempty" jsonschema:"true: only works you rated; false: only works you have not rated (cannot combine with rating bounds)"`
+	Sort         string     `json:"sort,omitempty" jsonschema:"result order; added sorts your date added newest first, unknown dates last, then sort title and ID; omitted means queue order for reading_state/filter up_next, relevance for a text query, else updated"`
+	Limit        int        `json:"limit,omitempty" jsonschema:"page size (default 200, max 500)"`
+	Offset       int        `json:"offset,omitempty" jsonschema:"number of results to skip"`
 }
 
 type workIDArgs struct {
@@ -120,7 +130,7 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	}, s.mcpCheckBook)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "search_library",
-		Description: "Search caller-owned works and works you personally track with independent ownership (all, owned, not_owned) and reading_state (all, unread, tbr, up_next, reading, read, dnf) filters; Wishlist is ownership=not_owned with reading_state=tbr (matching Stats summary.unowned_tbr) and Owned & Unread is ownership=owned with reading_state=unread (matching summary.owned_unread). Legacy filter values remain supported as aliases, but non-default filter values cannot be combined with non-default ownership or reading_state. Owned copy format (all, physical, or audiobook) intersects ownership. Text queries search title, authors, series, ISBNs, genres, LLM-indexed subject tags, synopsis/description, and your personal tags, ranking by relevance (with a conservative typo fallback) unless sort is given; omitted sort with reading_state/filter up_next keeps queue order. Returns {works, total} with owned_formats, index_tags, and optional read-only audiobookshelf_url; links do not grant Audiobookshelf access, and status and rating fields are yours only. Optional mood, pace, worked, dragged, dnf_reason and keep filter only your current canonical impression and intersect all other filters. Omit or leave empty to disable.",
+		Description: "Search caller-owned works and works you personally track with independent ownership (all, owned, not_owned) and reading_state (all, unread, tbr, up_next, reading, read, dnf) filters; Wishlist is ownership=not_owned with reading_state=tbr (matching Stats summary.unowned_tbr) and Owned & Unread is ownership=owned with reading_state=unread (matching summary.owned_unread). Legacy filter values remain supported as aliases, but non-default filter values cannot be combined with non-default ownership or reading_state. Owned copy format (all, physical, or audiobook) intersects ownership. Text queries search title, authors, series, ISBNs, genres, LLM-indexed subject tags, synopsis/description, and your personal tags, ranking by relevance (with a conservative typo fallback) unless sort is given; omitted sort with reading_state/filter up_next keeps queue order. Returns {works, total} with owned_formats, index_tags, and optional read-only audiobookshelf_url; links do not grant Audiobookshelf access, and status and rating fields are yours only. Optional mood, pace, worked, dragged, dnf_reason and keep filter only your current canonical impression. Structured filters: title and author (case-insensitive substrings), genre (string or array, OR), tag (string or array, AND; catalog index tags or your personal tags), length (short/medium/long on canonical pages or audio duration; format physical or audiobook selects the unit; unknown lengths never match), inclusive min/max_pages and min/max_duration_minutes, and your own min/max_rating (quarter steps) and rated. Every supplied filter intersects all others; invalid or contradictory values fail. Summaries expose canonical page_count and duration_seconds. Omit or leave empty to disable.",
 		InputSchema: mcpSearchLibrarySchema(),
 	}, s.mcpSearchLibrary)
 
@@ -238,7 +248,10 @@ func (s *Server) mcpSearchLibrary(ctx context.Context, _ *mcp.CallToolRequest, i
 	works, total, err := s.cfg.Library.ListWorks(ctx, uid, library.ListFilter{
 		Mood: in.Mood, Pace: in.Pace, Worked: in.Worked, Dragged: in.Dragged, DNFReason: in.DNFReason, Keep: in.Keep,
 		Query: in.Q, Filter: in.Filter, Ownership: in.Ownership, ReadingState: in.ReadingState, Format: in.Format,
-		AuthorID: in.AuthorID, SeriesID: in.SeriesID, Tag: in.Tag, Genre: in.Genre, Sort: in.Sort, Limit: in.Limit, Offset: in.Offset,
+		AuthorID: in.AuthorID, SeriesID: in.SeriesID, Sort: in.Sort, Limit: in.Limit, Offset: in.Offset,
+		Title: in.Title, Author: in.Author, Genres: in.Genre, Tags: in.Tag, Length: in.Length,
+		MinPages: in.MinPages, MaxPages: in.MaxPages, MinDurationMinutes: in.MinDuration, MaxDurationMinutes: in.MaxDuration,
+		MinRating: in.MinRating, MaxRating: in.MaxRating, Rated: in.Rated,
 	})
 	if err != nil {
 		return nil, nil, toolErr("search_library", err)
@@ -402,6 +415,7 @@ func mcpSearchLibrarySchema() *jsonschema.Schema {
 		"filter":        {"all", "owned", "owned_unread", "unowned_tbr", "tbr", "reading", "read", "dnf", "up_next"},
 		"format":        {"all", "physical", "audiobook"},
 		"sort":          {"updated", "title", "year", "author", "rating", "finished", "added", "up_next"},
+		"length":        {"", "short", "medium", "long"},
 	}
 	for name, values := range library.ImpressionFilterOptions() {
 		enums[name] = []any{""}
@@ -409,5 +423,24 @@ func mcpSearchLibrarySchema() *jsonschema.Schema {
 			enums[name] = append(enums[name], value)
 		}
 	}
-	return mcpSchema[searchLibraryArgs](enums)
+	sch := mcpSchema[searchLibraryArgs](enums)
+	for _, name := range []string{"genre", "tag"} {
+		p := sch.Properties[name]
+		p.Type, p.Types = "", []string{"string", "array"}
+		p.Items = &jsonschema.Schema{Type: "string"}
+	}
+	return sch
+}
+
+// stringList accepts a single JSON string or an array of strings, keeping
+// single-value genre/tag arguments compatible.
+type stringList []string
+
+func (l *stringList) UnmarshalJSON(data []byte) error {
+	var one string
+	if err := json.Unmarshal(data, &one); err == nil {
+		*l = stringList{one}
+		return nil
+	}
+	return json.Unmarshal(data, (*[]string)(l))
 }

@@ -104,11 +104,11 @@ func TestPrivateTagSearchIsolation(t *testing.T) {
 	checkVerdict(bob.ID, "9780441172719", "isbn13", dune.ID)
 
 	// User-scoped tag filter.
-	works, _, err := store.ListWorks(ctx, bob.ID, ListFilter{Tag: "comfortread"})
+	works, _, err := store.ListWorks(ctx, bob.ID, ListFilter{Tags: []string{"comfortread"}})
 	if err != nil || len(works) != 0 {
 		t.Fatalf("bob tag filter = %v, %v", works, err)
 	}
-	works, _, err = store.ListWorks(ctx, alice.ID, ListFilter{Tag: "comfortread"})
+	works, _, err = store.ListWorks(ctx, alice.ID, ListFilter{Tags: []string{"comfortread"}})
 	if err != nil || len(works) != 1 || works[0].ID != dune.ID {
 		t.Fatalf("alice tag filter = %v, %v", works, err)
 	}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -27,6 +28,7 @@ type mcpFixture struct {
 	memberKey   string
 	workA       string // owned, admin tbr
 	workB       string // not owned
+	conn        *sql.DB
 }
 
 func newMCPFixture(t *testing.T) *mcpFixture {
@@ -48,7 +50,7 @@ func newMCPFixtureWith(t *testing.T, resolver *metadata.Resolver) *mcpFixture {
 		Resolver: resolver,
 	}))
 	t.Cleanup(hs.Close) // registered last, runs before db close
-	f := &mcpFixture{t: t, url: hs.URL}
+	f := &mcpFixture{t: t, url: hs.URL, conn: conn}
 
 	res, body := f.rest("POST", "/api/v1/auth/setup", nil, map[string]string{
 		"email": "jamie@example.test", "display_name": "Jamie", "password": "password123",
@@ -949,5 +951,81 @@ func assertImpressionStatsParity(t *testing.T, f *mcpFixture) {
 	f.ok(f.adminKey, "get_impression_stats", map[string]any{"year": "2026"}, &taste)
 	if !reflect.DeepEqual(taste.ImpressionBreakdowns, stats.ImpressionBreakdowns) || !slices.Equal(taste.DNFReasonBreakdown.Year, []library.LabelCount{{Label: "pacing", Count: 1}}) {
 		t.Fatalf("stats parity: %+v vs %+v", taste, stats.ImpressionBreakdowns)
+	}
+}
+
+// seedStructuredWorks adds an owned print work with pages, genres and tags and
+// an owned audiobook with a 15h edition; it returns (print, audio) IDs.
+func (f *mcpFixture) seedStructuredWorks() (string, string) {
+	f.t.Helper()
+	printID := f.createWork(map[string]any{"title": "Short Print", "authors": []string{"Ann Leckie"}, "format": "paperback",
+		"page_count": 120, "owned": true, "rating": 4.5, "tags": []string{"comfort"}})
+	if res, body := f.restAs(f.adminKey, "PATCH", "/api/v1/works/"+printID, map[string]any{"genres": []string{"Fantasy"}, "index_tags": []string{"space"}}); res.StatusCode != http.StatusOK {
+		f.t.Fatalf("patch printID = %d: %s", res.StatusCode, body)
+	}
+	audio := f.createWork(map[string]any{"title": "Long Audio", "authors": []string{"Martha Wells"}, "format": "audiobook", "owned": true})
+	if _, err := f.conn.Exec(`INSERT INTO editions (id, work_id, format, duration_seconds, created_at) VALUES ('long-audio', ?, 'audiobook', 54000, 1)`, audio); err != nil {
+		f.t.Fatal(err)
+	}
+	return printID, audio
+}
+
+func TestMCPStructuredFilters(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	printID, audio := f.seedStructuredWorks()
+	if res, body := f.restAs(f.adminKey, "PATCH", "/api/v1/works/"+f.workA, map[string]any{"genres": []string{"Sci-Fi"}}); res.StatusCode != http.StatusOK {
+		t.Fatalf("patch workA = %d: %s", res.StatusCode, body)
+	}
+	ids := func(out searchOut) []string {
+		got := []string{}
+		for _, w := range out.Works {
+			got = append(got, w.ID)
+		}
+		slices.Sort(got)
+		return got
+	}
+	sorted := func(v ...string) []string { slices.Sort(v); return v }
+	for _, tc := range []struct {
+		args map[string]any
+		want []string
+	}{
+		{map[string]any{"genre": "fantasy"}, []string{printID}},
+		{map[string]any{"genre": []string{"fantasy", "sci-fi"}}, sorted(printID, f.workA)},
+		{map[string]any{"tag": "comfort"}, []string{printID}},
+		{map[string]any{"tag": []string{"SPACE", "comfort"}, "title": "short", "author": "leckie"}, []string{printID}},
+		{map[string]any{"tag": []string{"space", "missing"}}, []string{}},
+		{map[string]any{"length": "long", "format": "audiobook"}, []string{audio}},
+		{map[string]any{"min_pages": 100, "max_pages": 120, "min_rating": 4.5, "rated": true}, []string{printID}},
+		{map[string]any{"min_duration_minutes": 900}, []string{audio}},
+	} {
+		var out searchOut
+		f.ok(f.adminKey, "search_library", tc.args, &out)
+		if got := ids(out); out.Total != len(tc.want) || !slices.Equal(got, tc.want) {
+			t.Errorf("search_library(%v) = %v total %d, want %v", tc.args, got, out.Total, tc.want)
+		}
+	}
+	var out searchOut
+	f.ok(f.memberKey, "search_library", map[string]any{"tag": "comfort"}, &out)
+	if out.Total != 0 {
+		t.Fatalf("member saw admin personal tag: %+v", out)
+	}
+	f.ok(f.adminKey, "search_library", map[string]any{"length": "long"}, &out)
+	if len(out.Works) != 1 || out.Works[0].DurationSeconds == nil || *out.Works[0].DurationSeconds != 54000 {
+		t.Fatalf("long audio summary = %+v", out.Works)
+	}
+	for _, tc := range []struct {
+		args map[string]any
+		want string
+	}{
+		{map[string]any{"length": "epic"}, "length"},
+		{map[string]any{"min_pages": 1.5}, "min_pages"},
+		{map[string]any{"max_duration_minutes": -1}, "duration_minutes"},
+		{map[string]any{"min_pages": 10, "max_pages": 5}, "exceeds"},
+		{map[string]any{"min_rating": 3.1}, "quarter"},
+		{map[string]any{"rated": false, "max_rating": 3}, "rated=false"},
+		{map[string]any{"rated": "maybe"}, "rated"},
+	} {
+		f.fails(f.adminKey, "search_library", tc.args, tc.want)
 	}
 }

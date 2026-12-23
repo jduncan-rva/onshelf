@@ -52,7 +52,7 @@ func TestListTags(t *testing.T) {
 	}
 	check(a.ID, []LabelCount{{Label: "Comfort", Count: 2}, {Label: "Apple", Count: 1}, {Label: "Zebra", Count: 1}})
 	check(b.ID, []LabelCount{{Label: "Hidden", Count: 1}, {Label: "Secret", Count: 1}})
-	works, total, err := s.ListWorks(ctx, a.ID, ListFilter{Tag: " COMFORT "})
+	works, total, err := s.ListWorks(ctx, a.ID, ListFilter{Tags: []string{" COMFORT "}})
 	if err != nil || total != 2 || len(works) != 2 {
 		t.Fatalf("filter: %d %v %v", total, works, err)
 	}

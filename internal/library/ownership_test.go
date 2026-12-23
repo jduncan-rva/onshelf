@@ -269,8 +269,8 @@ func TestListWorksFormatFilterCompositionAndValidation(t *testing.T) {
 		{"ALL trimmed", ListFilter{Format: " ALL "}, []string{"Audio", "Ebook", "Hardcover", "Mixed", "Paperback", "UnknownFmt", "Unowned", "Vinyl"}},
 		{"physical", ListFilter{Format: "physical"}, []string{"Hardcover", "Mixed", "Paperback"}},
 		{"audiobook", ListFilter{Format: "audiobook"}, []string{"Audio", "Mixed"}},
-		{"physical+status+genre+tag", ListFilter{Format: "physical", Filter: "tbr", Genre: "Sci-Fi", Tag: "shelf"}, []string{"Hardcover", "Mixed"}},
-		{"audiobook+search+genre+tag", ListFilter{Format: "audiobook", Query: "Writer", Genre: "Sci-Fi", Tag: "shelf"}, []string{"Audio", "Mixed"}},
+		{"physical+status+genre+tag", ListFilter{Format: "physical", Filter: "tbr", Genres: []string{"Sci-Fi"}, Tags: []string{"shelf"}}, []string{"Hardcover", "Mixed"}},
+		{"audiobook+search+genre+tag", ListFilter{Format: "audiobook", Query: "Writer", Genres: []string{"Sci-Fi"}, Tags: []string{"shelf"}}, []string{"Audio", "Mixed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, total := titlesOf(tc.filter)

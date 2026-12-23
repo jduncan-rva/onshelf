@@ -51,7 +51,8 @@ func loadExportWorks(ctx context.Context, tx *sql.Tx, userID string) ([]WorkDeta
 		       w.metadata_overrides_json, w.enrichment_status, w.enrichment_error,
 		       w.index_tags_status, w.index_tags_error, w.updated_at,
 		       w.genres_json, w.index_tags_json,
-		       (SELECT position FROM user_up_next WHERE work_id = w.id AND user_id = ?)
+		       (SELECT position FROM user_up_next WHERE work_id = w.id AND user_id = ?),
+		       `+canonicalPagesSQL+`, `+canonicalDurationSQL+`
 		FROM works w
 		WHERE `+visibleWork+`
 		ORDER BY w.sort_title, w.id
@@ -64,6 +65,7 @@ func loadExportWorks(ctx context.Context, tx *sql.Tx, userID string) ([]WorkDeta
 			&overridesJSON, &d.EnrichmentStatus, &d.EnrichmentError,
 			&d.IndexTagsStatus, &d.IndexTagsError, &d.UpdatedAt,
 			&genresJSON, &indexTagsJSON, &d.UpNextPosition,
+			&d.PageCount, &d.DurationSeconds,
 		); err != nil {
 			return err
 		}
@@ -162,18 +164,9 @@ func loadExportEditions(ctx context.Context, tx *sql.Tx, userID string, byID map
 			} else {
 				d.PrimaryISBN = ed.ISBN10
 			}
-			d.PageCount = cloneIntPtr(ed.PageCount)
 		}
 		return nil
 	})
-}
-
-func cloneIntPtr(p *int) *int {
-	if p == nil {
-		return nil
-	}
-	v := *p
-	return &v
 }
 
 func loadExportState(ctx context.Context, tx *sql.Tx, userID string, byID map[string]*WorkDetail) error {

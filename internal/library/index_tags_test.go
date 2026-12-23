@@ -99,7 +99,7 @@ func TestWorkIndexTagsFTSAndPrivacy(t *testing.T) {
 	}
 
 	// Tag filter and ListTags include catalog index_tags without leaking Bob's private work or tags.
-	filtered, total, err := s.ListWorks(ctx, alice.ID, ListFilter{Tag: "HAUNTED HOUSE"})
+	filtered, total, err := s.ListWorks(ctx, alice.ID, ListFilter{Tags: []string{"HAUNTED HOUSE"}})
 	if err != nil || total != 1 || filtered[0].ID != owned.ID {
 		t.Fatalf("tag filter = %d %+v err=%v", total, filtered, err)
 	}

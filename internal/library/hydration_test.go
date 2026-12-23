@@ -201,13 +201,13 @@ func TestWorkSummaryPrimaryISBNPreference(t *testing.T) {
 		wantPages *int
 	}{
 		{
-			title: "ISBN-10-only beats earlier ISBN-less with page count",
+			title: "ISBN-10-only beats earlier ISBN-less; pages come from first positive print edition",
 			editions: []editionSpec{
 				{id: "ed-no-isbn-pages", pages: intPtr(320), createdAt: 1},
 				{id: "ed-isbn10-nopages", isbn10: "0140449132", createdAt: 2},
 			},
 			wantISBN:  "0140449132",
-			wantPages: nil,
+			wantPages: intPtr(320),
 		},
 		{
 			title: "ISBN-13 beats earlier ISBN-10 and ISBN-less with page counts",
@@ -217,7 +217,7 @@ func TestWorkSummaryPrimaryISBNPreference(t *testing.T) {
 				{id: "ed-mixed-13", isbn13: "9780441172719", createdAt: 3},
 			},
 			wantISBN:  "9780441172719",
-			wantPages: nil,
+			wantPages: intPtr(250), // next edition in primary order with pages
 		},
 		{
 			title: "ISBN-10 tier prefers edition with page count",

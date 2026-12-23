@@ -183,7 +183,12 @@ components:
         index_tags: { type: array, items: { type: string } }
         genres: { type: array, items: { type: string } }
         primary_isbn: { type: string }
-        page_count: { type: integer }
+        page_count:
+          type: integer
+          description: Canonical page count, the first positive page_count among non-audiobook editions in primary-edition order (ISBN-13, ISBN-10, then ISBN-less; created_at, id). Omitted when unknown.
+        duration_seconds:
+          type: integer
+          description: Canonical audio duration, the first positive edition duration_seconds preferring audiobook editions, ordered by edition id. Omitted when unknown.
         last_finished_at: { type: string }
         read_count: { type: integer }
         updated_at: { type: integer, format: int64 }
@@ -1120,10 +1125,28 @@ paths:
         All results and totals are scoped to caller-owned works and works
         with a personal user_books row (including status none) or read run or Up Next entry for
         the caller, including ISBN and text searches. Works owned or tracked only
-        by other household members remain invisible. Tag filters match only
-        the caller's private tags, ignoring case and surrounding spaces. Genre
-        filters match shared catalog genres on the work, ignoring case and
-        surrounding spaces. The total counts all matching works before
+        by other household members remain invisible. Every supplied filter is
+        ANDed with every other filter. Repeated `tag` parameters are ANDed: each
+        must match the work's shared index tags or the caller's own personal
+        tags (never other users' tags), ignoring case and surrounding spaces.
+        Repeated `genre` parameters are ORed over shared catalog genres,
+        ignoring case and surrounding spaces. `title` and `author` are
+        case-insensitive substrings of the work title and of any credited
+        author name, composing with `q` and `author_id`. `length` buckets use
+        canonical summary lengths with half-open ranges: short is 1-299 pages
+        or under 8h, medium 300-499 pages or 8h to under 15h, long 500+ pages
+        or 15h+ (exactly 8h is medium, exactly 15h is long). A bucket matches
+        pages OR duration unless `format=physical` (pages only) or
+        `format=audiobook` (duration only) selects the unit. `min_pages`,
+        `max_pages`, `min_duration_minutes`, and `max_duration_minutes` are
+        inclusive (durations compare in seconds: min*60 <= duration_seconds
+        <= max*60). Unknown (missing or non-positive)
+        lengths never match an active length constraint. `min_rating`,
+        `max_rating` (inclusive, 0.25-5.0 in quarter steps), and `rated`
+        apply to the caller's own rating only. Invalid structured input (bad
+        bucket, negative or non-integer lengths, off-scale or non-quarter
+        ratings, min greater than max, `rated=false` with rating bounds, or a
+        `rated` value other than true/false) returns 400. The total counts all matching works before
         pagination; sorting applies to the full result.
         Ownership (`ownership=all|owned|not_owned`) and personal reading state
         (`reading_state=all|unread|tbr|up_next|reading|read|dnf`) are
@@ -1165,8 +1188,18 @@ paths:
         - { name: format, in: query, schema: { type: string, enum: [all, physical, audiobook], default: all }, description: Caller copy format filter intersecting ownership (omitted or empty means all; unsupported nonempty values return 400) }
         - { name: author_id, in: query, schema: { type: string } }
         - { name: series_id, in: query, schema: { type: string } }
-        - { name: tag, in: query, schema: { type: string } }
-        - { name: genre, in: query, schema: { type: string }, description: Shared catalog genre (distinct from private tags) }
+        - { name: title, in: query, schema: { type: string }, description: Case-insensitive work title substring }
+        - { name: author, in: query, schema: { type: string }, description: Case-insensitive substring of any credited author name }
+        - { name: tag, in: query, style: form, explode: true, schema: { type: array, items: { type: string } }, description: "Repeatable (`tag=a&tag=b`), ANDed; each matches a shared index tag or the caller's personal tag" }
+        - { name: genre, in: query, style: form, explode: true, schema: { type: array, items: { type: string } }, description: "Repeatable (`genre=a&genre=b`), ORed over shared catalog genres (distinct from private tags)" }
+        - { name: length, in: query, schema: { type: string, enum: ["", short, medium, long] }, description: Length bucket on canonical pages or duration; format physical/audiobook selects the unit }
+        - { name: min_pages, in: query, schema: { type: integer, minimum: 0 }, description: Inclusive minimum canonical page count }
+        - { name: max_pages, in: query, schema: { type: integer, minimum: 0 }, description: Inclusive maximum canonical page count }
+        - { name: min_duration_minutes, in: query, schema: { type: integer, minimum: 0 }, description: Inclusive minimum canonical audio duration in minutes }
+        - { name: max_duration_minutes, in: query, schema: { type: integer, minimum: 0 }, description: Inclusive maximum canonical audio duration in minutes }
+        - { name: min_rating, in: query, schema: { type: number, minimum: 0.25, maximum: 5, multipleOf: 0.25 }, description: Inclusive minimum of the caller's rating }
+        - { name: max_rating, in: query, schema: { type: number, minimum: 0.25, maximum: 5, multipleOf: 0.25 }, description: Inclusive maximum of the caller's rating }
+        - { name: rated, in: query, schema: { type: boolean }, description: "true: only works the caller rated; false: only works the caller has not rated (cannot combine with rating bounds)" }
         - { name: mood, in: query, schema: { type: string, enum: ["", adventurous, challenging, dark, emotional, funny, hopeful, informative, inspiring, lighthearted, mysterious, reflective, relaxing, sad, tense] }, description: Caller impression filter }
         - { name: pace, in: query, schema: { type: string, enum: ["", slow, medium, fast] }, description: Caller impression filter }
         - { name: worked, in: query, schema: { type: string, enum: ["", writing, characters, plot, pacing, atmosphere, ending, ideas, narration] }, description: Caller impression filter }
@@ -1183,7 +1216,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/WorkListResult" }
         "400":
-          description: Invalid ownership, reading_state, legacy filter, format, or impression parameter, or disallowed combination of non-default legacy filter with ownership/reading_state
+          description: Invalid ownership, reading_state, legacy filter, format, impression, length, page/duration bound, rating, or rated parameter, or disallowed combination of non-default legacy filter with ownership/reading_state
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
