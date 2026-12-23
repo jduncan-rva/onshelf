@@ -741,12 +741,12 @@ func TestStatsUnownedTBR(t *testing.T) {
 		userID, year                   string
 		wantOwnedUnread, wantUnownedTB int
 	}{
-		{"caller 2026", user.ID, "2026", 2, 1},
-		{"caller 2019", user.ID, "2019", 2, 1},
-		{"other 2026", other.ID, "2026", 2, 2},
-		{"other 2019", other.ID, "2019", 2, 2},
-		{"empty user 2026", empty.ID, "2026", 3, 0},
-		{"empty user 2019", empty.ID, "2019", 3, 0},
+		{"caller 2026", user.ID, "2026", 1, 1},
+		{"caller 2019", user.ID, "2019", 1, 1},
+		{"other 2026", other.ID, "2026", 1, 2},
+		{"other 2019", other.ID, "2019", 1, 2},
+		{"empty user 2026", empty.ID, "2026", 0, 0},
+		{"empty user 2019", empty.ID, "2019", 0, 0},
 	} {
 		stats, err := store.Stats(ctx, tc.userID, tc.year)
 		if err != nil {

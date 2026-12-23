@@ -83,7 +83,7 @@ func ParseISBNList(raw []byte) (valid []string, invalid []string) {
 	return valid, invalid
 }
 
-// ImportISBNs idempotently imports bare ISBN-10/13 values as household copies.
+// ImportISBNs idempotently imports bare ISBN-10/13 values as caller-owned copies.
 // It matches existing works/editions by ISBN without creating duplicates or
 // touching personal reading state, and never performs upstream metadata lookups.
 func ImportISBNs(ctx context.Context, store *library.Store, userID, format string, r io.Reader) (*ISBNSummary, error) {
@@ -129,7 +129,7 @@ func importOneISBN(ctx context.Context, store *library.Store, userID, copyFormat
 		return reportOrCancel(ctx, "", err, report)
 	}
 	sum.EnrichmentPending = sum.EnrichmentPending || res.EnrichmentPending
-	_, added, err := store.EnsureHouseholdCopies(ctx, userID, res.WorkID, 1, library.CopyInput{
+	_, added, err := store.EnsureOwnedCopies(ctx, userID, res.WorkID, 1, library.CopyInput{
 		EditionID: res.EditionID,
 		Format:    copyFormat,
 		Source:    "isbn_import",

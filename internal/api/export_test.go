@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -181,7 +180,7 @@ func TestExportTwoUserIsolation(t *testing.T) {
 		if !strings.Contains(body, tc.ownNote) {
 			t.Fatalf("%s json missing own private notes", tc.name)
 		}
-		for _, leak := range []string{tc.otherNote, tc.otherReview, tc.otherEmail} {
+		for _, leak := range []string{tc.otherNote, tc.otherReview, tc.otherEmail, tc.otherTitle} {
 			if strings.Contains(body, leak) {
 				t.Fatalf("%s json leaks %q", tc.name, leak)
 			}
@@ -198,14 +197,9 @@ func TestExportTwoUserIsolation(t *testing.T) {
 				t.Fatalf("%s csv leaks %q", tc.name, leak)
 			}
 		}
-		header, rows := csvRowsByTitle(t, body)
-		status, rating, review := slices.Index(header, "Read Status"), slices.Index(header, "Star Rating"), slices.Index(header, "Review")
-		otherRow, ok := rows[tc.otherTitle]
-		if !ok {
-			t.Fatalf("%s csv missing shared work %q", tc.name, tc.otherTitle)
-		}
-		if otherRow[status] != "" || otherRow[rating] != "" || otherRow[review] != "" {
-			t.Fatalf("%s csv discloses other user's state for %q: %v", tc.name, tc.otherTitle, otherRow)
+		_, rows := csvRowsByTitle(t, body)
+		if _, ok := rows[tc.otherTitle]; ok || len(rows) != 1 {
+			t.Fatalf("%s unexpected csv rows %v", tc.name, rows)
 		}
 	}
 }

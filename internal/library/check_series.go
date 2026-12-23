@@ -7,11 +7,11 @@ import (
 	"math"
 )
 
-// checkSeriesContext describes the household's other owned volumes in the
+// checkSeriesContext describes the caller's other owned volumes in the
 // series of the matched work, or else of an unmatched candidate whose series
 // name exactly names a catalog series. It returns nil when no other volume is
 // owned.
-func (s *Store) checkSeriesContext(ctx context.Context, work *WorkDetail, cand *CandidateBook) (*SeriesContext, error) {
+func (s *Store) checkSeriesContext(ctx context.Context, userID string, work *WorkDetail, cand *CandidateBook) (*SeriesContext, error) {
 	var (
 		refs      []SeriesRef
 		selfID    string
@@ -32,7 +32,7 @@ func (s *Store) checkSeriesContext(ctx context.Context, work *WorkDetail, cand *
 		refs = []SeriesRef{ref}
 	}
 	for _, ref := range refs {
-		sc, err := s.seriesContext(ctx, ref, selfID, selfOwned)
+		sc, err := s.seriesContext(ctx, userID, ref, selfID, selfOwned)
 		if err != nil || sc != nil {
 			return sc, err
 		}
@@ -40,11 +40,11 @@ func (s *Store) checkSeriesContext(ctx context.Context, work *WorkDetail, cand *
 	return nil, nil
 }
 
-func (s *Store) seriesContext(ctx context.Context, ref SeriesRef, selfID string, selfOwned bool) (*SeriesContext, error) {
+func (s *Store) seriesContext(ctx context.Context, userID string, ref SeriesRef, selfID string, selfOwned bool) (*SeriesContext, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT ws.position FROM work_series ws
-		WHERE ws.series_id = ? AND ws.work_id != ? AND EXISTS (SELECT 1 FROM copies c WHERE c.work_id = ws.work_id)
-	`, ref.ID, selfID)
+		WHERE ws.series_id = ? AND ws.work_id != ? AND EXISTS (SELECT 1 FROM copies c WHERE c.work_id = ws.work_id AND `+ownedCopy+`)
+	`, ref.ID, selfID, userID)
 	if err != nil {
 		return nil, err
 	}

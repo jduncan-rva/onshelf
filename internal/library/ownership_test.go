@@ -93,14 +93,18 @@ func TestOwnershipMetadataAndLinksAcrossViews(t *testing.T) {
 	}
 
 	wantMixedFormats := []string{"audiobook", "ebook", "hardcover"}
+	wantCopies, wantURL := 6, earlierURL
 	assertMixed := func(label string, ws WorkSummary) {
 		t.Helper()
-		if !ws.Owned || ws.OwnedCopies != 7 || !reflect.DeepEqual(ws.OwnedFormats, wantMixedFormats) || ws.AudiobookshelfURL != earlierURL {
+		if !ws.Owned || ws.OwnedCopies != wantCopies || !reflect.DeepEqual(ws.OwnedFormats, wantMixedFormats) || ws.AudiobookshelfURL != wantURL {
 			t.Fatalf("%s: got owned=%v copies=%d formats=%v url=%q", label, ws.Owned, ws.OwnedCopies, ws.OwnedFormats, ws.AudiobookshelfURL)
 		}
 	}
 
 	for _, userID := range []string{alice, bob} {
+		if userID == bob {
+			wantCopies, wantURL, wantMixedFormats = 1, laterURL, []string{"audiobook"}
+		}
 		// ListWorks
 		list, total, err := s.ListWorks(ctx, userID, ListFilter{Query: "Mixed Book"})
 		if err != nil || total != 1 || len(list) != 1 {
@@ -144,8 +148,8 @@ func TestOwnershipMetadataAndLinksAcrossViews(t *testing.T) {
 				offMixed = ow
 			}
 		}
-		if offMixed.OwnedCopies != 7 || !reflect.DeepEqual(offMixed.OwnedFormats, wantMixedFormats) ||
-			offMixed.AudiobookshelfURL != earlierURL || offMixed.Verdict != chk.Verdict || offMixed.Headline != chk.Headline {
+		if offMixed.OwnedCopies != wantCopies || !reflect.DeepEqual(offMixed.OwnedFormats, wantMixedFormats) ||
+			offMixed.AudiobookshelfURL != wantURL || offMixed.Verdict != chk.Verdict || offMixed.Headline != chk.Headline {
 			t.Fatalf("user %s OfflineWorks mixed mismatch: off=%+v chk=%+v", userID, offMixed, chk)
 		}
 	}
@@ -162,7 +166,7 @@ func TestOwnershipMetadataAndLinksAcrossViews(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if badDetail.AudiobookshelfURL != "" || !reflect.DeepEqual(badDetail.OwnedFormats, []string{"audiobook", "hardcover"}) || badDetail.OwnedCopies != 3 {
+	if badDetail.AudiobookshelfURL != "" || len(badDetail.OwnedFormats) != 0 || badDetail.OwnedCopies != 0 {
 		t.Fatalf("badURLWork leaked link or miscounted: %+v", badDetail.WorkSummary)
 	}
 	badJSON, err := json.Marshal(badDetail.WorkSummary)
@@ -225,7 +229,7 @@ func TestListWorksFormatFilterCompositionAndValidation(t *testing.T) {
 	add(alice, "Unowned", []string{"Sci-Fi"}, []string{"shelf"}, "tbr")
 	// Bob's private unowned work must remain invisible under all format filters.
 	add(bob, "BobPrivate", []string{"Sci-Fi"}, []string{"shelf"}, "tbr")
-	// Bob's owned audiobook copy is visible to Alice via household copies.
+	// Bob's owned audiobook is invisible to Alice's library.
 	add(bob, "BobAudio", []string{"Fantasy"}, nil, "tbr", "audiobook")
 
 	// Direct DB unknown format copy must not be treated as physical.
@@ -260,11 +264,11 @@ func TestListWorksFormatFilterCompositionAndValidation(t *testing.T) {
 		filter ListFilter
 		want   []string
 	}{
-		{"omitted", ListFilter{}, []string{"Audio", "BobAudio", "Ebook", "Hardcover", "Mixed", "Paperback", "UnknownFmt", "Unowned", "Vinyl"}},
-		{"all", ListFilter{Format: "all"}, []string{"Audio", "BobAudio", "Ebook", "Hardcover", "Mixed", "Paperback", "UnknownFmt", "Unowned", "Vinyl"}},
-		{"ALL trimmed", ListFilter{Format: " ALL "}, []string{"Audio", "BobAudio", "Ebook", "Hardcover", "Mixed", "Paperback", "UnknownFmt", "Unowned", "Vinyl"}},
+		{"omitted", ListFilter{}, []string{"Audio", "Ebook", "Hardcover", "Mixed", "Paperback", "UnknownFmt", "Unowned", "Vinyl"}},
+		{"all", ListFilter{Format: "all"}, []string{"Audio", "Ebook", "Hardcover", "Mixed", "Paperback", "UnknownFmt", "Unowned", "Vinyl"}},
+		{"ALL trimmed", ListFilter{Format: " ALL "}, []string{"Audio", "Ebook", "Hardcover", "Mixed", "Paperback", "UnknownFmt", "Unowned", "Vinyl"}},
 		{"physical", ListFilter{Format: "physical"}, []string{"Hardcover", "Mixed", "Paperback"}},
-		{"audiobook", ListFilter{Format: "audiobook"}, []string{"Audio", "BobAudio", "Mixed"}},
+		{"audiobook", ListFilter{Format: "audiobook"}, []string{"Audio", "Mixed"}},
 		{"physical+status+genre+tag", ListFilter{Format: "physical", Filter: "tbr", Genre: "Sci-Fi", Tag: "shelf"}, []string{"Hardcover", "Mixed"}},
 		{"audiobook+search+genre+tag", ListFilter{Format: "audiobook", Query: "Writer", Genre: "Sci-Fi", Tag: "shelf"}, []string{"Audio", "Mixed"}},
 	} {

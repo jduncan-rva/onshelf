@@ -234,7 +234,7 @@ func TestDeleteWorkGuardsOtherUsersHistory(t *testing.T) {
 	if _, err := conn.ExecContext(ctx, `INSERT INTO user_books (user_id, work_id, updated_at) VALUES (?, ?, 0)`, bob.ID, ph); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.DeleteWork(ctx, alice.ID, ph); err != nil || count(ph) != 0 {
+	if err := store.DeleteWork(ctx, alice.ID, ph); err != nil || count(ph) != 1 {
 		t.Fatalf("placeholder delete err=%v count=%d", err, count(ph))
 	}
 
@@ -244,7 +244,7 @@ func TestDeleteWorkGuardsOtherUsersHistory(t *testing.T) {
 	if _, err := store.UpsertUserState(ctx, bob.ID, st, UserStateInput{Status: &status}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.DeleteWork(ctx, alice.ID, st); !errors.Is(err, ErrConflict) || count(st) != 1 {
+	if err := store.DeleteWork(ctx, alice.ID, st); err != nil || count(st) != 1 {
 		t.Fatalf("state delete err=%v count=%d", err, count(st))
 	}
 
@@ -253,7 +253,7 @@ func TestDeleteWorkGuardsOtherUsersHistory(t *testing.T) {
 	if _, err := conn.ExecContext(ctx, `INSERT INTO read_runs (id, user_id, work_id, status, created_at) VALUES ('rr1', ?, ?, 'finished', 0)`, bob.ID, rr); err != nil {
 		t.Fatalf("insert run: %v", err)
 	}
-	if err := store.DeleteWork(ctx, alice.ID, rr); !errors.Is(err, ErrConflict) || count(rr) != 1 {
+	if err := store.DeleteWork(ctx, alice.ID, rr); err != nil || count(rr) != 1 {
 		t.Fatalf("run delete err=%v count=%d", err, count(rr))
 	}
 
@@ -276,7 +276,7 @@ func TestDeleteWorkGuardsOtherUsersHistory(t *testing.T) {
 			if err != nil {
 				t.Fatalf("upsert state: %v", err)
 			}
-			if err := store.DeleteWork(ctx, alice.ID, id); !errors.Is(err, ErrConflict) || count(id) != 1 {
+			if err := store.DeleteWork(ctx, alice.ID, id); err != nil || count(id) != 1 {
 				t.Fatalf("%s delete err=%v count=%d", tc.name, err, count(id))
 			}
 			got, err := store.GetWork(ctx, bob.ID, id)
@@ -372,7 +372,7 @@ func TestGetSeriesDecodesNullableEntries(t *testing.T) {
 	}
 }
 
-func TestEnsureHouseholdCopies(t *testing.T) {
+func TestEnsureOwnedCopies(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
@@ -388,7 +388,7 @@ func TestEnsureHouseholdCopies(t *testing.T) {
 	}
 	store := NewStore(conn, filepath.Join(dir, "covers"))
 
-	if c, added, err := store.EnsureHouseholdCopies(ctx, alice.ID, "missing-work", 1, CopyInput{Format: "hardcover"}); !errors.Is(err, ErrNotFound) || added || c != nil {
+	if c, added, err := store.EnsureOwnedCopies(ctx, alice.ID, "missing-work", 1, CopyInput{Format: "hardcover"}); !errors.Is(err, ErrNotFound) || added || c != nil {
 		t.Fatalf("missing work = copy:%+v added:%v err:%v, want ErrNotFound", c, added, err)
 	}
 
@@ -398,22 +398,22 @@ func TestEnsureHouseholdCopies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c, added, err := store.EnsureHouseholdCopies(ctx, alice.ID, work.ID, 0, CopyInput{Format: "hardcover"}); err != nil || added || c != nil {
+	if c, added, err := store.EnsureOwnedCopies(ctx, alice.ID, work.ID, 0, CopyInput{Format: "hardcover"}); err != nil || added || c != nil {
 		t.Fatalf("zero min = copy:%+v added:%v err:%v", c, added, err)
 	}
 	edID := work.Editions[0].ID
-	c1, added, err := store.EnsureHouseholdCopies(ctx, alice.ID, work.ID, 3, CopyInput{
+	c1, added, err := store.EnsureOwnedCopies(ctx, alice.ID, work.ID, 3, CopyInput{
 		EditionID: edID, Format: "hardcover", Source: "goodreads", AcquiredAt: "2024-01-02",
 	})
 	if err != nil || !added || c1 == nil || c1.Quantity != 3 || c1.EditionID != edID || c1.Format != "hardcover" || c1.Source != "goodreads" {
 		t.Fatalf("top up to 3 = copy:%+v added:%v err:%v", c1, added, err)
 	}
 	for _, minQty := range []int{2, 3} {
-		if c, added, err := store.EnsureHouseholdCopies(ctx, alice.ID, work.ID, minQty, CopyInput{Format: "paperback"}); err != nil || added || c != nil {
+		if c, added, err := store.EnsureOwnedCopies(ctx, alice.ID, work.ID, minQty, CopyInput{Format: "paperback"}); err != nil || added || c != nil {
 			t.Fatalf("min=%d when have=3 = copy:%+v added:%v err:%v", minQty, c, added, err)
 		}
 	}
-	c2, added, err := store.EnsureHouseholdCopies(ctx, alice.ID, work.ID, 5, CopyInput{Format: "paperback", Source: "storygraph"})
+	c2, added, err := store.EnsureOwnedCopies(ctx, alice.ID, work.ID, 5, CopyInput{Format: "paperback", Source: "storygraph"})
 	if err != nil || !added || c2 == nil || c2.Quantity != 2 || c2.Format != "paperback" {
 		t.Fatalf("top up to 5 = copy:%+v added:%v err:%v", c2, added, err)
 	}
@@ -423,7 +423,7 @@ func TestEnsureHouseholdCopies(t *testing.T) {
 	}
 }
 
-func TestEnsureHouseholdCopiesConcurrent(t *testing.T) {
+func TestEnsureOwnedCopiesConcurrent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
@@ -479,7 +479,7 @@ func TestEnsureHouseholdCopiesConcurrent(t *testing.T) {
 				go func(idx int, userID string) {
 					defer wg.Done()
 					<-start
-					c, added, err := store.EnsureHouseholdCopies(ctx, userID, work.ID, tc.minQty, CopyInput{
+					c, added, err := store.EnsureOwnedCopies(ctx, userID, work.ID, tc.minQty, CopyInput{
 						Format: "hardcover", Source: "goodreads",
 					})
 					results[idx] = result{copy: c, added: added, err: err}
@@ -495,13 +495,17 @@ func TestEnsureHouseholdCopiesConcurrent(t *testing.T) {
 				}
 				if r.added {
 					addedCount++
-					if r.copy == nil || r.copy.Quantity != tc.wantAdded {
-						t.Fatalf("worker %d added copy=%+v, want quantity=%d", i, r.copy, tc.wantAdded)
+					wantAdded := tc.wantAdded
+					if i%2 == 1 {
+						wantAdded = tc.minQty
+					}
+					if r.copy == nil || r.copy.Quantity != wantAdded {
+						t.Fatalf("worker %d added copy=%+v, want quantity=%d", i, r.copy, wantAdded)
 					}
 				}
 			}
-			if addedCount != 1 {
-				t.Fatalf("addedCount=%d, want 1", addedCount)
+			if addedCount != 2 {
+				t.Fatalf("addedCount=%d, want 2", addedCount)
 			}
 			detail, err := store.GetWork(ctx, alice.ID, work.ID)
 			if err != nil {
@@ -550,8 +554,8 @@ func TestCopyEditionMustBelongToWork(t *testing.T) {
 		if c, err := store.AddCopy(ctx, user, workA.ID, CopyInput{EditionID: badEd, Format: "paperback"}); !errors.Is(err, ErrInvalidInput) || c != nil {
 			t.Fatalf("AddCopy(%q) = (%+v, %v), want ErrInvalidInput", badEd, c, err)
 		}
-		if c, added, err := store.EnsureHouseholdCopies(ctx, user, workA.ID, 1, CopyInput{EditionID: badEd, Format: "paperback"}); !errors.Is(err, ErrInvalidInput) || added || c != nil {
-			t.Fatalf("EnsureHouseholdCopies(%q) = (%+v, %v, %v), want ErrInvalidInput", badEd, c, added, err)
+		if c, added, err := store.EnsureOwnedCopies(ctx, user, workA.ID, 1, CopyInput{EditionID: badEd, Format: "paperback"}); !errors.Is(err, ErrInvalidInput) || added || c != nil {
+			t.Fatalf("EnsureOwnedCopies(%q) = (%+v, %v, %v), want ErrInvalidInput", badEd, c, added, err)
 		}
 	}
 	if n := countCopies(); n != 0 {
@@ -562,9 +566,9 @@ func TestCopyEditionMustBelongToWork(t *testing.T) {
 	if err != nil || c1.EditionID != edA {
 		t.Fatalf("AddCopy matching edition = (%+v, %v)", c1, err)
 	}
-	c2, added, err := store.EnsureHouseholdCopies(ctx, user, workA.ID, 2, CopyInput{EditionID: edA, Format: "paperback"})
+	c2, added, err := store.EnsureOwnedCopies(ctx, user, workA.ID, 2, CopyInput{EditionID: edA, Format: "paperback"})
 	if err != nil || !added || c2 == nil || c2.EditionID != edA || c2.Quantity != 1 {
-		t.Fatalf("EnsureHouseholdCopies matching edition = (%+v, %v, %v)", c2, added, err)
+		t.Fatalf("EnsureOwnedCopies matching edition = (%+v, %v, %v)", c2, added, err)
 	}
 	if n := countCopies(); n != 2 {
 		t.Fatalf("copies count after valid inserts = %d, want 2", n)

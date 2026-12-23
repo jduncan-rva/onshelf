@@ -130,7 +130,7 @@ components:
         owned_formats:
           type: array
           items: { type: string }
-          description: Sorted distinct canonical stored formats across household copies; empty array when unowned.
+          description: Sorted distinct canonical stored formats across caller-owned copies; empty array when unowned.
         audiobookshelf_url:
           type: string
           format: uri
@@ -286,7 +286,7 @@ components:
         owned_formats:
           type: array
           items: { type: string }
-          description: Sorted distinct canonical stored formats across household copies; empty array when unowned.
+          description: Sorted distinct canonical stored formats across caller-owned copies; empty array when unowned.
         audiobookshelf_url:
           type: string
           format: uri
@@ -499,7 +499,7 @@ components:
     Copy:
       type: object
       required: [id, work_id, format, quantity, lent_to, notes, acquired_at, source, created_at, updated_at]
-      description: Household inventory copy. Managed Audiobookshelf copies are read-only.
+      description: Caller-owned inventory copy. Managed Audiobookshelf copies are read-only.
       properties:
         id: { type: string }
         work_id: { type: string }
@@ -522,7 +522,7 @@ components:
       type: object
       additionalProperties: false
       description: >-
-        Request body for creating or updating a manual household copy. Unknown
+        Request body for creating or updating a manual caller-owned copy. Unknown
         fields (including server-managed `audiobookshelf_url`) are rejected with
         400. On create, blank or unknown `format` defaults to `paperback` and
         non-positive `quantity` defaults to 1. On update, `edition_id` and
@@ -607,32 +607,33 @@ components:
         headline: { type: string }
         work:
           $ref: "#/components/schemas/WorkDetail"
-          description: Visible matching work; omitted for unmatched or hidden catalog works.
+          description: Caller-projected matching work, including family-owned matches; omitted for unmatched or private catalog works.
         household_activity: { $ref: "#/components/schemas/HouseholdActivity" }
         series_context: { $ref: "#/components/schemas/SeriesContext" }
     HouseholdActivity:
       type: array
-      description: Other household members, only for a household-owned work.
+      description: Other actual owners of the matched work, with no private reading details.
       items:
         type: object
-        required: [user_id, display_name, status]
+        required: [user_id, display_name, status, owned_formats]
         properties:
           user_id: { type: string }
           display_name: { type: string }
           status: { type: string, enum: [read, unread] }
+          owned_formats: { type: array, items: { type: string }, description: Sorted distinct formats owned by this member. }
     SeriesContext:
       type: object
       description: >-
         Present only when the checked book has a known series (from its
         matched work, or an unmatched candidate's exact series name) and the
-        household owns at least one other volume. Never changes the headline.
+        caller owns at least one other volume. Never changes the headline.
       required: [series_id, name, owned_volumes, fills_gap]
       properties:
         series_id: { type: string }
         name: { type: string }
         position: { type: number, description: Checked book's position; omitted when unknown. }
         position_label: { type: string }
-        owned_volumes: { type: integer, minimum: 1, description: Distinct household-owned works in the series other than the checked book. }
+        owned_volumes: { type: integer, minimum: 1, description: Distinct caller-owned works in the series other than the checked book. }
         fills_gap:
           type: boolean
           description: >-
@@ -930,7 +931,7 @@ paths:
       summary: Synchronize the browser's read-only bookstore cache
       description: >-
         Cookie-session bootstrap, not a Bearer API key or MCP operation.
-        Returns every work visible to the current user (household copies,
+        Returns every work visible to the current user (caller-owned copies,
         their user-book rows or read runs), all known edition ISBNs, and
         their work-level verdict. No upstream lookup, other members' state,
         or detailed personal data. A cached result may be stale; absence
@@ -971,14 +972,12 @@ paths:
     get:
       summary: Bookstore verdict by ISBN or title/author
       description: >-
-        Matches only household-owned or personally tracked works. Hidden catalog
-        matches are treated as misses. ISBNs match local editions first and only
+        Matches caller-owned or personally tracked works and works owned by other household members. Private catalog matches are misses. ISBNs match local editions first and only
         then ask upstream for a Work-level cross-match. Text queries use the same
         relevance ranking and typo fallback as `GET /works`; only when nothing
         local matches and metadata lookup is enabled does the server run one
         bounded upstream catalog search and return ordered `candidates`, each
-        with its own verdict. For an owned match only, the response may include
-        household_activity summaries of other members. Read-only.
+        with its own verdict. The primary verdict and work detail are caller-scoped. The response may include household_activity summaries of other actual owners. Read-only.
       parameters:
         - name: q
           in: query
@@ -1071,9 +1070,9 @@ paths:
     get:
       summary: List and filter visible works in the library
       description: >-
-        All results and totals are scoped to household-owned works and works
+        All results and totals are scoped to caller-owned works and works
         with a personal user_books row (including status none) or read run or Up Next entry for
-        the caller, including ISBN and text searches. Unowned works tracked only
+        the caller, including ISBN and text searches. Works owned or tracked only
         by other household members remain invisible. Tag filters match only
         the caller's private tags, ignoring case and surrounding spaces. Genre
         filters match shared catalog genres on the work, ignoring case and
@@ -1102,10 +1101,10 @@ paths:
         conservative typo fallback matches each term within one edit (4-7
         letters) or two edits (8+) of a title or author word; it never consults
         tags. Explicit sorts always win. The added sort uses the caller’s date_added newest first; blank or missing dates come last, with sort title and work ID breaking ties.
-        The format filter narrows by household copy format (physical matches
+        The format filter narrows by caller-owned copy format (physical matches
         hardcover or paperback; audiobook matches any audiobook copy;
         mixed-format works match both; ebook-only and unknown formats appear
-        only under all) and intersects household-copy ownership (so
+        only under all) and intersects caller copy ownership (so
         `ownership=not_owned` with `format=physical|audiobook` returns empty),
         composing with visibility, search, reading state, genre, tag, and pagination.
         Impression filters match the caller’s current canonical impression only;
@@ -1113,10 +1112,10 @@ paths:
         or omitted values disable the filter; invalid nonempty values return 400.
       parameters:
         - { name: q, in: query, schema: { type: string } }
-        - { name: ownership, in: query, schema: { type: string, enum: [all, owned, not_owned], default: all }, description: Household ownership filter (omitted or empty means all; invalid nonempty values return 400) }
+        - { name: ownership, in: query, schema: { type: string, enum: [all, owned, not_owned], default: all }, description: Caller ownership filter (omitted or empty means all; invalid nonempty values return 400) }
         - { name: reading_state, in: query, schema: { type: string, enum: [all, unread, tbr, up_next, reading, read, dnf], default: all }, description: Caller reading-state filter where unread means none/missing or tbr and up_next means queue membership (omitted or empty means all; invalid nonempty values return 400) }
         - { name: filter, in: query, schema: { type: string, enum: [all, owned, owned_unread, unowned_tbr, tbr, reading, read, dnf, up_next] }, description: Legacy filter alias normalized to ownership/reading_state; non-default values cannot be combined with non-default ownership or reading_state (returns 400) }
-        - { name: format, in: query, schema: { type: string, enum: [all, physical, audiobook], default: all }, description: Household copy format filter intersecting ownership (omitted or empty means all; unsupported nonempty values return 400) }
+        - { name: format, in: query, schema: { type: string, enum: [all, physical, audiobook], default: all }, description: Caller copy format filter intersecting ownership (omitted or empty means all; unsupported nonempty values return 400) }
         - { name: author_id, in: query, schema: { type: string } }
         - { name: series_id, in: query, schema: { type: string } }
         - { name: tag, in: query, schema: { type: string } }
@@ -1211,10 +1210,10 @@ paths:
         "404": { description: Work missing or not visible to caller; nothing changed }
         "409": { description: Supplied ISBN is already assigned to another edition; nothing changed }
     delete:
-      summary: Delete a work and its cached cover
+      summary: Remove the work from the caller’s library; shared catalog and cover remain until unreferenced
       responses:
         "204": { description: Deleted }
-        "409": { description: Another household member has reading state, read runs, or an Up Next entry on this work; nothing deleted }
+        "404": { description: Work missing or not visible to caller }
   /works/{id}/enrich:
     post:
       summary: Queue a work for upstream metadata and cover enrichment
@@ -1334,7 +1333,7 @@ paths:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
   /works/{id}/copies:
     post:
-      summary: Add a household copy
+      summary: Add a caller-owned copy
       requestBody:
         required: true
         content:
@@ -1358,7 +1357,7 @@ paths:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
   /copies/{id}:
     patch:
-      summary: Update a manual household copy
+      summary: Update a manual caller-owned copy
       requestBody:
         required: true
         content:
@@ -1382,7 +1381,7 @@ paths:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
         "409": { description: Managed Audiobookshelf copy cannot be edited manually }
     delete:
-      summary: Delete a manual household copy
+      summary: Delete a manual caller-owned copy
       responses:
         "204": { description: Deleted }
         "404":
@@ -1663,16 +1662,16 @@ paths:
                       listening_seconds_total: { type: integer, description: All-time completed audiobook seconds including undated and year-only runs. }
                       owned_works:
                         type: integer
-                        description: Present-day household snapshot, independent of year; always present (including 0). Counts distinct works with at least one household copy, matching GET /works?ownership=owned.
+                        description: Present-day caller snapshot, independent of year; always present (including 0). Counts distinct works with at least one caller-owned copy, matching GET /works?ownership=owned.
                       tbr_count:
                         type: integer
                         description: Present-day caller-scoped snapshot, independent of year; always present (including 0). Counts distinct works whose caller status is tbr (owned or unowned), matching GET /works?reading_state=tbr.
                       owned_unread:
                         type: integer
-                        description: Present-day caller-scoped snapshot, independent of year; always present (including 0). Counts distinct works with at least one household copy (irrespective of owner, format, row count, or quantity) whose caller status is none or tbr (no user_books row counts as none), matching GET /works?ownership=owned&reading_state=unread. Owned tbr works count here, not in unowned_tbr; other household members' statuses do not determine the caller's count.
+                        description: Present-day caller-scoped snapshot, independent of year; always present (including 0). Counts distinct works with at least one caller-owned copy (irrespective of format, row count, or quantity) whose caller status is none or tbr (no user_books row counts as none), matching GET /works?ownership=owned&reading_state=unread. Owned tbr works count here, not in unowned_tbr; other household members' statuses do not determine the caller's count.
                       unowned_tbr:
                         type: integer
-                        description: Present-day caller-scoped snapshot for Wishlist, independent of year; always present (including 0). Counts distinct works whose caller status is tbr and that have no household copy (irrespective of owner or format), matching GET /works?ownership=not_owned&reading_state=tbr. Disjoint from owned_unread.
+                        description: Present-day caller-scoped snapshot for Wishlist, independent of year; always present (including 0). Counts distinct works whose caller status is tbr and that have no caller-owned copy (irrespective of format), matching GET /works?ownership=not_owned&reading_state=tbr. Disjoint from owned_unread.
                   books_by_year:
                     type: array
                     items:
@@ -1818,13 +1817,13 @@ paths:
         "413": { description: Request exceeds 25 MiB }
   /import/isbns:
     post:
-      summary: Admin-only idempotent bulk ISBN import
-      description: Accepts a raw text/plain ISBN list or multipart file upload (25 MiB max total request body, including multipart framing and epilogue). Strips UTF-8 BOM, splits on newlines/whitespace/commas/semicolons, unwraps quotes and Excel ="..." wrappers, normalizes and deduplicates valid ISBN-10/13 values, and ensures one household copy per matched or created work without touching personal reading state. Newly created works receive a placeholder title replaced asynchronously by background enrichment.
+      summary: Idempotent bulk ISBN import for the caller
+      description: Accepts a raw text/plain ISBN list or multipart file upload (25 MiB max total request body, including multipart framing and epilogue). Strips UTF-8 BOM, splits on newlines/whitespace/commas/semicolons, unwraps quotes and Excel ="..." wrappers, normalizes and deduplicates valid ISBN-10/13 values, and ensures one caller-owned copy per matched or created work without touching personal reading state. Newly created works receive a placeholder title replaced asynchronously by background enrichment.
       parameters:
         - name: format
           in: query
           required: false
-          description: Copy format for newly added household copies (defaults to paperback when omitted)
+          description: Copy format for newly added caller-owned copies (defaults to paperback when omitted)
           schema:
             type: string
             enum: [paperback, hardcover]
@@ -1848,7 +1847,6 @@ paths:
               schema: { $ref: "#/components/schemas/ISBNImportSummary" }
         "400": { description: Invalid format or malformed upload }
         "401": { description: Authentication required }
-        "403": { description: Admin access required }
         "413": { description: Request exceeds 25 MiB }
   /export/storygraph:
     get:
@@ -1967,7 +1965,7 @@ paths:
       description: >-
         Updates caller listening progress and reconciles household audio-bearing book
         inventory against the caller’s complete paginated visible-library snapshot.
-        Household copies reflect the union of linked-account observations.
+        Each reader owns only copies observed by their linked account.
         Failed enumeration retains prior inventory observations; manual copies,
         catalog works and personal reading history are not pruned.
       responses:

@@ -103,9 +103,9 @@ func (s *Store) AddCopy(ctx context.Context, userID, workID string, in CopyInput
 	return c, nil
 }
 
-// EnsureHouseholdCopies atomically tops household copies for workID up to at
+// EnsureOwnedCopies atomically tops caller-owned copies for workID up to at
 // least minQuantity without modifying existing copies.
-func (s *Store) EnsureHouseholdCopies(ctx context.Context, userID, workID string, minQuantity int, in CopyInput) (*Copy, bool, error) {
+func (s *Store) EnsureOwnedCopies(ctx context.Context, userID, workID string, minQuantity int, in CopyInput) (*Copy, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, false, err
@@ -119,7 +119,7 @@ func (s *Store) EnsureHouseholdCopies(ctx context.Context, userID, workID string
 		return nil, false, ErrNotFound
 	}
 	var have int
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(quantity), 0) FROM copies WHERE work_id = ?`, workID).Scan(&have); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(quantity), 0) FROM copies c WHERE work_id = ? AND `+ownedCopy, workID, userID).Scan(&have); err != nil {
 		return nil, false, err
 	}
 	if have >= minQuantity {
@@ -143,9 +143,9 @@ func (e conflictError) Unwrap() error { return ErrConflict }
 
 const errManagedCopyConflict = conflictError("audiobookshelf-managed copies cannot be modified or deleted manually")
 
-func ensureManualCopyTx(ctx context.Context, tx *sql.Tx, copyID string) error {
+func ensureManualCopyTx(ctx context.Context, tx *sql.Tx, userID, copyID string) error {
 	var absURL string
-	err := tx.QueryRowContext(ctx, `SELECT audiobookshelf_url FROM copies WHERE id = ?`, copyID).Scan(&absURL)
+	err := tx.QueryRowContext(ctx, `SELECT audiobookshelf_url FROM copies c WHERE id = ? AND `+ownedCopy, copyID, userID).Scan(&absURL)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -158,7 +158,7 @@ func ensureManualCopyTx(ctx context.Context, tx *sql.Tx, copyID string) error {
 	return nil
 }
 
-func (s *Store) UpdateCopy(ctx context.Context, copyID string, in CopyInput) (*Copy, error) {
+func (s *Store) UpdateCopy(ctx context.Context, userID, copyID string, in CopyInput) (*Copy, error) {
 	var format string
 	if in.Format != "" {
 		format = NormalizeFormat(in.Format)
@@ -169,7 +169,7 @@ func (s *Store) UpdateCopy(ctx context.Context, copyID string, in CopyInput) (*C
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := ensureManualCopyTx(ctx, tx, copyID); err != nil {
+	if err := ensureManualCopyTx(ctx, tx, userID, copyID); err != nil {
 		return nil, err
 	}
 	var c Copy
@@ -204,13 +204,13 @@ func (s *Store) UpdateCopy(ctx context.Context, copyID string, in CopyInput) (*C
 	return &c, nil
 }
 
-func (s *Store) DeleteCopy(ctx context.Context, copyID string) error {
+func (s *Store) DeleteCopy(ctx context.Context, userID, copyID string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := ensureManualCopyTx(ctx, tx, copyID); err != nil {
+	if err := ensureManualCopyTx(ctx, tx, userID, copyID); err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM copies WHERE id = ? AND audiobookshelf_url = ''`, copyID)

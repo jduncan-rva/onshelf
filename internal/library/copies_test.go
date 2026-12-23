@@ -75,7 +75,7 @@ func TestUpdateCopyPreservesOmittedFieldsAndNormalizes(t *testing.T) {
 
 	t1 := time.Date(2026, 6, 16, 9, 30, 0, 0, time.UTC)
 	setNow(t1)
-	got, err := store.UpdateCopy(ctx, initial.ID, CopyInput{
+	got, err := store.UpdateCopy(ctx, userID, initial.ID, CopyInput{
 		LentTo:     "  Bob  ",
 		Notes:      "  signed  ",
 		AcquiredAt: " 2026-02-03 ",
@@ -99,7 +99,7 @@ func TestUpdateCopyPreservesOmittedFieldsAndNormalizes(t *testing.T) {
 	// Non-positive quantity keeps current DB value; explicit format normalizes; omitted text fields clear.
 	t2 := t1.Add(time.Minute)
 	setNow(t2)
-	got2, err := store.UpdateCopy(ctx, initial.ID, CopyInput{
+	got2, err := store.UpdateCopy(ctx, userID, initial.ID, CopyInput{
 		Format:   "Kindle",
 		Quantity: -2,
 	})
@@ -134,18 +134,18 @@ func TestUpdateCopyPreservesOmittedFieldsAndNormalizes(t *testing.T) {
 func TestUpdateAndDeleteCopyNotFound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store, _, initial, _ := copiesFixture(t)
+	store, userID, initial, _ := copiesFixture(t)
 
-	if _, err := store.UpdateCopy(ctx, "missing-copy-id", CopyInput{Notes: "ghost"}); !errors.Is(err, ErrNotFound) {
+	if _, err := store.UpdateCopy(ctx, userID, "missing-copy-id", CopyInput{Notes: "ghost"}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("update missing copy: got err=%v, want ErrNotFound", err)
 	}
-	if err := store.DeleteCopy(ctx, initial.ID); err != nil {
+	if err := store.DeleteCopy(ctx, userID, initial.ID); err != nil {
 		t.Fatalf("delete copy: %v", err)
 	}
-	if err := store.DeleteCopy(ctx, initial.ID); !errors.Is(err, ErrNotFound) {
+	if err := store.DeleteCopy(ctx, userID, initial.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("delete already-deleted copy: got err=%v, want ErrNotFound", err)
 	}
-	if _, err := store.UpdateCopy(ctx, initial.ID, CopyInput{Format: "hardcover", Quantity: 2}); !errors.Is(err, ErrNotFound) {
+	if _, err := store.UpdateCopy(ctx, userID, initial.ID, CopyInput{Format: "hardcover", Quantity: 2}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("update deleted copy: got err=%v, want ErrNotFound", err)
 	}
 }
@@ -168,7 +168,7 @@ func TestManagedVsManualCopyMutations(t *testing.T) {
 	if manualABS.AudiobookshelfURL != "" {
 		t.Fatalf("manual copy unexpectedly has audiobookshelf_url=%q", manualABS.AudiobookshelfURL)
 	}
-	updatedManual, err := store.UpdateCopy(ctx, manualABS.ID, CopyInput{
+	updatedManual, err := store.UpdateCopy(ctx, userID, manualABS.ID, CopyInput{
 		Format:   "audiobook",
 		Quantity: 2,
 		Notes:    "edited manual audio",
@@ -179,7 +179,7 @@ func TestManagedVsManualCopyMutations(t *testing.T) {
 	if updatedManual.Quantity != 2 || updatedManual.Notes != "edited manual audio" || updatedManual.Source != "audiobookshelf" {
 		t.Fatalf("unexpected updated manual copy: %+v", updatedManual)
 	}
-	if err := store.DeleteCopy(ctx, manualABS.ID); err != nil {
+	if err := store.DeleteCopy(ctx, userID, manualABS.ID); err != nil {
 		t.Fatalf("delete manual audiobookshelf-sourced copy: %v", err)
 	}
 
@@ -230,10 +230,10 @@ func TestManagedVsManualCopyMutations(t *testing.T) {
 	}
 
 	// Managed copies reject manual edit and delete with ErrConflict and remain untouched.
-	if _, err := store.UpdateCopy(ctx, managed.ID, CopyInput{Notes: "blocked", Quantity: 3}); !errors.Is(err, ErrConflict) {
+	if _, err := store.UpdateCopy(ctx, userID, managed.ID, CopyInput{Notes: "blocked", Quantity: 3}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("update managed copy err = %v, want ErrConflict", err)
 	}
-	if err := store.DeleteCopy(ctx, managed.ID); !errors.Is(err, ErrConflict) {
+	if err := store.DeleteCopy(ctx, userID, managed.ID); !errors.Is(err, ErrConflict) {
 		t.Fatalf("delete managed copy err = %v, want ErrConflict", err)
 	}
 	after, err := store.GetWork(ctx, userID, manualCopy.WorkID)
@@ -278,7 +278,7 @@ func TestDirectCreateAddEditDigitalCopyFormats(t *testing.T) {
 		if err != nil || added.Format != tc.want {
 			t.Fatalf("AddCopy(%q) = (%+v, %v), want %q", tc.input, added, err, tc.want)
 		}
-		updated, err := store.UpdateCopy(ctx, added.ID, CopyInput{Format: tc.input, Quantity: 2})
+		updated, err := store.UpdateCopy(ctx, userID, added.ID, CopyInput{Format: tc.input, Quantity: 2})
 		if err != nil || updated.Format != tc.want || updated.Quantity != 2 {
 			t.Fatalf("UpdateCopy(%q) = (%+v, %v), want (%q, 2)", tc.input, updated, err, tc.want)
 		}

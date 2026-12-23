@@ -375,7 +375,7 @@ func TestMCPHouseholdPrivacy(t *testing.T) {
 	var chk library.CheckResult
 	_ = json.Unmarshal(tr.StructuredContent, &chk)
 	w := chk.Work
-	if chk.Verdict != "owned_reading" || w.UserBook.Reflection != "sam review\n\nsam secret" || len(w.ReadRuns) != 1 || w.ReadRuns[0].ID != run.ID {
+	if chk.Verdict != "not_owned_tbr" || w.Owned || len(w.Copies) != 0 || w.UserBook.Reflection != "sam review\n\nsam secret" || len(w.ReadRuns) != 1 || w.ReadRuns[0].ID != run.ID {
 		t.Fatalf("member check = %+v", chk)
 	}
 	if len(chk.HouseholdActivity) != 1 || chk.HouseholdActivity[0].DisplayName != "Jamie" || chk.HouseholdActivity[0].Status != "read" {
@@ -391,7 +391,7 @@ func TestMCPHouseholdPrivacy(t *testing.T) {
 	}
 	var detail library.WorkDetail
 	_ = json.Unmarshal(tr.StructuredContent, &detail)
-	if len(detail.Copies) != 1 || detail.Copies[0].Format != "paperback" || detail.Copies[0].Quantity != 1 || detail.UserBook.Reflection != "sam review\n\nsam secret" {
+	if len(detail.Copies) != 0 || detail.UserBook.Reflection != "sam review\n\nsam secret" {
 		t.Fatalf("member get_work copies=%+v user_book=%+v", detail.Copies, detail.UserBook)
 	}
 
@@ -399,7 +399,7 @@ func TestMCPHouseholdPrivacy(t *testing.T) {
 	noAdminData("search_library", tr)
 	var s searchOut
 	_ = json.Unmarshal(tr.StructuredContent, &s)
-	if s.Total != 1 || s.Works[0].UserStatus != "reading" || s.Works[0].UserRating != nil || !s.Works[0].Owned {
+	if s.Total != 1 || s.Works[0].UserStatus != "reading" || s.Works[0].UserRating != nil || s.Works[0].Owned {
 		t.Fatalf("member search = %+v", s)
 	}
 
@@ -635,7 +635,7 @@ func TestMCPVisibleLibrary(t *testing.T) {
 	}
 	var out searchOut
 	f.ok(f.memberKey, "search_library", map[string]any{}, &out)
-	if out.Total != 1 || len(out.Works) != 1 || out.Works[0].ID != f.workA {
+	if out.Total != 0 || len(out.Works) != 0 {
 		t.Fatalf("member list: %+v", out)
 	}
 	var chk library.CheckResult
@@ -650,13 +650,16 @@ func TestAPIDeleteWorkGuard(t *testing.T) {
 	f := newMCPFixture(t)
 	f.tagWork(f.memberKey, f.workB, "samsecret")
 	res, body := f.restAs(f.adminKey, "DELETE", "/api/v1/works/"+f.workB, nil)
-	if res.StatusCode != http.StatusConflict || !strings.Contains(string(body), "household member") {
+	if res.StatusCode != http.StatusNoContent {
 		t.Fatalf("delete = %d: %s", res.StatusCode, body)
 	}
-	f.tagWork(f.memberKey, f.workB)
-	if res, body := f.restAs(f.adminKey, "DELETE", "/api/v1/works/"+f.workB, nil); res.StatusCode != http.StatusNoContent {
-		t.Fatalf("delete after clear = %d: %s", res.StatusCode, body)
+	if w := f.restWork(f.memberKey, f.workB); !slices.Equal(w.Tags, []string{"samsecret"}) {
+		t.Fatalf("member tags lost: %+v", w)
 	}
+	if res, body := f.restAs(f.memberKey, "DELETE", "/api/v1/works/"+f.workB, nil); res.StatusCode != http.StatusNoContent {
+		t.Fatalf("last owner delete %d %s", res.StatusCode, body)
+	}
+	f.fails(f.memberKey, "get_work", map[string]any{"work_id": f.workB}, "not found")
 }
 
 func TestMCPUpNext(t *testing.T) {
@@ -699,7 +702,7 @@ func TestMCPGenreFilter(t *testing.T) {
 		t.Fatalf("admin genre search = %+v", out)
 	}
 	f.ok(f.memberKey, "search_library", map[string]any{"genre": "sci-fi"}, &out)
-	if out.Total != 1 || len(out.Works) != 1 || out.Works[0].ID != f.workA {
+	if out.Total != 0 || len(out.Works) != 0 {
 		t.Fatalf("member genre search = %+v", out)
 	}
 	f.ok(f.memberKey, "search_library", map[string]any{"genre": "historical"}, &out)
@@ -814,7 +817,10 @@ func TestMCPComposableFilters(t *testing.T) {
 		})
 	}
 
-	if page, total := idsOf(f.memberKey, map[string]any{"ownership": "owned", "reading_state": "unread", "sort": "title", "limit": 1, "offset": 1}); total != 3 || len(page) != 1 {
+	for _, id := range []string{ownedRead, audioOwned} {
+		f.ok(f.memberKey, "mark_copy_owned", map[string]any{"work_id": id, "format": "ebook"}, &struct{}{})
+	}
+	if page, total := idsOf(f.memberKey, map[string]any{"ownership": "owned", "reading_state": "unread", "sort": "title", "limit": 1, "offset": 1}); total != 2 || len(page) != 1 {
 		t.Fatalf("paginated member owned+unread: page=%v total=%d", page, total)
 	}
 	// Acquiring a copy removes wish from Wishlist while keeping TBR.

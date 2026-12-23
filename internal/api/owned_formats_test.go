@@ -160,7 +160,7 @@ func TestOwnedFormatsRESTAndMCPParity(t *testing.T) {
 	f := newOwnedFormatsFixture(t)
 
 	allAdmin := []string{f.physicalID, f.audioLinkID, f.audioPlainID, f.dualID, f.ebookID, f.unknownID, f.unownedID}
-	allMember := []string{f.physicalID, f.audioLinkID, f.audioPlainID, f.dualID, f.ebookID, f.unknownID}
+	allMember := []string{}
 	slices.Sort(allAdmin)
 	slices.Sort(allMember)
 
@@ -182,9 +182,9 @@ func TestOwnedFormatsRESTAndMCPParity(t *testing.T) {
 		{"admin_all", f.adminKey, url.Values{"format": {"all"}}, map[string]any{"format": "all"}, allAdmin, 7},
 		{"admin_physical", f.adminKey, url.Values{"format": {"physical"}}, map[string]any{"format": "physical"}, physical, 2},
 		{"admin_audiobook", f.adminKey, url.Values{"format": {"audiobook"}}, map[string]any{"format": "audiobook"}, audiobook, 3},
-		{"member_omitted_hides_unowned", f.memberKey, url.Values{}, map[string]any{}, allMember, 6},
-		{"member_physical", f.memberKey, url.Values{"format": {"physical"}}, map[string]any{"format": "physical"}, physical, 2},
-		{"member_audiobook", f.memberKey, url.Values{"format": {"audiobook"}}, map[string]any{"format": "audiobook"}, audiobook, 3},
+		{"member_omitted_hides_unowned", f.memberKey, url.Values{}, map[string]any{}, allMember, 0},
+		{"member_physical", f.memberKey, url.Values{"format": {"physical"}}, map[string]any{"format": "physical"}, allMember, 0},
+		{"member_audiobook", f.memberKey, url.Values{"format": {"audiobook"}}, map[string]any{"format": "audiobook"}, allMember, 0},
 		{"compose_genre_and_audiobook", f.adminKey, url.Values{"genre": {"Sci-Fi"}, "format": {"audiobook"}}, map[string]any{"genre": "Sci-Fi", "format": "audiobook"}, []string{f.audioLinkID}, 1},
 		{"compose_tag_and_physical", f.adminKey, url.Values{"tag": {"weekend"}, "format": {"physical"}}, map[string]any{"tag": "weekend", "format": "physical"}, []string{f.physicalID}, 1},
 		{"compose_search_and_audiobook", f.adminKey, url.Values{"q": {"Dual"}, "format": {"audiobook"}}, map[string]any{"q": "Dual", "format": "audiobook"}, []string{f.dualID}, 1},
@@ -242,7 +242,7 @@ func TestOwnedFormatsRESTAndMCPParity(t *testing.T) {
 		key := f.adminKey
 		if tc.id == f.dualID {
 			key = f.memberKey
-			tc.headline = "Owned (print + audiobook) · Unread"
+			tc.headline, tc.verdict, tc.url, tc.formats = "Not owned · Not on your shelf", "not_in_library", "", []string{}
 		}
 		res, body := f.restAs(key, "GET", "/api/v1/check?q="+tc.isbn, nil)
 		if res.StatusCode != http.StatusOK {
@@ -279,6 +279,13 @@ func TestOwnedFormatsRESTAndMCPParity(t *testing.T) {
 
 		// get_work parity and privacy.
 		wRes, wBody := f.restAs(key, "GET", "/api/v1/works/"+tc.id, nil)
+		if tc.id == f.dualID {
+			if wRes.StatusCode != http.StatusNotFound {
+				t.Fatalf("family-only detail %d %s", wRes.StatusCode, wBody)
+			}
+			f.fails(key, "get_work", map[string]any{"work_id": tc.id}, "not found")
+			continue
+		}
 		if wRes.StatusCode != http.StatusOK {
 			t.Fatalf("REST get_work %s = %d: %s", tc.id, wRes.StatusCode, wBody)
 		}

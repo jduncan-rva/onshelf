@@ -360,21 +360,26 @@ func (s *Store) DeleteWork(ctx context.Context, userID, workID string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := checkOtherWorkRefs(ctx, tx, userID, workID); err != nil {
+	if err := requireVisibleWork(ctx, tx, userID, workID); err != nil {
+		return err
+	}
+	if err := deleteReaderWork(ctx, tx, userID, workID); err != nil {
 		return err
 	}
 	var coverPath string
-	err = tx.QueryRowContext(ctx, `DELETE FROM works WHERE id = ? RETURNING cover_path`, workID).Scan(&coverPath)
+	err = tx.QueryRowContext(ctx, `DELETE FROM works WHERE id = ?
+        AND NOT EXISTS (SELECT 1 FROM copies WHERE work_id = works.id)
+        AND NOT EXISTS (SELECT 1 FROM user_books WHERE work_id = works.id)
+        AND NOT EXISTS (SELECT 1 FROM read_runs WHERE work_id = works.id)
+        AND NOT EXISTS (SELECT 1 FROM user_up_next WHERE work_id = works.id)
+        RETURNING cover_path`, workID).Scan(&coverPath)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
+		return tx.Commit()
 	}
 	if err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM works_fts WHERE work_id = ?`, workID); err != nil {
-		return err
-	}
-	if err := compactQueue(ctx, tx, userID); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

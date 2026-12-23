@@ -30,6 +30,16 @@ func TestWorkSummaryAgreesWithDetail(t *testing.T) {
 	}
 	for _, userID := range []string{alice, bob, ""} {
 		d, err := s.GetWork(ctx, userID, w.ID)
+		if userID != alice {
+			if err != ErrNotFound {
+				t.Fatalf("other reader detail %v", err)
+			}
+			list, total, err := s.ListWorks(ctx, userID, ListFilter{})
+			if err != nil || total != 0 || len(list) != 0 {
+				t.Fatalf("other reader listing %+v %d %v", list, total, err)
+			}
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -263,7 +273,11 @@ func TestWorkSummaryPrimaryISBNPreference(t *testing.T) {
 
 	for _, userID := range []string{alice, bob, ""} {
 		list, total, err := s.ListWorks(ctx, userID, ListFilter{Sort: "title", Limit: 50})
-		if err != nil || total != len(cases) || len(list) != len(cases) {
+		wantTotal := len(cases)
+		if userID != alice {
+			wantTotal = 0
+		}
+		if err != nil || total != wantTotal || len(list) != wantTotal {
 			t.Fatalf("user %q: ListWorks total=%d len=%d err=%v", userID, total, len(list), err)
 		}
 		for _, ws := range list {
@@ -314,7 +328,7 @@ func TestWorkHydrationMatchesDetailAcrossBatches(t *testing.T) {
 				t.Fatalf("user %q: list %+v != detail %+v", userID, w, detail(w.ID))
 			}
 		}
-		var paged []WorkSummary
+		paged := []WorkSummary{}
 		for offset := 0; offset <= total; offset += 60 {
 			page, pageTotal, err := s.ListWorks(ctx, userID, ListFilter{Sort: "title", Limit: 60, Offset: offset})
 			if err != nil || pageTotal != total || page == nil {
@@ -347,6 +361,12 @@ func TestWorkHydrationMatchesDetailAcrossBatches(t *testing.T) {
 		}
 
 		series, err := s.ListSeries(ctx, userID)
+		if userID == "" {
+			if err != nil || len(series) != 0 {
+				t.Fatalf("anonymous series %+v %v", series, err)
+			}
+			continue
+		}
 		if err != nil || len(series) != 2 || series[0].Name != "Omnibus" || series[1].Name != "Saga" {
 			t.Fatalf("user %q series: %+v err=%v", userID, series, err)
 		}

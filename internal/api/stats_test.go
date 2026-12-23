@@ -372,12 +372,12 @@ func TestStatsAPIUnownedTBR(t *testing.T) {
 		token, year                    string
 		wantOwnedUnread, wantUnownedTB int
 	}{
-		{"caller 2026", token, "2026", 2, 1},
-		{"caller 2019", token, "2019", 2, 1},
-		{"other 2026", otherToken, "2026", 2, 2},
-		{"other 2019", otherToken, "2019", 2, 2},
-		{"empty user 2026", emptyToken, "2026", 3, 0},
-		{"empty user 2019", emptyToken, "2019", 3, 0},
+		{"caller 2026", token, "2026", 1, 1},
+		{"caller 2019", token, "2019", 1, 1},
+		{"other 2026", otherToken, "2026", 1, 2},
+		{"other 2019", otherToken, "2019", 1, 2},
+		{"empty user 2026", emptyToken, "2026", 0, 0},
+		{"empty user 2019", emptyToken, "2019", 0, 0},
 	} {
 		summary := getSummary(tc.token, tc.year)
 		for key, want := range map[string]int{

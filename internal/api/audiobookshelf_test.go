@@ -823,13 +823,17 @@ func TestAudiobookshelfAPIManagedInventoryCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = h.doJSON("GET", "/api/v1/works/"+workID, nil, bobKey)
+	if r.Code != http.StatusNotFound {
+		t.Fatalf("other reader detail %d %s", r.Code, r.Body.String())
+	}
+	r = h.doJSON("GET", "/api/v1/works/"+workID, nil, aliceKey)
 	var work library.WorkDetail
 	if err := json.Unmarshal(r.Body.Bytes(), &work); r.Code != http.StatusOK || err != nil || len(work.Copies) != 1 {
 		t.Fatalf("household detail: %d %s (%v)", r.Code, r.Body.String(), err)
 	}
 	copy := work.Copies[0]
 	link := mock.srv.URL + "/item/li_1"
-	if copy.AudiobookshelfURL != link || work.AudiobookshelfURL != link || len(work.OwnedFormats) != 1 || work.OwnedFormats[0] != "audiobook" || len(work.ReadRuns) != 0 {
+	if copy.AudiobookshelfURL != link || work.AudiobookshelfURL != link || len(work.OwnedFormats) != 1 || work.OwnedFormats[0] != "audiobook" || len(work.ReadRuns) != 1 {
 		t.Fatalf("household managed copy, summary ownership, or private runs: %+v", work)
 	}
 	for _, tc := range []struct {
@@ -839,7 +843,7 @@ func TestAudiobookshelfAPIManagedInventoryCopy(t *testing.T) {
 		{"/api/v1/works?format=audiobook", 1},
 		{"/api/v1/works?format=physical", 0},
 	} {
-		listRec := h.doJSON("GET", tc.path, nil, bobKey)
+		listRec := h.doJSON("GET", tc.path, nil, aliceKey)
 		var out searchOut
 		if listRec.Code != http.StatusOK || json.Unmarshal(listRec.Body.Bytes(), &out) != nil || out.Total != tc.want {
 			t.Fatalf("GET %s = %d %s, want total=%d", tc.path, listRec.Code, listRec.Body.String(), tc.want)
@@ -850,11 +854,11 @@ func TestAudiobookshelfAPIManagedInventoryCopy(t *testing.T) {
 	}
 	chkRec := h.doJSON("GET", "/api/v1/check?q=9780547773742", nil, bobKey)
 	var chk library.CheckResult
-	if chkRec.Code != http.StatusOK || json.Unmarshal(chkRec.Body.Bytes(), &chk) != nil || chk.Verdict != "owned_unread" || chk.Headline != "Owned (audiobook only) · Unread" || chk.Work == nil || chk.Work.AudiobookshelfURL != link {
+	if chkRec.Code != http.StatusOK || json.Unmarshal(chkRec.Body.Bytes(), &chk) != nil || chk.Verdict != "not_in_library" || chk.Work == nil || chk.Work.AudiobookshelfURL != "" || len(chk.Work.Copies) != 0 || len(chk.HouseholdActivity) != 1 {
 		t.Fatalf("bob check managed audiobook: %d %s", chkRec.Code, chkRec.Body.String())
 	}
 	r = h.doJSON("GET", "/api/v1/export/json", nil, bobKey)
-	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), link) {
+	if r.Code != http.StatusOK || strings.Contains(r.Body.String(), link) {
 		t.Fatalf("backup: %d %s", r.Code, r.Body.String())
 	}
 	h.assertNoLeak(r)

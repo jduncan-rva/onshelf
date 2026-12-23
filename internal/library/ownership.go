@@ -54,9 +54,9 @@ func normalizeFormatFilter(raw string) (string, error) {
 func formatFilterClause(format string) string {
 	switch format {
 	case "physical":
-		return `EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id AND c.format IN ('hardcover', 'paperback'))`
+		return `EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id AND ` + ownedCopy + ` AND c.format IN ('hardcover', 'paperback'))`
 	case "audiobook":
-		return `EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id AND c.format = 'audiobook')`
+		return `EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id AND ` + ownedCopy + ` AND c.format = 'audiobook')`
 	default:
 		return ""
 	}

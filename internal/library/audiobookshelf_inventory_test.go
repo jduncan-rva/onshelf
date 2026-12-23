@@ -184,22 +184,16 @@ func TestAudiobookInventoryHouseholdVisibilityWithoutPersonalRows(t *testing.T) 
 		t.Fatalf("user_up_next rows = %d, want 0", got)
 	}
 
-	// Unlinked household member Bob sees the owned audiobook in ListWorks, GetWork, and CheckBook.
+	// Bob can see the family alert but not Alice's inventory or link.
 	works, total, err := s.ListWorks(ctx, bob, ListFilter{Filter: "owned"})
-	if err != nil || total != 1 || len(works) != 1 || !works[0].Owned || works[0].OwnedCopies != 1 || works[0].UserStatus != "none" ||
-		!reflect.DeepEqual(works[0].OwnedFormats, []string{"audiobook"}) || works[0].AudiobookshelfURL != server+"/item/li_silver" {
+	if err != nil || total != 0 || len(works) != 0 {
 		t.Fatalf("bob owned list: total=%d works=%+v err=%v", total, works, err)
 	}
-	detail, err := s.GetWork(ctx, bob, works[0].ID)
-	if err != nil || len(detail.Copies) != 1 || detail.Copies[0].AudiobookshelfURL != server+"/item/li_silver" ||
-		!reflect.DeepEqual(detail.OwnedFormats, []string{"audiobook"}) || detail.AudiobookshelfURL != server+"/item/li_silver" ||
-		detail.UserBook.Status != "none" || len(detail.ReadRuns) != 0 {
-		t.Fatalf("bob work detail: %+v (err=%v)", detail, err)
-	}
 	verdict, err := s.CheckBook(ctx, bob, "Spinning Silver", nil)
-	if err != nil || verdict.Verdict != "owned_unread" || verdict.Headline != "Owned (audiobook only) · Unread" ||
-		verdict.Work == nil || verdict.Work.ID != works[0].ID ||
-		!reflect.DeepEqual(verdict.Work.OwnedFormats, []string{"audiobook"}) || verdict.Work.AudiobookshelfURL != server+"/item/li_silver" {
+	if err != nil || verdict.Verdict != "not_in_library" || verdict.Work == nil ||
+		verdict.Work.Owned || len(verdict.Work.Copies) != 0 || verdict.Work.AudiobookshelfURL != "" ||
+		len(verdict.HouseholdActivity) != 1 || verdict.HouseholdActivity[0].UserID != alice ||
+		!reflect.DeepEqual(verdict.HouseholdActivity[0].OwnedFormats, []string{"audiobook"}) {
 		t.Fatalf("bob check book: %+v (err=%v)", verdict, err)
 	}
 }
@@ -415,5 +409,52 @@ func TestAudiobookManagedCopyLookupUsesURLIndex(t *testing.T) {
 	plan := explainAudiobookPlan(t, s, managedAudiobookCopyLookupSQL, "https://abs.example.test/item/1")
 	if !strings.Contains(plan, "USING INDEX idx_copies_audiobookshelf_url") {
 		t.Fatalf("copy lookup plan does not use idx_copies_audiobookshelf_url: %s", plan)
+	}
+}
+
+func TestDeleteReaderWorkRetiresOnlyTheirAudiobookClaim(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, alice, bob := audiobookFixture(t)
+	const server = "https://abs.example"
+	item := AudiobookInventoryItem{Title: "Shared Audio", Author: "Author", ItemURL: server + "/item/shared"}
+	for _, uid := range []string{alice, bob} {
+		linkABSConnection(t, s, uid, server, []byte("token"))
+		if _, err := s.ReconcileAudiobookInventory(ctx, uid, server, []AudiobookInventoryItem{item}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	works, total, err := s.ListWorks(ctx, alice, ListFilter{Ownership: "owned"})
+	if err != nil || total != 1 || len(works) != 1 || works[0].OwnedCopies != 1 {
+		t.Fatalf("alice inventory %+v %d %v", works, total, err)
+	}
+	workID := works[0].ID
+	bobDetail, err := s.GetWork(ctx, bob, workID)
+	if err != nil || len(bobDetail.Copies) != 1 || bobDetail.OwnedCopies != 1 {
+		t.Fatalf("bob inventory %+v %v", bobDetail, err)
+	}
+	copyID := bobDetail.Copies[0].ID
+	if err := s.DeleteWork(ctx, alice, workID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetWork(ctx, alice, workID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("alice still sees shared work %v", err)
+	}
+	bobDetail, err = s.GetWork(ctx, bob, workID)
+	if err != nil || len(bobDetail.Copies) != 1 || bobDetail.Copies[0].ID != copyID {
+		t.Fatalf("bob claim affected %+v %v", bobDetail, err)
+	}
+	if err := s.DeleteWork(ctx, bob, workID); err != nil {
+		t.Fatal(err)
+	}
+	if n := countQuery(t, s, "SELECT COUNT(*) FROM works WHERE id=?", workID); n != 0 {
+		t.Fatalf("last claim did not retire work: %d", n)
+	}
+	if _, err := s.ReconcileAudiobookInventory(ctx, alice, server, []AudiobookInventoryItem{item}); err != nil {
+		t.Fatal(err)
+	}
+	works, total, err = s.ListWorks(ctx, alice, ListFilter{Ownership: "owned"})
+	if err != nil || total != 1 || len(works) != 1 || works[0].OwnedCopies != 1 {
+		t.Fatalf("resynced inventory %+v %d %v", works, total, err)
 	}
 }

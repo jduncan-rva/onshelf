@@ -2,12 +2,12 @@ package library
 
 import "context"
 
-// ExportWorks returns full details for every work visible to userID (household
-// copy, caller user_books, or caller read_runs), ordered by sort title. Personal
+// ExportWorks returns full details for every work visible to userID (caller-owned
+// copy, caller user_books, read_runs or Up Next entry), ordered by sort title. Personal
 // state is loaded for the caller only.
 func (s *Store) ExportWorks(ctx context.Context, userID string) ([]WorkDetail, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT w.id FROM works w WHERE `+visibleWork+` ORDER BY w.sort_title, w.id`, userID, userID, userID)
+		`SELECT w.id FROM works w WHERE `+visibleWork+` ORDER BY w.sort_title, w.id`, userID, userID, userID, userID)
 	if err != nil {
 		return nil, err
 	}

@@ -49,6 +49,11 @@ func TestUpNextOrderingPrivacyAndCleanup(t *testing.T) {
 	check(s.AddToUpNext(ctx, alice, b, nil))
 	expect(alice, c, a, b)
 	expect(bob)
+	if _, err := s.GetWork(ctx, bob, a); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other owner detail %v", err)
+	}
+	_, err := s.AddCopy(ctx, bob, a, CopyInput{Format: "ebook"})
+	check(err)
 	d, err := s.GetWork(ctx, bob, a)
 	check(err)
 	if d.UpNextPosition != nil {
@@ -79,9 +84,7 @@ func TestUpNextOrderingPrivacyAndCleanup(t *testing.T) {
 	expect(alice, c, a, b)
 
 	check(s.AddToUpNext(ctx, bob, a, nil))
-	if err := s.DeleteWork(ctx, alice, a); !errors.Is(err, ErrConflict) {
-		t.Fatalf("delete conflict: %v", err)
-	}
+
 	if err := s.ReorderUpNext(ctx, alice, []string{a, a, b}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("duplicate reorder: %v", err)
 	}
@@ -131,9 +134,14 @@ func TestUpNextOrderingPrivacyAndCleanup(t *testing.T) {
 	expect(alice, a)
 
 	expect(bob, a)
-	check(s.RemoveFromUpNext(ctx, bob, a))
 	check(s.DeleteWork(ctx, alice, a))
 	expect(alice)
+	expect(bob, a)
+	d, err = s.GetWork(ctx, bob, a)
+	check(err)
+	if d.OwnedCopies != 1 || d.OwnedFormats[0] != "ebook" {
+		t.Fatalf("other owner affected %+v", d)
+	}
 }
 
 func TestReadRunSourceUpNextEviction(t *testing.T) {

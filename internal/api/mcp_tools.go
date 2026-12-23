@@ -26,10 +26,10 @@ type searchLibraryArgs struct {
 	DNFReason    string `json:"dnf_reason,omitempty" jsonschema:"your current DNF reason: wrong_time, pacing, writing, characters, narration, lost_interest, content"`
 	Keep         string `json:"keep,omitempty" jsonschema:"your current keep disposition: reread, one_and_done, unhaul"`
 	Q            string `json:"q,omitempty" jsonschema:"full-text title/author/series/genres/index_tags/description/personal-tag query or an exact ISBN"`
-	Ownership    string `json:"ownership,omitempty" jsonschema:"restrict by household ownership: all, owned, or not_owned (default all)"`
+	Ownership    string `json:"ownership,omitempty" jsonschema:"restrict by caller ownership: all, owned, or not_owned (default all)"`
 	ReadingState string `json:"reading_state,omitempty" jsonschema:"restrict by your reading state: all, unread (none/missing or tbr), tbr, up_next (your queue), reading, read, or dnf (default all)"`
 	Filter       string `json:"filter,omitempty" jsonschema:"legacy filter alias; non-default values cannot be combined with non-default ownership or reading_state"`
-	Format       string `json:"format,omitempty" jsonschema:"restrict by household copy format: all, physical (hardcover or paperback), or audiobook (default all); intersects ownership"`
+	Format       string `json:"format,omitempty" jsonschema:"restrict by caller copy format: all, physical (hardcover or paperback), or audiobook (default all); intersects ownership"`
 	AuthorID     string `json:"author_id,omitempty" jsonschema:"only works by this author ID"`
 	SeriesID     string `json:"series_id,omitempty" jsonschema:"only works in this series ID"`
 	Tag          string `json:"tag,omitempty" jsonschema:"only works carrying this catalog index tag or personal tag of yours"`
@@ -58,7 +58,7 @@ type copyArgs struct {
 	Format     string `json:"format,omitempty" jsonschema:"hardcover, paperback, ebook, audiobook, ... (default paperback)"`
 	Quantity   int    `json:"quantity,omitempty" jsonschema:"number of copies (default 1)"`
 	LentTo     string `json:"lent_to,omitempty" jsonschema:"who currently borrows it"`
-	Notes      string `json:"notes,omitempty" jsonschema:"household-visible copy notes"`
+	Notes      string `json:"notes,omitempty" jsonschema:"private copy notes"`
 	AcquiredAt string `json:"acquired_at,omitempty" jsonschema:"acquisition date YYYY-MM-DD"`
 }
 
@@ -76,19 +76,19 @@ type readRunArgs struct {
 func (s *Server) registerMCPTools(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "check_book",
-		Description: "Bookstore verdict for an ISBN or title/author: whether the household owns it (with owned_formats, optional read-only audiobookshelf_url, and format-aware headline) and whether you have read it. Includes compact household read/unread summaries only for household-owned works; links do not grant Audiobookshelf access. Text queries rank local matches by relevance with a typo fallback; on a local miss with metadata enabled, returns ordered upstream candidates each with its own verdict (the first is the top-level verdict). series_context reports other household-owned volumes and whether this book fills a gap.",
+		Description: "Bookstore verdict for an ISBN or title/author: whether you own it (with owned_formats, optional read-only audiobookshelf_url, and format-aware headline) and whether you have read it. Also matches family-owned works, returning only other actual owners’ names, formats and read/unread status; links do not grant Audiobookshelf access. Text queries rank local matches by relevance with a typo fallback; on a local miss with metadata enabled, returns ordered upstream candidates each with its own verdict (the first is the top-level verdict). series_context reports other caller-owned volumes and whether this book fills a gap.",
 		InputSchema: mcpSchema[checkBookArgs](nil),
 	}, s.mcpCheckBook)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "search_library",
-		Description: "Search household-owned works and works you personally track with independent ownership (all, owned, not_owned) and reading_state (all, unread, tbr, up_next, reading, read, dnf) filters; Wishlist is ownership=not_owned with reading_state=tbr (matching Stats summary.unowned_tbr) and Owned & Unread is ownership=owned with reading_state=unread (matching summary.owned_unread). Legacy filter values remain supported as aliases, but non-default filter values cannot be combined with non-default ownership or reading_state. Owned copy format (all, physical, or audiobook) intersects ownership. Text queries search title, authors, series, ISBNs, genres, LLM-indexed subject tags, synopsis/description, and your personal tags, ranking by relevance (with a conservative typo fallback) unless sort is given; omitted sort with reading_state/filter up_next keeps queue order. Returns {works, total} with owned_formats, index_tags, and optional read-only audiobookshelf_url; links do not grant Audiobookshelf access, and status and rating fields are yours only. Optional mood, pace, worked, dragged, dnf_reason and keep filter only your current canonical impression and intersect all other filters. Omit or leave empty to disable.",
+		Description: "Search caller-owned works and works you personally track with independent ownership (all, owned, not_owned) and reading_state (all, unread, tbr, up_next, reading, read, dnf) filters; Wishlist is ownership=not_owned with reading_state=tbr (matching Stats summary.unowned_tbr) and Owned & Unread is ownership=owned with reading_state=unread (matching summary.owned_unread). Legacy filter values remain supported as aliases, but non-default filter values cannot be combined with non-default ownership or reading_state. Owned copy format (all, physical, or audiobook) intersects ownership. Text queries search title, authors, series, ISBNs, genres, LLM-indexed subject tags, synopsis/description, and your personal tags, ranking by relevance (with a conservative typo fallback) unless sort is given; omitted sort with reading_state/filter up_next keeps queue order. Returns {works, total} with owned_formats, index_tags, and optional read-only audiobookshelf_url; links do not grant Audiobookshelf access, and status and rating fields are yours only. Optional mood, pace, worked, dragged, dnf_reason and keep filter only your current canonical impression and intersect all other filters. Omit or leave empty to disable.",
 		InputSchema: mcpSearchLibrarySchema(),
 	}, s.mcpSearchLibrary)
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "get_impression_stats", Description: "Your current impression labels attributed to your finished runs, selected year and all time, with mean current rating over distinct rated works; DNF reason counts distinguish logged attempts from currently DNF works.", InputSchema: mcpSchema[impressionStatsArgs](nil)}, s.mcpImpressionStats)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_work",
-		Description: "Full details for a household-owned or personally tracked work: editions, household copies, owned_formats, catalog genres and LLM-indexed subject tags (index_tags), optional read-only audiobookshelf_url (links do not grant Audiobookshelf access), and your own reading state, reflection, impression (including read-only legacy overflow), and read runs.",
+		Description: "Full details for a caller-owned or personally tracked work: editions, your copies, owned_formats, catalog genres and LLM-indexed subject tags (index_tags), optional read-only audiobookshelf_url (links do not grant Audiobookshelf access), and your own reading state, reflection, impression (including read-only legacy overflow), and read runs.",
 		InputSchema: mcpSchema[workIDArgs](nil),
 	}, s.mcpGetWork)
 	srv.AddReceivingMiddleware(rejectLegacyReadingFields)
@@ -99,7 +99,7 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	}, s.mcpSetReadingStatus)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "mark_copy_owned",
-		Description: "Add a household-owned copy of an existing work, owned by you. Additive: each call adds another copy record.",
+		Description: "Add a caller-owned copy of an existing work, owned by you. Additive: each call adds another copy record.",
 		InputSchema: mcpSchema[copyArgs](nil),
 	}, s.mcpMarkCopyOwned)
 	mcp.AddTool(srv, &mcp.Tool{

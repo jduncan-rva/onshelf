@@ -110,7 +110,7 @@ func TestCheckCLIJSONOwnershipAndPrivacy(t *testing.T) {
 		{"physical_no_link", alice.Email, "9780441478125", "owned_unread", "Owned (print) · Unread (on your TBR)", []string{"paperback"}, ""},
 		{"audio_linked", alice.Email, "9780807083697", "owned_reading", "Owned (audiobook only) · Currently reading", []string{"audiobook"}, absServer + "/item/li_audio"},
 		{"audio_manual_no_link", alice.Email, "9780316769488", "owned_unread", "Owned (audiobook only) · Unread", []string{"audiobook"}, ""},
-		{"dual_member_privacy", bob.Email, "9780547773742", "owned_unread", "Owned (print + audiobook) · Unread", []string{"audiobook", "hardcover"}, absServer + "/item/li_dual"},
+		{"dual_member_privacy", bob.Email, "9780547773742", "not_in_library", "Not owned · Not on your shelf", []string{}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, chk := runCheck(tc.email, tc.isbn)

@@ -164,7 +164,7 @@ func (s *Server) handleUpdateCopy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	c, err := s.cfg.Library.UpdateCopy(r.Context(), r.PathValue("id"), in)
+	c, err := s.cfg.Library.UpdateCopy(r.Context(), currentUser(r).ID, r.PathValue("id"), in)
 	if err != nil {
 		mapErr(w, err)
 		return
@@ -173,7 +173,7 @@ func (s *Server) handleUpdateCopy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteCopy(w http.ResponseWriter, r *http.Request) {
-	if err := s.cfg.Library.DeleteCopy(r.Context(), r.PathValue("id")); err != nil {
+	if err := s.cfg.Library.DeleteCopy(r.Context(), currentUser(r).ID, r.PathValue("id")); err != nil {
 		mapErr(w, err)
 		return
 	}

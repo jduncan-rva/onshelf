@@ -63,9 +63,9 @@ func (s *Store) statsListeningTotal(ctx context.Context, userID string, summary 
 	return s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(`+statsListening+`), 0) FROM read_runs r WHERE r.user_id = ? AND r.status = 'finished'`, userID).Scan(&summary.ListeningSecondsTotal)
 }
 
-// statsUnownedTBR counts the caller's tbr works that have no household copy; a current snapshot independent of year.
+// statsUnownedTBR counts the caller's tbr works that have no caller-owned copy; a current snapshot independent of year.
 func (s *Store) statsUnownedTBR(ctx context.Context, userID string, summary *StatsSummary) error {
-	return s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_books ub WHERE ub.user_id = ? AND ub.status = 'tbr' AND NOT EXISTS (SELECT 1 FROM copies c WHERE c.work_id = ub.work_id)`, userID).Scan(&summary.UnownedTBR)
+	return s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_books ub WHERE ub.user_id = ? AND ub.status = 'tbr' AND NOT EXISTS (SELECT 1 FROM copies c WHERE c.work_id = ub.work_id AND `+ownedCopy+`)`, userID, userID).Scan(&summary.UnownedTBR)
 }
 
 func (s *Store) statsMonthlyFinished(ctx context.Context, userID string, resp *StatsResponse) error {
@@ -273,13 +273,13 @@ func (s *Store) statsSummary(ctx context.Context, userID string, summary *StatsS
 	if err := s.visibleCatalogTotals(ctx, userID, summary); err != nil {
 		return err
 	}
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT work_id), COALESCE(SUM(quantity), 0) FROM copies`).Scan(&summary.OwnedWorks, &summary.OwnedCopies); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT work_id), COALESCE(SUM(quantity), 0) FROM copies c WHERE `+ownedCopy, userID).Scan(&summary.OwnedWorks, &summary.OwnedCopies); err != nil {
 		return err
 	}
 	if err := s.db.QueryRowContext(ctx, `
 		SELECT COUNT(DISTINCT c.work_id) FROM copies c
-		WHERE COALESCE((SELECT ub.status FROM user_books ub WHERE ub.user_id = ? AND ub.work_id = c.work_id), 'none') IN ('none', 'tbr')
-	`, userID).Scan(&summary.OwnedUnread); err != nil {
+		WHERE COALESCE((SELECT ub.status FROM user_books ub WHERE ub.user_id = ? AND ub.work_id = c.work_id), 'none') IN ('none', 'tbr') AND `+ownedCopy+`
+	`, userID, userID).Scan(&summary.OwnedUnread); err != nil {
 		return err
 	}
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_books WHERE user_id = ? AND status = 'tbr'`, userID).Scan(&summary.TBRCount); err != nil {

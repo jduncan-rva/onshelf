@@ -210,7 +210,7 @@ func TestGoodreadsImportHouseholdOwnership(t *testing.T) {
 		t.Fatalf("retry = %+v, err=%v", sum, err)
 	}
 	sum, err = ImportGoodreadsCSV(ctx, store, bob.ID, strings.NewReader(goodreadsCSV(t, duneRow("2"))))
-	if err != nil || sum.WorksCreated != 0 || sum.CopiesAdded != 0 || sum.ReadRunsAdded != 3 || len(sum.Errors) != 0 {
+	if err != nil || sum.WorksCreated != 0 || sum.CopiesAdded != 1 || sum.ReadRunsAdded != 3 || len(sum.Errors) != 0 {
 		t.Fatalf("second user = %+v, err=%v", sum, err)
 	}
 
@@ -229,7 +229,7 @@ func TestGoodreadsImportHouseholdOwnership(t *testing.T) {
 		t.Fatalf("bob runs = %d, err=%v", bobRuns, err)
 	}
 	bobDetail, err := store.GetWork(ctx, bob.ID, manual.ID)
-	if err != nil || bobDetail.UserBook.Status != "read" || bobDetail.UserBook.Reflection != "Great\nbook\n\nYes\n\nSigned\ncopy" {
+	if err != nil || bobDetail.OwnedCopies != 2 || len(bobDetail.Copies) != 1 || bobDetail.Copies[0].OwnerUserID != bob.ID || bobDetail.UserBook.Status != "read" || bobDetail.UserBook.Reflection != "Great\nbook\n\nYes\n\nSigned\ncopy" {
 		t.Fatalf("bob state = %+v, err=%v", bobDetail.UserBook, err)
 	}
 }
@@ -339,11 +339,11 @@ func TestConcurrentImportsHouseholdOwnership(t *testing.T) {
 		maxRows   int
 		wantExact int // if > 0, assert sum(CopiesAdded) == wantExact
 	}{
-		{name: "goodreads_no_existing", aliceKind: kindGoodreads, bobKind: kindGoodreads, hasManual: false, grOwned: "3", wantTotal: 3, maxRows: 1, wantExact: 1},
-		{name: "goodreads_with_manual", aliceKind: kindGoodreads, bobKind: kindGoodreads, hasManual: true, grOwned: "3", wantTotal: 3, maxRows: 2, wantExact: 1},
-		{name: "storygraph_no_existing", aliceKind: kindStoryGraph, bobKind: kindStoryGraph, hasManual: false, wantTotal: 1, maxRows: 1, wantExact: 1},
-		{name: "goodreads_and_storygraph_no_existing", aliceKind: kindGoodreads, bobKind: kindStoryGraph, hasManual: false, grOwned: "3", wantTotal: 3, maxRows: 2},
-		{name: "goodreads_and_storygraph_with_manual", aliceKind: kindGoodreads, bobKind: kindStoryGraph, hasManual: true, grOwned: "3", wantTotal: 3, maxRows: 2, wantExact: 1},
+		{name: "goodreads_no_existing", aliceKind: kindGoodreads, bobKind: kindGoodreads, hasManual: false, grOwned: "3", wantTotal: 3, maxRows: 1, wantExact: 2},
+		{name: "goodreads_with_manual", aliceKind: kindGoodreads, bobKind: kindGoodreads, hasManual: true, grOwned: "3", wantTotal: 3, maxRows: 2, wantExact: 2},
+		{name: "storygraph_no_existing", aliceKind: kindStoryGraph, bobKind: kindStoryGraph, hasManual: false, wantTotal: 1, maxRows: 1, wantExact: 2},
+		{name: "goodreads_and_storygraph_no_existing", aliceKind: kindGoodreads, bobKind: kindStoryGraph, hasManual: false, grOwned: "3", wantTotal: 3, maxRows: 2, wantExact: 2},
+		{name: "goodreads_and_storygraph_with_manual", aliceKind: kindGoodreads, bobKind: kindStoryGraph, hasManual: true, grOwned: "3", wantTotal: 3, maxRows: 2, wantExact: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -401,6 +401,14 @@ func TestConcurrentImportsHouseholdOwnership(t *testing.T) {
 				t.Fatalf("copiesAdded=%d, want %d (sums=%+v %+v)", copiesAdded, tc.wantExact, sums[0], sums[1])
 			}
 			detail := findWork(t, store, alice, "Dune")
+			bobDetail := findWork(t, store, bob.ID, "Dune")
+			wantBob := 1
+			if tc.bobKind == kindGoodreads {
+				wantBob = 3
+			}
+			if bobDetail.ID != detail.ID || len(bobDetail.Copies) != 1 || bobDetail.OwnedCopies != wantBob || bobDetail.Copies[0].OwnerUserID != bob.ID {
+				t.Fatalf("bob copy mismatch %+v", bobDetail)
+			}
 			if tc.hasManual && detail.ID != manualID {
 				t.Fatalf("created duplicate work %s, want %s", detail.ID, manualID)
 			}

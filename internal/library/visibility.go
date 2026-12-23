@@ -6,13 +6,28 @@ import (
 	"errors"
 )
 
-// visibleWork is the caller's library boundary, for queries using the works
-// alias w. Bind the caller's ID three times. Catalog matching deliberately does not
-// use this predicate: an add or import may attach to any existing work.
-const visibleWork = `(EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id)
-	OR EXISTS (SELECT 1 FROM user_books ub WHERE ub.work_id = w.id AND ub.user_id = ?)
-	OR EXISTS (SELECT 1 FROM read_runs rr WHERE rr.work_id = w.id AND rr.user_id = ?)
-	OR EXISTS (SELECT 1 FROM user_up_next uun WHERE uun.work_id = w.id AND uun.user_id = ?))`
+// copyOwners uses copies alias c. A managed copy belongs only to
+// observing accounts; manual copies belong only to their named owner.
+const copyOwners = `(SELECT c.owner_user_id WHERE c.audiobookshelf_url = ''
+    UNION ALL SELECT o.user_id FROM audiobookshelf_copy_observations o WHERE o.copy_id = c.id AND c.audiobookshelf_url != '')`
+const ownedCopy = `? IN ` + copyOwners
+const ownedWork = `EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id AND ` + ownedCopy + `)`
+
+// visibleWork is the caller's library boundary. Bind the caller ID four times.
+// Catalog matching for creation/import deliberately does not use this predicate.
+const visibleWork = `(` + ownedWork + `
+    OR EXISTS (SELECT 1 FROM user_books ub WHERE ub.work_id = w.id AND ub.user_id = ?)
+    OR EXISTS (SELECT 1 FROM read_runs rr WHERE rr.work_id = w.id AND rr.user_id = ?)
+    OR EXISTS (SELECT 1 FROM user_up_next uun WHERE uun.work_id = w.id AND uun.user_id = ?))`
+
+const familyOwnedWork = `EXISTS (SELECT 1 FROM copies c JOIN users u ON u.id IN ` + copyOwners + ` WHERE c.work_id = w.id)`
+
+func checkVisibility(family bool) string {
+	if family {
+		return "(" + visibleWork + " OR " + familyOwnedWork + ")"
+	}
+	return visibleWork
+}
 
 func (s *Store) visibleCatalogTotals(ctx context.Context, userID string, summary *StatsSummary) error {
 	return s.db.QueryRowContext(ctx, `
@@ -20,16 +35,16 @@ func (s *Store) visibleCatalogTotals(ctx context.Context, userID string, summary
 		SELECT (SELECT COUNT(*) FROM visible),
 		       (SELECT COUNT(DISTINCT author_id) FROM work_authors WHERE work_id IN (SELECT id FROM visible)),
 		       (SELECT COUNT(DISTINCT series_id) FROM work_series WHERE work_id IN (SELECT id FROM visible))
-	`, userID, userID, userID).Scan(&summary.TotalWorks, &summary.TotalAuthors, &summary.TotalSeries)
+	`, userID, userID, userID, userID).Scan(&summary.TotalWorks, &summary.TotalAuthors, &summary.TotalSeries)
 }
 
 // visibleCheckWork loads the work as the caller sees it. An empty workID or a
-// work outside the caller's library yields (nil, nil).
+// work neither visible to the caller nor owned by someone else yields (nil, nil).
 func (s *Store) visibleCheckWork(ctx context.Context, userID, workID string) (*WorkDetail, error) {
 	if workID == "" {
 		return nil, nil
 	}
-	detail, err := s.GetWork(ctx, userID, workID)
+	detail, err := s.getWork(ctx, userID, workID, true)
 	if errors.Is(err, ErrNotFound) {
 		return nil, nil
 	}
@@ -38,11 +53,11 @@ func (s *Store) visibleCheckWork(ctx context.Context, userID, workID string) (*W
 
 // fillVerdict sets v from the visible match detail (nil for no or an
 // invisible match). No personal information about other members is attached
-// unless this work is household-owned.
+// except the actual other owners’ minimal summaries.
 func (s *Store) fillVerdict(ctx context.Context, userID string, detail *WorkDetail, by string, cand *CandidateBook, v *CheckVerdict) error {
 	*v = CheckVerdict{MatchedBy: "none", Verdict: "not_in_library", Headline: "Not in your library"}
 	var err error
-	if v.SeriesContext, err = s.checkSeriesContext(ctx, detail, cand); err != nil {
+	if v.SeriesContext, err = s.checkSeriesContext(ctx, userID, detail, cand); err != nil {
 		return err
 	}
 	if detail == nil {
@@ -51,9 +66,6 @@ func (s *Store) fillVerdict(ctx context.Context, userID string, detail *WorkDeta
 	v.Work = detail
 	v.MatchedBy = by
 	v.Verdict, v.Headline = verdictForOwnership(detail.Owned, detail.OwnedFormats, detail.UserStatus)
-	if !detail.Owned {
-		return nil
-	}
 	v.HouseholdActivity, err = s.householdReadSummaries(ctx, userID, detail.ID)
 	return err
 }
@@ -63,10 +75,13 @@ func (s *Store) householdReadSummaries(ctx context.Context, userID, workID strin
 		SELECT u.id, u.display_name,
 		       CASE WHEN EXISTS (SELECT 1 FROM user_books ub WHERE ub.work_id = ? AND ub.user_id = u.id AND ub.status = 'read')
 		              OR EXISTS (SELECT 1 FROM read_runs rr WHERE rr.work_id = ? AND rr.user_id = u.id AND rr.status = 'finished')
-		            THEN 'read' ELSE 'unread' END
-		FROM users u WHERE u.id != ?
-		ORDER BY u.display_name ASC, u.id ASC
-	`, workID, workID, userID)
+		            THEN 'read' ELSE 'unread' END,
+               c.format
+        FROM users u JOIN copies c ON c.work_id = ? AND u.id IN `+copyOwners+`
+        WHERE u.id != ?
+        GROUP BY u.id, c.format
+		ORDER BY u.display_name ASC, u.id ASC, c.format ASC
+	`, workID, workID, workID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -74,10 +89,14 @@ func (s *Store) householdReadSummaries(ctx context.Context, userID, workID strin
 	out := make([]MemberSummary, 0)
 	for rows.Next() {
 		var member MemberSummary
-		if err := rows.Scan(&member.UserID, &member.DisplayName, &member.Status); err != nil {
+		var format string
+		if err := rows.Scan(&member.UserID, &member.DisplayName, &member.Status, &format); err != nil {
 			return nil, err
 		}
-		out = append(out, member)
+		if len(out) == 0 || out[len(out)-1].UserID != member.UserID {
+			out = append(out, member)
+		}
+		out[len(out)-1].OwnedFormats = append(out[len(out)-1].OwnedFormats, format)
 	}
 	return out, rows.Err()
 }
@@ -119,23 +138,24 @@ func missingSeriesPositions(entries []SeriesEntry) []int {
 
 func requireVisibleWork(ctx context.Context, q rowQuerier, userID, workID string) error {
 	var id string
-	err := q.QueryRowContext(ctx, `SELECT w.id FROM works w WHERE w.id = ? AND `+visibleWork, workID, userID, userID, userID).Scan(&id)
+	err := q.QueryRowContext(ctx, `SELECT w.id FROM works w WHERE w.id = ? AND `+visibleWork, workID, userID, userID, userID, userID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
 	return err
 }
 
-func checkOtherWorkRefs(ctx context.Context, tx *sql.Tx, userID, workID string) error {
-	var others int
-	if err := tx.QueryRowContext(ctx, `SELECT
-  (SELECT COUNT(1) FROM user_books WHERE work_id = ? AND user_id <> ? AND (status <> 'none' OR rating IS NOT NULL OR reflection <> '' OR tags_json <> '[]' OR impression_json IS NOT NULL OR impression_overflow_json IS NOT NULL))
-  + (SELECT COUNT(1) FROM read_runs WHERE work_id = ? AND user_id <> ?)
-  + (SELECT COUNT(1) FROM user_up_next WHERE work_id = ? AND user_id <> ?)`, workID, userID, workID, userID, workID, userID).Scan(&others); err != nil {
-		return err
+func deleteReaderWork(ctx context.Context, tx *sql.Tx, userID, workID string) error {
+	for _, stmt := range []string{
+		`DELETE FROM copies WHERE owner_user_id = ? AND work_id = ? AND audiobookshelf_url = ''`,
+		`DELETE FROM audiobookshelf_copy_observations WHERE user_id = ? AND copy_id IN (SELECT id FROM copies WHERE work_id = ?)`,
+		`DELETE FROM user_books WHERE user_id = ? AND work_id = ?`,
+		`DELETE FROM read_runs WHERE user_id = ? AND work_id = ?`,
+		`DELETE FROM user_up_next WHERE user_id = ? AND work_id = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt, userID, workID); err != nil {
+			return err
+		}
 	}
-	if others > 0 {
-		return ErrConflict
-	}
-	return nil
+	return compactQueue(ctx, tx, userID)
 }
