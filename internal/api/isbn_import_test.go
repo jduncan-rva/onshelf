@@ -90,7 +90,6 @@ func TestImportISBNsEndpoint(t *testing.T) {
 
 	// Auth and validation checks.
 	send("/api/v1/import/isbns", strings.NewReader("9780441172719\n"), "text/plain", nil, http.StatusUnauthorized)
-	send("/api/v1/import/isbns", strings.NewReader("9780441172719\n"), "text/plain", memberCookie, http.StatusForbidden)
 	send("/api/v1/import/isbns?format=ebook", strings.NewReader("9780441172719\n"), "text/plain", adminCookie, http.StatusBadRequest)
 
 	// Oversized raw and multipart epilogue uploads return 413 without writing works.
@@ -141,12 +140,20 @@ func TestImportISBNsEndpoint(t *testing.T) {
 		t.Fatalf("second resp = %+v", sum)
 	}
 
+	memberResp := send("/api/v1/import/isbns", strings.NewReader("9780441172719\n"), "text/plain", memberCookie, http.StatusOK)
+	if err := json.Unmarshal([]byte(memberResp), &sum); err != nil || sum.Added != 1 || sum.Matched != 0 {
+		t.Fatalf("member import %+v %v", sum, err)
+	}
+	memberResp = send("/api/v1/import/isbns", strings.NewReader("9780441172719\n"), "text/plain", memberCookie, http.StatusOK)
+	if err := json.Unmarshal([]byte(memberResp), &sum); err != nil || sum.Added != 0 || sum.Matched != 1 {
+		t.Fatalf("member repeat %+v %v", sum, err)
+	}
 	var copies int
 	if err := conn.QueryRow(`SELECT COUNT(*) FROM works`).Scan(&works); err != nil || works != 2 {
 		t.Fatalf("works = %d err=%v, want 2", works, err)
 	}
-	if err := conn.QueryRow(`SELECT COUNT(*) FROM copies`).Scan(&copies); err != nil || copies != 2 {
-		t.Fatalf("copies = %d err=%v, want 2", copies, err)
+	if err := conn.QueryRow(`SELECT COUNT(*) FROM copies`).Scan(&copies); err != nil || copies != 3 {
+		t.Fatalf("copies = %d err=%v, want 3", copies, err)
 	}
 	var format string
 	if err := conn.QueryRow(`SELECT c.format FROM copies c JOIN editions e ON e.id = c.edition_id WHERE e.isbn13 = '9780441172719'`).Scan(&format); err != nil || format != "paperback" {

@@ -120,9 +120,10 @@ type ReadRun struct {
 }
 
 type MemberSummary struct {
-	UserID      string `json:"user_id"`
-	DisplayName string `json:"display_name"`
-	Status      string `json:"status"`
+	OwnedFormats []string `json:"owned_formats"`
+	UserID       string   `json:"user_id"`
+	DisplayName  string   `json:"display_name"`
+	Status       string   `json:"status"`
 }
 
 type CandidateBook struct {
@@ -162,7 +163,7 @@ type CheckCandidate struct {
 	CheckVerdict
 }
 
-// SeriesContext summarizes household ownership of the other volumes in the
+// SeriesContext summarizes caller ownership of the other volumes in the
 // checked book's series. FillsGap is true only for an unowned integer
 // position (1-1000) below the highest owned integer position that no other
 // owned volume occupies.
@@ -252,6 +253,7 @@ type SeriesDetail struct {
 }
 
 type ListFilter struct {
+	family       bool // Bookstore Check only
 	Mood         string
 	Pace         string
 	Worked       string

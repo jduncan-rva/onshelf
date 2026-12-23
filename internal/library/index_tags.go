@@ -156,7 +156,7 @@ func (s *Store) RequestWorkTagIndexing(ctx context.Context, userID, workID strin
 
 	var overridesJSON string
 	err = tx.QueryRowContext(ctx, `SELECT w.metadata_overrides_json FROM works w WHERE w.id = ? AND `+visibleWork,
-		workID, userID, userID, userID).Scan(&overridesJSON)
+		workID, userID, userID, userID, userID).Scan(&overridesJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -200,7 +200,7 @@ func (s *Store) BackfillWorkTagIndexing(ctx context.Context, userID string) (int
 		WHERE `+visibleWork+`
 		  AND w.index_tags_json = '[]'
 		  AND w.index_tags_status <> 'pending'
-	`, userID, userID, userID)
+	`, userID, userID, userID, userID)
 	if err != nil {
 		return 0, fmt.Errorf("list tag backfill candidates: %w", err)
 	}

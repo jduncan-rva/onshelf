@@ -156,7 +156,13 @@ func TestAuthorDetailVisibilityStatsAndSeries(t *testing.T) {
 		t.Fatalf("unexpected works order: %+v", detail.Works)
 	}
 
-	// u2 sees only owned w1, no personal read/rating from u1, and cannot see privAuthorID.
+	// u2 cannot see the author until acquiring a copy of w1.
+	if _, err := store.GetAuthor(ctx, u2, authorID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other reader author: %v", err)
+	}
+	if _, err := store.AddCopy(ctx, u2, w1.ID, CopyInput{Format: "ebook"}); err != nil {
+		t.Fatal(err)
+	}
 	u2Detail, err := store.GetAuthor(ctx, u2, authorID)
 	if err != nil {
 		t.Fatalf("get author u2: %v", err)

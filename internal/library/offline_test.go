@@ -58,7 +58,7 @@ func TestOfflineWorksVisibilityAndVerdict(t *testing.T) {
 	}
 	w := byID[shared.ID]
 	check, err := s.CheckBook(ctx, alice, "9780441478125", nil)
-	if err != nil || check.Work == nil || check.Work.ID != shared.ID || w.OwnedCopies != 3 || w.UserStatus != "reading" || w.Verdict != "owned_reading" || w.Verdict != check.Verdict || w.Headline != check.Headline {
+	if err != nil || check.Work == nil || check.Work.ID != shared.ID || w.OwnedCopies != 2 || w.UserStatus != "reading" || w.Verdict != "owned_reading" || w.Verdict != check.Verdict || w.Headline != check.Headline {
 		t.Fatalf("snapshot=%+v check=%+v err=%v", w, check, err)
 	}
 	if !reflect.DeepEqual(w.ISBN10s, []string{"0441172717", "0441478123"}) || !reflect.DeepEqual(w.ISBN13s, []string{"9780441172719", "9780441478125"}) || len(w.Authors) != 1 || len(w.Series) != 1 {
@@ -184,7 +184,8 @@ func TestOfflineWorksProjectionAndParity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Mixed format copies + valid/invalid Audiobookshelf URLs.
+	// Mixed format copies + observed valid/invalid Audiobookshelf URLs.
+	linkABSConnection(t, s, alice, "https://abs.example", []byte("token"))
 	const earlierURL = "https://abs.example/item/li_aaa"
 	const laterURL = "https://abs.example/item/li_zzz"
 	for _, c := range []struct {
@@ -199,12 +200,17 @@ func TestOfflineWorksProjectionAndParity(t *testing.T) {
 		{"c-ab-bad", "audiobook", 1, "javascript:alert(1)/item/bad"},
 		{"c-hc-badurl", "hardcover", 1, "https://abs.example/item/li_000"},
 	} {
-		if _, err := s.db.ExecContext(ctx, `INSERT INTO copies(id,work_id,format,quantity,audiobookshelf_url,created_at,updated_at) VALUES(?,?,?,?,?,0,0)`, c.id, rich.ID, c.format, c.qty, c.url); err != nil {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO copies(id,work_id,format,quantity,audiobookshelf_url,owner_user_id,created_at,updated_at) VALUES(?,?,?,?,?,?,0,0)`, c.id, rich.ID, c.format, c.qty, c.url, alice); err != nil {
 			t.Fatal(err)
+		}
+		if c.url != "" {
+			if _, err := s.db.ExecContext(ctx, "INSERT INTO audiobookshelf_copy_observations(user_id,copy_id) VALUES(?,?)", alice, c.id); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 
-	// Bob sees only the household-owned work (not alice's up-next works).
+	// Bob sees only his owned work (not alice's up-next works).
 	bobWorks, err := s.OfflineWorks(ctx, bob)
 	if err != nil || len(bobWorks) != 1 || bobWorks[0].ID != rich.ID || bobWorks[0].UserStatus != "read" || bobWorks[0].Verdict != "owned_read" {
 		t.Fatalf("bob offline works=%+v err=%v", bobWorks, err)
@@ -247,7 +253,7 @@ func TestOfflineWorksProjectionAndParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotRich.UserStatus != "none" || gotRich.OwnedCopies != 8 || gotRich.OwnedCopies != detail.OwnedCopies {
+	if gotRich.UserStatus != "none" || gotRich.OwnedCopies != 7 || gotRich.OwnedCopies != detail.OwnedCopies {
 		t.Fatalf("rich counts/status mismatch: off=%+v detail=%+v", gotRich, detail.WorkSummary)
 	}
 	if !reflect.DeepEqual(gotRich.OwnedFormats, detail.OwnedFormats) || gotRich.AudiobookshelfURL != earlierURL || gotRich.AudiobookshelfURL != detail.AudiobookshelfURL {

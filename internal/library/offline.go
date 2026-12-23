@@ -64,7 +64,7 @@ func (s *Store) loadOfflineWorks(ctx context.Context, userID string) ([]OfflineW
 		LEFT JOIN user_books ub ON ub.work_id = w.id AND ub.user_id = ?
 		WHERE `+visibleWork+`
 		ORDER BY w.sort_title ASC, w.id ASC
-	`, userID, userID, userID, userID)
+	`, userID, userID, userID, userID, userID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list offline works: %w", err)
 	}
@@ -100,7 +100,7 @@ func (s *Store) loadOfflineAuthors(ctx context.Context, userID string, out []Off
 		JOIN works w ON w.id = wa.work_id
 		WHERE `+visibleWork+`
 		ORDER BY wa.work_id ASC, wa.position ASC, wa.author_id ASC, wa.role ASC
-	`, userID, userID, userID)
+	`, userID, userID, userID, userID)
 	if err != nil {
 		return fmt.Errorf("load offline authors: %w", err)
 	}
@@ -130,7 +130,7 @@ func (s *Store) loadOfflineSeries(ctx context.Context, userID string, out []Offl
 		JOIN works w ON w.id = ws.work_id
 		WHERE `+visibleWork+`
 		ORDER BY ws.work_id ASC, se.name ASC, se.id ASC
-	`, userID, userID, userID)
+	`, userID, userID, userID, userID)
 	if err != nil {
 		return fmt.Errorf("load offline series: %w", err)
 	}
@@ -162,7 +162,7 @@ func (s *Store) loadOfflineISBNs(ctx context.Context, userID string, out []Offli
 		JOIN works w ON w.id = e.work_id
 		WHERE `+visibleWork+`
 		  AND (e.isbn10 != '' OR e.isbn13 != '')
-	`, userID, userID, userID)
+	`, userID, userID, userID, userID)
 	if err != nil {
 		return fmt.Errorf("load offline editions: %w", err)
 	}
@@ -187,9 +187,7 @@ func (s *Store) loadOfflineCopies(ctx context.Context, userID string, index map[
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT c.work_id, c.format, c.quantity, c.audiobookshelf_url
 		FROM copies c
-		JOIN works w ON w.id = c.work_id
-		WHERE `+visibleWork+`
-	`, userID, userID, userID)
+		WHERE `+ownedCopy, userID)
 	if err != nil {
 		return nil, fmt.Errorf("load offline copies: %w", err)
 	}

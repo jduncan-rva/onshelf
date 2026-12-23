@@ -27,7 +27,7 @@ func (s *Store) GetSeries(ctx context.Context, userID, seriesID string) (*Series
 // visibleSeries loads visible membership for one series (or the given IDs, or
 // all when both are empty) in a single query, then hydrates distinct works together.
 func (s *Store) visibleSeries(ctx context.Context, userID, seriesID string, seriesIDs []string) ([]SeriesDetail, error) {
-	filter, args := "", []any{userID, userID, userID}
+	filter, args := "", []any{userID, userID, userID, userID}
 	if seriesID != "" {
 		filter, args = " AND se.id = ?", append(args, seriesID)
 	} else if len(seriesIDs) > 0 {

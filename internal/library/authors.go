@@ -52,7 +52,7 @@ func (s *Store) GetAuthor(ctx context.Context, userID, authorID string) (*Author
 		GROUP BY w.id
 		ORDER BY (CASE WHEN w.first_published_year IS NULL THEN 1 ELSE 0 END),
 		         w.first_published_year ASC, w.sort_title ASC, w.id ASC
-	`, []any{authorID, userID, userID, userID}, func(rows *sql.Rows) error {
+	`, []any{authorID, userID, userID, userID, userID}, func(rows *sql.Rows) error {
 		var ws WorkSummary
 		if err := scanWorkSummary(rows, &ws); err != nil {
 			return err

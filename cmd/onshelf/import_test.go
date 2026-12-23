@@ -118,3 +118,39 @@ func TestImportISBNFile(t *testing.T) {
 		}
 	}
 }
+
+func TestImportISBNFileMemberTopUp(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	as, store, admin := newCLITestStores(t)
+	member, err := as.CreateUser(ctx, "member@example.test", "Member", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, err := store.CreateWork(ctx, admin.ID, library.CreateWorkInput{Title: "Dune", ISBN: "9780441172719", Owned: true, Format: "hardcover"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "isbns.txt")
+	if err := os.WriteFile(path, []byte("9780441172719\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		var out bytes.Buffer
+		if err := importISBNFile(ctx, as, store, member.Email, "paperback", path, &out); err != nil {
+			t.Fatal(err)
+		}
+		var sum importer.ISBNSummary
+		if err := json.Unmarshal(out.Bytes(), &sum); err != nil || sum.Added != 1-i || sum.Matched != i {
+			t.Fatalf("member import %d %+v %v", i, sum, err)
+		}
+	}
+	got, err := store.GetWork(ctx, member.ID, work.ID)
+	if err != nil || len(got.Copies) != 1 || got.Copies[0].OwnerUserID != member.ID || got.Copies[0].Format != "paperback" || got.UserBook.UpdatedAt != 0 {
+		t.Fatalf("member detail %+v %v", got, err)
+	}
+	got, err = store.GetWork(ctx, admin.ID, work.ID)
+	if err != nil || len(got.Copies) != 1 || got.Copies[0].OwnerUserID != admin.ID || got.Copies[0].Format != "hardcover" {
+		t.Fatalf("admin detail %+v %v", got, err)
+	}
+}

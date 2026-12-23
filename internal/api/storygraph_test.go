@@ -189,7 +189,8 @@ func TestStoryGraphAndGoodreadsConcurrentUploads(t *testing.T) {
 	}
 	aliceID := setupResp.User.ID
 
-	if _, err := authStore.CreateUser(setup.Context(), "bob@example.test", "Bob", "password123", "member"); err != nil {
+	bob, err := authStore.CreateUser(setup.Context(), "bob@example.test", "Bob", "password123", "member")
+	if err != nil {
 		t.Fatal(err)
 	}
 	login := httptest.NewRequest("POST", "/api/v1/auth/login", strings.NewReader(`{"email":"bob@example.test","password":"password123"}`))
@@ -245,26 +246,32 @@ func TestStoryGraphAndGoodreadsConcurrentUploads(t *testing.T) {
 
 	// StoryGraph concurrent uploads on a new owned book -> total quantity 1, 1 copy row.
 	sgOut := concurrentUpload("/api/v1/import/storygraph", "Title,Authors,ISBN/UID,Format,Read Status,Owned?\nFoundation,Isaac Asimov,9780553293357,hardcover,read,Yes\n")
-	if sgOut[0].CopiesAdded+sgOut[1].CopiesAdded != 1 {
+	if sgOut[0].CopiesAdded != 1 || sgOut[1].CopiesAdded != 1 {
 		t.Fatalf("storygraph copies_added = %d + %d, want 1", sgOut[0].CopiesAdded, sgOut[1].CopiesAdded)
 	}
 	works, _, err := libStore.ListWorks(setup.Context(), aliceID, library.ListFilter{Query: "9780553293357"})
 	if err != nil || len(works) != 1 {
 		t.Fatalf("lookup foundation = %+v, err=%v", works, err)
 	}
-	foundation, err := libStore.GetWork(setup.Context(), aliceID, works[0].ID)
-	if err != nil || len(foundation.Copies) != 1 || foundation.Copies[0].Quantity != 1 {
-		t.Fatalf("foundation copies = %+v, err=%v", foundation.Copies, err)
+	for _, uid := range []string{aliceID, bob.ID} {
+		foundation, err := libStore.GetWork(setup.Context(), uid, works[0].ID)
+		if err != nil || len(foundation.Copies) != 1 || foundation.Copies[0].Quantity != 1 || foundation.Copies[0].OwnerUserID != uid {
+			t.Fatalf("foundation %s %+v %v", uid, foundation, err)
+		}
 	}
 
 	// Goodreads concurrent uploads on a book with 1 existing manual copy -> total quantity 3, 2 rows, manual copy intact.
 	grOut := concurrentUpload("/api/v1/import/goodreads", "Title,Author,ISBN13,Binding,Exclusive Shelf,Owned Copies\nDune,Frank Herbert,=\"9780441172719\",Hardcover,read,3\n")
-	if grOut[0].CopiesAdded+grOut[1].CopiesAdded != 1 {
+	if grOut[0].CopiesAdded != 1 || grOut[1].CopiesAdded != 1 {
 		t.Fatalf("goodreads copies_added = %d + %d, want 1", grOut[0].CopiesAdded, grOut[1].CopiesAdded)
 	}
 	dune, err := libStore.GetWork(setup.Context(), aliceID, manual.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	bobDune, err := libStore.GetWork(setup.Context(), bob.ID, manual.ID)
+	if err != nil || len(bobDune.Copies) != 1 || bobDune.Copies[0].Quantity != 3 || bobDune.Copies[0].OwnerUserID != bob.ID {
+		t.Fatalf("bob Dune %+v %v", bobDune, err)
 	}
 	total := 0
 	for _, c := range dune.Copies {

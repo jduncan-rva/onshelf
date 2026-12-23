@@ -199,7 +199,7 @@ func TestAPIVisibleLibrary(t *testing.T) {
 	if res, body := f.restAs(f.memberKey, "GET", "/api/v1/works/"+f.workB, nil); res.StatusCode != http.StatusNotFound {
 		t.Fatalf("hidden detail: %d %s", res.StatusCode, body)
 	}
-	if res, body := f.restAs(f.memberKey, "GET", "/api/v1/works/"+f.workA, nil); res.StatusCode != http.StatusOK || strings.Contains(string(body), "household_activity") {
+	if res, body := f.restAs(f.memberKey, "GET", "/api/v1/works/"+f.workA, nil); res.StatusCode != http.StatusNotFound || strings.Contains(string(body), "household_activity") {
 		t.Fatalf("owned detail: %d %s", res.StatusCode, body)
 	}
 	res, body := f.restAs(f.adminKey, "GET", "/api/v1/check?q=9780807083697", nil)
@@ -258,10 +258,14 @@ func TestAPIGenresRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(body, &genresOut); err != nil {
 		t.Fatal(err)
 	}
-	if len(genresOut.Genres) != 2 || strings.Contains(string(body), "Historical Fiction") {
+	if len(genresOut.Genres) != 0 || strings.Contains(string(body), "Historical Fiction") {
 		t.Fatalf("member saw unexpected genres: %s", body)
 	}
 
+	// Acquiring the shared work exposes its catalog genres to the member only.
+	if res, body := f.restAs(f.memberKey, "POST", "/api/v1/works/"+f.workA+"/copies", map[string]any{"format": "ebook"}); res.StatusCode != http.StatusCreated {
+		t.Fatalf("member acquisition %d %s", res.StatusCode, body)
+	}
 	// GET /api/v1/works?genre= filters case-insensitively with whitespace.
 	res, body = f.restAs(f.memberKey, "GET", "/api/v1/works?genre=+sci-fi+", nil)
 	var listOut searchOut
@@ -1157,11 +1161,11 @@ func TestAPIComposableFilters(t *testing.T) {
 		{"admin_not_owned_audiobook_empty", f.adminKey, url.Values{"ownership": {"not_owned"}, "format": {"audiobook"}}, []string{}},
 		{"member_not_owned_hides_admin_wish", f.memberKey, url.Values{"ownership": {"not_owned"}}, []string{f.workB}},
 		{"member_wishlist", f.memberKey, url.Values{"ownership": {"not_owned"}, "reading_state": {"tbr"}}, []string{f.workB}},
-		{"member_owned_unread_includes_missing_rows", f.memberKey, url.Values{"ownership": {"owned"}, "reading_state": {"unread"}, "sort": {"title"}}, []string{audioOwned, ownedRead, f.workA}},
+		{"member_owned_unread_excludes_other_owners", f.memberKey, url.Values{"ownership": {"owned"}, "reading_state": {"unread"}, "sort": {"title"}}, []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, total := get(tc.key, tc.q)
-			if tc.name == "member_owned_unread_includes_missing_rows" {
+			if tc.name == "member_owned_unread_excludes_other_owners" {
 				slices.Sort(got)
 				slices.Sort(tc.want)
 			}
@@ -1171,8 +1175,14 @@ func TestAPIComposableFilters(t *testing.T) {
 		})
 	}
 
+	// Member adds two owned works without changing the admin’s copies.
+	for _, id := range []string{audioOwned, ownedRead} {
+		if res, body := f.restAs(f.memberKey, "POST", "/api/v1/works/"+id+"/copies", map[string]any{"format": "ebook"}); res.StatusCode != http.StatusCreated {
+			t.Fatalf("member acquisition %d %s", res.StatusCode, body)
+		}
+	}
 	// Pagination total matches full filtered set.
-	if page, total := get(f.memberKey, url.Values{"ownership": {"owned"}, "reading_state": {"unread"}, "sort": {"title"}, "limit": {"1"}, "offset": {"1"}}); total != 3 || len(page) != 1 {
+	if page, total := get(f.memberKey, url.Values{"ownership": {"owned"}, "reading_state": {"unread"}, "sort": {"title"}, "limit": {"1"}, "offset": {"1"}}); total != 2 || len(page) != 1 {
 		t.Fatalf("paginated member owned+unread: page=%v total=%d", page, total)
 	}
 

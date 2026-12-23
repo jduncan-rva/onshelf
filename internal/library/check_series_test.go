@@ -34,12 +34,12 @@ func TestCheckSeriesContext(t *testing.T) {
 		gap    bool
 		absent bool
 	}{
-		{q: "Beta Two", owned: 4, gap: true},
-		{q: "Gamma Three", owned: 3},     // the checked volume itself is owned
-		{q: "Duplicate Three", owned: 4}, // slot already owned by another volume
-		{q: "Eta Seven", owned: 4},       // beyond the owned range
-		{q: "Half Five", owned: 4},       // fractional position
-		{q: "Unknown Volume", owned: 4},  // unknown position
+		{q: "Beta Two", owned: 3, gap: true},
+		{q: "Gamma Three", owned: 3, gap: true},     // the checked volume itself is owned
+		{q: "Duplicate Three", owned: 3, gap: true}, // slot already owned by another volume
+		{q: "Eta Seven", owned: 3},                  // beyond the owned range
+		{q: "Half Five", owned: 3},                  // fractional position
+		{q: "Unknown Volume", owned: 3},             // unknown position
 		{q: "Lonely Start", absent: true},
 	} {
 		c, err := s.CheckBook(ctx, alice, tc.q, nil)
@@ -70,7 +70,7 @@ func TestCheckSeriesContext(t *testing.T) {
 	if err != nil || len(c.Candidates) != 2 {
 		t.Fatalf("candidates: %+v %v", c, err)
 	}
-	if sc := c.Candidates[0].SeriesContext; sc == nil || sc.OwnedVolumes != 4 || !sc.FillsGap || sc.PositionLabel != "5" || c.SeriesContext == nil {
+	if sc := c.Candidates[0].SeriesContext; sc == nil || sc.OwnedVolumes != 3 || !sc.FillsGap || sc.PositionLabel != "5" || c.SeriesContext == nil {
 		t.Fatalf("candidate series context: %+v", sc)
 	}
 	if c.Candidates[1].SeriesContext != nil {

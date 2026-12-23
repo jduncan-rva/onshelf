@@ -35,16 +35,16 @@ func TestCallerCatalogVisibility(t *testing.T) {
 	create(bob, CreateWorkInput{Title: "Hidden finale", SeriesName: "Saga", SeriesPosition: &p9})
 
 	works, total, err := s.ListWorks(ctx, alice, ListFilter{})
-	if err != nil || total != 4 || len(works) != 4 {
+	if err != nil || total != 3 || len(works) != 3 {
 		t.Fatalf("visible works=%+v total=%d err=%v", works, total, err)
 	}
-	for _, w := range []*WorkDetail{owned, none, tracked, runOnly} {
+	for _, w := range []*WorkDetail{none, tracked, runOnly} {
 		d, err := s.GetWork(ctx, alice, w.ID)
 		if err != nil || d.ID != w.ID {
 			t.Fatalf("visible detail %s: %+v %v", w.ID, d, err)
 		}
 	}
-	for _, w := range []*WorkDetail{hidden, privateSeries} {
+	for _, w := range []*WorkDetail{owned, hidden, privateSeries} {
 		if _, err := s.GetWork(ctx, alice, w.ID); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("hidden detail %s: %v", w.ID, err)
 		}
@@ -68,7 +68,7 @@ func TestCallerCatalogVisibility(t *testing.T) {
 	}
 
 	authors, err := s.ListAuthors(ctx, alice)
-	if err != nil || len(authors) != 2 || authors[0].Name != "Common" || authors[0].TotalWorks != 2 || authors[0].OwnedWorks != 1 || authors[0].ReadWorks != 0 {
+	if err != nil || len(authors) != 2 || authors[0].Name != "Common" || authors[0].TotalWorks != 1 || authors[0].OwnedWorks != 0 || authors[0].ReadWorks != 0 {
 		t.Fatalf("visible authors: %+v %v", authors, err)
 	}
 	series, err := s.ListSeries(ctx, alice)
@@ -76,19 +76,19 @@ func TestCallerCatalogVisibility(t *testing.T) {
 		t.Fatalf("visible series: %+v %v", series, err)
 	}
 	saga, err := s.GetSeries(ctx, alice, owned.Series[0].ID)
-	if err != nil || saga.TotalBooks != 2 || saga.OwnedBooks != 1 || saga.Entries[0].Work.ID != owned.ID || saga.Entries[1].Work.ID != none.ID || !reflect.DeepEqual(saga.MissingPositions, []int{2}) {
+	if err != nil || saga.TotalBooks != 1 || saga.OwnedBooks != 0 || saga.Entries[0].Work.ID != none.ID || !reflect.DeepEqual(saga.MissingPositions, []int{1, 2}) {
 		t.Fatalf("visible saga: %+v %v", saga, err)
 	}
 	if _, err := s.GetSeries(ctx, alice, privateSeries.Series[0].ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("hidden series: %v", err)
 	}
 	stats, err := s.Stats(ctx, alice, "2025")
-	if err != nil || stats.Summary.TotalWorks != 4 || stats.Summary.TotalAuthors != 2 || stats.Summary.TotalSeries != 2 || stats.Summary.OwnedWorks != 1 || stats.Summary.ReadThisYear != 1 || stats.Summary.TBRCount != 1 {
+	if err != nil || stats.Summary.TotalWorks != 3 || stats.Summary.TotalAuthors != 2 || stats.Summary.TotalSeries != 2 || stats.Summary.OwnedWorks != 0 || stats.Summary.ReadThisYear != 1 || stats.Summary.TBRCount != 1 {
 		t.Fatalf("visible stats: %+v %v", stats, err)
 	}
 
 	c, err = s.CheckBook(ctx, alice, owned.PrimaryISBN, nil)
-	if err != nil || c.Work == nil || len(c.HouseholdActivity) != 1 || c.HouseholdActivity[0].Status != "unread" || c.HouseholdActivity[0].UserID != bob {
+	if err != nil || c.Work == nil || c.Work.Owned || len(c.Work.Copies) != 0 || c.Verdict != "not_in_library" || len(c.HouseholdActivity) != 1 || !reflect.DeepEqual(c.HouseholdActivity[0].OwnedFormats, []string{"paperback"}) || c.HouseholdActivity[0].Status != "unread" || c.HouseholdActivity[0].UserID != bob {
 		t.Fatalf("owned check: %+v %v", c, err)
 	}
 	// Attaching a default-status row must reuse the hidden catalog work.
@@ -202,5 +202,79 @@ func TestMissingSeriesPositionsBounded(t *testing.T) {
 	}
 	if got := missingSeriesPositions(entries(1, maxGapPosition)); len(got) != maxGapPosition-2 {
 		t.Fatalf("len(missing {1, %d}) = %d, want %d", maxGapPosition, len(got), maxGapPosition-2)
+	}
+}
+
+func TestReaderOwnedCopyBoundaries(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, alice, bob := audiobookFixture(t)
+	work, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Owned by Alice", ISBN: "9780441172719", Owned: true, Format: "hardcover"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyID := work.Copies[0].ID
+	if _, err := s.UpdateCopy(ctx, bob, copyID, CopyInput{Quantity: 9}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unauthorized update: %v", err)
+	}
+	if err := s.DeleteCopy(ctx, bob, copyID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unauthorized delete: %v", err)
+	}
+	if err := s.DeleteWork(ctx, bob, work.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unauthorized work deletion: %v", err)
+	}
+	for _, query := range []string{work.PrimaryISBN, work.Title} {
+		check, err := s.CheckBook(ctx, bob, query, nil)
+		if err != nil || check.Work == nil || check.Work.ID != work.ID || check.Verdict != "not_in_library" ||
+			len(check.Work.Copies) != 0 || len(check.HouseholdActivity) != 1 ||
+			check.HouseholdActivity[0].UserID != alice || !reflect.DeepEqual(check.HouseholdActivity[0].OwnedFormats, []string{"hardcover"}) {
+			t.Fatalf("family check %q: %+v %v", query, check, err)
+		}
+	}
+	acquired, err := s.CreateWork(ctx, bob, CreateWorkInput{Title: work.Title, ISBN: work.PrimaryISBN, Owned: true, Format: "paperback"})
+	if err != nil || acquired.ID != work.ID || acquired.OwnedCopies != 1 {
+		t.Fatalf("acquisition %+v %v", acquired, err)
+	}
+	if err := s.DeleteWork(ctx, alice, work.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetWork(ctx, alice, work.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleted work remains visible: %v", err)
+	}
+	detail, err := s.GetWork(ctx, bob, work.ID)
+	if err != nil || detail.OwnedCopies != 1 || !reflect.DeepEqual(detail.OwnedFormats, []string{"paperback"}) {
+		t.Fatalf("other owner %+v %v", detail, err)
+	}
+	if err := s.DeleteWork(ctx, bob, work.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := countQuery(t, s, "SELECT COUNT(*) FROM works WHERE id=?", work.ID); n != 0 {
+		t.Fatalf("unreferenced catalog work remains: %d", n)
+	}
+	if n := countQuery(t, s, "SELECT COUNT(*) FROM works_fts WHERE work_id=?", work.ID); n != 0 {
+		t.Fatalf("unreferenced FTS remains: %d", n)
+	}
+}
+
+func TestLegacyOwnerlessCopyDoesNotConferOwnership(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, alice, bob := audiobookFixture(t)
+	work, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Legacy", ISBN: "9780441172719", Owned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE copies SET owner_user_id=NULL WHERE work_id=?`, work.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, uid := range []string{alice, bob} {
+		owned, total, err := s.ListWorks(ctx, uid, ListFilter{Ownership: "owned"})
+		if err != nil || total != 0 || len(owned) != 0 {
+			t.Fatalf("legacy ownership %s %+v %d %v", uid, owned, total, err)
+		}
+		check, err := s.CheckBook(ctx, uid, work.PrimaryISBN, nil)
+		if err != nil || check.Verdict != "not_in_library" || len(check.HouseholdActivity) != 0 {
+			t.Fatalf("legacy check %+v %v", check, err)
+		}
 	}
 }

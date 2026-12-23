@@ -28,11 +28,11 @@ func (s *Store) loadEditions(ctx context.Context, workID string) ([]Edition, err
 	return out, rows.Err()
 }
 
-func (s *Store) loadCopies(ctx context.Context, workID string) ([]Copy, error) {
+func (s *Store) loadCopies(ctx context.Context, userID, workID string) ([]Copy, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, work_id, COALESCE(edition_id, ''), format, quantity, COALESCE(owner_user_id, ''), lent_to, notes, acquired_at, source, audiobookshelf_url, created_at, updated_at
-		FROM copies WHERE work_id = ? ORDER BY created_at ASC
-	`, workID)
+		FROM copies c WHERE work_id = ? AND `+ownedCopy+` ORDER BY created_at ASC
+	`, workID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +103,11 @@ func applySummaryState(ws *WorkSummary, copies []Copy, book UserBook) {
 }
 
 func (s *Store) GetWork(ctx context.Context, userID, workID string) (*WorkDetail, error) {
+	return s.getWork(ctx, userID, workID, false)
+}
+
+func (s *Store) getWork(ctx context.Context, userID, workID string, family bool) (*WorkDetail, error) {
+	visibility := checkVisibility(family)
 	var d WorkDetail
 	var coverPath, overridesJSON string
 	err := s.db.QueryRowContext(ctx, `
@@ -111,8 +116,8 @@ func (s *Store) GetWork(ctx context.Context, userID, workID string) (*WorkDetail
 		       metadata_overrides_json, enrichment_status, enrichment_error,
 		       index_tags_status, index_tags_error, updated_at,
 		       (SELECT position FROM user_up_next WHERE work_id = w.id AND user_id = ?)
-		FROM works w WHERE id = ? AND `+visibleWork+`
-	`, userID, workID, userID, userID, userID).Scan(
+		FROM works w WHERE id = ? AND `+visibility+`
+	`, userID, workID, userID, userID, userID, userID).Scan(
 		&d.ID, &d.Title, &d.SortTitle, &d.Description, &d.FirstPublishedYear,
 		&d.OpenLibraryWorkKey, &d.HardcoverBookID, &coverPath,
 		&overridesJSON, &d.EnrichmentStatus, &d.EnrichmentError,
@@ -134,7 +139,7 @@ func (s *Store) GetWork(ctx context.Context, userID, workID string) (*WorkDetail
 	if err != nil {
 		return nil, err
 	}
-	d.Copies, err = s.loadCopies(ctx, workID)
+	d.Copies, err = s.loadCopies(ctx, userID, workID)
 	if err != nil {
 		return nil, err
 	}
@@ -265,8 +270,8 @@ func scanWorkSummary(row rowScanner, ws *WorkSummary, extra ...any) error {
 }
 
 func listWorksWhere(userID string, f ListFilter, m searchMatch) (string, []any) {
-	where := []string{visibleWork}
-	args := []any{userID, userID, userID}
+	where := []string{checkVisibility(f.family)}
+	args := []any{userID, userID, userID, userID}
 
 	where = append(where, m.where...)
 	args = append(args, m.args...)
@@ -276,6 +281,7 @@ func listWorksWhere(userID string, f ListFilter, m searchMatch) (string, []any) 
 	args = append(args, axisArgs...)
 	if clause := formatFilterClause(f.Format); clause != "" {
 		where = append(where, clause)
+		args = append(args, userID)
 	}
 
 	if f.AuthorID != "" {
@@ -392,9 +398,11 @@ func axisFilterClauses(userID, ownership, readingState string) ([]string, []any)
 	var args []any
 	switch ownership {
 	case "owned":
-		clauses = append(clauses, `EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id)`)
+		clauses = append(clauses, ownedWork)
+		args = append(args, userID)
 	case "not_owned":
-		clauses = append(clauses, `NOT EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id)`)
+		clauses = append(clauses, "NOT "+ownedWork)
+		args = append(args, userID)
 	}
 	switch readingState {
 	case "unread":
@@ -511,7 +519,7 @@ func (s *Store) matchCandidate(ctx context.Context, userID string, cand *Candida
 // catalog search, returning each candidate with its own Work-level verdict and
 // the first candidate as the initial choice.
 func (s *Store) resolveTextCheck(ctx context.Context, userID, q string, resolver Resolver, res *CheckResult) (*WorkDetail, string, error) {
-	matches, _, err := s.ListWorks(ctx, userID, ListFilter{Query: q, Limit: 8})
+	matches, _, err := s.ListWorks(ctx, userID, ListFilter{Query: q, Limit: 8, family: true})
 	if err != nil {
 		return nil, "", err
 	}
@@ -554,7 +562,7 @@ func (s *Store) ListAuthors(ctx context.Context, userID string) ([]AuthorListIte
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT a.id, a.name, a.photo_path, a.short_description,
 		       COUNT(DISTINCT wa.work_id) AS total_works,
-		       COUNT(DISTINCT CASE WHEN EXISTS (SELECT 1 FROM copies c WHERE c.work_id = wa.work_id) THEN wa.work_id END) AS owned_works,
+		       COUNT(DISTINCT CASE WHEN `+ownedWork+` THEN wa.work_id END) AS owned_works,
 		       COUNT(DISTINCT CASE WHEN EXISTS (SELECT 1 FROM user_books ub WHERE ub.work_id = wa.work_id AND ub.user_id = ? AND ub.status = 'read') THEN wa.work_id END) AS read_works
 		FROM authors a
 		JOIN work_authors wa ON wa.author_id = a.id
@@ -562,7 +570,7 @@ func (s *Store) ListAuthors(ctx context.Context, userID string) ([]AuthorListIte
 		WHERE `+visibleWork+`
 		GROUP BY a.id, a.name, a.photo_path, a.short_description
 		ORDER BY a.name COLLATE NOCASE ASC
-	`, userID, userID, userID, userID)
+	`, userID, userID, userID, userID, userID, userID)
 	if err != nil {
 		return nil, err
 	}

@@ -90,7 +90,7 @@ func TestGenresFilterAndListVisibility(t *testing.T) {
 		t.Fatalf("expected genres:[], got %s (err=%v)", m["genres"], err)
 	}
 	if len(shared1.Series) == 1 {
-		sd, err := store.GetSeries(ctx, bob, shared1.Series[0].ID)
+		sd, err := store.GetSeries(ctx, alice, shared1.Series[0].ID)
 		if err != nil || len(sd.Entries) != 1 || !reflect.DeepEqual(sd.Entries[0].Work.Genres, g1) {
 			t.Fatalf("series entry genres = %+v (err=%v)", sd, err)
 		}
@@ -128,11 +128,7 @@ func TestGenresFilterAndListVisibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantBob := []LabelCount{
-		{Label: "Sci-Fi", Count: 2},
-		{Label: "Adventure", Count: 1},
-		{Label: "Space Opera", Count: 1},
-	}
+	wantBob := []LabelCount{}
 	if !slices.Equal(bobGenres, wantBob) {
 		t.Fatalf("bob ListGenres = %+v, want %+v", bobGenres, wantBob)
 	}

@@ -19,7 +19,7 @@ func (s *Store) ListTags(ctx context.Context, userID string) ([]LabelCount, erro
 		)
 		GROUP BY lower(label)
 		ORDER BY count DESC, label ASC
-	`, userID, userID, userID, userID)
+	`, userID, userID, userID, userID, userID)
 	if err != nil {
 		return nil, err
 	}

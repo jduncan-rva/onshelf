@@ -128,19 +128,27 @@ func TestImportISBNsIdempotencyAndWorkLevel(t *testing.T) {
 		t.Fatalf("hardcover altered: %+v err=%v", hcAfter, err)
 	}
 
-	// Zero-copy TBR work gained one paperback copy without touching member reading state or creating admin state.
+	// The admin gained a copy without touching the member’s reading state or inventory.
 	tbrAfter, err := store.GetWork(ctx, member.ID, tbr.ID)
-	if err != nil || len(tbrAfter.Copies) != 1 || tbrAfter.Copies[0].Format != "paperback" || tbrAfter.Copies[0].Source != "isbn_import" {
+	if err != nil || len(tbrAfter.Copies) != 0 {
 		t.Fatalf("tbr copies = %+v err=%v", tbrAfter, err)
 	}
 	if tbrAfter.UserBook.Status != "tbr" || tbrAfter.UserBook.Reflection != note {
 		t.Fatalf("member state changed: %+v", tbrAfter.UserBook)
 	}
 	tbrAdmin, err := store.GetWork(ctx, admin.ID, tbr.ID)
-	if err != nil || tbrAdmin.UserBook.Status != "none" || tbrAdmin.UserBook.UpdatedAt != 0 {
+	if err != nil || tbrAdmin.UserBook.Status != "none" || tbrAdmin.UserBook.UpdatedAt != 0 || len(tbrAdmin.Copies) != 1 || tbrAdmin.Copies[0].OwnerUserID != admin.ID || tbrAdmin.Copies[0].Source != "isbn_import" {
 		t.Fatalf("admin personal state created for existing work: %+v err=%v", tbrAdmin.UserBook, err)
 	}
 
+	memberSum, err := ImportISBNs(ctx, store, member.ID, "paperback", strings.NewReader("9780553293357\n9780441172719"))
+	if err != nil || memberSum.Added != 2 || memberSum.Matched != 0 {
+		t.Fatalf("member import %+v %v", memberSum, err)
+	}
+	tbrAfter, err = store.GetWork(ctx, member.ID, tbr.ID)
+	if err != nil || tbrAfter.OwnedCopies != 1 || tbrAfter.UserStatus != "tbr" || tbrAfter.UserBook.Reflection != note {
+		t.Fatalf("member detail %+v %v", tbrAfter, err)
+	}
 	// New bare ISBN created a work with placeholder title, 1 copy, pending enrichment, and no personal state.
 	newWorks, total, err := store.ListWorks(ctx, admin.ID, library.ListFilter{Query: "9780316769488"})
 	if err != nil || total != 1 {
@@ -193,7 +201,7 @@ func TestImportISBNsFailureBranches(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := store.EnsureHouseholdCopies(ctx, userID, existing.WorkID, 1, library.CopyInput{
+		if _, _, err := store.EnsureOwnedCopies(ctx, userID, existing.WorkID, 1, library.CopyInput{
 			EditionID: existing.EditionID, Format: "hardcover", Source: "manual",
 		}); err != nil {
 			t.Fatal(err)
@@ -245,7 +253,7 @@ func TestImportISBNsFailureBranches(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := store.EnsureHouseholdCopies(ctx, userID, existing.WorkID, 1, library.CopyInput{
+		if _, _, err := store.EnsureOwnedCopies(ctx, userID, existing.WorkID, 1, library.CopyInput{
 			EditionID: existing.EditionID, Format: "hardcover", Source: "manual",
 		}); err != nil {
 			t.Fatal(err)

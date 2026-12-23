@@ -81,7 +81,7 @@ func (s csvSource) saveRuns(ctx context.Context, store *library.Store, userID st
 type importRow struct {
 	work       library.CreateWorkInput
 	state      library.UserStateInput
-	ownedMin   int    // household quantity the row reports owning
+	ownedMin   int    // quantity the reader reports owning
 	acquiredAt string // for a newly added copy
 	runs       []parsedRun
 	runsErr    error // reported instead of expanding runs
@@ -228,7 +228,7 @@ func persistRowDetails(ctx context.Context, store *library.Store, userID string,
 	return src.saveRuns(ctx, store, userID, detail, in, sum, report)
 }
 
-// addImportedCopy tops household ownership up to the reported minimum with a
+// addImportedCopy tops caller ownership up to the reported minimum with a
 // single quantity-bearing copy; existing copies are never changed.
 func addImportedCopy(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, editionID, source string, in importRow) (bool, error) {
 	format := in.work.Format
@@ -238,7 +238,7 @@ func addImportedCopy(ctx context.Context, store *library.Store, userID string, d
 	if editionID == "" && len(detail.Editions) > 0 {
 		editionID = detail.Editions[0].ID
 	}
-	_, added, err := store.EnsureHouseholdCopies(ctx, userID, detail.ID, in.ownedMin, library.CopyInput{
+	_, added, err := store.EnsureOwnedCopies(ctx, userID, detail.ID, in.ownedMin, library.CopyInput{
 		EditionID: editionID, Format: format, AcquiredAt: in.acquiredAt, Source: source,
 	})
 	return added, err

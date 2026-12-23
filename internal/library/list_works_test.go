@@ -48,8 +48,8 @@ func TestListWorksFiltersAndSortsBeforePagination(t *testing.T) {
 		{"author", "Focus", []string{"B", "D", "C", "E", "A"}},
 		{"rating", "Focus", []string{"C", "B", "D", "E", "A"}},
 		{"finished", "Focus", []string{"E", "A", "D", "C", "B"}},
-		{"rating", "", []string{"C", "B", "D", "E", "A", "F"}},
-		{"finished", "", []string{"E", "A", "D", "C", "B", "F"}},
+		{"rating", "", []string{"C", "B", "D", "E", "A"}},
+		{"finished", "", []string{"E", "A", "D", "C", "B"}},
 	} {
 		t.Run(tc.sort+"/"+tc.tag, func(t *testing.T) {
 			var got []string
@@ -194,7 +194,7 @@ func TestListWorksDateAdded(t *testing.T) {
 	}{
 		{alice, "", []string{ids["Match B"], ids["Match C"], ids["Match A"], ids["Match D"], ids["Match E"]}},
 		{alice, "Match", []string{ids["Match B"], ids["Match C"], ids["Match A"], ids["Match D"], ids["Match E"]}},
-		{bob, "", []string{ids["Match A"], ids["Match B"], ids["Match C"], ids["Match D"], ids["Match E"]}},
+		{bob, "", []string{ids["Match A"], ids["Match B"]}},
 	} {
 		var got []string
 		for offset := 0; offset < len(tc.want); offset += 2 {
@@ -243,7 +243,11 @@ func TestListWorksComposableAxesAndStats(t *testing.T) {
 	}
 
 	// Owned works for Alice across reading states and formats.
-	create(bob, "Owned MissingRow", "read", true, "paperback", []string{"Sci-Fi"}, nil) // Alice has no user_books row (unread)
+	missingRow := create(alice, "Owned MissingRow", "none", true, "paperback", []string{"Sci-Fi"}, nil)
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM user_books WHERE user_id=? AND work_id=?", alice, missingRow); err != nil {
+		t.Fatal(err)
+	}
+	create(bob, "Other reader owned", "read", true, "paperback", nil, nil)
 	create(alice, "Owned None", "none", true, "hardcover", nil, nil)
 	ownedTBR := create(alice, "Owned TBR", "tbr", true, "paperback", []string{"Sci-Fi"}, []string{"Focus"})
 	create(alice, "Owned Reading", "reading", true, "audiobook", []string{"Sci-Fi"}, nil)

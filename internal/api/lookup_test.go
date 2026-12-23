@@ -164,7 +164,7 @@ func TestLookupAndCheckTextCandidatesRESTAndMCP(t *testing.T) {
 		t.Fatalf("candidates: %+v", rest)
 	}
 	lhod, kindred, disp := rest.Candidates[0], rest.Candidates[1], rest.Candidates[2]
-	if lhod.Work == nil || lhod.Work.ID != f.workA || lhod.Verdict != "owned_unread" || lhod.Candidate.CoverURL == "" ||
+	if lhod.Work == nil || lhod.Work.ID != f.workA || lhod.Verdict != "not_in_library" || lhod.Work.Owned || lhod.Candidate.CoverURL == "" ||
 		lhod.Candidate.FirstPublishedYear == nil || *lhod.Candidate.FirstPublishedYear != 1969 || len(lhod.HouseholdActivity) != 1 {
 		t.Fatalf("owned candidate: %+v", lhod)
 	}
