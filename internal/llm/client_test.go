@@ -168,3 +168,66 @@ func TestTestReportsDistinctRedactedErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestCompleteRejectsMalformedSuccessOnce(t *testing.T) {
+	t.Parallel()
+	const secret = "sk-very-secret"
+	const sentinel = "UPSTREAM-SENTINEL"
+	cases := map[string]struct {
+		body string
+		want string
+	}{
+		"oversized 2xx body": {`{"choices":[{"message":{"content":"` + sentinel + `"}}],"pad":"` + strings.Repeat("x", maxResponseSize) + `"}`, "exceeded"},
+		"non-JSON 2xx body":  {"<html>" + sentinel + "</html>", "malformed"},
+		"empty choices":      {`{"choices":[],"echo":"` + sentinel + `"}`, "malformed"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv, calls := mockLLM(t, func(_ int, _ map[string]any, w http.ResponseWriter) {
+				_, _ = io.WriteString(w, tc.body)
+			})
+			req := Request{System: "s", User: "u", SchemaName: "x", Schema: map[string]any{"type": "object"}}
+			_, err := NewClient(Config{BaseURL: srv.URL + "/v1", ModelID: "m", apiKey: secret}).Complete(context.Background(), req)
+			var llmErr *Error
+			if !errors.As(err, &llmErr) || llmErr.Kind != KindUpstream || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want KindUpstream containing %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), sentinel) {
+				t.Fatalf("error leaked upstream detail: %q", err)
+			}
+			if len(*calls) != 1 || formatOf((*calls)[0]) != FormatJSONSchema {
+				t.Fatalf("calls = %+v, want one json_schema request", *calls)
+			}
+		})
+	}
+}
+
+func TestCompleteFallbackNonModelRejection(t *testing.T) {
+	t.Parallel()
+	const secret = "sk-very-secret"
+	for _, status := range []int{http.StatusBadRequest, http.StatusUnprocessableEntity} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			srv, calls := mockLLM(t, func(n int, _ map[string]any, w http.ResponseWriter) {
+				if n == 1 {
+					http.Error(w, "response_format unsupported", http.StatusBadRequest)
+					return
+				}
+				http.Error(w, `{"error":"bad parameter `+secret+`"}`, status)
+			})
+			req := Request{System: "s", User: "u", SchemaName: "x", Schema: map[string]any{"type": "object"}}
+			_, err := NewClient(Config{BaseURL: srv.URL + "/v1", ModelID: "m", apiKey: secret}).Complete(context.Background(), req)
+			var llmErr *Error
+			if !errors.As(err, &llmErr) || llmErr.Kind != KindUpstream {
+				t.Fatalf("err = %v, want KindUpstream", err)
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("error leaked key: %q", err)
+			}
+			if len(*calls) != 2 || formatOf((*calls)[0]) != FormatJSONSchema || formatOf((*calls)[1]) != FormatJSONObject {
+				t.Fatalf("calls = %+v, want schema then one json_object fallback", *calls)
+			}
+		})
+	}
+}
