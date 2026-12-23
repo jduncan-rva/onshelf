@@ -11,7 +11,7 @@
   import { createPendingFocusRestore, lockBodyScroll } from '../lib/dialog.mjs';
   import { confirmer } from '../lib/feedback.mjs';
   import { formatRating, statusLabel } from '../lib/format.mjs';
-  import { isWishlistFilters } from '../lib/route.mjs';
+  import { effectiveTbrSort, isWishlistFilters } from '../lib/route.mjs';
   import {
     SEARCH_DEBOUNCE_MS,
     SHELF_PAGE_SIZE,
@@ -470,7 +470,7 @@
       ownership,
       reading_state: readingState,
       format,
-      sort,
+      sort: isTbr ? effectiveTbrSort(sort, q) : sort,
       genre,
       authorId,
       tag,
@@ -1349,7 +1349,7 @@
       {#if tbrEmpty.kind === 'empty_tbr'}
         <button type="button" onclick={onOpenAdd} class="btn-primary touch-target mt-4 min-h-11">{tbrEmpty.ctaLabel}</button>
       {:else if tbrEmpty.kind === 'no_matches'}
-        <button type="button" onclick={clearAllFilters} class="btn-secondary touch-target mt-4 min-h-11">{tbrEmpty.ctaLabel}</button>
+        <button type="button" onclick={() => { searchDebouncer.cancel(); searchDraft = ''; commitFilters(filterState.resetPatch as ShelfFilters, 'push'); }} class="btn-secondary touch-target mt-4 min-h-11">{tbrEmpty.ctaLabel}</button>
       {/if}
     </div>
   {:else if works.length === 0 && hasActiveFilters}

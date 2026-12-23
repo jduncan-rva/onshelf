@@ -48,3 +48,8 @@ test('TBR variant reuses ShelfView, scoped facets, and omits post-read controls'
   const tbrSort = shelf.slice(shelf.indexOf('{#if isTbr}\n            <div>\n              <label for="shelf-sort"'));
   assert.doesNotMatch(tbrSort.slice(0, tbrSort.indexOf('{:else if readingState')), /Highest rated|Recently finished/);
 });
+
+test('TBR works query applies effectiveTbrSort so browsing requests sort=added', () => {
+  const shelf = read('components/ShelfView.svelte');
+  assert.match(shelf, /sort: isTbr \? effectiveTbrSort\(sort, q\) : sort/);
+});
