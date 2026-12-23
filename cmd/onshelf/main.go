@@ -19,6 +19,7 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/audiobookshelf"
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
+	"github.com/jduncan-rva/onshelf/internal/discover"
 	"github.com/jduncan-rva/onshelf/internal/library"
 	"github.com/jduncan-rva/onshelf/internal/llm"
 	"github.com/jduncan-rva/onshelf/internal/metadata"
@@ -116,6 +117,7 @@ func runServe() {
 		log.Fatalf("init reranker settings: %v", err)
 	}
 	embeddingIndexer := llm.NewEmbeddingIndexer(libStore, embeddingStore)
+	discoverWorker := discover.NewWorker(libStore, llmStore, resolver)
 
 	extractor := llm.NewExtractor(libStore, llmStore)
 	extractor.OnTagsIndexed = embeddingIndexer.Notify
@@ -133,6 +135,9 @@ func runServe() {
 	embeddingIndexer.Start()
 	defer embeddingIndexer.Stop()
 
+	discoverWorker.Start()
+	defer discoverWorker.Stop()
+
 	absSvc.Start()
 	defer absSvc.Stop()
 
@@ -149,6 +154,7 @@ func runServe() {
 		EmbeddingIndexer: embeddingIndexer,
 		CookieSecure:     cookieSecure,
 		SSO:              sso,
+		DiscoverNotify:   discoverWorker.Notify,
 	})
 	httpSrv := &http.Server{
 		Addr:              addr,
