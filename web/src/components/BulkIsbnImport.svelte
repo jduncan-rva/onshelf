@@ -31,7 +31,7 @@
 <section class="grid grid-cols-1 gap-6 border-t pt-6 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10" style="border-color: var(--border);">
   <div>
     <h2 class="section-heading">Bulk ISBN import</h2>
-    <p class="mt-1 text-xs leading-relaxed" style="color: var(--ink-muted);">Add physical books to the household shelf from pasted ISBNs or a text or CSV file.</p>
+    <p class="mt-1 text-xs leading-relaxed" style="color: var(--ink-muted);">Add physical books to your shelf from pasted ISBNs or a text or CSV file.</p>
   </div>
   <div class="space-y-4">
     <form onsubmit={submit} class="space-y-4">

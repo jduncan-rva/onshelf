@@ -471,7 +471,7 @@ test('WrapUpSheet is the sole impression editor with moods, modal accessibility,
   assert.match(drawer, /aria-label="Remove tag \{tag\}"/);
   assert.match(drawer, /id="meta-index-tags"/);
   assert.doesNotMatch(drawer, /#[0-9a-fA-F]{3,8}\b/, 'drawer must use semantic theme tokens');
-  assert.equal((drawer.match(/<ul class="divide-y" style="border-color: var\(--border\);">/g) ?? []).length, 2, 'Household copies and Read history use divide-y without double borders');
+  assert.equal((drawer.match(/<ul class="divide-y" style="border-color: var\(--border\);">/g) ?? []).length, 2, 'Your copies and Read history use divide-y without double borders');
   assert.doesNotMatch(drawer, /<li class="flex items-center justify-between gap-2 border-b/);
   const llm = readSrc('components/LlmSettings.svelte');
   const settings = readSrc('components/SettingsView.svelte');
@@ -583,4 +583,41 @@ test('Shelf scroll, pagination depth, and focus cursor preservation invariants h
 
   const confirm = readSrc('components/ConfirmDialog.svelte');
   assert.match(confirm, /restoreDialogFallback\(trigger, dialog\)/);
+});
+
+test('per-reader ownership wording, Settings Data Bulk ISBN placement, and Scan family alert contract', () => {
+  const scanSheet = readSrc('components/ScanResultSheet.svelte');
+  assert.match(scanSheet, /\{#if familyOwners\.length > 0\}/);
+  assert.doesNotMatch(scanSheet, /result\.work\?\.owned && result\.household_activity/);
+  assert.match(scanSheet, /Your copies/);
+  assert.doesNotMatch(scanSheet, /Household copies/);
+  assert.match(scanSheet, /\{#if canOpenRecord\}/);
+
+  const offlineVerdict = readSrc('components/OfflineVerdict.svelte');
+  assert.doesNotMatch(offlineVerdict, /household_activity|familyOwners|Owned in your family/i);
+
+  const drawer = readSrc('components/BookDetailDrawer.svelte');
+  assert.match(drawer, /Your copies/);
+  assert.doesNotMatch(drawer, /household library|Household copies/i);
+  assert.match(drawer, /Other users’ copies and personal data are kept\./);
+  assert.match(drawer, /Managed by Audiobookshelf/);
+
+  const authors = readSrc('components/AuthorsView.svelte');
+  assert.doesNotMatch(authors, /household copies/i);
+  assert.match(authors, /Owned counts your copies; Read counts your reads\./);
+
+  const bulk = readSrc('components/BulkIsbnImport.svelte');
+  assert.doesNotMatch(bulk, /household shelf/i);
+  assert.match(bulk, /your shelf/);
+
+  const settings = readSrc('components/SettingsView.svelte');
+  const dataStart = settings.indexOf("{#if section === 'data'}");
+  const householdStart = settings.indexOf("{:else if section === 'household'}");
+  assert.ok(dataStart !== -1 && householdStart !== -1 && dataStart < householdStart);
+  const dataSection = settings.slice(dataStart, householdStart);
+  const householdSection = settings.slice(householdStart);
+  assert.match(dataSection, /<BulkIsbnImport \/>/);
+  assert.doesNotMatch(householdSection, /<BulkIsbnImport \/>/);
+  assert.doesNotMatch(settings, /household shelf|Household audiobook copies/i);
+  assert.match(settings, /Your owned physical copies/);
 });

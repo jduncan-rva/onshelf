@@ -15,6 +15,7 @@
     planAddToLibrary,
     planAddToTBR,
     reconcileCandidateList,
+    resolveSelectedCheckMatch,
     resumeDetection,
     selectCheckCandidate,
     setCameraStatus,
@@ -437,8 +438,9 @@
         signal: AbortSignal.timeout(CHECK_TIMEOUT_MS)
       });
       if (seq !== requestSeq) return;
-      if (checked.work?.id === match.id) {
-        result = { ...checked, matches: existingMatches ?? checked.matches };
+      const resolved = resolveSelectedCheckMatch(checked, match.id, existingMatches);
+      if (resolved) {
+        result = resolved;
         return;
       }
       const work = await api<WorkDetail>(`/api/v1/works/${match.id}`);
@@ -533,6 +535,8 @@
           query: prevQuery,
           matched_by: 'selection',
           work,
+          household_activity: outcome.result.household_activity,
+          series_context: outcome.result.series_context,
           matches: existingMatches,
           candidate: outcome.result.candidate,
           candidates: reconciledCandidates,

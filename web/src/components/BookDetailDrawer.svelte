@@ -451,7 +451,7 @@
     const label = `${copy.format}${copy.quantity > 1 ? ` ×${copy.quantity}` : ''}`;
     confirmer.ask({
       title: 'Remove this copy?',
-      message: `The ${label} copy of “${detail!.title}” will be removed from the household library.`,
+      message: `The ${label} copy of “${detail!.title}” will be removed from your library.`,
       confirmLabel: 'Remove copy',
       run: async () => {
         const err = await session.mutate(workId, () => api(`/api/v1/copies/${copy.id}`, { method: 'DELETE' }), 'Copy removed', { report: false });
@@ -478,7 +478,7 @@
     const { id, title } = detail!;
     confirmer.ask({
       title: 'Delete this book?',
-      message: `“${title}” will be removed from the household library, including its copies and your notes and reads.`,
+      message: `“${title}” will be removed from your library, including your copies, notes, reads, and Up Next entry. Other users’ copies and personal data are kept.`,
       confirmLabel: 'Delete book',
       run: async () => {
         await api(`/api/v1/works/${id}`, { method: 'DELETE' });
@@ -868,10 +868,10 @@
           {/if}
         </section>
 
-        <!-- Household copies -->
+        <!-- Your copies -->
         <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
           <div class="mb-2.5 flex items-center justify-between">
-            <h3 class="subsection-heading">Household copies</h3>
+            <h3 class="subsection-heading">Your copies</h3>
             <button type="button" aria-expanded={showAddCopy} onclick={() => { if (showAddCopy) showAddCopy = false; else editCopy(null); }} class="btn-quiet text-xs" style="color: {showAddCopy ? 'var(--ink-muted)' : 'var(--pine-ink)'};">
               {showAddCopy ? 'Cancel' : '+ Add copy'}
             </button>
@@ -904,7 +904,7 @@
           {/if}
 
           {#if detail.copies.length === 0}
-            <p class="text-xs" style="color: var(--ink-faint);">No copies recorded in the household library yet.</p>
+            <p class="text-xs" style="color: var(--ink-faint);">No copies recorded in your library yet.</p>
           {:else}
             <ul class="divide-y" style="border-color: var(--border);">
               {#each detail.copies as copy}

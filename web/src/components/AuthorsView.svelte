@@ -25,7 +25,7 @@
   const columns: Column[] = [
     { key: 'name', label: 'Author', align: 'left' },
     { key: 'total_works', label: 'Books', align: 'right', title: 'Total catalog works' },
-    { key: 'owned_works', label: 'Owned', align: 'right', title: 'Household copies', srHint: 'household copies' },
+    { key: 'owned_works', label: 'Owned', align: 'right', title: 'Your owned books', srHint: 'your owned books' },
     { key: 'read_works', label: 'Read', align: 'right', title: 'Your reads', srHint: 'your reads' }
   ];
 
@@ -102,7 +102,7 @@
       <div>
         <h1 class="page-title sr-only md:not-sr-only">Authors</h1>
         <p class="page-subtitle md:mt-1">
-          <span class="font-mono-meta">{authors.length}</span> authors<span class="hidden sm:inline"> across your library · Owned counts household copies; Read counts your reads.</span>
+          <span class="font-mono-meta">{authors.length}</span> authors<span class="hidden sm:inline"> across your library · Owned counts your copies; Read counts your reads.</span>
         </p>
       </div>
 

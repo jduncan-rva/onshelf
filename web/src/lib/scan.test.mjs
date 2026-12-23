@@ -18,7 +18,10 @@ import {
   selectCheckCandidate,
   resultSelectionKey,
   buildCandidateSummary,
+  buildFamilyOwnershipItems,
+  canOpenRecordForResult,
   reconcileCandidateList,
+  resolveSelectedCheckMatch,
   planAddToLibrary,
   planAddToTBR,
   applyCommittedMutation,
@@ -572,6 +575,119 @@ test('selecting a non-first candidate drives payloads, clears stale fields, and 
   assert.equal(merged.candidates.length, 3);
   assert.equal(merged.candidates[1].series_context.fills_gap, false);
   assert.equal(merged.candidates[2].verdict, 'not_in_library');
+});
+
+test('family-only matches show own verdict plus family alert, prevent 404 Open record, clear on switch, and acquire on shared work', async () => {
+  const familyActivity = [
+    { user_id: 'u2', display_name: 'Sam', status: 'read', owned_formats: ['hardcover'] },
+    { user_id: 'u3', display_name: 'Alex', status: 'unread', owned_formats: ['audiobook', 'paperback'] }
+  ];
+  assert.deepEqual(buildFamilyOwnershipItems(familyActivity), [
+    { userId: 'u2', name: 'Sam', formats: 'print', status: 'Read' },
+    { userId: 'u3', name: 'Alex', formats: 'print + audiobook', status: 'Unread' }
+  ]);
+  assert.deepEqual(buildFamilyOwnershipItems([{ user_id: 'u4', display_name: 'Pat', status: 'unread' }]), [
+    { userId: 'u4', name: 'Pat', formats: '', status: 'Unread' }
+  ]);
+
+  const familyOnlyWork = {
+    id: 'w_shared',
+    title: 'Dune',
+    owned: false,
+    owned_copies: 0,
+    owned_formats: [],
+    copies: [],
+    user_status: 'none',
+    user_book: { status: 'none', reflection: '', tags: [], impression: null },
+    read_runs: []
+  };
+  const familyOnlyCand = {
+    candidate: { title: 'Dune', authors: ['Frank Herbert'], isbn13: '9780441172719' },
+    matched_by: 'isbn',
+    verdict: 'not_in_library',
+    headline: 'Not owned · Not on your shelf',
+    work: familyOnlyWork,
+    household_activity: familyActivity
+  };
+  const unownedCand = {
+    candidate: { title: 'Dune Messiah', authors: ['Frank Herbert'] },
+    matched_by: 'none',
+    verdict: 'not_in_library',
+    headline: 'Not in your library'
+  };
+  const check = {
+    query: 'dune',
+    matched_by: 'isbn',
+    verdict: 'not_in_library',
+    headline: 'Not owned · Not on your shelf',
+    work: familyOnlyWork,
+    household_activity: familyActivity,
+    candidate: familyOnlyCand.candidate,
+    candidates: [familyOnlyCand, unownedCand]
+  };
+
+  // Candidate summary keeps caller ownership separate from family ownership indicator.
+  const famRow = buildCandidateSummary(familyOnlyCand);
+  assert.equal(famRow.ownershipLabel, 'Not in library');
+  assert.equal(famRow.familyLabel, 'Family: 2 own');
+  assert.equal(buildCandidateSummary({ ...familyOnlyCand, household_activity: [familyActivity[0]] }).familyLabel, 'Family: Sam');
+  assert.equal(buildCandidateSummary(unownedCand).familyLabel, '');
+
+  // Family-only match cannot open GET /works/{id}, but can add a copy or TBR on the shared work.
+  assert.equal(canOpenRecordForResult(check), false);
+  assert.equal(canAddToLibraryForResult(check), true);
+  assert.equal(canAddToTBRForResult(check), true);
+
+  // Switching to another candidate clears the family alert completely.
+  const switched = selectCheckCandidate(check, 1);
+  assert.equal(switched.household_activity, undefined);
+  assert.deepEqual(buildFamilyOwnershipItems(switched.household_activity), []);
+
+  // resolveSelectedCheckMatch finds a family-only match inside candidates without GET /works.
+  const resolved = resolveSelectedCheckMatch(
+    { ...check, work: undefined, household_activity: undefined, verdict: 'not_in_library', headline: 'Not in your library' },
+    'w_shared',
+    [{ id: 'w_shared', title: 'Dune' }]
+  );
+  assert.equal(resolved.work.id, 'w_shared');
+  assert.equal(resolved.household_activity.length, 2);
+
+  // Adding a copy targets the shared work, preserves family alert, defaults unset status to TBR, and unlocks Open record.
+  const addPlan = planAddToLibrary(check, { format: 'paperback', markRead: false });
+  assert.equal(addPlan.kind, 'add_copy');
+  assert.deepEqual(addPlan.requests, [
+    { method: 'POST', path: '/api/v1/works/w_shared/copies', body: { format: 'paperback', quantity: 1 } },
+    { method: 'PUT', path: '/api/v1/works/w_shared/user-state', body: { status: 'tbr', status_if_unset: true } }
+  ]);
+  const copyOutcome = await executeWriteRequests(addPlan, {
+    result: check,
+    candidateIndex: 0,
+    callApi: async (req) =>
+      req.method === 'POST'
+        ? { id: 'c_me', work_id: 'w_shared', format: 'paperback', quantity: 1 }
+        : { status: 'tbr' }
+  });
+  assert.equal(copyOutcome.ok, true);
+  assert.equal(copyOutcome.result.verdict, 'owned_unread');
+  assert.equal(copyOutcome.result.household_activity.length, 2);
+  assert.equal(canOpenRecordForResult(copyOutcome.result), true);
+
+  // Adding to TBR targets the shared work user-state only and preserves family alert.
+  const tbrPlan = planAddToTBR(check);
+  assert.deepEqual(tbrPlan.requests, [
+    { method: 'PUT', path: '/api/v1/works/w_shared/user-state', body: { status: 'tbr' } }
+  ]);
+  const tbrOutcome = await executeWriteRequests(tbrPlan, {
+    result: check,
+    candidateIndex: 0,
+    callApi: async () => ({ status: 'tbr' })
+  });
+  assert.equal(tbrOutcome.ok, true);
+  assert.equal(tbrOutcome.result.verdict, 'not_owned_tbr');
+  assert.equal(tbrOutcome.result.work.owned, false);
+  assert.equal(tbrOutcome.result.household_activity.length, 2);
+  assert.equal(canOpenRecordForResult(tbrOutcome.result), true);
+  assert.equal(canOpenRecordForResult(tbrOutcome.result, { cachedOnly: true }), false);
 });
 
 test('audio/ebook-only action gating, manual copy writes, partial failure, and cachedOnly guards', async () => {

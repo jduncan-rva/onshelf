@@ -88,7 +88,7 @@ export interface Copy {
   notes: string;
   acquired_at: string;
   source: string;
-  // Server-generated, read-only link for household copies managed by Audiobookshelf.
+  // Server-generated, read-only link for your copies managed by Audiobookshelf.
   audiobookshelf_url?: string;
 }
 
@@ -177,6 +177,7 @@ export interface MemberSummary {
   user_id: string;
   display_name: string;
   status: 'read' | 'unread';
+  owned_formats?: string[];
 }
 
 export interface SeriesContext {

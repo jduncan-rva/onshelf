@@ -3,7 +3,7 @@
  * formatting for the camera-first Scan & Check workflow.
  */
 import { buildCreateWorkPayload, computeWorkVerdict } from './book_workflows.mjs';
-import { formatISBN, formatRating, isDigitalOnlyOwned, ownedFormatsLabel, statusLabel } from './format.mjs';
+import { formatISBN, formatOwnedFormats, formatRating, isDigitalOnlyOwned, ownedFormatsLabel, statusLabel } from './format.mjs';
 
 export const DEFAULT_LOCK_COOLDOWN_MS = 2000;
 
@@ -214,6 +214,64 @@ export function canAddToTBRForResult(result, { cachedOnly = false } = {}) {
 }
 
 /**
+ * Formats Bookstore Check household_activity entries for the separate family
+ * ownership alert (owner name, owned formats, and compact read/unread status).
+ */
+export function buildFamilyOwnershipItems(activity) {
+  if (!Array.isArray(activity)) return [];
+  return activity
+    .filter((m) => m && typeof m === 'object' && String(m.display_name ?? '').trim() !== '')
+    .map((m) => ({
+      userId: String(m.user_id ?? ''),
+      name: String(m.display_name).trim(),
+      formats: formatOwnedFormats(m.owned_formats),
+      status: m.status === 'read' ? 'Read' : 'Unread'
+    }));
+}
+
+function hasCallerPersonalState(w) {
+  const status = w.user_status ?? w.user_book?.status ?? 'none';
+  if (status && status !== 'none') return true;
+  const rating = w.user_rating ?? w.user_book?.rating;
+  if (rating !== undefined && rating !== null && Number(rating) > 0) return true;
+  if (String(w.user_book?.reflection ?? '').trim()) return true;
+  if (w.user_book?.tags?.length || w.user_book?.impression) return true;
+  return Boolean(Number(w.read_count ?? 0) > 0 || w.read_runs?.length || w.up_next_position);
+}
+
+/**
+ * True only when the matched work belongs to the caller's own library so
+ * GET /api/v1/works/{id} can load it without returning 404.
+ */
+export function canOpenRecordForResult(result, { cachedOnly = false } = {}) {
+  if (cachedOnly || !result?.work) return false;
+  const w = result.work;
+  if (w.owned || Number(w.owned_copies ?? 0) > 0 || w.copies?.length) return true;
+  return hasCallerPersonalState(w);
+}
+
+/**
+ * Resolves a re-checked match against either the top-level work or a returned
+ * candidate (including family-only matches that GET /works/{id} cannot load).
+ */
+export function resolveSelectedCheckMatch(checked, matchId, existingMatches) {
+  if (!checked || !matchId) return null;
+  if (checked.work?.id === matchId) {
+    return { ...checked, matches: existingMatches ?? checked.matches };
+  }
+  if (Array.isArray(checked.candidates)) {
+    const idx = checked.candidates.findIndex((entry) => entry?.work?.id === matchId);
+    if (idx >= 0) {
+      return {
+        ...selectCheckCandidate(checked, idx),
+        matches: existingMatches ?? checked.matches
+      };
+    }
+  }
+  return null;
+}
+
+/**
  * Selects one upstream CheckCandidate without carrying over stale verdict,
  * work, household_activity, or series_context fields from the previous choice.
  */
@@ -269,6 +327,12 @@ export function buildCandidateSummary(entry) {
   } else if (entry?.verdict === 'not_owned_read') {
     ownershipLabel = 'Read · not owned';
   }
+  const familyOwners = buildFamilyOwnershipItems(entry?.household_activity);
+  const familyLabel = familyOwners.length === 1
+    ? `Family: ${familyOwners[0].name}`
+    : familyOwners.length > 1
+      ? `Family: ${familyOwners.length} own`
+      : '';
   return {
     title: String(c.title ?? '').trim() || 'Untitled',
     authors,
@@ -276,7 +340,8 @@ export function buildCandidateSummary(entry) {
     coverUrl: String(c.cover_url ?? '').trim(),
     year,
     isbn: rawISBN ? formatISBN(rawISBN) : '',
-    ownershipLabel
+    ownershipLabel,
+    familyLabel
   };
 }
 
