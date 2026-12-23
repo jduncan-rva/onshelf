@@ -686,10 +686,9 @@
               onclick={toggleUpNext}
               disabled={upNextBusy}
               aria-pressed={Boolean(detail.up_next_position)}
-              class="btn-quiet px-2.5 text-xs"
-              style="color: {detail.up_next_position ? 'var(--brass-ink)' : 'var(--pine-ink)'};"
+              class="btn-secondary min-h-11 px-3 text-sm"
             >
-              {detail.up_next_position ? `${formatUpNextBadge(detail.up_next_position)} · Remove` : '+ Up Next'}
+              {detail.up_next_position ? `${formatUpNextBadge(detail.up_next_position)} · Remove` : 'Add to Up Next'}
             </button>
           </div>
           <div role="group" aria-labelledby="reading-state-label" class="segmented flex w-full">
