@@ -40,6 +40,7 @@
     shelfRefreshTarget,
     validateStructuredFilters
   } from '../lib/shelf.mjs';
+  import { degradedSearchNotice } from '../lib/embeddings.mjs';
   import { createLatestRequest, runLatest } from '../lib/stats.mjs';
   import { canReorderUpNext, formatUpNextBadge } from '../lib/upNext.mjs';
   import type {
@@ -56,6 +57,7 @@
     ShelfReadingState,
     ShelfSort,
     UpNextResponse,
+    WorksResponse,
     WorkSummary
   } from '../lib/types';
 
@@ -126,6 +128,7 @@
 
   let works = $state<WorkSummary[]>([]);
   let total = $state(0);
+  let searchNotice = $state('');
   let loading = $state(true);
   let loadingMore = $state(false);
   let refreshing = $state(false);
@@ -461,6 +464,7 @@
     };
     const isQueue = canReorderUpNext({ ...filtersSnapshot, query: filtersSnapshot.q });
     const targetCount = shelfRefreshTarget(works.length);
+    let pageNotice = '';
 
     return runLatest(
       worksLatest,
@@ -472,7 +476,11 @@
           return fetchWorksUpTo(
             filtersSnapshot,
             targetCount,
-            (url: string, opts?: RequestInit) => api<{ works: WorkSummary[]; total: number }>(url, opts),
+            async (url: string, opts?: RequestInit) => {
+              const page = await api<WorksResponse>(url, opts);
+              pageNotice ||= degradedSearchNotice(page);
+              return page;
+            },
             { signal }
           );
         }
@@ -481,7 +489,7 @@
           limit: SHELF_PAGE_SIZE,
           offset
         });
-        return api<{ works: WorkSummary[]; total: number }>(url, { signal });
+        return api<WorksResponse>(url, { signal });
       },
       {
         onStart: () => {
@@ -508,6 +516,8 @@
         onSuccess: (res) => {
           const restoreDetached = inPlace ? createPendingFocusRestore() : null;
           works = mergeWorksPage(works, res.works, offset);
+          if (inPlace) searchNotice = pageNotice;
+          else if (isReset) searchNotice = degradedSearchNotice(res);
           total = Number.isFinite(res.total) ? res.total : works.length;
           if (restoreDetached) {
             void tick().then(restoreDetached);
@@ -1233,6 +1243,10 @@
         Clear filters to reorder
       </button>
     </div>
+  {/if}
+
+  {#if searchNotice}
+    <p role="status" class="text-xs" style="color: var(--ink-muted);">{searchNotice}</p>
   {/if}
 
   <!-- Cover wall / Up Next queue -->
