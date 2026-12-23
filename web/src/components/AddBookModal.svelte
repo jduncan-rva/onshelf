@@ -21,7 +21,7 @@
   let format = $state('hardcover');
   let seriesName = $state('');
   let seriesPos = $state('');
-  let status = $state<'tbr' | 'reading' | 'read' | 'dnf' | 'none'>('tbr');
+  let status = $state<'tbr' | 'reading' | 'read' | 'dnf'>('tbr');
   let owned = $state(defaultOwnedForStatus('tbr', false, false));
   let pageCount = $state('');
   let busy = $state(false);
@@ -58,7 +58,7 @@
     seriesPos = c.series_position !== undefined ? String(c.series_position) : prefill ? String(prefill.seriesPosition) : '';
     if (c.format && ['hardcover', 'paperback', 'ebook', 'audiobook'].includes(c.format)) {
       format = c.format;
-      if (!statusTouched) status = defaultManualStatus(owned, format);
+      if (!statusTouched) status = defaultManualStatus();
     }
   }
   function keydown(e: KeyboardEvent) {
@@ -195,7 +195,7 @@
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div>
             <label for="add-format" class="field-label">Format</label>
-            <select id="add-format" bind:value={format} onchange={(e) => { if (!statusTouched) status = defaultManualStatus(owned, e.currentTarget.value); }} class="input-field mt-1.5 w-full">
+            <select id="add-format" bind:value={format} onchange={() => { if (!statusTouched) status = defaultManualStatus(); }} class="input-field mt-1.5 w-full">
               <option value="hardcover">Hardcover</option>
               <option value="paperback">Paperback</option>
               <option value="ebook">Ebook</option>
@@ -209,7 +209,6 @@
               <option value="reading">Reading</option>
               <option value="read">Read</option>
               <option value="dnf">DNF</option>
-              <option value="none">Unlisted</option>
             </select>
           </div>
           <div>
@@ -223,7 +222,7 @@
             <input type="checkbox" checked={owned} onchange={(e) => {
               owned = e.currentTarget.checked;
               ownedTouched = true;
-              if (!statusTouched) status = defaultManualStatus(owned, format);
+              if (!statusTouched) status = defaultManualStatus();
             }} class="h-4 w-4 accent-[var(--pine)]" />
             We own a copy ({format})
           </label>

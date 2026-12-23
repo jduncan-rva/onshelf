@@ -76,9 +76,10 @@
                 <span class="font-serif-editorial mt-0.5 text-xs font-semibold leading-snug line-clamp-2" style="color: var(--ink);">
                   {slot.entry.work.title}
                 </span>
-                <span class="mt-0.5 text-xs" style="color: var(--ink-muted);">
-                  {[slot.entry.work.owned ? 'Owned' : '', slot.entry.work.user_status !== 'none' ? statusLabel(slot.entry.work.user_status) : ''].filter(Boolean).join(' · ') || 'Unlisted'}
-                </span>
+                {@const meta = [slot.entry.work.owned ? 'Owned' : '', statusLabel(slot.entry.work.user_status)].filter(Boolean).join(' · ')}
+                {#if meta}
+                  <span class="mt-0.5 text-xs" style="color: var(--ink-muted);">{meta}</span>
+                {/if}
               </button>
               <AudiobookIndicator ownedFormats={slot.entry.work.owned_formats} />
             </div>

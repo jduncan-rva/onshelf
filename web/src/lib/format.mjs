@@ -30,7 +30,7 @@ export function statusLabel(status) {
     case 'dnf':
       return 'DNF';
     default:
-      return 'Unlisted';
+      return '';
   }
 }
 

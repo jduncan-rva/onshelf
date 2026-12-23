@@ -273,13 +273,14 @@
               <span class="font-serif-editorial mt-2 text-sm font-semibold leading-snug line-clamp-2" style="color: var(--ink);">
                 {w.title}
               </span>
-              <span class="mt-0.5 text-xs" style="color: var(--ink-muted);">
-                {[
-                  w.first_published_year ? String(w.first_published_year) : '',
-                  w.owned ? 'Owned' : '',
-                  w.user_status !== 'none' ? statusLabel(w.user_status) : ''
-                ].filter(Boolean).join(' · ') || 'Unlisted'}
-              </span>
+              {@const meta = [
+                w.first_published_year ? String(w.first_published_year) : '',
+                w.owned ? 'Owned' : '',
+                statusLabel(w.user_status)
+              ].filter(Boolean).join(' · ')}
+              {#if meta}
+                <span class="mt-0.5 text-xs" style="color: var(--ink-muted);">{meta}</span>
+              {/if}
             </button>
             <AudiobookIndicator ownedFormats={w.owned_formats} />
           </div>
