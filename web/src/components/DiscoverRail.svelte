@@ -7,6 +7,7 @@
   import { feedback } from '../lib/feedback.mjs';
   import {
     applyRefreshState,
+    createDiscoverPoller,
     discoverStatusCopy,
     formatDiscoverAuthor,
     normalizeDiscoverRail,
@@ -27,8 +28,17 @@
   let actionMessage = $state('');
   let announcement = $state('');
 
+  const poller = createDiscoverPoller({
+    fetchRail: (signal: AbortSignal) => api<DiscoverRailResponse>('/api/v1/discover', { signal }),
+    onResult: (next: DiscoverRailResponse) => {
+      rail = next;
+    }
+  });
+
   $effect(() => {
     void refreshTick;
+    poller.stop();
+    const gen = poller.currentGen();
     const ctrl = new AbortController();
     untrack(() => {
       if (rail === null) loading = true;
@@ -36,12 +46,15 @@
     (async () => {
       try {
         const data = await api<DiscoverRailResponse>('/api/v1/discover', { signal: ctrl.signal });
-        if (!ctrl.signal.aborted) {
-          rail = normalizeDiscoverRail(data);
-          actionMessage = '';
+        if (ctrl.signal.aborted || gen !== poller.currentGen()) return;
+        const next = normalizeDiscoverRail(data);
+        rail = next;
+        actionMessage = '';
+        if (next.status === 'pending') {
+          poller.start();
         }
       } catch {
-        if (ctrl.signal.aborted) return;
+        if (ctrl.signal.aborted || gen !== poller.currentGen()) return;
         rail = rail
           ? { ...rail, status: 'unavailable' }
           : { status: 'unavailable', generated_at: null, candidates: [] };
@@ -49,7 +62,10 @@
         if (!ctrl.signal.aborted) loading = false;
       }
     })();
-    return () => ctrl.abort();
+    return () => {
+      ctrl.abort();
+      poller.stop();
+    };
   });
 
   let candidates = $derived(rail?.candidates ?? []);
@@ -57,16 +73,24 @@
 
   async function handleRefresh() {
     if (refreshing || loading) return;
+    poller.stop();
+    const gen = poller.currentGen();
     const prevStatus: DiscoverStatus = rail?.status ?? 'unavailable';
     refreshing = true;
     actionMessage = '';
     rail = applyRefreshState(rail);
     try {
       await api<void>('/api/v1/discover/refresh', { method: 'POST' });
+      if (gen !== poller.currentGen()) return;
       announcement = 'Refreshing Discover suggestions in the background.';
+      poller.start();
     } catch (err) {
+      if (gen !== poller.currentGen()) return;
       if (rail) {
         rail = { ...rail, status: prevStatus };
+      }
+      if (prevStatus === 'pending') {
+        poller.start();
       }
       const msg = 'Could not queue a refresh right now.';
       actionMessage = msg;
