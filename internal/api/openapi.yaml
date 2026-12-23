@@ -323,6 +323,37 @@ components:
           type: [string, "null"]
           maxLength: 4096
           description: Omit or null to keep the stored key, "" to clear it, any other value to replace it (encrypted at rest).
+    RerankerSettings:
+      type: object
+      additionalProperties: false
+      required: [enabled, base_url, model_id, api_key_set]
+      description: Cross-encoder reranker provider settings, separate from the chat LLM and embedding settings. The API key and its ciphertext are never returned.
+      properties:
+        enabled: { type: boolean }
+        base_url:
+          type: string
+          description: Jina/llama-server style API base (requests go to {base_url}/rerank); empty when unset.
+        model_id:
+          type: string
+          description: Reranker model, for example qwen3-reranker.
+        api_key_set: { type: boolean }
+    RerankerSettingsUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        enabled: { type: boolean, default: false }
+        base_url:
+          type: string
+          maxLength: 2048
+          description: Absolute http(s) URL without credentials, query, or fragment; trailing "/" trimmed. Required when enabled.
+        model_id:
+          type: string
+          maxLength: 200
+          description: Required when enabled.
+        api_key:
+          type: [string, "null"]
+          maxLength: 4096
+          description: Omit or null to keep the stored key, "" to clear it, any other value to replace it (encrypted at rest).
     LLMError:
       type: object
       required: [error, code]
@@ -1104,6 +1135,64 @@ paths:
         "401": { description: Authentication required }
         "403": { description: Admin access required }
         "409": { description: Embeddings are disabled }
+  /household/reranker:
+    get:
+      summary: Get reranker provider settings (admin only)
+      description: Returns the redacted settings; only api_key_set reveals whether a key is stored.
+      responses:
+        "200":
+          description: Current settings (defaults when never saved)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RerankerSettings" }
+        "401": { description: Authentication required }
+        "403": { description: Admin access required }
+    put:
+      summary: Replace reranker provider settings (admin only)
+      description: >-
+        Full replacement; omitted booleans are false. api_key keeps, replaces,
+        or clears the encrypted key.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RerankerSettingsUpdate" }
+      responses:
+        "200":
+          description: Saved settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RerankerSettings" }
+        "400": { description: Invalid JSON, unknown field, invalid base_url/model_id/api_key, or enabled without base_url and model_id }
+        "401": { description: Authentication required }
+        "403": { description: Admin access required }
+  /household/reranker/test:
+    post:
+      summary: Test the saved reranker connection (admin only)
+      description: >-
+        Reranks a fixed query over two fixed documents with the saved settings
+        (even when disabled) via {base_url}/rerank. No request body is accepted; no redirects.
+      responses:
+        "200":
+          description: Connection works
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, model_id, results]
+                properties:
+                  ok: { type: boolean, const: true }
+                  model_id: { type: string }
+                  results: { type: integer, const: 2 }
+        "400": { description: Request body supplied }
+        "401": { description: Authentication required }
+        "403": { description: Admin access required }
+        "409": { description: base_url and model_id not saved, or the stored API key cannot be decrypted }
+        "502":
+          description: Distinct redacted upstream failure (including a malformed, out-of-range, or duplicate result as bad_response)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LLMError" }
   /offline-snapshot:
     get:
       summary: Synchronize the browser's read-only bookstore cache

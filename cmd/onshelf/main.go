@@ -111,6 +111,10 @@ func runServe() {
 		closeDB()
 		log.Fatalf("init embedding settings: %v", err)
 	}
+	rerankerStore, err := llm.NewRerankerStore(context.Background(), conn, dataDir)
+	if err != nil {
+		log.Fatalf("init reranker settings: %v", err)
+	}
 	embeddingIndexer := llm.NewEmbeddingIndexer(libStore, embeddingStore)
 
 	extractor := llm.NewExtractor(libStore, llmStore)
@@ -141,6 +145,7 @@ func runServe() {
 		LLM:              llmStore,
 		Extractor:        extractor,
 		Embeddings:       embeddingStore,
+		Reranker:         rerankerStore,
 		EmbeddingIndexer: embeddingIndexer,
 		CookieSecure:     cookieSecure,
 		SSO:              sso,
