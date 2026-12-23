@@ -729,3 +729,30 @@ func TestEnrichmentReplacesOnlyPlaceholderTitle(t *testing.T) {
 		t.Fatalf("no-author keys sort=%q norm=%q, want hobbit/hobbit", sortTitle, normKey)
 	}
 }
+
+func TestApplyEnrichmentRollsBackFailedCommit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user := catalogFixture(t)
+	w, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Rollback"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := queuedSnapshot(t, store, w.ID)
+	if _, err := store.db.ExecContext(ctx, "ALTER TABLE works_fts RENAME TO broken_works_fts"); err != nil {
+		t.Fatal(err)
+	}
+	committed, err := store.ApplyEnrichment(ctx, snap, &CandidateBook{Description: "Lost"}, "", "")
+	if committed || err == nil {
+		t.Fatalf("committed=%v err=%v, want failure", committed, err)
+	}
+	var status, desc string
+	var attempts int
+	if err := store.db.QueryRowContext(ctx, `SELECT enrichment_status, description, enrichment_attempts FROM works WHERE id = ?`, w.ID).
+		Scan(&status, &desc, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	if status != "pending" || desc != "" || attempts != 0 {
+		t.Fatalf("rolled-back claim persisted: status=%q desc=%q attempts=%d", status, desc, attempts)
+	}
+}
