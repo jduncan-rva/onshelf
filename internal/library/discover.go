@@ -19,6 +19,7 @@ const (
 
 	DiscoverMinHistory       = 5
 	DiscoverMaxCandidates    = 8
+	DiscoverProfileMaxBooks  = 60
 	DiscoverReadyTTL         = 7 * 24 * time.Hour
 	DiscoverUnavailableRetry = 6 * time.Hour
 )
@@ -222,7 +223,9 @@ func (s *Store) ListDueDiscoverUsers(ctx context.Context) ([]DiscoverDueUser, er
 	return out, nil
 }
 
-// GetDiscoverProfile builds a compact, caller-only taste and exclusion profile.
+// GetDiscoverProfile builds a compact, caller-only taste profile capped at
+// DiscoverProfileMaxBooks highest-signal books (HistoryCount stays uncapped;
+// write-time exclusions are independent of this cap).
 // It queries only ratings, structured impression fields (moods, pace, worked,
 // dragged, dnf_reason, keep), genres, statuses, and read history—never
 // reflection text or impression summary.
@@ -262,17 +265,23 @@ func (s *Store) GetDiscoverProfile(ctx context.Context, userID string) (*Discove
 		WHERE `+discoverLibraryWork+`
 		ORDER BY
 			CASE
-				WHEN COALESCE(ub.status, 'none') = 'read' OR COALESCE(rr.read_count, 0) > 0 THEN 0
-				WHEN COALESCE(ub.status, 'none') = 'dnf' THEN 1
-				WHEN ub.rating IS NOT NULL THEN 2
-				WHEN COALESCE(ub.status, 'none') = 'reading' THEN 3
-				WHEN COALESCE(ub.status, 'none') = 'tbr' THEN 4
-				ELSE 5
+				WHEN COALESCE(ub.status, 'none') IN ('read', 'dnf') OR ub.rating IS NOT NULL OR COALESCE(rr.read_count, 0) > 0 THEN 0
+				WHEN COALESCE(ub.status, 'none') = 'reading' THEN 1
+				ELSE 2
 			END ASC,
-			COALESCE(ub.rating, 0) DESC,
+			CASE WHEN
+				COALESCE(json_extract(ub.impression_json, '$.moods'), '[]') != '[]'
+				OR COALESCE(json_extract(ub.impression_json, '$.pace'), '') != ''
+				OR COALESCE(json_extract(ub.impression_json, '$.worked'), '[]') != '[]'
+				OR COALESCE(json_extract(ub.impression_json, '$.dragged'), '[]') != '[]'
+				OR COALESCE(json_extract(ub.impression_json, '$.dnf_reason'), '') != ''
+				OR COALESCE(json_extract(ub.impression_json, '$.keep'), '') != ''
+			THEN 0 ELSE 1 END ASC,
 			COALESCE(rr.last_finished_at, '') DESC,
+			COALESCE(ub.rating, 0) DESC,
 			w.sort_title ASC
-	`, userID, userID, userID, userID, userID, userID)
+		LIMIT ?
+	`, userID, userID, userID, userID, userID, userID, DiscoverProfileMaxBooks)
 	if err != nil {
 		return nil, fmt.Errorf("load discover profile: %w", err)
 	}

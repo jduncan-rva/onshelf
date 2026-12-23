@@ -534,6 +534,17 @@ export function formatRoute(route) {
   return qs ? `${pathname}?${qs}` : pathname;
 }
 
+/**
+ * Normalize a Route for views with implicit scope constraints.
+ * For view `'tbr'`, applies `normalizeTbrFilters`; other views are returned unchanged.
+ */
+export function normalizeRoute(route) {
+  if (route?.view === 'tbr') {
+    return { ...route, filters: normalizeTbrFilters(route.filters) };
+  }
+  return route;
+}
+
 export function sameRoute(a, b) {
   return formatRoute(a) === formatRoute(b);
 }

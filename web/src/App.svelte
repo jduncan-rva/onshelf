@@ -39,6 +39,7 @@
     formatRoute,
     isCatalogView,
     isEditableTarget,
+    normalizeRoute,
     parseRoute,
     sameRoute,
     viewLabel,
@@ -154,10 +155,11 @@
   }
 
   function commitRoute(next: Route, historyMode: 'push' | 'replace' = 'push', historyState: unknown = null) {
-    const changed = !sameRoute(route, next);
-    route = next;
+    const normalized = normalizeRoute(next) as Route;
+    const changed = !sameRoute(route, normalized);
+    route = normalized;
     if (!changed) return;
-    const href = formatRoute(next);
+    const href = formatRoute(normalized);
     if (historyMode === 'push') {
       window.history.pushState(historyState, '', href);
     } else {
@@ -264,7 +266,7 @@
 
   function onPopState() {
     if (mode === 'offline') return;
-    route = parseRoute(window.location) as Route;
+    route = normalizeRoute(parseRoute(window.location)) as Route;
   }
 
   function onGlobalKeydown(e: KeyboardEvent) {

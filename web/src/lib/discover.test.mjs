@@ -1,9 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DISCOVER_POLL_BASE_MS,
+  DISCOVER_POLL_MAX_ATTEMPTS,
+  DISCOVER_POLL_MAX_MS,
   applyRefreshState,
+  createDiscoverPoller,
   discoverStatusCopy,
   formatDiscoverAuthor,
+  nextDiscoverPollDelay,
   normalizeDiscoverRail,
   removeCandidate,
   restoreCandidate
@@ -104,4 +109,168 @@ test('formatDiscoverAuthor joins non-empty authors cleanly', () => {
   assert.equal(formatDiscoverAuthor({ authors: ['Terry Pratchett', 'Neil Gaiman'] }), 'Terry Pratchett, Neil Gaiman');
   assert.equal(formatDiscoverAuthor({ authors: [] }), '');
   assert.equal(formatDiscoverAuthor(null), '');
+});
+
+function createFakeTimers() {
+  let nextId = 1;
+  const active = new Map();
+  const delays = [];
+  return {
+    delays,
+    pendingCount: () => active.size,
+    setTimer(fn, ms) {
+      const id = nextId++;
+      active.set(id, fn);
+      delays.push(ms);
+      return id;
+    },
+    clearTimer(id) {
+      active.delete(id);
+    },
+    async fireNext() {
+      const entry = active.entries().next().value;
+      assert.ok(entry, 'expected a scheduled timer');
+      const [id, fn] = entry;
+      active.delete(id);
+      await fn();
+    }
+  };
+}
+
+test('nextDiscoverPollDelay grows to max and returns null at/past cap', () => {
+  const delays = [];
+  for (let i = 0; i < DISCOVER_POLL_MAX_ATTEMPTS; i++) {
+    delays.push(nextDiscoverPollDelay(i));
+  }
+  assert.equal(delays[0], DISCOVER_POLL_BASE_MS);
+  assert.ok(delays[1] > delays[0], 'second delay should grow');
+  assert.ok(delays.every((d) => d > 0 && d <= DISCOVER_POLL_MAX_MS));
+  assert.equal(Math.max(...delays), DISCOVER_POLL_MAX_MS);
+  assert.equal(delays[delays.length - 1], DISCOVER_POLL_MAX_MS);
+
+  for (let i = 1; i < delays.length; i++) {
+    assert.ok(delays[i] >= delays[i - 1], 'delays must be monotonically non-decreasing');
+  }
+
+  assert.equal(nextDiscoverPollDelay(DISCOVER_POLL_MAX_ATTEMPTS), null);
+  assert.equal(nextDiscoverPollDelay(DISCOVER_POLL_MAX_ATTEMPTS + 50), null);
+  assert.equal(nextDiscoverPollDelay(-1), null);
+  assert.equal(nextDiscoverPollDelay(1.5), null);
+  assert.equal(nextDiscoverPollDelay(Number.NaN), null);
+});
+
+test('createDiscoverPoller polls while pending and stops when non-pending', async () => {
+  const timers = createFakeTimers();
+  const responses = [
+    { status: 'pending', generated_at: null, candidates: [] },
+    { status: 'ready', generated_at: 55, candidates: [cand('c1')] }
+  ];
+  const results = [];
+  let calls = 0;
+  const poller = createDiscoverPoller({
+    fetchRail: async () => responses[calls++],
+    onResult: (r) => results.push(r),
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer
+  });
+
+  poller.start();
+  assert.equal(timers.pendingCount(), 1);
+  assert.equal(timers.delays[0], 3000);
+
+  await timers.fireNext();
+  assert.equal(results.length, 1);
+  assert.equal(results[0].status, 'pending');
+  assert.equal(timers.pendingCount(), 1);
+  assert.equal(timers.delays[1], 6000);
+
+  await timers.fireNext();
+  assert.equal(results.length, 2);
+  assert.equal(results[1].status, 'ready');
+  assert.equal(results[1].candidates[0].id, 'c1');
+  assert.equal(timers.pendingCount(), 0);
+});
+
+test('createDiscoverPoller retries quietly on failure and stops at cap', async () => {
+  const timers = createFakeTimers();
+  const results = [];
+  let calls = 0;
+  const poller = createDiscoverPoller({
+    fetchRail: async () => {
+      calls += 1;
+      if (calls === 1) throw new Error('network down');
+      return { status: 'pending', generated_at: null, candidates: [] };
+    },
+    onResult: (r) => results.push(r),
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer
+  });
+
+  poller.start();
+  for (let i = 0; i < DISCOVER_POLL_MAX_ATTEMPTS; i++) {
+    await timers.fireNext();
+  }
+
+  assert.equal(calls, DISCOVER_POLL_MAX_ATTEMPTS);
+  // First failed poll must not emit or clobber state.
+  assert.equal(results.length, DISCOVER_POLL_MAX_ATTEMPTS - 1);
+  assert.equal(timers.pendingCount(), 0);
+});
+
+test('createDiscoverPoller stop cancels pending timer and aborts in-flight fetch', async () => {
+  const timers = createFakeTimers();
+  const results = [];
+  let aborted = false;
+  let resolveFetch;
+  const poller = createDiscoverPoller({
+    fetchRail: (signal) =>
+      new Promise((resolve) => {
+        signal.addEventListener('abort', () => {
+          aborted = true;
+        });
+        resolveFetch = resolve;
+      }),
+    onResult: (r) => results.push(r),
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer
+  });
+
+  // Cancel before timer fires.
+  poller.start();
+  assert.equal(timers.pendingCount(), 1);
+  poller.stop();
+  assert.equal(timers.pendingCount(), 0);
+
+  // Start again, fire timer so fetch is in flight, then stop.
+  poller.start();
+  const firing = timers.fireNext();
+  assert.equal(aborted, false);
+  poller.stop();
+  assert.equal(aborted, true);
+
+  resolveFetch({ status: 'pending', generated_at: null, candidates: [] });
+  await firing;
+  assert.equal(results.length, 0);
+  assert.equal(timers.pendingCount(), 0);
+});
+
+test('createDiscoverPoller start replaces an existing timer without overlapping', async () => {
+  const timers = createFakeTimers();
+  let calls = 0;
+  const poller = createDiscoverPoller({
+    fetchRail: async () => {
+      calls += 1;
+      return { status: 'ready', generated_at: 1, candidates: [] };
+    },
+    onResult: () => {},
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer
+  });
+
+  poller.start();
+  poller.start();
+  assert.equal(timers.pendingCount(), 1);
+  await timers.fireNext();
+  assert.equal(calls, 1);
+  assert.equal(timers.pendingCount(), 0);
 });
