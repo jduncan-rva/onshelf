@@ -370,39 +370,29 @@ test('addIndexTags and removeIndexTag normalize, deduplicate, cap, and remove ca
 });
 
 
-test('manual entry delegates untouched owned status, keeps unowned TBR default, and preserves explicit statuses', () => {
-  // Default displayed status: unowned (any format) and owned print -> TBR; owned digital -> Unlisted
-  assert.equal(defaultManualStatus(false, 'hardcover'), 'tbr');
-  assert.equal(defaultManualStatus(false, 'paperback'), 'tbr');
-  assert.equal(defaultManualStatus(false, 'ebook'), 'tbr');
-  assert.equal(defaultManualStatus(false, 'audiobook'), 'tbr');
-  assert.equal(defaultManualStatus(true, 'hardcover'), 'tbr');
-  assert.equal(defaultManualStatus(true, 'paperback'), 'tbr');
-  assert.equal(defaultManualStatus(true, 'ebook'), 'none');
-  assert.equal(defaultManualStatus(true, 'audiobook'), 'none');
-
-  // Untouched unowned entry keeps conditional TBR capture
-  for (const format of ['hardcover', 'paperback', 'ebook', 'audiobook']) {
-    const resolved = resolveManualCreateStatus({ owned: false, status: defaultManualStatus(false, format), statusTouched: false });
-    const payload = buildCreateWorkPayload({ title: 'Dune', format, owned: false, ...resolved });
-    assert.equal(payload.owned, false);
-    assert.equal(payload.status, 'tbr');
-    assert.equal(payload.status_if_unset, true);
-  }
-
-  // Untouched owned entry (print or digital) sends status 'none' with no status_if_unset
-  // so print delegates automatic TBR to the domain layer and digital stays unset.
-  for (const format of ['hardcover', 'paperback', 'ebook', 'audiobook']) {
-    const resolved = resolveManualCreateStatus({ owned: true, status: defaultManualStatus(true, format), statusTouched: false });
-    const payload = buildCreateWorkPayload({ title: 'Dune', format, owned: true, ...resolved });
-    assert.equal(payload.owned, true);
-    assert.equal(payload.status, 'none');
-    assert.equal('status_if_unset' in payload, false);
-  }
-
-  // Explicit status selection passes through without status_if_unset regardless of ownership/format
+test('manual entry defaults to TBR for every format with conditional capture and preserves explicit statuses', () => {
+  // Default displayed status is TBR for every ownership and format combination.
   for (const owned of [false, true]) {
-    for (const status of ['tbr', 'reading', 'read', 'dnf', 'none']) {
+    for (const format of ['hardcover', 'paperback', 'ebook', 'audiobook']) {
+      assert.equal(defaultManualStatus(owned, format), 'tbr');
+    }
+  }
+
+  // Untouched entries (owned or unowned, print or digital) send conditional TBR
+  // so matched works with an existing nonempty status are never overwritten.
+  for (const owned of [false, true]) {
+    for (const format of ['hardcover', 'paperback', 'ebook', 'audiobook']) {
+      const resolved = resolveManualCreateStatus({ owned, status: defaultManualStatus(owned, format), statusTouched: false });
+      const payload = buildCreateWorkPayload({ title: 'Dune', format, owned, ...resolved });
+      assert.equal(payload.owned, owned);
+      assert.equal(payload.status, 'tbr');
+      assert.equal(payload.status_if_unset, true);
+    }
+  }
+
+  // Explicit status selection passes through without status_if_unset regardless of ownership/format.
+  for (const owned of [false, true]) {
+    for (const status of ['tbr', 'reading', 'read', 'dnf']) {
       const resolved = resolveManualCreateStatus({ owned, status, statusTouched: true });
       const payload = buildCreateWorkPayload({ title: 'Dune', owned, ...resolved });
       assert.equal(payload.status, status);
