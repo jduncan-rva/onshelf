@@ -1,0 +1,275 @@
+package api
+
+import (
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jduncan-rva/onshelf/internal/auth"
+	"github.com/jduncan-rva/onshelf/internal/db"
+	"github.com/jduncan-rva/onshelf/internal/library"
+	"github.com/jduncan-rva/onshelf/internal/metadata"
+)
+
+const bearerResourceURI = "https://onshelf.test/api/v1"
+
+// bearerIdP is an HTTPS OIDC provider publishing an RS256 JWKS for RFC 9068
+// access tokens.
+type bearerIdP struct {
+	srv *httptest.Server
+	key *rsa.PrivateKey
+}
+
+func newBearerIdP(t *testing.T) *bearerIdP {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	m := &bearerIdP{key: key}
+	m.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		iss := m.srv.URL
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer": iss, "authorization_endpoint": iss + "/authorize", "token_endpoint": iss + "/token",
+				"userinfo_endpoint": iss + "/userinfo", "jwks_uri": iss + "/jwks",
+			})
+		case "/jwks":
+			enc := base64.RawURLEncoding.EncodeToString
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{
+				"kty": "RSA", "alg": "RS256", "use": "sig", "kid": "k1",
+				"n": enc(key.N.Bytes()), "e": enc(big.NewInt(int64(key.E)).Bytes()),
+			}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(m.srv.Close)
+	return m
+}
+
+// mint signs an access token for sub with scope; extra overrides claims.
+func (m *bearerIdP) mint(t *testing.T, sub, scope string, extra map[string]any) string {
+	t.Helper()
+	now := time.Now().Unix()
+	claims := map[string]any{
+		"iss": m.srv.URL, "sub": sub, "aud": bearerResourceURI, "client_id": "agent",
+		"exp": now + 300, "iat": now, "jti": "jti-" + sub, "scope": scope,
+	}
+	for k, v := range extra {
+		claims[k] = v
+	}
+	enc := func(v any) string {
+		b, _ := json.Marshal(v)
+		return base64.RawURLEncoding.EncodeToString(b)
+	}
+	signing := enc(map[string]any{"alg": "RS256", "typ": "at+jwt", "kid": "k1"}) + "." + enc(claims)
+	sum := sha256.Sum256([]byte(signing))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, m.key, crypto.SHA256, sum[:])
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	return signing + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+type bearerFixture struct {
+	*mcpFixture
+	idp *bearerIdP
+}
+
+// newBearerFixture runs a server accepting OIDC access tokens with an admin
+// (Jamie) and a member (Sam) whose SSO identity "sam-sub" is linked.
+func newBearerFixture(t *testing.T) *bearerFixture {
+	t.Helper()
+	idp := newBearerIdP(t)
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	provider, err := auth.NewSSOProvider(auth.SSOConfig{
+		ClientID: mockClientID, ClientSecret: mockClientSecret, RedirectURL: mockRedirectURL,
+		IssuerURL: idp.srv.URL, ResourceURI: bearerResourceURI, Transport: idp.srv.Client().Transport,
+	})
+	if err != nil {
+		t.Fatalf("new sso provider: %v", err)
+	}
+	store := auth.NewStore(conn)
+	hs := httptest.NewServer(NewServer(Config{
+		Auth:     store,
+		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
+		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
+		SSO:      provider,
+	}))
+	t.Cleanup(hs.Close)
+	f := &bearerFixture{mcpFixture: &mcpFixture{t: t, url: hs.URL}, idp: idp}
+
+	res, body := f.rest("POST", "/api/v1/auth/setup", nil, map[string]string{
+		"email": "jamie@example.test", "display_name": "Jamie", "password": "password123",
+	})
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("setup = %d: %s", res.StatusCode, body)
+	}
+	f.adminCookie = res.Cookies()[0]
+	f.adminKey = f.createKey(f.adminCookie)
+	if res, body := f.rest("POST", "/api/v1/users", f.adminCookie, map[string]string{
+		"email": "sam@example.test", "display_name": "Sam", "password": "password123",
+	}); res.StatusCode != http.StatusCreated {
+		t.Fatalf("create member = %d: %s", res.StatusCode, body)
+	}
+	res, body = f.rest("POST", "/api/v1/auth/login", nil, map[string]string{"email": "sam@example.test", "password": "password123"})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("member login = %d: %s", res.StatusCode, body)
+	}
+	f.memberKey = f.createKey(res.Cookies()[0])
+	link := auth.SSOIdentity{Provider: idp.srv.URL, Subject: "sam-sub", Email: "sam@example.test", DisplayName: "Sam", Role: "member"}
+	if _, err := store.ResolveSSOIdentity(t.Context(), link, auth.SSOPolicy{AllowEmailLinking: true}); err != nil {
+		t.Fatalf("link sam: %v", err)
+	}
+	f.workA = f.createWork(map[string]any{
+		"title": "The Left Hand of Darkness", "authors": []string{"Ursula K. Le Guin"},
+		"isbn": "9780441478125", "format": "paperback", "owned": true, "status": "tbr",
+	})
+	f.workB = f.createWork(map[string]any{"title": "Kindred", "authors": []string{"Octavia E. Butler"}, "isbn": "9780807083697"})
+	return f
+}
+
+func (f *bearerFixture) bearer(method, path, token string, body any) (*http.Response, []byte) {
+	f.t.Helper()
+	var payload []byte
+	if body != nil {
+		payload, _ = json.Marshal(body)
+	}
+	req, _ := http.NewRequest(method, f.url+path, strings.NewReader(string(payload)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	return f.do(req)
+}
+
+func (f *bearerFixture) mcpCall(token, tool string, args map[string]any) (*http.Response, []byte) {
+	f.t.Helper()
+	return f.post(map[string]string{"Authorization": "Bearer " + token}, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": args},
+	})
+}
+
+func wantChallenge(t *testing.T, name string, res *http.Response, body []byte, status int, challenge, token string) {
+	t.Helper()
+	if res.StatusCode != status {
+		t.Fatalf("%s: status = %d, want %d: %s", name, res.StatusCode, status, body)
+	}
+	if got := res.Header.Get("WWW-Authenticate"); !strings.HasPrefix(got, "Bearer ") || !strings.Contains(got, challenge) {
+		t.Fatalf("%s: WWW-Authenticate = %q, want %q", name, got, challenge)
+	}
+	if strings.Contains(string(body), token) {
+		t.Fatalf("%s: response leaks the token", name)
+	}
+}
+
+func TestOIDCBearerReadScope(t *testing.T) {
+	t.Parallel()
+	f := newBearerFixture(t)
+	read := f.idp.mint(t, "sam-sub", "openid onshelf:read", nil)
+
+	res, body := f.bearer("GET", "/api/v1/auth/me", read, nil)
+	var me auth.User
+	_ = json.Unmarshal(body, &me)
+	if res.StatusCode != http.StatusOK || me.Email != "sam@example.test" {
+		t.Fatalf("me = %d: %s", res.StatusCode, body)
+	}
+	for _, path := range []string{"/api/v1/works", "/api/v1/stats"} {
+		if res, body := f.bearer("GET", path, read, nil); res.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d: %s", path, res.StatusCode, body)
+		}
+	}
+	for _, tool := range []string{"search_library", "get_up_next"} {
+		if res, body := f.mcpCall(read, tool, map[string]any{}); res.StatusCode != http.StatusOK || strings.Contains(string(body), `"isError":true`) {
+			t.Fatalf("%s = %d: %s", tool, res.StatusCode, body)
+		}
+	}
+
+	const needWrite = `error="insufficient_scope", scope="onshelf:write"`
+	res, body = f.bearer("PUT", "/api/v1/works/"+f.workB+"/user-state", read, map[string]any{"status": "tbr"})
+	wantChallenge(t, "user-state", res, body, http.StatusForbidden, needWrite, read)
+	res, body = f.bearer("POST", "/api/v1/works/"+f.workA+"/read-runs", read, map[string]any{"status": "finished"})
+	wantChallenge(t, "read-runs", res, body, http.StatusForbidden, needWrite, read)
+	for _, tool := range []string{"set_reading_status", "log_read_run", "add_to_up_next"} {
+		res, body := f.mcpCall(read, tool, map[string]any{"work_id": f.workB, "status": "tbr"})
+		wantChallenge(t, tool, res, body, http.StatusForbidden, needWrite, read)
+	}
+	if res, body := f.bearer("GET", "/api/v1/works/"+f.workB, f.memberKey, nil); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("read token made workB visible to sam: %d %s", res.StatusCode, body)
+	}
+
+	none := f.idp.mint(t, "sam-sub", "openid profile", nil)
+	res, body = f.bearer("GET", "/api/v1/works", none, nil)
+	wantChallenge(t, "no scope", res, body, http.StatusForbidden, `scope="onshelf:read"`, none)
+	res, body = f.mcpCall(none, "search_library", map[string]any{})
+	wantChallenge(t, "no scope mcp", res, body, http.StatusForbidden, `scope="onshelf:read"`, none)
+}
+
+func TestOIDCBearerWriteScopeActsAsLinkedUser(t *testing.T) {
+	t.Parallel()
+	f := newBearerFixture(t)
+	write := f.idp.mint(t, "sam-sub", "onshelf:write", nil)
+
+	if res, body := f.bearer("PUT", "/api/v1/works/"+f.workB+"/user-state", write, map[string]any{"status": "tbr"}); res.StatusCode != http.StatusOK {
+		t.Fatalf("user-state = %d: %s", res.StatusCode, body)
+	}
+	if res, body := f.mcpCall(write, "set_reading_status", map[string]any{"work_id": f.workB, "status": "reading"}); res.StatusCode != http.StatusOK || strings.Contains(string(body), `"isError":true`) {
+		t.Fatalf("set_reading_status = %d: %s", res.StatusCode, body)
+	}
+	if st := f.restWork(f.memberKey, f.workB).UserBook.Status; st != "reading" {
+		t.Fatalf("sam workB state = %q", st)
+	}
+	if st := f.restWork(f.adminKey, f.workA).UserBook.Status; st != "tbr" {
+		t.Fatalf("admin workA state changed: %q", st)
+	}
+
+	// Scopes never elevate a member, and tokens cannot mint lasting credentials.
+	if res, body := f.bearer("GET", "/api/v1/users", write, nil); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("member users = %d: %s", res.StatusCode, body)
+	}
+	if res, body := f.bearer("POST", "/api/v1/api-keys", write, map[string]string{"name": "escape"}); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("create api key = %d: %s", res.StatusCode, body)
+	}
+	if res, body := f.bearer("PUT", "/api/v1/auth/password", write, map[string]string{"current_password": "password123", "new_password": "password456"}); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("change password = %d: %s", res.StatusCode, body)
+	}
+	// API keys keep working alongside access tokens, on REST and MCP.
+	if res, body := f.bearer("GET", "/api/v1/auth/me", f.memberKey, nil); res.StatusCode != http.StatusOK {
+		t.Fatalf("api key me = %d: %s", res.StatusCode, body)
+	}
+	if tr := f.call(f.memberKey, "set_reading_status", map[string]any{"work_id": f.workB, "status": "read"}); tr.IsError {
+		t.Fatalf("api key set_reading_status: %+v", tr.Content)
+	}
+}
+
+func TestOIDCBearerRejectsInvalidAndUnlinkedTokens(t *testing.T) {
+	t.Parallel()
+	f := newBearerFixture(t)
+	tokens := map[string]string{
+		"wrong audience": f.idp.mint(t, "sam-sub", "onshelf:write", map[string]any{"aud": "https://other.test/api"}),
+		"unlinked":       f.idp.mint(t, "stranger-sub", "onshelf:write", nil),
+		"expired":        f.idp.mint(t, "sam-sub", "onshelf:write", map[string]any{"exp": time.Now().Add(-time.Hour).Unix()}),
+		"garbage":        "not-a-jwt",
+	}
+	for name, token := range tokens {
+		res, body := f.bearer("GET", "/api/v1/auth/me", token, nil)
+		wantChallenge(t, name+" rest", res, body, http.StatusUnauthorized, `error="invalid_token"`, token)
+		res, body = f.mcpCall(token, "search_library", map[string]any{})
+		wantChallenge(t, name+" mcp", res, body, http.StatusUnauthorized, `error="invalid_token"`, token)
+	}
+}

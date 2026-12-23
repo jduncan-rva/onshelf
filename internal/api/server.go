@@ -70,9 +70,9 @@ func (s *Server) routes() {
 
 	// Authenticated API endpoints
 	m.HandleFunc("GET /api/v1/auth/me", s.requireAuth(s.handleMe))
-	m.HandleFunc("PUT /api/v1/auth/password", s.requireAuth(s.handleChangePassword))
+	m.HandleFunc("PUT /api/v1/auth/password", s.requireAuth(denyAccessTokens(s.handleChangePassword)))
 	m.HandleFunc("GET /api/v1/api-keys", s.requireAuth(s.handleListAPIKeys))
-	m.HandleFunc("POST /api/v1/api-keys", s.requireAuth(s.handleCreateAPIKey))
+	m.HandleFunc("POST /api/v1/api-keys", s.requireAuth(denyAccessTokens(s.handleCreateAPIKey)))
 	m.HandleFunc("DELETE /api/v1/api-keys/{id}", s.requireAuth(s.handleDeleteAPIKey))
 
 	m.HandleFunc("GET /api/v1/users", s.requireAdmin(s.handleListUsers))
@@ -128,7 +128,7 @@ func (s *Server) routes() {
 	s.registerImpressionExtractionRoutes(m)
 	s.registerUpNextRoutes(m)
 
-	// MCP Streamable HTTP (Bearer API key only, all methods)
+	// MCP Streamable HTTP (Bearer API key or OIDC access token, all methods)
 	m.Handle("/api/v1/mcp", s.mcpHandler())
 
 	// Embedded SPA fallback
@@ -200,12 +200,20 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		u, err := s.cfg.Auth.ResolveRequestUser(r)
+		u, grant, err := s.resolveRESTCaller(r)
+		if errors.Is(err, auth.ErrInvalidAccessToken) {
+			writeInvalidToken(w, err)
+			return
+		}
 		if err != nil {
 			mapErr(w, err)
 			return
 		}
-		next(w, r.WithContext(auth.WithUser(r.Context(), u)))
+		if scope := requiredRESTScope(r.Method); grant != nil && !grant.Allows(scope) {
+			writeInsufficientScope(w, scope)
+			return
+		}
+		next(w, withCaller(r, u, grant))
 	}
 }
 

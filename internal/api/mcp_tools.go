@@ -78,7 +78,41 @@ type readRunArgs struct {
 	DurationSeconds *int   `json:"duration_seconds,omitempty" jsonschema:"listening time in seconds"`
 }
 
+// mcpWriteTools are the mutating tools; OIDC callers need onshelf:write for
+// them and onshelf:read for every other tool.
+var mcpWriteTools = map[string]bool{
+	"set_reading_status":  true,
+	"mark_copy_owned":     true,
+	"leave_tbr":           true,
+	"log_read_run":        true,
+	"add_to_up_next":      true,
+	"remove_from_up_next": true,
+	"reorder_up_next":     true,
+}
+
+// mcpToolScope is the OIDC scope a tools/call needs.
+func mcpToolScope(tool string) string {
+	if mcpWriteTools[tool] {
+		return auth.ScopeWrite
+	}
+	return auth.ScopeRead
+}
+
+// requireMCPToolScope backs the HTTP-level insufficient_scope check with the
+// tool name the SDK actually dispatches.
+func requireMCPToolScope(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if call, ok := req.(*mcp.CallToolRequest); ok {
+			if g, scope := accessTokenGrant(ctx), mcpToolScope(call.Params.Name); g != nil && !g.Allows(scope) {
+				return nil, fmt.Errorf("insufficient_scope: %s requires %s", call.Params.Name, scope)
+			}
+		}
+		return next(ctx, method, req)
+	}
+}
+
 func (s *Server) registerMCPTools(srv *mcp.Server) {
+	srv.AddReceivingMiddleware(requireMCPToolScope)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "check_book",
 		Description: "Bookstore verdict for an ISBN or title/author: whether you own it (with owned_formats, optional read-only audiobookshelf_url, and format-aware headline) and whether you have read it. Also matches family-owned works, returning only other actual owners’ names, formats and read/unread status; links do not grant Audiobookshelf access. Text queries rank local matches by relevance with a typo fallback; on a local miss with metadata enabled, returns ordered upstream candidates each with its own verdict (the first is the top-level verdict). series_context reports other caller-owned volumes and whether this book fills a gap.",
