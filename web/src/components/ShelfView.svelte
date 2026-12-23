@@ -4,6 +4,8 @@
   import BookCover from './BookCover.svelte';
   import AudiobookIndicator from './AudiobookIndicator.svelte';
   import UpNextQueue from './UpNextQueue.svelte';
+  import CatalogSearchField from './CatalogSearchField.svelte';
+  import CatalogMatches from './CatalogMatches.svelte';
   import ShelfStructuredFilters from './ShelfStructuredFilters.svelte';
   import { api } from '../lib/api';
   import { createPendingFocusRestore, lockBodyScroll } from '../lib/dialog.mjs';
@@ -91,6 +93,8 @@
     refreshTick: number;
     onFiltersChange: (next: ShelfFilters, mode?: 'push' | 'replace') => void;
     onSelectWork: (id: string) => void;
+    onSelectAuthor: (id: string) => void;
+    onOpenSeries: (series: { id: string; name: string }) => void;
     onOpenAdd: () => void;
   }
   let {
@@ -123,6 +127,8 @@
     refreshTick,
     onFiltersChange,
     onSelectWork,
+    onSelectAuthor,
+    onOpenSeries,
     onOpenAdd
   }: Props = $props();
 
@@ -749,44 +755,13 @@
       {/if}
 
       <div class="flex items-center gap-2 sm:gap-2.5">
-        <form onsubmit={submitSearch} class="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
-          <label for="shelf-search" class="field-label sr-only shrink-0 sm:not-sr-only">
-            Search
-          </label>
-          <div class="relative flex min-w-0 flex-1 items-center">
-            <svg class="pointer-events-none absolute left-3 h-4 w-4" style="color: var(--ink-faint);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" d="m21 21-4.35-4.35m0 0A7.5 7.5 0 1 0 6.05 6.05a7.5 7.5 0 0 0 10.6 10.6Z" />
-            </svg>
-            <input
-              id="shelf-search"
-              name="q"
-              type="search"
-              bind:value={searchDraft}
-              oninput={onSearchInput}
-              placeholder="Search books…"
-              class="input-field search-input w-full pl-9 {searchDraft ? 'pr-11' : 'pr-3 sm:pr-9'}"
-            />
-            {#if searchDraft}
-              <button
-                type="button"
-                onclick={clearSearch}
-                aria-label="Clear search"
-                class="absolute right-0 flex h-full min-w-11 items-center justify-center rounded-r-[10px]"
-                style="color: var(--ink-muted);"
-              >
-                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M6 18 18 6M6 6l12 12" />
-                </svg>
-              </button>
-            {:else}
-              <kbd
-                aria-hidden="true"
-                class="font-mono-meta pointer-events-none absolute right-2.5 hidden rounded border px-1.5 py-0.5 text-xs leading-none sm:inline-flex"
-                style="border-color: var(--border); background-color: var(--bg); color: var(--ink-faint);"
-              >/</kbd>
-            {/if}
-          </div>
-        </form>
+        <CatalogSearchField
+          bind:value={searchDraft}
+          placeholder="Search books…"
+          oninput={onSearchInput}
+          onclear={clearSearch}
+          onsubmit={submitSearch}
+        />
 
         <button
           bind:this={filtersTriggerEl}
@@ -1248,6 +1223,8 @@
   {#if searchNotice}
     <p role="status" class="text-xs" style="color: var(--ink-muted);">{searchNotice}</p>
   {/if}
+
+  <CatalogMatches q={q} {refreshTick} {onSelectAuthor} {onOpenSeries} />
 
   <!-- Cover wall / Up Next queue -->
   {#if refreshError && works.length > 0}
