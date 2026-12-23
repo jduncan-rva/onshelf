@@ -621,3 +621,45 @@ test('per-reader ownership wording, Settings Data Bulk ISBN placement, and Scan 
   assert.doesNotMatch(settings, /household shelf|Household audiobook copies/i);
   assert.match(settings, /Your owned physical copies/);
 });
+
+test('four-state reading UI omits Unlisted, blank status summaries, and wires confirmed leave-TBR', () => {
+  const checkedFiles = [
+    'components/BookDetailDrawer.svelte',
+    'components/AddBookModal.svelte',
+    'components/SeriesStrip.svelte',
+    'components/AuthorDetailView.svelte',
+    'components/OfflineVerdict.svelte',
+    'lib/format.mjs',
+    'lib/book_detail.mjs',
+    'lib/book_workflows.mjs',
+    'lib/scan.mjs'
+  ];
+  for (const rel of checkedFiles) {
+    assert.doesNotMatch(readSrc(rel), /Unlisted/i, `${rel} must not contain Unlisted`);
+  }
+
+  const drawer = readSrc('components/BookDetailDrawer.svelte');
+  assert.match(drawer, /\['tbr', 'reading', 'read', 'dnf'\] as const/);
+  assert.match(drawer, /st === 'tbr' && s\.status === 'tbr'/);
+  assert.match(drawer, /buildLeaveTBRConfirm\(current\)/);
+  assert.match(drawer, /session\.leaveTBR\(confirmSpec\.copies, \{ workId: id \}\)/);
+  assert.match(drawer, /onDisappeared:/);
+  assert.match(drawer, /!prompt && !e\.defaultPrevented && !confirmer\.current\(\)/);
+
+  const addModal = readSrc('components/AddBookModal.svelte');
+  assert.doesNotMatch(addModal, /<option value="none">/);
+  assert.match(addModal, /<option value="tbr">TBR<\/option>/);
+  assert.match(addModal, /<option value="reading">Reading<\/option>/);
+  assert.match(addModal, /<option value="read">Read<\/option>/);
+  assert.match(addModal, /<option value="dnf">DNF<\/option>/);
+
+  const strip = readSrc('components/SeriesStrip.svelte');
+  assert.match(strip, /\{#if meta\}/);
+
+  const authorDetail = readSrc('components/AuthorDetailView.svelte');
+  assert.match(authorDetail, /\{#if meta\}/);
+
+  const offline = readSrc('components/OfflineVerdict.svelte');
+  assert.match(offline, /\{#if singleStatus\}/);
+  assert.match(offline, /\.filter\(Boolean\)\.join\(' · '\)/);
+});

@@ -14,6 +14,7 @@
   const LIST_LIMIT = 8;
   let single = $derived(match.matches.length === 1 ? match.matches[0] : null);
   let singleAbsUrl = $derived(single ? audiobookLinkUrl(single) : '');
+  let singleStatus = $derived(single ? statusLabel(single.user_status) : '');
   let syncedLabel = $derived(new Date(syncedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }));
 
   function palette(work: OfflineWork | null) {
@@ -73,7 +74,9 @@
           {/if}
           <p class="pt-1 text-sm font-semibold" style="color: {single.owned_copies > 0 ? 'var(--pine-ink)' : 'var(--ink)'};">{ownership(single)}</p>
           <p class="text-sm" style="color: var(--ink-body);">{verdictActionHint(single.verdict, single.owned_formats)}</p>
-          <p class="text-sm" style="color: var(--ink-body);">Your status: {statusLabel(single.user_status)}</p>
+          {#if singleStatus}
+            <p class="text-sm" style="color: var(--ink-body);">Your status: {singleStatus}</p>
+          {/if}
           {#if singleAbsUrl}
             <p class="pt-1">
               <a
@@ -97,7 +100,7 @@
           <li class="border-t py-2.5 first:border-t-0" style="border-color: var(--border);">
             <div class="font-serif-editorial font-semibold" style="color: var(--ink);">{w.title}</div>
             <div class="text-xs" style="color: var(--ink-muted);">
-              {w.authors.map((a) => a.name).join(', ')} · {ownership(w)} · {statusLabel(w.user_status)}
+              {[w.authors.map((a) => a.name).join(', '), ownership(w), statusLabel(w.user_status)].filter(Boolean).join(' · ')}
             </div>
           </li>
         {/each}

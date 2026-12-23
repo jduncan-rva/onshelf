@@ -2,8 +2,9 @@
  * Book Detail request and default helpers shared by BookDetailDrawer.
  * Pure or closure-only so Node tests exercise the same code the drawer runs.
  */
+import { isPhysicalFormat } from './book_workflows.mjs';
 import { formatRating, statusLabel } from './format.mjs';
-import { statusCleanedImpression, uniqueValues, validateImpression } from './impression.mjs';
+import { hasSavedImpression, statusCleanedImpression, uniqueValues, validateImpression } from './impression.mjs';
 
 /** Rating-only PUT body: a quarter-star value, or clear_rating for null. */
 export function buildRatingPayload(value) {
@@ -172,12 +173,103 @@ function createDetailSync() {
 
 const errorMessage = (err, fallback) => (err instanceof Error && err.message ? err.message : fallback);
 
+function isManualPhysicalCopy(copy, viewerUserId) {
+  if (!copy || !isPhysicalFormat(copy.format)) return false;
+  if (String(copy.audiobookshelf_url ?? '').trim()) return false;
+  const ownerId = String(copy.owner_user_id ?? '').trim();
+  return viewerUserId ? ownerId === viewerUserId : true;
+}
+
+/**
+ * Returns the caller's displayed manual hardcover/paperback copies in the
+ * exact shape expected by POST /api/v1/works/{id}/leave-tbr.
+ */
+export function manualPhysicalCopies(detail) {
+  const copies = Array.isArray(detail?.copies) ? detail.copies : [];
+  const viewerUserId = String(detail?.user_book?.user_id ?? '').trim();
+  return copies
+    .filter((copy) => isManualPhysicalCopy(copy, viewerUserId))
+    .map((copy) => ({
+      id: copy.id,
+      format: copy.format,
+      quantity: Number(copy.quantity ?? 1)
+    }));
+}
+
+function joinNaturalList(items) {
+  if (items.length <= 1) return items[0] ?? '';
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`;
+}
+
+function hasPersonalHistoryOrAnnotations(detail) {
+  const ub = detail?.user_book;
+  if (Array.isArray(detail?.read_runs) && detail.read_runs.length > 0) return true;
+  if (ub?.rating !== undefined && ub?.rating !== null) return true;
+  if (String(ub?.reflection ?? '').trim()) return true;
+  if (Array.isArray(ub?.tags) && ub.tags.length > 0) return true;
+  return hasSavedImpression(ub);
+}
+
+function formatCopyItem(copy) {
+  return copy.quantity > 1 ? `${copy.format} ×${copy.quantity}` : copy.format;
+}
+
+/**
+ * Builds the shared in-app confirmation copy and confirmed print inventory
+ * for taking an active TBR book off TBR.
+ */
+export function buildLeaveTBRConfirm(detail) {
+  const copies = manualPhysicalCopies(detail);
+  const workTitle = String(detail?.title ?? '').trim() || 'this book';
+  const confirmLabel = 'Remove from TBR';
+  const title = 'Remove from TBR?';
+
+  if (copies.length > 0) {
+    const noun = copies.length === 1 ? 'copy' : 'copies';
+    const list = joinNaturalList(copies.map(formatCopyItem));
+    return {
+      title,
+      message: `Taking “${workTitle}” off TBR will clear its TBR status and remove your ${list} ${noun}. Digital copies, managed audiobooks, and other users’ copies are kept.`,
+      confirmLabel,
+      copies
+    };
+  }
+
+  const allCopies = Array.isArray(detail?.copies) ? detail.copies : [];
+  if (allCopies.length > 0) {
+    return {
+      title,
+      message: `Taking “${workTitle}” off TBR will clear its TBR status. Your digital and managed audiobook copies are kept.`,
+      confirmLabel,
+      copies
+    };
+  }
+
+  if (hasPersonalHistoryOrAnnotations(detail)) {
+    return {
+      title,
+      message: `Taking “${workTitle}” off TBR will clear its TBR status while keeping your reading history, rating, notes, impression, and tags.`,
+      confirmLabel,
+      copies
+    };
+  }
+
+  return {
+    title,
+    message: `Taking “${workTitle}” off TBR will clear its TBR status and remove it from your Wishlist and Shelf. Shared catalog data and other users’ entries are kept.`,
+    confirmLabel,
+    copies
+  };
+}
+
 /**
  * Book Detail state machine shared by the drawer and its tests.
  * request(path, init) performs API calls; onUpdate(state) receives every new snapshot;
- * onChanged() notifies parents after any mutation; notify = { success(msg), error(err) }.
+ * onChanged() notifies parents after any mutation; onDisappeared(workId) notifies when
+ * a leave-TBR removes the displayed work from the caller's Shelf; notify = { success(msg), error(err) }.
  */
-export function createDetailSession({ request, onUpdate, onChanged = () => {}, notify }) {
+export function createDetailSession({ request, onUpdate, onChanged = () => {}, onDisappeared = () => {}, notify }) {
   const sync = createDetailSync();
   let state = { workId: null, detail: null, loading: false, error: '', rating: null, status: 'none' };
   const set = (patch) => {
@@ -207,8 +299,8 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
     else notify.error(err);
   }
 
-  async function settle(id) {
-    if (id === state.workId && !sync.isPending(id)) await refresh(id);
+  async function settle(id, { refresh: shouldRefresh = true } = {}) {
+    if (shouldRefresh && id === state.workId && !sync.isPending(id)) await refresh(id);
     onChanged();
   }
 
@@ -236,21 +328,20 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
     return failure;
   }
 
-  // Personal user-state PUTs run in a per-work FIFO so they land in click order and an
+  // Personal user-state writes run in a per-work FIFO so they land in click order and an
   // explicit Read is never coalesced away. Each counts as pending from the moment it is
   // queued, so no refresh can restore an older value over a newer optimistic choice.
   const queues = new Map();
   const queuedKinds = new Map();
-  function enqueueUserState(id, kind, body, success, onSuccess = () => {}, inline = true, showToast = true) {
+  function enqueue(id, kind, task, { success, onSuccess = () => {}, inline = true, showToast = true } = {}) {
     const kindKey = `${id}:${kind}`;
     sync.startMutation(id);
     queuedKinds.set(kindKey, (queuedKinds.get(kindKey) ?? 0) + 1);
     const send = async () => {
       let err = null;
-      let sent = null;
+      let result = null;
       try {
-        sent = typeof body === 'function' ? await body() : body;
-        if (sent !== null) await putUserState(id, sent);
+        result = await task();
       } catch (e) {
         err = e;
       }
@@ -258,22 +349,35 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
       const laterSameKind = queuedKinds.get(kindKey) - 1;
       if (laterSameKind > 0) queuedKinds.set(kindKey, laterSameKind);
       else queuedKinds.delete(kindKey);
+      let skipRefresh = false;
       if (err && inline) report(id, err);
       else if (!err) {
-        onSuccess(sent);
-        if (sent !== null && showToast && !laterSameKind) notify.success(success);
+        skipRefresh = onSuccess(result) === false;
+        if (result !== null && showToast && !laterSameKind) notify.success(success);
       }
-      return err;
+      return { err, skipRefresh };
     };
     // Send at once when idle; otherwise wait behind this work's earlier saves.
     const prev = queues.get(id);
     const run = prev ? prev.then(send) : send();
     queues.set(id, run);
-    return run.then(async (err) => {
+    return run.then(async ({ err, skipRefresh }) => {
       if (queues.get(id) === run) queues.delete(id);
-      await settle(id);
+      await settle(id, { refresh: !skipRefresh });
       return err;
     });
+  }
+  function enqueueUserState(id, kind, body, success, onSuccess = () => {}, inline = true, showToast = true) {
+    return enqueue(
+      id,
+      kind,
+      async () => {
+        const sent = typeof body === 'function' ? await body() : body;
+        if (sent !== null) await putUserState(id, sent);
+        return sent;
+      },
+      { success, onSuccess, inline, showToast }
+    );
   }
 
   return {
@@ -299,7 +403,38 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, n
       // Read and DNF always send: the server is idempotent and backfills history for legacy status-only entries.
       if (!id || (status === state.status && status !== 'read' && status !== 'dnf')) return;
       set({ status, error: '' });
-      return enqueueUserState(id, 'status', buildStatusPayload(status), `Marked ${statusLabel(status)}`, () => {}, true, toast);
+      const label = statusLabel(status);
+      return enqueueUserState(id, 'status', buildStatusPayload(status), label ? `Marked ${label}` : 'Status cleared', () => {}, true, toast);
+    },
+    leaveTBR(copies = [], { workId: targetId = state.detail?.id } = {}) {
+      const id = targetId;
+      if (!id) return Promise.resolve(null);
+      const payload = {
+        copies: copies.map((copy) => ({
+          id: copy.id,
+          format: copy.format,
+          quantity: Number(copy.quantity ?? 1)
+        }))
+      };
+      return enqueue(
+        id,
+        'leave_tbr',
+        () => request(`/api/v1/works/${id}/leave-tbr`, {
+          method: 'POST',
+          body: JSON.stringify(payload)
+        }),
+        {
+          success: 'Removed from TBR',
+          inline: false,
+          onSuccess: (res) => {
+            if (res?.visible === false) {
+              if (id === state.workId) onDisappeared(id);
+              return false;
+            }
+            return true;
+          }
+        }
+      );
     },
     saveWrapUp(status, draft, openingImpression) {
       const id = state.detail?.id;

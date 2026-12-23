@@ -259,6 +259,11 @@
 
       <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
         {#each detail.works as w (w.id)}
+          {@const meta = [
+            w.first_published_year ? String(w.first_published_year) : '',
+            w.owned ? 'Owned' : '',
+            statusLabel(w.user_status)
+          ].filter(Boolean).join(' · ')}
           <div class="relative flex flex-col">
             <button
               type="button"
@@ -273,13 +278,9 @@
               <span class="font-serif-editorial mt-2 text-sm font-semibold leading-snug line-clamp-2" style="color: var(--ink);">
                 {w.title}
               </span>
-              <span class="mt-0.5 text-xs" style="color: var(--ink-muted);">
-                {[
-                  w.first_published_year ? String(w.first_published_year) : '',
-                  w.owned ? 'Owned' : '',
-                  w.user_status !== 'none' ? statusLabel(w.user_status) : ''
-                ].filter(Boolean).join(' · ') || 'Unlisted'}
-              </span>
+              {#if meta}
+                <span class="mt-0.5 text-xs" style="color: var(--ink-muted);">{meta}</span>
+              {/if}
             </button>
             <AudiobookIndicator ownedFormats={w.owned_formats} />
           </div>

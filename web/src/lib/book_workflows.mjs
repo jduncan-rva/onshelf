@@ -197,25 +197,20 @@ export function defaultOwnedForStatus(status, currentOwned, userTouchedOwned) {
 
 /**
  * Default status displayed in manual entry before the user explicitly chooses one.
- * Unowned entries and owned print books display TBR; owned digital books display Unlisted.
+ * Every format defaults to TBR.
  */
-export function defaultManualStatus(owned, format) {
-  if (owned && !isPhysicalFormat(format)) return 'none';
+export function defaultManualStatus() {
   return 'tbr';
 }
 
 /**
  * Resolves the status fields sent by manual book entry on create.
- * Explicit selections pass through; untouched owned entries send status 'none'
- * so the domain layer applies its print-only automatic TBR rule; untouched
- * unowned entries send conditional TBR.
+ * Explicit selections pass through; untouched entries send conditional TBR so
+ * new or unset works start on TBR without overwriting an existing status.
  */
-export function resolveManualCreateStatus({ owned, status, statusTouched } = {}) {
+export function resolveManualCreateStatus({ status, statusTouched } = {}) {
   if (statusTouched) {
     return { status: String(status ?? 'none').trim() || 'none', status_if_unset: false };
-  }
-  if (owned) {
-    return { status: 'none', status_if_unset: false };
   }
   return { status: 'tbr', status_if_unset: true };
 }

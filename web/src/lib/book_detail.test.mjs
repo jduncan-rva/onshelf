@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildLeaveTBRConfirm,
   buildRatingPayload,
   buildStatusPayload,
   buildWrapUpPayload,
@@ -8,6 +9,7 @@ import {
   createDetailSession,
   diffImpressionChanges,
   localDateString,
+  manualPhysicalCopies,
   mergeImpressionChanges,
   readRunFormValues
 } from './book_detail.mjs';
@@ -36,6 +38,7 @@ function harness() {
   const calls = [];
   const toasts = [];
   const errors = [];
+  const disappeared = [];
   let changed = 0;
   let state;
   const session = createDetailSession({
@@ -46,6 +49,7 @@ function harness() {
     },
     onUpdate: (s) => { state = s; },
     onChanged: () => { changed += 1; },
+    onDisappeared: (id) => { disappeared.push(id); },
     notify: { success: (m) => toasts.push(m), error: (e) => errors.push(e.message) }
   });
   const flush = () => new Promise((r) => setImmediate(r));
@@ -59,7 +63,7 @@ function harness() {
     await flush();
     return call;
   }
-  return { session, calls, toasts, errors, get state() { return state; }, get changed() { return changed; }, answer, flush };
+  return { session, calls, toasts, errors, disappeared, get state() { return state; }, get changed() { return changed; }, answer, flush };
 }
 
 test('payload builders keep rating and status saves separate', () => {
@@ -470,4 +474,128 @@ test('on-demand and auto wrap-up saves merge chip edits into fresh state inside 
   const [, err] = await Promise.all([enteringDNF, failingSave, laterRating]);
   assert.equal(err.message, 'Impression rejected');
   assert.equal(h.state.rating, 2);
+});
+
+test('manualPhysicalCopies and buildLeaveTBRConfirm list only caller manual print rows and accurate consequences', () => {
+  const mixed = {
+    id: 'w1',
+    title: 'Dune',
+    user_book: { user_id: 'u1', status: 'tbr', reflection: '', tags: [] },
+    read_runs: [],
+    copies: [
+      { id: 'c_hc', format: 'hardcover', quantity: 1, owner_user_id: 'u1', audiobookshelf_url: '' },
+      { id: 'c_pb', format: 'paperback', quantity: 2, owner_user_id: 'u1', source: 'audiobookshelf', audiobookshelf_url: '' },
+      { id: 'c_abs', format: 'audiobook', quantity: 1, owner_user_id: 'u1', audiobookshelf_url: 'https://abs.example/item/1' },
+      { id: 'c_abs_print', format: 'hardcover', quantity: 1, owner_user_id: 'u1', audiobookshelf_url: 'https://abs.example/item/2' },
+      { id: 'c_ebook', format: 'ebook', quantity: 1, owner_user_id: 'u1', audiobookshelf_url: '' },
+      { id: 'c_other', format: 'paperback', quantity: 1, owner_user_id: 'u2', audiobookshelf_url: '' },
+      { id: 'c_ownerless', format: 'hardcover', quantity: 1, owner_user_id: '', audiobookshelf_url: '' }
+    ]
+  };
+  assert.deepEqual(manualPhysicalCopies(mixed), [
+    { id: 'c_hc', format: 'hardcover', quantity: 1 },
+    { id: 'c_pb', format: 'paperback', quantity: 2 }
+  ]);
+  const mixedConfirm = buildLeaveTBRConfirm(mixed);
+  assert.match(mixedConfirm.message, /“Dune”/);
+  assert.match(mixedConfirm.message, /hardcover and paperback ×2 copies/);
+  assert.deepEqual(mixedConfirm.copies, [
+    { id: 'c_hc', format: 'hardcover', quantity: 1 },
+    { id: 'c_pb', format: 'paperback', quantity: 2 }
+  ]);
+
+  const singlePrint = buildLeaveTBRConfirm({
+    title: 'Kindred',
+    user_book: { user_id: 'u1', status: 'tbr', reflection: '', tags: [] },
+    read_runs: [],
+    copies: [{ id: 'c1', format: 'hardcover', quantity: 1, owner_user_id: 'u1' }]
+  });
+  assert.match(singlePrint.message, /“Kindred”/);
+  assert.match(singlePrint.message, /hardcover copy\./);
+
+  const digitalOnly = buildLeaveTBRConfirm({
+    title: 'Circe',
+    user_book: { user_id: 'u1', status: 'tbr', reflection: '', tags: [] },
+    read_runs: [],
+    copies: [{ id: 'c_eb', format: 'ebook', quantity: 1, owner_user_id: 'u1' }]
+  });
+  assert.deepEqual(digitalOnly.copies, []);
+  assert.match(digitalOnly.message, /digital and managed audiobook copies are kept/i);
+
+  const withHistory = buildLeaveTBRConfirm({
+    title: 'Solaris',
+    user_book: { user_id: 'u1', status: 'tbr', reflection: 'Saved note', tags: [] },
+    read_runs: [],
+    copies: []
+  });
+  assert.deepEqual(withHistory.copies, []);
+  assert.match(withHistory.message, /keeping your reading history, rating, notes, impression, and tags/i);
+
+  const emptyWishlist = buildLeaveTBRConfirm({
+    title: 'Piranesi',
+    user_book: { user_id: 'u1', status: 'tbr', reflection: '', tags: [] },
+    read_runs: [],
+    copies: []
+  });
+  assert.deepEqual(emptyWishlist.copies, []);
+  assert.match(emptyWishlist.message, /remove it from your Wishlist and Shelf/i);
+});
+
+test('leaveTBR queues in FIFO order, handles visible true/false, respects switched work, and surfaces conflicts', async () => {
+  const h = harness();
+  h.session.open('w1');
+  await h.answer('GET', '/api/v1/works/w1', work('w1', { user_id: 'u1', status: 'reading' }));
+
+  // FIFO ordering: an in-flight setStatus('tbr') completes before POST /leave-tbr fires.
+  const enteringTBR = h.session.setStatus('tbr', { toast: false });
+  const leaving = h.session.leaveTBR([{ id: 'c1', format: 'hardcover', quantity: 1 }], { workId: 'w1' });
+  assert.equal(h.calls.filter((c) => c.path.endsWith('/leave-tbr')).length, 0, 'leave-tbr waits behind queued user-state PUT');
+  await h.answer('PUT', '/api/v1/works/w1/user-state', {});
+  const leaveCall = h.calls.find((c) => c.path === '/api/v1/works/w1/leave-tbr');
+  assert.ok(leaveCall);
+  assert.equal(leaveCall.method, 'POST');
+  assert.deepEqual(leaveCall.body, { copies: [{ id: 'c1', format: 'hardcover', quantity: 1 }] });
+
+  // Server returns visible: true -> refresh detail and notify Shelf, do not close drawer.
+  await h.answer('POST', '/api/v1/works/w1/leave-tbr', { visible: true });
+  await h.answer('GET', '/api/v1/works/w1', work('w1', { user_id: 'u1', status: 'none' }, { copies: [] }));
+  const [, visibleErr] = await Promise.all([enteringTBR, leaving]);
+  assert.equal(visibleErr, null);
+  assert.equal(h.state.status, 'none');
+  assert.deepEqual(h.disappeared, []);
+  assert.deepEqual(h.toasts, ['Removed from TBR']);
+  assert.ok(h.changed >= 2);
+
+  // Conflict/failure -> returns error without optimistic status clear or inline drawer error, refreshes to reconcile.
+  h.session.open('w2');
+  await h.answer('GET', '/api/v1/works/w2', work('w2', { user_id: 'u1', status: 'tbr' }));
+  const conflict = h.session.leaveTBR([{ id: 'c2', format: 'paperback', quantity: 1 }], { workId: 'w2' });
+  assert.equal(h.state.status, 'tbr', 'status is not cleared optimistically');
+  await h.answer('POST', '/api/v1/works/w2/leave-tbr', new Error('Print copies changed'));
+  assert.equal(h.state.error, '', 'leaveTBR error returns to confirm dialog');
+  await h.answer('GET', '/api/v1/works/w2', work('w2', { user_id: 'u1', status: 'tbr' }));
+  assert.equal((await conflict).message, 'Print copies changed');
+
+  // Empty Wishlist leaving TBR with visible: false -> skips detail GET (no 404), refreshes Shelf, closes drawer.
+  const getsBeforeHide = h.calls.filter((c) => c.method === 'GET' && c.path === '/api/v1/works/w2').length;
+  const changedBeforeHide = h.changed;
+  const hide = h.session.leaveTBR([], { workId: 'w2' });
+  const hideCall = h.calls.filter((c) => c.path === '/api/v1/works/w2/leave-tbr').at(-1);
+  assert.deepEqual(hideCall.body, { copies: [] });
+  await h.answer('POST', '/api/v1/works/w2/leave-tbr', { visible: false });
+  assert.equal(await hide, null);
+  assert.deepEqual(h.disappeared, ['w2']);
+  assert.equal(h.calls.filter((c) => c.method === 'GET' && c.path === '/api/v1/works/w2').length, getsBeforeHide);
+  assert.equal(h.changed, changedBeforeHide + 1);
+
+  // If the user switched to another work before visible: false returns, onChanged fires without closing the new work.
+  h.session.open('w3');
+  await h.answer('GET', '/api/v1/works/w3', work('w3', { user_id: 'u1', status: 'tbr' }));
+  const switchedLeave = h.session.leaveTBR([], { workId: 'w3' });
+  h.session.open('w4');
+  await h.answer('GET', '/api/v1/works/w4', work('w4', { user_id: 'u1', status: 'read' }));
+  await h.answer('POST', '/api/v1/works/w3/leave-tbr', { visible: false });
+  assert.equal(await switchedLeave, null);
+  assert.deepEqual(h.disappeared, ['w2']);
+  assert.equal(h.state.detail.id, 'w4');
 });

@@ -312,6 +312,13 @@ test('formatCopySummary, buildCallerReadSummary, and resolveSheetView behave acc
     { label: 'Last finished', value: '2025-05-01', mono: true }
   ]);
 
+  // Missing / none status omits the "Your status" row completely instead of showing "Unlisted"
+  assert.deepEqual(buildCallerReadSummary({ user_status: 'none' }), []);
+  assert.deepEqual(buildCallerReadSummary({ user_status: 'none', read_count: 1 }), [
+    { label: 'Reads', value: '1 read', mono: true }
+  ]);
+  assert.deepEqual(buildCallerReadSummary({}), []);
+
   assert.equal(resolveSheetView({ cachedOnly: true, loading: true, result: {} }), 'offline');
   assert.equal(resolveSheetView({ loading: true, local: { match: { matches: [{ id: 'w1' }] } } }), 'local_pending');
   assert.equal(resolveSheetView({ loading: true, local: { match: { matches: [] } } }), 'loading');

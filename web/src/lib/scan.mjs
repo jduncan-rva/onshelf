@@ -573,8 +573,10 @@ export function formatCopySummary(copy) {
 export function buildCallerReadSummary(work) {
   if (!work) return [];
   const items = [];
-  const status = work.user_status ?? work.user_book?.status ?? 'none';
-  items.push({ label: 'Your status', value: statusLabel(status), mono: false });
+  const status = statusLabel(work.user_status ?? work.user_book?.status ?? 'none');
+  if (status) {
+    items.push({ label: 'Your status', value: status, mono: false });
+  }
 
   const rating = work.user_rating ?? work.user_book?.rating;
   if (rating !== undefined && rating !== null && Number(rating) > 0) {

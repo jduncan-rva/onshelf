@@ -19,6 +19,7 @@ import {
   parseCommaList,
   roundHours,
   safeExternalUrl,
+  statusLabel,
   verdictActionHint,
   verdictTone
 } from './format.mjs';
@@ -76,6 +77,16 @@ test('changedGenres sends the parsed list on real change and [] on clear', () =>
   assert.deepEqual(changedGenres('Fantasy, Cozy', 'Fantasy', current), ['Fantasy', 'Cozy']);
   assert.deepEqual(changedGenres('', 'Fantasy', current), []);
   assert.equal(changedGenres(' Fantasy ', 'Fantasy', current), undefined);
+});
+
+test('statusLabel formats the four reading states and omits unset or unknown values', () => {
+  assert.equal(statusLabel('tbr'), 'TBR');
+  assert.equal(statusLabel('reading'), 'Reading');
+  assert.equal(statusLabel('read'), 'Read');
+  assert.equal(statusLabel('dnf'), 'DNF');
+  for (const missing of ['none', '', null, undefined, 'archived']) {
+    assert.equal(statusLabel(missing), '');
+  }
 });
 
 test('verdictTone maps ownership verdicts cleanly', () => {

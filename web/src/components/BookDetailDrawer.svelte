@@ -17,7 +17,7 @@
     trapTabKey
   } from '../lib/dialog.mjs';
   import { addIndexTags, buildCopyPayload, buildReadRunPayload, buildUpdateWorkPayload, formatDuration, removeIndexTag, secondsToDurationParts } from '../lib/book_workflows.mjs';
-  import { chooseStatus, createDetailSession, localDateString, readRunFormValues } from '../lib/book_detail.mjs';
+  import { buildLeaveTBRConfirm, chooseStatus, createDetailSession, localDateString, readRunFormValues } from '../lib/book_detail.mjs';
   import { hasSavedImpression } from '../lib/impression.mjs';
   import { tick, untrack } from 'svelte';
   import { api } from '../lib/api';
@@ -55,6 +55,11 @@
     request: (path: string, init?: RequestInit) => api(path, init),
     onUpdate: (next: SessionState) => { s = next; },
     onChanged: () => onChanged(),
+    onDisappeared: (id: string) => {
+      if (workId !== id) return;
+      deletedWorkId = id;
+      onClose();
+    },
     notify: feedback
   });
   let detail = $derived(s.detail);
@@ -90,9 +95,27 @@
     promptMode = 'manual';
     prompt = s.status;
   }
+  function requestLeaveTBR(current: WorkDetail) {
+    const id = current.id;
+    const confirmSpec = buildLeaveTBRConfirm(current);
+    confirmer.ask({
+      title: confirmSpec.title,
+      message: confirmSpec.message,
+      confirmLabel: confirmSpec.confirmLabel,
+      run: async () => {
+        const err = await session.leaveTBR(confirmSpec.copies, { workId: id });
+        if (err) throw err;
+      }
+    });
+  }
   async function onStatusClick(st: Status, e: MouseEvent) {
-    const id = detail?.id;
-    if (!id) return;
+    const current = detail;
+    if (!current?.id) return;
+    if (st === 'tbr' && s.status === 'tbr') {
+      requestLeaveTBR(current);
+      return;
+    }
+    const id = current.id;
     const opener = e.currentTarget as HTMLElement;
     const seq = ++statusSeq;
     const next = await chooseStatus(session, st);
@@ -670,7 +693,7 @@
             </button>
           </div>
           <div role="group" aria-labelledby="reading-state-label" class="segmented flex w-full">
-            {#each (['tbr', 'reading', 'read', 'dnf', 'none'] as const) as st}
+            {#each (['tbr', 'reading', 'read', 'dnf'] as const) as st}
               {@const selected = s.status === st}
               <button
                 type="button"
