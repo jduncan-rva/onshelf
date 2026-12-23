@@ -64,16 +64,49 @@ func (s *Store) fillGenresTx(ctx context.Context, tx *sql.Tx, workID string, ove
 	return err
 }
 
+// FacetScope optionally restricts genre and tag facet counts using the same
+// ownership and reading_state axes as ListWorks.
+type FacetScope struct {
+	Ownership    string
+	ReadingState string
+}
+
+func scopedVisibleWorkClauses(userID string, scope []FacetScope) (string, []any, error) {
+	var f FacetScope
+	if len(scope) > 0 {
+		f = scope[0]
+	}
+	ownership, err := normalizeOwnershipFilter(f.Ownership)
+	if err != nil {
+		return "", nil, err
+	}
+	readingState, err := normalizeReadingStateFilter(f.ReadingState)
+	if err != nil {
+		return "", nil, err
+	}
+	clauses := []string{visibleWork}
+	args := []any{userID, userID, userID, userID}
+	axisClauses, axisArgs := axisFilterClauses(userID, ownership, readingState)
+	clauses = append(clauses, axisClauses...)
+	args = append(args, axisArgs...)
+	return strings.Join(clauses, " AND "), args, nil
+}
+
 // ListGenres returns shared catalog genre counts across the caller's visible
-// works, ordered by descending count then ascending label.
-func (s *Store) ListGenres(ctx context.Context, userID string) ([]LabelCount, error) {
+// works (optionally scoped by ownership and reading_state), ordered by
+// descending count then ascending label.
+func (s *Store) ListGenres(ctx context.Context, userID string, scope ...FacetScope) ([]LabelCount, error) {
+	where, args, err := scopedVisibleWorkClauses(userID, scope)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT MIN(trim(g.value)) AS label, COUNT(DISTINCT w.id) AS count
 		FROM works w, json_each(w.genres_json) g
-		WHERE `+visibleWork+` AND trim(g.value) != ''
+		WHERE `+where+` AND trim(g.value) != ''
 		GROUP BY lower(trim(g.value))
 		ORDER BY count DESC, lower(MIN(trim(g.value))) ASC
-	`, userID, userID, userID, userID)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}

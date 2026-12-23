@@ -1939,10 +1939,19 @@ paths:
       description: >-
         Returns household-shared catalog genres (distinct from personal private
         tags) across works visible to the caller, ordered by descending count
-        then ascending label.
+        then ascending label. Optional ownership and reading_state parameters
+        narrow the counted slice with the same semantics and validation as
+        GET /works; omitted or empty values count the caller's entire visible
+        library.
+      parameters:
+        - { name: ownership, in: query, schema: { type: string, enum: [all, owned, not_owned], default: all }, description: Caller ownership filter (omitted or empty means all; invalid nonempty values return 400) }
+        - { name: reading_state, in: query, schema: { type: string, enum: [all, unread, tbr, up_next, reading, read, dnf], default: all }, description: Caller reading-state filter where unread means none/missing or tbr and up_next means queue membership (omitted or empty means all; invalid nonempty values return 400) }
       responses:
         "200":
           description: Genre counts
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:
@@ -1957,17 +1966,28 @@ paths:
                       properties:
                         label: { type: string }
                         count: { type: integer }
+        "400": { description: Invalid ownership or reading_state parameter }
+        "401": { description: Authentication required }
+        "500": { description: Store error }
   /tags:
     get:
-      summary: List the authenticated user's personal tags
+      summary: List catalog index tags and the authenticated user's personal tags
       description: >-
-        Counts distinct works across the caller's entire library, including unowned
-        works. Labels are trimmed and grouped using SQLite ASCII case folding;
-        the smallest spelling is displayed. Ordered by count descending then label
-        ascending. Independent of Shelf filters and pagination.
+        Counts distinct caller-visible works across the union of shared catalog
+        index tags and the caller's own personal tags, including unowned works.
+        Other members' personal tags are never read. Labels are trimmed and
+        grouped using SQLite ASCII case folding; the smallest spelling is
+        displayed. Ordered by count descending then label ascending. Optional
+        ownership and reading_state parameters narrow the counted slice (and
+        restrict personal tags to works in that slice) with the same semantics
+        and validation as GET /works; omitted or empty values count the caller's
+        entire visible library.
+      parameters:
+        - { name: ownership, in: query, schema: { type: string, enum: [all, owned, not_owned], default: all }, description: Caller ownership filter (omitted or empty means all; invalid nonempty values return 400) }
+        - { name: reading_state, in: query, schema: { type: string, enum: [all, unread, tbr, up_next, reading, read, dnf], default: all }, description: Caller reading-state filter where unread means none/missing or tbr and up_next means queue membership (omitted or empty means all; invalid nonempty values return 400) }
       responses:
         "200":
-          description: Personal tag counts (empty array when none)
+          description: Tag counts (empty array when none)
           headers:
             Cache-Control:
               schema: { type: string, const: no-store }
@@ -1985,6 +2005,7 @@ paths:
                       properties:
                         label: { type: string }
                         count: { type: integer }
+        "400": { description: Invalid ownership or reading_state parameter }
         "401": { description: Authentication required }
         "500": { description: Store error }
   /series:

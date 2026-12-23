@@ -1,6 +1,7 @@
 package library
 
 import (
+	"errors"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -63,4 +64,97 @@ func TestListTags(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(a.ID, []LabelCount{{Label: "New", Count: 1}})
+}
+
+func TestListTagsScoped(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, alice, bob := audiobookFixture(t)
+
+	ownedTBR, err := s.CreateWork(ctx, alice, CreateWorkInput{
+		Title: "Owned TBR", Owned: true, Status: "tbr", Tags: []string{"owned-tbr", "cozy"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wish, err := s.CreateWork(ctx, alice, CreateWorkInput{
+		Title: "Wishlist", Status: "tbr", Tags: []string{"wish-tag", "Cozy"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readBook, err := s.CreateWork(ctx, alice, CreateWorkInput{
+		Title: "Read Book", Owned: true, Status: "read", Tags: []string{"already-read", "cozy"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idxOwned, idxWish, idxRead := []string{"cozy", "idx-owned"}, []string{"idx-wish"}, []string{"idx-read"}
+	for id, tags := range map[string]*[]string{
+		ownedTBR.ID: &idxOwned,
+		wish.ID:     &idxWish,
+		readBook.ID: &idxRead,
+	} {
+		if _, err := s.UpdateWork(ctx, alice, id, UpdateWorkInput{IndexTags: tags}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Bob's personal tags on a shared/TBR work must never leak to Alice.
+	tbr := "tbr"
+	if _, err := s.UpsertUserState(ctx, bob, wish.ID, UserStateInput{Status: &tbr, Tags: []string{"bob-secret", "wish-tag"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	assertTags := func(name string, scope []FacetScope, want []LabelCount) {
+		t.Helper()
+		got, err := s.ListTags(ctx, alice, scope...)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", name, err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s = %+v, want %+v", name, got, want)
+		}
+	}
+
+	assertTags("omitted", nil, []LabelCount{
+		{Label: "Cozy", Count: 3},
+		{Label: "already-read", Count: 1},
+		{Label: "idx-owned", Count: 1},
+		{Label: "idx-read", Count: 1},
+		{Label: "idx-wish", Count: 1},
+		{Label: "owned-tbr", Count: 1},
+		{Label: "wish-tag", Count: 1},
+	})
+	assertTags("tbr", []FacetScope{{ReadingState: "tbr"}}, []LabelCount{
+		{Label: "Cozy", Count: 2},
+		{Label: "idx-owned", Count: 1},
+		{Label: "idx-wish", Count: 1},
+		{Label: "owned-tbr", Count: 1},
+		{Label: "wish-tag", Count: 1},
+	})
+	assertTags("wishlist", []FacetScope{{Ownership: "not_owned", ReadingState: "tbr"}}, []LabelCount{
+		{Label: "Cozy", Count: 1},
+		{Label: "idx-wish", Count: 1},
+		{Label: "wish-tag", Count: 1},
+	})
+	assertTags("owned tbr", []FacetScope{{Ownership: "owned", ReadingState: "tbr"}}, []LabelCount{
+		{Label: "cozy", Count: 1},
+		{Label: "idx-owned", Count: 1},
+		{Label: "owned-tbr", Count: 1},
+	})
+	assertTags("read", []FacetScope{{ReadingState: "read"}}, []LabelCount{
+		{Label: "already-read", Count: 1},
+		{Label: "cozy", Count: 1},
+		{Label: "idx-read", Count: 1},
+	})
+	assertTags("empty slice", []FacetScope{{ReadingState: "dnf"}}, []LabelCount{})
+
+	for _, bad := range []FacetScope{
+		{Ownership: "invalid"},
+		{ReadingState: "invalid"},
+	} {
+		if _, err := s.ListTags(ctx, alice, bad); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("scope %+v: err = %v, want ErrInvalidInput", bad, err)
+		}
+	}
 }

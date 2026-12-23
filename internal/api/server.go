@@ -127,7 +127,10 @@ func (s *Server) routes() {
 		s.requireAuth(s.handleListTags)(w, r)
 	})
 	m.HandleFunc("GET /api/v1/impression-facets", s.requireAuth(s.handleImpressionFacets))
-	m.HandleFunc("GET /api/v1/genres", s.requireAuth(s.handleListGenres))
+	m.HandleFunc("GET /api/v1/genres", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		s.requireAuth(s.handleListGenres)(w, r)
+	})
 	m.HandleFunc("GET /api/v1/series", s.requireAuth(s.handleListSeries))
 	m.HandleFunc("GET /api/v1/series/{id}", s.requireAuth(s.handleGetSeries))
 	m.HandleFunc("PUT /api/v1/goals/{year}", s.requireAuth(s.handleSetGoal))
