@@ -20,6 +20,24 @@ type CopyInput struct {
 	Source     string `json:"source"`
 }
 
+// CopyUpdate represents a partial manual-copy update. Nil text fields are unchanged.
+type CopyUpdate struct {
+	EditionID  string  `json:"edition_id"`
+	Format     string  `json:"format"`
+	Quantity   int     `json:"quantity"`
+	LentTo     *string `json:"lent_to"`
+	Notes      *string `json:"notes"`
+	AcquiredAt *string `json:"acquired_at"`
+	Source     string  `json:"source"`
+}
+
+func trimmedCopyField(value *string) any {
+	if value == nil {
+		return nil
+	}
+	return strings.TrimSpace(*value)
+}
+
 func validateEditionTx(ctx context.Context, tx *sql.Tx, workID, editionID string) (sql.NullString, error) {
 	editionID = strings.TrimSpace(editionID)
 	if editionID == "" {
@@ -183,9 +201,9 @@ func ensureManualCopyTx(ctx context.Context, tx *sql.Tx, userID, copyID string) 
 	return nil
 }
 
-func (s *Store) UpdateCopy(ctx context.Context, userID, copyID string, in CopyInput) (*Copy, error) {
+func (s *Store) UpdateCopy(ctx context.Context, userID, copyID string, in CopyUpdate) (*Copy, error) {
 	var format string
-	if in.Format != "" {
+	if strings.TrimSpace(in.Format) != "" {
 		format = NormalizeFormat(in.Format)
 	}
 	updatedAt := s.now().UnixMilli()
@@ -197,19 +215,22 @@ func (s *Store) UpdateCopy(ctx context.Context, userID, copyID string, in CopyIn
 	if err := ensureManualCopyTx(ctx, tx, userID, copyID); err != nil {
 		return nil, err
 	}
+	if format == "unknown" {
+		return nil, fmt.Errorf("%w: unknown copy format", ErrInvalidInput)
+	}
 	var c Copy
 	var edNull, ownerNull sql.NullString
 	err = tx.QueryRowContext(ctx, `
 		UPDATE copies
 		SET format = COALESCE(NULLIF(?, ''), format),
 			quantity = CASE WHEN ? > 0 THEN ? ELSE quantity END,
-			lent_to = ?,
-			notes = ?,
-			acquired_at = ?,
+			lent_to = COALESCE(?, lent_to),
+			notes = COALESCE(?, notes),
+			acquired_at = COALESCE(?, acquired_at),
 			updated_at = ?
 		WHERE id = ? AND audiobookshelf_url = ''
 		RETURNING id, work_id, edition_id, format, quantity, owner_user_id, lent_to, notes, acquired_at, source, audiobookshelf_url, created_at, updated_at
-	`, format, in.Quantity, in.Quantity, strings.TrimSpace(in.LentTo), strings.TrimSpace(in.Notes), strings.TrimSpace(in.AcquiredAt), updatedAt, copyID).
+	`, format, in.Quantity, in.Quantity, trimmedCopyField(in.LentTo), trimmedCopyField(in.Notes), trimmedCopyField(in.AcquiredAt), updatedAt, copyID).
 		Scan(&c.ID, &c.WorkID, &edNull, &c.Format, &c.Quantity, &ownerNull, &c.LentTo, &c.Notes, &c.AcquiredAt, &c.Source, &c.AudiobookshelfURL, &c.CreatedAt, &c.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound

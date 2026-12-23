@@ -159,7 +159,7 @@ func (s *Server) handleAddCopy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateCopy(w http.ResponseWriter, r *http.Request) {
-	var in library.CopyInput
+	var in library.CopyUpdate
 	if err := decodeJSON(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
 		return

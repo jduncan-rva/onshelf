@@ -214,7 +214,7 @@ func TestReaderOwnedCopyBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	copyID := work.Copies[0].ID
-	if _, err := s.UpdateCopy(ctx, bob, copyID, CopyInput{Quantity: 9}); !errors.Is(err, ErrNotFound) {
+	if _, err := s.UpdateCopy(ctx, bob, copyID, CopyUpdate{Quantity: 9}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unauthorized update: %v", err)
 	}
 	if err := s.DeleteCopy(ctx, bob, copyID); !errors.Is(err, ErrNotFound) {
