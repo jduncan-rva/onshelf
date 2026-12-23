@@ -114,8 +114,13 @@ func parseDatesRead(datesRead, lastDateRead, readStatus string) []parsedRun {
 			out = append(out, run)
 		}
 	}
-	if len(out) == 0 && lastDateRead != "" && (readStatus == "read" || readStatus == "dnf") {
-		out = append(out, parsedRun{finished: lastDateRead, status: mapRunStatus(readStatus)})
+	if len(out) == 0 && lastDateRead != "" {
+		switch readStatus {
+		case "read":
+			out = append(out, parsedRun{finished: lastDateRead, status: "finished"})
+		case "dnf":
+			out = append(out, parsedRun{finished: lastDateRead, status: "dnf"})
+		}
 	}
 	return out
 }
@@ -140,17 +145,6 @@ func parseDateToken(token, readStatus string) (parsedRun, bool) {
 		return parsedRun{finished: date, status: "dnf"}, true
 	default:
 		return parsedRun{finished: date, status: "finished"}, true
-	}
-}
-
-func mapRunStatus(readStatus string) string {
-	switch readStatus {
-	case "read":
-		return "finished"
-	case "dnf":
-		return "dnf"
-	default:
-		return "reading"
 	}
 }
 
