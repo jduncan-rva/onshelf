@@ -195,7 +195,7 @@ func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInpu
 		}
 	}
 	if created {
-		if _, err := s.maybeQueueWorkTagIndexingTx(ctx, tx, workID); err != nil {
+		if _, err := s.maybeQueueWorkTagIndexingTx(ctx, tx, workID, false); err != nil {
 			return CommitResult{}, err
 		}
 	}

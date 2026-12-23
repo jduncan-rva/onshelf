@@ -22,6 +22,9 @@ type Enricher struct {
 	cancel      context.CancelFunc
 	wg          sync.WaitGroup
 	workTimeout time.Duration
+	// OnCatalogEnriched, when set before Start, is called after a successful
+	// enrichment commits so the tag indexer picks up refreshed catalog metadata.
+	OnCatalogEnriched func()
 }
 
 func NewEnricher(store *library.Store, resolver *Resolver) *Enricher {
@@ -151,6 +154,9 @@ func (e *Enricher) persistResult(p library.PendingWork, cand *library.CandidateB
 	committed, err := e.store.ApplyEnrichment(dbCtx, p, cand, coverFile, lookupErr)
 	if err != nil && e.ctx.Err() == nil {
 		log.Printf("enricher: apply failed for %s: %v", p.ID, err)
+	}
+	if committed && lookupErr == "" && e.OnCatalogEnriched != nil {
+		e.OnCatalogEnriched()
 	}
 	if !committed && coverFile != "" {
 		if err := os.Remove(filepath.Join(e.resolver.cfg.CoversDir, coverFile)); err != nil && !errors.Is(err, os.ErrNotExist) {

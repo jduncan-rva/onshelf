@@ -107,6 +107,7 @@ func runServe() {
 	}
 
 	extractor := llm.NewExtractor(libStore, llmStore)
+	enricher.OnCatalogEnriched = extractor.Notify
 
 	enricher.Start()
 	defer enricher.Stop()
