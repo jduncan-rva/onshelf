@@ -1,6 +1,7 @@
 <script lang="ts">
   import LlmSettings from './LlmSettings.svelte';
   import EmbeddingSettings from './EmbeddingSettings.svelte';
+  import RerankerSettings from './RerankerSettings.svelte';
   import BulkIsbnImport from './BulkIsbnImport.svelte';
   import BuyBackStepper from './BuyBackStepper.svelte';
   import { buyBackScopeSnapshot } from '../lib/buyback.mjs';
@@ -414,6 +415,7 @@
     </section>
     <LlmSettings />
     <EmbeddingSettings />
+    <RerankerSettings />
     <HouseholdSearchLinks />
     {/if}
   {:else}
