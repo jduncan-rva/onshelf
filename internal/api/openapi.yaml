@@ -1269,6 +1269,66 @@ paths:
           schema: { type: string }
       responses:
         "200": { description: Candidate books }
+  /discover:
+    get:
+      summary: Caller's cached Discover rail (SQLite only; no LLM or Open Library calls)
+      description: Existing candidates are returned while status is pending or unavailable.
+      responses:
+        "200":
+          description: Status and cached candidates
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, generated_at, candidates]
+                properties:
+                  status: { type: string, enum: [pending, ready, insufficient_history, unavailable] }
+                  generated_at: { type: [integer, "null"], description: Unix milliseconds }
+                  candidates:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, title, authors, reason]
+                      properties:
+                        id: { type: string }
+                        title: { type: string }
+                        authors: { type: array, items: { type: string } }
+                        openlibrary_work_key: { type: string }
+                        isbn10: { type: string }
+                        isbn13: { type: string }
+                        cover_url: { type: string }
+                        first_published_year: { type: integer }
+                        reason: { type: string }
+        "401": { description: Authentication required }
+  /discover/refresh:
+    post:
+      summary: Mark the caller's rail pending and wake the Discover worker
+      responses:
+        "202": { description: Refresh queued }
+        "401": { description: Authentication required }
+  /discover/{id}/dismiss:
+    post:
+      summary: Dismiss one of the caller's candidates and remember the dismissal
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Dismissed }
+        "401": { description: Authentication required }
+        "404": { description: Candidate missing or not the caller's }
+  /discover/{id}/wishlist:
+    post:
+      summary: Add one of the caller's candidates as a not-owned TBR work
+      description: An existing reading, read, or dnf status is preserved. The candidate is removed from the rail.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Created or matched work
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkDetail" }
+        "401": { description: Authentication required }
+        "404": { description: Candidate missing or not the caller's }
   /up-next:
     get:
       summary: List the caller's complete ordered Up Next queue

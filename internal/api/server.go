@@ -39,6 +39,8 @@ type Config struct {
 	// EmbeddingIndexer is the catalog embedding worker; nil only skips the immediate wake.
 	EmbeddingIndexer *llm.EmbeddingIndexer
 	CookieSecure     bool
+	// DiscoverNotify wakes the Discover worker after a refresh request; nil skips the wake.
+	DiscoverNotify func()
 	// SSO is the optional single sign-on provider; nil disables SSO.
 	SSO *auth.SSOProvider
 }
@@ -133,6 +135,10 @@ func (s *Server) routes() {
 	})
 	m.HandleFunc("GET /api/v1/series", s.requireAuth(s.handleListSeries))
 	m.HandleFunc("GET /api/v1/series/{id}", s.requireAuth(s.handleGetSeries))
+	m.HandleFunc("GET /api/v1/discover", s.requireAuth(s.handleGetDiscover))
+	m.HandleFunc("POST /api/v1/discover/refresh", s.requireAuth(s.handleRefreshDiscover))
+	m.HandleFunc("POST /api/v1/discover/{id}/dismiss", s.requireAuth(s.handleDismissDiscover))
+	m.HandleFunc("POST /api/v1/discover/{id}/wishlist", s.requireAuth(s.handleWishlistDiscover))
 	m.HandleFunc("PUT /api/v1/goals/{year}", s.requireAuth(s.handleSetGoal))
 	m.HandleFunc("DELETE /api/v1/goals/{year}", s.requireAuth(s.handleDeleteGoal))
 	m.HandleFunc("GET /api/v1/stats", s.requireAuth(s.handleStats))
