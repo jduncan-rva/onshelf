@@ -9,6 +9,7 @@ import {
   formatHours,
   formatISBN,
   formatOfflineOwnership,
+  formatOwnedFormats,
   formatRating,
   formatSeriesContext,
   hasOwnedAudiobook,
@@ -123,6 +124,13 @@ test('ownership format helpers classify, label, and gate Audiobookshelf links', 
     ''
   );
 
+  assert.equal(formatOwnedFormats([]), '');
+  assert.equal(formatOwnedFormats(['audiobook']), 'audiobook');
+  assert.equal(formatOwnedFormats(['hardcover']), 'print');
+  assert.equal(formatOwnedFormats(['paperback', 'audiobook']), 'print + audiobook');
+  assert.equal(formatOwnedFormats(['audiobook', 'ebook', 'hardcover']), 'print, audiobook + ebook');
+  assert.equal(formatOwnedFormats(['audiobook', 'cassette']), 'audiobook + other');
+
   assert.equal(ownedFormatsLabel([]), 'Owned');
   assert.equal(ownedFormatsLabel(['audiobook']), 'Owned (audiobook only)');
   assert.equal(ownedFormatsLabel(['hardcover']), 'Owned (print)');
@@ -130,10 +138,10 @@ test('ownership format helpers classify, label, and gate Audiobookshelf links', 
   assert.equal(ownedFormatsLabel(['audiobook', 'ebook', 'hardcover']), 'Owned (print, audiobook + ebook)');
   assert.equal(ownedFormatsLabel(['audiobook', 'cassette']), 'Owned (audiobook + other)');
 
-  assert.equal(formatOfflineOwnership({ owned_copies: 0, owned_formats: [] }), 'No household copy');
-  assert.equal(formatOfflineOwnership({ owned_copies: 1 }), 'Household owns 1 copy');
-  assert.equal(formatOfflineOwnership({ owned_copies: 1, owned_formats: ['audiobook'] }), 'Household owns 1 copy (audiobook only)');
-  assert.equal(formatOfflineOwnership({ owned_copies: 2, owned_formats: ['hardcover', 'audiobook'] }), 'Household owns 2 copies (print + audiobook)');
+  assert.equal(formatOfflineOwnership({ owned_copies: 0, owned_formats: [] }), 'No copy in your library');
+  assert.equal(formatOfflineOwnership({ owned_copies: 1 }), 'You own 1 copy');
+  assert.equal(formatOfflineOwnership({ owned_copies: 1, owned_formats: ['audiobook'] }), 'You own 1 copy (audiobook only)');
+  assert.equal(formatOfflineOwnership({ owned_copies: 2, owned_formats: ['hardcover', 'audiobook'] }), 'You own 2 copies (print + audiobook)');
 });
 
 test('verdictActionHint distinguishes physical, audiobook, ebook, mixed, and unknown formats', () => {
@@ -143,7 +151,8 @@ test('verdictActionHint distinguishes physical, audiobook, ebook, mixed, and unk
   assert.match(verdictActionHint('owned_unread', ['audiobook', 'ebook']), /digitally/i);
   assert.match(verdictActionHint('owned_unread', ['hardcover']), /on your shelf/i);
   assert.match(verdictActionHint('owned_unread', ['hardcover', 'audiobook']), /on your shelf/i);
-  assert.doesNotMatch(verdictActionHint('owned_unread', []), /on your shelf/i);
+  assert.match(verdictActionHint('owned_unread', []), /in your library/i);
+  assert.doesNotMatch(verdictActionHint('owned_unread', []), /household|on your shelf/i);
 
   assert.match(verdictActionHint('owned_reading', ['audiobook']), /audiobook/i);
   assert.match(verdictActionHint('owned_read', ['audiobook']), /audiobook/i);

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MessageChannel } from 'node:worker_threads';
 import {
+  LEGACY_SNAPSHOT_KEY,
   LOGOUT_PENDING_KEY,
   SNAPSHOT_KEY,
   adoptUser,
@@ -317,4 +318,27 @@ test('validSnapshot accepts legacy snapshots without owned_formats/audiobookshel
   assert.equal(validSnapshot(snapshot({ works: [work({ owned_formats: ['audiobook', 123] })] }), NOW), false);
   assert.equal(validSnapshot(snapshot({ works: [work({ audiobookshelf_url: 42 })] }), NOW), false);
   assert.equal(validSnapshot(snapshot({ works: [work({ audiobookshelf_url: null })] }), NOW), false);
+});
+
+test('legacy household offline snapshot key is purged and never displayed after upgrade', async () => {
+  assert.notEqual(SNAPSHOT_KEY, LEGACY_SNAPSHOT_KEY);
+  const storage = memoryStorage();
+  storage.setItem(LEGACY_SNAPSHOT_KEY, JSON.stringify(snapshot({ works: [work()] })));
+
+  // Offline bootstrap after upgrade cannot surface the old household-wide snapshot.
+  const store = createSnapshotStore({ storage, now: () => NOW });
+  const boot = await bootstrap({
+    store,
+    storage,
+    postLogout: async () => {},
+    fetchStatus: async () => { throw offlineErr; }
+  });
+  assert.equal(boot.mode, 'unavailable');
+  assert.equal(store.current(), null);
+  assert.equal(storage.getItem(LEGACY_SNAPSHOT_KEY), null);
+
+  // clear() also removes a legacy entry written while another tab was stale.
+  storage.setItem(LEGACY_SNAPSHOT_KEY, JSON.stringify(snapshot({ works: [work()] })));
+  store.clear();
+  assert.equal(storage.getItem(LEGACY_SNAPSHOT_KEY), null);
 });

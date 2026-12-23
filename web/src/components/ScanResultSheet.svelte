@@ -11,9 +11,11 @@
   import {
     buildCallerReadSummary,
     buildCandidateSummary,
+    buildFamilyOwnershipItems,
     buildResultMetadata,
     canAddToLibraryForResult,
     canAddToTBRForResult,
+    canOpenRecordForResult,
     defaultCopyFormat,
     formatCopySummary,
     resolveSheetView,
@@ -68,11 +70,13 @@
   let view = $derived(resolveSheetView({ cachedOnly, loading, result, local }));
   let meta = $derived(buildResultMetadata(result));
   let callerSummary = $derived(result?.work ? buildCallerReadSummary(result.work) : []);
+  let familyOwners = $derived(buildFamilyOwnershipItems(result?.household_activity));
   let seriesCue = $derived(formatSeriesContext(result?.series_context));
   let linkInput = $derived(scanSearchLinkInput(result));
   let actionsDisabled = $derived(busy || loading);
   let canAddToLibrary = $derived(canAddToLibraryForResult(result, { cachedOnly }));
   let canAddToTBR = $derived(canAddToTBRForResult(result, { cachedOnly }));
+  let canOpenRecord = $derived(canOpenRecordForResult(result, { cachedOnly }));
   let addingPhysicalCopy = $derived(Boolean(result?.work && isDigitalOnlyOwned(result.work)));
 
   $effect(() => {
@@ -230,6 +234,25 @@
           </div>
 
           <div class="space-y-4 p-5 sm:space-y-5 sm:p-6">
+            {#if familyOwners.length > 0}
+              <div
+                role="note"
+                class="alert alert-warning flex-col items-start gap-1.5"
+                aria-label={result.work?.owned ? 'Also owned in your family' : 'Owned in your family'}
+              >
+                <div class="text-xs font-semibold uppercase tracking-wide">
+                  {result.work?.owned ? 'Also owned in your family' : 'Owned in your family'}
+                </div>
+                <ul class="w-full space-y-1 text-sm">
+                  {#each familyOwners as member (member.userId || member.name)}
+                    <li>
+                      <span class="font-semibold">{member.name}</span>{#if member.formats}<span class="font-mono-meta text-xs"> · {member.formats}</span>{/if} · {member.status}
+                    </li>
+                  {/each}
+                </ul>
+              </div>
+            {/if}
+
             {#if result.lookup_error}
               <p role="alert" class="alert alert-error">
                 Catalog lookup warning: {result.lookup_error}
@@ -280,7 +303,7 @@
 
                 {#if result.work?.copies?.length}
                   <div class="border-t pt-2.5" style="border-color: var(--border);">
-                    <h3 class="text-xs font-semibold" style="color: var(--ink-muted);">Household copies</h3>
+                    <h3 class="text-xs font-semibold" style="color: var(--ink-muted);">Your copies</h3>
                     <ul class="mt-1 divide-y text-sm" style="border-color: var(--border);">
                       {#each result.work.copies as copy (copy.id)}
                         {@const summary = formatCopySummary(copy)}
@@ -300,19 +323,6 @@
                           {#if summary.notes}
                             <p class="font-serif-editorial mt-0.5 text-xs" style="color: var(--ink-muted);">{summary.notes}</p>
                           {/if}
-                        </li>
-                      {/each}
-                    </ul>
-                  </div>
-                {/if}
-
-                {#if result.work?.owned && result.household_activity?.length}
-                  <div class="border-t pt-2.5 text-xs" style="border-color: var(--border);">
-                    <h3 class="font-semibold" style="color: var(--ink-muted);">Household</h3>
-                    <ul class="mt-1 flex flex-wrap gap-x-4 gap-y-1">
-                      {#each result.household_activity as member (member.user_id)}
-                        <li style="color: var(--ink-body);">
-                          {member.display_name}: <span class="font-medium" style="color: var(--ink);">{member.status === 'read' ? 'Read' : 'Unread'}</span>
                         </li>
                       {/each}
                     </ul>
@@ -417,8 +427,15 @@
                           {/if}
                         </span>
                       </span>
-                      <span class="font-mono-meta shrink-0 text-xs uppercase" style="color: {active ? 'var(--pine-ink)' : 'var(--ink-faint)'};">
-                        {row.ownershipLabel}
+                      <span class="shrink-0 text-right">
+                        <span class="font-mono-meta block text-xs uppercase" style="color: {active ? 'var(--pine-ink)' : 'var(--ink-faint)'};">
+                          {row.ownershipLabel}
+                        </span>
+                        {#if row.familyLabel}
+                          <span class="block text-xs font-medium" style="color: {active ? 'var(--pine-ink)' : 'var(--brass-ink)'};">
+                            {row.familyLabel}
+                          </span>
+                        {/if}
                       </span>
                     </button>
                   {/each}
@@ -506,7 +523,7 @@
               Add to TBR
             </button>
           {/if}
-          {#if !cachedOnly && result?.work}
+          {#if canOpenRecord}
             <button
               type="button"
               disabled={actionsDisabled}

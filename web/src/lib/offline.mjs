@@ -4,7 +4,8 @@
  * injected storage/fetchers so node tests exercise the real behavior.
  */
 
-export const SNAPSHOT_KEY = 'onshelf_offline_snapshot';
+export const LEGACY_SNAPSHOT_KEY = 'onshelf_offline_snapshot';
+export const SNAPSHOT_KEY = 'onshelf_offline_snapshot_v2';
 export const LOGOUT_PENDING_KEY = 'onshelf_logout_pending';
 export const BOOTSTRAP_TIMEOUT_MS = 6000;
 // The online check may consult upstream metadata, so it gets a longer bound.
@@ -133,7 +134,14 @@ export function createSnapshotStore({ storage, now = Date.now }) {
   let generation = 0;
   let memory;
 
+  function purgeLegacy() {
+    if (storage.getItem(LEGACY_SNAPSHOT_KEY) !== null) {
+      storage.removeItem(LEGACY_SNAPSHOT_KEY);
+    }
+  }
+
   function load() {
+    purgeLegacy();
     const raw = storage.getItem(SNAPSHOT_KEY);
     if (raw === null) return null;
     try {
@@ -157,6 +165,7 @@ export function createSnapshotStore({ storage, now = Date.now }) {
       generation += 1;
       memory = null;
       storage.removeItem(SNAPSHOT_KEY);
+      purgeLegacy();
     },
     /** Drop memory after another tab changed storage; the next current() rereads it. */
     forget() {

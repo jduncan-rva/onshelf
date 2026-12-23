@@ -105,7 +105,7 @@
   let buybackSummary = $state('');
   function openBuyBack() {
     buybackSnapshot = buyBackScopeSnapshot({ unread: buybackUnread, tag: buybackTag });
-    buybackSummary = `Owned physical copies${buybackUnread ? ', unread' : ''}${buybackSnapshot.tag ? `, tag: ${buybackSnapshot.tag}` : ''}`;
+    buybackSummary = `Your owned physical copies${buybackUnread ? ', unread' : ''}${buybackSnapshot.tag ? `, tag: ${buybackSnapshot.tag}` : ''}`;
     buybackOpen = true;
   }
 
@@ -214,7 +214,7 @@
   function disconnectAudiobookshelf() {
     confirmer.ask({
       title: 'Disconnect Audiobookshelf?',
-      message: 'This removes your saved token and stops syncing. Household audiobook copies that no remaining linked account can see will be removed from the shelf. Manual copies and your reading history are kept.',
+      message: 'This removes your saved token and stops syncing. Audiobook copies synced only through your account will be removed from your library. Your manual copies and reading history are kept.',
       confirmLabel: 'Disconnect',
       run: async () => {
         await api('/api/v1/audiobookshelf', { method: 'DELETE' });
@@ -320,6 +320,7 @@
 
   {#if section === 'data'}
     <ImportView {onImported} embedded />
+    <BulkIsbnImport />
     <section class="grid grid-cols-1 gap-6 border-t pt-6 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10" style="border-color: var(--border);">
       <div><h2 class="section-heading">Extract impressions</h2><p class="mt-1 text-xs" style="color: var(--ink-muted);">Queue your unlocked reflections without impressions for extraction.</p></div>
       <div class="space-y-3"><button type="button" class="btn-secondary" disabled={backfillBusy} onclick={backfill}>{backfillBusy ? 'Queueing…' : 'Queue missing impressions'}</button>{#if backfillError}<div role="alert" class="alert alert-error">{backfillError}</div>{/if}{#if backfillResult}<p role="status" class="text-sm">{backfillResult}</p>{/if}</div>
@@ -331,7 +332,7 @@
   {:else if section === 'household'}
     <section class="grid grid-cols-1 gap-6 pt-2 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10">
       <div><h2 class="section-heading">ThriftBooks BuyBack</h2>
-        <p class="mt-1 text-xs" style="color: var(--ink-muted);">Check owned physical copies against ThriftBooks.</p></div>
+        <p class="mt-1 text-xs" style="color: var(--ink-muted);">Check your owned physical copies against ThriftBooks.</p></div>
       <div class="space-y-3">
         <label class="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" bind:checked={buybackUnread} class="h-4 w-4 accent-[var(--pine)]" /> Only unread books</label>
         <div><label for="buyback-tag" class="field-label">Tag (optional)</label>
@@ -349,7 +350,7 @@
       <div>
         <h2 class="section-heading">Household members</h2>
         <p class="mt-1 text-xs leading-relaxed" style="color: var(--ink-muted);">
-          Everyone shares physical copies; each member keeps their own TBR, ratings, private notes, and read history.
+          Everyone has their own library of copies, TBR, ratings, private notes, and read history while sharing the book catalog.
         </p>
       </div>
 
@@ -412,7 +413,6 @@
     </section>
     <LlmSettings />
     <HouseholdSearchLinks />
-    <BulkIsbnImport />
     {/if}
   {:else}
     {#if loadError}
@@ -544,7 +544,7 @@
       <div>
         <h2 class="section-heading">Audiobookshelf</h2>
         <p class="mt-1 text-xs leading-relaxed" style="color: var(--ink-muted);">
-          Keep the household audiobook shelf in sync with your Audiobookshelf server, and import your finished listens into your personal read history.
+          Keep your audiobook shelf in sync with your Audiobookshelf server, and import your finished listens into your personal read history.
         </p>
       </div>
 
@@ -606,7 +606,7 @@
             <button type="button" onclick={disconnectAudiobookshelf} disabled={!canRunAction(abStatus, abBusy)} class="btn-destructive">Disconnect</button>
           </div>
           {#if abStatus.linked}
-            <p class="text-xs" style="color: var(--ink-faint);">Disconnecting removes the saved token. Audiobookshelf copies seen only through this account are removed from the household shelf; manual copies and reading history are kept.</p>
+            <p class="text-xs" style="color: var(--ink-faint);">Disconnecting removes the saved token. Audiobookshelf copies synced only through this account are removed from your library; your manual copies and reading history are kept.</p>
           {/if}
         {/if}
       </div>

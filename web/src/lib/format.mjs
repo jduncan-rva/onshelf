@@ -158,6 +158,15 @@ function joinFormatParts(parts) {
 }
 
 /**
+ * Compact display string for owned formats (e.g. "print", "audiobook", "print + audiobook"),
+ * or '' when no formats are provided.
+ */
+export function formatOwnedFormats(formats) {
+  const { parts } = ownedFormatParts(formats);
+  return parts.length === 0 ? '' : joinFormatParts(parts);
+}
+
+/**
  * Mirrors Go ownedLabel in internal/library/ownership.go.
  */
 export function ownedFormatsLabel(formats) {
@@ -169,8 +178,8 @@ export function ownedFormatsLabel(formats) {
 
 export function formatOfflineOwnership(work) {
   const copies = Number(work?.owned_copies ?? 0);
-  if (copies <= 0) return 'No household copy';
-  const base = copies === 1 ? 'Household owns 1 copy' : `Household owns ${copies} copies`;
+  if (copies <= 0) return 'No copy in your library';
+  const base = copies === 1 ? 'You own 1 copy' : `You own ${copies} copies`;
   const { parts, audioOnly } = ownedFormatParts(work?.owned_formats);
   if (audioOnly) return `${base} (audiobook only)`;
   if (parts.length === 0) return base;
@@ -200,7 +209,7 @@ function ownedUnreadHint(category) {
   if (category === 'physical') {
     return 'Already on your shelf at home — skip buying a duplicate.';
   }
-  return 'Already in your household library — skip buying a duplicate.';
+  return 'Already in your library — skip buying a duplicate.';
 }
 
 function ownedReadingHint(category) {
