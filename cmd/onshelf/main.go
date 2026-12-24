@@ -249,13 +249,15 @@ func runUserCreate(args []string) {
 	fs := flag.NewFlagSet("user create", flag.ExitOnError)
 	email := fs.String("email", "", "user email")
 	name := fs.String("name", "", "display name")
-	password := fs.String("password", "", "password (min 8 chars)")
+	password := fs.String("password", "", "DEPRECATED: password visible in argv; omit to be prompted or pipe via stdin")
 	role := fs.String("role", "member", "admin or member")
 	_ = fs.Parse(args)
 	_, _, authStore, _, _, closeDB := openStores()
 	defer closeDB()
 
-	u, err := authStore.CreateUser(context.Background(), *email, *name, *password, *role)
+	passwordSet := false
+	fs.Visit(func(f *flag.Flag) { passwordSet = passwordSet || f.Name == "password" })
+	u, err := createUser(context.Background(), authStore, *email, *name, *password, passwordSet, *role, os.Stdin, os.Stderr)
 	if err != nil {
 		log.Fatal(err)
 	}
