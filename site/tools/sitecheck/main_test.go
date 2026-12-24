@@ -155,6 +155,22 @@ body {
 				"white",
 			},
 		},
+		{
+			name: "flags forbidden terms in HTML, JS, and CSS but skips binary files",
+			files: map[string]string{
+				"index.html":       `<p>Ask SADIE</p>`,
+				"assets/app.js":    `fetch("/home/user/x"); // DuncanFamily`,
+				"assets/site.css":  `/* Wedgwood */ body { color: #123456; }`,
+				"assets/bin.woff2": "wedgwood\x00binary",
+			},
+			wantCount: 4,
+			wantParts: []string{
+				`index.html: forbidden term "sadie"`,
+				`assets/app.js: forbidden term "/home/"`,
+				`assets/app.js: forbidden term "duncanfamily"`,
+				`assets/site.css: forbidden term "wedgwood"`,
+			},
+		},
 	}
 
 	for _, tc := range cases {

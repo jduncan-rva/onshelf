@@ -25,6 +25,12 @@
         "command": "make test-go"
       },
       {
+        "name": "site",
+        "paths": ["site/**"],
+        "resources": { "cpu": 2, "memory_mb": 1024 },
+        "command": "cd site && test -z \"$(gofmt -l .)\" && go vet ./... && go test ./... && go run ./tools/sitecheck public"
+      },
+      {
         "name": "web",
         "paths": ["web/**"],
         "image": "apps.tail73a9d1.ts.net:5000/wedgwood/stack-node:latest",
