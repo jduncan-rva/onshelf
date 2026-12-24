@@ -313,8 +313,8 @@ func TestOIDCBearerAdminCannotMintAccountsOrPasswords(t *testing.T) {
 func TestOIDCBearerDeniedOnCredentialAndProviderRoutes(t *testing.T) {
 	t.Parallel()
 	f := newBearerFixture(t)
-	adminRead := f.idp.mint(t, "jamie-sub", "onshelf:read", nil)
-	adminWrite := f.idp.mint(t, "jamie-sub", "onshelf:write", nil)
+	adminRead := f.idp.mint(t, "alex-sub", "onshelf:read", nil)
+	adminWrite := f.idp.mint(t, "alex-sub", "onshelf:write", nil)
 	memberWrite := f.idp.mint(t, "sam-sub", "onshelf:write", nil)
 
 	// Create a real API key so DELETE targets an existing key ID.
