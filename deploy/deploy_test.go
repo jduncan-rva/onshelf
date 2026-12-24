@@ -65,9 +65,10 @@ func TestWedgwoodAndDeployConfig(t *testing.T) {
 				OCIPush []string `json:"oci_push"`
 			} `json:"bindings"`
 			Steps []struct {
-				Name           string `json:"name"`
-				Action         string `json:"action"`
-				ContainerBuild bool   `json:"container_build"`
+				Name           string            `json:"name"`
+				Action         string            `json:"action"`
+				ContainerBuild bool              `json:"container_build"`
+				NodeSelector   map[string]string `json:"node_selector"`
 			} `json:"steps"`
 		} `json:"environments"`
 		CI struct {
@@ -130,8 +131,26 @@ func TestWedgwoodAndDeployConfig(t *testing.T) {
 		!reflect.DeepEqual(ghRel.Uses, []string{"onshelf-image", "onshelf-binaries"}) ||
 		len(ghRel.PromotesFrom) != 1 || ghRel.PromotesFrom[0].Environment != "prod" ||
 		!reflect.DeepEqual(ghRel.Bindings.OCIPush, []string{"onshelf-ghcr"}) ||
-		!reflect.DeepEqual(ghRel.Bindings.Secrets, []string{"onshelf-github-release-token"}) {
+		!reflect.DeepEqual(ghRel.Bindings.Secrets, []string{"onshelf-github-release-token", "apple-dev-id-cert", "apple-asc-api"}) {
 		t.Fatalf("unexpected github-release env: %+v (ok=%v)", ghRel, ok)
+	}
+
+	// Only prod->github-release promotion may spend the mac-mini's single slot.
+	macSteps := 0
+	for envName, env := range cfg.Environments {
+		for _, s := range env.Steps {
+			if s.NodeSelector["os"] != "macos" && s.Name != "sign-macos" {
+				continue
+			}
+			macSteps++
+			if envName != "github-release" || s.Name != "sign-macos" ||
+				!reflect.DeepEqual(s.NodeSelector, map[string]string{"os": "macos", "arch": "arm64", "xcode": "true"}) {
+				t.Fatalf("mac-mini step %s/%s must be github-release/sign-macos on os=macos,arch=arm64,xcode=true, got %v", envName, s.Name, s.NodeSelector)
+			}
+		}
+	}
+	if macSteps != 1 {
+		t.Fatalf("expected exactly one mac-mini sign-macos step, got %d", macSteps)
 	}
 
 	site, ok := cfg.Environments["site"]
@@ -172,6 +191,8 @@ func TestWedgwoodAndDeployConfig(t *testing.T) {
 		"build-binaries.sh",
 		"deploy.sh",
 		"publish-github-release.sh",
+		"github-release-lib.sh",
+		"sign-macos-release.sh",
 		"../site/build.sh",
 		"../site/deploy.sh",
 	} {

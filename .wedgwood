@@ -159,7 +159,7 @@
       "uses": ["onshelf-image", "onshelf-binaries"],
       "bindings": {
         "oci_push": ["onshelf-ghcr"],
-        "secrets": ["onshelf-github-release-token"]
+        "secrets": ["onshelf-github-release-token", "apple-dev-id-cert", "apple-asc-api"]
       },
       "steps": [
         {
@@ -169,6 +169,18 @@
           "oci_push": ["onshelf-ghcr"],
           "secrets": ["onshelf-github-release-token"],
           "command": "./deploy/publish-github-release.sh"
+        },
+        {
+          "name": "sign-macos",
+          "depends_on": ["publish"],
+          "image": "",
+          "shell": "bash",
+          "node_selector": { "os": "macos", "arch": "arm64", "xcode": "true" },
+          "build_env": {},
+          "build_caches": [],
+          "timeout_minutes": 45,
+          "secrets": ["onshelf-github-release-token", "apple-dev-id-cert", "apple-asc-api"],
+          "command": "./deploy/sign-macos-release.sh"
         }
       ]
     },
