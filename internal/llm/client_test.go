@@ -124,10 +124,6 @@ func TestCompleteFallsBackExactlyOnce(t *testing.T) {
 func TestTestReportsDistinctRedactedErrors(t *testing.T) {
 	t.Parallel()
 	const secret = "sk-very-secret"
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closedURL := closed.URL
-	closed.Close()
-
 	status := func(code int, body string) string {
 		srv, _ := mockLLM(t, func(_ int, _ map[string]any, w http.ResponseWriter) {
 			http.Error(w, body, code)
@@ -143,21 +139,27 @@ func TestTestReportsDistinctRedactedErrors(t *testing.T) {
 	t.Cleanup(redirect.Close)
 
 	cases := []struct {
-		name    string
-		baseURL string
-		want    ErrorKind
+		name        string
+		baseURL     string
+		want        ErrorKind
+		unreachable bool
 	}{
-		{"unreachable", closedURL + "/v1", KindUnreachable},
-		{"auth", status(http.StatusUnauthorized, `{"error":"Incorrect API key `+secret+`"}`), KindAuthRejected},
-		{"forbidden", status(http.StatusForbidden, "nope"), KindAuthRejected},
-		{"unknown model 404", status(http.StatusNotFound, `{"error":"model not found"}`), KindUnknownModel},
-		{"unknown model 400", status(http.StatusBadRequest, `{"error":"invalid model ID"}`), KindUnknownModel},
-		{"wrong path", strings.TrimSuffix(status(http.StatusTeapot, ""), "/v1"), KindUnknownModel},
-		{"server error", status(http.StatusInternalServerError, secret), KindUpstream},
-		{"redirect", redirect.URL + "/v1", KindUpstream},
+		{"unreachable", "http://llm.invalid/v1", KindUnreachable, true},
+		{"auth", status(http.StatusUnauthorized, `{"error":"Incorrect API key `+secret+`"}`), KindAuthRejected, false},
+		{"forbidden", status(http.StatusForbidden, "nope"), KindAuthRejected, false},
+		{"unknown model 404", status(http.StatusNotFound, `{"error":"model not found"}`), KindUnknownModel, false},
+		{"unknown model 400", status(http.StatusBadRequest, `{"error":"invalid model ID"}`), KindUnknownModel, false},
+		{"wrong path", strings.TrimSuffix(status(http.StatusTeapot, ""), "/v1"), KindUnknownModel, false},
+		{"server error", status(http.StatusInternalServerError, secret), KindUpstream, false},
+		{"redirect", redirect.URL + "/v1", KindUpstream, false},
 	}
 	for _, tc := range cases {
-		_, err := NewClient(Config{BaseURL: tc.baseURL, ModelID: "m", apiKey: secret}).Test(context.Background())
+		c := NewClient(Config{BaseURL: tc.baseURL, ModelID: "m", apiKey: secret})
+		if tc.unreachable {
+			// Fail the dial deterministically; the error mentions the secret to prove it is redacted.
+			c.http.Transport = failingTransport{err: errors.New("dial tcp " + secret + ": connection refused")}
+		}
+		_, err := c.Test(context.Background())
 		var llmErr *Error
 		if !errors.As(err, &llmErr) || llmErr.Kind != tc.want {
 			t.Errorf("%s: err = %v, want kind %s", tc.name, err, tc.want)
@@ -168,6 +170,11 @@ func TestTestReportsDistinctRedactedErrors(t *testing.T) {
 		}
 	}
 }
+
+// failingTransport fails every request before any connection is attempted.
+type failingTransport struct{ err error }
+
+func (f failingTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, f.err }
 
 func TestCompleteRejectsMalformedSuccessOnce(t *testing.T) {
 	t.Parallel()
