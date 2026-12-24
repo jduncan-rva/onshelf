@@ -31,6 +31,9 @@ func TestHouseholdSearchLinksAPI(t *testing.T) {
 
 	do := func(method, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, "/api/v1/household/search-links", bytes.NewBufferString(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		if cookie != nil {
 			req.AddCookie(cookie)
 		}
@@ -41,6 +44,7 @@ func TestHouseholdSearchLinksAPI(t *testing.T) {
 
 	// Setup admin account.
 	setupReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", strings.NewReader(`{"email":"admin@example.test","display_name":"Admin","password":"password123"}`))
+	setupReq.Header.Set("Content-Type", "application/json")
 	setupRec := httptest.NewRecorder()
 	srv.ServeHTTP(setupRec, setupReq)
 	if setupRec.Code != http.StatusCreated {
@@ -50,6 +54,7 @@ func TestHouseholdSearchLinksAPI(t *testing.T) {
 
 	// Create and log in member account.
 	createMember := httptest.NewRequest(http.MethodPost, "/api/v1/users", strings.NewReader(`{"email":"member@example.test","display_name":"Member","password":"password123","role":"member"}`))
+	createMember.Header.Set("Content-Type", "application/json")
 	createMember.AddCookie(adminCookie)
 	memberRec := httptest.NewRecorder()
 	srv.ServeHTTP(memberRec, createMember)
@@ -57,6 +62,7 @@ func TestHouseholdSearchLinksAPI(t *testing.T) {
 		t.Fatalf("create member: %d %s", memberRec.Code, memberRec.Body.String())
 	}
 	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"member@example.test","password":"password123"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
 	loginRec := httptest.NewRecorder()
 	srv.ServeHTTP(loginRec, loginReq)
 	if loginRec.Code != http.StatusOK {
