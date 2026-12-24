@@ -388,11 +388,12 @@ func (s *Store) hydrateTagJobs(ctx context.Context, jobs []WorkIndexJob) error {
 
 // ApplyWorkIndexTags persists LLM-generated index tags and rebuilds FTS unless
 // the work was removed, is no longer pending, was requeued since the job was
-// listed (stale metadata), or gained a manual override.
-func (s *Store) ApplyWorkIndexTags(ctx context.Context, job WorkIndexJob, tags []string) error {
+// listed (stale metadata), or gained a manual override. It reports whether the
+// tags were committed; a guarded no-op returns (false, nil).
+func (s *Store) ApplyWorkIndexTags(ctx context.Context, job WorkIndexJob, tags []string) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -401,13 +402,13 @@ func (s *Store) ApplyWorkIndexTags(ctx context.Context, job WorkIndexJob, tags [
 	err = tx.QueryRowContext(ctx, `SELECT index_tags_status, index_tags_updated_at, metadata_overrides_json FROM works WHERE id = ?`, job.WorkID).
 		Scan(&status, &revision, &overridesJSON)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return fmt.Errorf("check work tag indexing target: %w", err)
+		return false, fmt.Errorf("check work tag indexing target: %w", err)
 	}
 	if status != "pending" || revision != job.revision || hasOverride(overridesJSON, "index_tags") {
-		return nil
+		return false, nil
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE works
@@ -415,12 +416,15 @@ func (s *Store) ApplyWorkIndexTags(ctx context.Context, job WorkIndexJob, tags [
 		    index_tags_attempts = 0, index_tags_next_at = 0, index_tags_updated_at = ?
 		WHERE id = ? AND index_tags_status = 'pending' AND index_tags_updated_at = ?
 	`, encodeIndexTags(tags), s.now().UnixMilli(), job.WorkID, job.revision); err != nil {
-		return fmt.Errorf("apply work index tags: %w", err)
+		return false, fmt.Errorf("apply work index tags: %w", err)
 	}
 	if err := s.rebuildFTSTx(ctx, tx, job.WorkID); err != nil {
-		return fmt.Errorf("rebuild fts for work index tags: %w", err)
+		return false, fmt.Errorf("rebuild fts for work index tags: %w", err)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // FailWorkIndexTags records a redacted failure and schedules exponential retry

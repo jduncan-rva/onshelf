@@ -2,12 +2,15 @@ package llm
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -104,5 +107,208 @@ func TestExtractorIndexesWorkTags(t *testing.T) {
 	}
 	if gotLegacy.IndexTagsStatus != "complete" || !reflect.DeepEqual(gotLegacy.IndexTags, []string{"cold war", "espionage"}) {
 		t.Fatalf("auto-backfilled legacy work = status=%q tags=%v err=%q", gotLegacy.IndexTagsStatus, gotLegacy.IndexTags, gotLegacy.IndexTagsError)
+	}
+}
+
+// tagOutcomeState reads the persisted tag-indexing outcome and retry schedule.
+func tagOutcomeState(t *testing.T, conn *sql.DB, workID string) (status, errMsg string, attempts int, nextAt int64) {
+	t.Helper()
+	if err := conn.QueryRow(`SELECT index_tags_status, index_tags_error, index_tags_attempts, index_tags_next_at FROM works WHERE id = ?`, workID).
+		Scan(&status, &errMsg, &attempts, &nextAt); err != nil {
+		t.Fatal(err)
+	}
+	return
+}
+
+func TestExtractorRecordsTagIndexFailures(t *testing.T) {
+	t.Parallel()
+	const secret = "sk-secret-key"
+	const upstream = "upstream-body-leak"
+	cases := []struct {
+		name  string
+		reply func(w http.ResponseWriter)
+		want  string
+	}{
+		{"provider failure", func(w http.ResponseWriter) {
+			http.Error(w, `{"error":"bad key `+secret+` `+upstream+`"}`, http.StatusUnauthorized)
+		}, "rejected the API key"},
+		{"unknown fields", func(w http.ResponseWriter) { reply(w, `{"tags":["a b"],"extra":1}`) }, "do not match the schema"},
+		{"empty after normalization", func(w http.ResponseWriter) { reply(w, `{"tags":["  ",""]}`) }, "no valid index tags"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			settings, conn, dir := newTestStore(t)
+			lib := library.NewStore(conn, filepath.Join(dir, "covers"))
+			user, err := auth.NewStore(conn).SetupAdmin(ctx, "r@example.test", "R", "password123")
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv, _ := mockLLM(t, func(_ int, _ map[string]any, w http.ResponseWriter) { tc.reply(w) })
+			if _, err := settings.Save(ctx, Update{Enabled: true, BaseURL: srv.URL + "/v1", ModelID: "m", APIKey: ptr(secret)}); err != nil {
+				t.Fatal(err)
+			}
+			w, err := lib.CreateWork(ctx, user.ID, library.CreateWorkInput{Title: "T", Description: "d"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ext := NewExtractor(lib, settings)
+			wakes := 0
+			ext.OnTagsIndexed = func() { wakes++ }
+			before := time.Now().UnixMilli()
+			ext.ProcessPending()
+
+			status, msg, attempts, nextAt := tagOutcomeState(t, conn, w.ID)
+			if status != "failed" || !strings.Contains(msg, tc.want) || strings.Contains(msg, secret) || strings.Contains(msg, upstream) {
+				t.Fatalf("status=%q error=%q, want failed containing %q", status, msg, tc.want)
+			}
+			if attempts != 1 || nextAt <= before {
+				t.Fatalf("retry state attempts=%d next_at=%d (before=%d), want scheduled retry", attempts, nextAt, before)
+			}
+			if wakes != 0 {
+				t.Fatalf("OnTagsIndexed ran %d times on failure", wakes)
+			}
+		})
+	}
+}
+
+func TestExtractorRecordsDisabledAndDecryptOutcomes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	settings, conn, dir := newTestStore(t)
+	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
+	user, err := auth.NewStore(conn).SetupAdmin(ctx, "r@example.test", "R", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := settings.Save(ctx, Update{Enabled: true, BaseURL: "http://127.0.0.1:1/v1", ModelID: "m", APIKey: ptr("sk-secret-key")}); err != nil {
+		t.Fatal(err)
+	}
+	w, err := lib.CreateWork(ctx, user.ID, library.CreateWorkInput{Title: "T", Description: "d", Status: "read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reflection := "fine"
+	if _, err := lib.UpsertUserState(ctx, user.ID, w.ID, library.UserStateInput{Reflection: &reflection}); err != nil {
+		t.Fatal(err)
+	}
+	wakes := 0
+	check := func(label, want string) {
+		t.Helper()
+		status, msg, attempts, nextAt := tagOutcomeState(t, conn, w.ID)
+		if status != "failed" || !strings.Contains(msg, want) || attempts != 1 || nextAt == 0 {
+			t.Fatalf("%s tag state = %q %q attempts=%d next=%d", label, status, msg, attempts, nextAt)
+		}
+		d, err := lib.GetWork(ctx, user.ID, w.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e := d.UserBook.ImpressionExtraction; e == nil || e.Status != library.ExtractionFailed || !strings.Contains(e.Error, want) {
+			t.Fatalf("%s impression state = %+v", label, e)
+		}
+		if strings.Contains(msg, "sk-secret") || wakes != 0 {
+			t.Fatalf("%s leaked secret or woke (%d)", label, wakes)
+		}
+	}
+
+	// Disabled after both jobs were explicitly queued.
+	if _, err := lib.RequestImpressionExtraction(ctx, user.ID, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.RequestWorkTagIndexing(ctx, user.ID, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := settings.Save(ctx, Update{Enabled: false, BaseURL: "http://127.0.0.1:1/v1", ModelID: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	ext := NewExtractor(lib, settings)
+	ext.OnTagsIndexed = func() { wakes++ }
+	ext.ProcessPending()
+	check("disabled", "disabled")
+
+	// A different key file cannot decrypt the stored credential.
+	if _, err := settings.Save(ctx, Update{Enabled: true, BaseURL: "http://127.0.0.1:1/v1", ModelID: "m", APIKey: ptr("sk-secret-key")}); err != nil {
+		t.Fatal(err)
+	}
+	otherDir := t.TempDir()
+	otherConn, err := db.Open(filepath.Join(otherDir, "other.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = otherConn.Close() })
+	if _, err := NewStore(ctx, otherConn, otherDir); err != nil { // creates otherDir/llm.key
+		t.Fatal(err)
+	}
+	wrongKey, err := NewStore(ctx, conn, otherDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.RequestImpressionExtraction(ctx, user.ID, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.RequestWorkTagIndexing(ctx, user.ID, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	ext = NewExtractor(lib, wrongKey)
+	ext.OnTagsIndexed = func() { wakes++ }
+	ext.ProcessPending()
+	check("decrypt", ErrDecrypt.Error())
+}
+
+func TestExtractorTagCallbackOnlyAfterCommit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	settings, conn, dir := newTestStore(t)
+	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
+	user, err := auth.NewStore(conn).SetupAdmin(ctx, "r@example.test", "R", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ext *Extractor
+	var overrideID string
+	srv, _ := mockLLM(t, func(_ int, _ map[string]any, w http.ResponseWriter) {
+		if overrideID != "" { // manual edit lands while the LLM call is in flight
+			tags := []string{"manual"}
+			if _, err := lib.UpdateWork(ctx, user.ID, overrideID, library.UpdateWorkInput{IndexTags: &tags}); err != nil {
+				t.Errorf("override: %v", err)
+			}
+		}
+		reply(w, `{"tags":["Cold War"]}`)
+	})
+	if _, err := settings.Save(ctx, Update{Enabled: true, BaseURL: srv.URL + "/v1", ModelID: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	ext = NewExtractor(lib, settings)
+	wakes := 0
+	ext.OnTagsIndexed = func() { wakes++ }
+
+	w, err := lib.CreateWork(ctx, user.ID, library.CreateWorkInput{Title: "Skipped", Description: "d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	overrideID = w.ID
+	ext.ProcessPending()
+	if wakes != 0 {
+		t.Fatalf("skipped apply woke %d times", wakes)
+	}
+	if got, err := lib.GetWork(ctx, user.ID, w.ID); err != nil || !reflect.DeepEqual(got.IndexTags, []string{"manual"}) {
+		t.Fatalf("manual tags = %v err=%v", got.IndexTags, err)
+	}
+
+	overrideID = ""
+	w2, err := lib.CreateWork(ctx, user.ID, library.CreateWorkInput{Title: "Committed", Description: "d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ext.OnTagsIndexed = func() {
+		wakes++
+		if got, err := lib.GetWork(ctx, user.ID, w2.ID); err != nil || !reflect.DeepEqual(got.IndexTags, []string{"cold war"}) {
+			t.Errorf("callback saw tags %v err=%v", got.IndexTags, err)
+		}
+	}
+	ext.ProcessPending()
+	if wakes != 1 {
+		t.Fatalf("committed apply woke %d times, want 1", wakes)
 	}
 }
