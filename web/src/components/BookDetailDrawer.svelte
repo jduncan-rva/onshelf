@@ -154,7 +154,7 @@
     extractBusy = true; extractError = '';
     const id = detail.id;
     try {
-      const err = await session.mutate(id, () => api(`/api/v1/works/${id}/impression/extract`, { method: 'POST' }), 'Impression extraction queued', { report: false });
+      const err = await session.mutate(id, () => api(`/api/v1/works/${encodeURIComponent(id)}/impression/extract`, { method: 'POST' }), 'Impression extraction queued', { report: false });
       if (err) extractError = err instanceof Error ? err.message : 'Could not queue extraction';
     } finally { extractBusy = false; }
   }
@@ -170,7 +170,7 @@
     indexTagsBusy = true; indexTagsError = '';
     const id = detail.id;
     try {
-      const err = await session.mutate(id, () => api(`/api/v1/works/${id}/tags/index`, { method: 'POST' }), 'Tag indexing queued', { report: false });
+      const err = await session.mutate(id, () => api(`/api/v1/works/${encodeURIComponent(id)}/tags/index`, { method: 'POST' }), 'Tag indexing queued', { report: false });
       if (err) indexTagsError = err instanceof Error ? err.message : 'Could not queue tag indexing';
     } finally { indexTagsBusy = false; }
   }
@@ -190,7 +190,7 @@
     const id = detail.id;
     tagBusy = true;
     try {
-      const err = await session.mutate(id, () => api(`/api/v1/works/${id}`, {
+      const err = await session.mutate(id, () => api(`/api/v1/works/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         body: JSON.stringify({ index_tags: res.tags })
       }), 'Tag added', { report: false });
@@ -213,13 +213,13 @@
     try {
       const err = await session.mutate(id, async () => {
         if (nextIndex.changed) {
-          await api(`/api/v1/works/${id}`, {
+          await api(`/api/v1/works/${encodeURIComponent(id)}`, {
             method: 'PATCH',
             body: JSON.stringify({ index_tags: nextIndex.tags })
           });
         }
         if (nextLegacy.changed) {
-          await api(`/api/v1/works/${id}/user-state`, {
+          await api(`/api/v1/works/${encodeURIComponent(id)}/user-state`, {
             method: 'PUT',
             body: JSON.stringify({ tags: nextLegacy.tags })
           });
@@ -389,7 +389,7 @@
     await session.mutate(
       id,
       () => queued
-        ? api(`/api/v1/up-next/${id}`, { method: 'DELETE' })
+        ? api(`/api/v1/up-next/${encodeURIComponent(id)}`, { method: 'DELETE' })
         : api('/api/v1/up-next', { method: 'POST', body: JSON.stringify({ work_id: id }) }),
       queued ? 'Removed from Up Next' : 'Added to Up Next'
     );
@@ -407,7 +407,7 @@
     const result = buildCopyPayload({ format: copyFormat, quantity: copyQuantity, lent_to: copyLentTo, notes: copyNotes }, editingCopy);
     if (result.error) { session.setError(result.error); return; }
     const id = detail.id;
-    const path = editingCopy ? `/api/v1/copies/${editingCopy.id}` : `/api/v1/works/${id}/copies`;
+    const path = editingCopy ? `/api/v1/copies/${encodeURIComponent(editingCopy.id)}` : `/api/v1/works/${encodeURIComponent(id)}/copies`;
     const method = editingCopy ? 'PATCH' : 'POST';
     const err = await session.mutate(id, () => api(path, { method, body: JSON.stringify(result.payload) }), editingCopy ? 'Copy updated' : 'Added copy');
     if (!err && stillShowing(id)) showAddCopy = false;
@@ -425,7 +425,7 @@
     const result = buildReadRunPayload({ status: runStatus, format: runFormat, started_at: runStart, finished_at: runFinish, duration_hours: runHours, duration_minutes: runMinutes }, editingRun);
     if (result.error) { session.setError(result.error); return; }
     const id = detail.id;
-    const path = editingRun ? `/api/v1/read-runs/${editingRun.id}` : `/api/v1/works/${id}/read-runs`;
+    const path = editingRun ? `/api/v1/read-runs/${encodeURIComponent(editingRun.id)}` : `/api/v1/works/${encodeURIComponent(id)}/read-runs`;
     const method = editingRun ? 'PATCH' : 'POST';
     const err = await session.mutate(id, () => api(path, { method, body: JSON.stringify(result.payload) }), editingRun ? 'Read updated' : 'Logged read');
     if (!err && stillShowing(id)) showAddRun = false;
@@ -456,7 +456,7 @@
       return;
     }
     const id = detail.id;
-    const err = await session.mutate(id, () => api(`/api/v1/works/${id}`, {
+    const err = await session.mutate(id, () => api(`/api/v1/works/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(result.payload)
     }), 'Metadata updated', { report: false });
@@ -477,7 +477,7 @@
       message: `The ${label} copy of “${detail!.title}” will be removed from your library.`,
       confirmLabel: 'Remove copy',
       run: async () => {
-        const err = await session.mutate(workId, () => api(`/api/v1/copies/${copy.id}`, { method: 'DELETE' }), 'Copy removed', { report: false });
+        const err = await session.mutate(workId, () => api(`/api/v1/copies/${encodeURIComponent(copy.id)}`, { method: 'DELETE' }), 'Copy removed', { report: false });
         if (err) throw err;
       }
     });
@@ -491,7 +491,7 @@
       message: `The ${run.status} read (${when}) of “${detail!.title}” will be removed from your read history.`,
       confirmLabel: 'Delete read',
       run: async () => {
-        const err = await session.mutate(workId, () => api(`/api/v1/read-runs/${run.id}`, { method: 'DELETE' }), 'Read deleted', { report: false });
+        const err = await session.mutate(workId, () => api(`/api/v1/read-runs/${encodeURIComponent(run.id)}`, { method: 'DELETE' }), 'Read deleted', { report: false });
         if (err) throw err;
       }
     });
@@ -504,7 +504,7 @@
       message: `“${title}” will be removed from your library, including your copies, notes, reads, and Up Next entry. Other users’ copies and personal data are kept.`,
       confirmLabel: 'Delete book',
       run: async () => {
-        await api(`/api/v1/works/${id}`, { method: 'DELETE' });
+        await api(`/api/v1/works/${encodeURIComponent(id)}`, { method: 'DELETE' });
         feedback.success(`Deleted “${title}”`);
         deletedWorkId = id;
         onChanged();

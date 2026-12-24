@@ -126,7 +126,7 @@ export async function toggleUpNextMembership({ workId, title, position, request,
   const queued = Number.isInteger(position) && position > 0;
   try {
     if (queued) {
-      await request(`/api/v1/up-next/${workId}`, { method: 'DELETE' });
+      await request(`/api/v1/up-next/${encodeURIComponent(workId)}`, { method: 'DELETE' });
     } else {
       const res = await request('/api/v1/up-next', { method: 'POST', body: JSON.stringify({ work_id: workId }) });
       notify.success('Added to Up Next');

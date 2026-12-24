@@ -342,3 +342,10 @@ test('legacy household offline snapshot key is purged and never displayed after 
   store.clear();
   assert.equal(storage.getItem(LEGACY_SNAPSHOT_KEY), null);
 });
+
+test('expiryDelay clamps to the setTimeout maximum and never goes negative', async () => {
+  const { expiryDelay, MAX_TIMER_MS } = await import('./offline.mjs');
+  assert.equal(expiryDelay(1000, 400), 600);
+  assert.equal(expiryDelay(100, 400), 0);
+  assert.equal(expiryDelay(MAX_TIMER_MS * 3, 0), MAX_TIMER_MS);
+});
