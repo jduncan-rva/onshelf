@@ -130,11 +130,13 @@ func (e *Enricher) enrichAuthor(p library.PendingAuthor) {
 	if err != nil {
 		lookupErr = err.Error()
 	}
+	// Only a lookup timeout is a failure; a slow best-effort photo download is not.
+	lookupTimedOut := errors.Is(networkCtx.Err(), context.DeadlineExceeded)
 	photoFile := ""
 	if !p.HasPhoto && cand != nil && cand.PhotoURL != "" {
 		photoFile = e.downloadAsset(networkCtx, "author photo", p.ID, "author-"+p.ID, cand.PhotoURL)
 	}
-	if errors.Is(networkCtx.Err(), context.DeadlineExceeded) {
+	if lookupTimedOut {
 		lookupErr = "author enrichment network timeout"
 	}
 	cancel()
@@ -156,8 +158,10 @@ func (e *Enricher) enrichAuthor(p library.PendingAuthor) {
 func (e *Enricher) enrichWork(p library.PendingWork) {
 	networkCtx, cancel := context.WithTimeout(e.ctx, e.workTimeout)
 	cand, lookupErr := e.lookupCandidate(networkCtx, p)
+	// Only a lookup timeout is a failure; a slow best-effort cover download is not.
+	lookupTimedOut := errors.Is(networkCtx.Err(), context.DeadlineExceeded)
 	coverFile := e.fetchCover(networkCtx, p, cand)
-	if errors.Is(networkCtx.Err(), context.DeadlineExceeded) {
+	if lookupTimedOut {
 		lookupErr = "enrichment network timeout"
 	}
 	cancel()
