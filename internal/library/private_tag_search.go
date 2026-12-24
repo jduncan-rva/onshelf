@@ -11,7 +11,7 @@ import (
 // series, identifiers) or the requesting user's own tags. Other users' tags
 // are never consulted.
 func textSearchClauses(userID, raw string) ([]string, []any) {
-	terms := strings.Fields(db.FTSQuery(raw))
+	terms := firstN(strings.Fields(db.FTSQuery(raw)), maxQueryTerms)
 	where := make([]string, 0, len(terms))
 	args := make([]any, 0, 3*len(terms))
 	for _, term := range terms {
