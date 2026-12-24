@@ -1,6 +1,6 @@
-/* OnShelf landing page layout and typeset product figures.
-   Uses only site.css tokens: zero external requests, zero gradients,
-   zero pure black/white, and no nested tier 1/tier 2 surfaces. */
+/* OnShelf landing page layout, typeset product figures, and screenshot frames.
+   Uses only site.css tokens: zero gradients, zero pure black/white, and no
+   nested tier 1/tier 2 surfaces. Screenshots load from static.onshelf.cc. */
 
 /* Hero */
 .hero { padding-block: 3rem 3.5rem; }
@@ -157,6 +157,16 @@
 .feature-points code { padding: 0.0625rem 0.3125rem; border-radius: 0.25rem; background-color: var(--panel); font-size: 0.8125rem; color: var(--ink); }
 .feature-figure { width: 100%; min-width: 0; }
 .figure-caption { margin-top: 0.625rem; font-size: 0.75rem; color: var(--ink-faint); }
+
+/* Real product screenshots (static.onshelf.cc): hairline frame, no shadow or gradient. */
+.product-shot {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+.product-shot-phone { max-width: 20rem; }
 
 /* Typeset figure: Reading Desk (tier 0 hairline layout) */
 .desk-goal {
