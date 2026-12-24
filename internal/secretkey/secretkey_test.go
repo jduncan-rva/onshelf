@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -72,7 +73,7 @@ func TestCreateWithPartialWriteLeavesNothing(t *testing.T) {
 		_, _ = f.Write(key[:8])
 		return errInjected
 	}
-	if _, err := createWith(path, partialWrite); !errors.Is(err, errInjected) {
+	if _, err := createWith(path, partialWrite, syncDir); !errors.Is(err, errInjected) {
 		t.Fatalf("expected injected failure, got %v", err)
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
@@ -92,7 +93,7 @@ func TestCreateWithPartialWriteLeavesNothing(t *testing.T) {
 		t.Fatalf("expected full random key after retry: len=%d err=%v", len(raw), err)
 	}
 	// A second creation never overwrites the published key.
-	if _, err := createWith(path, writeAndSync); err == nil {
+	if _, err := createWith(path, writeAndSync, syncDir); err == nil {
 		t.Fatal("expected concurrent-create error when key exists")
 	}
 }
@@ -125,5 +126,61 @@ func TestLoadCreatesPrivateDir(t *testing.T) {
 	}
 	if info, err := os.Stat(dir); err != nil || info.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("dir mode: %v %v", info, err)
+	}
+}
+
+func TestCreateSyncsDirsAfterPublishAndRetryReusesKey(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	path := filepath.Join(root, "a", "b", "test.key")
+	var synced []string
+	errSync := errors.New("injected dir sync failure")
+	failing := func(dir string) error {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("dir %s synced before key publication: %v", dir, err)
+		}
+		synced = append(synced, dir)
+		return errSync
+	}
+	key, syncErr := loadOrCreate(path, false, failing)
+	if !errors.Is(syncErr, errSync) || key != nil {
+		t.Fatalf("expected sync failure and no key, got key=%v err=%v", key != nil, syncErr)
+	}
+	published, err := os.ReadFile(path)
+	if err != nil || len(published) != Size {
+		t.Fatalf("published key: len=%d err=%v", len(published), err)
+	}
+	if strings.Contains(syncErr.Error(), string(published)) {
+		t.Fatal("error exposes key material")
+	}
+	// A retry seeing the visible entry must still fail until durability is established.
+	synced = nil
+	if key, err := loadOrCreate(path, true, failing); !errors.Is(err, errSync) || key != nil {
+		t.Fatalf("retry trusted unsynced entry: key=%v err=%v", key != nil, err)
+	}
+	if want := []string{filepath.Dir(path)}; !slices.Equal(synced, want) {
+		t.Fatalf("retry synced %v, want %v", synced, want)
+	}
+	var ok []string
+	key, err = loadOrCreate(path, true, func(dir string) error { ok = append(ok, dir); return nil })
+	if err != nil || !bytes.Equal(key, published) {
+		t.Fatalf("reload after durability: same=%v err=%v", bytes.Equal(key, published), err)
+	}
+	if len(ok) != 1 {
+		t.Fatalf("reload must sync key dir before use, synced %v", ok)
+	}
+}
+
+func TestCreateSyncsNewlyCreatedDirParents(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	path := filepath.Join(root, "a", "b", "test.key")
+	var synced []string
+	if _, err := createWith(path, writeAndSync, func(dir string) error { synced = append(synced, dir); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{filepath.Join(root, "a", "b"), filepath.Join(root, "a"), root}
+	if !slices.Equal(synced, want) {
+		t.Fatalf("synced %v, want %v", synced, want)
 	}
 }
