@@ -36,10 +36,12 @@ func TestHouseholdSearchLinks(t *testing.T) {
 		{
 			Label:       "  Wake County (Southeast Regional)  ",
 			URLTemplate: "  https://catalog.wake.gov/Search/Results?join=AND&bool0%5B%5D=AND&lookfor0%5B%5D={query}&type0%5B%5D=Keyword&filter%5B%5D=availability_toggle_catalog%3A%22Entire%20Collection%22&filter%5B%5D=available_at_catalog%3A%22Southeast%20Regional%22  ",
+			CopyISBN:    true,
 		},
 		{
 			Label:       "Libby",
 			URLTemplate: "https://libbyapp.com/search/wake/search/query-{title}%20{author}/page-1",
+			OwnedOnly:   true,
 		},
 		{
 			Label:       "Local Catalog",
@@ -54,10 +56,12 @@ func TestHouseholdSearchLinks(t *testing.T) {
 		{
 			Label:       "Wake County (Southeast Regional)",
 			URLTemplate: "https://catalog.wake.gov/Search/Results?join=AND&bool0%5B%5D=AND&lookfor0%5B%5D={query}&type0%5B%5D=Keyword&filter%5B%5D=availability_toggle_catalog%3A%22Entire%20Collection%22&filter%5B%5D=available_at_catalog%3A%22Southeast%20Regional%22",
+			CopyISBN:    true,
 		},
 		{
 			Label:       "Libby",
 			URLTemplate: "https://libbyapp.com/search/wake/search/query-{title}%20{author}/page-1",
+			OwnedOnly:   true,
 		},
 		{
 			Label:       "Local Catalog",
@@ -149,5 +153,14 @@ func TestHouseholdSearchLinks(t *testing.T) {
 	got, err = s.ListHouseholdSearchLinks(ctx)
 	if err != nil || got == nil || len(got) != 0 {
 		t.Fatalf("expected empty stored list after clear, got %#v (err=%v)", got, err)
+	}
+
+	// Rows written without the option columns (pre-migration-020 shape) read back both options false.
+	if _, err := conn.ExecContext(ctx, `INSERT INTO household_search_links (position, label, url_template, updated_at) VALUES (1, 'Legacy', 'https://example.com/?q={query}', 0)`); err != nil {
+		t.Fatalf("insert legacy row: %v", err)
+	}
+	got, err = s.ListHouseholdSearchLinks(ctx)
+	if err != nil || !reflect.DeepEqual(got, []HouseholdSearchLink{{Label: "Legacy", URLTemplate: "https://example.com/?q={query}"}}) {
+		t.Fatalf("legacy row should default options to false, got %#v (err=%v)", got, err)
 	}
 }
