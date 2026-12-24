@@ -50,9 +50,36 @@ func minutesToSeconds(v *int) *int {
 	return ptr(*v * 60)
 }
 
+// Search and filter bounds; documented in openapi.yaml.
+const (
+	maxQueryRunes   = 256
+	maxQueryTerms   = 16
+	maxFilterValues = 20
+)
+
+// boundQuery truncates a query to maxQueryRunes characters and maxQueryTerms
+// whitespace-separated terms.
+func boundQuery(q string) string {
+	if r := []rune(q); len(r) > maxQueryRunes {
+		q = string(r[:maxQueryRunes])
+	}
+	return strings.Join(firstN(strings.Fields(q), maxQueryTerms), " ")
+}
+
+func firstN[T any](v []T, n int) []T {
+	if len(v) > n {
+		return v[:n]
+	}
+	return v
+}
+
 func normalizeStructuredFilters(f ListFilter) (ListFilter, error) {
+	f.Query = boundQuery(f.Query)
 	f.Title, f.Author = strings.TrimSpace(f.Title), strings.TrimSpace(f.Author)
 	f.Genres, f.Tags = cleanTerms(f.Genres), cleanTerms(f.Tags)
+	if len(f.Genres) > maxFilterValues || len(f.Tags) > maxFilterValues {
+		return f, fmt.Errorf("%w: at most %d genre and %d tag filters are allowed", ErrInvalidInput, maxFilterValues, maxFilterValues)
+	}
 	f.Length = strings.ToLower(strings.TrimSpace(f.Length))
 	if _, ok := lengthBuckets[f.Length]; f.Length != "" && !ok {
 		return f, fmt.Errorf("%w: invalid length filter %q (expected short, medium, or long)", ErrInvalidInput, f.Length)
@@ -89,7 +116,7 @@ func validateIntBounds(name string, lo, hi *int) error {
 
 func validateRatingFilters(f ListFilter) error {
 	for _, r := range []*float64{f.MinRating, f.MaxRating} {
-		if r != nil && (*r < 0.25 || *r > 5 || math.Mod(*r*4, 1) != 0) {
+		if r != nil && (math.IsNaN(*r) || *r < 0.25 || *r > 5 || math.Mod(*r*4, 1) != 0) {
 			return fmt.Errorf("%w: rating bound %v must be 0.25 to 5 in quarter steps", ErrInvalidInput, *r)
 		}
 	}

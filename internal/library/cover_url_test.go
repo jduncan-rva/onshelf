@@ -34,6 +34,8 @@ func TestPublicCoverAddr(t *testing.T) {
 		"::ffff:127.0.0.1":       false,
 		"::ffff:169.254.169.254": false,
 		"64:ff9b::7f00:1":        false,
+		"64:ff9b:1::7f00:1":      false,
+		"2002:7f00:1::":          false,
 	} {
 		if got := PublicCoverAddr(netip.MustParseAddr(addr)); got != want {
 			t.Errorf("PublicCoverAddr(%s) = %v, want %v", addr, got, want)

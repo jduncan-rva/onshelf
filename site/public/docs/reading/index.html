@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Everyday Reading Guide · OnShelf Docs</title>
+  <meta name="description" content="Reading Desk, Bookstore Check, offline mode, reading states, and household privacy.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container site-header-inner">
+      <a class="site-brand" href="/">
+        <img src="/favicon.svg" alt="" width="30" height="30">
+        <span>OnShelf</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a class="site-nav-link" href="/">Home</a>
+        <a class="site-nav-link" href="/docs/" aria-current="page">Docs</a>
+        <a class="site-nav-link" href="https://github.com/jduncan-rva/onshelf" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="site-main">
+    <section class="site-section">
+      <div class="container docs-layout">
+        <aside class="docs-sidebar stack-md">
+          <form class="docs-search" role="search" method="get" action="/docs/search/">
+            <label class="subsection-heading" for="docs-q">Search docs</label>
+            <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
+          </form>
+          <nav aria-label="Documentation">
+            <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/reading/" aria-current="page">Everyday Reading Guide</a></li>
+              <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+              <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
+              <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
+              <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
+              <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
+              <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
+            </ul>
+          </nav>
+        </aside>
+
+        <div class="docs-main stack-lg">
+          <header class="stack-sm">
+            <p class="eyebrow"><a class="inline-link" href="/docs/">Documentation</a></p>
+            <h1 class="page-title">Everyday Reading Guide</h1>
+            <p class="lead">Reading Desk, Bookstore Check, offline mode, reading states, and household privacy.</p>
+          </header>
+          <article class="prose" id="content">
+            <p>OnShelf keeps your reading life in a few places. This guide walks through each one, what it does, and what stays private.</p>
+
+            <h2 class="section-heading" id="reading-desk">Reading Desk</h2>
+            <p>The Reading page is your starting point after you sign in. It is a set of short rails, one above the next:</p>
+            <ul>
+              <li><strong>Currently Reading</strong> shows the books you have marked as Reading. If there are none, it is a single line.</li>
+              <li><strong>Up Next</strong> is your reading queue, in order. Each cover has a number. Use <em>Reorder</em> to change the order by dragging or with the arrow keys.</li>
+              <li><strong>Next in Series</strong> appears only when there is something to show. It offers missing volumes to add and owned volumes you can put in your queue.</li>
+              <li><strong>From Your TBR</strong> lists books you want to read. Each has a quick <em>+ Up Next</em> button, and <em>See all TBR</em> opens the full list.</li>
+              <li><strong>Discover</strong> sits at the bottom and offers suggestions from outside your library. Each card lets you add the book to your TBR or dismiss it. See <a class="inline-link" href="/docs/ai/">Optional AI Features</a> for how suggestions are made.</li>
+            </ul>
+            <p>The line under the page title shows how many books you have finished this year and your goal, if you set one. Tapping it opens the Stats page, described below. A brand-new library shows a short welcome instead of the rails.</p>
+
+            <h2 class="section-heading" id="bookstore-check">Bookstore Check</h2>
+            <p>Bookstore Check is the <strong>Scan</strong> tab. Use it in a shop, at a library sale, or anywhere you are wondering, "Do I already have this?" It answers three things right away: whether you own a copy, where it is, and whether you have read it.</p>
+            <p>You can type an ISBN or a title, or use the camera to scan a book's barcode.</p>
+
+            <h3 class="subsection-heading" id="scanning-a-barcode">Scanning a barcode</h3>
+            <ul>
+              <li>Tap <em>Start camera</em> and allow camera access when your browser asks. Camera access works only on a secure connection (HTTPS) or on localhost.</li>
+              <li>The scanner stops looking once it reads a barcode, so the result stays on screen. Tap <em>Scan next</em> to keep going.</li>
+              <li>If your device has no camera, the scanner is replaced with a short note. Typing an ISBN or title still works.</li>
+            </ul>
+
+            <h3 class="subsection-heading" id="reading-the-verdict">Reading the verdict</h3>
+            <p>The result opens as a sheet with a headline first. Headlines describe what you own in plain words, such as <em>Owned · Reading</em>. An audiobook or e-book is not described as a book on your shelf, so the wording stays accurate. If you own another edition of the same book, a note under the headline says which one.</p>
+            <p>If other volumes in the same series are in your library, one line says how many you own and whether this book fills a gap.</p>
+
+            <h3 class="subsection-heading" id="adding-from-a-scan">Adding from a scan</h3>
+            <ul>
+              <li><em>Add to library</em> adds a paperback or hardcover copy. The format is detected for you, and you can change it.</li>
+              <li>If you have not set a status for the book yet, adding it puts it on your TBR. A book that already has a status keeps it.</li>
+              <li>Tick <em>Read</em> before adding if you have already read the book. This sets the status to Read but does not record a date, because OnShelf does not invent reading history.</li>
+              <li><em>Add to TBR</em> puts the book on your TBR without adding a copy.</li>
+            </ul>
+
+            <h2 class="section-heading" id="offline-mode">Offline Mode</h2>
+            <p>Bookstore Check can still work without a connection, as long as you have synced your library on this device while you were online. Offline checks are read-only.</p>
+
+            <h3 class="subsection-heading" id="what-is-saved">What is saved</h3>
+            <p>Your device keeps a short index of your library: titles, authors, series, how many copies you have and in which formats, your reading status, and the ISBNs of each edition. It does not keep your ratings, reflections, or impressions. Only one account is saved per device.</p>
+
+            <h3 class="subsection-heading" id="syncing">Syncing</h3>
+            <ul>
+              <li>The library is saved when you sign in online.</li>
+              <li>It refreshes when you come back to the tab after five minutes or more, and every fifteen minutes while the app is open.</li>
+              <li><em>Sync now</em> in Settings refreshes it on demand. The same section shows how many books are saved and when they were last synced.</li>
+            </ul>
+
+            <h3 class="subsection-heading" id="expiry-and-sign-out">Expiry and sign-out</h3>
+            <ul>
+              <li>The saved copy can be used offline only until your session expires. Settings shows that date. After it passes, the saved copy is deleted.</li>
+              <li>Signing out deletes the saved copy at once. So does switching to another account.</li>
+              <li>If an administrator ends your session on the server, your device will not notice until it is back online.</li>
+            </ul>
+
+            <h3 class="subsection-heading" id="offline-limits">What offline cannot do</h3>
+            <ul>
+              <li>You cannot sign in offline, and you cannot add books, change statuses, or edit anything.</li>
+              <li>Results reflect the last sync, so a recent change may not show up.</li>
+              <li>A miss does not prove you do not own a book. The saved index cannot cover every edition, so check online when it matters.</li>
+            </ul>
+
+            <h2 class="section-heading" id="reading-states">The Four Reading States</h2>
+            <p>Every book you track has one of four reading states. Set it from the book's detail page.</p>
+            <table>
+              <thead>
+                <tr><th scope="col">State</th><th scope="col">What it means</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">TBR</th><td>You want to read it. You do not need to own a copy.</td></tr>
+                <tr><th scope="row">Reading</th><td>You are reading it now.</td></tr>
+                <tr><th scope="row">Read</th><td>You finished it. Tapping Read also records a finished read dated today, unless you already have one.</td></tr>
+                <tr><th scope="row">DNF</th><td>Did not finish. Tapping DNF records that too, dated today.</td></tr>
+              </tbody>
+            </table>
+            <ul>
+              <li>Some books have no state at all. They are not labelled anywhere, and they count as unread on your Shelf.</li>
+              <li>Changing from TBR to Reading, Read, or DNF never removes your copies.</li>
+              <li>After you tap Read or DNF, a short sheet asks what worked, the mood, the pace, and whether to keep the book. Every field is optional, and you can skip the sheet.</li>
+              <li>If you delete the last Read or DNF record for a book, its state goes back to TBR when you still own a print copy. Otherwise it goes back to having no state.</li>
+            </ul>
+
+            <h2 class="section-heading" id="tbr-and-up-next">TBR and Up Next</h2>
+
+            <h3 class="subsection-heading" id="your-tbr">Your TBR</h3>
+            <p>The TBR page lists books you want to read. Each tile has a <em>+ Up Next</em> button. Books you do not own are your wishlist. On the Shelf, the Wishlist shortcut shows exactly those books.</p>
+            <p>Adding a book to Up Next does not change its TBR status.</p>
+
+            <h3 class="subsection-heading" id="up-next-queue">Up Next queue</h3>
+            <p>Up Next is one ordered line of books you plan to read next. You can add a book from its detail page (<em>Add to Up Next</em>), from a TBR tile, or from the Reading page. Removing a book from the queue leaves it on your TBR.</p>
+            <p>You can reorder the queue on the Reading page. Reordering works only when you see the full, unfiltered queue. Filtered or search results show the queue in order but cannot be reordered.</p>
+
+            <h3 class="subsection-heading" id="leave-tbr">Leave TBR</h3>
+            <p>To take a book off your TBR, open its detail page and tap the active <em>TBR</em> state.</p>
+            <ul>
+              <li>If you own a print copy (paperback or hardcover), a confirmation names the book and those copies. Cancel changes nothing.</li>
+              <li>Confirming removes only your print copies and clears the TBR state in one step.</li>
+              <li>Your e-books, your audiobooks, and other members' copies stay.</li>
+              <li>If nothing else remains for the book (no copies, read history, rating, reflection, impression, or tags), it disappears from your Shelf, Wishlist, and Up Next. Otherwise it stays with your personal notes.</li>
+            </ul>
+
+            <h2 class="section-heading" id="catalog">Catalog, Series, and Authors</h2>
+            <p>The Catalog tab has three views: Books, Series, and Authors. Catalog information such as titles, authors, series, and genres is shared by everyone in your household. Your own status and notes are not.</p>
+
+            <h3 class="subsection-heading" id="books-and-filters">Books and filters</h3>
+            <p>Books shows your library as a wall of covers. Search by title, author, series, ISBN, genre, or your own tags. Press <kbd>/</kbd> or <kbd>⌘K</kbd> to jump to the search box.</p>
+            <p>The <em>Filters &amp; sort</em> panel can narrow the wall by reading state (All, Unread, TBR, Up Next, Reading, Read, or DNF), ownership, format (physical or audiobook), genre, your tags, and your impressions. Active filters appear as chips you can clear one at a time. Sort options include Date added, and searches rank by relevance unless you pick a sort.</p>
+
+            <h3 class="subsection-heading" id="series-view">Series</h3>
+            <p>Each series appears as a strip of covers in reading order. A volume you do not own shows as a gap with an <em>+ Add missing</em> button. <em>Gaps only</em> hides the complete parts. Each strip shows counts such as "3 owned · 2 read · Missing #4".</p>
+
+            <h3 class="subsection-heading" id="authors-view">Authors</h3>
+            <p>Authors is an alphabetical list with a short summary for each author: books, owned, and read. Open an author to see a biography, their series, and the books from your library. <em>Filter on Shelf</em> takes you back to the Books view with that author selected.</p>
+
+            <h2 class="section-heading" id="stats-and-goals">Stats and Goals</h2>
+            <p>Stats is a look back at your reading. Pick a year or view all time to see:</p>
+            <ul>
+              <li>how many books you finished and how many pages you read,</li>
+              <li>how your reading is spread across months,</li>
+              <li>your mood, pace, and what worked or dragged, taken from the impression sheets you filled in,</li>
+              <li>your average rating for books you have rated. Unrated books are left out of the average, not counted as zero,</li>
+              <li>DNF attempts you logged, shown separately from books that are currently marked DNF.</li>
+            </ul>
+            <p>Stats has no streaks, badges, or rankings.</p>
+
+            <h3 class="subsection-heading" id="setting-a-goal">Setting a goal</h3>
+            <p>Set a goal for the year on the Stats page. You can set a target for books, pages, or listening hours. Progress appears on Stats and in the line under the Reading page title. Listening time comes from your Audiobookshelf progress when that connection is set up. You can clear a goal at any time.</p>
+
+            <h2 class="section-heading" id="household-privacy">Household Privacy</h2>
+            <p>OnShelf is built for a household that shares one library but keeps its reading to itself.</p>
+
+            <h3 class="subsection-heading" id="shared-and-personal">Shared and personal</h3>
+            <ul>
+              <li><strong>Shared:</strong> the catalog. That covers the book records, authors, series, and genres.</li>
+              <li><strong>Yours alone:</strong> your reading state, ratings, reflections, impressions, tags, read history, and Up Next queue. Your Audiobookshelf login is yours too.</li>
+              <li><strong>Copies:</strong> the copies you add are yours. Audiobookshelf audiobooks belong to each account that can see them.</li>
+            </ul>
+
+            <h3 class="subsection-heading" id="what-others-see">What others see in Bookstore Check</h3>
+            <p>When another member owns a book, Bookstore Check shows only three things: their display name, the formats they own, and whether they have read it. It does not show their rating, notes, impressions, or TBR.</p>
+
+            <div class="callout">
+              <p>Other members' reading states never appear on your Shelf, Stats, Reading page, or Up Next.</p>
+            </div>
+
+            <p>For setup details, see <a class="inline-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a>. To bring in your history, see <a class="inline-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a>. To connect Audiobookshelf, see <a class="inline-link" href="/docs/integrations/">Integrations</a>.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container site-footer-inner">
+      <p>OnShelf · Open source, self-hosted.</p>
+      <ul class="site-footer-links">
+        <li><a href="/">Home</a></li>
+        <li><a href="/docs/">Docs</a></li>
+        <li><a href="https://github.com/jduncan-rva/onshelf" rel="noopener">GitHub</a></li>
+      </ul>
+    </div>
+  </footer>
+</body>
+</html>

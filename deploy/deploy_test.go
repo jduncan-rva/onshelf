@@ -50,8 +50,12 @@ func TestWedgwoodAndDeployConfig(t *testing.T) {
 	var cfg struct {
 		Version      int `json:"version"`
 		Environments map[string]struct {
-			Target string `json:"target"`
-			URL    string `json:"url"`
+			Target   string   `json:"target"`
+			URL      string   `json:"url"`
+			Paths    []string `json:"paths"`
+			Bindings struct {
+				Secrets []string `json:"secrets"`
+			} `json:"bindings"`
 		} `json:"environments"`
 		CI struct {
 			Checks []struct {
@@ -71,6 +75,13 @@ func TestWedgwoodAndDeployConfig(t *testing.T) {
 	prod, ok := cfg.Environments["prod"]
 	if !ok || prod.Target != "apps" {
 		t.Fatalf("expected prod env targeting apps, got %+v (ok=%v)", prod, ok)
+	}
+
+	site, ok := cfg.Environments["site"]
+	if !ok || site.Target != "apps" || site.URL != "https://onshelf.cc" ||
+		!reflect.DeepEqual(site.Paths, []string{"site/**"}) ||
+		!reflect.DeepEqual(site.Bindings.Secrets, []string{"onshelf-cloudflare"}) {
+		t.Fatalf("unexpected site env: %+v (ok=%v)", site, ok)
 	}
 
 	quadlet, err := os.ReadFile("onshelf.container")
@@ -95,7 +106,7 @@ func TestWedgwoodAndDeployConfig(t *testing.T) {
 		t.Fatal("known_hosts missing apps.tail73a9d1.ts.net")
 	}
 
-	for _, script := range []string{"build-stamp.sh", "deploy.sh"} {
+	for _, script := range []string{"build-stamp.sh", "deploy.sh", "../site/deploy.sh"} {
 		if out, err := exec.Command("bash", "-n", script).CombinedOutput(); err != nil {
 			t.Fatalf("bash -n %s failed: %v\n%s", script, err, out)
 		}

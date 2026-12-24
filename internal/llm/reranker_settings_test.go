@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -44,5 +45,20 @@ func TestRerankerStoreKeyKeepClearAndMissingKeyFile(t *testing.T) {
 	}
 	if _, err := NewRerankerStore(ctx, conn, t.TempDir()); err == nil || !strings.Contains(err.Error(), "reranker settings") {
 		t.Fatalf("missing key file must fail store init, got %v", err)
+	}
+	for name, badURL := range map[string]string{
+		"backslash":       `http://rr.example.test\v1`,
+		"malformed host":  "http://bad..host/v1",
+		"link-local ipv4": "http://169.254.169.254/v1",
+		"link-local ipv6": "http://[fe80::1]/v1",
+	} {
+		if _, err := store.Save(ctx, RerankerUpdate{Enabled: true, BaseURL: badURL, ModelID: "m"}); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("%s: err = %v, want ErrInvalidInput", name, err)
+		}
+	}
+	for _, allowed := range []string{"http://localhost:8081/v1", "http://192.168.1.30:8081/v1"} {
+		if _, err := store.Save(ctx, RerankerUpdate{Enabled: true, BaseURL: allowed, ModelID: "m"}); err != nil {
+			t.Errorf("expected %s to be accepted, got %v", allowed, err)
+		}
 	}
 }

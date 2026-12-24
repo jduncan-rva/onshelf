@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Optional AI Features · OnShelf Docs</title>
+  <meta name="description" content="Impression extraction, semantic search, and Discover, all off by default.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container site-header-inner">
+      <a class="site-brand" href="/">
+        <img src="/favicon.svg" alt="" width="30" height="30">
+        <span>OnShelf</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a class="site-nav-link" href="/">Home</a>
+        <a class="site-nav-link" href="/docs/" aria-current="page">Docs</a>
+        <a class="site-nav-link" href="https://github.com/jduncan-rva/onshelf" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="site-main">
+    <section class="site-section">
+      <div class="container docs-layout">
+        <aside class="docs-sidebar stack-md">
+          <form class="docs-search" role="search" method="get" action="/docs/search/">
+            <label class="subsection-heading" for="docs-q">Search docs</label>
+            <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
+          </form>
+          <nav aria-label="Documentation">
+            <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
+              <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+              <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
+              <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
+              <li><a class="docs-nav-link" href="/docs/ai/" aria-current="page">Optional AI Features</a></li>
+              <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
+              <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
+            </ul>
+          </nav>
+        </aside>
+
+        <div class="docs-main stack-lg">
+          <header class="stack-sm">
+            <p class="eyebrow"><a class="inline-link" href="/docs/">Documentation</a></p>
+            <h1 class="page-title">Optional AI Features</h1>
+            <p class="lead">Impression extraction, semantic search, and Discover, all off by default.</p>
+          </header>
+          <article class="prose" id="content">
+            <p>OnShelf's AI features are optional and off by default. A new install sends nothing to an AI provider until an admin saves an enabled provider. The chat LLM powers impression extraction, catalog tag indexing, and Discover. Embeddings and the reranker are separate, admin-managed settings that power semantic search. Each one is independent: you can enable one without the others.</p>
+
+            <div class="callout callout-warning">
+              <p><strong>Trust boundary.</strong> The admin chooses each provider URL, and OnShelf trusts it completely: it sends the configured API key and the data listed below to that URL. Point these settings only at a provider or server your household trusts with that data. The key is never returned by the API, logged, or exported.</p>
+            </div>
+
+            <h2 id="what-is-sent">What leaves your server</h2>
+            <table>
+              <thead>
+                <tr><th>Feature</th><th>When it runs</th><th>Sent to the configured provider</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Impression extraction</td><td>A reflection is saved with new, non-empty text, or you re-extract</td><td>Your status, rating, latest read-run format, the work's genres, and your reflection text. Not the title, authors, or description.</td></tr>
+                <tr><td>Catalog tag indexing</td><td>While the chat LLM is enabled, for catalog works that lack index tags</td><td>Catalog metadata only (title, authors, series, publication year, genres, description). No personal data.</td></tr>
+                <tr><td>Discover</td><td>Hourly, on refresh, or when your history changes</td><td>A compact profile of up to 60 of your books: title, authors, genres, status, rating, finish date, read count, impression facets, and DNF reason. Not reflections or impression summaries.</td></tr>
+                <tr><td>Semantic search</td><td>You run a free-text search, and embeddings are enabled</td><td>Your search text, plus catalog text for indexing (title, authors, series, genres, index tags, and a description of up to 6,000 bytes). No reflections, impressions, ratings, statuses, or tags.</td></tr>
+                <tr><td>Reranking</td><td>You run a free-text search by relevance, and the reranker is enabled</td><td>Your search text, plus catalog passages for the top 40 results (description cut to 1,000 bytes). No personal data.</td></tr>
+              </tbody>
+            </table>
+
+            <h2 id="provider-setup">Provider setup</h2>
+            <p>An admin configures the chat LLM in <strong>Settings → Admin / Household</strong>, or over the REST API. Any OpenAI-compatible chat-completions server works, including OpenAI, OpenRouter, Ollama, vLLM, and LM Studio. Members get <code>403</code> on these routes.</p>
+            <ul>
+              <li><code>GET /api/v1/household/llm</code> returns <code>{enabled, base_url, model_id, suppress_reasoning, api_key_set}</code>.</li>
+              <li><code>PUT /api/v1/household/llm</code> replaces the settings. Omit <code>api_key</code> or send <code>null</code> to keep the stored key, send <code>""</code> to clear it, or send a new value to replace it.</li>
+              <li><code>POST /api/v1/household/llm/test</code> sends one small structured request using the saved settings, even while disabled. It reports whether the server accepts JSON schema or only JSON object output.</li>
+            </ul>
+            <p><code>base_url</code> must be an absolute <code>http</code> or <code>https</code> URL with no credentials, query, or fragment. Requests go to <code>{base_url}/chat/completions</code>. <code>base_url</code> and <code>model_id</code> are required before <code>enabled</code> can be <code>true</code>. The client does not follow redirects, caps responses at 1 MiB, and times out.</p>
+
+            <h3 id="provider-examples">Provider examples</h3>
+            <p>Model IDs change often. Use one that your server lists.</p>
+            <table>
+              <thead>
+                <tr><th>Provider</th><th><code>base_url</code></th><th>API key</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Ollama</td><td><code>http://localhost:11434/v1</code></td><td>Not needed by default</td></tr>
+                <tr><td>vLLM</td><td><code>http://gpu-host:8000/v1</code></td><td>Only if started with <code>--api-key</code></td></tr>
+                <tr><td>OpenRouter</td><td><code>https://openrouter.ai/api/v1</code></td><td>Required</td></tr>
+                <tr><td>OpenAI</td><td><code>https://api.openai.com/v1</code></td><td>Required</td></tr>
+              </tbody>
+            </table>
+            <p>For example, a local Ollama server:</p>
+            <pre><code>PUT /api/v1/household/llm
+{"enabled": true, "base_url": "http://localhost:11434/v1", "model_id": "qwen2.5:14b", "suppress_reasoning": false}</code></pre>
+            <p>Set <code>suppress_reasoning</code> to <code>true</code> only if your model accepts <code>reasoning_effort: "none"</code>. When it is on, OnShelf sends that parameter with every request.</p>
+
+            <h3 id="key-storage">API key storage</h3>
+            <p>The key is encrypted with AES-256-GCM under <code>$ONSHELF_DATA_DIR/llm.key</code> (mode <code>0600</code>). Back that file up separately from <code>onshelf.db</code>. If an encrypted key is stored and <code>llm.key</code> is missing or corrupt, OnShelf fails at startup rather than creating a new key.</p>
+
+            <h2 id="impressions">Impression extraction</h2>
+            <p>When you save a non-empty reflection that changed, OnShelf queues a background job that turns it into a structured impression (moods, pace, worked and dragged facets, and so on). This happens for REST <code>PUT /api/v1/works/{id}/user-state</code>, MCP <code>set_reading_status</code>, and StoryGraph or Goodreads imports. Your save never waits on the model.</p>
+            <ul>
+              <li><strong>Not queued:</strong> status-only changes, read-run and Audiobookshelf updates, unchanged reflections (so re-importing is idempotent), and locked impressions. You lock an impression by editing it manually, and imported StoryGraph moods and pace are locked too.</li>
+              <li><strong>Validated:</strong> every result goes through the same checks as a manual impression. A result that fails is recorded as <code>failed</code>. A valid result is written unlocked, and only if the impression is still unlocked and the reflection has not changed since the job was queued.</li>
+              <li><strong>Disabled:</strong> the save still succeeds, and the job is recorded as <code>failed</code> with a disabled-LLM error. A later backfill picks it up.</li>
+              <li><strong>Background:</strong> the worker runs at startup, when a save wakes it, and every minute, in small batches.</li>
+            </ul>
+            <p>Your <code>user_book</code> includes <code>impression_extraction</code>, with <code>status</code> set to <code>pending</code>, <code>succeeded</code>, <code>failed</code>, or <code>skipped</code>, plus a redacted <code>error</code> and <code>updated_at</code>. Only you can see your own status.</p>
+            <ul>
+              <li><code>POST /api/v1/works/{id}/impression/extract</code> re-extracts one of your books. It clears the lock and returns <code>202</code>. It returns <code>400</code> with no reflection and <code>404</code> with no personal state.</li>
+              <li><code>POST /api/v1/impression-extractions/backfill</code> queues your own non-empty reflections that have no impression yet, and returns <code>202 {"queued": n}</code>.</li>
+            </ul>
+            <p>Both routes return <code>409</code> while the LLM is disabled. Extraction only ever reads and writes your own state.</p>
+
+            <h2 id="semantic-search">Semantic search and reranking</h2>
+            <p>Semantic search adds meaning-based matches to library search (<code>GET /api/v1/works</code>) and to MCP <code>search_library</code>. Lexical search still runs first, and filters still apply before any ranking. Empty and ISBN queries never call a provider, and the Bookstore Check, Up Next, and CLI lookups stay purely lexical.</p>
+
+            <h3 id="embeddings">Embeddings</h3>
+            <p>Embeddings are a separate admin setting with the same shape as the LLM settings (<code>enabled</code>, <code>base_url</code>, <code>model_id</code>, and an optional key). OnShelf posts to <code>{base_url}/embeddings</code>. Its key is stored in <code>$ONSHELF_DATA_DIR/embeddings.key</code>, encrypted the same way as the LLM key.</p>
+            <ul>
+              <li><code>GET</code> and <code>PUT /api/v1/household/embeddings</code> manage the settings. <code>POST /api/v1/household/embeddings/test</code> checks the connection and vector dimensions.</li>
+              <li><code>POST /api/v1/household/embeddings/backfill</code> clears recorded failures and re-indexes works that lack a current embedding. It returns <code>409</code> while disabled.</li>
+            </ul>
+            <p>Indexing covers catalog text only. Changing a work's catalog text or the model ID re-embeds it. Reflections, impressions, ratings, statuses, and personal tags are never indexed. Works still waiting for metadata enrichment are skipped until enrichment finishes.</p>
+            <p>When you run a free-text search, OnShelf sends that query to the embedding provider, which is the one personal input these features send. The query is embedded once per model and normalized query, and cached in memory, so paging and sorting do not send it again. Each call is capped at 8 seconds. If the provider fails, times out, or returns a bad vector, the search falls back to lexical results and shows a redacted <code>search_warning</code>.</p>
+            <p>Search responses include <code>search_mode</code>: <code>lexical</code> when no query is embedded or embeddings are off, <code>hybrid</code> when both rankings are fused, and <code>degraded</code> when the provider failed.</p>
+
+            <h3 id="reranker">Reranker</h3>
+            <p>The reranker is an optional cross-encoder, configured the same way (for example, <code>model_id</code> <code>qwen3-reranker</code>). OnShelf posts to <code>{base_url}/rerank</code>. It is managed through <code>GET</code> and <code>PUT /api/v1/household/reranker</code>, with <code>POST /api/v1/household/reranker/test</code> to check it. All three are admin-only. The reranker only reorders the top 40 results of a free-text search that uses relevance sort. Explicit sorts and the default Up Next order are left alone. Exact title matches stay first, and the set of results and pagination do not change.</p>
+            <p>The reranker receives your query and the catalog passages for those 40 results. Scores are cached for five minutes. Each call is capped at 5 seconds. If it fails, results keep their earlier order and the search reports <code>search_mode: "degraded"</code> with a warning that names the reranker. Responses always include a boolean <code>reranked</code>.</p>
+
+            <h2 id="discover">Discover recommendations</h2>
+            <p>Discover is a per-user rail of book suggestions. It is generated in the background and is never built on a request. <code>GET /api/v1/discover</code> reads the cached result from SQLite and makes no LLM or Open Library calls. Discover needs the chat LLM enabled. With it disabled, the rail shows an <code>unavailable</code> status.</p>
+
+            <h3 id="discover-profile">What the model sees</h3>
+            <p>The model gets a compact profile of your library, built from your reads, reading, DNF, TBR, owned, and Up Next books, capped at 60 books that carry the strongest signals. It includes titles, authors, genres, statuses, ratings, finish dates, read counts, and impression facets (moods, pace, worked and dragged, keep, and DNF reasons). Your reflection text and impression summaries are never sent. The model is asked for 12 suggestions that avoid the books in your profile. OnShelf also filters out anything you already own or track, and anything you have dismissed, before it saves the rail.</p>
+
+            <h3 id="discover-verification">Verification</h3>
+            <p>Every suggestion must match an Open Library search result by title and author. Matching ignores a trailing subtitle and differences in author initial spacing, but it rejects unrelated titles and different authors. Verified suggestions keep their Open Library key, ISBN, and cover, and the rail shows at most 8. Unverified suggestions are discarded, and no fallback list is ever invented. The one-sentence reason is model-written text, and it is shown to you as-is.</p>
+
+            <h3 id="discover-refresh">Refresh and statuses</h3>
+            <p>The worker wakes at startup, on each hourly tick, and when you refresh. It regenerates your rail when any of these holds: it has never run; you asked for a refresh; your history count has changed; a <code>ready</code> rail is more than 7 days old; or an <code>unavailable</code> rail is more than 6 hours old. Each rail has one of four statuses.</p>
+            <ul>
+              <li><code>pending</code>: a refresh is queued, or the rail has not been generated yet.</li>
+              <li><code>ready</code>: up to 8 verified suggestions, with <code>generated_at</code>.</li>
+              <li><code>insufficient_history</code>: you need at least 5 finished or rated books. It does not regenerate until your history changes or you refresh.</li>
+              <li><code>unavailable</code>: the LLM is disabled or its key cannot be decrypted, the model call failed, or none of the suggestions could be verified. A failed run keeps the last good candidates.</li>
+            </ul>
+            <p><code>POST /api/v1/discover/refresh</code> returns <code>202</code>. Each candidate can be acted on, and only by its owner:</p>
+            <ul>
+              <li><code>POST /api/v1/discover/{id}/dismiss</code> removes the candidate and records the dismissal for you (<code>204</code>).</li>
+              <li><code>POST /api/v1/discover/{id}/wishlist</code> creates or matches the catalog work and puts it on your TBR list without creating a copy.</li>
+            </ul>
+            <p>Errors are logged on the server with your user ID and redacted text. They never include the API key, the prompt, or raw provider responses.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container site-footer-inner">
+      <p>OnShelf · Open source, self-hosted.</p>
+      <ul class="site-footer-links">
+        <li><a href="/">Home</a></li>
+        <li><a href="/docs/">Docs</a></li>
+        <li><a href="https://github.com/jduncan-rva/onshelf" rel="noopener">GitHub</a></li>
+      </ul>
+    </div>
+  </footer>
+</body>
+</html>

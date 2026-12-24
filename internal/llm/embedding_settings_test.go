@@ -129,6 +129,12 @@ func TestEmbeddingStoreValidation(t *testing.T) {
 		"enabled without model": {Enabled: true, BaseURL: "https://x.test/v1"},
 		"userinfo":              {BaseURL: "https://u:p@x.test/v1"},
 		"key whitespace":        {APIKey: ptr("sk one")},
+		"backslash":             {BaseURL: `http://x.test\@evil.test/v1`},
+		"malformed host":        {BaseURL: "http://bad..host/v1"},
+		"invalid port":          {BaseURL: "http://localhost:70000/v1"},
+		"link-local ipv4":       {BaseURL: "http://169.254.169.254/v1"},
+		"link-local ipv6":       {BaseURL: "http://[fe80::1]/v1"},
+		"link-local mapped v4":  {BaseURL: "http://[::ffff:169.254.169.254]/v1"},
 	} {
 		if _, err := store.Save(ctx, in); !errors.Is(err, ErrInvalidInput) {
 			t.Errorf("%s: err = %v", name, err)
@@ -136,5 +142,10 @@ func TestEmbeddingStoreValidation(t *testing.T) {
 	}
 	if st, err := store.Get(ctx); err != nil || st != (EmbeddingSettings{}) {
 		t.Fatalf("invalid saves must not persist: %+v, %v", st, err)
+	}
+	for _, allowed := range []string{"http://localhost:11434/v1", "http://192.168.1.20:8080/v1"} {
+		if _, err := store.Save(ctx, EmbeddingUpdate{Enabled: true, BaseURL: allowed, ModelID: "m"}); err != nil {
+			t.Errorf("expected %s to be accepted, got %v", allowed, err)
+		}
 	}
 }

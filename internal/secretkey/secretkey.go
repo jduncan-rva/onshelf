@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 )
@@ -84,6 +85,9 @@ func readExisting(path, name string, info os.FileInfo) ([]byte, error) {
 	if info.IsDir() {
 		return nil, fmt.Errorf("corrupt key file %s: path is a directory", name)
 	}
+	if info.Mode().Perm()&0o077 != 0 {
+		log.Printf("warning: key file %s has mode %04o and is accessible to group/others; run: chmod 600 %s", name, info.Mode().Perm(), path)
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read key file %s: %w", name, err)
@@ -103,7 +107,7 @@ type keyWriter func(f *os.File, key []byte) error
 func createWith(path string, write keyWriter) ([]byte, error) {
 	name := filepath.Base(path)
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create key dir for %s: %w", name, err)
 	}
 	key := make([]byte, Size)

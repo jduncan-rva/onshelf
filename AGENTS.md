@@ -20,12 +20,22 @@
 
 Canonical specs: [`BRAND.md`](BRAND.md), [`UX.md`](UX.md), [`DESIGN.md`](DESIGN.md).
 
+## Documentation Ownership
+
+Three documentation tiers, each with one owner. Do not duplicate content across tiers.
+
+- **`README.md` — human GitHub front door only.** Concise: what OnShelf is, top-level capabilities, and quickstart. Update it only when top-level capabilities or the quickstart materially change. Never add contract, API, or spec prose to it.
+- **`site/` (`onshelf.cc`) — human user and operator docs.** Guides for using and running OnShelf. Put how-to and operations material here, not in `README.md`.
+- **`DESIGN.md`, `UX.md`, `BRAND.md` — internal engineering, UX, and visual specs.** Authoritative for design, interaction, and visual rules. `site/` and `README.md` link to them rather than restating them.
+
+Contract surfaces (REST routes in `internal/api/openapi.yaml`, MCP tools, CLI behavior) are documented in code and the OpenAPI spec, and must stay aligned with the canonical specs above.
+
 ## Engineering Standards
 
 - **Zero-CGO dependency discipline:** Keep `CGO_ENABLED=0` compatibility intact (`modernc.org/sqlite`, standard library first).
 - **Simple design & fail loudly:** Every element earns its keep. One implementation per behavior, never two; avoid speculative abstractions, duplicate helpers, or dead knobs. Fail loudly with clear error context—never swallow errors or fall back silently.
 - **Privacy & scope boundaries:** Catalog `works`/`editions`/`series` are shared; manual copies belong to their owner, managed Audiobookshelf copies to each observing account, and ownerless legacy copies confer no ownership. Personal `user_books` (`reflection`, `impression`, ratings, status), `read_runs`, and Audiobookshelf credentials belong to each user; the UI surfaces four reading states (`tbr`/`reading`/`read`/`dnf`) with `none` as unlabeled internal unset, and leaving TBR goes only through the confirmed atomic `POST /api/v1/works/{id}/leave-tbr` / MCP `leave_tbr` (removes just the caller's confirmed manual print copies, drops an emptied personal entry and its Up Next slot); other users' states are surfaced only as minimal owner name, formats and read/unread summaries inside `CheckBook`.
-- **Contract & doc parity:** Keep REST routes, `internal/api/openapi.yaml`, MCP tools, CLI behavior, and canonical docs aligned in the same change.
+- **Contract & doc parity:** Keep REST routes, `internal/api/openapi.yaml`, MCP tools, CLI behavior, and the canonical specs (`DESIGN.md`, `UX.md`, `BRAND.md`) aligned in the same change. `README.md` is not a canonical spec; see Documentation Ownership.
 - **Go test parallelism & fixtures:** Place `t.Parallel()` at the entry of isolated top-level `Test*` functions. Give each test its own `t.TempDir()`, file-backed SQLite (never `db.Open(":memory:")`), and clean `t.Cleanup` teardown order. Do not parallelize tests mutating process-global state.
 - **Embedded assets invariant:** Keep `web/dist/.keep` tracked in git so `go build` / `go test` compile `web/embed.go` without running Vite first.
 

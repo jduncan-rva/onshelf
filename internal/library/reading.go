@@ -104,7 +104,7 @@ func validateRating(r *float64) error {
 		return nil
 	}
 	v := *r
-	if v < 0.25 || v > 5.0 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0.25 || v > 5.0 {
 		return fmt.Errorf("%w: rating must be between 0.25 and 5.0", ErrInvalidInput)
 	}
 	// Round check for quarter-star steps

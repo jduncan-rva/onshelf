@@ -3,8 +3,10 @@ package secretkey
 import (
 	"bytes"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -92,5 +94,36 @@ func TestCreateWithPartialWriteLeavesNothing(t *testing.T) {
 	// A second creation never overwrites the published key.
 	if _, err := createWith(path, writeAndSync); err == nil {
 		t.Fatal("expected concurrent-create error when key exists")
+	}
+}
+
+func TestLoadWarnsOnLooseKeyMode(t *testing.T) {
+	// Not parallel: swaps the global log writer.
+	path := filepath.Join(t.TempDir(), "loose.key")
+	if err := os.WriteFile(path, bytes.Repeat([]byte{1}, Size), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	if _, err := Load(path, true); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if out := buf.String(); !strings.Contains(out, "loose.key") || !strings.Contains(out, "chmod 600") {
+		t.Fatalf("warning = %q", out)
+	}
+}
+
+func TestLoadCreatesPrivateDir(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "new")
+	if _, err := Load(filepath.Join(dir, "k.key"), false); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("dir mode: %v %v", info, err)
 	}
 }
