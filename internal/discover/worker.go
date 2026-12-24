@@ -54,7 +54,6 @@ type Worker struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
-	interval time.Duration
 	// userTimeout bounds one user's LLM call plus Open Library verification.
 	userTimeout time.Duration
 }
@@ -63,14 +62,12 @@ type Worker struct {
 func NewWorker(lib *library.Store, settings *llm.Store, resolver *metadata.Resolver) *Worker {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Worker{
-		lib:      lib,
-		settings: settings,
-		resolver: resolver,
-		wake:     make(chan struct{}, 1),
-		ctx:      ctx,
-		cancel:   cancel,
-		interval: discoverInterval,
-
+		lib:         lib,
+		settings:    settings,
+		resolver:    resolver,
+		wake:        make(chan struct{}, 1),
+		ctx:         ctx,
+		cancel:      cancel,
 		userTimeout: discoverUserTimeout,
 	}
 }
@@ -98,7 +95,7 @@ func (w *Worker) Notify() {
 
 func (w *Worker) loop() {
 	defer w.wg.Done()
-	ticker := time.NewTicker(w.interval)
+	ticker := time.NewTicker(discoverInterval)
 	defer ticker.Stop()
 	w.ProcessPending()
 	for {
@@ -282,7 +279,7 @@ func (w *Worker) replaceCandidates(userID string, candidates []library.DiscoverC
 	}
 	ctx, cancel := context.WithTimeout(w.ctx, discoverDBTimeout)
 	defer cancel()
-	if _, err := w.lib.ReplaceDiscoverCandidates(ctx, userID, candidates, historyCount); err != nil && w.ctx.Err() == nil {
+	if err := w.lib.ReplaceDiscoverCandidates(ctx, userID, candidates, historyCount); err != nil && w.ctx.Err() == nil {
 		log.Printf("discover worker: replace candidates %s: %v", userID, err)
 	}
 }

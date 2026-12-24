@@ -156,18 +156,21 @@ func TestWorkerVerifiesAndFiltersCandidates(t *testing.T) {
 	}
 
 	// Dismiss one valid candidate for Alice before the worker runs.
-	seeded, err := env.lib.ReplaceDiscoverCandidates(ctx, env.aliceID, []library.DiscoverCandidate{
+	if err := env.lib.ReplaceDiscoverCandidates(ctx, env.aliceID, []library.DiscoverCandidate{
 		{
 			Title:              "Dismissed Pick",
 			Authors:            []string{"Skip Author"},
 			OpenLibraryWorkKey: "/works/OL999W",
 			Reason:             "old",
 		},
-	}, 6)
-	if err != nil {
+	}, 6); err != nil {
 		t.Fatalf("seed dismissed candidate: %v", err)
 	}
-	if err := env.lib.DismissDiscoverCandidate(ctx, env.aliceID, seeded[0].ID); err != nil {
+	seeded, err := env.lib.GetDiscoverRail(ctx, env.aliceID)
+	if err != nil {
+		t.Fatalf("get seeded rail: %v", err)
+	}
+	if err := env.lib.DismissDiscoverCandidate(ctx, env.aliceID, seeded.Candidates[0].ID); err != nil {
 		t.Fatalf("dismiss candidate: %v", err)
 	}
 	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
@@ -345,7 +348,7 @@ func TestWorkerLowHistoryAndUnavailablePaths(t *testing.T) {
 	env.seedHistory(t, env.bobID, 4)
 	// Alice has 6 books and one previously cached candidate that must survive every failure.
 	env.seedHistory(t, env.aliceID, 6)
-	if _, err := env.lib.ReplaceDiscoverCandidates(ctx, env.aliceID, []library.DiscoverCandidate{
+	if err := env.lib.ReplaceDiscoverCandidates(ctx, env.aliceID, []library.DiscoverCandidate{
 		{Title: "Cached Keep", Authors: []string{"Keep Author"}, OpenLibraryWorkKey: "/works/OLKEEPW", Reason: "Keep me"},
 	}, 6); err != nil {
 		t.Fatalf("seed cached candidate: %v", err)
