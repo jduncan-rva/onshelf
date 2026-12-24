@@ -1,0 +1,41 @@
+# Fly.io configuration for a single-machine OnShelf instance with a persistent
+# volume for SQLite. Do NOT scale past 1 machine while using SQLite.
+#
+# Quickstart:
+#   fly launch --no-deploy --copy-config
+#   fly volumes create onshelf_data --size 3 --region iad
+#   fly deploy
+
+app = "my-onshelf"
+primary_region = "iad"
+
+[build]
+  image = "ghcr.io/jduncan-rva/onshelf:latest"
+
+[env]
+  PORT = "8089"
+  ONSHELF_DATA_DIR = "/data"
+  ONSHELF_COOKIE_SECURE = "1"
+
+[mounts]
+  source = "onshelf_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8089
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  # Set min_machines_running = 1 to keep background syncs (Audiobookshelf, Discover) running 24/7.
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/api/v1/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

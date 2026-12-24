@@ -1,0 +1,20 @@
+services:
+  onshelf:
+    image: ghcr.io/jduncan-rva/onshelf:latest
+    container_name: onshelf
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8089:8089"
+    environment:
+      ONSHELF_DATA_DIR: /data
+      PORT: "8089"
+      ONSHELF_COOKIE_SECURE: "1"
+      TZ: UTC
+    # Optional settings (SSO, metadata keys, Audiobookshelf allowlist):
+    # env_file:
+    #   - .env
+    volumes:
+      - onshelf-data:/data
+
+volumes:
+  onshelf-data:

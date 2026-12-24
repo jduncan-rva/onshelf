@@ -10,6 +10,9 @@
     <loc>https://onshelf.cc/docs/self-hosting/</loc>
   </url>
   <url>
+    <loc>https://onshelf.cc/docs/cloud-hosting/</loc>
+  </url>
+  <url>
     <loc>https://onshelf.cc/docs/reading/</loc>
   </url>
   <url>
@@ -25,6 +28,12 @@
     <loc>https://onshelf.cc/docs/ai/</loc>
   </url>
   <url>
+    <loc>https://onshelf.cc/docs/api/</loc>
+  </url>
+  <url>
     <loc>https://onshelf.cc/docs/reference/</loc>
+  </url>
+  <url>
+    <loc>https://onshelf.cc/docs/troubleshooting/</loc>
   </url>
 </urlset>

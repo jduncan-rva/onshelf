@@ -1,0 +1,49 @@
+# OnShelf dev environment as a rootful Podman Quadlet on apps.
+# Runs alongside prod on :8090 with its own isolated SQLite data directory.
+#
+# Optional host-local operator environment (never committed to git, preserved
+# across deploys and rollbacks):
+#   /etc/onshelf/onshelf-dev.env  (root:root, mode 0600, systemd EnvironmentFile syntax)
+# Forwarded settings: ONSHELF_SSO_*, ONSHELF_GOOGLE_BOOKS_KEY,
+# ONSHELF_HARDCOVER_TOKEN, ONSHELF_AUDIOBOOKSHELF_URLS, and
+# ONSHELF_DISABLE_ENRICHMENT.
+
+[Unit]
+Description=OnShelf Home Library (dev)
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=%t/containers
+RequiresMountsFor=/home/jduncan/onshelf-dev-data
+
+[Container]
+ContainerName=onshelf-dev
+Image=apps.tail73a9d1.ts.net:5000/onshelf/onshelf-dev:latest
+Network=host
+Pull=never
+StopTimeout=60
+
+Volume=/home/jduncan/onshelf-dev-data:/data
+
+Environment=ONSHELF_DATA_DIR=/data
+Environment=ONSHELF_ADDR=:8090
+Environment=ONSHELF_COOKIE_SECURE=1
+Environment=TZ=America/New_York
+
+PodmanArgs=--env=ONSHELF_SSO_*
+PodmanArgs=--env=ONSHELF_GOOGLE_BOOKS_KEY
+PodmanArgs=--env=ONSHELF_HARDCOVER_TOKEN
+PodmanArgs=--env=ONSHELF_AUDIOBOOKSHELF_URLS
+PodmanArgs=--env=ONSHELF_DISABLE_ENRICHMENT
+
+HealthCmd=/usr/local/bin/onshelf healthcheck
+HealthInterval=30s
+HealthRetries=3
+
+[Service]
+EnvironmentFile=-/etc/onshelf/onshelf-dev.env
+TimeoutStopSec=75
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

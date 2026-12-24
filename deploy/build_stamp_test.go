@@ -10,7 +10,31 @@ import (
 	"testing"
 )
 
-var rfc3339UTCRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$`)
+var (
+	rfc3339UTCRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$`)
+	calverRe     = regexp.MustCompile(`^v\d{4}\.\d{2}\.\d{2}-[0-9a-f]{7}$`)
+)
+
+func expectedCalver(t *testing.T, dir, headSHA string) string {
+	t.Helper()
+	run := func(args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(baseCleanEnv(dir), "TZ=UTC")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	datePart := run("show", "-s", "--format=%cd", "--date=format-local:%Y.%m.%d", headSHA)
+	shortSHA := run("rev-parse", "--short=7", headSHA)
+	ver := "v" + datePart + "-" + shortSHA
+	if !calverRe.MatchString(ver) {
+		t.Fatalf("derived version %q does not match %s", ver, calverRe)
+	}
+	return ver
+}
 
 type stampResult struct {
 	exitCode  int
@@ -140,7 +164,7 @@ func TestBuildStampCanonicalWithHeadOverridesCaller(t *testing.T) {
 	if res.exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d\nstderr: %s", res.exitCode, res.stderr)
 	}
-	wantVer := "v0.1.0-" + headSHA
+	wantVer := expectedCalver(t, dir, headSHA)
 	if res.version != wantVer || res.exported["VERSION"] != wantVer {
 		t.Fatalf("expected exported VERSION=%q, got %q (exported=%q)", wantVer, res.version, res.exported["VERSION"])
 	}
@@ -279,7 +303,7 @@ func TestBuildStampNonCanonicalPreservesSuppliedValues(t *testing.T) {
 		if res.exitCode != 0 {
 			t.Fatalf("expected exit 0, got %d\nstderr: %s", res.exitCode, res.stderr)
 		}
-		wantVer := "v0.1.0-" + headSHA
+		wantVer := expectedCalver(t, dir, headSHA)
 		if res.version != wantVer || res.commit != headSHA || !rfc3339UTCRe.MatchString(res.buildTime) {
 			t.Fatalf("unexpected defaults: version=%q commit=%q buildTime=%q", res.version, res.commit, res.buildTime)
 		}

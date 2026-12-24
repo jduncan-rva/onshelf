@@ -5,6 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Documentation · OnShelf</title>
   <meta name="description" content="Guides for running OnShelf, bringing your library in, and connecting it to other tools.">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="OnShelf">
+  <meta property="og:title" content="Documentation · OnShelf">
+  <meta property="og:description" content="Guides for running OnShelf, bringing your library in, and connecting it to other tools.">
+  <meta property="og:url" content="https://onshelf.cc/docs/">
+  <meta property="og:image" content="https://static.onshelf.cc/screenshots/catalog-light.png">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="canonical" href="https://onshelf.cc/docs/">
   <script>
@@ -56,12 +63,15 @@
           <nav aria-label="Documentation">
             <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud Hosting</a></li>
               <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
               <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
               <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
               <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
               <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
+              <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
               <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
+              <li><a class="docs-nav-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a></li>
               <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
             </ul>
           </nav>
@@ -76,13 +86,16 @@
           <article class="prose" id="content">
             <h2 class="section-heading" id="guides">Guides</h2>
             <ul class="hairline-list stack-sm">
-            <li><a class="inline-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a><p class="section-subtitle">Run OnShelf from the binary, a container, or Podman Quadlet, then create your first account.</p></li>
+            <li><a class="inline-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a><p class="section-subtitle">Run OnShelf from the GHCR image, Docker Compose, binary, systemd, or Podman Quadlet.</p></li>
+            <li><a class="inline-link" href="/docs/cloud-hosting/">Cloud Hosting</a><p class="section-subtitle">Deploy to Railway, Fly.io, Render, or a VPS with persistent block storage.</p></li>
             <li><a class="inline-link" href="/docs/reading/">Everyday Reading Guide</a><p class="section-subtitle">Reading Desk, Bookstore Check, offline mode, reading states, and household privacy.</p></li>
             <li><a class="inline-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a><p class="section-subtitle">Bring books in from StoryGraph or Goodreads, export your data, and back up safely.</p></li>
             <li><a class="inline-link" href="/docs/sso/">Single Sign-On</a><p class="section-subtitle">Connect OnShelf to your OpenID Connect or OAuth2 identity provider.</p></li>
             <li><a class="inline-link" href="/docs/integrations/">Integrations</a><p class="section-subtitle">Audiobookshelf sync, household search links, and the built-in MCP server.</p></li>
             <li><a class="inline-link" href="/docs/ai/">Optional AI Features</a><p class="section-subtitle">Impression extraction, semantic search, and Discover, all off by default.</p></li>
+            <li><a class="inline-link" href="/docs/api/">REST API &amp; OpenAPI</a><p class="section-subtitle">Authentication, error conventions, and the embedded OpenAPI 3.1 contract.</p></li>
             <li><a class="inline-link" href="/docs/reference/">CLI &amp; Configuration Reference</a><p class="section-subtitle">Every subcommand and environment variable, plus a security and privacy overview.</p></li>
+            <li><a class="inline-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a><p class="section-subtitle">Common fixes for HTTPS camera access, MCP 403 errors, key files, and recovery.</p></li>
             </ul>
           </article>
         </div>

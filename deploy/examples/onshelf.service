@@ -1,0 +1,31 @@
+# Plain Linux systemd unit for running the static OnShelf binary directly.
+# Place binary at /usr/local/bin/onshelf, data dir at /var/lib/onshelf,
+# optional env file at /etc/onshelf/onshelf.env (root:onshelf, mode 0640 or 0600).
+
+[Unit]
+Description=OnShelf Home Library
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=onshelf
+Group=onshelf
+WorkingDirectory=/var/lib/onshelf
+Environment=ONSHELF_DATA_DIR=/var/lib/onshelf
+Environment=ONSHELF_ADDR=127.0.0.1:8085
+Environment=ONSHELF_COOKIE_SECURE=1
+EnvironmentFile=-/etc/onshelf/onshelf.env
+ExecStart=/usr/local/bin/onshelf serve
+Restart=always
+RestartSec=3
+TimeoutStopSec=30
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/onshelf
+
+[Install]
+WantedBy=multi-user.target

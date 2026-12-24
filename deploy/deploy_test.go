@@ -11,7 +11,9 @@ import (
 
 const (
 	operatorEnvFile       = "/etc/onshelf/onshelf.env"
+	devOperatorEnvFile    = "/etc/onshelf/onshelf-dev.env"
 	expectedProdImageLine = "Image=apps.tail73a9d1.ts.net:5000/onshelf/onshelf:latest"
+	expectedDevImageLine  = "Image=apps.tail73a9d1.ts.net:5000/onshelf/onshelf-dev:latest"
 )
 
 func parseQuadletSections(raw string) map[string][]string {
@@ -50,17 +52,32 @@ func TestWedgwoodAndDeployConfig(t *testing.T) {
 	var cfg struct {
 		Version      int `json:"version"`
 		Environments map[string]struct {
-			Target   string   `json:"target"`
-			URL      string   `json:"url"`
-			Paths    []string `json:"paths"`
+			Target       string   `json:"target"`
+			URL          string   `json:"url"`
+			Paths        []string `json:"paths"`
+			Triggers     []string `json:"triggers"`
+			Uses         []string `json:"uses"`
+			PromotesFrom []struct {
+				Environment string `json:"environment"`
+			} `json:"promotes_from"`
 			Bindings struct {
 				Secrets []string `json:"secrets"`
+				OCIPush []string `json:"oci_push"`
 			} `json:"bindings"`
+			Steps []struct {
+				Name           string `json:"name"`
+				Action         string `json:"action"`
+				ContainerBuild bool   `json:"container_build"`
+			} `json:"steps"`
 		} `json:"environments"`
 		CI struct {
 			Checks []struct {
 				Name string `json:"name"`
 			} `json:"checks"`
+			Builds []struct {
+				Name    string                     `json:"name"`
+				Outputs map[string]json.RawMessage `json:"outputs"`
+			} `json:"builds"`
 		} `json:"ci"`
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
@@ -72,30 +89,73 @@ func TestWedgwoodAndDeployConfig(t *testing.T) {
 	if len(cfg.CI.Checks) == 0 {
 		t.Fatal("expected CI checks in .wedgwood")
 	}
+	buildOutputs := map[string]bool{}
+	for _, b := range cfg.CI.Builds {
+		for outName := range b.Outputs {
+			buildOutputs[outName] = true
+		}
+	}
+	for _, wantOut := range []string{"onshelf-image", "onshelf-binaries", "site-bundle"} {
+		if !buildOutputs[wantOut] {
+			t.Fatalf("missing ci.builds output %q in .wedgwood (got %v)", wantOut, buildOutputs)
+		}
+	}
+
+	dev, ok := cfg.Environments["dev"]
+	if !ok || dev.Target != "apps" || !reflect.DeepEqual(dev.Triggers, []string{"ci"}) ||
+		!reflect.DeepEqual(dev.Uses, []string{"onshelf-image"}) {
+		t.Fatalf("unexpected dev env: %+v (ok=%v)", dev, ok)
+	}
+	for _, s := range dev.Steps {
+		if s.ContainerBuild {
+			t.Fatalf("dev env step %q must not build containers", s.Name)
+		}
+	}
+
 	prod, ok := cfg.Environments["prod"]
-	if !ok || prod.Target != "apps" {
-		t.Fatalf("expected prod env targeting apps, got %+v (ok=%v)", prod, ok)
+	if !ok || prod.Target != "apps" || !reflect.DeepEqual(prod.Triggers, []string{"manual"}) ||
+		!reflect.DeepEqual(prod.Uses, []string{"onshelf-image"}) ||
+		len(prod.PromotesFrom) != 1 || prod.PromotesFrom[0].Environment != "dev" {
+		t.Fatalf("unexpected prod env: %+v (ok=%v)", prod, ok)
+	}
+	for _, s := range prod.Steps {
+		if s.ContainerBuild {
+			t.Fatalf("prod env step %q must not build containers", s.Name)
+		}
+	}
+
+	ghRel, ok := cfg.Environments["github-release"]
+	if !ok || ghRel.Target != "github" ||
+		!reflect.DeepEqual(ghRel.Triggers, []string{"dependency"}) ||
+		!reflect.DeepEqual(ghRel.Uses, []string{"onshelf-image", "onshelf-binaries"}) ||
+		len(ghRel.PromotesFrom) != 1 || ghRel.PromotesFrom[0].Environment != "prod" ||
+		!reflect.DeepEqual(ghRel.Bindings.OCIPush, []string{"onshelf-ghcr"}) ||
+		!reflect.DeepEqual(ghRel.Bindings.Secrets, []string{"onshelf-github-release-token"}) {
+		t.Fatalf("unexpected github-release env: %+v (ok=%v)", ghRel, ok)
 	}
 
 	site, ok := cfg.Environments["site"]
 	if !ok || site.Target != "apps" || site.URL != "https://onshelf.cc" ||
 		!reflect.DeepEqual(site.Paths, []string{"site/**"}) ||
+		!reflect.DeepEqual(site.Uses, []string{"site-bundle"}) ||
 		!reflect.DeepEqual(site.Bindings.Secrets, []string{"onshelf-cloudflare"}) {
 		t.Fatalf("unexpected site env: %+v (ok=%v)", site, ok)
 	}
 
-	quadlet, err := os.ReadFile("onshelf.container")
-	if err != nil {
-		t.Fatalf("read onshelf.container: %v", err)
-	}
-	imageLines := 0
-	for _, line := range strings.Split(string(quadlet), "\n") {
-		if strings.HasPrefix(line, "Image=") {
-			imageLines++
+	for _, unit := range []string{"onshelf.container", "onshelf-dev.container"} {
+		quadlet, err := os.ReadFile(unit)
+		if err != nil {
+			t.Fatalf("read %s: %v", unit, err)
 		}
-	}
-	if imageLines != 1 {
-		t.Fatalf("onshelf.container must contain exactly one Image= line, got %d", imageLines)
+		imageLines := 0
+		for _, line := range strings.Split(string(quadlet), "\n") {
+			if strings.HasPrefix(line, "Image=") {
+				imageLines++
+			}
+		}
+		if imageLines != 1 {
+			t.Fatalf("%s must contain exactly one Image= line, got %d", unit, imageLines)
+		}
 	}
 
 	knownHosts, err := os.ReadFile("known_hosts")
@@ -106,44 +166,48 @@ func TestWedgwoodAndDeployConfig(t *testing.T) {
 		t.Fatal("known_hosts missing apps.tail73a9d1.ts.net")
 	}
 
-	for _, script := range []string{"build-stamp.sh", "deploy.sh", "../site/deploy.sh"} {
+	for _, script := range []string{
+		"build-stamp.sh",
+		"build-image.sh",
+		"build-binaries.sh",
+		"deploy.sh",
+		"publish-github-release.sh",
+		"../site/build.sh",
+		"../site/deploy.sh",
+	} {
 		if out, err := exec.Command("bash", "-n", script).CombinedOutput(); err != nil {
 			t.Fatalf("bash -n %s failed: %v\n%s", script, err, out)
 		}
 	}
 }
 
-func TestProductionQuadletOperatorEnvContract(t *testing.T) {
-	t.Parallel()
-
-	rawBytes, err := os.ReadFile("onshelf.container")
+func assertQuadletContract(t *testing.T, path, envFile, dataDir, port, imageLine string) {
+	t.Helper()
+	rawBytes, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("read onshelf.container: %v", err)
+		t.Fatalf("read %s: %v", path, err)
 	}
 	raw := string(rawBytes)
 	sections := parseQuadletSections(raw)
 
-	// Optional systemd host environment loading must live in [Service] with "-".
 	var serviceEnvFiles []string
 	for _, line := range sections["Service"] {
 		if strings.HasPrefix(line, "EnvironmentFile=") {
 			serviceEnvFiles = append(serviceEnvFiles, line)
 		}
 	}
-	wantServiceEnvFile := []string{"EnvironmentFile=-" + operatorEnvFile}
+	wantServiceEnvFile := []string{"EnvironmentFile=-" + envFile}
 	if !reflect.DeepEqual(serviceEnvFiles, wantServiceEnvFile) {
-		t.Fatalf("[Service] EnvironmentFile=%v, want %v", serviceEnvFiles, wantServiceEnvFile)
+		t.Fatalf("%s [Service] EnvironmentFile=%v, want %v", path, serviceEnvFiles, wantServiceEnvFile)
 	}
 
-	// [Container] must never use EnvironmentFile (maps to podman --env-file)
-	// or EnvironmentHost (forwards the entire host environment).
 	var podmanArgs []string
 	for _, line := range sections["Container"] {
 		if strings.HasPrefix(line, "EnvironmentFile=") {
-			t.Fatalf("[Container] must not declare %q (not optional in Podman Quadlet)", line)
+			t.Fatalf("%s [Container] must not declare %q (not optional in Podman Quadlet)", path, line)
 		}
 		if strings.HasPrefix(line, "EnvironmentHost=") {
-			t.Fatalf("[Container] must not declare %q (must scope forwarded env vars)", line)
+			t.Fatalf("%s [Container] must not declare %q (must scope forwarded env vars)", path, line)
 		}
 		if strings.HasPrefix(line, "PodmanArgs=") {
 			podmanArgs = append(podmanArgs, strings.TrimPrefix(line, "PodmanArgs="))
@@ -155,7 +219,7 @@ func TestProductionQuadletOperatorEnvContract(t *testing.T) {
 				key == "ONSHELF_HARDCOVER_TOKEN" ||
 				key == "ONSHELF_AUDIOBOOKSHELF_URLS" ||
 				key == "ONSHELF_DISABLE_ENRICHMENT" {
-				t.Fatalf("operator setting %q must not be hardcoded in Quadlet", line)
+				t.Fatalf("%s operator setting %q must not be hardcoded in Quadlet", path, line)
 			}
 		}
 	}
@@ -168,35 +232,41 @@ func TestProductionQuadletOperatorEnvContract(t *testing.T) {
 		"--env=ONSHELF_DISABLE_ENRICHMENT",
 	}
 	if !reflect.DeepEqual(podmanArgs, wantPodmanArgs) {
-		t.Fatalf("[Container] PodmanArgs=%v, want %v", podmanArgs, wantPodmanArgs)
+		t.Fatalf("%s [Container] PodmanArgs=%v, want %v", path, podmanArgs, wantPodmanArgs)
 	}
 
-	// Guard retained production defaults.
-	if !containsLine(sections["Unit"], "RequiresMountsFor=/home/jduncan/onshelf-data") {
-		t.Fatalf("[Unit] missing RequiresMountsFor=/home/jduncan/onshelf-data: %v", sections["Unit"])
+	if !containsLine(sections["Unit"], "RequiresMountsFor="+dataDir) {
+		t.Fatalf("%s [Unit] missing RequiresMountsFor=%s: %v", path, dataDir, sections["Unit"])
 	}
 	wantDefaults := []string{
-		expectedProdImageLine,
+		imageLine,
 		"Network=host",
-		"Volume=/home/jduncan/onshelf-data:/data",
+		"Volume=" + dataDir + ":/data",
 		"Environment=ONSHELF_DATA_DIR=/data",
-		"Environment=ONSHELF_ADDR=:8089",
+		"Environment=ONSHELF_ADDR=:" + port,
 		"Environment=ONSHELF_COOKIE_SECURE=1",
 		"Environment=TZ=America/New_York",
-		"HealthCmd=curl -fsS -m 5 http://127.0.0.1:8089/api/v1/health",
+		"HealthCmd=/usr/local/bin/onshelf healthcheck",
 		"HealthInterval=30s",
 		"HealthRetries=3",
 	}
 	for _, want := range wantDefaults {
 		if !containsLine(sections["Container"], want) {
-			t.Fatalf("[Container] missing retained default %q", want)
+			t.Fatalf("%s [Container] missing retained default %q", path, want)
 		}
 	}
 
-	// Quadlet comments and README must agree on path and root-only permissions.
-	if !strings.Contains(raw, operatorEnvFile) || !strings.Contains(raw, "0600") {
-		t.Fatalf("onshelf.container comments must document %s and mode 0600", operatorEnvFile)
+	if !strings.Contains(raw, envFile) || !strings.Contains(raw, "0600") {
+		t.Fatalf("%s comments must document %s and mode 0600", path, envFile)
 	}
+}
+
+func TestProductionAndDevQuadletOperatorEnvContract(t *testing.T) {
+	t.Parallel()
+
+	assertQuadletContract(t, "onshelf.container", operatorEnvFile, "/home/jduncan/onshelf-data", "8089", expectedProdImageLine)
+	assertQuadletContract(t, "onshelf-dev.container", devOperatorEnvFile, "/home/jduncan/onshelf-dev-data", "8090", expectedDevImageLine)
+
 	readme, err := os.ReadFile("../README.md")
 	if err != nil {
 		t.Fatalf("read README.md: %v", err)

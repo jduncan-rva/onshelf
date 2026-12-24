@@ -47,7 +47,10 @@ _onshelf_resolve_build_stamp() {
 
   local default_version="dev" default_commit="local" default_build_time
   if [ -n "$head_sha" ]; then
-    default_version="v0.1.0-${head_sha}"
+    local commit_date short_sha
+    commit_date="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y.%m.%d "$head_sha")"
+    short_sha="$(git rev-parse --short=7 "$head_sha")"
+    default_version="v${commit_date}-${short_sha}"
     default_commit="${head_sha}"
   fi
   default_build_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

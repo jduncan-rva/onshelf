@@ -15,7 +15,13 @@ import (
 
 const (
 	testRegistry       = "registry.example.test:5000"
-	testLatestImage    = testRegistry + "/onshelf/onshelf:latest"
+	testImageRepo      = "onshelf/onshelf"
+	testLatestImage    = testRegistry + "/" + testImageRepo + ":latest"
+	testImageRef       = testRegistry + "/" + testImageRepo + "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	testContainerName  = "onshelf"
+	testServiceName    = "onshelf.service"
+	testDataDir        = "/home/jduncan/onshelf-data"
+	testServicePort    = "8089"
 	testShortSHA       = "abc1234"
 	testExpectedCommit = "abc1234000000000000000000000000000000000"
 	testPrevCommit     = "1111111000000000000000000000000000000000"
@@ -70,8 +76,8 @@ func extractRemoteProdScript(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("read deploy.sh: %v", err)
 	}
-	const startMarker = `  run_ssh_script "$(cat <<'REMOTE_PROD'`
-	const endMarker = "REMOTE_PROD"
+	const startMarker = `  run_ssh_script "$(cat <<'REMOTE_ROLLOUT'`
+	const endMarker = "REMOTE_ROLLOUT"
 
 	lines := strings.Split(string(raw), "\n")
 	startIdx := -1
@@ -79,7 +85,7 @@ func extractRemoteProdScript(t *testing.T) string {
 	for i, line := range lines {
 		if line == startMarker {
 			if startIdx != -1 {
-				t.Fatalf("deploy.sh contains duplicate REMOTE_PROD start marker at line %d", i+1)
+				t.Fatalf("deploy.sh contains duplicate REMOTE_ROLLOUT start marker at line %d", i+1)
 			}
 			startIdx = i
 		} else if startIdx != -1 && line == endMarker {
@@ -88,10 +94,10 @@ func extractRemoteProdScript(t *testing.T) string {
 		}
 	}
 	if startIdx == -1 {
-		t.Fatalf("deploy.sh missing REMOTE_PROD start marker %q", startMarker)
+		t.Fatalf("deploy.sh missing REMOTE_ROLLOUT start marker %q", startMarker)
 	}
 	if endIdx == -1 {
-		t.Fatalf("deploy.sh missing REMOTE_PROD end marker %q", endMarker)
+		t.Fatalf("deploy.sh missing REMOTE_ROLLOUT end marker %q", endMarker)
 	}
 	body := strings.Join(lines[startIdx+1:endIdx], "\n")
 	if strings.TrimSpace(body) == "" {
@@ -451,6 +457,12 @@ func (f *rolloutFixture) run() rolloutResult {
 		"SHIM_BIN=" + f.shimBin,
 		"STATE_DIR=" + f.stateDir,
 		"REG=" + testRegistry,
+		"IMAGE_REPO=" + testImageRepo,
+		"IMAGE_REF=" + testImageRef,
+		"CONTAINER_NAME=" + testContainerName,
+		"SERVICE_NAME=" + testServiceName,
+		"DATA_DIR=" + testDataDir,
+		"SERVICE_PORT=" + testServicePort,
 		"SHORT_SHA=" + testShortSHA,
 		"EXPECTED_COMMIT=" + f.expectedCommit,
 		"QUADLET_B64=" + base64.StdEncoding.EncodeToString([]byte(f.newQuadlet)),
@@ -528,11 +540,11 @@ func TestRemoteRolloutSuccess(t *testing.T) {
 	if res.exitCode != 0 {
 		t.Fatalf("expected exit 0, got %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
 	}
-	if !strings.Contains(res.stdout, "OnShelf healthy at "+testExpectedCommit) {
+	if !strings.Contains(res.stdout, "OnShelf ("+testContainerName+") healthy at "+testExpectedCommit) {
 		t.Fatalf("expected healthy stdout, got %q", res.stdout)
 	}
-	if res.latestImage != testRegistry+"/onshelf/onshelf:"+testShortSHA {
-		t.Fatalf("expected :latest at new short tag, got %q", res.latestImage)
+	if res.latestImage != testImageRef {
+		t.Fatalf("expected :latest at digest ref %q, got %q", testImageRef, res.latestImage)
 	}
 	if !res.quadletExists || res.quadletBody != f.newQuadlet {
 		t.Fatalf("expected new quadlet written, exists=%v body=%q", res.quadletExists, res.quadletBody)
@@ -774,7 +786,7 @@ func TestRemoteRollbackTagSelectionAndPredecessor(t *testing.T) {
 			hasQuadlet:      false,
 			prevImg:         "",
 			prevLatestImg:   "",
-			wantLatest:      testRegistry + "/onshelf/onshelf:" + testShortSHA,
+			wantLatest:      testImageRef,
 			wantTagCalls:    1,
 			wantQuadletKeep: false,
 			wantRestart:     1,

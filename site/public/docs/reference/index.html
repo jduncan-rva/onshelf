@@ -5,6 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>CLI &amp; Configuration Reference · OnShelf Docs</title>
   <meta name="description" content="Every subcommand and environment variable, plus a security and privacy overview.">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="OnShelf">
+  <meta property="og:title" content="CLI &amp; Configuration Reference · OnShelf Docs">
+  <meta property="og:description" content="Every subcommand and environment variable, plus a security and privacy overview.">
+  <meta property="og:url" content="https://onshelf.cc/docs/reference/">
+  <meta property="og:image" content="https://static.onshelf.cc/screenshots/catalog-light.png">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="canonical" href="https://onshelf.cc/docs/reference/">
   <script>
@@ -56,12 +63,15 @@
           <nav aria-label="Documentation">
             <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud Hosting</a></li>
               <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
               <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
               <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
               <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
               <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
+              <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
               <li><a class="docs-nav-link" href="/docs/reference/" aria-current="page">CLI &amp; Configuration Reference</a></li>
+              <li><a class="docs-nav-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a></li>
               <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
             </ul>
           </nav>
@@ -82,7 +92,8 @@
               </thead>
               <tbody>
                 <tr><td><code>ONSHELF_DATA_DIR</code></td><td><code>./data</code></td><td>Directory holding <code>onshelf.db</code>, the <code>covers/</code> cache and the encryption key files. Used by every subcommand, so CLI commands must see the same value as the server.</td></tr>
-                <tr><td><code>ONSHELF_ADDR</code></td><td><code>:8085</code></td><td>Listen address for <code>onshelf serve</code>, in Go <code>host:port</code> form.</td></tr>
+                <tr><td><code>ONSHELF_ADDR</code></td><td><code>:8085</code></td><td>Listen address for <code>onshelf serve</code>, in Go <code>host:port</code> form. Overrides <code>PORT</code> when both are set.</td></tr>
+                <tr><td><code>PORT</code></td><td>unset (<code>8089</code> in container)</td><td>Fallback listen port (bound as <code>:&lt;PORT&gt;</code>) when <code>ONSHELF_ADDR</code> is unset or blank.</td></tr>
                 <tr><td><code>ONSHELF_COOKIE_SECURE</code></td><td>off</td><td>Set to <code>1</code> to mark the session cookie <code>Secure</code>. Enable it whenever OnShelf is served over HTTPS.</td></tr>
                 <tr><td><code>ONSHELF_DISABLE_ENRICHMENT</code></td><td>off</td><td>Set to <code>1</code> to turn off all outbound metadata lookups and cover downloads. Books then keep only what you enter or import.</td></tr>
                 <tr><td><code>ONSHELF_GOOGLE_BOOKS_KEY</code></td><td>unset</td><td>Optional Google Books API key for metadata lookups.</td></tr>
@@ -116,6 +127,14 @@
             <h3 id="cmd-serve">serve</h3>
             <pre><code>onshelf serve</code></pre>
             <p>Starts the web app, REST API and MCP server, plus the background workers (metadata enrichment, Discover, Audiobookshelf sync). It takes no flags and is configured only through the environment above. It shuts down gracefully on <code>SIGINT</code> or <code>SIGTERM</code>.</p>
+
+            <h3 id="cmd-healthcheck">healthcheck</h3>
+            <pre><code>onshelf healthcheck [--url &lt;url&gt;] [--timeout 5s]</code></pre>
+            <p>Probes <code>/api/v1/health</code> (defaulting to loopback for <code>ONSHELF_ADDR</code> / <code>PORT</code>) and exits 0 only when the server replies HTTP 200 with JSON <code>status: "ok"</code>. Used directly by the container <code>HEALTHCHECK</code> and Quadlet <code>HealthCmd</code>.</p>
+
+            <h3 id="cmd-backup">backup</h3>
+            <pre><code>onshelf backup [--output &lt;path&gt;] [&lt;path&gt;]</code></pre>
+            <p>Takes a hot, WAL-consistent SQLite snapshot of <code>$ONSHELF_DATA_DIR/onshelf.db</code> via <code>VACUUM INTO</code> with mode <code>0600</code>. Does not copy <code>*.key</code> files; back those up separately. Refuses missing source databases and existing destination files.</p>
 
             <h3 id="cmd-check">check</h3>
             <pre><code>onshelf check [--user email] &lt;isbn-or-title&gt;</code></pre>

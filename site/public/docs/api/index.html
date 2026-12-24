@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>REST API &amp; OpenAPI · OnShelf Docs</title>
+  <meta name="description" content="Authenticate against OnShelf's JSON REST API, inspect the embedded OpenAPI 3.1 spec, and handle errors consistently.">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="OnShelf">
+  <meta property="og:title" content="REST API &amp; OpenAPI · OnShelf Docs">
+  <meta property="og:description" content="Authenticate against OnShelf's JSON REST API and inspect the embedded OpenAPI 3.1 spec.">
+  <meta property="og:url" content="https://onshelf.cc/docs/api/">
+  <meta property="og:image" content="https://static.onshelf.cc/screenshots/catalog-light.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="canonical" href="https://onshelf.cc/docs/api/">
+  <script>
+    (function () {
+      var r = document.documentElement;
+      r.classList.add("js");
+      try {
+        var t = localStorage.getItem("onshelf-theme");
+        if (t === "light" || t === "dark") r.dataset.theme = t;
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/assets/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container site-header-inner">
+      <a class="site-brand" href="/">
+        <img src="/favicon.svg" alt="" width="30" height="30">
+        <span>OnShelf</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a class="site-nav-link" href="/">Home</a>
+        <a class="site-nav-link" href="/docs/" aria-current="page">Docs</a>
+        <a class="site-nav-link" href="https://github.com/jduncan-rva/onshelf" rel="noopener">GitHub</a>
+        <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" />
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" />
+          </svg>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="site-main">
+    <section class="site-section">
+      <div class="container docs-layout">
+        <aside class="docs-sidebar stack-md">
+          <form class="docs-search" role="search" method="get" action="/docs/search/">
+            <label class="subsection-heading" for="docs-q">Search docs</label>
+            <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
+          </form>
+          <nav aria-label="Documentation">
+            <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
+              <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+              <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
+              <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
+              <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
+              <li><a class="docs-nav-link" href="/docs/api/" aria-current="page">REST API &amp; OpenAPI</a></li>
+              <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
+              <li><a class="docs-nav-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a></li>
+              <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
+            </ul>
+          </nav>
+        </aside>
+
+        <div class="docs-main stack-lg">
+          <header class="stack-sm">
+            <p class="eyebrow"><a class="inline-link" href="/docs/">Documentation</a></p>
+            <h1 class="page-title">REST API &amp; OpenAPI</h1>
+            <p class="lead">Inspect the live OpenAPI 3.1 contract and authenticate scripts against <code>/api/v1/</code>.</p>
+          </header>
+          <article class="prose" id="content">
+            <h2 id="openapi-spec">OpenAPI 3.1 specification</h2>
+            <p>Every running OnShelf server embeds and serves its full OpenAPI 3.1 specification with no authentication required:</p>
+            <pre class="code-block"><code>curl -fsS https://onshelf.example.com/api/v1/openapi.yaml</code></pre>
+            <p>The same file lives in the repository at <code>internal/api/openapi.yaml</code>. You can also open it directly from <strong>Settings → API Keys</strong> in the web app.</p>
+
+            <h2 id="authentication">Authentication</h2>
+            <p>All routes under <code>/api/v1/</code> except <code>/health</code>, <code>/openapi.yaml</code>, and auth bootstrap/login/SSO require one of:</p>
+            <ul>
+              <li><strong>Bearer API key</strong> (recommended for scripts): create a key in <strong>Settings → API Keys</strong> and send <code>Authorization: Bearer onshelf_...</code>.</li>
+              <li><strong>Session cookie</strong>: used by the web app (<code>onshelf_session</code>, HTTP-only, <code>SameSite=Lax</code>, <code>Secure</code> when <code>ONSHELF_COOKIE_SECURE=1</code>).</li>
+              <li><strong>OIDC access token</strong> (optional): when <code>ONSHELF_SSO_RESOURCE_URI</code> is configured in discovery mode, RFC 9068 JWTs with <code>onshelf:read</code> / <code>onshelf:write</code> scopes are accepted for linked accounts.</li>
+            </ul>
+            <p><code>Authorization</code> is evaluated before cookies and fails closed—an invalid Bearer header returns <code>401</code> rather than falling back to a cookie. <code>/api/v1/mcp</code> accepts Bearer credentials only; <code>/api/v1/offline-snapshot</code> accepts session cookies only.</p>
+
+            <h2 id="requests-and-errors">Requests, headers &amp; errors</h2>
+            <ul>
+              <li><strong>JSON Content-Type:</strong> mutating JSON routes require <code>Content-Type: application/json</code> (HTTP <code>415</code> otherwise).</li>
+              <li><strong>Cross-origin protection:</strong> browser requests from another origin are rejected with HTTP <code>403</code>. Native scripts without an <code>Origin</code> header are unaffected.</li>
+              <li><strong>Error shape:</strong> failures return JSON <code>{"error": "..."}</code>. Unexpected server failures return a redacted <code>500 {"error":"internal server error"}</code> and log details server-side.</li>
+              <li><strong>Health endpoint:</strong> <code>GET /api/v1/health</code> returns <code>{"status":"ok","version":{...}}</code> for container health checks and uptime monitors.</li>
+            </ul>
+
+            <h2 id="quick-example">Quick example</h2>
+            <pre class="code-block"><code>curl -fsS \
+  -H "Authorization: Bearer onshelf_YOUR_KEY" \
+  "https://onshelf.example.com/api/v1/check?q=9780141439518"</code></pre>
+            <p>For AI assistants using the Model Context Protocol, see <a class="inline-link" href="/docs/integrations/">Integrations</a> for the stateless <code>/api/v1/mcp</code> server.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container site-footer-inner">
+      <p>OnShelf · Open source, self-hosted.</p>
+      <ul class="site-footer-links">
+        <li><a href="/">Home</a></li>
+        <li><a href="/docs/">Docs</a></li>
+        <li><a href="https://github.com/jduncan-rva/onshelf" rel="noopener">GitHub</a></li>
+      </ul>
+    </div>
+  </footer>
+  <script src="/assets/site.js" defer></script>
+</body>
+</html>

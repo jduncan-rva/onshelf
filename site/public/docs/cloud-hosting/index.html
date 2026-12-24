@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Cloud Hosting · OnShelf Docs</title>
+  <meta name="description" content="Deploy OnShelf to Railway, Fly.io, Render, or a VPS with Docker Compose and Caddy—and which serverless hosts do not fit SQLite.">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="OnShelf">
+  <meta property="og:title" content="Cloud Hosting · OnShelf Docs">
+  <meta property="og:description" content="Deploy OnShelf to Railway, Fly.io, Render, or a VPS with Docker Compose and Caddy.">
+  <meta property="og:url" content="https://onshelf.cc/docs/cloud-hosting/">
+  <meta property="og:image" content="https://static.onshelf.cc/screenshots/catalog-light.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="canonical" href="https://onshelf.cc/docs/cloud-hosting/">
+  <script>
+    (function () {
+      var r = document.documentElement;
+      r.classList.add("js");
+      try {
+        var t = localStorage.getItem("onshelf-theme");
+        if (t === "light" || t === "dark") r.dataset.theme = t;
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/assets/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container site-header-inner">
+      <a class="site-brand" href="/">
+        <img src="/favicon.svg" alt="" width="30" height="30">
+        <span>OnShelf</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a class="site-nav-link" href="/">Home</a>
+        <a class="site-nav-link" href="/docs/" aria-current="page">Docs</a>
+        <a class="site-nav-link" href="https://github.com/jduncan-rva/onshelf" rel="noopener">GitHub</a>
+        <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" />
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" />
+          </svg>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="site-main">
+    <section class="site-section">
+      <div class="container docs-layout">
+        <aside class="docs-sidebar stack-md">
+          <form class="docs-search" role="search" method="get" action="/docs/search/">
+            <label class="subsection-heading" for="docs-q">Search docs</label>
+            <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
+          </form>
+          <nav aria-label="Documentation">
+            <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/" aria-current="page">Cloud Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
+              <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+              <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
+              <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
+              <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
+              <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
+              <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
+              <li><a class="docs-nav-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a></li>
+              <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
+            </ul>
+          </nav>
+        </aside>
+
+        <div class="docs-main stack-lg">
+          <header class="stack-sm">
+            <p class="eyebrow"><a class="inline-link" href="/docs/">Documentation</a></p>
+            <h1 class="page-title">Cloud Hosting</h1>
+            <p class="lead">Run OnShelf on low-friction container hosts with persistent block storage.</p>
+          </header>
+          <article class="prose" id="content">
+            <h2 id="requirements">What a host needs</h2>
+            <p>OnShelf stores its SQLite database (WAL mode), cached covers, and encryption key files inside a single directory (<code>ONSHELF_DATA_DIR=/data</code>). Any cloud host must provide:</p>
+            <ul>
+              <li><strong>A real POSIX persistent volume</strong> mounted at <code>/data</code> so data survives restarts and upgrades.</li>
+              <li><strong>A single instance (replica count = 1).</strong> SQLite expects one writer process on local block storage.</li>
+              <li><strong>TLS termination</strong> (with <code>ONSHELF_COOKIE_SECURE=1</code>) so camera scanning, Offline Mode, and session cookies work securely.</li>
+            </ul>
+            <p>The container image listens on <code>PORT</code> (default <code>8089</code>), so platforms that inject <code>PORT</code> work without extra port flags. Background tasks (metadata enrichment, Audiobookshelf sync, Discover) pause while a scale-to-zero machine sleeps and resume on the next wake.</p>
+
+            <h2 id="railway">Railway</h2>
+            <p>Lowest click-ops friction for a household instance. Start from the template config in <code>deploy/examples/railway.json</code>:</p>
+            <ol>
+              <li>Create a new project and add a service from Docker image <code>ghcr.io/jduncan-rva/onshelf:latest</code>.</li>
+              <li>Attach a persistent volume mounted at <code>/data</code>.</li>
+              <li>Set environment variables: <code>PORT=8089</code>, <code>ONSHELF_DATA_DIR=/data</code>, and <code>ONSHELF_COOKIE_SECURE=1</code>.</li>
+              <li>Generate a public domain (HTTPS is automatic) and keep replicas at <code>1</code>.</li>
+            </ol>
+            <p>Open the generated HTTPS URL to create your first admin account.</p>
+
+            <h2 id="fly">Fly.io</h2>
+            <p>Good fit if you want low cost and optional scale-to-zero compute on NVMe volumes. Copy <code>deploy/examples/fly.toml</code> into an empty directory and run:</p>
+            <pre class="code-block"><code>fly launch --no-deploy --copy-config
+fly volumes create onshelf_data --size 3 --region iad
+fly deploy</code></pre>
+            <div class="callout callout-warning">
+              <p><strong>Keep Fly at one machine.</strong> Do not scale past 1 machine while using SQLite. Set <code>min_machines_running = 1</code> in <code>fly.toml</code> if you want Audiobookshelf sync and Discover to run continuously without waiting for HTTP traffic.</p>
+            </div>
+            <p>Set up periodic backups with <code>fly ssh console -C "/usr/local/bin/onshelf backup /data/onshelf-backup.db"</code> alongside Fly volume snapshots, and copy your <code>*.key</code> files separately.</p>
+
+            <h2 id="render">Render</h2>
+            <p>Predictable flat-rate hosting using the Blueprint in <code>deploy/examples/render.yaml</code>. Persistent disks on Render require a paid compute plan (Starter or higher) and automatically enforce a single instance with stop-before-start deploys.</p>
+            <ol>
+              <li>Create a Web Service with <strong>Existing Image</strong> set to <code>ghcr.io/jduncan-rva/onshelf:latest</code> (or deploy the Blueprint).</li>
+              <li>Choose the Starter plan (or larger) and add a persistent disk mounted at <code>/data</code>.</li>
+              <li>Set <code>ONSHELF_DATA_DIR=/data</code> and <code>ONSHELF_COOKIE_SECURE=1</code>, and set the health check path to <code>/api/v1/health</code>.</li>
+            </ol>
+
+            <h2 id="vps">VPS with Docker Compose &amp; Caddy</h2>
+            <p>For full control and simple flat pricing (DigitalOcean Droplet, Hetzner, or similar), run Docker Compose behind Caddy:</p>
+            <ol>
+              <li>Provision a small Linux VM with Docker (or Podman) and point your domain's DNS record at it.</li>
+              <li>Download <code>deploy/examples/compose.yaml</code> and start it with <code>docker compose up -d</code>.</li>
+              <li>Add Caddy in front:</li>
+            </ol>
+            <pre class="code-block"><code>onshelf.example.com {
+    reverse_proxy 127.0.0.1:8089
+}</code></pre>
+            <p>Back up the database live with <code>docker exec onshelf /usr/local/bin/onshelf backup /data/backup.db</code> (and copy <code>*.key</code> files to a separate location).</p>
+
+            <h2 id="unsupported">Platforms that do not fit SQLite</h2>
+            <p>Avoid deploying OnShelf onto platforms whose container storage is ephemeral or object-store-backed:</p>
+            <table>
+              <thead>
+                <tr><th scope="col">Platform</th><th scope="col">Why it does not fit</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>DigitalOcean App Platform</strong></td><td>No persistent block volumes; container disks are wiped on every restart or redeploy. Use a DigitalOcean Droplet instead.</td></tr>
+                <tr><td><strong>Cloudflare Workers / Containers</strong></td><td>Workers cannot run a Go HTTP server with POSIX SQLite WAL, and Container disks are ephemeral across sleep/restart.</td></tr>
+                <tr><td><strong>Google Cloud Run</strong></td><td>GCS FUSE mounts sit on object storage rather than POSIX block storage, which breaks SQLite WAL write locking and random I/O.</td></tr>
+              </tbody>
+            </table>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container site-footer-inner">
+      <p>OnShelf · Open source, self-hosted.</p>
+      <ul class="site-footer-links">
+        <li><a href="/">Home</a></li>
+        <li><a href="/docs/">Docs</a></li>
+        <li><a href="https://github.com/jduncan-rva/onshelf" rel="noopener">GitHub</a></li>
+      </ul>
+    </div>
+  </footer>
+  <script src="/assets/site.js" defer></script>
+</body>
+</html>

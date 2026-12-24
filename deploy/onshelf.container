@@ -53,7 +53,7 @@ PodmanArgs=--env=ONSHELF_HARDCOVER_TOKEN
 PodmanArgs=--env=ONSHELF_AUDIOBOOKSHELF_URLS
 PodmanArgs=--env=ONSHELF_DISABLE_ENRICHMENT
 
-HealthCmd=curl -fsS -m 5 http://127.0.0.1:8089/api/v1/health
+HealthCmd=/usr/local/bin/onshelf healthcheck
 HealthInterval=30s
 HealthRetries=3
 

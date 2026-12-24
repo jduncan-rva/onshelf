@@ -10,6 +10,11 @@
     <meta property="og:title" content="OnShelf — Self-hosted home library and reading tracker" />
     <meta property="og:description" content="Do we already own a copy of this at home, and have I read it? One static Go binary for your shelves, reading history, Audiobookshelf sync, and AI agents." />
     <meta property="og:url" content="https://onshelf.cc/" />
+    <meta property="og:image" content="https://static.onshelf.cc/screenshots/catalog-light.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="OnShelf — Self-hosted home library and reading tracker" />
+    <meta name="twitter:description" content="Do we already own a copy of this at home, and have I read it? One static Go binary for your shelves, reading history, Audiobookshelf sync, and AI agents." />
+    <meta name="twitter:image" content="https://static.onshelf.cc/screenshots/catalog-light.png" />
     <link rel="canonical" href="https://onshelf.cc/" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <script>
@@ -578,12 +583,13 @@ onshelf export json       --user you@example.com --output backup.json</code></pr
               <div class="host-panel" data-host-panel="quadlet" hidden>
                 <pre class="code-block"><code>[Container]
 ContainerName=onshelf
-Image=ghcr.io/example/onshelf:latest
+Image=ghcr.io/jduncan-rva/onshelf:latest
 Volume=/srv/onshelf/data:/data
-PublishPort=127.0.0.1:8085:8089
+PublishPort=127.0.0.1:8089:8089
 Environment=ONSHELF_DATA_DIR=/data
+Environment=PORT=8089
 Environment=ONSHELF_COOKIE_SECURE=1
-HealthCmd=curl -fsS -m 5 http://127.0.0.1:8089/api/v1/health
+HealthCmd=/usr/local/bin/onshelf healthcheck
 
 [Service]
 EnvironmentFile=-/etc/onshelf/onshelf.env

@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: onshelf
+    runtime: image
+    # Paid plan is required for persistent disks.
+    plan: starter
+    region: oregon
+    image:
+      url: ghcr.io/jduncan-rva/onshelf:latest
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: ONSHELF_DATA_DIR
+        value: /data
+      - key: ONSHELF_COOKIE_SECURE
+        value: "1"
+    disk:
+      name: onshelf-data
+      mountPath: /data
+      sizeGB: 5

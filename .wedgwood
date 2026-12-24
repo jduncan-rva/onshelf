@@ -2,10 +2,10 @@
   "$schema": "https://wedgwood.local/schemas/wedgwood.v2.json",
   "version": 2,
   "path_images": {
-    "web": "apps.tail73a9d1.ts.net:5000/wedgwood/stack-node:latest"
+    "web": "@default/wedgwood/stack-node:latest"
   },
   "defaults": {
-    "image": "apps.tail73a9d1.ts.net:5000/wedgwood/stack-go:latest",
+    "image": "@default/wedgwood/stack-go:latest",
     "timeout_minutes": 20,
     "build_env": {
       "NPM_CONFIG_CACHE": "/cache/npm"
@@ -33,7 +33,7 @@
       {
         "name": "web",
         "paths": ["web/**"],
-        "image": "apps.tail73a9d1.ts.net:5000/wedgwood/stack-node:latest",
+        "image": "@default/wedgwood/stack-node:latest",
         "resources": { "cpu": 2, "memory_mb": 2048 },
         "command": "cd web && npm ci --no-audit --no-fund && npm test && npm run build"
       },
@@ -42,6 +42,52 @@
         "paths": ["cmd/**", "internal/**", "web/**", "Makefile", "deploy/build-stamp.sh", "go.mod", "go.sum"],
         "resources": { "cpu": 4, "memory_mb": 2048 },
         "command": "out=$(mktemp -d) && trap 'rm -rf \"$out\"' EXIT && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o \"$out/onshelf\" ./cmd/onshelf"
+      }
+    ],
+    "builds": [
+      {
+        "name": "image",
+        "paths": ["cmd/**", "internal/**", "web/**", "deploy/Containerfile", "deploy/build-stamp.sh", "deploy/build-image.sh", "go.mod", "go.sum", ".wedgwood"],
+        "image": "@default/wedgwood/stack-buildah:latest",
+        "node_selector": { "os": "linux", "arch": "amd64" },
+        "container_build": true,
+        "oci_push": ["default"],
+        "resources": { "cpu": 4, "memory_mb": 4096 },
+        "outputs": {
+          "onshelf-image": {
+            "kind": "oci",
+            "image": "@default/onshelf/onshelf"
+          }
+        },
+        "command": "./deploy/build-image.sh"
+      },
+      {
+        "name": "binaries",
+        "paths": ["cmd/**", "internal/**", "web/**", "deploy/Containerfile", "deploy/build-stamp.sh", "deploy/build-binaries.sh", "go.mod", "go.sum", ".wedgwood"],
+        "image": "@default/wedgwood/stack-buildah:latest",
+        "node_selector": { "os": "linux", "arch": "amd64" },
+        "container_build": true,
+        "resources": { "cpu": 4, "memory_mb": 4096 },
+        "outputs": {
+          "onshelf-binaries": {
+            "kind": "file",
+            "path": "dist/onshelf-binaries.tar.gz"
+          }
+        },
+        "command": "./deploy/build-binaries.sh"
+      },
+      {
+        "name": "site-bundle",
+        "paths": ["site/**"],
+        "image": "@default/wedgwood/stack-go:latest",
+        "resources": { "cpu": 2, "memory_mb": 1024 },
+        "outputs": {
+          "site-bundle": {
+            "kind": "file",
+            "path": "dist/onshelf-site.tar.gz"
+          }
+        },
+        "command": "./site/build.sh"
       }
     ]
   },
@@ -54,29 +100,75 @@
     },
     {
       "name": "npm",
-      "image": "apps.tail73a9d1.ts.net:5000/wedgwood/stack-node:latest",
+      "image": "@default/wedgwood/stack-node:latest",
       "caches": ["npm"],
       "node_selector": { "os": "linux", "runtime": "podman" },
       "command": "cd web && npm ci --no-audit --no-fund"
     }
   ],
   "environments": {
-    "prod": {
+    "dev": {
       "kind": "podman",
       "target": "apps",
-      "url": "https://onshelf.duncanfamily.cc",
-      "image": "apps.tail73a9d1.ts.net:5000/wedgwood/stack-buildah:latest",
+      "url": "https://onshelf-dev.duncanfamily.cc",
+      "image": "@default/wedgwood/stack-go:latest",
       "node_selector": { "os": "linux", "arch": "amd64" },
-      "timeout_minutes": 20,
+      "timeout_minutes": 10,
       "triggers": ["ci"],
+      "paths": ["cmd/**", "internal/**", "web/**", "deploy/**", "go.mod", "go.sum"],
+      "uses": ["onshelf-image"],
       "bindings": { "secrets": ["deploy-ssh-key"] },
       "steps": [
         {
           "name": "deploy",
           "action": "deploy",
-          "container_build": true,
+          "secrets": ["deploy-ssh-key"],
+          "command": "./deploy/deploy.sh dev"
+        }
+      ]
+    },
+    "prod": {
+      "kind": "podman",
+      "target": "apps",
+      "url": "https://onshelf.duncanfamily.cc",
+      "image": "@default/wedgwood/stack-go:latest",
+      "node_selector": { "os": "linux", "arch": "amd64" },
+      "timeout_minutes": 10,
+      "promotes_from": [{ "environment": "dev" }],
+      "triggers": ["manual"],
+      "uses": ["onshelf-image"],
+      "bindings": { "secrets": ["deploy-ssh-key"] },
+      "steps": [
+        {
+          "name": "deploy",
+          "action": "deploy",
           "secrets": ["deploy-ssh-key"],
           "command": "./deploy/deploy.sh prod"
+        }
+      ]
+    },
+    "github-release": {
+      "kind": "podman",
+      "target": "github",
+      "url": "https://github.com/jduncan-rva/onshelf/releases",
+      "image": "@default/wedgwood/stack-buildah:latest",
+      "node_selector": { "os": "linux", "arch": "amd64" },
+      "timeout_minutes": 15,
+      "promotes_from": [{ "environment": "prod" }],
+      "triggers": ["dependency"],
+      "uses": ["onshelf-image", "onshelf-binaries"],
+      "bindings": {
+        "oci_push": ["onshelf-ghcr"],
+        "secrets": ["onshelf-github-release-token"]
+      },
+      "steps": [
+        {
+          "name": "publish",
+          "action": "deploy",
+          "container_build": true,
+          "oci_push": ["onshelf-ghcr"],
+          "secrets": ["onshelf-github-release-token"],
+          "command": "./deploy/publish-github-release.sh"
         }
       ]
     },
@@ -84,10 +176,11 @@
       "kind": "podman",
       "target": "apps",
       "url": "https://onshelf.cc",
-      "image": "apps.tail73a9d1.ts.net:5000/wedgwood/stack-node:latest",
+      "image": "@default/wedgwood/stack-node:latest",
       "timeout_minutes": 10,
       "triggers": ["ci"],
       "paths": ["site/**"],
+      "uses": ["site-bundle"],
       "bindings": { "secrets": ["onshelf-cloudflare"] },
       "steps": [
         {

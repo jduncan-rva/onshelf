@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -33,6 +34,16 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
+func resolveListenAddr(getenv func(string) string) string {
+	if v := strings.TrimSpace(getenv("ONSHELF_ADDR")); v != "" {
+		return v
+	}
+	if port := strings.TrimSpace(getenv("PORT")); port != "" {
+		return ":" + port
+	}
+	return ":8085"
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		runServe()
@@ -44,6 +55,10 @@ func main() {
 	case "version":
 		info := version.Current()
 		fmt.Printf("onshelf %s (commit %s, built %s)\n", info.Version, info.Commit, info.BuildTime)
+	case "healthcheck":
+		runHealthcheck(os.Args[2:])
+	case "backup":
+		runBackup(os.Args[2:])
 	case "check":
 		runCheck(os.Args[2:])
 	case "import":
@@ -53,7 +68,7 @@ func main() {
 	case "user":
 		runUser(os.Args[2:])
 	default:
-		fmt.Fprintf(os.Stderr, "usage: onshelf <serve|check|import storygraph|goodreads|export storygraph|export json|user create|set-password|version>\n")
+		fmt.Fprintf(os.Stderr, "usage: onshelf <serve|healthcheck|backup|check|import storygraph|goodreads|export storygraph|export json|user create|set-password|version>\n")
 		os.Exit(1)
 	}
 }
@@ -78,7 +93,7 @@ func openStores() (dataDir string, conn *sql.DB, authStore *auth.Store, libStore
 }
 
 func runServe() {
-	addr := envOr("ONSHELF_ADDR", ":8085")
+	addr := resolveListenAddr(os.Getenv)
 	cookieSecure := os.Getenv("ONSHELF_COOKIE_SECURE") == "1"
 	sso, err := ssoProviderFromEnv(os.Getenv)
 	if err != nil {
