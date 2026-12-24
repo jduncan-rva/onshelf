@@ -7,6 +7,7 @@ Independent, zero-build static website for OnShelf. Kept in its own nested Go mo
 ```text
 site/
 ├── go.mod                  # Nested stdlib-only Go module for sitecheck
+├── upload-static.sh        # Uploads static media to the R2 bucket (see Static media)
 ├── tools/sitecheck/        # Static link, asset, CDN, and color checker
 └── public/                 # Deploy output directory (serve directly)
     ├── favicon.svg         # Circular Shelf Seal mark (copied from web/public/favicon.svg)
@@ -21,6 +22,24 @@ site/
     └── 404.html            # Not-found page
 ```
 
+Static media (screenshots and other images) is not stored in this tree; it lives in the `onshelf-static` R2 bucket and is served from `https://static.onshelf.cc/`.
+
+## Static media (R2)
+
+Binary media must not be committed to git. Upload it to the `onshelf-static` R2 bucket with the helper and reference the printed URL:
+
+```sh
+site/upload-static.sh screenshots/ /path/to/catalog-light.png
+# prints https://static.onshelf.cc/screenshots/catalog-light.png
+```
+
+- The first argument is the key prefix (safe path segments with a trailing slash); the remaining arguments are local files. File names may use only `[A-Za-z0-9._-]`. Supported types: png, jpg/jpeg, webp, gif, avif, svg, mp4, webm, woff2.
+- Settings come from `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `R2_PUBLIC_BASE_URL`, and `CLOUDFLARE_ACCOUNT_ID` environment variables. Any unset value is read from env-style lines in `$WEDGWOOD_SECRETS_DIR/onshelf-cloudflare` (default `/run/secrets`). Missing keys or files fail the run; credentials are never printed.
+- Requires `curl` 7.75 or newer (SigV4 support); no other dependencies.
+- Re-uploading the same key overwrites the object, so bump the file name when changing a published image.
+
+Reference uploaded media from HTML by its `https://static.onshelf.cc/` URL. The `sitecheck` rule for this is listed under Check.
+
 ## Check
 
 Run from `site/`:
@@ -33,6 +52,7 @@ cd site && test -z "$(gofmt -l .)" && go vet ./... && go test ./... && go run ./
 
 - Broken internal `href`, `src`, `srcset`, `poster`, `@import`, or `url()` targets (directory links resolve to `index.html`; `#anchor` fragments must match an `id` in the target HTML file)
 - External stylesheet, font, preconnect, `dns-prefetch`, `modulepreload`, or script requests (`http://`, `https://`, or protocol-relative `//`)
+- External media (`img`/`source` `src` and `srcset`, `video` `poster`) that is not under `https://static.onshelf.cc/` (the only trusted media origin; see Static media (R2))
 - Forbidden terms (case-insensitive `sadie`, `duncanfamily`, `/home/`, `wedgwood`) in any text file under the checked directory
 - Forbidden pure black/white CSS colors (`#000`, `#000000`, `#fff`, `#ffffff`, `rgb(0, 0, 0)`, `rgb(255, 255, 255)`, `black`, `white`)
 
