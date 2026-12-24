@@ -302,6 +302,33 @@ components:
           type: array
           maxItems: 5
           items: { $ref: "#/components/schemas/HouseholdSearchLink" }
+    ReleaseUpdate:
+      type: object
+      additionalProperties: false
+      required: [tag, url]
+      properties:
+        tag:
+          type: string
+          description: Latest public GitHub release tag.
+        url:
+          type: string
+          format: uri
+          description: Server-constructed GitHub release page URL for the tag.
+    HouseholdVersion:
+      type: object
+      additionalProperties: false
+      required: [version, commit, build_time, update]
+      properties:
+        version: { type: string }
+        commit: { type: string }
+        build_time: { type: string }
+        update:
+          oneOf:
+            - $ref: "#/components/schemas/ReleaseUpdate"
+            - type: "null"
+          description: >-
+            Non-null only when the running version is not `dev` and a cached
+            latest public GitHub release tag differs by exact string equality.
     LLMSettings:
       type: object
       additionalProperties: false
@@ -1072,6 +1099,25 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/HouseholdSearchLinks" }
         "400": { description: Invalid JSON, missing links array, more than 5 links, empty label, or invalid/unsafe URL template }
+        "401": { description: Authentication required }
+        "403": { description: Admin access required }
+  /household/version:
+    get:
+      summary: Get running version and cached latest GitHub release (admin only)
+      description: >-
+        Returns the running build version, commit, and build time alongside an
+        optional `update` object (`{tag, url}`) from a cached, unauthenticated
+        check of the latest public GitHub release for `jduncan-rva/onshelf`.
+        `dev` builds skip GitHub and return `update: null`. Non-matching tags
+        are compared by exact string equality, the release URL is constructed
+        server-side from the tag, and upstream failures still return 200 with
+        `update: null`.
+      responses:
+        "200":
+          description: Running build info and optional update metadata
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HouseholdVersion" }
         "401": { description: Authentication required }
         "403": { description: Admin access required }
   /household/llm:
