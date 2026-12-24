@@ -131,7 +131,10 @@ func TestLoadCreatesPrivateDir(t *testing.T) {
 
 func TestCreateSyncsDirsAfterPublishAndRetryReusesKey(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(root, "a", "b", "test.key")
 	var synced []string
 	errSync := errors.New("injected dir sync failure")
@@ -140,7 +143,10 @@ func TestCreateSyncsDirsAfterPublishAndRetryReusesKey(t *testing.T) {
 			t.Errorf("dir %s synced before key publication: %v", dir, err)
 		}
 		synced = append(synced, dir)
-		return errSync
+		if dir == root {
+			return errSync
+		}
+		return nil
 	}
 	key, syncErr := loadOrCreate(path, false, failing)
 	if !errors.Is(syncErr, errSync) || key != nil {
@@ -158,7 +164,8 @@ func TestCreateSyncsDirsAfterPublishAndRetryReusesKey(t *testing.T) {
 	if key, err := loadOrCreate(path, true, failing); !errors.Is(err, errSync) || key != nil {
 		t.Fatalf("retry trusted unsynced entry: key=%v err=%v", key != nil, err)
 	}
-	if want := []string{filepath.Dir(path)}; !slices.Equal(synced, want) {
+	want := []string{filepath.Dir(path), filepath.Join(root, "a"), root}
+	if !slices.Equal(synced, want) {
 		t.Fatalf("retry synced %v, want %v", synced, want)
 	}
 	var ok []string
@@ -166,21 +173,24 @@ func TestCreateSyncsDirsAfterPublishAndRetryReusesKey(t *testing.T) {
 	if err != nil || !bytes.Equal(key, published) {
 		t.Fatalf("reload after durability: same=%v err=%v", bytes.Equal(key, published), err)
 	}
-	if len(ok) != 1 {
-		t.Fatalf("reload must sync key dir before use, synced %v", ok)
+	if len(ok) < len(want) || !slices.Equal(ok[:len(want)], want) {
+		t.Fatalf("reload synced %v, want prefix %v", ok, want)
 	}
 }
 
 func TestCreateSyncsNewlyCreatedDirParents(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(root, "a", "b", "test.key")
 	var synced []string
 	if _, err := createWith(path, writeAndSync, func(dir string) error { synced = append(synced, dir); return nil }); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{filepath.Join(root, "a", "b"), filepath.Join(root, "a"), root}
-	if !slices.Equal(synced, want) {
-		t.Fatalf("synced %v, want %v", synced, want)
+	if len(synced) < len(want) || !slices.Equal(synced[:len(want)], want) {
+		t.Fatalf("synced %v, want prefix %v", synced, want)
 	}
 }

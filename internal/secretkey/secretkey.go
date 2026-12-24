@@ -28,8 +28,9 @@ type Box struct {
 // (0600, temp file + fsync + os.Link publish + directory fsync) unless required
 // is true, meaning encrypted data already depends on it; then Load fails instead
 // of minting a key that could never decrypt that data. An existing file must hold
-// exactly Size bytes, and its directory is fsynced before use so a key published
-// by a crashed or failed attempt is never trusted before its entry is durable.
+// exactly Size bytes. On both paths, Load fsyncs the key directory and its
+// ancestors before returning, even if another attempt published the key or
+// created some of those directories.
 func Load(path string, required bool) (*Box, error) {
 	key, err := loadOrCreate(path, required, syncDir)
 	if err != nil {
@@ -81,8 +82,8 @@ func loadOrCreate(path string, required bool, sync dirSyncer) ([]byte, error) {
 			return nil, err
 		}
 		// The entry may be visible but unsynced (failed or concurrent creator).
-		if err := sync(filepath.Dir(path)); err != nil {
-			return nil, fmt.Errorf("sync key dir for %s: %w", name, err)
+		if err := syncKeyDirs(path, sync); err != nil {
+			return nil, err
 		}
 		return key, nil
 	}
@@ -117,15 +118,11 @@ type keyWriter func(f *os.File, key []byte) error
 
 // createWith writes the key to a temp file beside path and publishes it with
 // os.Link, which fails if path already exists, then fsyncs the key directory and
-// the parent of every directory it created. A failed attempt never leaves a
-// partial key file or temp file behind and never returns the key.
+// its ancestors. A failure after publication may leave the complete key file
+// behind but never returns the key.
 func createWith(path string, write keyWriter, sync dirSyncer) ([]byte, error) {
 	name := filepath.Base(path)
 	dir := filepath.Dir(path)
-	chain, err := durabilityChain(dir)
-	if err != nil {
-		return nil, fmt.Errorf("stat key dir for %s: %w", name, err)
-	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create key dir for %s: %w", name, err)
 	}
@@ -152,33 +149,32 @@ func createWith(path string, write keyWriter, sync dirSyncer) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("publish key file %s: %w", name, err)
 	}
-	for _, d := range chain {
-		if err := sync(d); err != nil {
-			return nil, fmt.Errorf("sync key dir for %s: %w", name, err)
-		}
+	if err := syncKeyDirs(path, sync); err != nil {
+		return nil, err
 	}
 	return key, nil
 }
 
-// durabilityChain returns dir followed by the parent of each missing directory
-// up to and including the nearest existing ancestor: every directory whose
-// entries change when dir is created and the key is published in it.
-func durabilityChain(dir string) ([]string, error) {
-	chain := []string{dir}
-	for d := dir; ; {
-		_, err := os.Stat(d)
-		if err == nil {
-			return chain, nil
+// There is no reliable way to tell which visible ancestors were created by
+// another attempt but not synced, so walk the whole chain from leaf to root.
+func syncKeyDirs(path string, sync dirSyncer) error {
+	dir, err := filepath.Abs(filepath.Dir(path))
+	if err != nil {
+		return fmt.Errorf("resolve key dir for %s: %w", filepath.Base(path), err)
+	}
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		return fmt.Errorf("resolve key dir for %s: %w", filepath.Base(path), err)
+	}
+	for {
+		if err := sync(dir); err != nil {
+			return fmt.Errorf("sync key dir for %s: %w", filepath.Base(path), err)
 		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return nil, err
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
 		}
-		parent := filepath.Dir(d)
-		if parent == d {
-			return chain, nil
-		}
-		chain = append(chain, parent)
-		d = parent
+		dir = parent
 	}
 }
 
