@@ -9,12 +9,12 @@ It ships as one static, zero-CGO Go binary with an embedded Svelte 5 web app, a 
 ## Screenshots
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/assets/screenshots/scan-check-dark.png">
-  <img alt="Bookstore check result: you already own this book at home" src="site/public/assets/screenshots/scan-check-light.png" width="360">
+  <source media="(prefers-color-scheme: dark)" srcset="https://static.onshelf.cc/screenshots/scan-check-dark.png">
+  <img alt="Bookstore check result: you already own this book at home" src="https://static.onshelf.cc/screenshots/scan-check-light.png" width="360">
 </picture>
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/assets/screenshots/catalog-dark.png">
-  <img alt="Catalog view of the household library" src="site/public/assets/screenshots/catalog-light.png" width="720">
+  <source media="(prefers-color-scheme: dark)" srcset="https://static.onshelf.cc/screenshots/catalog-dark.png">
+  <img alt="Catalog view of the household library" src="https://static.onshelf.cc/screenshots/catalog-light.png" width="720">
 </picture>
 
 ## Features
@@ -57,7 +57,7 @@ podman run --rm -p 8089:8089 -v onshelf-data:/data onshelf:local
 
 Open <http://localhost:8089> and create the admin account. The container listens on port 8089 and stores its data in `/data`.
 
-For a production host, `deploy/onshelf.container` is a rootful Podman Quadlet unit. Host-local secrets and overrides belong in `/etc/onshelf/onshelf.env`, a root-owned file with mode `0600`; see [Host Environment Overrides](#host-environment-overrides) for the details.
+For a production host, `deploy/onshelf.container` is a rootful Podman Quadlet unit. Host-local secrets and overrides belong in `/etc/onshelf/onshelf.env`, a root-owned file with mode `0600`; see [host-local overrides](https://onshelf.cc/docs/self-hosting/#host-overrides) for the details.
 
 ### Configuration
 
@@ -72,19 +72,6 @@ Configuration is entirely through environment variables. The most common ones:
 
 The full list is in the [configuration reference](https://onshelf.cc/docs/reference/). Setup guides cover [self-hosting](https://onshelf.cc/docs/self-hosting/), [single sign-on](https://onshelf.cc/docs/sso/) and [integrations](https://onshelf.cc/docs/integrations/), including Audiobookshelf.
 
-## Host Environment Overrides
-
-`deploy/deploy.sh` replaces the Quadlet unit on every deploy, so local settings live outside the repository in `/etc/onshelf/onshelf.env`:
-
-```bash
-sudo install -d -o root -g root -m 0700 /etc/onshelf
-sudo install -o root -g root -m 0600 /dev/null /etc/onshelf/onshelf.env
-sudoedit /etc/onshelf/onshelf.env
-sudo systemctl restart onshelf.service
-```
-
-Use one `KEY=VALUE` per line in systemd `EnvironmentFile` format. Only SSO, metadata, Audiobookshelf and enrichment settings are forwarded into the container; deployment defaults such as the data path and port stay fixed in the Quadlet unit.
-
 ## Documentation
 
 - **Guides and reference:** [onshelf.cc/docs](https://onshelf.cc/docs/)
@@ -93,7 +80,7 @@ Use one `KEY=VALUE` per line in systemd `EnvironmentFile` format. Only SSO, meta
 
 ## Contributing
 
-Bug reports, fixes and feature ideas are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. To report a security issue, follow the [security overview](https://onshelf.cc/docs/reference/#security) rather than opening a public issue.
+Bug reports, fixes and feature ideas are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. To report a security issue, follow [SECURITY.md](SECURITY.md) rather than opening a public issue.
 
 ## License
 

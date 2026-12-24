@@ -110,7 +110,12 @@ podman run -d --name onshelf \
               <p><strong>Network exposure.</strong> With <code>Network=host</code> and <code>ONSHELF_ADDR=:8089</code>, OnShelf listens on every host interface. Keep port 8089 closed to the internet and send public traffic only through the HTTPS proxy.</p>
             </div>
             <h3 id="host-overrides">Host-local overrides</h3>
-            <p>To pass optional settings without editing the unit, create <code>/etc/onshelf/onshelf.env</code> (root-owned, mode <code>0600</code>) using systemd <code>KEY=VALUE</code> syntax. The unit forwards only these keys: <code>ONSHELF_SSO_*</code>, <code>ONSHELF_GOOGLE_BOOKS_KEY</code>, <code>ONSHELF_HARDCOVER_TOKEN</code>, <code>ONSHELF_AUDIOBOOKSHELF_URLS</code>, and <code>ONSHELF_DISABLE_ENRICHMENT</code>. Restart with <code>sudo systemctl restart onshelf.service</code> after changing it. The deployment defaults in the unit cannot be overridden this way.</p>
+            <p>To pass optional settings without editing the unit, create <code>/etc/onshelf/onshelf.env</code> (root-owned, mode <code>0600</code>) using systemd <code>KEY=VALUE</code> syntax. Redeploys replace the unit, so keep host-local settings in this file rather than in the copied unit:</p>
+            <pre class="code-block"><code>sudo install -d -o root -g root -m 0700 /etc/onshelf
+sudo install -o root -g root -m 0600 /dev/null /etc/onshelf/onshelf.env
+sudoedit /etc/onshelf/onshelf.env
+sudo systemctl restart onshelf.service</code></pre>
+            <p>The unit forwards only these keys: <code>ONSHELF_SSO_*</code>, <code>ONSHELF_GOOGLE_BOOKS_KEY</code>, <code>ONSHELF_HARDCOVER_TOKEN</code>, <code>ONSHELF_AUDIOBOOKSHELF_URLS</code>, and <code>ONSHELF_DISABLE_ENRICHMENT</code>. The deployment defaults in the unit cannot be overridden this way.</p>
 
             <h2 id="data-layout">Data directory layout</h2>
             <p>Everything OnShelf stores lives under <code>ONSHELF_DATA_DIR</code> (<code>/data</code> in the container):</p>
