@@ -2,12 +2,15 @@ package metadata
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -593,5 +596,169 @@ func TestEnricherNotifiesTagIndexerAfterCommit(t *testing.T) {
 	e.persistResult(pending[0], nil, "", "upstream 503")
 	if got, err := store.GetWork(ctx, user, ok.ID); err != nil || got.EnrichmentStatus != "failed" || notified != 1 {
 		t.Fatalf("after failure: status=%q notified=%d err=%v", got.EnrichmentStatus, notified, err)
+	}
+}
+
+// budgetFixture serves Open Library search (titles starting "Slow" hang until the client gives
+// up), one author with a photo, and a cover endpoint that drops the connection. Author photos
+// from covers.openlibrary.org are routed to a 500 response.
+func budgetFixture(t *testing.T) (e *Enricher, store *library.Store, conn *sql.DB, user, srvURL string, slow func() []time.Duration) {
+	t.Helper()
+	e, store, user, _ = enricherFixture(t, nil)
+	var mu sync.Mutex
+	var durations []time.Duration
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/search.json" && strings.HasPrefix(r.URL.Query().Get("q"), "Slow"):
+			start := time.Now()
+			<-r.Context().Done()
+			mu.Lock()
+			durations = append(durations, time.Since(start))
+			mu.Unlock()
+		case r.URL.Path == "/search.json":
+			_, _ = w.Write([]byte(`{"docs":[]}`))
+		case r.URL.Path == "/search/authors.json":
+			_, _ = w.Write([]byte(`{"docs":[{"key":"/authors/OL1A","name":"Frank Herbert"}]}`))
+		case r.URL.Path == "/authors/OL1A.json":
+			_, _ = w.Write([]byte(`{"name":"Frank Herbert","bio":"Author of Dune.","photos":[5]}`))
+		case r.URL.Path == "/hangup":
+			c, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = c.Close()
+			}
+		case r.URL.Path == "/broken-photo":
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	cfg := &e.resolver.cfg
+	cfg.OpenLibraryBase, cfg.GoogleBooksBase, cfg.WikipediaBase, cfg.WikidataBase = srv.URL, srv.URL, srv.URL, srv.URL
+	allowLoopbackCovers(e.resolver)
+	transport := e.resolver.coverClient.Transport
+	e.resolver.coverClient.Transport = coverTestTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "covers.openlibrary.org" {
+			local, err := http.NewRequestWithContext(req.Context(), req.Method, srv.URL+"/broken-photo", nil)
+			if err != nil {
+				return nil, err
+			}
+			req = local
+		}
+		return transport.RoundTrip(req)
+	})
+	conn, err := db.Open(filepath.Join(filepath.Dir(cfg.CoversDir), "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return e, store, conn, user, srv.URL, func() []time.Duration {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(durations)
+	}
+}
+
+func authorState(t *testing.T, conn *sql.DB, name string) (id, status, photo string) {
+	t.Helper()
+	if err := conn.QueryRow(`SELECT id, enrichment_status, photo_path FROM authors WHERE name = ?`, name).Scan(&id, &status, &photo); err != nil {
+		t.Fatal(err)
+	}
+	return id, status, photo
+}
+
+func TestEnricherIndependentItemBudgets(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e, store, conn, user, _, slow := budgetFixture(t)
+	var slowIDs []string
+	for i := range 3 {
+		w, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: fmt.Sprintf("Slow %d", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		slowIDs = append(slowIDs, w.ID)
+	}
+	fast, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Fast", Authors: []string{"Frank Herbert"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec("UPDATE works SET updated_at = CASE WHEN id = ? THEN 2 ELSE 1 END", fast.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.workTimeout = 300 * time.Millisecond
+	e.processOnce()
+
+	// Every slow work spends its own full budget, then records a genuine timeout.
+	if d := slow(); len(d) != len(slowIDs) || slices.Min(d) < e.workTimeout/2 {
+		t.Fatalf("slow lookups = %v, want %d full budgets", d, len(slowIDs))
+	}
+	for _, id := range slowIDs {
+		got, err := store.GetWork(ctx, user, id)
+		if err != nil || got.EnrichmentStatus != "failed" || got.EnrichmentError != "enrichment network timeout" {
+			t.Fatalf("slow work %+v err=%v", got, err)
+		}
+	}
+	if got, err := store.GetWork(ctx, user, fast.ID); err != nil || got.EnrichmentStatus != "complete" || got.EnrichmentError != "" {
+		t.Fatalf("fast work %+v err=%v", got, err)
+	}
+	// The author phase still runs behind the slow works.
+	if _, status, _ := authorState(t, conn, "Frank Herbert"); status != "complete" {
+		t.Fatalf("author status = %q", status)
+	}
+}
+
+// Serial: captures the process-global logger.
+func TestEnricherLogsFailedAssetDownloads(t *testing.T) {
+	var buf strings.Builder
+	var mu sync.Mutex
+	log.SetOutput(writerFunc(func(p []byte) (int, error) { mu.Lock(); defer mu.Unlock(); return buf.Write(p) }))
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	ctx := context.Background()
+	e, store, conn, user, srvURL, _ := budgetFixture(t)
+	w, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Dune", Authors: []string{"Frank Herbert"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secret = "s3cret-token"
+	if _, err := conn.Exec(`UPDATE works SET cover_source_url = ? WHERE id = ?`, srvURL+"/hangup?token="+secret+"#frag", w.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.processOnce()
+
+	// Best-effort: both entities still complete without an asset.
+	if got, err := store.GetWork(ctx, user, w.ID); err != nil || got.EnrichmentStatus != "complete" || got.HasCover {
+		t.Fatalf("work %+v err=%v", got, err)
+	}
+	authorID, status, photo := authorState(t, conn, "Frank Herbert")
+	if status != "complete" || photo != "" {
+		t.Fatalf("author status=%q photo=%q", status, photo)
+	}
+	mu.Lock()
+	out := buf.String()
+	mu.Unlock()
+	for _, want := range []string{
+		"enricher: cover download failed for " + w.ID + ": Get " + srvURL + "/hangup: ",
+		"enricher: author photo download failed for " + authorID + ": cover status 500",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("log missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, secret) || strings.Contains(out, "frag") {
+		t.Fatalf("log leaks URL query/fragment:\n%s", out)
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestEnricherSafeAssetError(t *testing.T) {
+	t.Parallel()
+	nested := fmt.Errorf("invalid cover URL: %w", &url.Error{Op: "parse", URL: "https://u:p@x.test/a?sig=1", Err: &url.Error{Op: "Get", URL: "%zz?k=v", Err: errors.New("boom")}})
+	if got, want := safeAssetError(nested), "invalid cover URL: parse https://x.test/a: Get [unparseable URL]: boom"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
