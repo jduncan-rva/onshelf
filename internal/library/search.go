@@ -40,12 +40,12 @@ func newSearchMatch(userID, raw string) searchMatch {
 			args:  []any{i13, i10, i10},
 		}
 	}
-	terms := strings.Fields(db.FTSQuery(q))
+	terms := firstN(strings.Fields(db.FTSQuery(q)), maxQueryTerms)
 	if len(terms) == 0 {
 		return searchMatch{}
 	}
 	where, args := textSearchClauses(userID, q)
-	title := strings.Join(searchTokens(q), " ")
+	title := strings.Join(firstN(searchTokens(q), maxQueryTerms), " ")
 	return searchMatch{
 		text:     q,
 		where:    where,
@@ -65,7 +65,7 @@ func newSearchMatch(userID, raw string) searchMatch {
 // passes the caller's visibility boundary and all other filters. Tags are not
 // consulted. A nil result means nothing matched.
 func (s *Store) typoMatch(ctx context.Context, userID string, f ListFilter, q string) (*searchMatch, error) {
-	terms := searchTokens(q)
+	terms := firstN(searchTokens(q), maxQueryTerms)
 	if !slices.ContainsFunc(terms, func(t string) bool { return typoBudget(t) > 0 }) {
 		return nil, nil
 	}
