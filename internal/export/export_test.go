@@ -294,3 +294,66 @@ func TestStoryGraphCSVReturnsBufferedFlushFailure(t *testing.T) {
 		t.Fatalf("accepted writes = %d, want 1", w.writes)
 	}
 }
+
+func TestStoryGraphCSVFormulaSafeRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, as, _ := newStore(t)
+	a := must(as.CreateUser(ctx, "a@example.test", "Alice", "password123", "admin"))
+	titles := []string{"=cmd|' /C calc'!A0", "'=quoted", "''@SUM(1+1)", "+plus", "-minus", "\tTab", "'Salem's Lot"}
+	for i, title := range titles {
+		w := must(store.CreateWork(ctx, a.ID, library.CreateWorkInput{
+			Title: title, Authors: []string{"=Evil Author"}, Status: "read", Rating: fp(4.5),
+			Format: "hardcover", Tags: []string{"@tag"},
+		}))
+		must(store.AddCopy(ctx, a.ID, w.ID, library.CopyInput{Format: "hardcover", Quantity: 1}))
+		must(store.UpsertUserState(ctx, a.ID, w.ID, library.UserStateInput{Reflection: sp([]string{"=1+1", "'+x", "''-y", "plain", "@z", "\rcr", "-q"}[i])}))
+		must(store.AddReadRun(ctx, a.ID, w.ID, library.ReadRunInput{Format: "hardcover", Status: "finished", FinishedAt: "2024-01-28"}))
+	}
+	var buf bytes.Buffer
+	if err := StoryGraphCSV(ctx, store, a.ID, &buf); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(buf.String(), "\xEF\xBB\xBF"))).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows[1:] {
+		for _, c := range r {
+			if len(c) > 0 && strings.ContainsRune("=+-@\t\r", rune(c[0])) {
+				t.Fatalf("unneutralized cell %q", c)
+			}
+		}
+	}
+	for _, want := range []string{"'=cmd|", "''=quoted", "'''@SUM", "'=Evil Author"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Fatalf("missing %q", want)
+		}
+	}
+
+	store2, as2, _ := newStore(t)
+	u2 := must(as2.CreateUser(ctx, "c@example.test", "Carol", "password123", "admin"))
+	if _, err := importer.ImportStoryGraphCSV(ctx, store2, u2.ID, strings.NewReader(buf.String())); err != nil {
+		t.Fatal(err)
+	}
+	orig := must(store.ExportWorks(ctx, a.ID))
+	got := must(store2.ExportWorks(ctx, u2.ID))
+	if len(got) != len(orig) {
+		t.Fatalf("works: got %d want %d", len(got), len(orig))
+	}
+	byTitle := map[string]library.WorkDetail{}
+	for _, g := range got {
+		byTitle[g.Title] = g
+	}
+	for _, o := range orig {
+		g, ok := byTitle[o.Title]
+		if !ok {
+			t.Fatalf("title %q lost", o.Title)
+		}
+		if g.Authors[0].Name != o.Authors[0].Name || g.UserBook.Reflection != o.UserBook.Reflection ||
+			*g.UserBook.Rating != *o.UserBook.Rating || !reflect.DeepEqual(g.UserBook.Tags, o.UserBook.Tags) ||
+			len(g.ReadRuns) != len(o.ReadRuns) || g.Owned != o.Owned || len(g.Copies) != len(o.Copies) {
+			t.Fatalf("mismatch:\n got %+v\nwant %+v", g, o)
+		}
+	}
+}
