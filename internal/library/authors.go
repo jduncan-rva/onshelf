@@ -117,9 +117,12 @@ func (s *Store) GetAuthor(ctx context.Context, userID, authorID string) (*Author
 }
 
 // GetAuthorPhotoPath returns the absolute, symlink-resolved path to an author's cached headshot.
-func (s *Store) GetAuthorPhotoPath(ctx context.Context, authorID string) (string, error) {
+func (s *Store) GetAuthorPhotoPath(ctx context.Context, userID, authorID string) (string, error) {
 	var file string
-	err := s.db.QueryRowContext(ctx, `SELECT photo_path FROM authors WHERE id = ?`, authorID).Scan(&file)
+	err := s.db.QueryRowContext(ctx, `SELECT a.photo_path FROM authors a WHERE a.id = ? AND EXISTS (
+		SELECT 1 FROM work_authors wa JOIN works w ON w.id = wa.work_id
+		WHERE wa.author_id = a.id AND `+checkVisibility(true)+`)`,
+		authorID, userID, userID, userID, userID).Scan(&file)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}

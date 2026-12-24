@@ -269,6 +269,7 @@ func TestImpressionExtractionBackfillIsCallerScoped(t *testing.T) {
 	}
 	// Saved while disabled: recorded as failed (disabled), not pending, and still eligible for backfill.
 	for _, u := range []string{alice, bob.ID} {
+		revealTo(t, s, u, works["plain"])
 		if _, err := s.UpsertUserState(ctx, u, works["plain"], UserStateInput{Reflection: str("thoughts")}); err != nil {
 			t.Fatal(err)
 		}

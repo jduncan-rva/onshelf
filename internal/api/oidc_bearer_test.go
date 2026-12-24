@@ -114,7 +114,7 @@ func newBearerFixture(t *testing.T) *bearerFixture {
 		SSO:      provider,
 	}))
 	t.Cleanup(hs.Close)
-	f := &bearerFixture{mcpFixture: &mcpFixture{t: t, url: hs.URL}, idp: idp}
+	f := &bearerFixture{mcpFixture: &mcpFixture{t: t, url: hs.URL, conn: conn}, idp: idp}
 
 	res, body := f.rest("POST", "/api/v1/auth/setup", nil, map[string]string{
 		"email": "alex@example.test", "display_name": "Alex Reader", "password": "password123",
@@ -229,6 +229,7 @@ func TestOIDCBearerWriteScopeActsAsLinkedUser(t *testing.T) {
 	f := newBearerFixture(t)
 	write := f.idp.mint(t, "sam-sub", "onshelf:write", nil)
 
+	f.reveal(f.workB)
 	if res, body := f.bearer("PUT", "/api/v1/works/"+f.workB+"/user-state", write, map[string]any{"status": "tbr"}); res.StatusCode != http.StatusOK {
 		t.Fatalf("user-state = %d: %s", res.StatusCode, body)
 	}

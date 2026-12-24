@@ -22,11 +22,22 @@ func TestCoverRouteStorageError(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	server := NewServer(Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, dir)})
+	authStore := auth.NewStore(conn)
+	user, err := authStore.SetupAdmin(t.Context(), "reader@example.test", "Reader", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, key, err := authStore.CreateAPIKey(t.Context(), user.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer(Config{Auth: authStore, Library: library.NewStore(conn, dir)})
 	check := func(want int) {
 		t.Helper()
 		res := httptest.NewRecorder()
-		server.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/v1/covers/missing", nil))
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/covers/missing", nil)
+		req.Header.Set("Authorization", "Bearer "+key)
+		server.ServeHTTP(res, req)
 		if res.Code != want || strings.Contains(res.Body.String(), "works") {
 			t.Fatalf("status=%d body=%q", res.Code, res.Body.String())
 		}
@@ -73,7 +84,18 @@ func TestCoverRouteServingAndConfinement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, key, err := authStore.CreateAPIKey(ctx, user.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
 	server := NewServer(Config{Auth: authStore, Library: libStore})
+	get := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/covers/"+work.ID, nil)
+		req.Header.Set("Authorization", "Bearer "+key)
+		res := httptest.NewRecorder()
+		server.ServeHTTP(res, req)
+		return res
+	}
 	setCover := func(path string) {
 		t.Helper()
 		if _, err := conn.ExecContext(ctx, `UPDATE works SET cover_path = ? WHERE id = ?`, path, work.ID); err != nil {
@@ -83,16 +105,14 @@ func TestCoverRouteServingAndConfinement(t *testing.T) {
 
 	for _, stored := range []string{"ok.png", "nested/ok.png"} {
 		setCover(stored)
-		res := httptest.NewRecorder()
-		server.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/v1/covers/"+work.ID, nil))
-		if res.Code != http.StatusOK || res.Body.String() != string(coverBytes) || res.Header().Get("Cache-Control") != "public, max-age=86400" {
+		res := get()
+		if res.Code != http.StatusOK || res.Body.String() != string(coverBytes) || res.Header().Get("Cache-Control") != "private, max-age=86400" {
 			t.Fatalf("stored=%q status=%d cc=%q body=%q", stored, res.Code, res.Header().Get("Cache-Control"), res.Body.String())
 		}
 	}
 	for _, stored := range []string{"subdir", "..", "../secret.txt", "escape.png"} {
 		setCover(stored)
-		res := httptest.NewRecorder()
-		server.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/v1/covers/"+work.ID, nil))
+		res := get()
 		if res.Code != http.StatusNotFound || strings.Contains(res.Body.String(), "top-secret") {
 			t.Fatalf("stored=%q status=%d body=%q", stored, res.Code, res.Body.String())
 		}

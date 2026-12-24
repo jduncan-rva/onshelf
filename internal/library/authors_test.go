@@ -175,7 +175,7 @@ func TestAuthorDetailVisibilityStatsAndSeries(t *testing.T) {
 	}
 
 	// GetAuthorPhotoPath resolves inside coversDir.
-	photoPath, err := store.GetAuthorPhotoPath(ctx, authorID)
+	photoPath, err := store.GetAuthorPhotoPath(ctx, u1, authorID)
 	if err != nil {
 		t.Fatalf("get author photo path: %v", err)
 	}

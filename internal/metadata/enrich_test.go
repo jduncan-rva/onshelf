@@ -304,7 +304,7 @@ func TestEnricherProcessOnce(t *testing.T) {
 		if _, err := store.UpdateWork(ctx, user, w.ID, library.UpdateWorkInput{Title: &title}); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.QueueEnrichment(ctx, w.ID); err != nil {
+		if err := store.QueueEnrichment(ctx, user, w.ID); err != nil {
 			t.Fatal(err)
 		}
 		e.processOnce()
@@ -355,7 +355,7 @@ func TestEnricherFailureKeepsSourceCover(t *testing.T) {
 	if !slices.Contains(*hits, "/cover.png") {
 		t.Fatal("source cover not downloaded")
 	}
-	if _, err := store.GetCoverPath(ctx, w.ID); err != nil {
+	if _, err := store.GetCoverPath(ctx, user, w.ID); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -526,7 +526,7 @@ func TestEnricherReclaimsUncommittedCovers(t *testing.T) {
 			}
 			switch outcome {
 			case "stale":
-				err = store.QueueEnrichment(ctx, w.ID)
+				err = store.QueueEnrichment(ctx, user, w.ID)
 			case "deleted":
 				err = store.DeleteWork(ctx, user, w.ID)
 			case "rollback":
@@ -545,7 +545,7 @@ func TestEnricherReclaimsUncommittedCovers(t *testing.T) {
 			}
 			e.persistResult(p, nil, file, "")
 			if outcome == "committed" {
-				got, err := store.GetCoverPath(ctx, w.ID)
+				got, err := store.GetCoverPath(ctx, user, w.ID)
 				if err != nil || got != path {
 					t.Fatalf("committed cover = %q, err=%v", got, err)
 				}
@@ -583,7 +583,7 @@ func TestEnricherNotifiesTagIndexerAfterCommit(t *testing.T) {
 	}
 
 	// A failed lookup commits a failure but brings no new metadata to index.
-	if err := store.QueueEnrichment(ctx, ok.ID); err != nil {
+	if err := store.QueueEnrichment(ctx, user, ok.ID); err != nil {
 		t.Fatal(err)
 	}
 	pending, err := store.ListPendingEnrichment(ctx, 1)

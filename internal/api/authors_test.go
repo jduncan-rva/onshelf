@@ -72,13 +72,27 @@ func TestAuthorRoutesAuthPrivacyPhotoAndEnrich(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Unauthenticated photo route serves cached image with public cache header.
-	photoRec := httptest.NewRecorder()
-	srv.ServeHTTP(photoRec, httptest.NewRequest(http.MethodGet, "/api/v1/authors/"+authorID+"/photo", nil))
+	// Photo route requires auth, hides authors with no visible work, and serves privately.
+	photoGet := func(key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/authors/"+authorID+"/photo", nil)
+		if key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := photoGet(""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous photo status=%d", rec.Code)
+	}
+	if rec := photoGet(key2); rec.Code != http.StatusNotFound {
+		t.Fatalf("invisible photo status=%d", rec.Code)
+	}
+	photoRec := photoGet(key1)
 	if photoRec.Code != http.StatusOK {
 		t.Fatalf("photo status=%d body=%q", photoRec.Code, photoRec.Body.String())
 	}
-	if got := photoRec.Header().Get("Cache-Control"); got != "public, max-age=86400" {
+	if got := photoRec.Header().Get("Cache-Control"); got != "private, max-age=86400" {
 		t.Fatalf("unexpected Cache-Control %q", got)
 	}
 

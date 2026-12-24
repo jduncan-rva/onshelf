@@ -277,6 +277,7 @@ func TestStatsLengthDistribution(t *testing.T) {
 		{other.ID, "finished", "2026-08-01", pages(900)},
 	}
 	for _, run := range runs {
+		revealTo(t, store, run.user, work.ID)
 		if _, err := store.AddReadRun(ctx, run.user, work.ID, ReadRunInput{Status: run.status, FinishedAt: run.date, PagesRead: run.pages}); err != nil {
 			t.Fatal(err)
 		}
@@ -393,6 +394,7 @@ func TestStatsGenreTagBreakdown(t *testing.T) {
 			t.Fatal(err)
 		}
 		for uid, tg := range map[string][]string{user.ID: tags, other.ID: otherTags} {
+			revealTo(t, store, uid, w.ID)
 			if _, err := store.UpsertUserState(ctx, uid, w.ID, UserStateInput{Tags: tg}); err != nil {
 				t.Fatal(err)
 			}
@@ -416,6 +418,7 @@ func TestStatsGenreTagBreakdown(t *testing.T) {
 		}
 	}
 	run := func(uid, work, status, date string) {
+		revealTo(t, store, uid, work)
 		t.Helper()
 		if _, err := store.AddReadRun(ctx, uid, work, ReadRunInput{Status: status, FinishedAt: date}); err != nil {
 			t.Fatal(err)
@@ -518,6 +521,7 @@ func TestStatsRatingByFormat(t *testing.T) {
 			t.Fatal(err)
 		}
 		for uid, r := range map[string]*float64{user.ID: mine, other.ID: theirs} {
+			revealTo(t, store, uid, w.ID)
 			if _, err := store.UpsertUserState(ctx, uid, w.ID, UserStateInput{Rating: r}); err != nil {
 				t.Fatal(err)
 			}
@@ -615,6 +619,7 @@ func TestStatsDNFSummary(t *testing.T) {
 	}
 	shared, statusOnly, historic := mk("Shared"), mk("StatusOnly"), mk("Historic")
 	run := func(uid, work, status, date string) {
+		revealTo(t, store, uid, work)
 		if _, err := store.AddReadRun(ctx, uid, work, ReadRunInput{Status: status, FinishedAt: date}); err != nil {
 			t.Fatal(err)
 		}
@@ -631,6 +636,7 @@ func TestStatsDNFSummary(t *testing.T) {
 	run(other.ID, shared, "dnf", "2011-04-01")
 	for uid, ws := range map[string][]string{user.ID: {shared, statusOnly}, other.ID: {shared, statusOnly, historic}} {
 		for _, w := range ws {
+			revealTo(t, store, uid, w)
 			if _, err := store.UpsertUserState(ctx, uid, w, UserStateInput{Status: &dnf}); err != nil {
 				t.Fatal(err)
 			}

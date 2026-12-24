@@ -339,10 +339,6 @@ func (s *Server) mcpLogReadRun(ctx context.Context, _ *mcp.CallToolRequest, in r
 	if err != nil {
 		return nil, nil, err
 	}
-	// AddReadRun does not check the work itself; fail clearly instead of on a foreign key.
-	if _, err := s.cfg.Library.GetWork(ctx, uid, id); err != nil {
-		return nil, nil, toolErr("log_read_run", err)
-	}
 	run, err := s.cfg.Library.AddReadRun(ctx, uid, id, library.ReadRunInput{
 		EditionID: in.EditionID, Format: in.Format, Status: in.Status, StartedAt: in.StartedAt,
 		FinishedAt: in.FinishedAt, PagesRead: in.PagesRead, DurationSeconds: in.DurationSeconds,

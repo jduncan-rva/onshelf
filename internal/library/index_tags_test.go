@@ -330,7 +330,7 @@ func TestWorkIndexTagsFollowEnrichment(t *testing.T) {
 			t.Fatal(err)
 		}
 		enrich(t, store, id, enriched, "")
-		if err := store.QueueEnrichment(ctx, id); err != nil {
+		if err := store.QueueEnrichment(ctx, user, id); err != nil {
 			t.Fatal(err)
 		}
 		enrich(t, store, id, nil, "upstream 503")

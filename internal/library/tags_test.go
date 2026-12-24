@@ -101,6 +101,7 @@ func TestListTagsScoped(t *testing.T) {
 	}
 	// Bob's personal tags on a shared/TBR work must never leak to Alice.
 	tbr := "tbr"
+	revealTo(t, s, bob, wish.ID)
 	if _, err := s.UpsertUserState(ctx, bob, wish.ID, UserStateInput{Status: &tbr, Tags: []string{"bob-secret", "wish-tag"}}); err != nil {
 		t.Fatal(err)
 	}

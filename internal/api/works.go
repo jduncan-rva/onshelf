@@ -179,7 +179,7 @@ func (s *Server) handleDeleteWork(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEnrichWork(w http.ResponseWriter, r *http.Request) {
-	if err := s.cfg.Library.QueueEnrichment(r.Context(), r.PathValue("id")); err != nil {
+	if err := s.cfg.Library.QueueEnrichment(r.Context(), currentUser(r).ID, r.PathValue("id")); err != nil {
 		mapErr(w, err)
 		return
 	}

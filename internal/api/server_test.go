@@ -1070,6 +1070,7 @@ func TestAPIUnownedTBRFilter(t *testing.T) {
 	if res, body := f.restAs(f.adminKey, "PUT", "/api/v1/works/"+f.workB+"/user-state", map[string]any{"status": "tbr"}); res.StatusCode != http.StatusOK {
 		t.Fatalf("admin tbr workB = %d: %s", res.StatusCode, body)
 	}
+	f.reveal(f.workB)
 	if res, body := f.restAs(f.memberKey, "PUT", "/api/v1/works/"+f.workB+"/user-state", map[string]any{"status": "tbr"}); res.StatusCode != http.StatusOK {
 		t.Fatalf("member tbr workB = %d: %s", res.StatusCode, body)
 	}
@@ -1131,6 +1132,7 @@ func TestAPIComposableFilters(t *testing.T) {
 			t.Fatalf("queue %v = %d: %s", entry, res.StatusCode, body)
 		}
 	}
+	f.reveal(f.workB)
 	// Member tracks workB as tbr so member has a visible unowned wish distinct from admin's hidden wish.
 	if res, body := f.restAs(f.memberKey, "PUT", "/api/v1/works/"+f.workB+"/user-state", map[string]any{"status": "tbr"}); res.StatusCode != http.StatusOK {
 		t.Fatalf("member tbr = %d: %s", res.StatusCode, body)

@@ -1672,6 +1672,11 @@ paths:
         `complete` while waiting); locked override fields are never overwritten.
       responses:
         "202": { description: Queued }
+        "404":
+          description: Work not found, or neither visible to the caller nor household-owned
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /works/{id}/tags/index:
     post:
       summary: Queue a visible work for LLM subject/index tag generation
@@ -1799,7 +1804,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
         "404":
-          description: Work not found
+          description: Work not found, or neither visible to the caller nor household-owned
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
@@ -1861,7 +1866,7 @@ paths:
         "401": { $ref: "#/components/responses/InvalidToken" }
         "403": { $ref: "#/components/responses/InsufficientScope" }
         "404":
-          description: Work not found
+          description: Work not found, or neither visible to the caller nor household-owned
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
@@ -1937,6 +1942,11 @@ paths:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
         "401": { $ref: "#/components/responses/InvalidToken" }
         "403": { $ref: "#/components/responses/InsufficientScope" }
+        "404":
+          description: Work not found, or neither visible to the caller nor household-owned
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /read-runs/{id}:
     patch:
       summary: Update a caller-owned read run
@@ -2032,7 +2042,7 @@ paths:
   /authors/{id}/photo:
     get:
       summary: Serve cached author headshot image
-      security: []
+      description: Requires authentication; 404 unless at least one of the author's works is visible to the caller or household-owned. Served with `Cache-Control: private, max-age=86400`.
       parameters:
         - name: id
           in: path
@@ -2040,7 +2050,8 @@ paths:
           schema: { type: string }
       responses:
         "200": { description: Image bytes (JPEG, PNG, or WebP) }
-        "404": { description: Photo not available }
+        "401": { $ref: "#/components/responses/InvalidToken" }
+        "404": { description: Photo not available or author not visible to caller }
   /impression-facets:
     get:
       summary: Caller impression filter options and counts
@@ -2541,8 +2552,9 @@ paths:
   /covers/{work_id}:
     get:
       summary: Serve cached cover image for a work
-      security: []
+      description: Requires authentication; 404 unless the work is visible to the caller or household-owned. Served with `Cache-Control: private, max-age=86400`.
       responses:
         "200": { description: Image bytes }
-        "404": { description: No cover cached }
+        "401": { $ref: "#/components/responses/InvalidToken" }
+        "404": { description: No cover cached or work not visible to caller }
         "500": { description: Cover storage failure }

@@ -179,12 +179,8 @@ func (s *Store) UpsertUserState(ctx context.Context, userID, workID string, in U
 }
 
 func (s *Store) upsertUserStateTx(ctx context.Context, tx *sql.Tx, userID, workID string, in UserStateInput) (*UserBook, error) {
-	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM works WHERE id = ?`, workID).Scan(&exists); err != nil {
-		return nil, fmt.Errorf("check work exists: %w", err)
-	}
-	if exists == 0 {
-		return nil, ErrNotFound
+	if err := requireAttachableWork(ctx, tx, userID, workID); err != nil {
+		return nil, fmt.Errorf("check work visible: %w", err)
 	}
 
 	cur := UserBook{
@@ -373,6 +369,9 @@ func applyImpressionInput(cur *UserBook, in UserStateInput) {
 func (s *Store) AddReadRun(ctx context.Context, userID, workID string, in ReadRunInput) (*ReadRun, error) {
 	r, err := s.newReadRun(userID, workID, in)
 	if err != nil {
+		return nil, err
+	}
+	if err := requireAttachableWork(ctx, s.db, userID, workID); err != nil {
 		return nil, err
 	}
 	if err := s.insertReadRun(ctx, r); err != nil {

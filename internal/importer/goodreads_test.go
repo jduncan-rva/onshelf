@@ -643,6 +643,9 @@ func TestGoodreadsReconcilePreexistingKeysAndIsolation(t *testing.T) {
 	sgRun := mustAddRun(alice, work.ID, library.ReadRunInput{
 		Format: "hardcover", Status: "finished", FinishedAt: "2022-02-02", Source: "storygraph", SourceKey: "sg-existing",
 	})
+	if _, err := conn.Exec(`INSERT INTO user_books (user_id, work_id, status, date_added, updated_at) VALUES (?, ?, 'none', '2025-01-01', 0)`, bob.ID, work.ID); err != nil {
+		t.Fatal(err)
+	}
 	bobRun := mustAddRun(bob.ID, work.ID, library.ReadRunInput{
 		Format: "hardcover", Status: "finished", Source: "goodreads", SourceKey: legacyOrdKey,
 	})

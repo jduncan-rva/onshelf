@@ -17,6 +17,7 @@ func TestInteractiveTBRStore(t *testing.T) {
 			t.Fatal(err)
 		}
 		other := "read"
+		revealTo(t, s, b, w.ID)
 		if _, err := s.UpsertUserState(ctx, b, w.ID, UserStateInput{Status: &other}); err != nil {
 			t.Fatal(err)
 		}
@@ -67,6 +68,7 @@ func TestInteractiveTBRStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	tbr := "tbr"
+	revealTo(t, s, b, w.ID)
 	got, err := s.UpsertUserState(ctx, b, w.ID, UserStateInput{Status: &tbr, StatusIfUnset: true})
 	if err != nil || got.Status != "tbr" {
 		t.Fatalf("missing: %+v %v", got, err)
@@ -213,7 +215,7 @@ func TestLastOutcomeRunFallsBackByPrintOwnership(t *testing.T) {
 		"print": func(id string) { mustAddCopy(t, s, a, id, "paperback") },
 		"none":  func(string) {},
 		"ebook": func(id string) { mustAddCopy(t, s, a, id, "ebook") },
-		"other": func(id string) { mustAddCopy(t, s, b, id, "hardcover") },
+		"other": func(id string) { revealTo(t, s, b, id); mustAddCopy(t, s, b, id, "hardcover") },
 		"ownerless": func(id string) {
 			mustAddCopy(t, s, a, id, "hardcover")
 			if _, err := s.db.ExecContext(ctx, `UPDATE copies SET owner_user_id = NULL WHERE work_id = ?`, id); err != nil {

@@ -200,12 +200,14 @@ func TestStatsAPIDNFSummary(t *testing.T) {
 	}
 	addRun := func(uid, workID, status, finishedAt string) {
 		t.Helper()
+		revealWorkTo(t, conn, uid, workID)
 		if _, err := store.AddReadRun(ctx, uid, workID, library.ReadRunInput{Status: status, FinishedAt: finishedAt}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	setDNF := func(uid, workID string) {
 		t.Helper()
+		revealWorkTo(t, conn, uid, workID)
 		if _, err := store.UpsertUserState(ctx, uid, workID, library.UserStateInput{Status: &dnf}); err != nil {
 			t.Fatal(err)
 		}
@@ -427,6 +429,7 @@ func TestStatsAPIGenreTagRankingIsolation(t *testing.T) {
 	w2 := shared("Shared Two", []string{"fantasy", "Mystery"})
 	tags := func(uid, work string, tags []string) {
 		t.Helper()
+		revealWorkTo(t, conn, uid, work)
 		if _, err := store.UpsertUserState(ctx, uid, work, library.UserStateInput{Tags: tags}); err != nil {
 			t.Fatal(err)
 		}

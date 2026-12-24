@@ -28,7 +28,15 @@ func pendingSnapshot(t *testing.T, store *Store, id string) PendingWork {
 
 func queuedSnapshot(t *testing.T, store *Store, id string) PendingWork {
 	t.Helper()
-	if err := store.QueueEnrichment(context.Background(), id); err != nil {
+	ctx := context.Background()
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.requeueEnrichmentTx(ctx, tx, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	return pendingSnapshot(t, store, id)
@@ -55,7 +63,7 @@ func TestEnrichmentGeneration(t *testing.T) {
 				if _, err := store.UpdateWork(ctx, user, w.ID, UpdateWorkInput{Title: &title}); err != nil {
 					t.Fatal(err)
 				}
-			} else if err := store.QueueEnrichment(ctx, w.ID); err != nil {
+			} else if err := store.QueueEnrichment(ctx, user, w.ID); err != nil {
 				t.Fatal(err)
 			}
 			fresh := pendingSnapshot(t, store, w.ID)
@@ -85,7 +93,7 @@ func TestEnrichmentGeneration(t *testing.T) {
 				if err != nil || total != 0 {
 					t.Fatalf("stale FTS hits=%d err=%v", total, err)
 				}
-				if _, err := store.GetCoverPath(ctx, w.ID); !errors.Is(err, ErrNotFound) {
+				if _, err := store.GetCoverPath(ctx, user, w.ID); !errors.Is(err, ErrNotFound) {
 					t.Fatal(err)
 				}
 			}
@@ -118,7 +126,7 @@ func TestEnrichmentSnapshotQueryErrors(t *testing.T) {
 				t.Fatal(err)
 			}
 			p := pendingSnapshot(t, store, w.ID)
-			if _, err := store.GetCoverPath(ctx, w.ID); !errors.Is(err, ErrNotFound) {
+			if _, err := store.GetCoverPath(ctx, user, w.ID); !errors.Is(err, ErrNotFound) {
 				t.Fatalf("empty cover path error=%v", err)
 			}
 			if p.PrimaryAuthor != "" || p.ISBN10 != "" || p.ISBN13 != "" || p.HasCover {
@@ -132,7 +140,7 @@ func TestEnrichmentSnapshotQueryErrors(t *testing.T) {
 				t.Fatalf("list=%+v err=%v", list, err)
 			}
 			if tc.table == "works" {
-				if _, err := store.GetCoverPath(ctx, w.ID); err == nil || errors.Is(err, ErrNotFound) {
+				if _, err := store.GetCoverPath(ctx, user, w.ID); err == nil || errors.Is(err, ErrNotFound) {
 					t.Fatalf("cover error=%v", err)
 				}
 			}
@@ -175,12 +183,12 @@ func TestGetCoverPathConfinement(t *testing.T) {
 		}
 	}
 
-	if _, err := store.GetCoverPath(ctx, "missing-work"); !errors.Is(err, ErrNotFound) {
+	if _, err := store.GetCoverPath(ctx, user, "missing-work"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing work err=%v", err)
 	}
 	for _, stored := range []string{"ok.png", "nested/ok.png", "../covers/ok.png"} {
 		setCover(stored)
-		got, err := store.GetCoverPath(ctx, w.ID)
+		got, err := store.GetCoverPath(ctx, user, w.ID)
 		if err != nil || got != validCover {
 			t.Fatalf("stored=%q got=%q want=%q err=%v", stored, got, validCover, err)
 		}
@@ -190,7 +198,7 @@ func TestGetCoverPathConfinement(t *testing.T) {
 		"missing.png", "../outside.png", "subdir", "escape.png", "escape-dir",
 	} {
 		setCover(stored)
-		if got, err := store.GetCoverPath(ctx, w.ID); !errors.Is(err, ErrNotFound) {
+		if got, err := store.GetCoverPath(ctx, user, w.ID); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("stored=%q got=%q err=%v, want ErrNotFound", stored, got, err)
 		}
 	}
@@ -202,7 +210,7 @@ func TestGetCoverPathConfinement(t *testing.T) {
 	}
 	badStore := NewStore(store.db, notDir)
 	setCover("ok.png")
-	if _, err := badStore.GetCoverPath(ctx, w.ID); err == nil || errors.Is(err, ErrNotFound) {
+	if _, err := badStore.GetCoverPath(ctx, user, w.ID); err == nil || errors.Is(err, ErrNotFound) {
 		t.Fatalf("stat error got=%v, want non-ErrNotFound error", err)
 	}
 }
@@ -238,7 +246,7 @@ func TestApplyEnrichmentCoverAndDeletedTarget(t *testing.T) {
 	if storedCover != "cover.png" || status != "failed" || enrichErr != "partial lookup error" || desc != lockedDesc {
 		t.Fatalf("cover=%q status=%q err=%q desc=%q", storedCover, status, enrichErr, desc)
 	}
-	gotPath, err := store.GetCoverPath(ctx, w.ID)
+	gotPath, err := store.GetCoverPath(ctx, user, w.ID)
 	if err != nil || gotPath != filepath.Join(store.coversDir, "cover.png") {
 		t.Fatalf("GetCoverPath=%q err=%v", gotPath, err)
 	}
@@ -271,7 +279,7 @@ func TestQueueEnrichmentRecoveryAndNotFound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store, user := catalogFixture(t)
-	if err := store.QueueEnrichment(ctx, "missing-work"); !errors.Is(err, ErrNotFound) {
+	if err := store.QueueEnrichment(ctx, user, "missing-work"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing work err=%v, want ErrNotFound", err)
 	}
 	w, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Retry Me"})
@@ -282,7 +290,7 @@ func TestQueueEnrichmentRecoveryAndNotFound(t *testing.T) {
 	if committed, err := store.ApplyEnrichment(ctx, initial, nil, "", "timeout"); !committed || err != nil {
 		t.Fatal(err)
 	}
-	if err := store.QueueEnrichment(ctx, w.ID); err != nil {
+	if err := store.QueueEnrichment(ctx, user, w.ID); err != nil {
 		t.Fatal(err)
 	}
 	var status, enrichErr string
@@ -370,7 +378,7 @@ func TestEnrichmentFailureBackoffCapAndReset(t *testing.T) {
 	}
 
 	// Explicit enrich resets the exhausted caps and queues immediately.
-	if err := store.QueueEnrichment(ctx, w.ID); err != nil {
+	if err := store.QueueEnrichment(ctx, user, w.ID); err != nil {
 		t.Fatal(err)
 	}
 	if r := readEnrichRow(t, store, w.ID); r.status != "pending" || r.err != "" || r.attempts != 0 || r.revisits != 0 || r.generation != p.Generation+1 {
@@ -563,7 +571,7 @@ func TestEnrichmentTargetsRequeuedEdition(t *testing.T) {
 	}
 	advance(failureBackoff[0])
 	lookup(w.ID, "9780553293357")
-	if err := store.QueueEnrichment(ctx, w.ID); err != nil {
+	if err := store.QueueEnrichment(ctx, user, w.ID); err != nil {
 		t.Fatal(err)
 	}
 	lookup(w.ID, "9780553293357")
