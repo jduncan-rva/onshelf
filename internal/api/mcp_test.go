@@ -53,7 +53,7 @@ func newMCPFixtureWith(t *testing.T, resolver *metadata.Resolver) *mcpFixture {
 	f := &mcpFixture{t: t, url: hs.URL, conn: conn}
 
 	res, body := f.rest("POST", "/api/v1/auth/setup", nil, map[string]string{
-		"email": "jamie@example.test", "display_name": "Jamie", "password": "password123",
+		"email": "alex@example.test", "display_name": "Alex Reader", "password": "password123",
 	})
 	if res.StatusCode != http.StatusCreated {
 		t.Fatalf("setup = %d: %s", res.StatusCode, body)
@@ -380,7 +380,7 @@ func TestMCPHouseholdPrivacy(t *testing.T) {
 	if chk.Verdict != "not_owned_tbr" || w.Owned || len(w.Copies) != 0 || w.UserBook.Reflection != "sam review\n\nsam secret" || len(w.ReadRuns) != 1 || w.ReadRuns[0].ID != run.ID {
 		t.Fatalf("member check = %+v", chk)
 	}
-	if len(chk.HouseholdActivity) != 1 || chk.HouseholdActivity[0].DisplayName != "Jamie" || chk.HouseholdActivity[0].Status != "read" {
+	if len(chk.HouseholdActivity) != 1 || chk.HouseholdActivity[0].DisplayName != "Alex Reader" || chk.HouseholdActivity[0].Status != "read" {
 		t.Fatalf("household summary = %+v", chk.HouseholdActivity)
 	}
 
@@ -566,7 +566,7 @@ func (f *mcpFixture) tagWork(key, workID string, tags ...string) {
 func TestMCPPrivateTagSearch(t *testing.T) {
 	t.Parallel()
 	f := newMCPFixture(t)
-	f.tagWork(f.adminKey, f.workA, "jamiepick")
+	f.tagWork(f.adminKey, f.workA, "alexpick")
 
 	search := func(key, q string) []string {
 		t.Helper()
@@ -585,16 +585,16 @@ func TestMCPPrivateTagSearch(t *testing.T) {
 		return c
 	}
 
-	if got := search(f.adminKey, "jamie darkness"); !slices.Equal(got, []string{f.workA}) {
+	if got := search(f.adminKey, "alex darkness"); !slices.Equal(got, []string{f.workA}) {
 		t.Fatalf("admin own-tag search = %v", got)
 	}
-	if got := search(f.memberKey, "jamiepick"); len(got) != 0 {
+	if got := search(f.memberKey, "alexpick"); len(got) != 0 {
 		t.Fatalf("member saw admin tag via search_library: %v", got)
 	}
-	if c := check(f.memberKey, "jamiepick"); c.Work != nil || len(c.Matches) != 0 {
+	if c := check(f.memberKey, "alexpick"); c.Work != nil || len(c.Matches) != 0 {
 		t.Fatalf("member saw admin tag via check_book: %+v", c)
 	}
-	if c := check(f.adminKey, "jamiepick"); c.Work == nil || c.Work.ID != f.workA || c.MatchedBy != "search" {
+	if c := check(f.adminKey, "alexpick"); c.Work == nil || c.Work.ID != f.workA || c.MatchedBy != "search" {
 		t.Fatalf("admin own-tag check_book = %+v", c)
 	}
 	if c := check(f.memberKey, "9780441478125"); c.Work == nil || c.Work.ID != f.workA || c.MatchedBy != "isbn13" {
@@ -603,7 +603,7 @@ func TestMCPPrivateTagSearch(t *testing.T) {
 
 	f.tagWork(f.memberKey, f.workB, "samsnext")
 	f.tagWork(f.adminKey, f.workA)
-	if got := search(f.adminKey, "jamiepick"); len(got) != 0 {
+	if got := search(f.adminKey, "alexpick"); len(got) != 0 {
 		t.Fatalf("admin removed tag still matches: %v", got)
 	}
 	if got := search(f.memberKey, "sams butler"); !slices.Equal(got, []string{f.workB}) {

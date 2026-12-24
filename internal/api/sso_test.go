@@ -879,7 +879,7 @@ func TestSSOStartFailuresAndLabel(t *testing.T) {
 		ClientSecret: mockClientSecret,
 		RedirectURL:  mockRedirectURL,
 		IssuerURL:    e.idp.srv.URL,
-		Label:        "  Sadie  ",
+		Label:        "  Authentik  ",
 		Transport:    e.idp.srv.Client().Transport,
 	})
 	if err != nil {
@@ -891,7 +891,7 @@ func TestSSOStartFailuresAndLabel(t *testing.T) {
 		t.Fatalf("status before setup: %v", st)
 	}
 	e.setupAdmin()
-	if st := e.status(); st["sso_enabled"] != true || st["sso_label"] != "Sadie" || st["sso_auto_redirect"] != false {
+	if st := e.status(); st["sso_enabled"] != true || st["sso_label"] != "Authentik" || st["sso_auto_redirect"] != false {
 		t.Fatalf("status after setup: %v", st)
 	}
 

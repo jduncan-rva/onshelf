@@ -89,7 +89,7 @@ type bearerFixture struct {
 }
 
 // newBearerFixture runs a server accepting OIDC access tokens with an admin
-// (Jamie) and a member (Sam) whose SSO identity "sam-sub" is linked.
+// (Alex) and a member (Sam) whose SSO identity "sam-sub" is linked.
 func newBearerFixture(t *testing.T) *bearerFixture {
 	t.Helper()
 	idp := newBearerIdP(t)
@@ -117,7 +117,7 @@ func newBearerFixture(t *testing.T) *bearerFixture {
 	f := &bearerFixture{mcpFixture: &mcpFixture{t: t, url: hs.URL}, idp: idp}
 
 	res, body := f.rest("POST", "/api/v1/auth/setup", nil, map[string]string{
-		"email": "jamie@example.test", "display_name": "Jamie", "password": "password123",
+		"email": "alex@example.test", "display_name": "Alex Reader", "password": "password123",
 	})
 	if res.StatusCode != http.StatusCreated {
 		t.Fatalf("setup = %d: %s", res.StatusCode, body)
@@ -138,9 +138,9 @@ func newBearerFixture(t *testing.T) *bearerFixture {
 	if _, err := store.ResolveSSOIdentity(t.Context(), link, auth.SSOPolicy{AllowEmailLinking: true}); err != nil {
 		t.Fatalf("link sam: %v", err)
 	}
-	adminLink := auth.SSOIdentity{Provider: idp.srv.URL, Subject: "jamie-sub", Email: "jamie@example.test", DisplayName: "Jamie", Role: "admin"}
+	adminLink := auth.SSOIdentity{Provider: idp.srv.URL, Subject: "alex-sub", Email: "alex@example.test", DisplayName: "Alex Reader", Role: "admin"}
 	if _, err := store.ResolveSSOIdentity(t.Context(), adminLink, auth.SSOPolicy{AllowEmailLinking: true}); err != nil {
-		t.Fatalf("link jamie: %v", err)
+		t.Fatalf("link alex: %v", err)
 	}
 	f.workA = f.createWork(map[string]any{
 		"title": "The Left Hand of Darkness", "authors": []string{"Ursula K. Le Guin"},
@@ -264,7 +264,7 @@ func TestOIDCBearerWriteScopeActsAsLinkedUser(t *testing.T) {
 func TestOIDCBearerAdminCannotMintAccountsOrPasswords(t *testing.T) {
 	t.Parallel()
 	f := newBearerFixture(t)
-	write := f.idp.mint(t, "jamie-sub", "onshelf:write", nil)
+	write := f.idp.mint(t, "alex-sub", "onshelf:write", nil)
 
 	res, body := f.bearer("GET", "/api/v1/users", write, nil)
 	if res.StatusCode != http.StatusOK {
