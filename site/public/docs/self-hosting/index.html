@@ -54,7 +54,124 @@
             <p class="lead">Run OnShelf from the binary, a container, or Podman Quadlet, then create your first account.</p>
           </header>
           <article class="prose" id="content">
-            <p>Content coming soon.</p>
+            <p>This guide runs one OnShelf instance on your own host, from a single binary or a container, then creates the first admin account. Every command and default here comes from the repository's <code>cmd/onshelf</code>, <code>deploy/</code>, and README.</p>
+
+            <h2 id="requirements">Before you start</h2>
+            <ul>
+              <li>A Linux host with a directory for OnShelf data that the server can write to.</li>
+              <li>To build from source: Go (matching <code>go.mod</code>) and Node.js with npm, because <code>make build</code> compiles the web UI first.</li>
+              <li>To run the container: Podman (rootful for the Quadlet below) or another OCI runtime.</li>
+              <li>A reverse proxy with a TLS certificate if people will reach OnShelf over HTTPS.</li>
+            </ul>
+
+            <h2 id="binary">Run the binary</h2>
+            <h3 id="build-binary">Build the binary</h3>
+            <pre class="code-block"><code>make build
+# writes bin/onshelf (static, CGO_ENABLED=0)</code></pre>
+            <h3 id="serve">Start the server</h3>
+            <p><code>onshelf serve</code> is the default command when you run the binary with no arguments. Two environment variables control where it listens and where it keeps data:</p>
+            <pre class="code-block"><code>mkdir -p /srv/onshelf/data
+ONSHELF_DATA_DIR=/srv/onshelf/data \
+ONSHELF_ADDR=:8085 \
+./bin/onshelf serve</code></pre>
+            <ul>
+              <li><code>ONSHELF_ADDR</code> defaults to <code>:8085</code>.</li>
+              <li><code>ONSHELF_DATA_DIR</code> defaults to <code>./data</code>.</li>
+              <li><code>ONSHELF_COOKIE_SECURE</code> defaults to <code>0</code>; set it to <code>1</code> once users reach OnShelf over HTTPS (see <a class="inline-link" href="#https-proxy">HTTPS with a reverse proxy</a>).</li>
+            </ul>
+            <p>Check that the server is up:</p>
+            <pre class="code-block"><code>curl -fsS http://127.0.0.1:8085/api/v1/health</code></pre>
+            <p>For a quick local trial from a checkout, <code>make run</code> builds and serves on <code>http://localhost:8085</code> with <code>./data</code>.</p>
+
+            <h2 id="container">Run the container</h2>
+            <h3 id="build-image">Build the image</h3>
+            <p>Build from the repository root so the build context includes <code>web/</code>, <code>cmd/</code>, and <code>internal/</code>:</p>
+            <pre class="code-block"><code>podman build -f deploy/Containerfile -t onshelf:local .</code></pre>
+            <p>The image runs <code>onshelf serve</code> with <code>ONSHELF_ADDR=0.0.0.0:8089</code> and <code>ONSHELF_DATA_DIR=/data</code>, exposes port 8089, and has a health check on <code>/api/v1/health</code>. Mount a host directory at <code>/data</code> to keep your library:</p>
+            <pre class="code-block"><code>mkdir -p /srv/onshelf/data
+podman run -d --name onshelf \
+  -p 127.0.0.1:8089:8089 \
+  -v /srv/onshelf/data:/data \
+  -e ONSHELF_COOKIE_SECURE=1 \
+  onshelf:local</code></pre>
+            <p>Publishing on <code>127.0.0.1</code> keeps the port off other interfaces so that only your reverse proxy on the same host reaches it. On SELinux hosts, add <code>:Z</code> to the volume mount.</p>
+
+            <h2 id="quadlet">Run as a rootful Podman Quadlet</h2>
+            <p>The tracked reference unit is <code>deploy/onshelf.container</code>. It runs with <code>Network=host</code>, listens on <code>:8089</code>, and sets <code>ONSHELF_COOKIE_SECURE=1</code>. Install it as a rootful system service:</p>
+            <ol>
+              <li>Build the image into the rootful image store: <code>sudo podman build -f deploy/Containerfile -t onshelf:local .</code></li>
+              <li>Create the data directory: <code>sudo mkdir -p /srv/onshelf/data</code></li>
+              <li>Copy the unit: <code>sudo cp deploy/onshelf.container /etc/containers/systemd/onshelf.container</code></li>
+              <li>Edit the copy. Set <code>Image=</code> to your <code>onshelf:local</code> tag or your own registry path, set the host side of <code>Volume=</code> to your data directory, and set <code>TZ=</code> to your timezone.</li>
+              <li>Load and start it: <code>sudo systemctl daemon-reload &amp;&amp; sudo systemctl start onshelf.service</code></li>
+            </ol>
+            <p>Verify it with <code>sudo systemctl status onshelf.service</code>, <code>curl -fsS http://127.0.0.1:8089/api/v1/health</code>, and <code>sudo journalctl -u onshelf.service</code> for logs.</p>
+            <div class="callout callout-warning">
+              <p><strong>Network exposure.</strong> With <code>Network=host</code> and <code>ONSHELF_ADDR=:8089</code>, OnShelf listens on every host interface. Keep port 8089 closed to the internet and send public traffic only through the HTTPS proxy.</p>
+            </div>
+            <h3 id="host-overrides">Host-local overrides</h3>
+            <p>To pass optional settings without editing the unit, create <code>/etc/onshelf/onshelf.env</code> (root-owned, mode <code>0600</code>) using systemd <code>KEY=VALUE</code> syntax. The unit forwards only these keys: <code>ONSHELF_SSO_*</code>, <code>ONSHELF_GOOGLE_BOOKS_KEY</code>, <code>ONSHELF_HARDCOVER_TOKEN</code>, <code>ONSHELF_AUDIOBOOKSHELF_URLS</code>, and <code>ONSHELF_DISABLE_ENRICHMENT</code>. Restart with <code>sudo systemctl restart onshelf.service</code> after changing it. The deployment defaults in the unit cannot be overridden this way.</p>
+
+            <h2 id="data-layout">Data directory layout</h2>
+            <p>Everything OnShelf stores lives under <code>ONSHELF_DATA_DIR</code> (<code>/data</code> in the container):</p>
+            <table>
+              <thead>
+                <tr><th>Path</th><th>What it holds</th><th>Back up</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>onshelf.db</code></td><td>SQLite database: accounts, catalog, reading state. Migrations are applied when it opens.</td><td>Yes</td></tr>
+                <tr><td><code>onshelf.db-wal</code>, <code>onshelf.db-shm</code></td><td>SQLite write-ahead log and shared-memory files while the server runs. They belong with <code>onshelf.db</code>.</td><td>With <code>onshelf.db</code></td></tr>
+                <tr><td><code>audiobookshelf.key</code></td><td>32-byte AES-256 key for saved Audiobookshelf tokens (mode <code>0600</code>).</td><td>Yes, stored apart from database backups</td></tr>
+                <tr><td><code>llm.key</code>, <code>embeddings.key</code>, <code>reranker.key</code></td><td>AES-256 keys that protect the stored API keys for the optional AI features.</td><td>Yes</td></tr>
+                <tr><td><code>covers/</code></td><td>Local cache of cover images.</td><td>Optional</td></tr>
+              </tbody>
+            </table>
+            <div class="callout">
+              <p>The <code>*.key</code> files are secrets. Keep them readable only by the account that runs OnShelf. Each key is created the first time its feature is used. If encrypted credentials are saved but their key file is missing or corrupt, OnShelf refuses to start rather than generating a new key over them.</p>
+            </div>
+            <h3 id="backups">Backups</h3>
+            <p>The simplest consistent backup stops the server and copies the whole data directory, including the <code>-wal</code> and <code>-shm</code> files and every <code>*.key</code> file:</p>
+            <pre class="code-block"><code>sudo systemctl stop onshelf.service
+sudo cp -a /srv/onshelf/data /srv/backups/onshelf-$(date +%F)
+sudo systemctl start onshelf.service</code></pre>
+            <p>For a per-user, lossless JSON backup without credentials, run <code>onshelf export json --user you@example.com --output backup.json</code>. The <a class="inline-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a> guide covers restores.</p>
+
+            <h2 id="https-proxy">HTTPS with a reverse proxy</h2>
+            <p>Put OnShelf behind a TLS-terminating proxy and set <code>ONSHELF_COOKIE_SECURE=1</code> so session cookies are marked <code>Secure</code>. The reference Quadlet already sets it. Keep the original <code>Host</code> header when proxying. Caddy does this by default.</p>
+            <pre class="code-block"><code>onshelf.example.com {
+    reverse_proxy 127.0.0.1:8089
+}</code></pre>
+            <p>Replace the address with <code>127.0.0.1:8085</code> if you run the binary without the container. Caddy obtains and renews the certificate automatically. Other proxies work the same way: forward HTTPS traffic to OnShelf's HTTP port.</p>
+
+            <h2 id="first-run">First-run setup</h2>
+            <p>OnShelf starts with no accounts. The first visit to the site shows a setup screen, and the first account you create becomes the admin. Open your HTTPS address, or <code>http://localhost:8085</code> for a local binary, and enter an email, a display name, and a password of at least 8 characters.</p>
+            <p>To create the admin from the terminal instead, run the CLI against the same data directory:</p>
+            <pre class="code-block"><code>ONSHELF_DATA_DIR=/srv/onshelf/data ./bin/onshelf user create \
+  --email you@example.com --name "Your Name" \
+  --password 'choose-a-long-passphrase' --role admin</code></pre>
+            <p>In the container, run <code>podman exec -it onshelf /usr/local/bin/onshelf user create ...</code> with the same flags. A password passed as a flag can end up in shell history, so prefer the setup screen when you can. If you forget a password later, run <code>onshelf user set-password --email you@example.com</code> on the host that holds the database. It prompts for the new password in a hidden terminal and signs out that user's sessions.</p>
+
+            <h2 id="upgrades">Upgrades</h2>
+            <p>Database migrations run automatically when OnShelf starts, so an upgrade is a binary or image swap plus a restart:</p>
+            <ol>
+              <li>Back up the data directory (see <a class="inline-link" href="#backups">Backups</a>).</li>
+              <li>Build the new binary or image from the new revision.</li>
+              <li>Restart: <code>sudo systemctl restart onshelf.service</code> for the Quadlet, or stop and start your container or process.</li>
+              <li>Confirm with <code>./bin/onshelf version</code> and the health check.</li>
+            </ol>
+            <p>If an upgrade goes wrong, put back the previous binary or image and restore the backup you took in step 1.</p>
+
+            <h2 id="operator-note">Operator note: rootless Podman and NFS</h2>
+            <div class="callout callout-warning">
+              <p><strong>Rootless Podman and NFS-backed volumes do not work well together.</strong> Rootless user-namespace mapping makes file ownership on NFS hard to get right, and SQLite's WAL mode relies on shared-memory files that network filesystems do not support. For an NFS deployment, run the rootful Quadlet above, or keep <code>ONSHELF_DATA_DIR</code> on local storage.</p>
+            </div>
+
+            <h2 id="next-steps">Next steps</h2>
+            <ul>
+              <li><a class="inline-link" href="/docs/reading/">Everyday Reading Guide</a> covers the library, reading states, and Up Next.</li>
+              <li><a class="inline-link" href="/docs/sso/">Single Sign-On</a> covers optional OAuth2 or OIDC sign-in.</li>
+              <li><a class="inline-link" href="/docs/reference/">CLI &amp; Configuration Reference</a> lists every command and environment variable.</li>
+            </ul>
           </article>
         </div>
       </div>
