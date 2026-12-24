@@ -31,7 +31,7 @@ func TestDiscoverREST(t *testing.T) {
 	f.url = hs.URL
 
 	var adminID string
-	if err := f.conn.QueryRow(`SELECT id FROM users WHERE email = 'jamie@example.test'`).Scan(&adminID); err != nil {
+	if err := f.conn.QueryRow(`SELECT id FROM users WHERE email = 'alex@example.test'`).Scan(&adminID); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
