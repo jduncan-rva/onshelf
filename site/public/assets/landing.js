@@ -15,6 +15,36 @@
     }
   }
 
+  function isFocusWithin(el) {
+    return Boolean(el && el.contains(document.activeElement));
+  }
+
+  function bindTablistFocus(tablist, onFocusIn, onFocusOut) {
+    if (!tablist) return;
+    tablist.addEventListener("focusin", onFocusIn);
+    tablist.addEventListener("focusout", function (ev) {
+      if (ev.relatedTarget && tablist.contains(ev.relatedTarget)) return;
+      onFocusOut();
+    });
+  }
+
+  function bindTabKeys(tabs, onSelect) {
+    tabs.forEach(function (tab, i) {
+      tab.addEventListener("keydown", function (ev) {
+        if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+        var next = -1;
+        if (ev.key === "ArrowRight") next = (i + 1) % tabs.length;
+        else if (ev.key === "ArrowLeft") next = (i - 1 + tabs.length) % tabs.length;
+        else if (ev.key === "Home") next = 0;
+        else if (ev.key === "End") next = tabs.length - 1;
+        else return;
+        ev.preventDefault();
+        onSelect(next);
+        tabs[next].focus();
+      });
+    });
+  }
+
   // 1. Hero Bookstore Check Animated Stage
   function initStage() {
     var stage = document.getElementById("bookstore-stage");
@@ -24,6 +54,7 @@
     var scenarios = JSON.parse(dataEl.textContent || "[]");
     if (!scenarios.length) return;
 
+    var tablist = stage.querySelector('[role="tablist"]');
     var tabs = Array.prototype.slice.call(stage.querySelectorAll("[data-stage-tab]"));
     var pauseBtn = document.getElementById("st-pause");
     var isbnEl = document.getElementById("st-isbn");
@@ -52,8 +83,29 @@
       timers = [];
     }
 
+    function canAutoplay() {
+      return !paused && inView && !isFocusWithin(tablist);
+    }
+
     function later(ms, fn) {
-      timers.push(setTimeout(fn, ms));
+      timers.push(setTimeout(function () {
+        if (canAutoplay()) fn();
+      }, ms));
+    }
+
+    function settleCurrent() {
+      clearTimers();
+      stage.dataset.phase = "done";
+      statusEl.textContent = "Checked ISBN";
+      isbnEl.textContent = scenarios[index].isbn;
+    }
+
+    function scheduleNext(delay) {
+      clearTimers();
+      later(delay, function () {
+        index = (index + 1) % scenarios.length;
+        playCycle();
+      });
     }
 
     function renderScenario(s) {
@@ -121,7 +173,7 @@
 
     function playCycle() {
       clearTimers();
-      if (paused || !inView) return;
+      if (!canAutoplay()) return;
       var s = scenarios[index];
       renderScenario(s);
       stage.dataset.phase = "scan";
@@ -144,7 +196,6 @@
       });
 
       later(scanDone + 3600, function () {
-        if (paused || !inView) return;
         stage.dataset.phase = "out";
         later(280, function () {
           index = (index + 1) % scenarios.length;
@@ -164,13 +215,24 @@
       }
     }
 
+    function selectTab(i) {
+      paused = true;
+      pauseBtn.setAttribute("aria-pressed", "true");
+      pauseBtn.textContent = "Play";
+      showImmediate(i);
+    }
+
     tabs.forEach(function (tab, i) {
       tab.addEventListener("click", function () {
-        paused = true;
-        pauseBtn.setAttribute("aria-pressed", "true");
-        pauseBtn.textContent = "Play";
-        showImmediate(i);
+        selectTab(i);
       });
+    });
+    bindTabKeys(tabs, selectTab);
+
+    bindTablistFocus(tablist, function () {
+      if (!paused) settleCurrent();
+    }, function () {
+      if (!paused && inView) scheduleNext(1800);
     });
 
     pauseBtn.addEventListener("click", function () {
@@ -190,21 +252,13 @@
         inView = entries[0].isIntersecting;
         if (!inView) {
           clearTimers();
-        } else if (!paused) {
-          later(1800, function () {
-            if (!paused && inView) {
-              index = (index + 1) % scenarios.length;
-              playCycle();
-            }
-          });
+        } else if (canAutoplay()) {
+          scheduleNext(1800);
         }
       }, { threshold: 0.2 });
       io.observe(stage);
-    } else if (!paused) {
-      later(2200, function () {
-        index = (index + 1) % scenarios.length;
-        playCycle();
-      });
+    } else if (canAutoplay()) {
+      scheduleNext(2200);
     }
   }
 
@@ -242,13 +296,18 @@
       });
     }
 
-    viewBtns.forEach(function (btn) {
+    function activateView(i) {
+      withTransition(function () {
+        selectView(viewBtns[i].dataset.tourView);
+      });
+    }
+
+    viewBtns.forEach(function (btn, i) {
       btn.addEventListener("click", function () {
-        withTransition(function () {
-          selectView(btn.dataset.tourView);
-        });
+        activateView(i);
       });
     });
+    bindTabKeys(viewBtns, activateView);
 
     themeBtns.forEach(function (btn) {
       btn.addEventListener("click", function () {
@@ -494,19 +553,24 @@
     var panels = Array.prototype.slice.call(document.querySelectorAll("[data-host-panel]"));
     if (!btns.length || !panels.length) return;
 
-    btns.forEach(function (btn) {
+    function selectHostTab(i) {
+      var target = btns[i].dataset.hostTab;
+      btns.forEach(function (b, idx) {
+        var active = idx === i;
+        b.setAttribute("aria-selected", String(active));
+        b.tabIndex = active ? 0 : -1;
+      });
+      panels.forEach(function (p) {
+        p.hidden = p.dataset.hostPanel !== target;
+      });
+    }
+
+    btns.forEach(function (btn, i) {
       btn.addEventListener("click", function () {
-        var target = btn.dataset.hostTab;
-        btns.forEach(function (b) {
-          var active = b === btn;
-          b.setAttribute("aria-selected", String(active));
-          b.tabIndex = active ? 0 : -1;
-        });
-        panels.forEach(function (p) {
-          p.hidden = p.dataset.hostPanel !== target;
-        });
+        selectHostTab(i);
       });
     });
+    bindTabKeys(btns, selectHostTab);
   }
 
   initStage();
