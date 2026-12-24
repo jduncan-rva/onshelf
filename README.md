@@ -80,7 +80,6 @@ Set either the issuer URL **or** the explicit endpoints plus namespace, never bo
   - `not_permitted` — linking/provisioning policy does not allow this account
   - `setup_required` — initial local admin setup is not complete yet
   - `disabled` — SSO is not configured
-  - `busy` — too many pending sign-in attempts in flight; try again shortly
   - `failed` — unexpected internal error
 
 #### Provider examples

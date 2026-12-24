@@ -21,13 +21,18 @@ func TestGoalsAPI(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	srv := NewServer(Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, filepath.Join(dir, "covers"))})
 	setup := httptest.NewRecorder()
-	srv.ServeHTTP(setup, httptest.NewRequest("POST", "/api/v1/auth/setup", strings.NewReader(`{"email":"a@example.test","display_name":"A","password":"password123"}`)))
+	setupReq := httptest.NewRequest("POST", "/api/v1/auth/setup", strings.NewReader(`{"email":"a@example.test","display_name":"A","password":"password123"}`))
+	setupReq.Header.Set("Content-Type", "application/json")
+	srv.ServeHTTP(setup, setupReq)
 	if setup.Code != 201 {
 		t.Fatal(setup.Body.String())
 	}
 	cookie := setup.Result().Cookies()[0]
 	do := func(method, path, body string, authed bool) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		if authed {
 			req.AddCookie(cookie)
 		}
