@@ -17,7 +17,10 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/library"
 )
 
-const maxJSONBytes = 4 << 20
+const (
+	maxJSONBytes = 4 << 20
+	userAgent    = "OnShelf/0.1 (https://onshelf.cc)"
+)
 
 type Config struct {
 	OpenLibraryBase string
@@ -28,7 +31,6 @@ type Config struct {
 	WikidataBase    string
 	WikipediaBase   string
 	CoversDir       string
-	UserAgent       string
 	Disabled        bool
 	HTTPClient      *http.Client
 }
@@ -56,9 +58,6 @@ func NewResolver(cfg Config) *Resolver {
 	if cfg.WikipediaBase == "" {
 		cfg.WikipediaBase = "https://en.wikipedia.org"
 	}
-	if cfg.UserAgent == "" {
-		cfg.UserAgent = "OnShelf/0.1 (https://onshelf.cc)"
-	}
 	var client http.Client
 	if cfg.HTTPClient == nil {
 		client = http.Client{Timeout: 8 * time.Second, Transport: newGuardedTransport(library.PublicCoverAddr)}
@@ -76,7 +75,7 @@ func (r *Resolver) fetchJSON(ctx context.Context, method, target string, body io
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", r.cfg.UserAgent)
+	req.Header.Set("User-Agent", userAgent)
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}

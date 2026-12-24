@@ -33,7 +33,7 @@ func (r *Resolver) DownloadCover(ctx context.Context, workID, coverURL string) (
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", r.cfg.UserAgent)
+	req.Header.Set("User-Agent", userAgent)
 	resp, err := r.coverClient.Do(req)
 	if err != nil {
 		return "", err
