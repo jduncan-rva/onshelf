@@ -3,6 +3,7 @@ package metadata
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -110,7 +111,9 @@ func (r *Resolver) lookupOpenLibraryISBN(ctx context.Context, isbn, i10, i13 str
 	if len(ed.Works) > 0 && olWorkKeyRe.MatchString(ed.Works[0].Key) {
 		cand.OpenLibraryWorkKey = ed.Works[0].Key
 		var work olWork
-		if err := r.fetchJSON(ctx, http.MethodGet, base+cand.OpenLibraryWorkKey+".json", nil, nil, &work); err == nil {
+		if err := r.fetchJSON(ctx, http.MethodGet, base+cand.OpenLibraryWorkKey+".json", nil, nil, &work); err != nil {
+			log.Printf("metadata: optional open library work %s for isbn %s failed: %v", cand.OpenLibraryWorkKey, i13, r.redact(err))
+		} else {
 			authorKeys = mergeOLWork(cand, &work, authorKeys)
 		}
 	}
@@ -121,7 +124,9 @@ func (r *Resolver) lookupOpenLibraryISBN(ctx context.Context, isbn, i10, i13 str
 		var author struct {
 			Name string `json:"name"`
 		}
-		if err := r.fetchJSON(ctx, http.MethodGet, base+"/authors/"+ak+".json", nil, nil, &author); err == nil && author.Name != "" {
+		if err := r.fetchJSON(ctx, http.MethodGet, base+"/authors/"+ak+".json", nil, nil, &author); err != nil {
+			log.Printf("metadata: optional open library author %s for isbn %s failed: %v", ak, i13, r.redact(err))
+		} else if author.Name != "" {
 			cand.Authors = append(cand.Authors, author.Name)
 		}
 	}

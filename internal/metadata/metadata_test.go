@@ -1,8 +1,10 @@
 package metadata
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -319,5 +321,29 @@ func TestDownloadCoverDestinationPolicy(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(coversDir, "bad.png")); !os.IsNotExist(err) {
 		t.Fatalf("rejected cover written: %v", err)
+	}
+}
+
+// Serial: swaps the process-global log output.
+func TestLookupISBNLogsOptionalOpenLibraryFailures(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	base := providerServer(t, map[string]http.HandlerFunc{
+		"/isbn/9780441172719.json": body(200, `{"title":"Dune","works":[{"key":"/works/OL1W"}],"authors":[{"key":"/authors/OL2A"},{"key":"/authors/OL3A"}]}`),
+		"/works/OL1W.json":         body(500, ""),
+		"/authors/OL3A.json":       body(500, ""),
+	})
+	cand, err := NewResolver(Config{OpenLibraryBase: base, HTTPClient: &http.Client{}}).LookupISBN(context.Background(), "9780441172719")
+	if err != nil || cand == nil {
+		t.Fatalf("cand=%+v err=%v, want usable edition despite optional failures", cand, err)
+	}
+	if cand.Title != "Dune" || cand.CoverURL != "https://covers.openlibrary.org/b/isbn/9780441172719-L.jpg?default=false" {
+		t.Fatalf("cand = %+v, want edition title and ISBN cover fallback", cand)
+	}
+	for _, want := range []string{"/works/OL1W", "OL2A", "OL3A"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Fatalf("logs %q missing %q", logs.String(), want)
+		}
 	}
 }
