@@ -26,9 +26,6 @@ func NewRerankClient(cfg RerankerConfig) *RerankClient {
 	return &RerankClient{cfg: cfg, http: noRedirectClient(rerankTimeout)}
 }
 
-// ModelID is the configured reranker model.
-func (c *RerankClient) ModelID() string { return c.cfg.ModelID }
-
 // Rerank scores every document against the query and returns one relevance
 // score per document, in document order. Every failure is a redacted *Error
 // (or the context error) that never contains the API key or upstream bodies.
