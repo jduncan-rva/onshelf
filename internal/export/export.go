@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -29,7 +30,9 @@ var statusNames = map[string]string{
 }
 
 // StoryGraphCSV writes the caller's library as a UTF-8 (BOM) StoryGraph CSV.
-// Private notes are never included.
+// Cells that a spreadsheet could read as formulas get a leading apostrophe
+// (importer.ImportStoryGraphCSV reverses it); the Reflection is exported as
+// "Review" and private notes are not part of the StoryGraph shape.
 func StoryGraphCSV(ctx context.Context, store *library.Store, userID string, w io.Writer) error {
 	works, err := store.ExportWorks(ctx, userID)
 	if err != nil {
@@ -43,12 +46,24 @@ func StoryGraphCSV(ctx context.Context, store *library.Store, userID string, w i
 		return err
 	}
 	for _, d := range works {
-		if err := cw.Write(csvRow(d)); err != nil {
+		if err := cw.Write(neutralizeRow(csvRow(d))); err != nil {
 			return err
 		}
 	}
 	cw.Flush()
 	return cw.Error()
+}
+
+var formulaLead = regexp.MustCompile(`^'*[=+\-@\t\r]`)
+
+// neutralizeRow prepends one ' to every cell matching ^'*[=+-@\t\r].
+func neutralizeRow(row []string) []string {
+	for i, c := range row {
+		if formulaLead.MatchString(c) {
+			row[i] = "'" + c
+		}
+	}
+	return row
 }
 
 func csvRow(d library.WorkDetail) []string {
