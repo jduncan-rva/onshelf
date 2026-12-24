@@ -276,7 +276,7 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, o
     state = { ...state, ...patch };
     onUpdate(state);
   };
-  const userStatePath = (id) => `/api/v1/works/${id}/user-state`;
+  const userStatePath = (id) => `/api/v1/works/${encodeURIComponent(id)}/user-state`;
   const putUserState = (id, body) => request(userStatePath(id), { method: 'PUT', body: JSON.stringify(body) });
 
   async function refresh(id) {
@@ -284,7 +284,7 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, o
     if (id === state.workId) set({ loading: true });
     let detail;
     try {
-      detail = await request(`/api/v1/works/${id}`);
+      detail = await request(`/api/v1/works/${encodeURIComponent(id)}`);
     } catch (err) {
       if (sync.accepts(token, state.workId)) set({ loading: false, error: errorMessage(err, 'Could not load book') });
       return;
@@ -419,7 +419,7 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, o
       return enqueue(
         id,
         'leave_tbr',
-        () => request(`/api/v1/works/${id}/leave-tbr`, {
+        () => request(`/api/v1/works/${encodeURIComponent(id)}/leave-tbr`, {
           method: 'POST',
           body: JSON.stringify(payload)
         }),
@@ -449,7 +449,7 @@ export function createDetailSession({ request, onUpdate, onChanged = () => {}, o
 
       const resolveBody = changes
         ? async () => {
-            const fresh = await request(`/api/v1/works/${id}`);
+            const fresh = await request(`/api/v1/works/${encodeURIComponent(id)}`);
             const freshStatus = fresh?.user_book?.status ?? status;
             const merged = mergeImpressionChanges(fresh?.user_book?.impression, changes, freshStatus);
             if (merged.error) throw new Error(merged.error);

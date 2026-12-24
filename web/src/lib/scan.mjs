@@ -401,14 +401,14 @@ export function planAddToLibrary(result, { format, markRead = false } = {}) {
     const requests = [
       {
         method: 'POST',
-        path: `/api/v1/works/${result.work.id}/copies`,
+        path: `/api/v1/works/${encodeURIComponent(result.work.id)}/copies`,
         body: { format: copyFormat, quantity: 1 }
       }
     ];
     if (read && result.work.user_status !== 'read') {
       requests.push({
         method: 'PUT',
-        path: `/api/v1/works/${result.work.id}/user-state`,
+        path: `/api/v1/works/${encodeURIComponent(result.work.id)}/user-state`,
         body: { status: 'read' }
       });
     }
@@ -455,7 +455,7 @@ export function planAddToTBR(result, { format } = {}) {
       requests: [
         {
           method: 'PUT',
-          path: `/api/v1/works/${result.work.id}/user-state`,
+          path: `/api/v1/works/${encodeURIComponent(result.work.id)}/user-state`,
           body: { status: 'tbr' }
         }
       ],

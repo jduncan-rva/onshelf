@@ -443,13 +443,13 @@
         result = resolved;
         return;
       }
-      const work = await api<WorkDetail>(`/api/v1/works/${match.id}`);
+      const work = await api<WorkDetail>(`/api/v1/works/${encodeURIComponent(match.id)}`);
       if (seq !== requestSeq) return;
       result = { query: q, matched_by: 'selection', work, matches: existingMatches, ...computeWorkVerdict(work) };
     } catch {
       if (seq !== requestSeq) return;
       try {
-        const work = await api<WorkDetail>(`/api/v1/works/${match.id}`);
+        const work = await api<WorkDetail>(`/api/v1/works/${encodeURIComponent(match.id)}`);
         if (seq !== requestSeq) return;
         result = { query: match.title, matched_by: 'selection', work, matches: existingMatches, ...computeWorkVerdict(work) };
       } catch (fallback) {
@@ -518,7 +518,7 @@
           api<CheckResult>(`/api/v1/check?q=${encodeURIComponent(q)}`, {
             signal: AbortSignal.timeout(CHECK_TIMEOUT_MS)
           }),
-        fetchWork: (id: string) => api<WorkDetail>(`/api/v1/works/${id}`)
+        fetchWork: (id: string) => api<WorkDetail>(`/api/v1/works/${encodeURIComponent(id)}`)
       });
       if (seq !== requestSeq) return;
       if (refreshed.ok) {

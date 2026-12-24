@@ -387,3 +387,11 @@ function byTitle(a, b) {
   if (t !== 0) return t;
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
+
+/** Largest delay setTimeout honors; longer values fire immediately. */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** Delay before the next expiry check: remaining time clamped to [0, MAX_TIMER_MS]. */
+export function expiryDelay(expiresAt, now = Date.now()) {
+  return Math.min(Math.max(0, expiresAt - now), MAX_TIMER_MS);
+}

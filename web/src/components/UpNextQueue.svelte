@@ -68,7 +68,7 @@
     error = '';
     items = removeWorkFromQueue(items, work.id);
     try {
-      await api(`/api/v1/up-next/${work.id}`, { method: 'DELETE' });
+      await api(`/api/v1/up-next/${encodeURIComponent(work.id)}`, { method: 'DELETE' });
       announcement = `${work.title} removed from Up Next`;
       onChanged(items);
     } catch (err) {

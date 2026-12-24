@@ -1,5 +1,6 @@
 <script lang="ts">
   import { clothPaletteForTitle } from '../lib/format.mjs';
+  import { isSafeCoverUrl } from '../lib/cover.mjs';
 
   interface Props {
     title: string;
@@ -16,7 +17,7 @@
   });
 
   let palette = $derived(clothPaletteForTitle(title));
-  let showImage = $derived(Boolean(coverUrl) && failedUrl !== coverUrl);
+  let showImage = $derived(isSafeCoverUrl(coverUrl) && failedUrl !== coverUrl);
   let titleClass = $derived(
     size === 'sm' ? 'text-[10px] leading-tight' : size === 'lg' ? 'text-xl leading-snug' : 'text-sm leading-snug'
   );
@@ -34,6 +35,7 @@
       src={coverUrl}
       alt={title}
       loading="lazy"
+      referrerpolicy="no-referrer"
       class="h-full w-full object-cover"
       onerror={() => { failedUrl = coverUrl; }}
     />

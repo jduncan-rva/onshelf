@@ -23,6 +23,6 @@ test('Book Detail Up Next button sits in Your reading state as a secondary butto
 test('Book Detail Up Next toggle keeps the queue mutation flow', () => {
   const drawer = read('components/BookDetailDrawer.svelte');
   assert.match(drawer, /async function toggleUpNext\(\)/);
-  assert.match(drawer, /api\(`\/api\/v1\/up-next\/\$\{id\}`, \{ method: 'DELETE' \}\)/);
+  assert.match(drawer, /api\(`\/api\/v1\/up-next\/\$\{encodeURIComponent\(id\)\}`, \{ method: 'DELETE' \}\)/);
   assert.match(drawer, /api\('\/api\/v1\/up-next', \{ method: 'POST', body: JSON\.stringify\(\{ work_id: id \}\) \}\)/);
 });

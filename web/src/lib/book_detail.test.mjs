@@ -599,3 +599,13 @@ test('leaveTBR queues in FIFO order, handles visible true/false, respects switch
   assert.deepEqual(h.disappeared, ['w2']);
   assert.equal(h.state.detail.id, 'w4');
 });
+
+test('crafted work ids are percent-encoded in every request path', async () => {
+  const h = harness();
+  h.session.open('../users?x=1');
+  const enc = '..%2Fusers%3Fx%3D1';
+  assert.equal(h.calls[0].path, `/api/v1/works/${enc}`);
+  await h.answer('GET', `/api/v1/works/${enc}`, work('../users?x=1'));
+  h.session.setRating(4);
+  assert.equal(h.calls.at(-1).path, `/api/v1/works/${enc}/user-state`);
+});

@@ -30,7 +30,8 @@
     refreshSnapshot,
     settleLogout,
     signOut,
-    snapshotStale
+    snapshotStale,
+    expiryDelay
   } from './lib/offline.mjs';
   import {
     defaultRoute,
@@ -308,6 +309,10 @@
   function resetTransient() {
     feedback.clear();
     confirmer.reset();
+    addOpen = false;
+    addPrefill = null;
+    syncError = '';
+    syncBusy = false;
   }
 
   function handleSignedOut(r: { status: AuthStatus | null; pending?: boolean }) {
@@ -454,12 +459,19 @@
   // Purge exactly at session expiry; offline access ends with it.
   $effect(() => {
     if (!snapshot) return;
-    const t = setTimeout(() => {
-      snapshot = store.current();
-      if (mode === 'offline' && !snapshot) {
-        signedOut('Offline access ended because your saved session expired. Sign in once you are online.', true);
-      }
-    }, Math.min(Math.max(0, snapshot.session_expires_at - Date.now()), 2 ** 31 - 1));
+    const expiresAt = snapshot.session_expires_at;
+    let t: ReturnType<typeof setTimeout>;
+    const arm = () => {
+      t = setTimeout(() => {
+        // Delays beyond the setTimeout maximum are clamped, so re-arm until actually expired.
+        if (Date.now() < expiresAt) return arm();
+        snapshot = store.current();
+        if (mode === 'offline' && !snapshot) {
+          signedOut('Offline access ended because your saved session expired. Sign in once you are online.', true);
+        }
+      }, expiryDelay(expiresAt));
+    };
+    arm();
     return () => clearTimeout(t);
   });
 
