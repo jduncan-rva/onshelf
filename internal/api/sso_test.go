@@ -281,6 +281,9 @@ func (e *ssoEnv) setupAdmin() *auth.User {
 
 func (e *ssoEnv) do(method, target, body string, mutate func(*http.Request)) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, target, bytes.NewBufferString(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if mutate != nil {
 		mutate(req)
 	}
@@ -590,18 +593,24 @@ func TestSSOStateAndBrowserBinding(t *testing.T) {
 	e.expectRejected(e.callback(url.Values{"code": {s.code}}, s.cookie), "expired", 0)
 	e.expectRejected(e.callback(withCode(s, "not-a-real-state"), s.cookie), "expired", 0)
 
-	// No binding cookie: rejected, and the state is consumed by the attempt.
+	// No attempt cookie, or a tampered one: rejected.
 	e.expectRejected(e.callback(withCode(s, s.state), nil), "expired", 0)
-	e.expectRejected(e.finish(s), "expired", 0)
+	tampered := *s.cookie
+	raw, _ := base64.RawURLEncoding.DecodeString(tampered.Value)
+	raw[len(raw)-1] ^= 1
+	tampered.Value = base64.RawURLEncoding.EncodeToString(raw)
+	e.expectRejected(e.callback(withCode(s, s.state), &tampered), "expired", 0)
+	// A cookie sealed by another server (or before a restart) is rejected.
+	foreign := newSSOAttempts()
+	foreignValue, err := foreign.seal(ssoAttempt{State: s.state, PKCEVerifier: "v", Nonce: "n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.expectRejected(e.callback(withCode(s, s.state), &http.Cookie{Name: ssoAttemptCookieName, Value: foreignValue}), "expired", 0)
 
 	// A state started by one browser cannot be finished by another.
 	victim, attacker := e.start(), e.start()
 	e.expectRejected(e.callback(withCode(attacker, attacker.state), victim.cookie), "expired", 0)
-
-	// Expired attempts are rejected.
-	expired := e.start()
-	now = now.Add(ssoAttemptTTL + time.Second)
-	e.expectRejected(e.finish(expired), "expired", 0)
 
 	if e.idp.tokenCallCount() != 0 {
 		t.Fatalf("rejected attempts reached the token endpoint %d times", e.idp.tokenCallCount())
@@ -610,28 +619,81 @@ func TestSSOStateAndBrowserBinding(t *testing.T) {
 		t.Fatalf("users = %d, want 1", e.count("users"))
 	}
 
-	// A fresh attempt still succeeds, once.
-	fresh := e.start()
-	e.signedInUser(e.finish(fresh))
-	e.expectRejected(e.finish(fresh), "expired", 1)
+	// A rejected attempt with a valid cookie can still be finished; once
+	// redeemed, replaying the cookie is rejected before the token endpoint.
+	e.signedInUser(e.finish(s))
+	e.expectRejected(e.finish(s), "expired", 1)
+
+	// Expired attempts are rejected.
+	expired := e.start()
+	now = now.Add(ssoAttemptTTL + time.Second)
+	e.expectRejected(e.finish(expired), "expired", 1)
+	if e.idp.tokenCallCount() != 1 {
+		t.Fatalf("token endpoint calls = %d, want only the one successful exchange", e.idp.tokenCallCount())
+	}
 }
 
-func TestSSOPendingAttemptsAreBounded(t *testing.T) {
+func TestSSOStartFloodKeepsFreshSignInWorking(t *testing.T) {
+	t.Parallel()
+	e := newSSOEnv(t, false, auth.SSOPolicy{AllowProvisioning: true})
+	e.setupAdmin()
+	for i := range 1100 {
+		rec := e.do("GET", "/api/v1/auth/sso/start", "", nil)
+		if rec.Code != http.StatusFound {
+			t.Fatalf("flood start %d = %d: %s", i, rec.Code, rec.Header().Get("Location"))
+		}
+		if i == 0 {
+			if c := e.attemptCookie(rec); len(c.String()) > 1024 {
+				t.Fatalf("attempt cookie is %d bytes", len(c.String()))
+			}
+		}
+	}
+	if len(e.srv.ssoAttempts.spent) != 0 {
+		t.Fatalf("unexchanged starts filled the spent set: %d", len(e.srv.ssoAttempts.spent))
+	}
+	e.signedInUser(e.signIn())
+}
+
+func TestSSOSpentAttemptsAreBounded(t *testing.T) {
 	t.Parallel()
 	a := newSSOAttempts()
 	now := time.Now()
 	a.now = func() time.Time { return now }
-	for i := range ssoMaxAttempts {
-		if !a.add(fmt.Sprintf("state-%d", i), ssoAttempt{}) {
-			t.Fatalf("attempt %d rejected below the bound", i)
+	exp := now.Add(ssoAttemptTTL).Unix()
+	for i := range ssoMaxSpent + 10 {
+		if !a.spend(ssoAttempt{State: fmt.Sprintf("state-%d", i), Expires: exp}) {
+			t.Fatalf("fresh attempt %d reported spent", i)
 		}
 	}
-	if a.add("overflow", ssoAttempt{}) {
-		t.Fatal("attempt accepted beyond the bound")
+	if len(a.spent) != ssoMaxSpent {
+		t.Fatalf("spent set grew to %d", len(a.spent))
+	}
+	last := ssoAttempt{State: fmt.Sprintf("state-%d", ssoMaxSpent+9), Expires: exp}
+	if a.spend(last) {
+		t.Fatal("concurrent replay of a spent attempt accepted")
 	}
 	now = now.Add(ssoAttemptTTL + time.Second)
-	if !a.add("after-expiry", ssoAttempt{}) || len(a.pending) != 1 {
-		t.Fatalf("expired attempts were not pruned: %d pending", len(a.pending))
+	if !a.spend(ssoAttempt{State: "after-expiry", Expires: now.Add(ssoAttemptTTL).Unix()}) || len(a.spent) != 1 {
+		t.Fatalf("expired spent attempts were not pruned: %d", len(a.spent))
+	}
+}
+
+func TestSSOCallbackRevokesPriorSession(t *testing.T) {
+	t.Parallel()
+	e := newSSOEnv(t, false, auth.SSOPolicy{AllowProvisioning: true})
+	e.setupAdmin()
+	first := findCookie(e.signIn(), auth.SessionCookieName)
+	s := e.start()
+	rec := e.do("GET", "/api/v1/auth/sso/callback?"+url.Values{"state": {s.state}, "code": {s.code}}.Encode(), "", func(r *http.Request) {
+		r.AddCookie(s.cookie)
+		r.AddCookie(first)
+	})
+	e.signedInUser(rec)
+	if me := e.do("GET", "/api/v1/auth/me", "", func(r *http.Request) { r.AddCookie(first) }); me.Code != http.StatusUnauthorized {
+		t.Fatalf("prior session after sso re-login: auth/me = %d", me.Code)
+	}
+	if got := e.count("sessions"); got != 1 {
+		t.Fatalf("sessions = %d, want 1", got)
 	}
 }
 
@@ -894,16 +956,6 @@ func TestSSOStartFailuresAndLabel(t *testing.T) {
 	if st := e.status(); st["sso_enabled"] != true || st["sso_label"] != "Authentik" || st["sso_auto_redirect"] != false {
 		t.Fatalf("status after setup: %v", st)
 	}
-
-	// Full attempt store redirects with busy.
-	now := time.Now()
-	e.srv.ssoAttempts.now = func() time.Time { return now }
-	for i := range ssoMaxAttempts {
-		if !e.srv.ssoAttempts.add(fmt.Sprintf("full-%d", i), ssoAttempt{}) {
-			t.Fatalf("attempt %d rejected below bound", i)
-		}
-	}
-	e.expectRejected(e.do("GET", "/api/v1/auth/sso/start", "", nil), "busy", 0)
 
 	// Discovery failure during start redirects with provider.
 	closedIDP := newMockIDP(t)

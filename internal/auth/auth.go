@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -211,6 +212,16 @@ func (s *Store) LoginPassword(ctx context.Context, email, password string) (*Use
 	return u, tok, exp, nil
 }
 
+// dummyHash is a bcrypt hash at the store's cost. It is compared when there is
+// no local hash to check, so unknown and SSO-only logins take as long as a wrong password.
+var dummyHash = sync.OnceValue(func() string {
+	h, err := bcrypt.GenerateFromPassword([]byte("onshelf-timing-dummy"), bcrypt.DefaultCost)
+	if err != nil {
+		panic(fmt.Sprintf("generate dummy password hash: %v", err))
+	}
+	return string(h)
+})
+
 // verifyPassword returns the user and the hash the password was verified against.
 func (s *Store) verifyPassword(ctx context.Context, email, password string) (*User, string, error) {
 	email = strings.TrimSpace(strings.ToLower(email))
@@ -223,12 +234,16 @@ func (s *Store) verifyPassword(ctx context.Context, email, password string) (*Us
 		WHERE email = ?
 	`, email).Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.CreatedAt, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, "", ErrInvalidCreds
-	}
-	if err != nil {
+		hash = ""
+	} else if err != nil {
 		return nil, "", fmt.Errorf("query user: %w", err)
 	}
-	if hash == "" || s.comparePassword([]byte(hash), []byte(password)) != nil {
+	if hash == "" {
+		// Unknown email or no local password: spend the same bcrypt time as a wrong password.
+		_ = s.comparePassword([]byte(dummyHash()), []byte(password))
+		return nil, "", ErrInvalidCreds
+	}
+	if s.comparePassword([]byte(hash), []byte(password)) != nil {
 		return nil, "", ErrInvalidCreds
 	}
 	u.HasPassword = true
