@@ -122,10 +122,10 @@
     document.body.appendChild(ta);
     ta.select();
     try {
-      document.execCommand("copy");
-      done();
-    } catch (e) {}
-    document.body.removeChild(ta);
+      if (document.execCommand("copy")) done();
+    } catch (e) {} finally {
+      document.body.removeChild(ta);
+    }
   }
 
   function initScrollReveal() {
