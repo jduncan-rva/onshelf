@@ -173,6 +173,7 @@ func runServe() {
 		CookieSecure:     cookieSecure,
 		SSO:              sso,
 		DiscoverNotify:   discoverWorker.Notify,
+		ReleaseChecker:   version.NewReleaseChecker(),
 	})
 	httpSrv := &http.Server{
 		Addr:              addr,

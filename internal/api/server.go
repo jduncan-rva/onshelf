@@ -43,6 +43,8 @@ type Config struct {
 	CookieSecure     bool
 	// DiscoverNotify wakes the Discover worker after a refresh request; nil skips the wake.
 	DiscoverNotify func()
+	// ReleaseChecker checks GitHub's latest public release; nil returns only running build info.
+	ReleaseChecker *version.ReleaseChecker
 	// SSO is the optional single sign-on provider; nil disables SSO.
 	SSO *auth.SSOProvider
 }
@@ -130,6 +132,7 @@ func (s *Server) routes() {
 	m.HandleFunc("PUT /api/v1/users/{id}/password", s.requireAdmin(denyAccessTokens(requireJSON(s.handleSetPassword))))
 	m.HandleFunc("GET /api/v1/household/search-links", s.requireAuth(s.handleGetHouseholdSearchLinks))
 	m.HandleFunc("PUT /api/v1/household/search-links", s.requireAdmin(requireJSON(s.handleSetHouseholdSearchLinks)))
+	m.HandleFunc("GET /api/v1/household/version", s.requireAdmin(s.handleGetHouseholdVersion))
 
 	m.HandleFunc("GET /api/v1/offline-snapshot", s.handleOfflineSnapshot)
 	m.HandleFunc("GET /api/v1/check", s.requireAuth(s.handleCheck))
