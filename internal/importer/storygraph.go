@@ -3,6 +3,7 @@ package importer
 import (
 	"context"
 	"io"
+	"regexp"
 	"strings"
 
 	"github.com/jduncan-rva/onshelf/internal/library"
@@ -17,7 +18,19 @@ func ImportStoryGraphCSV(ctx context.Context, store *library.Store, userID strin
 	return importCSV(ctx, store, userID, r, storyGraph)
 }
 
-func interpretStoryGraphRow(get func(string) string) importRow {
+var escapedFormula = regexp.MustCompile(`^'+[=+\-@\t\r]`)
+
+// unescapeFormula reverses the exporter's formula neutralization by removing
+// exactly one leading apostrophe; other cells (e.g. "'Salem's Lot") are kept.
+func unescapeFormula(s string) string {
+	if escapedFormula.MatchString(s) {
+		return s[1:]
+	}
+	return s
+}
+
+func interpretStoryGraphRow(rawGet func(string) string) importRow {
+	get := func(name string) string { return unescapeFormula(rawGet(name)) }
 	i10, i13, validISBN := library.NormalizeISBN(get("ISBN/UID"))
 	isbn := ""
 	if validISBN {
