@@ -490,3 +490,10 @@ export interface DiscoverRailResponse {
   generated_at: number | null;
   candidates: DiscoverCandidate[];
 }
+
+export interface HouseholdVersion {
+  version: string;
+  commit: string;
+  build_time: string;
+  update: { tag: string; url: string } | null;
+}

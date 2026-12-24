@@ -8,6 +8,7 @@
   import HouseholdSearchLinks from './HouseholdSearchLinks.svelte';
   import ImportView from './ImportView.svelte';
   import PasswordSettings from './PasswordSettings.svelte';
+  import VersionSettings from './VersionSettings.svelte';
   import Skeleton from './Skeleton.svelte';
   import { api } from '../lib/api';
   import { confirmer, feedback } from '../lib/feedback.mjs';
@@ -413,6 +414,7 @@
         </form>
       </div>
     </section>
+    <VersionSettings />
     <LlmSettings />
     <EmbeddingSettings />
     <RerankerSettings />
