@@ -86,8 +86,8 @@ func TestWorkIndexTagsFTSAndPrivacy(t *testing.T) {
 	if err != nil || len(jobs) != 1 || jobs[0].WorkID != owned.ID {
 		t.Fatalf("ListPendingWorkTagIndexing = %+v, %v", jobs, err)
 	}
-	if err := s.ApplyWorkIndexTags(ctx, jobs[0], []string{"Found Family", "haunted house", "found family"}); err != nil {
-		t.Fatal(err)
+	if committed, err := s.ApplyWorkIndexTags(ctx, jobs[0], []string{"Found Family", "haunted house", "found family"}); err != nil || !committed {
+		t.Fatalf("apply committed=%v err=%v, want committed", committed, err)
 	}
 
 	// Search matches genres, index_tags, and description via works_fts.
@@ -117,8 +117,8 @@ func TestWorkIndexTagsFTSAndPrivacy(t *testing.T) {
 	if _, err := s.UpdateWork(ctx, alice.ID, owned.ID, UpdateWorkInput{IndexTags: &override}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ApplyWorkIndexTags(ctx, jobs[0], []string{"should-not-apply"}); err != nil {
-		t.Fatal(err)
+	if committed, err := s.ApplyWorkIndexTags(ctx, jobs[0], []string{"should-not-apply"}); err != nil || committed {
+		t.Fatalf("apply on overridden work committed=%v err=%v, want no-op", committed, err)
 	}
 	got, err := s.GetWork(ctx, alice.ID, owned.ID)
 	if err != nil || !reflect.DeepEqual(got.IndexTags, []string{"epistolary"}) {
@@ -272,7 +272,7 @@ func TestWorkIndexTagsFollowEnrichment(t *testing.T) {
 		if got := job.Prompt(); !reflect.DeepEqual(got, wantPrompt) {
 			t.Fatalf("prompt = %+v, want enriched %+v", got, wantPrompt)
 		}
-		if err := store.ApplyWorkIndexTags(ctx, job, []string{"storm island"}); err != nil {
+		if _, err := store.ApplyWorkIndexTags(ctx, job, []string{"storm island"}); err != nil {
 			t.Fatal(err)
 		}
 		got, err := store.GetWork(ctx, user, id)
@@ -295,7 +295,7 @@ func TestWorkIndexTagsFollowEnrichment(t *testing.T) {
 	t.Run("indexing completed before enrichment", func(t *testing.T) {
 		t.Parallel()
 		store, user, id := setup(t)
-		if err := store.ApplyWorkIndexTags(ctx, listOne(t, store), []string{"title only guess"}); err != nil {
+		if _, err := store.ApplyWorkIndexTags(ctx, listOne(t, store), []string{"title only guess"}); err != nil {
 			t.Fatal(err)
 		}
 		enrich(t, store, id, enriched, "")
@@ -313,8 +313,8 @@ func TestWorkIndexTagsFollowEnrichment(t *testing.T) {
 		if err := store.FailWorkIndexTags(ctx, stale, "late failure"); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.ApplyWorkIndexTags(ctx, stale, []string{"stale guess"}); err != nil {
-			t.Fatal(err)
+		if committed, err := store.ApplyWorkIndexTags(ctx, stale, []string{"stale guess"}); err != nil || committed {
+			t.Fatalf("stale apply committed=%v err=%v, want no-op", committed, err)
 		}
 		if got, err := store.GetWork(ctx, user, id); err != nil || got.IndexTagsStatus != "pending" || len(got.IndexTags) != 0 {
 			t.Fatalf("stale job result landed: status=%q tags=%v err=%v", got.IndexTagsStatus, got.IndexTags, err)
@@ -402,7 +402,7 @@ func TestRequestWorkTagIndexingClearsOnlyIndexTagsOverride(t *testing.T) {
 	if err != nil || len(jobs) != 1 || jobs[0].WorkID != work.ID {
 		t.Fatalf("ListPendingWorkTagIndexing = %+v, %v", jobs, err)
 	}
-	if err := s.ApplyWorkIndexTags(ctx, jobs[0], []string{"llm-sleuth"}); err != nil {
+	if _, err := s.ApplyWorkIndexTags(ctx, jobs[0], []string{"llm-sleuth"}); err != nil {
 		t.Fatal(err)
 	}
 	var status string
