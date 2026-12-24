@@ -63,7 +63,7 @@ func (r *Resolver) lookupHardcoverISBN(ctx context.Context, isbn string) (*libra
 		for _, e := range payload.Errors {
 			msgs = append(msgs, e.Message)
 		}
-		return nil, fmt.Errorf("hardcover graphql errors: %s", strings.Join(msgs, "; "))
+		return nil, fmt.Errorf("hardcover graphql errors: %s", r.scrub(strings.Join(msgs, "; ")))
 	}
 	if payload.Data.Editions == nil {
 		return nil, errors.New("hardcover response missing editions")

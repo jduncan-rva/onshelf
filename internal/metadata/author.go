@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/jduncan-rva/onshelf/internal/library"
@@ -127,7 +128,7 @@ func (r *Resolver) lookupOpenLibraryAuthor(ctx context.Context, name, olKey stri
 	}
 
 	var raw openLibraryAuthorProfile
-	if err := r.fetchJSON(ctx, http.MethodGet, base+"/authors/"+url.PathEscape(olKey)+".json", nil, nil, &raw); err != nil {
+	if err := r.fetchJSON(ctx, http.MethodGet, base+"/authors/"+olKey+".json", nil, nil, &raw); err != nil {
 		return nil, err
 	}
 	return mapOpenLibraryAuthor(olKey, raw), nil
@@ -188,6 +189,9 @@ type wikidataClaim struct {
 }
 
 func (r *Resolver) lookupWikidataAndWikipedia(ctx context.Context, wikidataID string) (*library.CandidateAuthor, error) {
+	if !wikidataIDRe.MatchString(wikidataID) {
+		return nil, nil
+	}
 	wdBase := strings.TrimRight(r.cfg.WikidataBase, "/")
 	target := wdBase + "/w/api.php?action=wbgetentities&ids=" + url.QueryEscape(wikidataID) + "&props=sitelinks|claims&sitefilter=enwiki&format=json"
 	var payload struct {
@@ -246,6 +250,9 @@ func hasAuthorContent(cand *library.CandidateAuthor) bool {
 func (r *Resolver) lookupWikipediaSummary(ctx context.Context, title string) (*library.CandidateAuthor, error) {
 	wpBase := strings.TrimRight(r.cfg.WikipediaBase, "/")
 	slug := strings.ReplaceAll(strings.TrimSpace(title), " ", "_")
+	if slug == "" || slug == "." || slug == ".." {
+		return nil, nil
+	}
 	target := wpBase + "/api/rest_v1/page/summary/" + url.PathEscape(slug)
 	var raw struct {
 		Type        string `json:"type"`
@@ -322,7 +329,7 @@ func (r *Resolver) lookupHardcoverAuthor(ctx context.Context, name string) (*lib
 		for _, e := range payload.Errors {
 			msgs = append(msgs, e.Message)
 		}
-		return nil, fmt.Errorf("hardcover graphql errors: %s", strings.Join(msgs, "; "))
+		return nil, fmt.Errorf("hardcover graphql errors: %s", r.scrub(strings.Join(msgs, "; ")))
 	}
 	if len(payload.Data.Authors) == 0 {
 		return nil, nil
@@ -367,11 +374,19 @@ func mergeStringField(dst *string, src string, override bool) {
 	}
 }
 
+var (
+	olAuthorKeyRe = regexp.MustCompile(`^OL[0-9]+A$`)
+	olWorkKeyRe   = regexp.MustCompile(`^/works/OL[0-9]+W$`)
+	wikidataIDRe  = regexp.MustCompile(`^Q[0-9]+$`)
+)
+
+// maxAuthorKeys caps Open Library author fetches per ISBN lookup.
+const maxAuthorKeys = 5
+
+// normalizeOLAuthorKey returns the bare OL<digits>A key from "OL123A" or "/authors/OL123A", else "".
 func normalizeOLAuthorKey(raw string) string {
-	k := strings.TrimSpace(raw)
-	k = strings.TrimPrefix(k, "/authors/")
-	k = strings.Trim(k, "/")
-	if !strings.HasPrefix(k, "OL") || !strings.HasSuffix(k, "A") {
+	k := strings.Trim(strings.TrimPrefix(strings.TrimSpace(raw), "/authors/"), "/")
+	if !olAuthorKeyRe.MatchString(k) {
 		return ""
 	}
 	return k
