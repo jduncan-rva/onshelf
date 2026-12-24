@@ -318,11 +318,11 @@ func checkTag(absRoot string, doc htmlDoc, tag htmlTag, docs map[string]htmlDoc)
 	case "a", "area":
 		out = append(out, checkInternalAttr(absRoot, doc, tag.attrs["href"], docs)...)
 	case "img", "source", "audio", "iframe", "embed":
-		out = append(out, checkInternalAttr(absRoot, doc, tag.attrs["src"], docs)...)
-		out = append(out, checkSrcset(absRoot, doc, tag.attrs["srcset"], docs)...)
+		out = append(out, checkMediaAttr(absRoot, doc, tag.name, tag.attrs["src"], docs)...)
+		out = append(out, checkSrcset(absRoot, doc, tag.name, tag.attrs["srcset"], docs)...)
 	case "video":
-		out = append(out, checkInternalAttr(absRoot, doc, tag.attrs["src"], docs)...)
-		out = append(out, checkInternalAttr(absRoot, doc, tag.attrs["poster"], docs)...)
+		out = append(out, checkMediaAttr(absRoot, doc, tag.name, tag.attrs["src"], docs)...)
+		out = append(out, checkMediaAttr(absRoot, doc, tag.name, tag.attrs["poster"], docs)...)
 	}
 	return out
 }
@@ -335,7 +335,23 @@ func checkInternalAttr(absRoot string, doc htmlDoc, raw string, docs map[string]
 	return checkInternalRef(absRoot, doc.absPath, doc.relPath, ref, docs)
 }
 
-func checkSrcset(absRoot string, doc htmlDoc, raw string, docs map[string]htmlDoc) []finding {
+// checkMediaAttr allows internal media references and the trusted media origin
+// only; any other external media URL is a finding.
+func checkMediaAttr(absRoot string, doc htmlDoc, tagName, raw string, docs map[string]htmlDoc) []finding {
+	ref := strings.TrimSpace(raw)
+	if ref == "" || isIgnoredScheme(ref) {
+		return nil
+	}
+	if isExternalURL(ref) {
+		if isTrustedMediaURL(ref) {
+			return nil
+		}
+		return []finding{{doc.relPath, fmt.Sprintf("external media request in <%s>: %s", tagName, ref)}}
+	}
+	return checkInternalRef(absRoot, doc.absPath, doc.relPath, ref, docs)
+}
+
+func checkSrcset(absRoot string, doc htmlDoc, tagName, raw string, docs map[string]htmlDoc) []finding {
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
@@ -345,7 +361,7 @@ func checkSrcset(absRoot string, doc htmlDoc, raw string, docs map[string]htmlDo
 		if len(fields) == 0 {
 			continue
 		}
-		out = append(out, checkInternalAttr(absRoot, doc, fields[0], docs)...)
+		out = append(out, checkMediaAttr(absRoot, doc, tagName, fields[0], docs)...)
 	}
 	return out
 }
@@ -548,6 +564,15 @@ func isWithinRoot(absRoot, target string) bool {
 func isExternalURL(raw string) bool {
 	lower := strings.ToLower(strings.TrimSpace(raw))
 	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "//")
+}
+
+// trustedMediaOrigin is the only external origin allowed for media references
+// (img/source/audio/iframe/embed src and srcset, video src and poster). It is
+// not trusted for stylesheets, fonts, scripts, or preconnect hints.
+const trustedMediaOrigin = "https://static.onshelf.cc/"
+
+func isTrustedMediaURL(raw string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), trustedMediaOrigin)
 }
 
 func isIgnoredScheme(raw string) bool {
