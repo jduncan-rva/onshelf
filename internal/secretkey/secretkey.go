@@ -25,11 +25,13 @@ type Box struct {
 }
 
 // Load returns a Box for the key file at path. A missing key file is created
-// (0600, temp file + fsync + os.Link publish) unless required is true, meaning
-// encrypted data already depends on it; then Load fails instead of minting a key
-// that could never decrypt that data. An existing file must hold exactly Size bytes.
+// (0600, temp file + fsync + os.Link publish + directory fsync) unless required
+// is true, meaning encrypted data already depends on it; then Load fails instead
+// of minting a key that could never decrypt that data. An existing file must hold
+// exactly Size bytes, and its directory is fsynced before use so a key published
+// by a crashed or failed attempt is never trusted before its entry is durable.
 func Load(path string, required bool) (*Box, error) {
-	key, err := loadOrCreate(path, required)
+	key, err := loadOrCreate(path, required, syncDir)
 	if err != nil {
 		return nil, err
 	}
@@ -66,11 +68,23 @@ func (b *Box) Open(blob, aad []byte) ([]byte, error) {
 	return plain, nil
 }
 
-func loadOrCreate(path string, required bool) ([]byte, error) {
+// dirSyncer makes a directory's entries durable; it is a seam so tests can
+// observe ordering and inject failures.
+type dirSyncer func(dir string) error
+
+func loadOrCreate(path string, required bool, sync dirSyncer) ([]byte, error) {
 	name := filepath.Base(path)
 	info, err := os.Stat(path)
 	if err == nil {
-		return readExisting(path, name, info)
+		key, err := readExisting(path, name, info)
+		if err != nil {
+			return nil, err
+		}
+		// The entry may be visible but unsynced (failed or concurrent creator).
+		if err := sync(filepath.Dir(path)); err != nil {
+			return nil, fmt.Errorf("sync key dir for %s: %w", name, err)
+		}
+		return key, nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("stat key file %s: %w", name, err)
@@ -78,7 +92,7 @@ func loadOrCreate(path string, required bool) ([]byte, error) {
 	if required {
 		return nil, fmt.Errorf("key file %s is missing while encrypted secrets exist; restore the key file or delete the orphaned secrets", name)
 	}
-	return createWith(path, writeAndSync)
+	return createWith(path, writeAndSync, sync)
 }
 
 func readExisting(path, name string, info os.FileInfo) ([]byte, error) {
@@ -102,11 +116,16 @@ func readExisting(path, name string, info os.FileInfo) ([]byte, error) {
 type keyWriter func(f *os.File, key []byte) error
 
 // createWith writes the key to a temp file beside path and publishes it with
-// os.Link, which fails if path already exists. A failed attempt never leaves a
-// partial key file or temp file behind.
-func createWith(path string, write keyWriter) ([]byte, error) {
+// os.Link, which fails if path already exists, then fsyncs the key directory and
+// the parent of every directory it created. A failed attempt never leaves a
+// partial key file or temp file behind and never returns the key.
+func createWith(path string, write keyWriter, sync dirSyncer) ([]byte, error) {
 	name := filepath.Base(path)
 	dir := filepath.Dir(path)
+	chain, err := durabilityChain(dir)
+	if err != nil {
+		return nil, fmt.Errorf("stat key dir for %s: %w", name, err)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create key dir for %s: %w", name, err)
 	}
@@ -133,7 +152,46 @@ func createWith(path string, write keyWriter) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("publish key file %s: %w", name, err)
 	}
+	for _, d := range chain {
+		if err := sync(d); err != nil {
+			return nil, fmt.Errorf("sync key dir for %s: %w", name, err)
+		}
+	}
 	return key, nil
+}
+
+// durabilityChain returns dir followed by the parent of each missing directory
+// up to and including the nearest existing ancestor: every directory whose
+// entries change when dir is created and the key is published in it.
+func durabilityChain(dir string) ([]string, error) {
+	chain := []string{dir}
+	for d := dir; ; {
+		_, err := os.Stat(d)
+		if err == nil {
+			return chain, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		parent := filepath.Dir(d)
+		if parent == d {
+			return chain, nil
+		}
+		chain = append(chain, parent)
+		d = parent
+	}
+}
+
+func syncDir(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func writeAndSync(f *os.File, key []byte) error {
