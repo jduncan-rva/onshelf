@@ -189,29 +189,18 @@
                 <li>Shows minimal owner names, owned formats, and read/unread summaries across your household.</li>
               </ul>
             </div>
-            <figure class="feature-figure" aria-label="Example Bookstore Check verdicts and offline state">
-              <dl class="spec-list">
-                <div class="spec-row">
-                  <dt><span class="badge badge-pine">Owned · Unread (TBR)</span></dt>
-                  <dd>Paperback · ISBN 9780141439471</dd>
-                </div>
-                <div class="spec-row">
-                  <dt><span class="badge badge-reading">Owned · Reading</span></dt>
-                  <dd>Audiobook · Synced</dd>
-                </div>
-                <div class="spec-row">
-                  <dt><span class="badge badge-brass">Not owned · On your TBR</span></dt>
-                  <dd>Wishlist</dd>
-                </div>
-                <div class="spec-row">
-                  <dt><span class="badge badge-neutral">Not in your library</span></dt>
-                  <dd>Shows upstream candidates</dd>
-                </div>
-                <div class="spec-row">
-                  <dt>Offline mode</dt>
-                  <dd>Read-only cached snapshot</dd>
-                </div>
-              </dl>
+            <figure class="feature-figure">
+              <picture>
+                <source media="(prefers-color-scheme: dark)" srcset="https://static.onshelf.cc/screenshots/scan-check-dark.png" />
+                <img
+                  class="product-shot product-shot-phone"
+                  src="https://static.onshelf.cc/screenshots/scan-check-light.png"
+                  width="780"
+                  height="1688"
+                  loading="lazy"
+                  alt="Bookstore Check verdict for Pride and Prejudice: owned in print and unread on the TBR, with a note to skip buying a duplicate."
+                />
+              </picture>
               <figcaption class="figure-caption">Format-aware verdict headlines follow BRAND.md voice. Offline mode requires a prior online sync.</figcaption>
             </figure>
           </article>
@@ -332,6 +321,18 @@
                 </div>
               </div>
               <figcaption class="figure-caption">Series gap strip with a decimal novella slot and tabular-nums library counts.</figcaption>
+              <picture>
+                <source media="(prefers-color-scheme: dark)" srcset="https://static.onshelf.cc/screenshots/catalog-dark.png" />
+                <img
+                  class="product-shot"
+                  src="https://static.onshelf.cc/screenshots/catalog-light.png"
+                  width="1280"
+                  height="800"
+                  loading="lazy"
+                  alt="Your Shelf catalog grid of book covers with Owned, Read, TBR, and Reading badges and star ratings."
+                />
+              </picture>
+              <figcaption class="figure-caption">Catalog shelf with ownership and reading-state badges on each cover.</figcaption>
             </figure>
           </article>
 
