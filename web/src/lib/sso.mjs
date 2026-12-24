@@ -25,8 +25,6 @@ export function ssoErrorMessage(code, label = 'SSO') {
       return 'Create the household admin account first, then you can sign in with SSO.';
     case 'disabled':
       return `${provider} sign-in isn't turned on here. Use your password.`;
-    case 'busy':
-      return 'Too many sign-in attempts are in progress. Wait a moment and try again.';
     case 'failed':
     default:
       return 'Something went wrong with sign-in. Try again or use your password.';

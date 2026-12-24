@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"strconv"
 	"strings"
 
@@ -24,13 +26,38 @@ type Summary struct {
 	ReadRunsAdded int      `json:"read_runs_added"`
 	Skipped       int      `json:"skipped"`
 	Errors        []string `json:"errors,omitempty"`
+	ErrorsOmitted int      `json:"errors_omitted,omitempty"`
 	// EnrichmentPending reports that some imported work is queued for enrichment
 	// (new works, or existing works that gained an ISBN edition).
 	EnrichmentPending bool `json:"-"`
 }
 
-// maxReadCount bounds undated run expansion from a single row.
-const maxReadCount = 100
+func (s *Summary) addError(msg string) {
+	s.Errors = appendCapped(s.Errors, &s.ErrorsOmitted, MaxSummaryErrors, msg)
+}
+
+func appendCapped(list []string, omitted *int, max int, msg string) []string {
+	if len(list) >= max {
+		*omitted++
+		return list
+	}
+	return append(list, msg)
+}
+
+const (
+	MaxCSVBytes   = 25 << 20
+	MaxCSVRows    = 25000
+	MaxRunsPerRow = 250
+	// maxReadCount bounds undated run expansion from a single row's Read Count.
+	maxReadCount           = 100
+	MaxSummaryErrors       = 100
+	maxInMemoryImportBytes = 1 << 20 // 1 MiB before spilling to a temp file
+)
+
+var (
+	ErrCSVTooLarge = errors.New("CSV exceeds 25 MiB limit")
+	ErrTooManyRows = errors.New("CSV exceeds row limit")
+)
 
 func parseReadCount(raw string) (int, error) {
 	s := strings.TrimSpace(raw)
@@ -52,10 +79,6 @@ func parseReadCount(raw string) (int, error) {
 	}
 	return n, nil
 }
-
-const MaxCSVBytes = 25 << 20
-
-var ErrCSVTooLarge = errors.New("CSV exceeds 25 MiB limit")
 
 type runPersister func(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, source string, in importRow, sum *Summary, report func(string, error)) error
 
@@ -98,10 +121,11 @@ func importCSV(ctx context.Context, store *library.Store, userID string, r io.Re
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	cr, col, err := readCSV(r, src)
+	cr, col, cleanup, err := readCSV(r, src)
 	if err != nil {
 		return nil, err
 	}
+	defer cleanup()
 	sum := &Summary{}
 	for rowNum := 2; ; rowNum++ {
 		if err := ctx.Err(); err != nil {
@@ -111,8 +135,11 @@ func importCSV(ctx context.Context, store *library.Store, userID string, r io.Re
 		if err == io.EOF {
 			break
 		}
+		if rowNum-1 > MaxCSVRows {
+			return sum, fmt.Errorf("%w (%d)", ErrTooManyRows, MaxCSVRows)
+		}
 		if err != nil {
-			sum.Errors = append(sum.Errors, fmt.Sprintf("row %d: %v", rowNum, err))
+			sum.addError(fmt.Sprintf("row %d: %v", rowNum, err))
 			sum.Skipped++
 			continue
 		}
@@ -123,14 +150,53 @@ func importCSV(ctx context.Context, store *library.Store, userID string, r io.Re
 	return sum, nil
 }
 
+func checkStoryGraphDatesRead(raw string) error {
+	tokens := 0
+	for {
+		tok, rest, found := strings.Cut(raw, ",")
+		if strings.TrimSpace(tok) != "" {
+			tokens++
+			if tokens > MaxRunsPerRow {
+				return fmt.Errorf("row has more than %d read dates (limit %d)", MaxRunsPerRow, MaxRunsPerRow)
+			}
+		}
+		if !found {
+			return nil
+		}
+		raw = rest
+	}
+}
+
+func interpretRowWithCaps(src csvSource, get func(string) string) importRow {
+	var datesErr error
+	if src.name == "storygraph" {
+		if datesErr = checkStoryGraphDatesRead(get("Dates Read")); datesErr != nil {
+			orig := get
+			get = func(name string) string {
+				if strings.EqualFold(name, "Dates Read") || strings.EqualFold(name, "Last Date Read") {
+					return ""
+				}
+				return orig(name)
+			}
+		}
+	}
+	in := src.interpret(get)
+	if datesErr != nil {
+		in.runs = nil
+		in.runsErr = datesErr
+	}
+	return in
+}
+
 func processCSVRow(ctx context.Context, store *library.Store, userID string, rowNum int, src csvSource, col map[string]int, row []string, sum *Summary) error {
-	in := src.interpret(func(name string) string {
+	get := func(name string) string {
 		idx, ok := col[src.header(name)]
 		if !ok || idx >= len(row) {
 			return ""
 		}
 		return strings.TrimSpace(row[idx])
-	})
+	}
+	in := interpretRowWithCaps(src, get)
 	if in.work.Title == "" {
 		sum.Skipped++
 		return nil
@@ -148,21 +214,88 @@ func reportOrCancel(ctx context.Context, effect string, err error, report func(s
 	return nil
 }
 
-func readCSV(r io.Reader, src csvSource) (*csv.Reader, map[string]int, error) {
-	raw, err := io.ReadAll(io.LimitReader(r, MaxCSVBytes+1))
-	if err != nil {
-		return nil, nil, fmt.Errorf("read csv: %w", err)
+// openBoundedReader verifies r does not exceed MaxCSVBytes without buffering
+// the whole payload in memory, returning a reader positioned at the start.
+func openBoundedReader(r io.Reader) (io.Reader, func(), error) {
+	if rs, ok := r.(io.ReadSeeker); ok {
+		start, err := rs.Seek(0, io.SeekCurrent)
+		if err != nil {
+			return nil, nil, err
+		}
+		n, err := io.Copy(io.Discard, io.LimitReader(rs, MaxCSVBytes+1))
+		if err != nil {
+			return nil, nil, err
+		}
+		if n > MaxCSVBytes {
+			return nil, nil, ErrCSVTooLarge
+		}
+		if _, err := rs.Seek(start, io.SeekStart); err != nil {
+			return nil, nil, err
+		}
+		return rs, func() {}, nil
 	}
-	if len(raw) > MaxCSVBytes {
+	return spoolBoundedReader(r)
+}
+
+func spoolBoundedReader(r io.Reader) (io.Reader, func(), error) {
+	limited := io.LimitReader(r, MaxCSVBytes+1)
+	var mem bytes.Buffer
+	n, err := io.Copy(&mem, io.LimitReader(limited, maxInMemoryImportBytes+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if n <= maxInMemoryImportBytes {
+		return bytes.NewReader(mem.Bytes()), func() {}, nil
+	}
+	tmp, err := os.CreateTemp("", "onshelf-import-*")
+	if err != nil {
+		return nil, nil, fmt.Errorf("create import temp file: %w", err)
+	}
+	cleanup := func() {
+		name := tmp.Name()
+		_ = tmp.Close()
+		_ = os.Remove(name)
+	}
+	if _, err := io.Copy(tmp, &mem); err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	rest, err := io.Copy(tmp, io.LimitReader(limited, MaxCSVBytes+1-n))
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	if n+rest > MaxCSVBytes {
+		cleanup()
 		return nil, nil, ErrCSVTooLarge
 	}
-	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
-	cr := csv.NewReader(bytes.NewReader(raw))
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	return tmp, cleanup, nil
+}
+
+func skipUTF8BOM(r io.Reader) *bufio.Reader {
+	br := bufio.NewReader(r)
+	if b, err := br.Peek(3); err == nil && bytes.Equal(b, []byte{0xEF, 0xBB, 0xBF}) {
+		_, _ = br.Discard(3)
+	}
+	return br
+}
+
+func readCSV(r io.Reader, src csvSource) (*csv.Reader, map[string]int, func(), error) {
+	stream, cleanup, err := openBoundedReader(r)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("read csv: %w", err)
+	}
+	cr := csv.NewReader(skipUTF8BOM(stream))
 	cr.FieldsPerRecord = -1
 	cr.LazyQuotes = true
 	headers, err := cr.Read()
 	if err != nil {
-		return nil, nil, fmt.Errorf("read csv header: %w", err)
+		cleanup()
+		return nil, nil, nil, fmt.Errorf("read csv header: %w", err)
 	}
 	col := make(map[string]int, len(headers))
 	for i, h := range headers {
@@ -170,15 +303,16 @@ func readCSV(r io.Reader, src csvSource) (*csv.Reader, map[string]int, error) {
 	}
 	for _, name := range src.required {
 		if _, ok := col[src.header(name)]; !ok {
-			return nil, nil, fmt.Errorf("missing required '%s' column in %s CSV", name, src.label)
+			cleanup()
+			return nil, nil, nil, fmt.Errorf("missing required '%s' column in %s CSV", name, src.label)
 		}
 	}
-	return cr, col, nil
+	return cr, col, cleanup, nil
 }
 
 func persistRow(ctx context.Context, store *library.Store, userID string, rowNum int, src csvSource, in importRow, sum *Summary) error {
 	report := func(effect string, err error) {
-		sum.Errors = append(sum.Errors, fmt.Sprintf("row %d (%s) %s: %v", rowNum, in.work.Title, effect, err))
+		sum.addError(fmt.Sprintf("row %d (%s) %s: %v", rowNum, in.work.Title, effect, err))
 	}
 	res, err := store.CommitWork(ctx, userID, in.work)
 	if err != nil {
@@ -224,6 +358,12 @@ func persistRowDetails(ctx context.Context, store *library.Store, userID string,
 	}
 	if in.runsErr != nil {
 		report("read run", in.runsErr)
+	}
+	if len(in.runs) > MaxRunsPerRow {
+		if in.runsErr == nil {
+			report("read run", fmt.Errorf("row has %d read runs, exceeds limit of %d", len(in.runs), MaxRunsPerRow))
+		}
+		return nil
 	}
 	return src.saveRuns(ctx, store, userID, detail, in, sum, report)
 }
@@ -314,7 +454,7 @@ func parseQuarterStar(raw string) *float64 {
 		return nil
 	}
 	v, err := strconv.ParseFloat(s, 64)
-	if err != nil || v <= 0 {
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
 		return nil
 	}
 	// Snap cleanly to nearest 0.25 step within [0.25, 5.0].

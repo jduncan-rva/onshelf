@@ -71,6 +71,9 @@ func (s *Server) handleSyncAudiobookshelf(w http.ResponseWriter, r *http.Request
 }
 
 func decodeStrictJSON(r *http.Request, dst any) error {
+	if err := requireJSONContentType(r); err != nil {
+		return err
+	}
 	if r.Body == nil {
 		return io.EOF
 	}
@@ -134,8 +137,8 @@ func orDefault(s, fallback string) string {
 
 func (s *Server) registerAudiobookshelfRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/v1/audiobookshelf", s.requireAuth(s.handleGetAudiobookshelf))
-	m.HandleFunc("PUT /api/v1/audiobookshelf", s.requireAuth(s.handlePutAudiobookshelf))
-	m.HandleFunc("DELETE /api/v1/audiobookshelf", s.requireAuth(s.handleDeleteAudiobookshelf))
+	m.HandleFunc("PUT /api/v1/audiobookshelf", s.requireAuth(denyAccessTokens(requireJSON(s.handlePutAudiobookshelf))))
+	m.HandleFunc("DELETE /api/v1/audiobookshelf", s.requireAuth(denyAccessTokens(s.handleDeleteAudiobookshelf)))
 	m.HandleFunc("POST /api/v1/audiobookshelf/test", s.requireAuth(s.handleTestAudiobookshelf))
 	m.HandleFunc("POST /api/v1/audiobookshelf/sync", s.requireAuth(s.handleSyncAudiobookshelf))
 }

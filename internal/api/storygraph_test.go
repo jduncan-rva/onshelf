@@ -419,3 +419,80 @@ func TestCSVImportCanceledNotifiesEnricher(t *testing.T) {
 		})
 	}
 }
+
+func TestImportConcurrentLimit429(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	srv := NewServer(Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, dir)})
+	setup := httptest.NewRequest("POST", "/api/v1/auth/setup", strings.NewReader(`{"email":"c@example.test","display_name":"C","password":"password123"}`))
+	setup.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, setup)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
+	}
+	cookie := rec.Result().Cookies()[0]
+
+	releases := make([]func(), 0, maxConcurrentImports)
+	for range maxConcurrentImports {
+		release, ok := srv.acquireImportSlot()
+		if !ok {
+			t.Fatal("failed to acquire initial import slot")
+		}
+		releases = append(releases, release)
+	}
+	t.Cleanup(func() {
+		for _, r := range releases {
+			r()
+		}
+	})
+
+	for _, tc := range []struct {
+		path string
+		ct   string
+		body string
+	}{
+		{"/api/v1/import/storygraph", "text/csv", "Title,Authors\nBook,Writer\n"},
+		{"/api/v1/import/goodreads", "text/csv", "Title,Author,Exclusive Shelf\nBook,Writer,read\n"},
+		{"/api/v1/import/isbns", "text/plain", "9780441172719\n"},
+	} {
+		req := httptest.NewRequest("POST", tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", tc.ct)
+		req.AddCookie(cookie)
+		r := httptest.NewRecorder()
+		srv.ServeHTTP(r, req)
+		if r.Code != http.StatusTooManyRequests || r.Header().Get("Retry-After") == "" || !strings.Contains(r.Body.String(), "concurrent imports") {
+			t.Fatalf("POST %s = %d retry=%q %s, want 429 with error message", tc.path, r.Code, r.Header().Get("Retry-After"), r.Body.String())
+		}
+	}
+
+	// Releasing one slot allows a subsequent import through (including >1 MiB multipart spill).
+	releases[0]()
+	releases = releases[1:]
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	f, err := mw.CreateFormFile("file", "books.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	csv := "Title,Authors\nSpilled,Writer\n"
+	if _, err := io.WriteString(f, csv+strings.Repeat("\n", (1<<20)+128)); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", "/api/v1/import/storygraph", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.AddCookie(cookie)
+	r := httptest.NewRecorder()
+	srv.ServeHTTP(r, req)
+	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"works_created":1`) {
+		t.Fatalf("import after release = %d %s, want 200 with works_created:1", r.Code, r.Body.String())
+	}
+}
