@@ -41,7 +41,7 @@ func Open(path string) (*sql.DB, error) {
 	if path == ":memory:" {
 		return nil, fmt.Errorf("open sqlite: in-memory databases are not supported; use a file path")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create db dir: %w", err)
 	}
 	conn, err := sql.Open("sqlite", sqliteDSN(path))

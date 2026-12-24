@@ -147,9 +147,8 @@ sudo systemctl start onshelf.service</code></pre>
             <p>OnShelf starts with no accounts. The first visit to the site shows a setup screen, and the first account you create becomes the admin. Open your HTTPS address, or <code>http://localhost:8085</code> for a local binary, and enter an email, a display name, and a password of at least 8 characters.</p>
             <p>To create the admin from the terminal instead, run the CLI against the same data directory:</p>
             <pre class="code-block"><code>ONSHELF_DATA_DIR=/srv/onshelf/data ./bin/onshelf user create \
-  --email you@example.com --name "Your Name" \
-  --password 'choose-a-long-passphrase' --role admin</code></pre>
-            <p>In the container, run <code>podman exec -it onshelf /usr/local/bin/onshelf user create ...</code> with the same flags. A password passed as a flag can end up in shell history, so prefer the setup screen when you can. If you forget a password later, run <code>onshelf user set-password --email you@example.com</code> on the host that holds the database. It prompts for the new password in a hidden terminal and signs out that user's sessions.</p>
+  --email you@example.com --name "Your Name" --role admin</code></pre>
+            <p>In the container, run <code>podman exec -it onshelf /usr/local/bin/onshelf user create ...</code> with the same flags. It prompts for the password (hidden, with confirmation) or reads the first line of piped standard input. The old <code>--password</code> flag still works but is deprecated and warns, because arguments end up in shell history and process listings. New data directories are created <code>0700</code>, export files <code>0600</code>, and a key file with group or world permission bits logs a warning to run <code>chmod 600</code>. If you forget a password later, run <code>onshelf user set-password --email you@example.com</code> on the host that holds the database. It prompts for the new password in a hidden terminal and signs out that user's sessions.</p>
 
             <h2 id="upgrades">Upgrades</h2>
             <p>Database migrations run automatically when OnShelf starts, so an upgrade is a binary or image swap plus a restart:</p>

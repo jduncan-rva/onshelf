@@ -303,10 +303,6 @@
                   <td>SSO is not configured on the server</td>
                 </tr>
                 <tr>
-                  <td><code>busy</code></td>
-                  <td>Too many pending sign-in attempts in flight (limit 1,024); retry shortly</td>
-                </tr>
-                <tr>
                   <td><code>failed</code></td>
                   <td>Unexpected internal error</td>
                 </tr>
@@ -355,8 +351,8 @@
 onshelf user set-password --email reader@example.com
 
 # Pre-create a local account before email linking
-onshelf user create --email reader@example.com --name "Reader" --password "..." --role member</code></pre>
-            <p><code>onshelf user set-password</code> prompts interactively with hidden input when attached to a terminal, or reads the first line from stdin when scripted. Signed-in users can change their own password via <code>PUT /api/v1/auth/password</code>, and admins can reset another user’s via <code>PUT /api/v1/users/{id}/password</code>.</p>
+onshelf user create --email reader@example.com --name "Reader" --role member</code></pre>
+            <p><code>onshelf user set-password</code> and <code>onshelf user create</code> prompt interactively with hidden input when attached to a terminal, or reads the first line from stdin when scripted. Signed-in users can change their own password via <code>PUT /api/v1/auth/password</code>, and admins can reset another user’s via <code>PUT /api/v1/users/{id}/password</code>.</p>
 
             <h2 id="providers">Provider Walkthroughs</h2>
             <p>All three examples use OIDC discovery mode and placeholder domains. In each provider, configure a <strong>confidential</strong> client and register <code>https://onshelf.example.com/api/v1/auth/sso/callback</code> as the exact redirect URI.</p>

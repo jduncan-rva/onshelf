@@ -126,12 +126,12 @@ onshelf export json --user email [--output path]</code></pre>
             </ul>
 
             <h3 id="cmd-user-create">user create</h3>
-            <pre><code>onshelf user create --email you@example.com --name "Your Name" --password "min 8 chars" [--role member]</code></pre>
-            <p>Creates a local account and prints it as JSON. This is how you create the first admin.</p>
+            <pre><code>onshelf user create --email you@example.com --name "Your Name" [--role member]</code></pre>
+            <p>Creates a local account and prints it as JSON. This is how you create the first admin. On a terminal it prompts twice for the password with hidden input; when standard input is piped it reads the first line.</p>
             <ul>
               <li><code>--email</code>: the sign-in email.</li>
               <li><code>--name</code>: the display name.</li>
-              <li><code>--password</code>: at least 8 characters. Note that a password given as an argument is visible in shell history and process listings.</li>
+              <li><code>--password</code>: deprecated. Still accepted for compatibility, but prints a warning on standard error because arguments are visible in shell history and process listings. Passwords must be at least 8 characters.</li>
               <li><code>--role</code>: <code>admin</code> or <code>member</code> (default <code>member</code>).</li>
             </ul>
 
