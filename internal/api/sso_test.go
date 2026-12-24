@@ -281,6 +281,9 @@ func (e *ssoEnv) setupAdmin() *auth.User {
 
 func (e *ssoEnv) do(method, target, body string, mutate func(*http.Request)) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, target, bytes.NewBufferString(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if mutate != nil {
 		mutate(req)
 	}

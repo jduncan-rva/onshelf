@@ -23,8 +23,8 @@ type upNextResult struct {
 
 func (s *Server) registerUpNextRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/v1/up-next", s.requireAuth(s.handleGetUpNext))
-	m.HandleFunc("POST /api/v1/up-next", s.requireAuth(s.handleAddUpNext))
-	m.HandleFunc("PUT /api/v1/up-next/order", s.requireAuth(s.handleReorderUpNext))
+	m.HandleFunc("POST /api/v1/up-next", s.requireAuth(requireJSON(s.handleAddUpNext)))
+	m.HandleFunc("PUT /api/v1/up-next/order", s.requireAuth(requireJSON(s.handleReorderUpNext)))
 	m.HandleFunc("DELETE /api/v1/up-next/{work_id}", s.requireAuth(s.handleRemoveUpNext))
 }
 

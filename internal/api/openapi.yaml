@@ -8,9 +8,14 @@ info:
     or (when configured) an OIDC RFC 9068 access token. API keys and cookies are
     never scope-limited; OIDC callers need `onshelf:read` (or `onshelf:write`) for
     GET/HEAD routes and `onshelf:write` for every other method, and scopes never
-    change the caller's role. The MCP endpoint `/api/v1/mcp` accepts the same
-    Bearer credentials (never cookies); OIDC callers need `onshelf:write` for the
-    mutating tools and `onshelf:read` for the rest.
+    change the caller's role. Cross-origin state-changing requests (`Sec-Fetch-Site`
+    cross-site/same-site or mismatched `Origin`) are rejected with `403` across
+    `/api/v1/*`; JSON request endpoints require `Content-Type: application/json`
+    (charset parameters allowed) and reject other media types with `415`.
+    Non-browser Bearer/CLI requests without `Origin` and
+    `GET /api/v1/auth/sso/callback` are allowed. The MCP endpoint `/api/v1/mcp`
+    accepts the same Bearer credentials (never cookies); OIDC callers need
+    `onshelf:write` for the mutating tools and `onshelf:read` for the rest.
 servers:
   - url: /api/v1
 security:
@@ -38,8 +43,9 @@ components:
         SSO sign-in (never provisioned or email-linked here), and optionally reported
         active by RFC 7662 introspection (ONSHELF_SSO_INTROSPECTION). Its `scope` claim
         grants `onshelf:read` (GET/HEAD routes, read MCP tools) and/or `onshelf:write`
-        (all routes and tools; implies read). OIDC callers cannot create API keys,
-        create accounts, or change passwords (403, even for admins). Failures return RFC 6750 challenges: 401
+        (all routes and tools; implies read). OIDC callers cannot manage API keys,
+        create accounts, reset passwords, modify Audiobookshelf credentials, or
+        update household AI provider settings (403, even for admins). Failures return RFC 6750 challenges: 401
         `WWW-Authenticate: Bearer error="invalid_token"` for invalid, expired,
         wrong-audience, inactive or unlinked tokens, and 403
         `error="insufficient_scope", scope="..."` when the scope is missing.
@@ -56,6 +62,18 @@ components:
         OIDC access token lacks the required scope; carries
         `WWW-Authenticate: Bearer realm="onshelf", error="insufficient_scope", scope="onshelf:write"`
         (or `onshelf:read` for GET/HEAD).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    CrossOriginForbidden:
+      description: >-
+        Cross-origin or same-site sibling-origin state-changing request rejected
+        by CSRF protection (`Origin`/`Sec-Fetch-Site`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    UnsupportedMediaType:
+      description: Request Content-Type media type is not `application/json`.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
@@ -838,12 +856,16 @@ paths:
       security: []
       responses:
         "201": { description: Admin created }
+        "403": { $ref: "#/components/responses/CrossOriginForbidden" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
   /auth/login:
     post:
       summary: Sign in with email and password
       security: []
       responses:
         "200": { description: Session established }
+        "403": { $ref: "#/components/responses/CrossOriginForbidden" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
   /auth/sso/start:
     get:
       summary: Start browser sign-in with the configured SSO provider
@@ -900,7 +922,11 @@ paths:
   /auth/password:
     put:
       summary: Change the caller's local password
-      description: Keeps the calling cookie session only; Bearer requests revoke all sessions. API keys and SSO links are preserved. OIDC access tokens are rejected with 403.
+      description: >-
+        Requires an authenticated browser session cookie (API keys and OIDC
+        access tokens are rejected with 403, including the SSO-only initial
+        password-set path). Keeps the calling cookie session only; API keys and
+        SSO links are preserved.
       requestBody:
         required: true
         content:
@@ -916,25 +942,31 @@ paths:
         "200": { description: "Password changed; returns {ok:true}" }
         "400": { description: Invalid body or password length }
         "401": { description: Authentication required }
-        "403": { description: Current password is incorrect, or the caller is an OIDC access token }
+        "403": { description: Current password is incorrect, caller is not using a session cookie (API key or OIDC access token), or cross-origin request }
         "404": { description: User not found }
         "409": { description: Password changed concurrently }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
   /api-keys:
     get:
       summary: List caller API keys
+      description: Session and API key callers only; OIDC access tokens are rejected with 403.
       responses:
         "200": { description: API key list }
+        "403": { description: Caller authenticated with an OIDC access token }
     post:
       summary: Create a revocable API key
       description: Session and API key callers only; OIDC access tokens are rejected with 403 so they cannot mint unscoped credentials.
       responses:
         "201": { description: API key created (plaintext returned once) }
-        "403": { description: Caller authenticated with an OIDC access token }
+        "403": { description: Caller authenticated with an OIDC access token, or cross-origin request }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
   /api-keys/{id}:
     delete:
       summary: Revoke an API key
+      description: Session and API key callers only; OIDC access tokens are rejected with 403.
       responses:
         "204": { description: Revoked }
+        "403": { description: Caller authenticated with an OIDC access token, or cross-origin request }
   /users:
     get:
       summary: List household users (admin only)
@@ -1033,7 +1065,8 @@ paths:
               schema: { $ref: "#/components/schemas/LLMSettings" }
         "400": { description: Invalid JSON, unknown field, invalid base_url/model_id/api_key, or enabled without base_url and model_id }
         "401": { description: Authentication required }
-        "403": { description: Admin access required }
+        "403": { description: Admin access required, caller authenticated with an OIDC access token, or cross-origin request }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
   /household/llm/test:
     post:
       summary: Test the saved LLM connection (admin only)
@@ -1091,7 +1124,8 @@ paths:
               schema: { $ref: "#/components/schemas/EmbeddingSettings" }
         "400": { description: Invalid JSON, unknown field, invalid base_url/model_id/api_key, or enabled without base_url and model_id }
         "401": { description: Authentication required }
-        "403": { description: Admin access required }
+        "403": { description: Admin access required, caller authenticated with an OIDC access token, or cross-origin request }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
   /household/embeddings/test:
     post:
       summary: Test the saved embedding connection (admin only)
@@ -1171,7 +1205,8 @@ paths:
               schema: { $ref: "#/components/schemas/RerankerSettings" }
         "400": { description: Invalid JSON, unknown field, invalid base_url/model_id/api_key, or enabled without base_url and model_id }
         "401": { description: Authentication required }
-        "403": { description: Admin access required }
+        "403": { description: Admin access required, caller authenticated with an OIDC access token, or cross-origin request }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
   /household/reranker/test:
     post:
       summary: Test the saved reranker connection (admin only)
@@ -1365,6 +1400,7 @@ paths:
         "400": { description: Invalid request }
         "401": { description: Authentication required }
         "404": { description: Work missing or not visible to caller }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
   /up-next/order:
     put:
       summary: Replace the caller's queue order
@@ -1390,6 +1426,7 @@ paths:
               schema: { $ref: "#/components/schemas/WorkListResult" }
         "400": { description: Invalid or mismatched queue membership }
         "401": { description: Authentication required }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
   /up-next/{work_id}:
     delete:
       summary: Remove a work from the caller's queue and compact positions
@@ -2372,6 +2409,12 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "403":
+          description: Caller authenticated with an OIDC access token, or cross-origin request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "503":
           description: Audiobookshelf connector disabled or unavailable
           content:
@@ -2384,6 +2427,11 @@ paths:
         "204": { description: Credentials removed }
         "401":
           description: Authentication required
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "403":
+          description: Caller authenticated with an OIDC access token, or cross-origin request
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }

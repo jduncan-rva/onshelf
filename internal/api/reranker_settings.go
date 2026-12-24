@@ -87,6 +87,6 @@ func writeRerankerErr(w http.ResponseWriter, err error) {
 
 func (s *Server) registerRerankerRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/v1/household/reranker", s.requireAdmin(s.handleGetRerankerSettings))
-	m.HandleFunc("PUT /api/v1/household/reranker", s.requireAdmin(s.handlePutRerankerSettings))
+	m.HandleFunc("PUT /api/v1/household/reranker", s.requireAdmin(denyAccessTokens(requireJSON(s.handlePutRerankerSettings))))
 	m.HandleFunc("POST /api/v1/household/reranker/test", s.requireAdmin(s.handleTestRerankerSettings))
 }
