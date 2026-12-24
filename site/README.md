@@ -41,6 +41,13 @@ cd site && test -z "$(gofmt -l .)" && go vet ./... && go test ./... && go run ./
 - **Root / build command:** none (static output, no build step)
 - **Build output directory:** `site/public`
 
+The `.wedgwood` `site` environment (`https://onshelf.cc`, triggered by CI on `site/**` changes, bound only to the `onshelf-cloudflare` secret) runs `site/deploy.sh`. The script reads `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` lines from `$WEDGWOOD_SECRETS_DIR/onshelf-cloudflare` (default `/run/secrets`), fails if the file or either key is missing or empty, and runs pinned `wrangler pages deploy site/public --project-name onshelf --branch main` with a temporary `XDG_CONFIG_HOME`.
+
+Operator prerequisites:
+
+1. Provision the `onshelf-cloudflare` secret as env-style lines (`CLOUDFLARE_API_TOKEN=...`, `CLOUDFLARE_ACCOUNT_ID=...`); the token needs Cloudflare Pages edit permission.
+2. Attach `onshelf.cc` as a custom domain of the `onshelf` Pages project.
+
 ## Self-Hosted Fonts
 
 Latin variable `.woff2` files from `@fontsource-variable/*` `5.3.1` (SIL Open Font License 1.1; license texts live alongside the fonts in `public/assets/fonts/`):
