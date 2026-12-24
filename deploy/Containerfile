@@ -61,6 +61,10 @@ FROM scratch AS binaries-out
 COPY --from=binaries-builder /out-binaries/ /
 
 FROM gcr.io/distroless/static-debian12
+LABEL org.opencontainers.image.source="https://github.com/jduncan-rva/onshelf" \
+      org.opencontainers.image.url="https://onshelf.cc" \
+      org.opencontainers.image.description="OnShelf: self-hosted home library and reading essentials tracker" \
+      org.opencontainers.image.licenses="MIT"
 COPY --from=builder /out/onshelf /usr/local/bin/onshelf
 
 ENV PORT=8089 \
