@@ -129,28 +129,61 @@ func TestLoadCreatesPrivateDir(t *testing.T) {
 	}
 }
 
-func TestCreateSyncsDirsAfterPublishAndRetryReusesKey(t *testing.T) {
+func recordSyncs(t *testing.T, path string, fail map[string]error) (dirSyncer, *[]string) {
+	t.Helper()
+	var synced []string
+	return func(dir string) error {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("dir %s synced before key publication: %v", dir, err)
+		}
+		synced = append(synced, dir)
+		return fail[dir]
+	}, &synced
+}
+
+func TestCreateSyncsCreatedDirsLeafToBoundary(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	errAbove := errors.New("must not touch pre-existing ancestors")
 	path := filepath.Join(root, "a", "b", "test.key")
-	var synced []string
-	errSync := errors.New("injected dir sync failure")
-	failing := func(dir string) error {
-		if _, err := os.Stat(path); err != nil {
-			t.Errorf("dir %s synced before key publication: %v", dir, err)
-		}
-		synced = append(synced, dir)
-		if dir == root {
-			return errSync
-		}
-		return nil
+	sync, synced := recordSyncs(t, path, map[string]error{filepath.Dir(root): errAbove})
+	if _, err := createWith(path, writeAndSync, sync); err != nil {
+		t.Fatal(err)
 	}
-	key, syncErr := loadOrCreate(path, false, failing)
+	want := []string{filepath.Join(root, "a", "b"), filepath.Join(root, "a"), root}
+	if !slices.Equal(*synced, want) {
+		t.Fatalf("synced %v, want %v", *synced, want)
+	}
+
+	// Key directory already exists: only it is synced.
+	other := filepath.Join(root, "a", "other.key")
+	sync, synced = recordSyncs(t, other, map[string]error{root: errAbove})
+	if _, err := createWith(other, writeAndSync, sync); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{filepath.Join(root, "a")}; !slices.Equal(*synced, want) {
+		t.Fatalf("synced %v, want %v", *synced, want)
+	}
+}
+
+func TestCreateReportsCreatedDirParentSyncFailure(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "a", "test.key")
+	errSync := errors.New("injected parent sync failure")
+	sync, synced := recordSyncs(t, path, map[string]error{root: errSync})
+	key, syncErr := loadOrCreate(path, false, sync)
 	if !errors.Is(syncErr, errSync) || key != nil {
-		t.Fatalf("expected sync failure and no key, got key=%v err=%v", key != nil, syncErr)
+		t.Fatalf("expected parent sync failure and no key, got key=%v err=%v", key != nil, syncErr)
+	}
+	if want := []string{filepath.Join(root, "a"), root}; !slices.Equal(*synced, want) {
+		t.Fatalf("synced %v, want %v", *synced, want)
 	}
 	published, err := os.ReadFile(path)
 	if err != nil || len(published) != Size {
@@ -159,38 +192,47 @@ func TestCreateSyncsDirsAfterPublishAndRetryReusesKey(t *testing.T) {
 	if strings.Contains(syncErr.Error(), string(published)) {
 		t.Fatal("error exposes key material")
 	}
-	// A retry seeing the visible entry must still fail until durability is established.
-	synced = nil
-	if key, err := loadOrCreate(path, true, failing); !errors.Is(err, errSync) || key != nil {
-		t.Fatalf("retry trusted unsynced entry: key=%v err=%v", key != nil, err)
-	}
-	want := []string{filepath.Dir(path), filepath.Join(root, "a"), root}
-	if !slices.Equal(synced, want) {
-		t.Fatalf("retry synced %v, want %v", synced, want)
-	}
-	var ok []string
-	key, err = loadOrCreate(path, true, func(dir string) error { ok = append(ok, dir); return nil })
-	if err != nil || !bytes.Equal(key, published) {
-		t.Fatalf("reload after durability: same=%v err=%v", bytes.Equal(key, published), err)
-	}
-	if len(ok) < len(want) || !slices.Equal(ok[:len(want)], want) {
-		t.Fatalf("reload synced %v, want prefix %v", ok, want)
-	}
 }
 
-func TestCreateSyncsNewlyCreatedDirParents(t *testing.T) {
+func TestExistingKeySyncsOnlyKeyDirAndRetryReusesKey(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(root, "a", "b", "test.key")
-	var synced []string
-	if _, err := createWith(path, writeAndSync, func(dir string) error { synced = append(synced, dir); return nil }); err != nil {
+	if _, err := createWith(path, writeAndSync, syncDir); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{filepath.Join(root, "a", "b"), filepath.Join(root, "a"), root}
-	if len(synced) < len(want) || !slices.Equal(synced[:len(want)], want) {
-		t.Fatalf("synced %v, want prefix %v", synced, want)
+	published, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDir := filepath.Dir(path)
+	errAncestor := errors.New("inaccessible ancestor")
+	errKeyDir := errors.New("injected key dir sync failure")
+	ancestorsFail := map[string]error{filepath.Join(root, "a"): errAncestor, root: errAncestor}
+
+	// A failing key-dir sync keeps the key unreturned, even in required mode.
+	fail := map[string]error{keyDir: errKeyDir}
+	for k, v := range ancestorsFail {
+		fail[k] = v
+	}
+	sync, synced := recordSyncs(t, path, fail)
+	if key, err := loadOrCreate(path, true, sync); !errors.Is(err, errKeyDir) || key != nil {
+		t.Fatalf("expected key dir failure and no key, got key=%v err=%v", key != nil, err)
+	}
+	if want := []string{keyDir}; !slices.Equal(*synced, want) {
+		t.Fatalf("synced %v, want %v", *synced, want)
+	}
+
+	// Retry with a healthy key dir succeeds with the same bytes; ancestors stay untouched.
+	sync, synced = recordSyncs(t, path, ancestorsFail)
+	key, err := loadOrCreate(path, true, sync)
+	if err != nil || !bytes.Equal(key, published) {
+		t.Fatalf("retry: same=%v err=%v", bytes.Equal(key, published), err)
+	}
+	if want := []string{keyDir}; !slices.Equal(*synced, want) {
+		t.Fatalf("synced %v, want %v", *synced, want)
 	}
 }
