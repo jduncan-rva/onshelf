@@ -68,7 +68,6 @@ const CONTRACT_CODES = [
   'not_permitted',
   'setup_required',
   'disabled',
-  'busy',
   'failed'
 ];
 
@@ -109,7 +108,7 @@ test('ssoErrorMessage defaults the label to SSO', () => {
 test('ssoErrorFromSearch reads sso_error from a location search string', () => {
   assert.equal(ssoErrorFromSearch('?sso_error=provider'), 'provider');
   assert.equal(ssoErrorFromSearch('?foo=1&sso_error=not_permitted'), 'not_permitted');
-  assert.equal(ssoErrorFromSearch('sso_error=busy'), 'busy');
+  assert.equal(ssoErrorFromSearch('sso_error=expired'), 'expired');
 });
 
 test('ssoErrorFromSearch returns an empty string when no error is present', () => {
