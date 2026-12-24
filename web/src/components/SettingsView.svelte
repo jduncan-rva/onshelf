@@ -3,8 +3,6 @@
   import EmbeddingSettings from './EmbeddingSettings.svelte';
   import RerankerSettings from './RerankerSettings.svelte';
   import BulkIsbnImport from './BulkIsbnImport.svelte';
-  import BuyBackStepper from './BuyBackStepper.svelte';
-  import { buyBackScopeSnapshot } from '../lib/buyback.mjs';
   import HouseholdSearchLinks from './HouseholdSearchLinks.svelte';
   import ImportView from './ImportView.svelte';
   import PasswordSettings from './PasswordSettings.svelte';
@@ -95,22 +93,11 @@
   const mcpURL = $derived(mcpEndpointURL(window.location.origin));
   const mcpSnippet = $derived(mcpConfigSnippet(window.location.origin, createdToken));
 
-  const sections: { id: SettingsSection; label: string; href: string }[] = [
+  const sections = $derived<{ id: SettingsSection; label: string; href: string }[]>([
     { id: 'personal', label: 'Personal', href: '/settings' },
     { id: 'data', label: 'Data / Import & Export', href: '/settings/data' },
-    { id: 'household', label: 'Admin / Household', href: '/settings/household' }
-  ];
-  let buybackOpen = $state(false);
-  let buybackTrigger = $state<HTMLButtonElement | null>(null);
-  let buybackUnread = $state(false);
-  let buybackTag = $state('');
-  let buybackSnapshot = $state<ReturnType<typeof buyBackScopeSnapshot> | null>(null);
-  let buybackSummary = $state('');
-  function openBuyBack() {
-    buybackSnapshot = buyBackScopeSnapshot({ unread: buybackUnread, tag: buybackTag });
-    buybackSummary = `Your owned physical copies${buybackUnread ? ', unread' : ''}${buybackSnapshot.tag ? `, tag: ${buybackSnapshot.tag}` : ''}`;
-    buybackOpen = true;
-  }
+    ...(user.role === 'admin' ? [{ id: 'household' as const, label: 'Admin / Household', href: '/settings/household' }] : [])
+  ]);
 
   function handleSectionClick(e: MouseEvent, next: SettingsSection) {
     if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
@@ -332,19 +319,7 @@
       <div><h2 class="section-heading">Index book tags</h2><p class="mt-1 text-xs" style="color: var(--ink-muted);">Queue books without index tags to improve search and research.</p></div>
       <div class="space-y-3"><button type="button" class="btn-secondary" disabled={tagBackfillBusy} onclick={backfillTags}>{tagBackfillBusy ? 'Queueing…' : 'Index missing tags'}</button>{#if tagBackfillError}<div role="alert" class="alert alert-error">{tagBackfillError}</div>{/if}{#if tagBackfillResult}<p role="status" class="text-sm">{tagBackfillResult}</p>{/if}</div>
     </section>
-  {:else if section === 'household'}
-    <section class="grid grid-cols-1 gap-6 pt-2 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10">
-      <div><h2 class="section-heading">ThriftBooks BuyBack</h2>
-        <p class="mt-1 text-xs" style="color: var(--ink-muted);">Check your owned physical copies against ThriftBooks.</p></div>
-      <div class="space-y-3">
-        <label class="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" bind:checked={buybackUnread} class="h-4 w-4 accent-[var(--pine)]" /> Only unread books</label>
-        <div><label for="buyback-tag" class="field-label">Tag (optional)</label>
-          <input id="buyback-tag" class="input-field mt-1 w-full" bind:value={buybackTag} /></div>
-        <button bind:this={buybackTrigger} type="button" class="btn-secondary" onclick={openBuyBack}>Start BuyBack check</button>
-      </div>
-    </section>
-    <BuyBackStepper open={buybackOpen} filters={buybackSnapshot} filterSummary={buybackSummary} triggerEl={buybackTrigger} onClose={() => { buybackOpen = false; }} />
-    {#if user.role === 'admin'}
+  {:else if section === 'household' && user.role === 'admin'}
     {#if usersError}
       <div role="alert" class="alert alert-error">{usersError}</div>
     {/if}
@@ -419,7 +394,6 @@
     <EmbeddingSettings />
     <RerankerSettings />
     <HouseholdSearchLinks />
-    {/if}
   {:else}
     {#if loadError}
       <div role="alert" class="alert alert-error">{loadError}</div>

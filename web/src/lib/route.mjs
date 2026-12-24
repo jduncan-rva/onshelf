@@ -535,6 +535,18 @@ export function formatRoute(route) {
 }
 
 /**
+ * Enforce role-based access on a parsed route: non-admins fall back from
+ * /settings/household to /settings (Personal), preserving `book`.
+ * Returns the same object when access is allowed.
+ */
+export function enforceRouteAccess(route, isAdmin) {
+  if (route?.view === 'settings' && route.settingsSection === 'household' && !isAdmin) {
+    return { ...route, settingsSection: 'personal' };
+  }
+  return route;
+}
+
+/**
  * Normalize a Route for views with implicit scope constraints.
  * For view `'tbr'`, applies `normalizeTbrFilters`; other views are returned unchanged.
  */

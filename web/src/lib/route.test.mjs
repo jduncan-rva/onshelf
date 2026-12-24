@@ -19,6 +19,7 @@ import {
   isEditableTarget,
   isWishlistFilters,
   navItemIdForView,
+  enforceRouteAccess,
   normalizeRoute,
   normalizeShelfFilters,
   normalizeTbrFilters,
@@ -209,6 +210,13 @@ test('parseRoute and formatRoute round-trip all settings sections and enforce ad
   const household = parseRoute({ pathname: '/settings/household', search: '?book=wrk_42' });
   assert.equal(household.settingsSection, 'household');
   assert.equal(formatRoute(household), '/settings/household?book=wrk_42');
+
+  // Admins keep household; non-admins fall back to Personal, preserving ?book.
+  assert.equal(enforceRouteAccess(household, true), household);
+  const enforced = enforceRouteAccess(household, false);
+  assert.equal(enforced.settingsSection, 'personal');
+  assert.equal(enforced.book, 'wrk_42');
+  assert.equal(formatRoute(enforced), '/settings?book=wrk_42');
 });
 
 test('parseRoute and formatRoute round-trip author detail routes', () => {

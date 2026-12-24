@@ -6,10 +6,9 @@
   interface Props {
     isbn: string;
     label?: string;
-    compact?: boolean;
   }
 
-  let { isbn, label = 'Check BuyBack', compact = false }: Props = $props();
+  let { isbn, label = 'Check BuyBack' }: Props = $props();
 
   let cleanIsbn = $derived(normalizeBuyBackISBN(isbn));
   let copyError = $state('');
@@ -45,39 +44,18 @@
 </script>
 
 {#if cleanIsbn}
-  <div class={compact ? 'inline-flex flex-col items-end gap-1.5' : 'inline-flex flex-col gap-1.5'}>
-    <div class="flex flex-wrap items-center gap-1">
-      {#if compact}
-        <button
-          type="button"
-          onclick={runCopy}
-          disabled={copying}
-          aria-label={`Copy ISBN ${cleanIsbn}`}
-          class="btn-quiet text-xs"
-        >
-          Copy
-        </button>
-      {/if}
-      <a
-        href={THRIFTBOOKS_BUYBACK_URL}
-        target="_blank"
-        rel="noopener noreferrer"
-        onclick={runCopy}
-        aria-label={compact ? `Check ThriftBooks BuyBack for ISBN ${cleanIsbn} (opens in new tab)` : `${label} for ISBN ${cleanIsbn} (copies ISBN and opens ThriftBooks in new tab)`}
-        class={compact ? 'btn-quiet text-xs' : 'btn-quiet'}
-        style={compact ? 'color: var(--pine-ink);' : undefined}
-      >
-        <span>{compact ? 'BuyBack' : label}</span>
-        {#if compact}
-          <svg class="h-3.5 w-3.5 shrink-0 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
-          </svg>
-        {:else}
-          <span aria-hidden="true">↗</span>
-        {/if}
-      </a>
-    </div>
-
+  <div class="inline-flex flex-col gap-1.5">
+    <a
+      href={THRIFTBOOKS_BUYBACK_URL}
+      target="_blank"
+      rel="noopener noreferrer"
+      onclick={runCopy}
+      aria-label={`${label} for ISBN ${cleanIsbn} (copies ISBN and opens ThriftBooks in new tab)`}
+      class="btn-quiet"
+    >
+      <span>{label}</span>
+      <span aria-hidden="true">↗</span>
+    </a>
     {#if copyError}
       <div role="alert" class="alert alert-error text-xs">
         <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
