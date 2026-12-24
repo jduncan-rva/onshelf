@@ -22,7 +22,7 @@
     busy = true;
     error = '';
     try {
-      links = (await api<{ links: SearchLink[] }>('/api/v1/household/search-links', { method: 'PUT', body: JSON.stringify({ links: links.map((link) => ({ label: link.label.trim(), url_template: link.url_template.trim() })) }) })).links ?? [];
+      links = (await api<{ links: SearchLink[] }>('/api/v1/household/search-links', { method: 'PUT', body: JSON.stringify({ links: links.map((link) => ({ label: link.label.trim(), url_template: link.url_template.trim(), copy_isbn: Boolean(link.copy_isbn), owned_only: Boolean(link.owned_only) })) }) })).links ?? [];
       submitted = false;
       feedback.success('Search links saved');
     } catch (err) { error = err instanceof Error ? err.message : 'Could not save search links'; }
@@ -51,10 +51,12 @@
             <label for="search-url-{i}" class="field-label">URL template</label>
             <input id="search-url-{i}" bind:value={link.url_template} disabled={busy} class="input-field w-full" />
             {#if submitted && errors[i].url_template}<p role="alert" class="text-xs" style="color: var(--danger);">{errors[i].url_template}</p>{/if}
+            <label class="flex min-h-11 items-center gap-2 text-sm" style="color: var(--ink);"><input type="checkbox" bind:checked={link.copy_isbn} disabled={busy} /> Copy ISBN on click</label>
+            <label class="flex min-h-11 items-center gap-2 text-sm" style="color: var(--ink);"><input type="checkbox" bind:checked={link.owned_only} disabled={busy} /> Owned books only</label>
             <button type="button" disabled={busy} onclick={() => remove(i)} class="btn-destructive">Remove {link.label || 'link'}</button>
           </div>
         {/each}
-        <div class="flex flex-wrap gap-2"><button type="button" disabled={busy || links.length >= 5} onclick={() => { links = [...links, { label: '', url_template: '' }]; }} class="btn-secondary">Add link</button><button type="submit" disabled={busy} class="btn-primary">{busy ? 'Saving…' : 'Save links'}</button></div>
+        <div class="flex flex-wrap gap-2"><button type="button" disabled={busy || links.length >= 5} onclick={() => { links = [...links, { label: '', url_template: '', copy_isbn: false, owned_only: false }]; }} class="btn-secondary">Add link</button><button type="submit" disabled={busy} class="btn-primary">{busy ? 'Saving…' : 'Save links'}</button></div>
       </form>
     {/if}
   </div>

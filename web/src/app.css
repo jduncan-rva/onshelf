@@ -681,3 +681,33 @@ textarea.input-field {
 }
 
 }
+
+@layer components {
+  /* Hairline-framed external link chips (BRAND.md §3/§5/§7). */
+  .link-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    max-width: 100%;
+    min-height: 2.75rem;
+    padding: 0.25rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    background-color: var(--panel);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    font-weight: 500;
+    line-height: 1.25;
+    text-align: left;
+    cursor: pointer;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .link-chip { min-height: 2rem; }
+    .link-chip:hover { background-color: var(--panel-hover, var(--panel)); border-color: var(--pine); color: var(--pine-ink); }
+  }
+  .link-chip:focus-visible { outline: 2px solid var(--pine); outline-offset: 2px; }
+  .link-chip-label { min-width: 0; overflow-wrap: anywhere; }
+  .link-chip-icon { width: 1rem; height: 1rem; flex: none; }
+  .link-chip-cue { opacity: 0.7; }
+}

@@ -2,12 +2,11 @@
   import { extractionLabel } from '../lib/llm.mjs';
   import ExternalSearchLinks from './ExternalSearchLinks.svelte';
   import BookCover from './BookCover.svelte';
-  import BuyBackAction from './BuyBackAction.svelte';
   import Skeleton from './Skeleton.svelte';
   import QuarterStarPicker from './QuarterStarPicker.svelte';
   import WrapUpSheet, { type WrapUpDraft } from './WrapUpSheet.svelte';
   import ImpressionDisplay from './ImpressionDisplay.svelte';
-  import { pickPreferredISBN } from '../lib/buyback.mjs';
+  import { pickPreferredISBN } from '../lib/searchLinks.mjs';
   import {
     captureFocusNeighbors,
     findWorkTrigger,
@@ -280,7 +279,7 @@
   };
 
   let topAbsUrl = $derived(detail ? audiobookLinkUrl(detail) : '');
-  let preferredBuyBackIsbn = $derived(detail ? pickPreferredISBN(detail) : '');
+  let preferredIsbn = $derived(detail ? pickPreferredISBN(detail) : '');
 
   // Lock background scroll on mobile while the full-height sheet is open.
   // Declared before focus restoration so unlocking and scroll restore run first on close.
@@ -610,14 +609,14 @@
                 </span>
               {/if}
             </div>
-            <div class="mt-2 flex flex-wrap items-center gap-1">
-              <ExternalSearchLinks title={detail.title} author={detail.authors?.[0]?.name ?? ''} isbn={detail.primary_isbn || preferredBuyBackIsbn} />
+            <div class="mt-2 flex flex-wrap items-center gap-2">
+              <ExternalSearchLinks title={detail.title} author={detail.authors?.[0]?.name ?? ''} isbn={preferredIsbn} owned={detail.owned} />
               {#if topAbsUrl}
-                <a href={topAbsUrl} target="_blank" rel="noopener noreferrer" class="btn-quiet">
-                  Open in Audiobookshelf <span aria-hidden="true">↗</span><span class="sr-only">(opens in new tab)</span>
+                <a href={topAbsUrl} target="_blank" rel="noopener noreferrer" class="link-chip">
+                  <span class="link-chip-label">Open in Audiobookshelf</span>
+                  <svg class="link-chip-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" /></svg><span class="sr-only">(opens in new tab)</span>
                 </a>
               {/if}
-              <BuyBackAction isbn={preferredBuyBackIsbn} label="Check BuyBack" />
             </div>
           </div>
         </div>
