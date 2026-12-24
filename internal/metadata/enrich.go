@@ -5,12 +5,22 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/library"
+)
+
+// Each queue read gets its own bound, and each work or author gets its own network budget, so time
+// spent on earlier items never shortens a later item's lookup or starves the author phase.
+const (
+	enrichPhaseLimit = 10
+	queueReadTimeout = 5 * time.Second
+	persistTimeout   = 5 * time.Second
 )
 
 // Enricher runs a lightweight background loop enriching pending works.
@@ -78,34 +88,43 @@ func (e *Enricher) loop() {
 }
 
 func (e *Enricher) processOnce() {
-	ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
-	defer cancel()
-	pending, err := e.store.ListPendingEnrichment(ctx, 10)
+	pending, err := listPending(e, e.store.ListPendingEnrichment)
 	if err != nil {
-		log.Printf("enricher: list pending failed: %v", err)
+		if e.ctx.Err() == nil {
+			log.Printf("enricher: list pending failed: %v", err)
+		}
 		return
 	}
 	for _, p := range pending {
-		if ctx.Err() != nil {
+		if e.ctx.Err() != nil {
 			return
 		}
-		e.enrichWork(ctx, p)
+		e.enrichWork(p)
 	}
-	authors, err := e.store.ListPendingAuthorEnrichment(ctx, 10)
+	authors, err := listPending(e, e.store.ListPendingAuthorEnrichment)
 	if err != nil {
-		log.Printf("enricher: list pending authors failed: %v", err)
+		if e.ctx.Err() == nil {
+			log.Printf("enricher: list pending authors failed: %v", err)
+		}
 		return
 	}
 	for _, a := range authors {
-		if ctx.Err() != nil {
+		if e.ctx.Err() != nil {
 			return
 		}
-		e.enrichAuthor(ctx, a)
+		e.enrichAuthor(a)
 	}
 }
 
-func (e *Enricher) enrichAuthor(ctx context.Context, p library.PendingAuthor) {
-	networkCtx, cancel := context.WithTimeout(ctx, e.workTimeout)
+// listPending reads one phase of the queue under its own bounded context.
+func listPending[T any](e *Enricher, list func(context.Context, int) ([]T, error)) ([]T, error) {
+	ctx, cancel := context.WithTimeout(e.ctx, queueReadTimeout)
+	defer cancel()
+	return list(ctx, enrichPhaseLimit)
+}
+
+func (e *Enricher) enrichAuthor(p library.PendingAuthor) {
+	networkCtx, cancel := context.WithTimeout(e.ctx, e.workTimeout)
 	cand, err := e.resolver.LookupAuthor(networkCtx, p.Name, p.OpenLibraryAuthorKey)
 	lookupErr := ""
 	if err != nil {
@@ -113,16 +132,14 @@ func (e *Enricher) enrichAuthor(ctx context.Context, p library.PendingAuthor) {
 	}
 	photoFile := ""
 	if !p.HasPhoto && cand != nil && cand.PhotoURL != "" {
-		if f, err := e.resolver.DownloadCover(networkCtx, "author-"+p.ID, cand.PhotoURL); err == nil {
-			photoFile = f
-		}
+		photoFile = e.downloadAsset(networkCtx, "author photo", p.ID, "author-"+p.ID, cand.PhotoURL)
 	}
 	if errors.Is(networkCtx.Err(), context.DeadlineExceeded) {
 		lookupErr = "author enrichment network timeout"
 	}
 	cancel()
 
-	dbCtx, dbCancel := context.WithTimeout(e.ctx, 5*time.Second)
+	dbCtx, dbCancel := context.WithTimeout(e.ctx, persistTimeout)
 	defer dbCancel()
 	committed, applyErr := e.store.ApplyAuthorEnrichment(dbCtx, p, cand, photoFile, lookupErr)
 	if applyErr != nil && e.ctx.Err() == nil {
@@ -136,8 +153,8 @@ func (e *Enricher) enrichAuthor(ctx context.Context, p library.PendingAuthor) {
 }
 
 // enrichWork resolves one pending work and persists the outcome.
-func (e *Enricher) enrichWork(ctx context.Context, p library.PendingWork) {
-	networkCtx, cancel := context.WithTimeout(ctx, e.workTimeout)
+func (e *Enricher) enrichWork(p library.PendingWork) {
+	networkCtx, cancel := context.WithTimeout(e.ctx, e.workTimeout)
 	cand, lookupErr := e.lookupCandidate(networkCtx, p)
 	coverFile := e.fetchCover(networkCtx, p, cand)
 	if errors.Is(networkCtx.Err(), context.DeadlineExceeded) {
@@ -149,7 +166,7 @@ func (e *Enricher) enrichWork(ctx context.Context, p library.PendingWork) {
 
 // Persist even when the network deadline expired, but never record shutdown as a failure.
 func (e *Enricher) persistResult(p library.PendingWork, cand *library.CandidateBook, coverFile, lookupErr string) {
-	dbCtx, cancel := context.WithTimeout(e.ctx, 5*time.Second)
+	dbCtx, cancel := context.WithTimeout(e.ctx, persistTimeout)
 	defer cancel()
 	committed, err := e.store.ApplyEnrichment(dbCtx, p, cand, coverFile, lookupErr)
 	if err != nil && e.ctx.Err() == nil {
@@ -207,9 +224,37 @@ func (e *Enricher) fetchCover(ctx context.Context, p library.PendingWork, cand *
 	if coverURL == "" {
 		return ""
 	}
-	f, err := e.resolver.DownloadCover(ctx, fmt.Sprintf("%s-%d", p.ID, p.Generation), coverURL)
+	return e.downloadAsset(ctx, "cover", p.ID, fmt.Sprintf("%s-%d", p.ID, p.Generation), coverURL)
+}
+
+// downloadAsset is best-effort: a failure is logged with the entity ID and a credential-safe
+// cause, and yields no file. Shutdown cancellation is not reported as a failure.
+func (e *Enricher) downloadAsset(ctx context.Context, kind, entityID, name, assetURL string) string {
+	f, err := e.resolver.DownloadCover(ctx, name, assetURL)
 	if err != nil {
+		if e.ctx.Err() == nil {
+			log.Printf("enricher: %s download failed for %s: %s", kind, entityID, e.resolver.scrub(safeAssetError(err)))
+		}
 		return ""
 	}
 	return f
+}
+
+// safeAssetError renders err with every embedded *url.Error URL reduced to scheme, host and path,
+// dropping userinfo, query and fragment, which may carry signed tokens or credentials.
+func safeAssetError(err error) string {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err.Error()
+	}
+	safe := ue.Op + " " + safeAssetURL(ue.URL) + ": " + safeAssetError(ue.Err)
+	return strings.Replace(err.Error(), ue.Error(), safe, 1)
+}
+
+func safeAssetURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "[unparseable URL]"
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
 }
