@@ -82,6 +82,7 @@
     },
     "site": {
       "kind": "podman",
+      "target": "apps",
       "url": "https://onshelf.cc",
       "image": "apps.tail73a9d1.ts.net:5000/wedgwood/stack-node:latest",
       "timeout_minutes": 10,

@@ -78,7 +78,7 @@ func TestWedgwoodAndDeployConfig(t *testing.T) {
 	}
 
 	site, ok := cfg.Environments["site"]
-	if !ok || site.URL != "https://onshelf.cc" ||
+	if !ok || site.Target != "apps" || site.URL != "https://onshelf.cc" ||
 		!reflect.DeepEqual(site.Paths, []string{"site/**"}) ||
 		!reflect.DeepEqual(site.Bindings.Secrets, []string{"onshelf-cloudflare"}) {
 		t.Fatalf("unexpected site env: %+v (ok=%v)", site, ok)
