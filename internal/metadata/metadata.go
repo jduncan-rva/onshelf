@@ -59,11 +59,14 @@ func NewResolver(cfg Config) *Resolver {
 	if cfg.UserAgent == "" {
 		cfg.UserAgent = "OnShelf/0.1 (https://onshelf.cc)"
 	}
-	client := cfg.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 8 * time.Second}
+	var client http.Client
+	if cfg.HTTPClient == nil {
+		client = http.Client{Timeout: 8 * time.Second, Transport: newGuardedTransport(library.PublicCoverAddr)}
+	} else {
+		client = *cfg.HTTPClient
 	}
-	return &Resolver{cfg: cfg, client: client, coverAllowed: library.PublicCoverAddr, coverClient: newCoverClient(library.PublicCoverAddr)}
+	client.CheckRedirect = metadataRedirectPolicy
+	return &Resolver{cfg: cfg, client: &client, coverAllowed: library.PublicCoverAddr, coverClient: newCoverClient(library.PublicCoverAddr)}
 }
 
 func (r *Resolver) Enabled() bool { return !r.cfg.Disabled }
@@ -79,17 +82,26 @@ func (r *Resolver) fetchJSON(ctx context.Context, method, target string, body io
 	}
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return err
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			cause := ue.Err
+			if r.scrub(cause.Error()) != cause.Error() {
+				cause = errors.New(r.scrub(cause.Error()))
+			}
+			return fmt.Errorf("%s %s: %w", ue.Op, r.scrub(ue.URL), cause)
+		}
+		return errors.New(r.scrub(err.Error()))
 	}
 	defer resp.Body.Close()
+	safeURL := r.scrub(req.URL.Redacted())
 	if resp.StatusCode == http.StatusNotFound {
-		return fmt.Errorf("upstream 404 for %s: %w", req.URL.Redacted(), errNotFound)
+		return fmt.Errorf("upstream 404 for %s: %w", safeURL, errNotFound)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("upstream %d for %s", resp.StatusCode, req.URL.Redacted())
+		return fmt.Errorf("upstream %d for %s", resp.StatusCode, safeURL)
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONBytes)).Decode(dst); err != nil {
-		return fmt.Errorf("decode %s: %w", req.URL.Redacted(), err)
+		return fmt.Errorf("decode %s: %s", safeURL, r.scrub(err.Error()))
 	}
 	return nil
 }
@@ -145,7 +157,33 @@ func (r *Resolver) LookupISBN(ctx context.Context, rawISBN string) (*library.Can
 // errNotFound marks an upstream 404 (a genuine no-match for Open Library ISBN lookups).
 var errNotFound = errors.New("not found")
 
-// redactedError hides provider credentials in Error() while keeping the cause for errors.Is.
+// scrub strips configured provider credentials (raw and URL-escaped) from s.
+func (r *Resolver) scrub(s string) string {
+	for _, secret := range []string{r.cfg.GoogleBooksKey, r.cfg.HardcoverToken} {
+		if secret == "" {
+			continue
+		}
+		s = strings.ReplaceAll(s, secret, "[REDACTED]")
+		s = strings.ReplaceAll(s, url.QueryEscape(secret), "[REDACTED]")
+		s = strings.ReplaceAll(s, url.PathEscape(secret), "[REDACTED]")
+	}
+	return s
+}
+
+// redact flattens err to a credential-free message. Causes below fetchJSON are already scrubbed;
+// errNotFound and context errors are preserved for errors.Is and no other cause is exposed.
+func (r *Resolver) redact(err error) error {
+	out := &redactedError{msg: r.scrub(err.Error())}
+	for _, sentinel := range []error{errNotFound, context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, sentinel) {
+			out.err = sentinel
+			break
+		}
+	}
+	return out
+}
+
+// redactedError carries a scrubbed message and, at most, the errNotFound sentinel.
 type redactedError struct {
 	msg string
 	err error
@@ -154,17 +192,22 @@ type redactedError struct {
 func (e *redactedError) Error() string { return e.msg }
 func (e *redactedError) Unwrap() error { return e.err }
 
-// redact strips configured provider credentials (raw and URL-escaped) from err's message.
-func (r *Resolver) redact(err error) error {
-	msg := err.Error()
-	for _, secret := range []string{r.cfg.GoogleBooksKey, r.cfg.HardcoverToken} {
-		if secret == "" {
-			continue
-		}
-		msg = strings.ReplaceAll(msg, secret, "[REDACTED]")
-		msg = strings.ReplaceAll(msg, url.QueryEscape(secret), "[REDACTED]")
+const maxMetadataRedirects = 3
+
+// metadataRedirectPolicy never follows redirects on credentialed requests and otherwise only
+// follows a few redirects that stay on the original scheme and host.
+func metadataRedirectPolicy(req *http.Request, via []*http.Request) error {
+	first := via[0]
+	if first.Header.Get("Authorization") != "" || first.URL.Query().Has("key") {
+		return errors.New("redirect refused for credentialed request")
 	}
-	return &redactedError{msg: msg, err: err}
+	if len(via) > maxMetadataRedirects {
+		return errors.New("too many redirects")
+	}
+	if req.URL.Scheme != first.URL.Scheme || req.URL.Host != first.URL.Host {
+		return errors.New("cross-origin redirect refused")
+	}
+	return nil
 }
 
 func extractYear(raw string) int {
