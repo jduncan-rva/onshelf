@@ -54,7 +54,153 @@
             <p class="lead">Audiobookshelf sync, household search links, and the built-in MCP server.</p>
           </header>
           <article class="prose" id="content">
-            <p>Content coming soon.</p>
+            <p>OnShelf connects to two outside services: your personal Audiobookshelf server, and any AI agent that speaks the Model Context Protocol (MCP). Household search links are a third, simpler option that opens external book stores in your browser.</p>
+
+            <h2 class="section-heading" id="audiobookshelf">Audiobookshelf</h2>
+            <p>Each household member can link their own Audiobookshelf account. Credentials are per user: your token, your sync status, and your audiobook reading history stay yours, and other members never see them.</p>
+
+            <h3 class="subsection-heading" id="link-your-account">Link your account</h3>
+            <p>Open <strong>Settings</strong> and enter your Audiobookshelf server URL and an API token. You can also call the REST API directly:</p>
+            <ul>
+              <li><code>PUT /api/v1/audiobookshelf</code> saves <code>{"server_url": "...", "token": "..."}</code>. The token is encrypted at rest and never shown again. Changing credentials resets the sync status.</li>
+              <li><code>GET /api/v1/audiobookshelf</code> returns <code>linked</code>, <code>server_url</code>, <code>allowed_server_urls</code>, <code>last_sync_at</code>, and <code>last_error</code>.</li>
+              <li><code>POST /api/v1/audiobookshelf/test</code> checks the connection without importing anything.</li>
+              <li><code>DELETE /api/v1/audiobookshelf</code> removes your credentials. Your imported works and audiobook read runs are kept; your Audiobookshelf-managed copies stop counting as owned.</li>
+            </ul>
+
+            <h3 class="subsection-heading" id="periodic-sync">Periodic sync</h3>
+            <p>Linked accounts sync on server startup and then every 15 minutes. To run a pass immediately, use <strong>Sync now</strong> in Settings or <code>POST /api/v1/audiobookshelf/sync</code> (no request body). Only one sync can run for an account at a time; a second request returns <code>409</code>.</p>
+            <p>Sync does two things:</p>
+            <ul>
+              <li><strong>Listening progress.</strong> OnShelf reads your current per-item progress snapshot from Audiobookshelf. In-progress and finished audiobooks are matched to catalog works by ISBN, then ASIN, then a normalized title and author. Matches update your audiobook read runs and reading status. Podcasts, ebook-only items, and unstarted items are ignored. Progress updates your existing audiobook runs and never deletes them.</li>
+              <li><strong>Library inventory.</strong> Audio-bearing books in your visible Audiobookshelf libraries become audiobook copies. Each canonical server item is stored once and shared, so two members who both have a book see it as one managed copy with each owner's ownership tracked separately.</li>
+            </ul>
+            <p>A complete, successful refresh replaces only your account's inventory. If enumeration is incomplete or fails, your previous inventory is kept. When an item disappears from your account and no other linked account still observes it, it is removed.</p>
+
+            <div class="callout" role="note">
+              <p><strong>Managed copies are read-only in OnShelf.</strong> To add, change, or remove an Audiobookshelf-managed audiobook, edit it in Audiobookshelf; the next successful sync reconciles OnShelf. Edit and delete requests on these copies return <code>409</code>.</p>
+            </div>
+
+            <p>Works with an Audiobookshelf copy show an <em>Open in Audiobookshelf</em> link (a read-only <code>audiobookshelf_url</code>). The link never contains your token and does not grant access: the viewer still needs an Audiobookshelf account on that server.</p>
+
+            <h3 class="subsection-heading" id="operator-allowlist">Operator allowlist: ONSHELF_AUDIOBOOKSHELF_URLS</h3>
+            <p>The server operator controls which Audiobookshelf servers members may use. Set <code>ONSHELF_AUDIOBOOKSHELF_URLS</code> to a comma-separated list of exact base URLs, for example:</p>
+            <pre><code>ONSHELF_AUDIOBOOKSHELF_URLS=https://media.example.com/audiobookshelf,http://192.168.1.20:13378</code></pre>
+            <ul>
+              <li>Each entry must be an <code>http://</code> or <code>https://</code> base URL. A reverse-proxy path prefix is part of the URL.</li>
+              <li>Credentials in the URL, query strings, and fragments are refused, and HTTP redirects are never followed.</li>
+              <li>A member's <code>server_url</code> must match an entry exactly. Anything else is rejected with <code>400</code>.</li>
+              <li>When the variable is empty or unset, the connector is disabled: saving credentials returns <code>503</code>, and so do test and sync requests.</li>
+            </ul>
+            <p>The reference Podman Quadlet runs with host networking, so outbound Audiobookshelf requests are blocked unless they match this list. Plain <code>http://</code> is fine on a trusted LAN; prefer <code>https://</code> whenever traffic crosses an untrusted network.</p>
+
+            <h3 class="subsection-heading" id="key-file">Protecting the encryption key</h3>
+            <p>Tokens are encrypted with AES-256-GCM under a 32-byte key stored at <code>$ONSHELF_DATA_DIR/audiobookshelf.key</code> (file mode <code>0600</code>). Each token is bound to its owner's user ID, so a ciphertext cannot be moved to another account.</p>
+            <ul>
+              <li>Restrict access to <code>$ONSHELF_DATA_DIR</code>.</li>
+              <li>Back up <code>audiobookshelf.key</code> separately from <code>onshelf.db</code>. Without the key, saved tokens cannot be decrypted.</li>
+              <li>If saved credentials exist and the key file is missing or corrupt, OnShelf fails at startup instead of generating a new key. A decrypt failure on a request returns <code>502</code> and asks the member to save a new token.</li>
+            </ul>
+
+            <h2 class="section-heading" id="search-links">Household External Search Links</h2>
+            <p>An administrator can configure up to five external search links for the household, such as a local library catalog or a used-book search. They appear on Book Detail, and on the scan result sheet for books you do not own. Each opens in a new tab.</p>
+            <ul>
+              <li>Each link needs a <strong>label</strong> and a <strong>URL template</strong> that starts with <code>http://</code> or <code>https://</code>.</li>
+              <li>Templates can use <code>{query}</code>, <code>{title}</code>, <code>{author}</code>, and <code>{isbn}</code>. Values are URL-encoded. <code>{query}</code> is the title and first author when a title is known.</li>
+              <li>A link whose template only uses <code>{isbn}</code> is hidden for books that have no ISBN.</li>
+              <li>The browser opens each link directly. OnShelf does not fetch these URLs.</li>
+            </ul>
+            <p>Any signed-in member can read the list. Only admins can change it, through the <strong>Admin / Household</strong> section of Settings or <code>PUT /api/v1/household/search-links</code> with <code>{"links": [{"label": "...", "url_template": "..."}]}</code>. An empty array clears the list.</p>
+
+            <h2 class="section-heading" id="mcp">MCP Server</h2>
+            <p>OnShelf includes a built-in <a href="https://modelcontextprotocol.io" rel="noopener">Model Context Protocol</a> server for AI agents. It runs on the same listener as the REST API:</p>
+            <pre><code>POST https://&lt;your-host&gt;/api/v1/mcp</code></pre>
+            <p>The server uses Streamable HTTP with JSON responses. It is stateless: no session ID is issued and no event stream is kept open.</p>
+
+            <h3 class="subsection-heading" id="api-key">Create an API key</h3>
+            <p>Sign in, open <strong>Settings → API Keys &amp; MCP</strong>, and create a key. Keys start with <code>onshelf_</code> and are shown once, when created. Send the key on every request as <code>Authorization: Bearer onshelf_...</code>. Revoking the key in Settings cuts off access immediately.</p>
+            <p>Every tool acts as the key's owner. No tool accepts a user ID, so an agent cannot read or change another member's reflections, impressions, ratings, or read runs. Session cookies are not accepted on this endpoint.</p>
+
+            <h3 class="subsection-heading" id="client-setup">Client setup</h3>
+            <p>Settings shows this endpoint and a copyable snippet next to your API keys. The generic snippet works with any client that accepts custom headers, including Claude Code, Cursor, and Gemini CLI:</p>
+            <pre><code>{
+  "mcpServers": {
+    "onshelf": {
+      "type": "http",
+      "url": "https://onshelf.example.com/api/v1/mcp",
+      "headers": { "Authorization": "Bearer onshelf_your_key_here" }
+    }
+  }
+}</code></pre>
+
+            <h4 id="claude-code">Claude Code</h4>
+            <p>Add the server from the command line, or place the generic snippet in a project <code>.mcp.json</code>:</p>
+            <pre><code>claude mcp add --transport http onshelf https://onshelf.example.com/api/v1/mcp --header "Authorization: Bearer onshelf_your_key_here"</code></pre>
+
+            <h4 id="cursor">Cursor</h4>
+            <p>Add the generic snippet above to Cursor's MCP configuration.</p>
+
+            <h4 id="gemini-cli">Gemini CLI</h4>
+            <p>Gemini CLI uses <code>httpUrl</code> instead of <code>url</code> for Streamable HTTP. Put this in <code>~/.gemini/settings.json</code>:</p>
+            <pre><code>{
+  "mcpServers": {
+    "onshelf": {
+      "httpUrl": "https://onshelf.example.com/api/v1/mcp",
+      "headers": { "Authorization": "Bearer onshelf_your_key_here" }
+    }
+  }
+}</code></pre>
+            <p>Or run <code>gemini mcp add --transport http onshelf https://onshelf.example.com/api/v1/mcp --header "Authorization: Bearer onshelf_your_key_here"</code>.</p>
+
+            <h4 id="generic-clients">Other Streamable HTTP clients</h4>
+            <p>Point any client that supports Streamable HTTP at the endpoint URL and send the Bearer header. A reverse proxy that connects to OnShelf over loopback (<code>127.0.0.1</code>) must forward a loopback <code>Host</code> header, or OnShelf must listen on a non-loopback address; otherwise the MCP SDK's DNS-rebinding guard rejects the request.</p>
+
+            <h3 class="subsection-heading" id="smoke-test">Smoke test</h3>
+            <p>This request lists the tools. A <code>200</code> JSON-RPC response confirms the key and endpoint work:</p>
+            <pre><code>curl -sS -X POST https://onshelf.example.com/api/v1/mcp \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Authorization: Bearer onshelf_your_key_here" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'</code></pre>
+            <p>Only <code>POST</code> is served. Other methods return <code>405</code> after authentication. Request bodies are capped at 2 MiB. Browser requests with a cross-origin <code>Origin</code> or <code>Sec-Fetch-Site</code> header are rejected with <code>403</code>; native clients are not affected.</p>
+
+            <h3 class="subsection-heading" id="tools">Tools</h3>
+            <p>The server exposes twelve tools. Work IDs come from <code>check_book</code> or <code>search_library</code>; status, copy, and run tools only act on works already in the library and never import new catalog entries.</p>
+
+            <h4 id="read-tools">Read tools</h4>
+                          <table>
+                <thead>
+                  <tr><th scope="col">Tool</th><th scope="col">What it does</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>check_book</code></td><td>Bookstore verdict for an ISBN or a title/author query: owned, read, or TBR, with format-aware wording, <code>owned_formats</code>, your reading state, and minimal details of other members' copies. Text misses return upstream candidates, each with its own verdict, when metadata lookup is enabled. Takes <code>q</code> (required).</td></tr>
+                  <tr><td><code>search_library</code></td><td>Searches the works you own or track. Filters include <code>q</code>, <code>ownership</code>, <code>reading_state</code>, <code>format</code>, <code>author_id</code>, <code>series_id</code>, <code>title</code>, <code>author</code>, <code>tag</code>, <code>genre</code>, <code>length</code>, page and duration bounds, your rating bounds, and <code>sort</code>. Returns <code>works</code>, <code>total</code>, and <code>search_mode</code> (<code>lexical</code>, <code>hybrid</code>, or <code>degraded</code>). Paged with <code>limit</code> (default 200, max 500) and <code>offset</code>.</td></tr>
+                  <tr><td><code>get_work</code></td><td>Full details for one work: editions, your copies, <code>owned_formats</code>, your reading state, reflection, impression, and read runs. Takes <code>work_id</code> (required).</td></tr>
+                  <tr><td><code>get_impression_stats</code></td><td>Your impression labels across finished runs for a year (default: current year) and all time, with the mean rating of rated works. Takes optional <code>year</code>.</td></tr>
+                  <tr><td><code>get_up_next</code></td><td>Your ordered reading queue. No arguments.</td></tr>
+                </tbody>
+              </table>
+
+            <h4 id="write-tools">Write tools</h4>
+                          <table>
+                <thead>
+                  <tr><th scope="col">Tool</th><th scope="col">What it does</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>set_reading_status</code></td><td>Sets your status to <code>tbr</code>, <code>reading</code>, <code>read</code>, or <code>dnf</code>, and optionally your rating, reflection, and impression. Omitted fields keep their values. <code>log_completion: true</code> with <code>read</code> or <code>dnf</code> also logs a run dated today if you have none for the work.</td></tr>
+                  <tr><td><code>mark_copy_owned</code></td><td>Adds a copy you own. Each call adds another record. Takes <code>work_id</code> (required) and optionally <code>edition_id</code>, <code>format</code> (default <code>paperback</code>), <code>quantity</code>, <code>lent_to</code>, <code>notes</code>, and <code>acquired_at</code>. A print copy moves an unset status to TBR.</td></tr>
+                  <tr><td><code>leave_tbr</code></td><td>Takes a work off your TBR, for a print book you gave away, sold, or donated. It removes exactly the print copies you confirm and clears your status. Ebooks, Audiobookshelf-managed audiobooks, and other members' copies are kept. Returns <code>visible</code>. Use <code>set_reading_status</code> for ordinary changes.</td></tr>
+                  <tr><td><code>log_read_run</code></td><td>Logs one of your read-throughs. Takes <code>work_id</code> (required) and optionally <code>status</code> (<code>reading</code>, <code>finished</code>, or <code>dnf</code>; default <code>finished</code>), <code>edition_id</code>, <code>format</code>, <code>started_at</code>, <code>finished_at</code>, <code>pages_read</code>, and <code>duration_seconds</code>.</td></tr>
+                  <tr><td><code>add_to_up_next</code></td><td>Adds a work to your queue, or moves it to a one-based <code>position</code>.</td></tr>
+                  <tr><td><code>remove_from_up_next</code></td><td>Removes a work from your queue. Takes <code>work_id</code>.</td></tr>
+                  <tr><td><code>reorder_up_next</code></td><td>Replaces the queue order. Takes <code>work_ids</code>, which must list every queued work exactly once.</td></tr>
+                </tbody>
+              </table>
+
+            <h3 class="subsection-heading" id="read-write-access">Read and write access</h3>
+            <p>Tools that change your data are write tools: <code>set_reading_status</code>, <code>mark_copy_owned</code>, <code>leave_tbr</code>, <code>log_read_run</code>, <code>add_to_up_next</code>, <code>remove_from_up_next</code>, and <code>reorder_up_next</code>. Everything else is a read tool.</p>
+            <p>An API key has full access to your account, including every write tool. Scope limits apply only to OIDC access tokens from your identity provider. When <code>ONSHELF_SSO_RESOURCE_URI</code> is configured, an access token with <code>onshelf:read</code> can call read tools only. A write tool needs <code>onshelf:write</code>. Otherwise the request fails with <code>403</code> and <code>error="insufficient_scope"</code>. Scopes never grant admin actions.</p>
+            <p>Tool errors, such as an unknown work ID or invalid arguments, come back as MCP tool results with <code>isError: true</code>. Unknown tool names are JSON-RPC errors.</p>
           </article>
         </div>
       </div>
