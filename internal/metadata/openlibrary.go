@@ -120,6 +120,15 @@ func (r *Resolver) lookupOpenLibraryISBN(ctx context.Context, isbn, i10, i13 str
 	if len(authorKeys) > maxAuthorKeys {
 		authorKeys = authorKeys[:maxAuthorKeys]
 	}
+	r.appendOLAuthors(ctx, base, cand, authorKeys, i13)
+	if cand.CoverURL == "" && i13 != "" {
+		cand.CoverURL = fmt.Sprintf("https://covers.openlibrary.org/b/isbn/%s-L.jpg?default=false", i13)
+	}
+	return cand, nil
+}
+
+// appendOLAuthors resolves optional author names; each failed fetch is logged and skipped.
+func (r *Resolver) appendOLAuthors(ctx context.Context, base string, cand *library.CandidateBook, authorKeys []string, i13 string) {
 	for _, ak := range authorKeys {
 		var author struct {
 			Name string `json:"name"`
@@ -130,10 +139,6 @@ func (r *Resolver) lookupOpenLibraryISBN(ctx context.Context, isbn, i10, i13 str
 			cand.Authors = append(cand.Authors, author.Name)
 		}
 	}
-	if cand.CoverURL == "" && i13 != "" {
-		cand.CoverURL = fmt.Sprintf("https://covers.openlibrary.org/b/isbn/%s-L.jpg?default=false", i13)
-	}
-	return cand, nil
 }
 
 func candidateFromOLEdition(ed *olEdition, i10, i13 string) *library.CandidateBook {
