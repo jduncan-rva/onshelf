@@ -156,6 +156,47 @@ body {
 			},
 		},
 		{
+			name: "allows trusted static.onshelf.cc media and flags other external media",
+			files: map[string]string{
+				"index.html": `<!doctype html>
+<html><body>
+  <img src="https://static.onshelf.cc/screenshots/catalog-light.png" alt="">
+  <picture>
+    <source srcset="https://static.onshelf.cc/screenshots/catalog-dark.png 2x, https://static.onshelf.cc/screenshots/catalog-light.png 1x" media="(prefers-color-scheme: dark)">
+  </picture>
+  <img src="https://cdn.example.com/x.png" alt="">
+  <img src="http://static.onshelf.cc/screenshots/a.png" alt="">
+  <img src="https://static.onshelf.cc.evil.com/a.png" alt="">
+  <img srcset="https://static.onshelf.cc/a.png 1x, https://cdn.example.com/y.png 2x" alt="">
+  <video src="https://cdn.example.com/v.mp4" poster="https://static.onshelf.cc/p.png"></video>
+  <a href="https://github.com/jduncan-rva/onshelf">GitHub</a>
+</body></html>`,
+			},
+			wantCount: 5,
+			wantParts: []string{
+				"external media request in <img>: https://cdn.example.com/x.png",
+				"external media request in <img>: http://static.onshelf.cc/screenshots/a.png",
+				"external media request in <img>: https://static.onshelf.cc.evil.com/a.png",
+				"external media request in <img>: https://cdn.example.com/y.png",
+				"external media request in <video>: https://cdn.example.com/v.mp4",
+			},
+		},
+		{
+			name: "flags external video src and audio source media",
+			files: map[string]string{
+				"index.html": `<!doctype html>
+<html><body>
+  <video src="https://cdn.example.com/v.mp4"></video>
+  <audio><source src="https://cdn.example.com/a.mp3"></audio>
+</body></html>`,
+			},
+			wantCount: 2,
+			wantParts: []string{
+				"external media request in <video>: https://cdn.example.com/v.mp4",
+				"external media request in <source>: https://cdn.example.com/a.mp3",
+			},
+		},
+		{
 			name: "flags forbidden terms in HTML, JS, and CSS but skips binary files",
 			files: map[string]string{
 				"index.html":       `<p>Ask SADIE</p>`,
