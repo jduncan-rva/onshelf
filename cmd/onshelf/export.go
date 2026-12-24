@@ -93,14 +93,14 @@ func openExportTemp(path string, mode os.FileMode) (*os.File, error) {
 
 // publishExport writes through a uniquely named sibling temp file and renames it over path only after a
 // complete write, so a failed export never truncates or replaces an existing file. A new file is created
-// with 0666 so the process umask applies; an existing file is created with (and restored to) its existing
+// with 0600; an existing file is created with (and restored to) its existing
 // permission bits so the temp file never exposes broader permissions while being written.
 func publishExport(path string, write func(io.Writer) error) (err error) {
 	info, statErr := os.Stat(path)
 	if statErr != nil && !os.IsNotExist(statErr) {
 		return statErr
 	}
-	createMode := os.FileMode(0o666)
+	createMode := os.FileMode(0o600)
 	if info != nil {
 		createMode = info.Mode().Perm()
 	}

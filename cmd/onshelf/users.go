@@ -64,6 +64,20 @@ func setUserPassword(ctx context.Context, store *auth.Store, email string, stdin
 	return nil
 }
 
+// createUser creates an account. Without --password the password comes from the
+// hidden prompt (TTY) or the first stdin line; --password still works but warns.
+func createUser(ctx context.Context, store *auth.Store, email, name, password string, passwordFlagSet bool, role string, stdin io.Reader, stderr io.Writer) (*auth.User, error) {
+	if passwordFlagSet {
+		fmt.Fprintln(stderr, "warning: --password is deprecated because it exposes the password in the process list and shell history; omit it to be prompted or pipe the password via stdin")
+	} else {
+		var err error
+		if password, err = readNewPassword(stdin, stderr); err != nil {
+			return nil, err
+		}
+	}
+	return store.CreateUser(ctx, email, name, password, role)
+}
+
 func readNewPassword(stdin io.Reader, stderr io.Writer) (string, error) {
 	if file, ok := stdin.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
 		fd := int(file.Fd())

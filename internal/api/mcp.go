@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 
@@ -50,7 +51,7 @@ func (s *Server) requireMCPKey(next http.Handler) http.Handler {
 			return
 		}
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
+			writeInternalErr(w, err)
 			return
 		}
 		if grant != nil && !mcpGrantAllows(w, r, grant) {
@@ -65,7 +66,8 @@ func (s *Server) requireMCPKey(next http.Handler) http.Handler {
 func mcpGrantAllows(w http.ResponseWriter, r *http.Request, grant *auth.AccessTokenGrant) bool {
 	scope, err := mcpRequiredScope(r)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		log.Printf("mcp: read request body: %v", err)
+		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return false
 	}
 	if !grant.Allows(scope) {

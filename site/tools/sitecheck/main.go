@@ -1,9 +1,10 @@
 // Command sitecheck validates a static site directory for broken internal links
-// and asset references, external font/stylesheet/script requests, and forbidden
-// pure black/white CSS colors.
+// and asset references, external font/stylesheet/script requests, forbidden
+// pure black/white CSS colors, and forbidden private terms in any text file.
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -53,6 +54,10 @@ var (
 	reScriptBlock  = regexp.MustCompile(`(?is)(<script\b[^>]*>).*?(</script\s*>)`)
 )
 
+// forbiddenTerms must never appear (case-insensitive) in any text file of the
+// public site: they would leak private names, hosts, or paths.
+var forbiddenTerms = []string{"sadie", "duncanfamily", "/home/", "wedgwood"}
+
 func main() {
 	if len(os.Args) != 2 {
 		fmt.Fprintf(os.Stderr, "usage: sitecheck <dir>\n")
@@ -101,6 +106,11 @@ func checkSite(root string) (summary, error) {
 		docs[p] = doc
 	}
 
+	forbidden, err := checkForbiddenTerms(absRoot)
+	if err != nil {
+		return summary{}, err
+	}
+	res.findings = append(res.findings, forbidden...)
 	for _, p := range htmlPaths {
 		res.findings = append(res.findings, checkHTMLDoc(absRoot, docs[p], docs)...)
 	}
@@ -113,6 +123,31 @@ func checkSite(root string) (summary, error) {
 		res.findings = append(res.findings, checkCSS(absRoot, p, rel, string(data), false, docs)...)
 	}
 	return res, nil
+}
+
+// checkForbiddenTerms scans every non-binary file under absRoot for forbiddenTerms.
+func checkForbiddenTerms(absRoot string) ([]finding, error) {
+	var out []finding
+	err := filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if bytes.IndexByte(data, 0) >= 0 {
+			return nil
+		}
+		lower := strings.ToLower(string(data))
+		for _, term := range forbiddenTerms {
+			if strings.Contains(lower, term) {
+				out = append(out, finding{relDisplay(absRoot, path), fmt.Sprintf("forbidden term %q", term)})
+			}
+		}
+		return nil
+	})
+	return out, err
 }
 
 func collectFiles(absRoot string) (htmlPaths, cssPaths []string, err error) {

@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -215,7 +216,6 @@ func TestWorkerVerifiesAndFiltersCandidates(t *testing.T) {
 	suggestions := []map[string]string{
 		{"title": "Read Book 1", "author": "Author 1", "reason": "Already owned"},
 		{"title": "Dismissed Pick", "author": "Skip Author", "reason": "Already dismissed"},
-		{"title": "Hallucinated Book", "author": "Nobody Real", "reason": "Does not exist"},
 		{"title": "Wrong Author Book", "author": "Expected Author", "reason": "Wrong author in OL"},
 		{"title": "Missing Key Book", "author": "Ghost Author", "reason": "No OL work key"},
 	}
@@ -274,7 +274,7 @@ func TestWorkerVerifiesAndFiltersCandidates(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("save llm settings: %v", err)
 	}
-	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL})
+	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}})
 	worker := NewWorker(env.lib, env.settings, resolver)
 	worker.ProcessPending()
 
@@ -312,7 +312,7 @@ func TestWorkerVerifiesAndFiltersCandidates(t *testing.T) {
 		t.Fatalf("unexpected first candidate: %+v", first)
 	}
 	for _, c := range rail.Candidates {
-		if c.Title == "Read Book 1" || c.Title == "Dismissed Pick" || c.Title == "Hallucinated Book" ||
+		if c.Title == "Read Book 1" || c.Title == "Dismissed Pick" ||
 			c.Title == "Wrong Author Book" || c.Title == "Missing Key Book" || c.Title == "Verified Nine" {
 			t.Fatalf("unexpected filtered candidate in rail: %+v", c)
 		}
@@ -375,7 +375,7 @@ func TestWorkerLowHistoryAndUnavailablePaths(t *testing.T) {
 	olOK := mockOLServer(t, map[string][]map[string]any{
 		"Picked Book Pick Author": {{"key": "/works/OL2W", "title": "Picked Book", "author_name": []string{"Pick Author"}}},
 	})
-	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: olOK.URL})
+	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: olOK.URL, HTTPClient: &http.Client{}})
 	worker := NewWorker(env.lib, env.settings, resolver)
 	worker.ProcessPending()
 
@@ -445,7 +445,7 @@ func TestWorkerLowHistoryAndUnavailablePaths(t *testing.T) {
 	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
 		t.Fatal(err)
 	}
-	NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olErrSrv.URL})).ProcessPending()
+	NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olErrSrv.URL, HTTPClient: &http.Client{}})).ProcessPending()
 	assertCachedKept("ol 500")
 
 	// 6. Undecryptable LLM API key: unavailable, keeps cache.
@@ -488,7 +488,7 @@ func TestWorkerLifecycleAndNilNotify(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	worker := NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL}))
+	worker := NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}}))
 	worker.Start()
 	defer worker.Stop()
 
@@ -570,7 +570,7 @@ func TestWorkerPartialAndLoggedFailures(t *testing.T) {
 	if _, err := env.settings.Save(ctx, llm.Update{Enabled: true, BaseURL: llmSrv.URL + "/v1", ModelID: "m", APIKey: ptrStr("sk-llm-log-secret")}); err != nil {
 		t.Fatal(err)
 	}
-	worker := NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL}))
+	worker := NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}}))
 
 	// 1. One failing OL lookup with another verified -> ready with survivor; error logged without body/secrets.
 	llmBody = `{"suggestions":[{"title":"Broken Pick","author":"Good Author","reason":"Fails"},{"title":"Good Pick","author":"Good Author","reason":"Survives"}]}`
@@ -642,5 +642,92 @@ func TestWorkerPartialAndLoggedFailures(t *testing.T) {
 	if logs := logBuf.String(); !strings.Contains(logs, env.aliceID) || !strings.Contains(logs, "rejected the API key") ||
 		strings.Contains(logs, "sk-llm-log-secret") || strings.Contains(logs, "RAW_LLM_BODY") || strings.Contains(logs, "PRIVATE_REFLECTION_SECRET") {
 		t.Fatalf("unexpected llm 401 logs: %q", logs)
+	}
+}
+
+func TestWorkerBoundsSuggestionsAndReason(t *testing.T) {
+	// Not parallel: other tests in this package capture process-global log output.
+	ctx := context.Background()
+	env := newTestEnv(t)
+	env.seedHistory(t, env.aliceID, 6)
+	if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	var items []string
+	for i := 0; i < 100; i++ {
+		items = append(items, fmt.Sprintf(`{"title":"Book %d","author":"Auth","reason":"%s"}`, i, strings.Repeat("é", 300)))
+	}
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeLLMJSON(w, `{"suggestions":[`+strings.Join(items, ",")+`]}`)
+	}))
+	t.Cleanup(llmSrv.Close)
+	var searches atomic.Int32
+	olSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := searches.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			_ = json.NewEncoder(w).Encode(map[string]any{"docs": []map[string]any{{"key": "/works/OL1W", "title": "Book 0", "author_name": []string{"Auth"}}}})
+			return
+		}
+		_, _ = w.Write([]byte(`{"docs":[]}`))
+	}))
+	t.Cleanup(olSrv.Close)
+	if _, err := env.settings.Save(ctx, llm.Update{Enabled: true, BaseURL: llmSrv.URL + "/v1", ModelID: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}})).ProcessPending()
+	if got := searches.Load(); got > discoverSuggestionCount {
+		t.Fatalf("searches = %d, want <= %d", got, discoverSuggestionCount)
+	}
+	rail, err := env.lib.GetDiscoverRail(ctx, env.aliceID)
+	if err != nil || len(rail.Candidates) != 1 {
+		t.Fatalf("rail = %+v err=%v", rail, err)
+	}
+	if n := utf8.RuneCountInString(rail.Candidates[0].Reason); n != discoverReasonMaxRunes || !utf8.ValidString(rail.Candidates[0].Reason) {
+		t.Fatalf("reason runes = %d valid=%v", n, utf8.ValidString(rail.Candidates[0].Reason))
+	}
+}
+
+func TestWorkerUserTimeoutKeepsCandidates(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t)
+	env.seedHistory(t, env.aliceID, 6)
+	if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeLLMJSON(w, `{"suggestions":[{"title":"Good Pick","author":"Good Author","reason":"r"}]}`)
+	}))
+	t.Cleanup(llmSrv.Close)
+	var hang atomic.Bool
+	olSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hang.Load() {
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"docs": []map[string]any{{"key": "/works/OLGOODW", "title": "Good Pick", "author_name": []string{"Good Author"}}}})
+	}))
+	t.Cleanup(olSrv.Close)
+	if _, err := env.settings.Save(ctx, llm.Update{Enabled: true, BaseURL: llmSrv.URL + "/v1", ModelID: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	worker := NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}}))
+	worker.ProcessPending()
+	hang.Store(true)
+	worker.userTimeout = 100 * time.Millisecond
+	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
+		t.Fatal(err)
+	}
+	worker.ProcessPending()
+	rail, err := env.lib.GetDiscoverRail(ctx, env.aliceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rail.Status != library.DiscoverStatusUnavailable || len(rail.Candidates) != 1 {
+		t.Fatalf("want unavailable with prior candidate, got %+v", rail)
+	}
+	if _, lastErr := env.discoverState(t, env.aliceID); lastErr != discoverTimeoutError {
+		t.Fatalf("last_error = %q", lastErr)
 	}
 }

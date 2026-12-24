@@ -162,7 +162,7 @@ func writeCheckingTempMode(t *testing.T, payload string, wantTempMode os.FileMod
 	}
 }
 
-func TestPublishExportNewFileRespectsUmask(t *testing.T) {
+func TestPublishExportNewFileIsPrivate(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range []struct {
 		name string
@@ -170,7 +170,7 @@ func TestPublishExportNewFileRespectsUmask(t *testing.T) {
 		want os.FileMode
 	}{
 		{"private.json", 0o077, 0o600},
-		{"shared.json", 0o022, 0o644},
+		{"shared.json", 0o022, 0o600},
 	} {
 		setUmask(t, tc.mask)
 		output := filepath.Join(dir, tc.name)

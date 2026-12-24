@@ -29,7 +29,7 @@ func (s *Server) handleOfflineSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	works, err := s.cfg.Library.OfflineWorks(r.Context(), user.ID)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 		return
 	}
 	syncedAt := time.Now().UnixMilli()

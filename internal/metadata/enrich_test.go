@@ -105,16 +105,16 @@ func TestOpenLibraryEditionFailureIsFatal(t *testing.T) {
 func TestOpenLibraryPartialFailuresAndISBNCoverFallback(t *testing.T) {
 	t.Parallel()
 	res, _ := olServer(t, map[string]string{
-		"/isbn/9780441172719.json": `{"title":"","works":[{"key":"/works/W1"}],"authors":[{"key":"/authors/A1"},{"key":"/authors/A2"},{"key":"/authors/A3"}]}`,
+		"/isbn/9780441172719.json": `{"title":"","works":[{"key":"/works/OL1W"}],"authors":[{"key":"/authors/OL1A"},{"key":"/authors/OL2A"},{"key":"/authors/OL3A"}]}`,
 		// work missing -> non-fatal; A2 missing -> skipped; order preserved.
-		"/authors/A1.json": `{"name":"First"}`,
-		"/authors/A3.json": `{"name":"Third"}`,
+		"/authors/OL1A.json": `{"name":"First"}`,
+		"/authors/OL3A.json": `{"name":"Third"}`,
 	})
 	cand, err := res.lookupOpenLibraryISBN(context.Background(), "9780441172719", "0441172717", "9780441172719")
 	if err != nil || cand == nil {
 		t.Fatalf("cand=%+v err=%v", cand, err)
 	}
-	if cand.OpenLibraryWorkKey != "/works/W1" || cand.Title != "" || cand.Description != "" {
+	if cand.OpenLibraryWorkKey != "/works/OL1W" || cand.Title != "" || cand.Description != "" {
 		t.Fatalf("work failure should leave work fields empty: %+v", cand)
 	}
 	if !slices.Equal(cand.Authors, []string{"First", "Third"}) {
@@ -127,14 +127,14 @@ func TestOpenLibraryPartialFailuresAndISBNCoverFallback(t *testing.T) {
 
 func TestOpenLibraryPrecedence(t *testing.T) {
 	t.Parallel()
-	workBody := `{"title":"Work Title","description":"desc","covers":[22],"subjects":["science fiction"],"authors":[{"author":{"key":"/authors/WA"}}]}`
+	workBody := `{"title":"Work Title","description":"desc","covers":[22],"subjects":["science fiction"],"authors":[{"author":{"key":"/authors/OL6A"}}]}`
 	t.Run("edition wins", func(t *testing.T) {
 		t.Parallel()
 		res, hits := olServer(t, map[string]string{
-			"/isbn/9780441172719.json": `{"title":"Edition Title","covers":[11],"works":[{"key":"/works/W1"}],"authors":[{"key":"/authors/EA"}]}`,
-			"/works/W1.json":           workBody,
-			"/authors/EA.json":         `{"name":"Edition Author"}`,
-			"/authors/WA.json":         `{"name":"Work Author"}`,
+			"/isbn/9780441172719.json": `{"title":"Edition Title","covers":[11],"works":[{"key":"/works/OL1W"}],"authors":[{"key":"/authors/OL5A"}]}`,
+			"/works/OL1W.json":         workBody,
+			"/authors/OL5A.json":       `{"name":"Edition Author"}`,
+			"/authors/OL6A.json":       `{"name":"Work Author"}`,
 		})
 		cand, err := res.lookupOpenLibraryISBN(context.Background(), "9780441172719", "", "9780441172719")
 		if err != nil || cand == nil {
@@ -146,16 +146,16 @@ func TestOpenLibraryPrecedence(t *testing.T) {
 		if cand.Description != "desc" || !slices.Equal(cand.Genres, []string{"Science Fiction"}) {
 			t.Fatalf("work fields not merged: %+v", cand)
 		}
-		if slices.Contains(*hits, "/authors/WA.json") {
+		if slices.Contains(*hits, "/authors/OL6A.json") {
 			t.Fatal("work author should not be fetched when edition has authors")
 		}
 	})
 	t.Run("work fills gaps", func(t *testing.T) {
 		t.Parallel()
 		res, _ := olServer(t, map[string]string{
-			"/isbn/9780441172719.json": `{"works":[{"key":"/works/W1"}]}`,
-			"/works/W1.json":           workBody,
-			"/authors/WA.json":         `{"name":"Work Author"}`,
+			"/isbn/9780441172719.json": `{"works":[{"key":"/works/OL1W"}]}`,
+			"/works/OL1W.json":         workBody,
+			"/authors/OL6A.json":       `{"name":"Work Author"}`,
 		})
 		cand, err := res.lookupOpenLibraryISBN(context.Background(), "9780441172719", "", "9780441172719")
 		if err != nil || cand == nil {

@@ -1,0 +1,227 @@
+package importer
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/jduncan-rva/onshelf/internal/library"
+)
+
+type nonSeekReader struct{ r io.Reader }
+
+func (n nonSeekReader) Read(p []byte) (int, error) { return n.r.Read(p) }
+
+func TestCSVImportRowLimit(t *testing.T) {
+	t.Parallel()
+	_, store, userID := importFixture(t)
+	var b strings.Builder
+	b.WriteString("Title,Authors\n")
+	// Empty titles skip DB writes so testing the full MaxCSVRows+1 cap stays fast.
+	for range MaxCSVRows + 1 {
+		b.WriteString(",Writer\n")
+	}
+	sum, err := ImportStoryGraphCSV(context.Background(), store, userID, strings.NewReader(b.String()))
+	if !errors.Is(err, ErrTooManyRows) {
+		t.Fatalf("err = %v, want ErrTooManyRows", err)
+	}
+	if sum == nil || sum.Skipped != MaxCSVRows {
+		t.Fatalf("summary = %+v, want Skipped=%d", sum, MaxCSVRows)
+	}
+}
+
+func TestStoryGraphDatesReadCap(t *testing.T) {
+	t.Parallel()
+	_, store, userID := importFixture(t)
+	ctx := context.Background()
+	dates := func(n int) string {
+		parts := make([]string, n)
+		for i := range n {
+			parts[i] = fmt.Sprintf("2024/%02d/%02d", (i/28)%12+1, i%28+1)
+		}
+		return strings.Join(parts, ",")
+	}
+	csvData := "Title,Authors,Read Status,Dates Read\n" +
+		fmt.Sprintf("AtLimit,Writer,read,\"%s\"\n", dates(MaxRunsPerRow)) +
+		fmt.Sprintf("OverLimit,Writer,read,\"%s\"\n", dates(MaxRunsPerRow+1))
+	sum, err := ImportStoryGraphCSV(ctx, store, userID, strings.NewReader(csvData))
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if sum.WorksCreated != 2 || sum.ReadRunsAdded != MaxRunsPerRow || len(sum.Errors) != 1 ||
+		!strings.Contains(sum.Errors[0], "OverLimit") || !strings.Contains(sum.Errors[0], "read run") {
+		t.Fatalf("summary = %+v", sum)
+	}
+	if got := findWork(t, store, userID, "AtLimit"); len(got.ReadRuns) != MaxRunsPerRow {
+		t.Fatalf("AtLimit runs = %d, want %d", len(got.ReadRuns), MaxRunsPerRow)
+	}
+	if got := findWork(t, store, userID, "OverLimit"); len(got.ReadRuns) != 0 {
+		t.Fatalf("OverLimit runs = %d, want 0", len(got.ReadRuns))
+	}
+}
+
+func TestImportSummaryErrorsCapped(t *testing.T) {
+	t.Parallel()
+	_, store, userID := importFixture(t)
+	const extra = 25
+	var b strings.Builder
+	b.WriteString("Title,Authors,Read Status,Read Count\n")
+	for i := range MaxSummaryErrors + extra {
+		fmt.Fprintf(&b, "Book %d,Writer,read,101\n", i)
+	}
+	sum, err := ImportStoryGraphCSV(context.Background(), store, userID, strings.NewReader(b.String()))
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if len(sum.Errors) != MaxSummaryErrors || sum.ErrorsOmitted != extra {
+		t.Fatalf("errors=%d omitted=%d, want %d and %d", len(sum.Errors), sum.ErrorsOmitted, MaxSummaryErrors, extra)
+	}
+	raw, err := json.Marshal(sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), fmt.Sprintf(`"errors_omitted":%d`, extra)) {
+		t.Fatalf("json missing errors_omitted: %s", raw)
+	}
+	cleanRaw, err := json.Marshal(&Summary{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(cleanRaw), "errors_omitted") {
+		t.Fatalf("zero errors_omitted should be omitted: %s", cleanRaw)
+	}
+}
+
+func TestISBNListTokenLimitAndInvalidCap(t *testing.T) {
+	t.Parallel()
+	conn, store, userID := importFixture(t)
+	ctx := context.Background()
+
+	// Exceeding MaxISBNTokens fails before writing any works.
+	over := strings.Repeat("9780441172719\n", MaxISBNTokens+1)
+	if _, err := ImportISBNs(ctx, store, userID, "paperback", strings.NewReader(over)); !errors.Is(err, ErrTooManyISBNs) {
+		t.Fatalf("over token limit err = %v, want ErrTooManyISBNs", err)
+	}
+	if c := counts(t, conn); c != [4]int{} {
+		t.Fatalf("over token limit wrote rows: %v", c)
+	}
+
+	// Distinct invalid tokens are capped; duplicates are not counted as omitted.
+	const extra = 15
+	var b strings.Builder
+	for i := range MaxSummaryInvalid + extra {
+		fmt.Fprintf(&b, "bad-%d\n", i)
+	}
+	b.WriteString("bad-0\nbad-1\n")
+	b.WriteString(strings.Repeat("x", maxISBNTokenBytes+50))
+	b.WriteByte('\n')
+	sum, err := ImportISBNs(ctx, store, userID, "paperback", strings.NewReader(b.String()))
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if len(sum.Invalid) != MaxSummaryInvalid || sum.InvalidOmitted != extra+1 {
+		t.Fatalf("invalid=%d omitted=%d, want %d and %d", len(sum.Invalid), sum.InvalidOmitted, MaxSummaryInvalid, extra+1)
+	}
+	raw, err := json.Marshal(sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), fmt.Sprintf(`"invalid_omitted":%d`, extra+1)) {
+		t.Fatalf("json missing invalid_omitted: %s", raw)
+	}
+	emptyRaw, err := json.Marshal(&ISBNSummary{Invalid: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(emptyRaw), "omitted") {
+		t.Fatalf("zero omitted fields should be omitted: %s", emptyRaw)
+	}
+}
+
+func TestISBNImportErrorsCapped(t *testing.T) {
+	t.Parallel()
+	conn, store, userID := importFixture(t)
+	if _, err := conn.Exec(`CREATE TRIGGER fail_all_isbn_copies BEFORE INSERT ON copies WHEN NEW.source = 'isbn_import'
+		BEGIN SELECT RAISE(ABORT, 'copy blocked'); END`); err != nil {
+		t.Fatal(err)
+	}
+	const extra = 10
+	var b strings.Builder
+	for i := range MaxSummaryErrors + extra {
+		b.WriteString(validISBN13(i))
+		b.WriteByte('\n')
+	}
+	sum, err := ImportISBNs(context.Background(), store, userID, "paperback", strings.NewReader(b.String()))
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if len(sum.Errors) != MaxSummaryErrors || sum.ErrorsOmitted != extra {
+		t.Fatalf("errors=%d omitted=%d, want %d and %d", len(sum.Errors), sum.ErrorsOmitted, MaxSummaryErrors, extra)
+	}
+}
+
+func TestImportNaNAndInfRatings(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{"NaN", "nan", "Inf", "+Inf", "-Inf", "infinity", "-Infinity", "0", "-3"} {
+		if got := parseQuarterStar(raw); got != nil {
+			t.Errorf("parseQuarterStar(%q) = %v, want nil", raw, *got)
+		}
+	}
+	if got := parseQuarterStar("4.3"); got == nil || *got != 4.25 {
+		t.Fatalf("parseQuarterStar(4.3) = %v, want 4.25", got)
+	}
+
+	_, store, userID := importFixture(t)
+	ctx := context.Background()
+	sgCSV := "Title,Authors,Read Status,Star Rating\n" +
+		"SG NaN,Writer,read,NaN\n" +
+		"SG PlusInf,Writer,read,+Inf\n" +
+		"SG MinusInf,Writer,read,-Inf\n" +
+		"SG Inf,Writer,read,Inf\n" +
+		"SG Valid,Writer,read,3.75\n"
+	if sum, err := ImportStoryGraphCSV(ctx, store, userID, strings.NewReader(sgCSV)); err != nil || len(sum.Errors) != 0 {
+		t.Fatalf("storygraph import = %+v err=%v", sum, err)
+	}
+	grCSV := goodreadsCSV(t,
+		map[string]string{"Title": "GR NaN", "Author": "Writer", "Exclusive Shelf": "read", "My Rating": "NaN"},
+		map[string]string{"Title": "GR PlusInf", "Author": "Writer", "Exclusive Shelf": "read", "My Rating": "+Inf"},
+		map[string]string{"Title": "GR MinusInf", "Author": "Writer", "Exclusive Shelf": "read", "My Rating": "-Inf"},
+		map[string]string{"Title": "GR Inf", "Author": "Writer", "Exclusive Shelf": "read", "My Rating": "Inf"},
+		map[string]string{"Title": "GR Valid", "Author": "Writer", "Exclusive Shelf": "read", "My Rating": "4"},
+	)
+	if sum, err := ImportGoodreadsCSV(ctx, store, userID, strings.NewReader(grCSV)); err != nil || len(sum.Errors) != 0 {
+		t.Fatalf("goodreads import = %+v err=%v", sum, err)
+	}
+	for _, title := range []string{"SG NaN", "SG PlusInf", "SG MinusInf", "SG Inf", "GR NaN", "GR PlusInf", "GR MinusInf", "GR Inf"} {
+		if got := findWork(t, store, userID, title).UserBook.Rating; got != nil {
+			t.Errorf("%s rating = %v, want nil", title, *got)
+		}
+	}
+	for title, want := range map[string]float64{"SG Valid": 3.75, "GR Valid": 4} {
+		if got := findWork(t, store, userID, title).UserBook.Rating; got == nil || *got != want {
+			t.Errorf("%s rating = %v, want %v", title, got, want)
+		}
+	}
+}
+
+func TestSpoolBoundedReaderNonSeekable(t *testing.T) {
+	t.Parallel()
+	_, store, userID := importFixture(t)
+	ctx := context.Background()
+	prefix := "Title,Authors\nSpilledBook,Writer\n"
+	data := prefix + strings.Repeat("\n", maxInMemoryImportBytes+64)
+	sum, err := ImportStoryGraphCSV(ctx, store, userID, nonSeekReader{strings.NewReader(data)})
+	if err != nil || sum.WorksCreated != 1 {
+		t.Fatalf("spilled import = %+v err=%v", sum, err)
+	}
+	if _, err := ImportStoryGraphCSV(ctx, store, userID, nonSeekReader{strings.NewReader(strings.Repeat("\n", MaxCSVBytes+1))}); !errors.Is(err, ErrCSVTooLarge) {
+		t.Fatalf("oversized non-seekable err = %v, want ErrCSVTooLarge", err)
+	}
+	if _, total, err := store.ListWorks(ctx, userID, library.ListFilter{}); err != nil || total != 1 {
+		t.Fatalf("total works = %d err=%v, want 1", total, err)
+	}
+}

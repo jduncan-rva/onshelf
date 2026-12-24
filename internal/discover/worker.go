@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jduncan-rva/onshelf/internal/library"
 	"github.com/jduncan-rva/onshelf/internal/llm"
@@ -21,6 +22,9 @@ const (
 	discoverInterval        = time.Hour
 	discoverDBTimeout       = 5 * time.Second
 	discoverSuggestionCount = 12
+	discoverUserTimeout     = 3 * time.Minute
+	discoverReasonMaxRunes  = 200
+	discoverTimeoutError    = "Discover refresh timed out"
 	discoverDisabledError   = "LLM provider is disabled"
 	resolverDisabledError   = "Open Library metadata lookup is disabled"
 	resolverSearchError     = "Open Library verification failed"
@@ -51,6 +55,8 @@ type Worker struct {
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
 	interval time.Duration
+	// userTimeout bounds one user's LLM call plus Open Library verification.
+	userTimeout time.Duration
 }
 
 // NewWorker constructs a Discover background worker.
@@ -64,6 +70,8 @@ func NewWorker(lib *library.Store, settings *llm.Store, resolver *metadata.Resol
 		ctx:      ctx,
 		cancel:   cancel,
 		interval: discoverInterval,
+
+		userTimeout: discoverUserTimeout,
 	}
 }
 
@@ -152,8 +160,14 @@ func (w *Worker) processUser(userID string, client *llm.Client, llmFailure strin
 		w.recordStatus(userID, library.DiscoverStatusUnavailable, resolverDisabledError, profile.HistoryCount)
 		return
 	}
-	suggestions, msg := suggest(w.ctx, client, profile)
+	ctx, cancel := context.WithTimeout(w.ctx, w.userTimeout)
+	defer cancel()
+	suggestions, msg := suggest(ctx, client, profile)
 	if w.ctx.Err() != nil {
+		return
+	}
+	if ctx.Err() != nil {
+		w.recordTimeout(userID, profile.HistoryCount)
 		return
 	}
 	if msg != "" {
@@ -161,8 +175,12 @@ func (w *Worker) processUser(userID string, client *llm.Client, llmFailure strin
 		w.recordStatus(userID, library.DiscoverStatusUnavailable, msg, profile.HistoryCount)
 		return
 	}
-	verified, err := w.verifySuggestions(userID, suggestions)
+	verified, err := w.verifySuggestions(ctx, userID, suggestions)
 	if w.ctx.Err() != nil {
+		return
+	}
+	if ctx.Err() != nil {
+		w.recordTimeout(userID, profile.HistoryCount)
 		return
 	}
 	if len(verified) == 0 && err != nil {
@@ -188,7 +206,12 @@ func (w *Worker) client() (*llm.Client, string, error) {
 	return llm.NewClient(cfg), "", nil
 }
 
-func (w *Worker) verifySuggestions(userID string, suggestions []suggestion) ([]library.DiscoverCandidate, error) {
+func (w *Worker) recordTimeout(userID string, historyCount int) {
+	log.Printf("discover worker: user %s timed out after %s", userID, w.userTimeout)
+	w.recordStatus(userID, library.DiscoverStatusUnavailable, discoverTimeoutError, historyCount)
+}
+
+func (w *Worker) verifySuggestions(ctx context.Context, userID string, suggestions []suggestion) ([]library.DiscoverCandidate, error) {
 	seen := make(map[string]bool, len(suggestions))
 	out := make([]library.DiscoverCandidate, 0, len(suggestions))
 	var firstErr error
@@ -203,9 +226,9 @@ func (w *Worker) verifySuggestions(userID string, suggestions []suggestion) ([]l
 			continue
 		}
 		seen[key] = true
-		cand, ok, err := w.verifyOne(userID, title, author, s.Reason)
-		if w.ctx.Err() != nil {
-			return nil, w.ctx.Err()
+		cand, ok, err := w.verifyOne(ctx, userID, title, author, s.Reason)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
 		if err != nil {
 			firstErr = errors.Join(firstErr, err)
@@ -218,10 +241,10 @@ func (w *Worker) verifySuggestions(userID string, suggestions []suggestion) ([]l
 	return out, firstErr
 }
 
-func (w *Worker) verifyOne(userID, title, author, reason string) (library.DiscoverCandidate, bool, error) {
-	results, err := w.resolver.Search(w.ctx, title+" "+author)
+func (w *Worker) verifyOne(ctx context.Context, userID, title, author, reason string) (library.DiscoverCandidate, bool, error) {
+	results, err := w.resolver.Search(ctx, title+" "+author)
 	if err != nil {
-		if w.ctx.Err() == nil {
+		if ctx.Err() == nil {
 			log.Printf("discover worker: verify suggestion %s: %v", userID, err)
 		}
 		return library.DiscoverCandidate{}, false, err
@@ -238,7 +261,7 @@ func (w *Worker) verifyOne(userID, title, author, reason string) (library.Discov
 		ISBN13:             cb.ISBN13,
 		CoverURL:           cb.CoverURL,
 		FirstPublishedYear: cb.FirstPublishedYear,
-		Reason:             strings.Join(strings.Fields(reason), " "),
+		Reason:             truncateRunes(strings.Join(strings.Fields(reason), " "), discoverReasonMaxRunes),
 	}, true, nil
 }
 
@@ -262,6 +285,13 @@ func (w *Worker) replaceCandidates(userID string, candidates []library.DiscoverC
 	if _, err := w.lib.ReplaceDiscoverCandidates(ctx, userID, candidates, historyCount); err != nil && w.ctx.Err() == nil {
 		log.Printf("discover worker: replace candidates %s: %v", userID, err)
 	}
+}
+
+func truncateRunes(s string, max int) string {
+	if utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	return strings.TrimSpace(string([]rune(s)[:max]))
 }
 
 func matchOpenLibrary(wantTitle, wantAuthor string, results []library.CandidateBook) (library.CandidateBook, bool) {
@@ -380,6 +410,9 @@ func suggest(ctx context.Context, client *llm.Client, profile *library.DiscoverP
 	}
 	if len(out.Suggestions) == 0 {
 		return nil, "model returned no recommendations"
+	}
+	if len(out.Suggestions) > discoverSuggestionCount {
+		out.Suggestions = out.Suggestions[:discoverSuggestionCount]
 	}
 	return out.Suggestions, ""
 }

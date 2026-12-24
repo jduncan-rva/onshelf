@@ -183,3 +183,33 @@ func TestSetPasswordCLIValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateUserPasswordSources(t *testing.T) {
+	t.Parallel()
+	conn, err := db.Open(filepath.Join(t.TempDir(), "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	store := auth.NewStore(conn)
+	ctx := context.Background()
+
+	var stderr bytes.Buffer
+	if _, err := createUser(ctx, store, "a@example.com", "A", "", false, "member", strings.NewReader("stdin-pass-1\n"), &stderr); err != nil {
+		t.Fatalf("stdin create: %v", err)
+	}
+	if strings.Contains(stderr.String(), "deprecated") {
+		t.Fatalf("unexpected warning: %q", stderr.String())
+	}
+	if _, err := store.AuthenticatePassword(ctx, "a@example.com", "stdin-pass-1"); err != nil {
+		t.Fatalf("login with stdin password: %v", err)
+	}
+
+	stderr.Reset()
+	if _, err := createUser(ctx, store, "b@example.com", "B", "flag-pass-1", true, "member", strings.NewReader(""), &stderr); err != nil {
+		t.Fatalf("flag create: %v", err)
+	}
+	if !strings.Contains(stderr.String(), "--password is deprecated") {
+		t.Fatalf("missing deprecation warning: %q", stderr.String())
+	}
+}

@@ -261,12 +261,14 @@ func validateCreateWork(in CreateWorkInput) (string, string, error) {
 
 // blockedCoverPrefixes are non-public ranges not covered by netip.Addr predicates.
 var blockedCoverPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),     // "this network"
-	netip.MustParsePrefix("100.64.0.0/10"), // CGNAT shared address space
-	netip.MustParsePrefix("192.0.0.0/24"),  // IETF protocol assignments
-	netip.MustParsePrefix("198.18.0.0/15"), // benchmarking
-	netip.MustParsePrefix("240.0.0.0/4"),   // reserved + broadcast
-	netip.MustParsePrefix("64:ff9b::/96"),  // NAT64 can embed private IPv4
+	netip.MustParsePrefix("0.0.0.0/8"),      // "this network"
+	netip.MustParsePrefix("100.64.0.0/10"),  // CGNAT shared address space
+	netip.MustParsePrefix("192.0.0.0/24"),   // IETF protocol assignments
+	netip.MustParsePrefix("198.18.0.0/15"),  // benchmarking
+	netip.MustParsePrefix("240.0.0.0/4"),    // reserved + broadcast
+	netip.MustParsePrefix("64:ff9b::/96"),   // NAT64 can embed private IPv4
+	netip.MustParsePrefix("64:ff9b:1::/48"), // local-use NAT64
+	netip.MustParsePrefix("2002::/16"),      // 6to4 can embed private IPv4
 }
 
 // PublicCoverAddr reports whether a cover fetch may connect to addr: it rejects loopback,
