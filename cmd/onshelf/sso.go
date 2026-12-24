@@ -63,3 +63,12 @@ func ssoProviderFromEnv(getenv func(string) string) (*auth.SSOProvider, error) {
 	}
 	return auth.NewSSOProvider(cfg)
 }
+
+// cookieSecureWarning returns a startup warning when SSO redirects over HTTPS
+// but session cookies are not marked Secure. It returns "" otherwise.
+func cookieSecureWarning(cookieSecure bool, ssoRedirectURL string) string {
+	if cookieSecure || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(ssoRedirectURL)), "https://") {
+		return ""
+	}
+	return "ONSHELF_SSO_REDIRECT_URL uses https:// but ONSHELF_COOKIE_SECURE is not 1: session cookies will not be marked Secure; set ONSHELF_COOKIE_SECURE=1 behind HTTPS"
+}
