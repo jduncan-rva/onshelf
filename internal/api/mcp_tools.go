@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -218,7 +219,11 @@ func toolErr(op string, err error) error {
 	if errors.Is(err, library.ErrNotFound) {
 		return fmt.Errorf("%s: work not found", op)
 	}
-	return fmt.Errorf("%s: %w", op, err)
+	if errors.Is(err, library.ErrInvalidInput) || errors.Is(err, library.ErrConflict) {
+		return fmt.Errorf("%s: %w", op, err)
+	}
+	log.Printf("mcp %s: internal error: %v", op, err)
+	return fmt.Errorf("%s: %s", op, internalErrMsg)
 }
 
 func (s *Server) mcpCheckBook(ctx context.Context, _ *mcp.CallToolRequest, in checkBookArgs) (*mcp.CallToolResult, any, error) {

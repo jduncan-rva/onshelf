@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log"
 	"mime"
 	"net/http"
 	"path"
@@ -69,7 +70,7 @@ func NewServer(cfg Config) *Server {
 	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeErr(w, http.StatusForbidden, "cross-origin request rejected")
 	}))
-	s.handler = cop.Handler(s.mux)
+	s.handler = withSecurityHeaders(cop.Handler(s.mux))
 	return s
 }
 
@@ -229,8 +230,38 @@ func mapErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, auth.ErrInvalidInput), errors.Is(err, library.ErrInvalidInput):
 		writeErr(w, http.StatusBadRequest, err.Error())
 	default:
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeInternalErr(w, err)
 	}
+}
+
+const internalErrMsg = "internal server error"
+
+// writeInternalErr logs an unexpected error server-side and returns a generic message.
+func writeInternalErr(w http.ResponseWriter, err error) {
+	log.Printf("api: internal error: %v", err)
+	writeErr(w, http.StatusInternalServerError, internalErrMsg)
+}
+
+// csp is compatible with the built Vite SPA and sw.js.
+const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; " +
+	"font-src 'self'; connect-src 'self'; media-src 'self' blob:; worker-src 'self'; manifest-src 'self'; " +
+	"object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+
+// withSecurityHeaders sets browser hardening headers on every response and
+// defaults API responses to no-store unless a handler sets its own policy.
+func withSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Permissions-Policy", "camera=(self), microphone=(), geolocation=(), payment=(), usb=()")
+		h.Set("Content-Security-Policy", csp)
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, token string, expires time.Time) {

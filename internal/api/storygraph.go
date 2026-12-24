@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/csv"
 	"errors"
 	"io"
 	"net/http"
@@ -26,14 +27,14 @@ func (s *Server) handleCSVImport(w http.ResponseWriter, r *http.Request, importC
 	var reader io.Reader = r.Body
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
 		if err := r.ParseMultipartForm(importer.MaxCSVBytes); err != nil {
-			writeCSVImportError(w, err)
+			writeCSVRequestError(w, err)
 			return
 		}
 		defer r.MultipartForm.RemoveAll()
 		// Multipart parsing may stop at the final boundary. Check the entire
 		// request, including any epilogue, before importing the file.
 		if _, err := io.Copy(io.Discard, r.Body); err != nil {
-			writeCSVImportError(w, err)
+			writeCSVRequestError(w, err)
 			return
 		}
 		f, _, err := r.FormFile("file")
@@ -55,11 +56,33 @@ func (s *Server) handleCSVImport(w http.ResponseWriter, r *http.Request, importC
 	writeJSON(w, http.StatusOK, sum)
 }
 
-func writeCSVImportError(w http.ResponseWriter, err error) {
+// writeCSVRequestError reports upload-parsing failures, which are client errors.
+func writeCSVRequestError(w http.ResponseWriter, err error) {
+	if !writeCSVTooLarge(w, err) {
+		writeErr(w, http.StatusBadRequest, err.Error())
+	}
+}
+
+func writeCSVTooLarge(w http.ResponseWriter, err error) bool {
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) || errors.Is(err, importer.ErrCSVTooLarge) {
 		writeErr(w, http.StatusRequestEntityTooLarge, importer.ErrCSVTooLarge.Error())
+		return true
+	}
+	return false
+}
+
+// writeCSVImportError reports importer failures: parse/validation errors stay
+// verbatim, anything else is logged and redacted.
+func writeCSVImportError(w http.ResponseWriter, err error) {
+	if writeCSVTooLarge(w, err) {
 		return
 	}
-	writeErr(w, http.StatusBadRequest, err.Error())
+	var parseErr *csv.ParseError
+	if errors.Is(err, library.ErrInvalidInput) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &parseErr) ||
+		strings.HasPrefix(err.Error(), "missing required ") || strings.HasPrefix(err.Error(), "read csv") {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeInternalErr(w, err)
 }
