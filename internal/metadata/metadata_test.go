@@ -12,7 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -321,6 +323,43 @@ func TestDownloadCoverDestinationPolicy(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(coversDir, "bad.png")); !os.IsNotExist(err) {
 		t.Fatalf("rejected cover written: %v", err)
+	}
+}
+
+// Every hop is permitted, so only the redirect count stops the chain: the hop beyond maxCoverRedirects is never contacted.
+func TestDownloadCoverRedirectLimit(t *testing.T) {
+	t.Parallel()
+	var beyondHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/hop/"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if n == maxCoverRedirects {
+			beyondHits.Add(1)
+			_, _ = w.Write(testPNG)
+			return
+		}
+		http.Redirect(w, r, fmt.Sprintf("/hop/%d", n+1), http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	coversDir := filepath.Join(t.TempDir(), "covers")
+	res := NewResolver(Config{CoversDir: coversDir})
+	allowLoopbackCovers(res)
+
+	name, err := res.DownloadCover(context.Background(), "w", srv.URL+"/hop/0")
+	if err == nil || !strings.Contains(err.Error(), "too many cover redirects") || name != "" {
+		t.Fatalf("expected redirect limit failure, got name=%q err=%v", name, err)
+	}
+	if hits := beyondHits.Load(); hits != 0 {
+		t.Fatalf("hop beyond redirect limit contacted %d times", hits)
+	}
+	if entries, err := os.ReadDir(coversDir); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	} else if len(entries) != 0 {
+		t.Fatalf("covers dir has %d unexpected entries", len(entries))
 	}
 }
 
