@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -568,6 +569,67 @@ func TestEnricherReclaimsUncommittedCovers(t *testing.T) {
 	}
 }
 
+func TestEnricherReclaimsUncommittedAuthorPhoto(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e, store, user, _ := enricherFixture(t, map[string]string{
+		"/search/authors.json": `{"docs":[{"key":"/authors/OL1A","name":"Frank Herbert"}]}`,
+		"/authors/OL1A.json":   `{"name":"Frank Herbert","bio":"Author of Dune.","photos":[5]}`,
+	})
+	cfg := &e.resolver.cfg
+	cfg.WikipediaBase, cfg.WikidataBase = cfg.OpenLibraryBase, cfg.OpenLibraryBase
+	if _, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Dune", Authors: []string{"Frank Herbert"}}); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.Open(filepath.Join(filepath.Dir(cfg.CoversDir), "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	pending, err := store.ListPendingAuthorEnrichment(ctx, 1)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending=%+v err=%v", pending, err)
+	}
+
+	photoPath := filepath.Join(cfg.CoversDir, "author-"+pending[0].ID+".png")
+	var photoWritten bool
+	next := e.resolver.coverClient.Transport
+	e.resolver.coverClient.Transport = coverTestTransport(func(req *http.Request) (*http.Response, error) {
+		resp, err := next.RoundTrip(req)
+		if err != nil {
+			return nil, err
+		}
+		// DownloadCover defers resp.Body.Close() until after os.WriteFile finishes,
+		// so stopping the enricher here deterministically cancels ApplyAuthorEnrichment.
+		resp.Body = &closeHookBody{
+			ReadCloser: resp.Body,
+			onClose: func() {
+				if _, err := os.Stat(photoPath); err == nil {
+					photoWritten = true
+				}
+				e.Stop()
+			},
+		}
+		return resp, nil
+	})
+
+	e.enrichAuthor(pending[0])
+
+	if !photoWritten {
+		t.Fatalf("expected author photo %s to be written before shutdown cancel", photoPath)
+	}
+	if _, status, photo := authorState(t, conn, "Frank Herbert"); status != "pending" || photo != "" {
+		t.Fatalf("uncommitted author status=%q photo=%q, want pending and empty photo", status, photo)
+	}
+	if _, err := os.Stat(photoPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unreclaimed author photo %s: %v", photoPath, err)
+	}
+	entries, err := os.ReadDir(cfg.CoversDir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("covers dir entries=%v err=%v, want empty", entries, err)
+	}
+}
+
 func TestEnricherNotifiesTagIndexerAfterCommit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -795,6 +857,19 @@ func TestEnricherLogsFailedAssetDownloads(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+type closeHookBody struct {
+	io.ReadCloser
+	onClose func()
+}
+
+func (b *closeHookBody) Close() error {
+	err := b.ReadCloser.Close()
+	if b.onClose != nil {
+		b.onClose()
+	}
+	return err
+}
 
 func TestEnricherSafeAssetError(t *testing.T) {
 	t.Parallel()
