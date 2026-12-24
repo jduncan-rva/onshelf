@@ -77,6 +77,19 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
+    TooManyFailedAttempts:
+      description: >-
+        Too many failed credential attempts for this account (5 per 15 minutes)
+        or from this client address (100 per 15 minutes). Successful attempts
+        consume no budget and reset the account counter. The `error` field is
+        a user-readable sentence; retry after the advertised delay.
+      headers:
+        Retry-After:
+          description: Seconds until the failure window resets.
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
   schemas:
     User:
       type: object
@@ -861,22 +874,31 @@ paths:
   /auth/login:
     post:
       summary: Sign in with email and password
+      description: >-
+        Failed attempts are throttled per normalized email and per client
+        address (the peer address, or the rightmost `X-Forwarded-For` entry
+        only when the peer is loopback). A session cookie presented with a
+        successful sign-in is revoked before the new session is issued.
       security: []
       responses:
         "200": { description: Session established }
+        "401": { description: Invalid email or password }
         "403": { $ref: "#/components/responses/CrossOriginForbidden" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "429": { $ref: "#/components/responses/TooManyFailedAttempts" }
   /auth/sso/start:
     get:
       summary: Start browser sign-in with the configured SSO provider
       description: >-
-        Browser navigation endpoint. Creates a short-lived, single-use sign-in
-        attempt (state, S256 PKCE verifier and, for OIDC discovery, a nonce)
-        bound to this browser by the HttpOnly `onshelf_sso` cookie, then
-        redirects to the provider's authorization endpoint. Failures never
-        render JSON; they set `Cache-Control: no-store`, create no session, and
-        redirect (`303`) to `/?sso_error=<code>` (`disabled`, `setup_required`,
-        `provider`, `busy`, or `failed`).
+        Browser navigation endpoint. Creates a short-lived (10-minute),
+        single-use sign-in attempt (state, S256 PKCE verifier and, for OIDC
+        discovery, a nonce) sealed with AES-GCM under a process-random key in
+        the HttpOnly `onshelf_sso` cookie, holding no server-side state, then
+        redirects to the provider's authorization endpoint. A restart
+        invalidates pending attempts. Failures never render JSON; they set
+        `Cache-Control: no-store`, create no session, and redirect (`303`) to
+        `/?sso_error=<code>` (`disabled`, `setup_required`, `provider`, or
+        `failed`).
       security: []
       responses:
         "302": { description: Redirect to the provider authorization endpoint }
@@ -885,10 +907,14 @@ paths:
     get:
       summary: Finish SSO sign-in (provider redirect URI)
       description: >-
-        Redirect URI registered with the provider. Consumes the sign-in attempt
-        once, exchanges the code server-side, validates the provider identity
+        Redirect URI registered with the provider. Always clears the attempt
+        cookie, requires `state` to match the sealed unexpired attempt, rejects
+        attempts already redeemed by a successful code exchange, exchanges the
+        code server-side, validates the provider identity
         (stable `sub`, verified `email`, `name`, optional `role`) and maps it
-        to a local user per operator policy. Failures never render JSON, never
+        to a local user per operator policy. A session cookie presented with a
+        successful callback is revoked before the new session is issued.
+        Failures never render JSON, never
         include provider payloads, codes or tokens, clear the attempt cookie,
         set `Cache-Control: no-store`, create no session, and redirect (`303`)
         to `/?sso_error=<code>` (`cancelled`, `expired`, `provider`,
@@ -926,7 +952,8 @@ paths:
         Requires an authenticated browser session cookie (API keys and OIDC
         access tokens are rejected with 403, including the SSO-only initial
         password-set path). Keeps the calling cookie session only; API keys and
-        SSO links are preserved.
+        SSO links are preserved. Incorrect current passwords are throttled per
+        account and per client address (see `/auth/login`).
       requestBody:
         required: true
         content:
@@ -946,6 +973,7 @@ paths:
         "404": { description: User not found }
         "409": { description: Password changed concurrently }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "429": { $ref: "#/components/responses/TooManyFailedAttempts" }
   /api-keys:
     get:
       summary: List caller API keys
