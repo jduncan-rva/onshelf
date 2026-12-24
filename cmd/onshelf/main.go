@@ -84,6 +84,9 @@ func runServe() {
 	if err != nil {
 		log.Fatalf("configure sso: %v", err)
 	}
+	if warning := cookieSecureWarning(cookieSecure, os.Getenv("ONSHELF_SSO_REDIRECT_URL")); warning != "" {
+		log.Print(warning)
+	}
 
 	dataDir, conn, authStore, libStore, resolver, closeDB := openStores()
 	defer closeDB()

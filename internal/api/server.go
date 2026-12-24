@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"mime"
 	"net/http"
 	"path"
 	"strings"
@@ -48,13 +49,15 @@ type Config struct {
 type Server struct {
 	cfg         Config
 	mux         *http.ServeMux
+	handler     http.Handler
 	ssoAttempts *ssoAttempts
+	authLimits  *authLimiter
 	// search holds the optional hybrid-search embedder and reranker; nil stages are skipped.
 	search library.SearchProviders
 }
 
 func NewServer(cfg Config) *Server {
-	s := &Server{cfg: cfg, mux: http.NewServeMux(), ssoAttempts: newSSOAttempts()}
+	s := &Server{cfg: cfg, mux: http.NewServeMux(), ssoAttempts: newSSOAttempts(), authLimits: newAuthLimiter()}
 	if cfg.Embeddings != nil {
 		s.search.Embedder = llm.NewQueryEmbedder(cfg.Embeddings)
 	}
@@ -62,6 +65,11 @@ func NewServer(cfg Config) *Server {
 		s.search.Reranker = llm.NewQueryReranker(cfg.Reranker)
 	}
 	s.routes()
+	cop := http.NewCrossOriginProtection()
+	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeErr(w, http.StatusForbidden, "cross-origin request rejected")
+	}))
+	s.handler = cop.Handler(s.mux)
 	return s
 }
 
@@ -91,7 +99,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = rc.SetReadDeadline(deadline)
 		_ = rc.SetWriteDeadline(deadline)
 	}
-	s.mux.ServeHTTP(w, r)
+	s.handler.ServeHTTP(w, r)
 }
 
 func (s *Server) routes() {
@@ -101,8 +109,8 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/health", s.handleHealth)
 	m.HandleFunc("GET /api/v1/openapi.yaml", s.handleOpenAPI)
 	m.HandleFunc("GET /api/v1/auth/status", s.handleAuthStatus)
-	m.HandleFunc("POST /api/v1/auth/setup", s.handleSetup)
-	m.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	m.HandleFunc("POST /api/v1/auth/setup", requireJSON(s.handleSetup))
+	m.HandleFunc("POST /api/v1/auth/login", requireJSON(s.handleLogin))
 	m.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
 	m.HandleFunc("GET /api/v1/auth/sso/start", s.handleSSOStart)
 	m.HandleFunc("GET /api/v1/auth/sso/callback", s.handleSSOCallback)
@@ -111,37 +119,37 @@ func (s *Server) routes() {
 
 	// Authenticated API endpoints
 	m.HandleFunc("GET /api/v1/auth/me", s.requireAuth(s.handleMe))
-	m.HandleFunc("PUT /api/v1/auth/password", s.requireAuth(denyAccessTokens(s.handleChangePassword)))
-	m.HandleFunc("GET /api/v1/api-keys", s.requireAuth(s.handleListAPIKeys))
-	m.HandleFunc("POST /api/v1/api-keys", s.requireAuth(denyAccessTokens(s.handleCreateAPIKey)))
-	m.HandleFunc("DELETE /api/v1/api-keys/{id}", s.requireAuth(s.handleDeleteAPIKey))
+	m.HandleFunc("PUT /api/v1/auth/password", s.requireAuth(requireSession(requireJSON(s.handleChangePassword))))
+	m.HandleFunc("GET /api/v1/api-keys", s.requireAuth(denyAccessTokens(s.handleListAPIKeys)))
+	m.HandleFunc("POST /api/v1/api-keys", s.requireAuth(denyAccessTokens(requireJSON(s.handleCreateAPIKey))))
+	m.HandleFunc("DELETE /api/v1/api-keys/{id}", s.requireAuth(denyAccessTokens(s.handleDeleteAPIKey)))
 
 	m.HandleFunc("GET /api/v1/users", s.requireAdmin(s.handleListUsers))
-	m.HandleFunc("POST /api/v1/users", s.requireAdmin(denyAccessTokens(s.handleCreateUser)))
-	m.HandleFunc("PUT /api/v1/users/{id}/password", s.requireAdmin(denyAccessTokens(s.handleSetPassword)))
+	m.HandleFunc("POST /api/v1/users", s.requireAdmin(denyAccessTokens(requireJSON(s.handleCreateUser))))
+	m.HandleFunc("PUT /api/v1/users/{id}/password", s.requireAdmin(denyAccessTokens(requireJSON(s.handleSetPassword))))
 	m.HandleFunc("GET /api/v1/household/search-links", s.requireAuth(s.handleGetHouseholdSearchLinks))
-	m.HandleFunc("PUT /api/v1/household/search-links", s.requireAdmin(s.handleSetHouseholdSearchLinks))
+	m.HandleFunc("PUT /api/v1/household/search-links", s.requireAdmin(requireJSON(s.handleSetHouseholdSearchLinks)))
 
 	m.HandleFunc("GET /api/v1/offline-snapshot", s.handleOfflineSnapshot)
 	m.HandleFunc("GET /api/v1/check", s.requireAuth(s.handleCheck))
 	m.HandleFunc("GET /api/v1/lookup", s.requireAuth(s.handleLookup))
 
 	m.HandleFunc("GET /api/v1/works", s.requireAuth(s.handleListWorks))
-	m.HandleFunc("POST /api/v1/works", s.requireAuth(s.handleCreateWork))
+	m.HandleFunc("POST /api/v1/works", s.requireAuth(requireJSON(s.handleCreateWork)))
 	m.HandleFunc("GET /api/v1/works/{id}", s.requireAuth(s.handleGetWork))
-	m.HandleFunc("PATCH /api/v1/works/{id}", s.requireAuth(s.handleUpdateWork))
+	m.HandleFunc("PATCH /api/v1/works/{id}", s.requireAuth(requireJSON(s.handleUpdateWork)))
 	m.HandleFunc("DELETE /api/v1/works/{id}", s.requireAuth(s.handleDeleteWork))
 	m.HandleFunc("POST /api/v1/works/{id}/enrich", s.requireAuth(s.handleEnrichWork))
 
-	m.HandleFunc("POST /api/v1/works/{id}/copies", s.requireAuth(s.handleAddCopy))
-	m.HandleFunc("PATCH /api/v1/copies/{id}", s.requireAuth(s.handleUpdateCopy))
+	m.HandleFunc("POST /api/v1/works/{id}/copies", s.requireAuth(requireJSON(s.handleAddCopy)))
+	m.HandleFunc("PATCH /api/v1/copies/{id}", s.requireAuth(requireJSON(s.handleUpdateCopy)))
 	m.HandleFunc("DELETE /api/v1/copies/{id}", s.requireAuth(s.handleDeleteCopy))
 
-	m.HandleFunc("PUT /api/v1/works/{id}/user-state", s.requireAuth(s.handleUpsertUserState))
-	m.HandleFunc("POST /api/v1/works/{id}/leave-tbr", s.requireAuth(s.handleLeaveTBR))
+	m.HandleFunc("PUT /api/v1/works/{id}/user-state", s.requireAuth(requireJSON(s.handleUpsertUserState)))
+	m.HandleFunc("POST /api/v1/works/{id}/leave-tbr", s.requireAuth(requireJSON(s.handleLeaveTBR)))
 
-	m.HandleFunc("POST /api/v1/works/{id}/read-runs", s.requireAuth(s.handleAddReadRun))
-	m.HandleFunc("PATCH /api/v1/read-runs/{id}", s.requireAuth(s.handleUpdateReadRun))
+	m.HandleFunc("POST /api/v1/works/{id}/read-runs", s.requireAuth(requireJSON(s.handleAddReadRun)))
+	m.HandleFunc("PATCH /api/v1/read-runs/{id}", s.requireAuth(requireJSON(s.handleUpdateReadRun)))
 	m.HandleFunc("DELETE /api/v1/read-runs/{id}", s.requireAuth(s.handleDeleteReadRun))
 
 	m.HandleFunc("GET /api/v1/export/storygraph", s.requireAuth(s.handleExportStoryGraph))
@@ -164,7 +172,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/discover/refresh", s.requireAuth(s.handleRefreshDiscover))
 	m.HandleFunc("POST /api/v1/discover/{id}/dismiss", s.requireAuth(s.handleDismissDiscover))
 	m.HandleFunc("POST /api/v1/discover/{id}/wishlist", s.requireAuth(s.handleWishlistDiscover))
-	m.HandleFunc("PUT /api/v1/goals/{year}", s.requireAuth(s.handleSetGoal))
+	m.HandleFunc("PUT /api/v1/goals/{year}", s.requireAuth(requireJSON(s.handleSetGoal)))
 	m.HandleFunc("DELETE /api/v1/goals/{year}", s.requireAuth(s.handleDeleteGoal))
 	m.HandleFunc("GET /api/v1/stats", s.requireAuth(s.handleStats))
 	m.HandleFunc("POST /api/v1/import/storygraph", s.requireAuth(s.handleImportStoryGraph))
@@ -195,7 +203,33 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
+var errUnsupportedMediaType = errors.New("Content-Type must be application/json")
+
+func requireJSONContentType(r *http.Request) error {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		return errUnsupportedMediaType
+	}
+	return nil
+}
+
+func requireJSON(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := requireJSONContentType(r); err != nil {
+			writeErr(w, http.StatusUnsupportedMediaType, err.Error())
+			return
+		}
+		next(w, r)
+	}
+}
+
 func decodeJSON(r *http.Request, dst any) error {
+	if err := requireJSONContentType(r); err != nil {
+		return err
+	}
+	if r.Body == nil {
+		return io.EOF
+	}
 	dec := json.NewDecoder(io.LimitReader(r.Body, 2<<20))
 	dec.DisallowUnknownFields()
 	return dec.Decode(dst)

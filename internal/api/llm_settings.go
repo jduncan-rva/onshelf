@@ -85,6 +85,6 @@ func writeLLMErr(w http.ResponseWriter, err error) {
 
 func (s *Server) registerLLMRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/v1/household/llm", s.requireAdmin(s.handleGetLLMSettings))
-	m.HandleFunc("PUT /api/v1/household/llm", s.requireAdmin(s.handlePutLLMSettings))
+	m.HandleFunc("PUT /api/v1/household/llm", s.requireAdmin(denyAccessTokens(requireJSON(s.handlePutLLMSettings))))
 	m.HandleFunc("POST /api/v1/household/llm/test", s.requireAdmin(s.handleTestLLMSettings))
 }
