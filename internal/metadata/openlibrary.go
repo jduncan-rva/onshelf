@@ -103,22 +103,25 @@ func (r *Resolver) lookupOpenLibraryISBN(ctx context.Context, isbn, i10, i13 str
 	cand := candidateFromOLEdition(&ed, i10, i13)
 	authorKeys := make([]string, 0)
 	for _, a := range ed.Authors {
-		if a.Key != "" {
-			authorKeys = append(authorKeys, a.Key)
+		if k := normalizeOLAuthorKey(a.Key); k != "" {
+			authorKeys = append(authorKeys, k)
 		}
 	}
-	if len(ed.Works) > 0 && ed.Works[0].Key != "" {
+	if len(ed.Works) > 0 && olWorkKeyRe.MatchString(ed.Works[0].Key) {
 		cand.OpenLibraryWorkKey = ed.Works[0].Key
 		var work olWork
 		if err := r.fetchJSON(ctx, http.MethodGet, base+cand.OpenLibraryWorkKey+".json", nil, nil, &work); err == nil {
 			authorKeys = mergeOLWork(cand, &work, authorKeys)
 		}
 	}
+	if len(authorKeys) > maxAuthorKeys {
+		authorKeys = authorKeys[:maxAuthorKeys]
+	}
 	for _, ak := range authorKeys {
 		var author struct {
 			Name string `json:"name"`
 		}
-		if err := r.fetchJSON(ctx, http.MethodGet, base+ak+".json", nil, nil, &author); err == nil && author.Name != "" {
+		if err := r.fetchJSON(ctx, http.MethodGet, base+"/authors/"+ak+".json", nil, nil, &author); err == nil && author.Name != "" {
 			cand.Authors = append(cand.Authors, author.Name)
 		}
 	}
@@ -167,8 +170,8 @@ func mergeOLWork(cand *library.CandidateBook, work *olWork, authorKeys []string)
 		return authorKeys
 	}
 	for _, wa := range work.Authors {
-		if wa.Author.Key != "" {
-			authorKeys = append(authorKeys, wa.Author.Key)
+		if k := normalizeOLAuthorKey(wa.Author.Key); k != "" {
+			authorKeys = append(authorKeys, k)
 		}
 	}
 	return authorKeys

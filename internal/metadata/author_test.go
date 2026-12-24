@@ -69,6 +69,7 @@ func TestLookupAuthorPipelineOpenLibraryWikidataWikipedia(t *testing.T) {
 	defer srv.Close()
 
 	res := NewResolver(Config{
+		HTTPClient:      &http.Client{},
 		OpenLibraryBase: srv.URL,
 		WikidataBase:    srv.URL,
 		WikipediaBase:   srv.URL,
@@ -124,6 +125,7 @@ func TestLookupAuthorNoMatchAndHardcoverFallback(t *testing.T) {
 	defer srv.Close()
 
 	res := NewResolver(Config{
+		HTTPClient:      &http.Client{},
 		OpenLibraryBase: srv.URL,
 		WikidataBase:    srv.URL,
 		WikipediaBase:   srv.URL,
@@ -139,6 +141,7 @@ func TestLookupAuthorNoMatchAndHardcoverFallback(t *testing.T) {
 	}
 
 	resNoHC := NewResolver(Config{
+		HTTPClient:      &http.Client{},
 		OpenLibraryBase: srv.URL,
 		WikidataBase:    srv.URL,
 		WikipediaBase:   srv.URL,
@@ -209,6 +212,7 @@ func TestLookupAuthorDirectWikipediaFallbackAndSourceProvenance(t *testing.T) {
 	defer srv.Close()
 
 	res := NewResolver(Config{
+		HTTPClient:      &http.Client{},
 		OpenLibraryBase: srv.URL,
 		WikidataBase:    srv.URL,
 		WikipediaBase:   srv.URL,
@@ -279,6 +283,7 @@ func TestLookupAuthorHardcoverFillsRemainingGaps(t *testing.T) {
 	defer srv.Close()
 
 	res := NewResolver(Config{
+		HTTPClient:      &http.Client{},
 		OpenLibraryBase: srv.URL,
 		WikidataBase:    srv.URL,
 		WikipediaBase:   srv.URL,
@@ -317,6 +322,7 @@ func TestLookupAuthorJoinedRedactedFailures(t *testing.T) {
 	defer srv.Close()
 
 	res := NewResolver(Config{
+		HTTPClient:      &http.Client{},
 		OpenLibraryBase: srv.URL,
 		WikidataBase:    srv.URL,
 		WikipediaBase:   srv.URL,
@@ -377,6 +383,7 @@ func TestLookupAuthorPartialFailuresLoggedAndDataRetained(t *testing.T) {
 		defer srv.Close()
 
 		res := NewResolver(Config{
+			HTTPClient:      &http.Client{},
 			OpenLibraryBase: srv.URL,
 			WikidataBase:    srv.URL,
 			WikipediaBase:   srv.URL,
@@ -421,6 +428,7 @@ func TestLookupAuthorPartialFailuresLoggedAndDataRetained(t *testing.T) {
 		defer srv.Close()
 
 		res := NewResolver(Config{
+			HTTPClient:      &http.Client{},
 			OpenLibraryBase: srv.URL,
 			WikidataBase:    srv.URL,
 			WikipediaBase:   srv.URL,
@@ -477,6 +485,7 @@ func TestLookupAuthorPartialFailuresLoggedAndDataRetained(t *testing.T) {
 		defer srv.Close()
 
 		res := NewResolver(Config{
+			HTTPClient:      &http.Client{},
 			OpenLibraryBase: srv.URL,
 			WikidataBase:    srv.URL,
 			WikipediaBase:   srv.URL,

@@ -9,7 +9,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/library"
@@ -117,11 +119,45 @@ func postProviderJSON(ctx context.Context, hc *http.Client, cfg ProviderConfig, 
 	return raw, nil
 }
 
-// noRedirectClient never follows redirects (which could leak the key).
+var errBlockedLinkLocal = errors.New("blocked link-local address")
+
+func isBlockedProviderAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return true
+	}
+	return addr.Unmap().IsLinkLocalUnicast()
+}
+
+func checkProviderDialAddr(_, address string, _ syscall.RawConn) error {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return fmt.Errorf("invalid dial address: %w", err)
+	}
+	if isBlockedProviderAddr(ap.Addr()) {
+		return errBlockedLinkLocal
+	}
+	return nil
+}
+
+// noRedirectClient never follows redirects (which could leak the key), ignores
+// proxy env vars so the dialed address is the real destination, and refuses
+// link-local/cloud-metadata addresses at dial time.
 func noRedirectClient(timeout time.Duration) *http.Client {
-	return &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   checkProviderDialAddr,
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DialContext = dialer.DialContext
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 // decodeEmbeddings validates an OpenAI-style {"data":[{"index","embedding"}]}

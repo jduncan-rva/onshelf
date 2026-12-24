@@ -154,6 +154,25 @@ func TestStoreValidation(t *testing.T) {
 		"query":                 {BaseURL: "https://x.test/v1?key=1"},
 		"model control char":    {ModelID: "m\n1"},
 		"key whitespace":        {APIKey: ptr("sk one")},
+		"backslash in host":     {BaseURL: `http://169.254.169.254\@example.test/v1`},
+		"backslash in path":     {BaseURL: `http://example.test\v1`},
+		"trailing backslash":    {BaseURL: `http://example.test/\`},
+		"empty host with port":  {BaseURL: "http://:8080/v1"},
+		"malformed host dots":   {BaseURL: "http://bad..host/v1"},
+		"leading dot host":      {BaseURL: "http://.example.test/v1"},
+		"leading hyphen host":   {BaseURL: "http://-bad.example.test/v1"},
+		"underscore host":       {BaseURL: "http://bad_host/v1"},
+		"dot only host":         {BaseURL: "http://./v1"},
+		"empty brackets":        {BaseURL: "http://[]/v1"},
+		"trailing colon port":   {BaseURL: "http://localhost:/v1"},
+		"port zero":             {BaseURL: "http://localhost:0/v1"},
+		"port overflow":         {BaseURL: "http://localhost:65536/v1"},
+		"link-local ipv4":       {BaseURL: "http://169.254.169.254/latest/meta-data"},
+		"link-local ipv4 range": {BaseURL: "http://169.254.170.2:80/v1"},
+		"link-local ipv6":       {BaseURL: "http://[fe80::1]/v1"},
+		"link-local ipv6 zone":  {BaseURL: "http://[fe80::1%25eth0]/v1"},
+		"link-local mapped v4":  {BaseURL: "http://[::ffff:169.254.169.254]/v1"},
+		"link-local mapped hex": {BaseURL: "http://[::FFFF:a9fe:a9fe]/v1"},
 	} {
 		if _, err := store.Save(ctx, in); !errors.Is(err, ErrInvalidInput) {
 			t.Errorf("%s: err = %v", name, err)
@@ -161,5 +180,19 @@ func TestStoreValidation(t *testing.T) {
 	}
 	if st, err := store.Get(ctx); err != nil || st != (Settings{}) {
 		t.Fatalf("invalid saves must not persist: %+v, %v", st, err)
+	}
+	for _, allowed := range []string{
+		"http://localhost:11434/v1",
+		"http://127.0.0.1:8080/v1",
+		"http://[::1]:8080/v1",
+		"http://192.168.1.50:11434/v1",
+		"http://10.0.0.5:8000/v1",
+		"http://[fd00::1]:8080/v1",
+		"http://ollama:11434/v1",
+		"https://vllm.home.arpa./v1",
+	} {
+		if _, err := store.Save(ctx, Update{Enabled: true, BaseURL: allowed, ModelID: "m"}); err != nil {
+			t.Errorf("expected %s to be accepted, got err = %v", allowed, err)
+		}
 	}
 }
