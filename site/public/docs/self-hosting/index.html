@@ -102,7 +102,7 @@ curl -fsS http://127.0.0.1:8089/api/v1/health</code></pre>
 
             <h2 id="binary">Run the binary</h2>
             <h3 id="build-binary">Download or build the binary</h3>
-            <p>Download the archive for your OS and architecture from GitHub Releases and verify it against <code>SHA256SUMS</code>, or build from a checkout:</p>
+            <p>Download the archive for your OS and architecture from GitHub Releases and verify it against <code>SHA256SUMS</code>, or build from a checkout. The macOS (<code>darwin-amd64</code> and <code>darwin-arm64</code>) archives contain a binary signed with a Developer ID certificate and notarized by Apple, so Gatekeeper lets it run without a quarantine override:</p>
             <pre class="code-block"><code>make build
 # writes bin/onshelf (static, CGO_ENABLED=0)</code></pre>
             <h3 id="serve">Start the server</h3>
