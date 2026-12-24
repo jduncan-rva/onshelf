@@ -1038,7 +1038,7 @@
               {#each detail.editions as ed}
                 <li class="flex flex-wrap items-start justify-between gap-2 py-2" style="border-color: var(--border);">
                   <div class="min-w-0 pt-1.5">
-                    <span class="select-all tabular-nums" style={edIsbn ? 'color: var(--ink-body);' : ''}>
+                    <span class="select-all tabular-nums" style={ed.isbn13 || ed.isbn10 ? 'color: var(--ink-body);' : ''}>
                       {ed.isbn13 ? formatISBN(ed.isbn13) : ed.isbn10 ? formatISBN(ed.isbn10) : ed.asin || 'No ISBN'}
                     </span>
                     {#if ed.format && ed.format !== 'unknown'} · {ed.format}{/if}
