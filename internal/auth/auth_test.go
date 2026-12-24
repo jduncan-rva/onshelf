@@ -482,3 +482,27 @@ func TestCreateSessionMissingUser(t *testing.T) {
 		t.Fatalf("create session for missing user: %v", err)
 	}
 }
+
+// Unknown emails and accounts without a local password must still run a bcrypt comparison.
+func TestLoginPasswordComparesWhenNoLocalHash(t *testing.T) {
+	t.Parallel()
+	store, conn, _, member := newSSOHousehold(t)
+	ctx := context.Background()
+	if _, err := conn.Exec(`UPDATE users SET password_hash = '' WHERE id = ?`, member.ID); err != nil {
+		t.Fatalf("clear password hash: %v", err)
+	}
+	var compared [][]byte
+	store.comparePassword = func(hash, password []byte) error {
+		compared = append(compared, hash)
+		return bcrypt.CompareHashAndPassword(hash, password)
+	}
+	for _, email := range []string{"nobody@example.test", member.Email} {
+		before := len(compared)
+		if _, err := store.AuthenticatePassword(ctx, email, "password123"); !errors.Is(err, ErrInvalidCreds) {
+			t.Fatalf("%s: err=%v, want ErrInvalidCreds", email, err)
+		}
+		if len(compared) != before+1 || string(compared[before]) != dummyHash() {
+			t.Fatalf("%s: comparisons=%d, want one against the dummy hash", email, len(compared)-before)
+		}
+	}
+}
