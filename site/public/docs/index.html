@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Documentation · OnShelf</title>
-  <meta name="description" content="OnShelf documentation hub: getting started, self-hosting, Bookstore Check, importing, Audiobookshelf, MCP and API, and configuration.">
+  <meta name="description" content="Guides for running OnShelf, bringing your library in, and connecting it to other tools.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/assets/site.css">
 </head>
@@ -27,61 +27,44 @@
 
   <main id="main" class="site-main">
     <section class="site-section">
-      <div class="container-narrow stack-lg">
-        <header class="stack-sm">
-          <p class="eyebrow">Documentation</p>
-          <h1 class="page-title">Docs</h1>
-          <p class="lead">Guides for running OnShelf, bringing your library in, and connecting it to other tools. The full guides are being written; the outline below shows what each section will cover.</p>
-        </header>
+      <div class="container docs-layout">
+        <aside class="docs-sidebar stack-md">
+          <form class="docs-search" role="search" method="get" action="/docs/search/">
+            <label class="subsection-heading" for="docs-q">Search docs</label>
+            <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
+          </form>
+          <nav aria-label="Documentation">
+            <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
+              <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+              <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
+              <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
+              <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
+              <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
+              <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
+            </ul>
+          </nav>
+        </aside>
 
-        <nav aria-label="Documentation sections">
-          <p class="subsection-heading">On this page</p>
-          <ul class="hairline-list stack-sm">
-            <li><a class="inline-link" href="#getting-started">Getting started</a></li>
-            <li><a class="inline-link" href="#install">Install &amp; self-host</a></li>
-            <li><a class="inline-link" href="#bookstore-check">Bookstore Check</a></li>
-            <li><a class="inline-link" href="#importing">Importing</a></li>
-            <li><a class="inline-link" href="#audiobookshelf">Audiobookshelf</a></li>
-            <li><a class="inline-link" href="#mcp-api">MCP &amp; API</a></li>
-            <li><a class="inline-link" href="#configuration">Configuration</a></li>
-          </ul>
-        </nav>
-
-        <div class="stack-lg">
-          <section id="getting-started" class="stack-sm">
-            <h2 class="section-heading">Getting started</h2>
-            <p class="section-subtitle">Create an account, add your first books, and learn the four reading states.</p>
-          </section>
-
-          <section id="install" class="stack-sm">
-            <h2 class="section-heading">Install &amp; self-host</h2>
-            <p class="section-subtitle">Run the single OnShelf binary or the container image on your own hardware.</p>
-          </section>
-
-          <section id="bookstore-check" class="stack-sm">
-            <h2 class="section-heading">Bookstore Check</h2>
-            <p class="section-subtitle">Check whether a book is already on your shelf, in a wishlist, or in a read-only snapshot, offline.</p>
-          </section>
-
-          <section id="importing" class="stack-sm">
-            <h2 class="section-heading">Importing</h2>
-            <p class="section-subtitle">Bring in StoryGraph and Goodreads CSV exports without creating duplicates.</p>
-          </section>
-
-          <section id="audiobookshelf" class="stack-sm">
-            <h2 class="section-heading">Audiobookshelf</h2>
-            <p class="section-subtitle">Connect your own Audiobookshelf server and keep its audiobook copies in sync.</p>
-          </section>
-
-          <section id="mcp-api" class="stack-sm">
-            <h2 class="section-heading">MCP &amp; API</h2>
-            <p class="section-subtitle">Use the REST API and the user-scoped MCP server at <code>/api/v1/mcp</code> from your own tools.</p>
-          </section>
-
-          <section id="configuration" class="stack-sm">
-            <h2 class="section-heading">Configuration</h2>
-            <p class="section-subtitle">Environment variables, metadata providers, and optional single sign-on.</p>
-          </section>
+        <div class="docs-main stack-lg">
+          <header class="stack-sm">
+            <p class="eyebrow"><a class="inline-link" href="/docs/">Documentation</a></p>
+            <h1 class="page-title">Docs</h1>
+            <p class="lead">Guides for running OnShelf, bringing your library in, and connecting it to other tools.</p>
+          </header>
+          <article class="prose" id="content">
+            <h2 class="section-heading" id="guides">Guides</h2>
+            <ul class="hairline-list stack-sm">
+            <li><a class="inline-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a><p class="section-subtitle">Run OnShelf from the binary, a container, or Podman Quadlet, then create your first account.</p></li>
+            <li><a class="inline-link" href="/docs/reading/">Everyday Reading Guide</a><p class="section-subtitle">Reading Desk, Bookstore Check, offline mode, reading states, and household privacy.</p></li>
+            <li><a class="inline-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a><p class="section-subtitle">Bring books in from StoryGraph or Goodreads, export your data, and back up safely.</p></li>
+            <li><a class="inline-link" href="/docs/sso/">Single Sign-On</a><p class="section-subtitle">Connect OnShelf to your OpenID Connect or OAuth2 identity provider.</p></li>
+            <li><a class="inline-link" href="/docs/integrations/">Integrations</a><p class="section-subtitle">Audiobookshelf sync, household search links, and the built-in MCP server.</p></li>
+            <li><a class="inline-link" href="/docs/ai/">Optional AI Features</a><p class="section-subtitle">Impression extraction, semantic search, and Discover, all off by default.</p></li>
+            <li><a class="inline-link" href="/docs/reference/">CLI &amp; Configuration Reference</a><p class="section-subtitle">Every subcommand and environment variable, plus a security and privacy overview.</p></li>
+            </ul>
+          </article>
         </div>
       </div>
     </section>

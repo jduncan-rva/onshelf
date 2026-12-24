@@ -7,8 +7,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -177,12 +179,74 @@ func normalizeBaseURL(raw string) (string, error) {
 	if v == "" {
 		return "", nil
 	}
+	if strings.Contains(v, "\\") {
+		return "", invalid("base_url must not contain backslashes")
+	}
 	u, err := url.Parse(v)
 	if err != nil || len(v) > maxBaseURLLen || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
 		u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.HasSuffix(v, "?") || strings.HasSuffix(v, "#") {
 		return "", invalid("base_url must be an absolute http(s) URL without credentials, query, or fragment")
 	}
+	if err := validateProviderHostPort(u); err != nil {
+		return "", err
+	}
 	return v, nil
+}
+
+func validateProviderHostPort(u *url.URL) error {
+	host := u.Hostname()
+	if host == "" {
+		return invalid("base_url must include a valid host")
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return invalid("base_url has an invalid port")
+	}
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return invalid("base_url has an invalid port")
+		}
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if isBlockedProviderAddr(addr) {
+			return invalid("base_url must not use a link-local address")
+		}
+		return nil
+	}
+	if strings.HasPrefix(u.Host, "[") || !isValidHostname(host) {
+		return invalid("base_url must include a valid host")
+	}
+	return nil
+}
+
+func isValidHostname(host string) bool {
+	h := strings.TrimSuffix(host, ".")
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(h, ".") {
+		if !isValidDNSLabel(label) {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidDNSLabel(label string) bool {
+	if len(label) == 0 || len(label) > 63 {
+		return false
+	}
+	for i := 0; i < len(label); i++ {
+		c := label[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		if c == '-' && i > 0 && i < len(label)-1 {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func invalid(format string, args ...any) error {

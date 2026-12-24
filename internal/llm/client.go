@@ -69,12 +69,7 @@ type Client struct {
 
 // NewClient builds a client from decrypted settings.
 func NewClient(cfg Config) *Client {
-	return &Client{cfg: cfg, http: &http.Client{
-		Timeout: requestTimeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}}
+	return &Client{cfg: cfg, http: noRedirectClient(requestTimeout)}
 }
 
 // Complete requests strict json_schema output and falls back exactly once to
