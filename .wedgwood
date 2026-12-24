@@ -79,6 +79,24 @@
           "command": "./deploy/deploy.sh prod"
         }
       ]
+    },
+    "site": {
+      "kind": "podman",
+      "target": "apps",
+      "url": "https://onshelf.cc",
+      "image": "apps.tail73a9d1.ts.net:5000/wedgwood/stack-node:latest",
+      "timeout_minutes": 10,
+      "triggers": ["ci"],
+      "paths": ["site/**"],
+      "bindings": { "secrets": ["onshelf-cloudflare"] },
+      "steps": [
+        {
+          "name": "deploy",
+          "action": "deploy",
+          "secrets": ["onshelf-cloudflare"],
+          "command": "./site/deploy.sh"
+        }
+      ]
     }
   }
 }
