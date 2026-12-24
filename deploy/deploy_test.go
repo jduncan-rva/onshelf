@@ -114,28 +114,19 @@ func TestWedgwoodAndDeployConfig(t *testing.T) {
 	}
 
 	prod, ok := cfg.Environments["prod"]
-	if !ok || prod.Target != "apps" || !reflect.DeepEqual(prod.Triggers, []string{"manual"}) ||
-		!reflect.DeepEqual(prod.Uses, []string{"onshelf-image"}) ||
-		len(prod.PromotesFrom) != 1 || prod.PromotesFrom[0].Environment != "dev" {
+	if !ok || prod.Target != "github" ||
+		!reflect.DeepEqual(prod.Triggers, []string{"manual"}) ||
+		!reflect.DeepEqual(prod.Uses, []string{"onshelf-image", "onshelf-binaries"}) ||
+		len(prod.PromotesFrom) != 1 || prod.PromotesFrom[0].Environment != "dev" ||
+		!reflect.DeepEqual(prod.Bindings.OCIPush, []string{"onshelf-ghcr"}) ||
+		!reflect.DeepEqual(prod.Bindings.Secrets, []string{"onshelf-github-release-token", "apple-dev-id-cert", "apple-asc-api"}) {
 		t.Fatalf("unexpected prod env: %+v (ok=%v)", prod, ok)
 	}
-	for _, s := range prod.Steps {
-		if s.ContainerBuild {
-			t.Fatalf("prod env step %q must not build containers", s.Name)
-		}
+	if _, exists := cfg.Environments["github-release"]; exists {
+		t.Fatal("github-release environment must be removed now that prod publishes to GitHub/GHCR")
 	}
 
-	ghRel, ok := cfg.Environments["github-release"]
-	if !ok || ghRel.Target != "github" ||
-		!reflect.DeepEqual(ghRel.Triggers, []string{"dependency"}) ||
-		!reflect.DeepEqual(ghRel.Uses, []string{"onshelf-image", "onshelf-binaries"}) ||
-		len(ghRel.PromotesFrom) != 1 || ghRel.PromotesFrom[0].Environment != "prod" ||
-		!reflect.DeepEqual(ghRel.Bindings.OCIPush, []string{"onshelf-ghcr"}) ||
-		!reflect.DeepEqual(ghRel.Bindings.Secrets, []string{"onshelf-github-release-token", "apple-dev-id-cert", "apple-asc-api"}) {
-		t.Fatalf("unexpected github-release env: %+v (ok=%v)", ghRel, ok)
-	}
-
-	// Only prod->github-release promotion may spend the mac-mini's single slot.
+	// Only dev->prod promotion may spend the mac-mini's single slot.
 	macSteps := 0
 	for envName, env := range cfg.Environments {
 		for _, s := range env.Steps {
@@ -143,9 +134,9 @@ func TestWedgwoodAndDeployConfig(t *testing.T) {
 				continue
 			}
 			macSteps++
-			if envName != "github-release" || s.Name != "sign-macos" ||
+			if envName != "prod" || s.Name != "sign-macos" ||
 				!reflect.DeepEqual(s.NodeSelector, map[string]string{"os": "macos", "arch": "arm64", "xcode": "true"}) {
-				t.Fatalf("mac-mini step %s/%s must be github-release/sign-macos on os=macos,arch=arm64,xcode=true, got %v", envName, s.Name, s.NodeSelector)
+				t.Fatalf("mac-mini step %s/%s must be prod/sign-macos on os=macos,arch=arm64,xcode=true, got %v", envName, s.Name, s.NodeSelector)
 			}
 		}
 	}

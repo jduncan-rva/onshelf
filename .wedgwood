@@ -129,33 +129,13 @@
     },
     "prod": {
       "kind": "podman",
-      "target": "apps",
-      "url": "https://onshelf.duncanfamily.cc",
-      "image": "@default/wedgwood/stack-go:latest",
-      "node_selector": { "os": "linux", "arch": "amd64" },
-      "timeout_minutes": 10,
-      "promotes_from": [{ "environment": "dev" }],
-      "triggers": ["manual"],
-      "uses": ["onshelf-image"],
-      "bindings": { "secrets": ["deploy-ssh-key"] },
-      "steps": [
-        {
-          "name": "deploy",
-          "action": "deploy",
-          "secrets": ["deploy-ssh-key"],
-          "command": "./deploy/deploy.sh prod"
-        }
-      ]
-    },
-    "github-release": {
-      "kind": "podman",
       "target": "github",
       "url": "https://github.com/jduncan-rva/onshelf/releases",
       "image": "@default/wedgwood/stack-buildah:latest",
       "node_selector": { "os": "linux", "arch": "amd64" },
       "timeout_minutes": 15,
-      "promotes_from": [{ "environment": "prod" }],
-      "triggers": ["dependency"],
+      "promotes_from": [{ "environment": "dev" }],
+      "triggers": ["manual"],
       "uses": ["onshelf-image", "onshelf-binaries"],
       "bindings": {
         "oci_push": ["onshelf-ghcr"],
