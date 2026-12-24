@@ -21,9 +21,10 @@ var (
 	sparseRevisits = []time.Duration{7 * 24 * time.Hour, 30 * 24 * time.Hour}
 )
 
-func (s *Store) GetCoverPath(ctx context.Context, workID string) (string, error) {
+func (s *Store) GetCoverPath(ctx context.Context, userID, workID string) (string, error) {
 	var file string
-	err := s.db.QueryRowContext(ctx, `SELECT cover_path FROM works WHERE id = ?`, workID).Scan(&file)
+	err := s.db.QueryRowContext(ctx, `SELECT w.cover_path FROM works w WHERE w.id = ? AND `+checkVisibility(true),
+		workID, userID, userID, userID, userID).Scan(&file)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -154,12 +155,15 @@ func loadPendingIdentityTx(ctx context.Context, tx *sql.Tx, p *PendingWork) erro
 
 // QueueEnrichment sets a work back to pending so the worker refreshes upstream
 // metadata, resetting exhausted retry and revisit caps.
-func (s *Store) QueueEnrichment(ctx context.Context, workID string) error {
+func (s *Store) QueueEnrichment(ctx context.Context, userID, workID string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := requireAttachableWork(ctx, tx, userID, workID); err != nil {
+		return err
+	}
 	if err := s.requeueEnrichmentTx(ctx, tx, workID, ""); err != nil {
 		return err
 	}

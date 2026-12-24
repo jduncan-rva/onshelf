@@ -89,8 +89,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
 	m.HandleFunc("GET /api/v1/auth/sso/start", s.handleSSOStart)
 	m.HandleFunc("GET /api/v1/auth/sso/callback", s.handleSSOCallback)
-	m.HandleFunc("GET /api/v1/covers/{work_id}", s.handleCover)
-	m.HandleFunc("GET /api/v1/authors/{id}/photo", s.handleAuthorPhoto)
+	m.HandleFunc("GET /api/v1/covers/{work_id}", s.requireAuth(s.handleCover))
+	m.HandleFunc("GET /api/v1/authors/{id}/photo", s.requireAuth(s.handleAuthorPhoto))
 
 	// Authenticated API endpoints
 	m.HandleFunc("GET /api/v1/auth/me", s.requireAuth(s.handleMe))

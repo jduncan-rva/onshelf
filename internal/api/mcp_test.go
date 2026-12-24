@@ -601,6 +601,7 @@ func TestMCPPrivateTagSearch(t *testing.T) {
 		t.Fatalf("member ISBN check_book = %+v", c)
 	}
 
+	f.reveal(f.workB)
 	f.tagWork(f.memberKey, f.workB, "samsnext")
 	f.tagWork(f.adminKey, f.workA)
 	if got := search(f.adminKey, "alexpick"); len(got) != 0 {
@@ -650,6 +651,7 @@ func TestMCPVisibleLibrary(t *testing.T) {
 func TestAPIDeleteWorkGuard(t *testing.T) {
 	t.Parallel()
 	f := newMCPFixture(t)
+	f.reveal(f.workB)
 	f.tagWork(f.memberKey, f.workB, "samsecret")
 	res, body := f.restAs(f.adminKey, "DELETE", "/api/v1/works/"+f.workB, nil)
 	if res.StatusCode != http.StatusNoContent {
@@ -718,6 +720,7 @@ func TestMCPUnownedTBRFilter(t *testing.T) {
 	f := newMCPFixture(t)
 	workC := f.createWork(map[string]any{"title": "Unowned Wish", "authors": []string{"Anon"}, "status": "tbr"})
 	f.ok(f.adminKey, "set_reading_status", map[string]any{"work_id": f.workB, "status": "tbr"}, &struct{}{})
+	f.reveal(f.workB)
 	f.ok(f.memberKey, "set_reading_status", map[string]any{"work_id": f.workB, "status": "tbr"}, &struct{}{})
 
 	var admin searchOut
@@ -778,6 +781,7 @@ func TestMCPComposableFilters(t *testing.T) {
 	audioOwned := f.createWork(map[string]any{"title": "Audio Book", "authors": []string{"Gamma"}, "owned": true, "format": "audiobook", "status": "reading"})
 	f.ok(f.adminKey, "add_to_up_next", map[string]any{"work_id": wish, "position": 1}, &struct{}{})
 	f.ok(f.adminKey, "add_to_up_next", map[string]any{"work_id": f.workA, "position": 2}, &struct{}{})
+	f.reveal(f.workB)
 	f.ok(f.memberKey, "set_reading_status", map[string]any{"work_id": f.workB, "status": "tbr"}, &struct{}{})
 
 	idsOf := func(key string, args map[string]any) ([]string, int) {

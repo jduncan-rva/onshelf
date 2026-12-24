@@ -152,6 +152,7 @@ func seedHydrationCatalog(tb testing.TB, s *Store, alice, bob string, n int) []s
 			}
 		}
 		if i%10 == 0 {
+			revealTo(tb, s, bob, w.ID)
 			if _, err := s.AddReadRun(ctx, bob, w.ID, ReadRunInput{Status: "finished", FinishedAt: "2024-06-01"}); err != nil {
 				tb.Fatal(err)
 			}

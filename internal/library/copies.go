@@ -129,12 +129,8 @@ func (s *Store) AddCopy(ctx context.Context, userID, workID string, in CopyInput
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM works WHERE id = ?`, workID).Scan(&exists); err != nil {
+	if err := requireAttachableWork(ctx, tx, userID, workID); err != nil {
 		return nil, err
-	}
-	if exists == 0 {
-		return nil, ErrNotFound
 	}
 	c, err := s.insertCopyTx(ctx, tx, userID, workID, in, s.now().UnixMilli())
 	if err != nil {

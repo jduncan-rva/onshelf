@@ -51,7 +51,7 @@ func newExtractionFixture(t *testing.T) *extractionFixture {
 	extractor.Start()
 	t.Cleanup(extractor.Stop)
 
-	f := &mcpFixture{t: t, url: hs.URL}
+	f := &mcpFixture{t: t, url: hs.URL, conn: conn}
 	res, body := f.rest("POST", "/api/v1/auth/setup", nil, map[string]string{"email": "alex@example.test", "display_name": "Alex Reader", "password": "password123"})
 	if res.StatusCode != http.StatusCreated {
 		t.Fatalf("setup = %d: %s", res.StatusCode, body)
@@ -185,6 +185,7 @@ func TestImpressionExtractRoutes(t *testing.T) {
 	if res, body := f.rest("PUT", "/api/v1/works/"+f.workA+"/user-state", f.adminCookie, map[string]any{"reflection": "Mine", "impression": map[string]any{"moods": []string{"sad"}}}); res.StatusCode != http.StatusOK {
 		t.Fatalf("save = %d: %s", res.StatusCode, body)
 	}
+	f.reveal(f.workB)
 	f.ok(f.memberKey, "set_reading_status", map[string]any{"work_id": f.workB, "status": "read", "reflection": "Sam's"}, &library.UserBook{})
 	for _, path := range []string{extract, backfill} {
 		if code, body := f.post(path, f.adminCookie, ""); code != http.StatusConflict || !strings.Contains(body, "disabled") {

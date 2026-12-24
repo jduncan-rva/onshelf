@@ -100,6 +100,7 @@ func TestLeaveTBREmptyEntryLeavesShelfAndQueue(t *testing.T) {
 	printOnly := tbrWork(t, s, a, "Print only")
 	print := addCopy(t, s, a, printOnly, "hardcover", 1)
 	bobTBR := "tbr"
+	revealTo(t, s, b, wish)
 	if _, err := s.UpsertUserState(ctx, b, wish, UserStateInput{Status: &bobTBR}); err != nil {
 		t.Fatal(err)
 	}

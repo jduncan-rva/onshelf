@@ -161,6 +161,7 @@ func testMatchedCommitQueueRollback(t *testing.T) {
 		WHERE id = ?`, target.ID)
 	mustExec(t, s, `UPDATE user_books SET reflection = 'alice note', updated_at = 1000 WHERE user_id = ? AND work_id = ?`, alice, target.ID)
 
+	revealTo(t, s, bob, target.ID)
 	bobStatus, bobNote := "tbr", "bob private note"
 	if _, err := s.UpsertUserState(ctx, bob, target.ID, UserStateInput{
 		Status: &bobStatus, Reflection: &bobNote, Tags: []string{"bob-shelf"},
@@ -360,7 +361,7 @@ func testDeleteWorkQueueRollback(t *testing.T) {
 	if got := rollbackQueue(t, s, bob); !reflect.DeepEqual(got, bobQueueBefore) {
 		t.Fatalf("bob queue after rollback = %+v, want %+v", got, bobQueueBefore)
 	}
-	gotCoverPath, err := s.GetCoverPath(ctx, target.ID)
+	gotCoverPath, err := s.GetCoverPath(ctx, alice, target.ID)
 	if err != nil || gotCoverPath != coverPath {
 		t.Fatalf("GetCoverPath after rollback = (%q, %v), want %q", gotCoverPath, err, coverPath)
 	}
@@ -395,7 +396,7 @@ func testDeleteWorkQueueRollback(t *testing.T) {
 	if _, err := os.Stat(coverPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("cover file still present after delete: err=%v", err)
 	}
-	if _, err := s.GetCoverPath(ctx, target.ID); !errors.Is(err, ErrNotFound) {
+	if _, err := s.GetCoverPath(ctx, alice, target.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetCoverPath after delete = %v, want ErrNotFound", err)
 	}
 	expectCompactedWithoutFirst(t, rollbackQueue(t, s, alice), aliceQueueBefore)

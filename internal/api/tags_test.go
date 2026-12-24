@@ -134,6 +134,7 @@ func TestAPITagsScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	tbr := "tbr"
+	revealWorkTo(t, conn, bob.ID, wish.ID)
 	if _, err := lib.UpsertUserState(ctx, bob.ID, ownedTBR.ID, library.UserStateInput{Status: &tbr, Tags: []string{"bob-private"}}); err != nil {
 		t.Fatal(err)
 	}

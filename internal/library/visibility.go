@@ -145,6 +145,18 @@ func requireVisibleWork(ctx context.Context, q rowQuerier, userID, workID string
 	return err
 }
 
+// requireAttachableWork returns ErrNotFound unless the work exists and is
+// either visible to the caller or owned by a household member, so works found
+// via CheckBook stay attachable while other users' private works do not.
+func requireAttachableWork(ctx context.Context, q rowQuerier, userID, workID string) error {
+	var id string
+	err := q.QueryRowContext(ctx, `SELECT w.id FROM works w WHERE w.id = ? AND `+checkVisibility(true), workID, userID, userID, userID, userID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
 func deleteReaderWork(ctx context.Context, tx *sql.Tx, userID, workID string) error {
 	for _, stmt := range []string{
 		`DELETE FROM copies WHERE owner_user_id = ? AND work_id = ? AND audiobookshelf_url = ''`,

@@ -322,6 +322,7 @@ func TestMarkReadLogCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Bob's finished history must not satisfy Alice's completion.
+	revealTo(t, s, bob, work.ID)
 	if _, err := s.AddReadRun(ctx, bob, work.ID, ReadRunInput{Status: "finished", FinishedAt: "2025-01-01"}); err != nil {
 		t.Fatal(err)
 	}
@@ -412,6 +413,7 @@ func TestMarkDNFLogCompletionAndReconcile(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Bob's DNF run must not satisfy Alice's DNF outcome run.
+	revealTo(t, s, bob, work.ID)
 	if _, err := s.AddReadRun(ctx, bob, work.ID, ReadRunInput{Status: "dnf", FinishedAt: "2025-02-01"}); err != nil {
 		t.Fatal(err)
 	}
@@ -478,6 +480,7 @@ func TestRemovingLastFinishedRunReconcilesRead(t *testing.T) {
 	if _, err := s.UpsertUserState(ctx, alice, work.ID, UserStateInput{Reflection: &note}); err != nil {
 		t.Fatal(err)
 	}
+	revealTo(t, s, bob, work.ID)
 	if _, err := s.AddReadRun(ctx, bob, work.ID, ReadRunInput{Status: "finished"}); err != nil {
 		t.Fatal(err)
 	}

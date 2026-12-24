@@ -43,7 +43,7 @@ func (s *Server) handleEnrichAuthor(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuthorPhoto(w http.ResponseWriter, r *http.Request) {
-	full, err := s.cfg.Library.GetAuthorPhotoPath(r.Context(), r.PathValue("id"))
+	full, err := s.cfg.Library.GetAuthorPhotoPath(r.Context(), currentUser(r).ID, r.PathValue("id"))
 	if err != nil {
 		if errors.Is(err, library.ErrNotFound) {
 			http.NotFound(w, r)
@@ -53,7 +53,7 @@ func (s *Server) handleAuthorPhoto(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", "private, max-age=86400")
 	http.ServeFile(w, r, full)
 }
 
@@ -85,7 +85,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCover(w http.ResponseWriter, r *http.Request) {
-	full, err := s.cfg.Library.GetCoverPath(r.Context(), r.PathValue("work_id"))
+	full, err := s.cfg.Library.GetCoverPath(r.Context(), currentUser(r).ID, r.PathValue("work_id"))
 	if err != nil {
 		if errors.Is(err, library.ErrNotFound) {
 			http.NotFound(w, r)
@@ -95,6 +95,6 @@ func (s *Server) handleCover(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", "private, max-age=86400")
 	http.ServeFile(w, r, full)
 }

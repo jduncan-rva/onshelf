@@ -130,6 +130,7 @@ func TestPrintAcquisitionTBRRESTAndMCP(t *testing.T) {
 		return f.restWork(key, id).UserBook.Status
 	}
 
+	f.reveal(f.workB)
 	// REST copy add keeps the copy-only response and defaults the caller only.
 	res, body := f.restAs(f.memberKey, "POST", "/api/v1/works/"+f.workB+"/copies", map[string]any{"format": "paperback"})
 	var created map[string]any
