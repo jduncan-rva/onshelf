@@ -53,6 +53,9 @@ func TestHouseholdEmbeddingSettingsAPI(t *testing.T) {
 
 	do := func(s *Server, method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		if cookie != nil {
 			req.AddCookie(cookie)
 		}

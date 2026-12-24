@@ -270,12 +270,24 @@ func requiredRESTScope(method string) string {
 	return auth.ScopeWrite
 }
 
-// denyAccessTokens blocks OIDC callers from minting credentials (API keys,
-// accounts, passwords) that would escape their scope and lifetime limits.
+// denyAccessTokens blocks OIDC callers from managing credentials, accounts,
+// or provider settings that escape their scope and lifetime limits.
 func denyAccessTokens(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if accessTokenGrant(r.Context()) != nil {
-			writeErr(w, http.StatusForbidden, "OIDC access tokens cannot create API keys, create accounts, or change passwords")
+			writeErr(w, http.StatusForbidden, "OIDC access tokens cannot manage credentials, accounts, or provider settings")
+			return
+		}
+		next(w, r)
+	}
+}
+
+// requireSession blocks API key and OIDC access token callers so routes like
+// local password change require an authenticated browser session cookie.
+func requireSession(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if accessTokenGrant(r.Context()) != nil || strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+			writeErr(w, http.StatusForbidden, "session authentication required")
 			return
 		}
 		next(w, r)

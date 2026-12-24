@@ -71,6 +71,10 @@ func TestPasswordRoutes(t *testing.T) {
 		}
 	}
 	me(caller, "", false)
+	// API keys cannot set an initial password on an SSO-only account or change an existing one.
+	request("PUT", "auth/password", `{"new_password":"api key password"}`, "", "Bearer "+key, 403)
+	request("PUT", "auth/password", `{"new_password":"api key password"}`, caller, "Bearer "+key, 403)
+	me(caller, "", false)
 	request("PUT", "auth/password", `{"new_password":"short"}`, caller, "", 400)
 	request("PUT", "auth/password", `{"new_password":"`+strings.Repeat("a", 73)+`"}`, caller, "", 400)
 	request("PUT", "auth/password", `{"new_password":"first password"}`, caller, "", 200)
@@ -87,8 +91,8 @@ func TestPasswordRoutes(t *testing.T) {
 	me(caller, "", true)
 	request("GET", "auth/me", "", other, "", 401)
 
-	request("PUT", "auth/password", `{"current_password":"second password","new_password":"third password"}`, caller, "Bearer "+key, 200)
-	request("GET", "auth/me", "", caller, "", 401)
+	request("PUT", "auth/password", `{"current_password":"second password","new_password":"third password"}`, caller, "Bearer "+key, 403)
+	me(caller, "", true)
 	me("", "Bearer "+key, true)
 
 	reset := "users/" + member.ID + "/password"
@@ -104,7 +108,7 @@ func TestPasswordRoutes(t *testing.T) {
 	if err != nil || u.ID != member.ID || u.Role != "member" || !u.HasPassword {
 		t.Fatalf("SSO link: %v %v", u, err)
 	}
-	request("POST", "auth/login", `{"email":"reader@example.test","password":"third password"}`, "", "", 401)
+	request("POST", "auth/login", `{"email":"reader@example.test","password":"second password"}`, "", "", 401)
 	req := httptest.NewRequest("POST", "/api/v1/auth/login", strings.NewReader(`{"email":"reader@example.test","password":"reset password"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()

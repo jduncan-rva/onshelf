@@ -310,6 +310,68 @@ func TestOIDCBearerAdminCannotMintAccountsOrPasswords(t *testing.T) {
 	}
 }
 
+func TestOIDCBearerDeniedOnCredentialAndProviderRoutes(t *testing.T) {
+	t.Parallel()
+	f := newBearerFixture(t)
+	adminRead := f.idp.mint(t, "jamie-sub", "onshelf:read", nil)
+	adminWrite := f.idp.mint(t, "jamie-sub", "onshelf:write", nil)
+	memberWrite := f.idp.mint(t, "sam-sub", "onshelf:write", nil)
+
+	// Create a real API key so DELETE targets an existing key ID.
+	res, body := f.rest("POST", "/api/v1/api-keys", f.adminCookie, map[string]string{"name": "keep-me"})
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create api key = %d: %s", res.StatusCode, body)
+	}
+	var created struct {
+		APIKey struct {
+			ID string `json:"id"`
+		} `json:"api_key"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil || created.APIKey.ID == "" {
+		t.Fatalf("decode api key: %v %s", err, body)
+	}
+
+	// API key callers still cannot call PUT /auth/password.
+	if res, body := f.bearer("PUT", "/api/v1/auth/password", f.adminKey, map[string]string{
+		"current_password": "password123", "new_password": "password456",
+	}); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("api key change password = %d: %s", res.StatusCode, body)
+	}
+
+	// OIDC tokens are denied (403) on every credential/provider mutation route,
+	// even for admins holding onshelf:write.
+	denied := []struct {
+		name, method, path, token string
+		body                      any
+	}{
+		{"read list api-keys", "GET", "/api/v1/api-keys", adminRead, nil},
+		{"write list api-keys", "GET", "/api/v1/api-keys", adminWrite, nil},
+		{"member list api-keys", "GET", "/api/v1/api-keys", memberWrite, nil},
+		{"create api-key", "POST", "/api/v1/api-keys", adminWrite, map[string]string{"name": "nope"}},
+		{"delete api-key", "DELETE", "/api/v1/api-keys/" + created.APIKey.ID, adminWrite, nil},
+		{"put password", "PUT", "/api/v1/auth/password", adminWrite, map[string]string{"current_password": "password123", "new_password": "password456"}},
+		{"put audiobookshelf", "PUT", "/api/v1/audiobookshelf", memberWrite, map[string]string{"server_url": "https://abs.example.test", "token": "tok"}},
+		{"delete audiobookshelf", "DELETE", "/api/v1/audiobookshelf", memberWrite, nil},
+		{"put llm", "PUT", "/api/v1/household/llm", adminWrite, map[string]any{"enabled": false}},
+		{"put embeddings", "PUT", "/api/v1/household/embeddings", adminWrite, map[string]any{"enabled": false}},
+		{"put reranker", "PUT", "/api/v1/household/reranker", adminWrite, map[string]any{"enabled": false}},
+	}
+	for _, tc := range denied {
+		res, body := f.bearer(tc.method, tc.path, tc.token, tc.body)
+		if res.StatusCode != http.StatusForbidden {
+			t.Errorf("%s (%s %s) = %d, want 403: %s", tc.name, tc.method, tc.path, res.StatusCode, body)
+		}
+		if strings.Contains(string(body), "insufficient_scope") {
+			t.Errorf("%s (%s %s) denied for scope instead of credential boundary: %s", tc.name, tc.method, tc.path, body)
+		}
+	}
+
+	// Verify the existing API key survived the denied DELETE.
+	if res, body := f.bearer("GET", "/api/v1/api-keys", f.adminKey, nil); res.StatusCode != http.StatusOK || !strings.Contains(string(body), created.APIKey.ID) {
+		t.Fatalf("api key list after denied delete = %d: %s", res.StatusCode, body)
+	}
+}
+
 func TestOIDCBearerRejectsInvalidAndUnlinkedTokens(t *testing.T) {
 	t.Parallel()
 	f := newBearerFixture(t)
