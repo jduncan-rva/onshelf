@@ -98,9 +98,9 @@ func TestSSOConfigValidation(t *testing.T) {
 		"explicit http userinfo url": func(c *SSOConfig) { *c = validExplicitConfig(); c.UserInfoURL = "http://idp.example.test/u" },
 		"explicit http auth url":     func(c *SSOConfig) { *c = validExplicitConfig(); c.AuthURL = "http://idp.example.test/a" },
 		"oversized label":            func(c *SSOConfig) { c.Label = strings.Repeat("a", ssoMaxLabelLength+1) },
-		"label newline":              func(c *SSOConfig) { c.Label = "Sadie\nAuth" },
+		"label newline":              func(c *SSOConfig) { c.Label = "Authentik\nAuth" },
 		"label tab":                  func(c *SSOConfig) { c.Label = "\t" },
-		"label del":                  func(c *SSOConfig) { c.Label = "Sadie\x7f" },
+		"label del":                  func(c *SSOConfig) { c.Label = "Authentik\x7f" },
 	}
 	for name, mutate := range invalid {
 		cfg := validDiscoveryConfig()

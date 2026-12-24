@@ -65,8 +65,8 @@ func TestAPIRoundTrip(t *testing.T) {
 	}
 
 	setupRec := do("POST", "/api/v1/auth/setup", map[string]string{
-		"email":        "jamie@example.test",
-		"display_name": "Jamie",
+		"email":        "alex@example.test",
+		"display_name": "Alex Reader",
 		"password":     "password123",
 	}, "")
 	if setupRec.Code != http.StatusCreated {
@@ -124,7 +124,7 @@ func TestAPIRoundTrip(t *testing.T) {
 func TestAPIPrivateTagSearch(t *testing.T) {
 	t.Parallel()
 	f := newMCPFixture(t)
-	f.tagWork(f.adminKey, f.workA, "jamiepick")
+	f.tagWork(f.adminKey, f.workA, "alexpick")
 	f.tagWork(f.memberKey, f.workA, "samshelf")
 
 	list := func(key, q string) string {
@@ -159,21 +159,21 @@ func TestAPIPrivateTagSearch(t *testing.T) {
 	}
 
 	for _, tc := range []struct{ key, q, want string }{
-		{f.adminKey, "jamie", f.workA},
-		{f.adminKey, "guin+jamiepick", f.workA},
+		{f.adminKey, "alex", f.workA},
+		{f.adminKey, "guin+alexpick", f.workA},
 		{f.adminKey, "samshelf", ""},
 		{f.memberKey, "samsh", f.workA},
-		{f.memberKey, "jamiepick", ""},
+		{f.memberKey, "alexpick", ""},
 		{f.memberKey, "kindred", ""},
 	} {
 		if got := list(tc.key, tc.q); got != tc.want {
 			t.Fatalf("list %q = %q, want %q", tc.q, got, tc.want)
 		}
 	}
-	if c := check(f.memberKey, "jamiepick"); c.Work != nil || c.Verdict != "not_in_library" {
+	if c := check(f.memberKey, "alexpick"); c.Work != nil || c.Verdict != "not_in_library" {
 		t.Fatalf("member check saw admin tag: %+v", c)
 	}
-	if c := check(f.adminKey, "jamiepick"); c.Work == nil || c.Work.ID != f.workA {
+	if c := check(f.adminKey, "alexpick"); c.Work == nil || c.Work.ID != f.workA {
 		t.Fatalf("admin own-tag check = %+v", c)
 	}
 	if c := check(f.memberKey, "9780441478125"); c.Work == nil || c.Work.ID != f.workA || c.MatchedBy != "isbn13" {
@@ -292,7 +292,7 @@ func TestAPILogoutDeleteSessionError(t *testing.T) {
 		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
 		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
 	})
-	creds := map[string]string{"email": "jamie@example.test", "password": "password123"}
+	creds := map[string]string{"email": "alex@example.test", "password": "password123"}
 	do := func(path string, body any, cookie *http.Cookie) *httptest.ResponseRecorder {
 		var buf bytes.Buffer
 		_ = json.NewEncoder(&buf).Encode(body)
@@ -307,7 +307,7 @@ func TestAPILogoutDeleteSessionError(t *testing.T) {
 	}
 
 	setupRec := do("/api/v1/auth/setup", map[string]string{
-		"email": creds["email"], "display_name": "Jamie", "password": creds["password"],
+		"email": creds["email"], "display_name": "Alex Reader", "password": creds["password"],
 	}, nil)
 	if setupRec.Code != http.StatusCreated {
 		t.Fatalf("setup = %d: %s", setupRec.Code, setupRec.Body.String())
@@ -886,16 +886,16 @@ func TestAPIAuthPrecedence(t *testing.T) {
 	}{
 		{"admin_cookie_member_bearer", f.adminCookie, "Bearer " + f.memberKey, "sam@example.test", http.StatusForbidden},
 		{"admin_cookie_member_lower_bearer", f.adminCookie, "bearer " + f.memberKey, "sam@example.test", http.StatusForbidden},
-		{"member_cookie_admin_bearer", memberCookie, "Bearer " + f.adminKey, "jamie@example.test", http.StatusOK},
-		{"member_cookie_admin_lower_bearer", memberCookie, "bearer " + f.adminKey, "jamie@example.test", http.StatusOK},
-		{"admin_cookie_whitespace_fallback", f.adminCookie, "   \t  ", "jamie@example.test", http.StatusOK},
+		{"member_cookie_admin_bearer", memberCookie, "Bearer " + f.adminKey, "alex@example.test", http.StatusOK},
+		{"member_cookie_admin_lower_bearer", memberCookie, "bearer " + f.adminKey, "alex@example.test", http.StatusOK},
+		{"admin_cookie_whitespace_fallback", f.adminCookie, "   \t  ", "alex@example.test", http.StatusOK},
 	}
 	for _, tc := range overrideCases {
 		t.Run(tc.name, func(t *testing.T) {
 			assertAuthOverride(f, tc.cookie, tc.authHdr, tc.wantEmail, tc.usersStatus)
 		})
 	}
-	assertAuthStatus(f, f.adminCookie, "   \t  ", true, "jamie@example.test")
+	assertAuthStatus(f, f.adminCookie, "   \t  ", true, "alex@example.test")
 
 	rejectCases := []struct {
 		name    string
@@ -997,7 +997,7 @@ func TestAPIEnrichmentRequeueWakesEnricher(t *testing.T) {
 		srv.ServeHTTP(rec, req)
 		return rec
 	}
-	setup := do("POST", "/api/v1/auth/setup", "application/json", `{"email":"jamie@example.test","display_name":"Jamie","password":"password123"}`, nil)
+	setup := do("POST", "/api/v1/auth/setup", "application/json", `{"email":"alex@example.test","display_name":"Alex Reader","password":"password123"}`, nil)
 	if setup.Code != http.StatusCreated {
 		t.Fatalf("setup = %d: %s", setup.Code, setup.Body.String())
 	}
@@ -1275,14 +1275,14 @@ func TestAPICredentialLookupErrorsSurface(t *testing.T) {
 	}
 	bg := context.Background()
 	setupRec := call(bg, "POST", "/api/v1/auth/setup",
-		`{"email":"jamie@example.test","display_name":"Jamie","password":"password123"}`, nil, "")
+		`{"email":"alex@example.test","display_name":"Alex Reader","password":"password123"}`, nil, "")
 	if setupRec.Code != http.StatusCreated {
 		t.Fatalf("setup = %d: %s", setupRec.Code, setupRec.Body.String())
 	}
 	cookie := setupRec.Result().Cookies()[0]
 	login := func() *http.Cookie {
 		t.Helper()
-		rec := call(bg, "POST", "/api/v1/auth/login", `{"email":"jamie@example.test","password":"password123"}`, nil, "")
+		rec := call(bg, "POST", "/api/v1/auth/login", `{"email":"alex@example.test","password":"password123"}`, nil, "")
 		if rec.Code != http.StatusOK {
 			t.Fatalf("login = %d: %s", rec.Code, rec.Body.String())
 		}
@@ -1333,15 +1333,15 @@ func TestAPICredentialLookupErrorsSurface(t *testing.T) {
 	}
 
 	// Seed a real API key and work so the MCP check uses a valid request.
-	jamie, err := authStore.AuthenticatePassword(bg, "jamie@example.test", "password123")
+	alex, err := authStore.AuthenticatePassword(bg, "alex@example.test", "password123")
 	if err != nil {
-		t.Fatalf("authenticate jamie: %v", err)
+		t.Fatalf("authenticate alex: %v", err)
 	}
-	work, err := libStore.CreateWork(bg, jamie.ID, library.CreateWorkInput{Title: "Credential Side Effect", Authors: []string{"Test Author"}})
+	work, err := libStore.CreateWork(bg, alex.ID, library.CreateWorkInput{Title: "Credential Side Effect", Authors: []string{"Test Author"}})
 	if err != nil {
 		t.Fatalf("create work: %v", err)
 	}
-	_, mcpKey, err := authStore.CreateAPIKey(bg, jamie.ID, "mcp")
+	_, mcpKey, err := authStore.CreateAPIKey(bg, alex.ID, "mcp")
 	if err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
@@ -1359,7 +1359,7 @@ func TestAPICredentialLookupErrorsSurface(t *testing.T) {
 	readingStatus := func() string {
 		t.Helper()
 		var st string
-		if err := conn.QueryRow(`SELECT status FROM user_books WHERE user_id = ? AND work_id = ?`, jamie.ID, work.ID).Scan(&st); err != nil {
+		if err := conn.QueryRow(`SELECT status FROM user_books WHERE user_id = ? AND work_id = ?`, alex.ID, work.ID).Scan(&st); err != nil {
 			t.Fatalf("read user_books status: %v", err)
 		}
 		return st

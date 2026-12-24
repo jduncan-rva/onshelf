@@ -52,7 +52,7 @@ func newExtractionFixture(t *testing.T) *extractionFixture {
 	t.Cleanup(extractor.Stop)
 
 	f := &mcpFixture{t: t, url: hs.URL}
-	res, body := f.rest("POST", "/api/v1/auth/setup", nil, map[string]string{"email": "jamie@example.test", "display_name": "Jamie", "password": "password123"})
+	res, body := f.rest("POST", "/api/v1/auth/setup", nil, map[string]string{"email": "alex@example.test", "display_name": "Alex Reader", "password": "password123"})
 	if res.StatusCode != http.StatusCreated {
 		t.Fatalf("setup = %d: %s", res.StatusCode, body)
 	}
@@ -128,7 +128,7 @@ func (f *extractionFixture) workID(title string) string {
 func TestImpressionExtractionEnqueuesWithoutBlockingSaves(t *testing.T) {
 	t.Parallel()
 	f := newExtractionFixture(t)
-	const admin = "jamie@example.test"
+	const admin = "alex@example.test"
 	f.setEnabled(true)
 
 	start := time.Now()
@@ -177,7 +177,7 @@ func TestImpressionExtractionEnqueuesWithoutBlockingSaves(t *testing.T) {
 func TestImpressionExtractRoutes(t *testing.T) {
 	t.Parallel()
 	f := newExtractionFixture(t)
-	const admin, member = "jamie@example.test", "sam@example.test"
+	const admin, member = "alex@example.test", "sam@example.test"
 	extract := "/api/v1/works/" + f.workA + "/impression/extract"
 	backfill := "/api/v1/impression-extractions/backfill"
 
@@ -210,7 +210,7 @@ func TestImpressionExtractRoutes(t *testing.T) {
 	}
 
 	_, adminJob := f.job(admin, f.workA)
-	// Backfill is caller-scoped: Sam's unlocked reflection queues; Jamie's (already pending) does not repeat.
+	// Backfill is caller-scoped: Sam's unlocked reflection queues; Alex's (already pending) does not repeat.
 	if code, body := f.post(backfill, nil, f.memberKey); code != http.StatusAccepted || !strings.Contains(body, `"queued":1`) {
 		t.Fatalf("member backfill = %d: %s", code, body)
 	}
@@ -228,7 +228,7 @@ func TestImpressionExtractRoutes(t *testing.T) {
 func TestMCPSetReadingStatusWakesExtractor(t *testing.T) {
 	t.Parallel()
 	f := newExtractionFixture(t)
-	const admin = "jamie@example.test"
+	const admin = "alex@example.test"
 	// Fail fast: the worker must record an outcome, not hang on the never-answering LLM.
 	fail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)
