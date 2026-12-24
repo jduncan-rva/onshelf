@@ -136,3 +136,23 @@ func TestSSOProviderFromEnvRejectsPartialOrInvalid(t *testing.T) {
 		}
 	}
 }
+
+func TestCookieSecureWarning(t *testing.T) {
+	t.Parallel()
+	const https = "https://onshelf.example.test/api/v1/auth/sso/callback"
+	for name, tc := range map[string]struct {
+		cookieSecure bool
+		redirect     string
+		warn         bool
+	}{
+		"https insecure cookie":  {false, https, true},
+		"https uppercase scheme": {false, "HTTPS://onshelf.example.test/api/v1/auth/sso/callback", true},
+		"https secure cookie":    {true, https, false},
+		"http redirect":          {false, "http://onshelf.example.test/api/v1/auth/sso/callback", false},
+		"sso disabled":           {false, "", false},
+	} {
+		if got := cookieSecureWarning(tc.cookieSecure, tc.redirect); (got != "") != tc.warn {
+			t.Fatalf("%s: warning=%q, want warn=%v", name, got, tc.warn)
+		}
+	}
+}
