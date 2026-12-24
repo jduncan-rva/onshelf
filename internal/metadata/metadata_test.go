@@ -34,6 +34,9 @@ func TestOpenLibraryLookupAndCoverCache(t *testing.T) {
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("User-Agent"); got != "OnShelf/0.1 (https://onshelf.cc)" {
+			t.Errorf("%s User-Agent = %q", r.URL.Path, got)
+		}
 		switch r.URL.Path {
 		case "/isbn/9780441172719.json":
 			w.Header().Set("Content-Type", "application/json")
