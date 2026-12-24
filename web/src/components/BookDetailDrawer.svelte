@@ -7,7 +7,7 @@
   import QuarterStarPicker from './QuarterStarPicker.svelte';
   import WrapUpSheet, { type WrapUpDraft } from './WrapUpSheet.svelte';
   import ImpressionDisplay from './ImpressionDisplay.svelte';
-  import { pickEditionISBN, pickPreferredISBN } from '../lib/buyback.mjs';
+  import { pickPreferredISBN } from '../lib/buyback.mjs';
   import {
     captureFocusNeighbors,
     findWorkTrigger,
@@ -1036,7 +1036,6 @@
             <h3 class="subsection-heading mb-2.5">Editions</h3>
             <ul class="divide-y text-xs font-mono-meta" style="border-color: var(--border); color: var(--ink-muted);">
               {#each detail.editions as ed}
-                {@const edIsbn = pickEditionISBN(ed)}
                 <li class="flex flex-wrap items-start justify-between gap-2 py-2" style="border-color: var(--border);">
                   <div class="min-w-0 pt-1.5">
                     <span class="select-all tabular-nums" style={edIsbn ? 'color: var(--ink-body);' : ''}>
@@ -1045,9 +1044,6 @@
                     {#if ed.format && ed.format !== 'unknown'} · {ed.format}{/if}
                     {#if ed.publisher} · {ed.publisher}{/if}
                   </div>
-                  {#if edIsbn}
-                    <BuyBackAction isbn={edIsbn} compact />
-                  {/if}
                 </li>
               {/each}
             </ul>

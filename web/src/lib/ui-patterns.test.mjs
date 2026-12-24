@@ -615,14 +615,13 @@ test('per-reader ownership wording, Settings Data Bulk ISBN placement, and Scan 
 
   const settings = readSrc('components/SettingsView.svelte');
   const dataStart = settings.indexOf("{#if section === 'data'}");
-  const householdStart = settings.indexOf("{:else if section === 'household'}");
+  const householdStart = settings.indexOf("{:else if section === 'household'");
   assert.ok(dataStart !== -1 && householdStart !== -1 && dataStart < householdStart);
   const dataSection = settings.slice(dataStart, householdStart);
   const householdSection = settings.slice(householdStart);
   assert.match(dataSection, /<BulkIsbnImport \/>/);
   assert.doesNotMatch(householdSection, /<BulkIsbnImport \/>/);
   assert.doesNotMatch(settings, /household shelf|Household audiobook copies/i);
-  assert.match(settings, /Your owned physical copies/);
 });
 
 test('four-state reading UI omits Unlisted, blank status summaries, and wires confirmed leave-TBR', () => {

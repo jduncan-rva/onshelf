@@ -37,6 +37,7 @@
     defaultRoute,
     catalogModeRoute,
     defaultShelfFilters,
+    enforceRouteAccess,
     formatRoute,
     isCatalogView,
     isEditableTarget,
@@ -264,6 +265,13 @@
       input.select();
     }
   }
+
+  // Non-admins cannot stay on /settings/household (matches AccountMenu).
+  $effect(() => {
+    if (mode !== 'online' || !user) return;
+    const allowed = enforceRouteAccess(route, user.role === 'admin') as Route;
+    if (allowed !== route) commitRoute(allowed, 'replace');
+  });
 
   function onPopState() {
     if (mode === 'offline') return;
