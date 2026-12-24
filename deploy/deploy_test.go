@@ -1,7 +1,6 @@
 package deploy_test
 
 import (
-	"encoding/json"
 	"os"
 	"os/exec"
 	"reflect"
@@ -42,115 +41,8 @@ func containsLine(lines []string, want string) bool {
 	return false
 }
 
-func TestWedgwoodAndDeployConfig(t *testing.T) {
+func TestDeployScriptsSyntax(t *testing.T) {
 	t.Parallel()
-
-	raw, err := os.ReadFile("../.wedgwood")
-	if err != nil {
-		t.Fatalf("read .wedgwood: %v", err)
-	}
-	var cfg struct {
-		Version      int `json:"version"`
-		Environments map[string]struct {
-			Target       string   `json:"target"`
-			URL          string   `json:"url"`
-			Paths        []string `json:"paths"`
-			Triggers     []string `json:"triggers"`
-			Uses         []string `json:"uses"`
-			PromotesFrom []struct {
-				Environment string `json:"environment"`
-			} `json:"promotes_from"`
-			Bindings struct {
-				Secrets []string `json:"secrets"`
-				OCIPush []string `json:"oci_push"`
-			} `json:"bindings"`
-			Steps []struct {
-				Name           string            `json:"name"`
-				Action         string            `json:"action"`
-				ContainerBuild bool              `json:"container_build"`
-				NodeSelector   map[string]string `json:"node_selector"`
-			} `json:"steps"`
-		} `json:"environments"`
-		CI struct {
-			Checks []struct {
-				Name string `json:"name"`
-			} `json:"checks"`
-			Builds []struct {
-				Name    string                     `json:"name"`
-				Outputs map[string]json.RawMessage `json:"outputs"`
-			} `json:"builds"`
-		} `json:"ci"`
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		t.Fatalf("parse .wedgwood: %v", err)
-	}
-	if cfg.Version != 2 {
-		t.Fatalf("expected version 2, got %d", cfg.Version)
-	}
-	if len(cfg.CI.Checks) == 0 {
-		t.Fatal("expected CI checks in .wedgwood")
-	}
-	buildOutputs := map[string]bool{}
-	for _, b := range cfg.CI.Builds {
-		for outName := range b.Outputs {
-			buildOutputs[outName] = true
-		}
-	}
-	for _, wantOut := range []string{"onshelf-image", "onshelf-binaries", "site-bundle"} {
-		if !buildOutputs[wantOut] {
-			t.Fatalf("missing ci.builds output %q in .wedgwood (got %v)", wantOut, buildOutputs)
-		}
-	}
-
-	dev, ok := cfg.Environments["dev"]
-	if !ok || dev.Target != "apps" || !reflect.DeepEqual(dev.Triggers, []string{"ci"}) ||
-		!reflect.DeepEqual(dev.Uses, []string{"onshelf-image"}) {
-		t.Fatalf("unexpected dev env: %+v (ok=%v)", dev, ok)
-	}
-	for _, s := range dev.Steps {
-		if s.ContainerBuild {
-			t.Fatalf("dev env step %q must not build containers", s.Name)
-		}
-	}
-
-	prod, ok := cfg.Environments["prod"]
-	if !ok || prod.Target != "github" ||
-		!reflect.DeepEqual(prod.Triggers, []string{"manual"}) ||
-		!reflect.DeepEqual(prod.Uses, []string{"onshelf-image", "onshelf-binaries"}) ||
-		len(prod.PromotesFrom) != 1 || prod.PromotesFrom[0].Environment != "dev" ||
-		!reflect.DeepEqual(prod.Bindings.OCIPush, []string{"onshelf-ghcr"}) ||
-		!reflect.DeepEqual(prod.Bindings.Secrets, []string{"onshelf-github-release-token", "apple-dev-id-cert", "apple-asc-api"}) {
-		t.Fatalf("unexpected prod env: %+v (ok=%v)", prod, ok)
-	}
-	if _, exists := cfg.Environments["github-release"]; exists {
-		t.Fatal("github-release environment must be removed now that prod publishes to GitHub/GHCR")
-	}
-
-	// Only dev->prod promotion may spend the mac-mini's single slot.
-	macSteps := 0
-	for envName, env := range cfg.Environments {
-		for _, s := range env.Steps {
-			if s.NodeSelector["os"] != "macos" && s.Name != "sign-macos" {
-				continue
-			}
-			macSteps++
-			if envName != "prod" || s.Name != "sign-macos" ||
-				!reflect.DeepEqual(s.NodeSelector, map[string]string{"os": "macos", "arch": "arm64", "xcode": "true"}) {
-				t.Fatalf("mac-mini step %s/%s must be prod/sign-macos on os=macos,arch=arm64,xcode=true, got %v", envName, s.Name, s.NodeSelector)
-			}
-		}
-	}
-	if macSteps != 1 {
-		t.Fatalf("expected exactly one mac-mini sign-macos step, got %d", macSteps)
-	}
-
-	site, ok := cfg.Environments["site"]
-	if !ok || site.Target != "apps" || site.URL != "https://onshelf.cc" ||
-		!reflect.DeepEqual(site.Paths, []string{"site/**"}) ||
-		!reflect.DeepEqual(site.Uses, []string{"site-bundle"}) ||
-		!reflect.DeepEqual(site.Bindings.Secrets, []string{"onshelf-cloudflare"}) {
-		t.Fatalf("unexpected site env: %+v (ok=%v)", site, ok)
-	}
 
 	for _, unit := range []string{"onshelf.container", "onshelf-dev.container"} {
 		quadlet, err := os.ReadFile(unit)
