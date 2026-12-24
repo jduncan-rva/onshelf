@@ -65,7 +65,32 @@ func NewServer(cfg Config) *Server {
 	return s
 }
 
+// longRequestTimeout is the read/write deadline for routes that upload or
+// stream large bodies or run longer than the server's default WriteTimeout.
+const longRequestTimeout = 30 * time.Minute
+
+func hasLongDeadline(r *http.Request) bool {
+	p := r.URL.Path
+	switch {
+	case r.Method == http.MethodPost && strings.HasPrefix(p, "/api/v1/import/"),
+		r.Method == http.MethodGet && strings.HasPrefix(p, "/api/v1/export/"),
+		r.Method == http.MethodPost && (p == "/api/v1/audiobookshelf/sync" ||
+			p == "/api/v1/impression-extractions/backfill" ||
+			p == "/api/v1/works/tags/backfill"),
+		p == "/api/v1/mcp":
+		return true
+	}
+	return false
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if hasLongDeadline(r) {
+		// ErrNotSupported (wrapped writers, tests) leaves the server defaults in place.
+		rc := http.NewResponseController(w)
+		deadline := time.Now().Add(longRequestTimeout)
+		_ = rc.SetReadDeadline(deadline)
+		_ = rc.SetWriteDeadline(deadline)
+	}
 	s.mux.ServeHTTP(w, r)
 }
 

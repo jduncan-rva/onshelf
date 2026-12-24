@@ -1515,3 +1515,51 @@ func TestAPIStructuredFilters(t *testing.T) {
 		}
 	}
 }
+
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	read, write time.Time
+}
+
+func (d *deadlineRecorder) SetReadDeadline(t time.Time) error  { d.read = t; return nil }
+func (d *deadlineRecorder) SetWriteDeadline(t time.Time) error { d.write = t; return nil }
+
+func TestLongRoutesExtendDeadlines(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	srv := NewServer(Config{
+		Auth:     auth.NewStore(conn),
+		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
+		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
+	})
+	cases := []struct {
+		method, path string
+		long         bool
+	}{
+		{"POST", "/api/v1/import/storygraph", true},
+		{"POST", "/api/v1/import/isbns", true},
+		{"GET", "/api/v1/export/json", true},
+		{"POST", "/api/v1/audiobookshelf/sync", true},
+		{"POST", "/api/v1/impression-extractions/backfill", true},
+		{"POST", "/api/v1/works/tags/backfill", true},
+		{"POST", "/api/v1/mcp", true},
+		{"GET", "/api/v1/works", false},
+		{"POST", "/api/v1/discover/refresh", false},
+		{"POST", "/api/v1/works/1/enrich", false},
+	}
+	for _, c := range cases {
+		rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		srv.ServeHTTP(rec, httptest.NewRequest(c.method, c.path, nil))
+		if got := !rec.read.IsZero() && !rec.write.IsZero(); got != c.long {
+			t.Errorf("%s %s: extended=%v, want %v", c.method, c.path, got, c.long)
+		}
+		if c.long && time.Until(rec.write) < 120*time.Second {
+			t.Errorf("%s %s: write deadline %v not beyond default", c.method, c.path, time.Until(rec.write))
+		}
+	}
+}
