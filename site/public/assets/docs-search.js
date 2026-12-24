@@ -84,8 +84,11 @@
     var p = document.createElement("p");
     p.className = "search-snippet";
 
+    // Longest first: at an overlapping prefix (e.g. "read" vs "reading") the
+    // alternation must prefer the longer term regardless of query order.
     var escaped = terms
       .filter(Boolean)
+      .sort(function (a, b) { return b.length - a.length; })
       .map(function (t) { return t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); });
     if (!escaped.length) {
       p.textContent = slice;
