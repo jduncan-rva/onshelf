@@ -547,15 +547,15 @@ onshelf export json       --user you@example.com --output backup.json</code></pr
             <p class="eyebrow">Self-hosting</p>
             <h2 id="host-heading" class="section-heading">One static binary. One data directory.</h2>
             <p class="section-subtitle">
-              No external database server, no Node runtime in production, and no font CDNs. Everything lives in one SQLite-backed binary ready for bare metal or Podman Quadlet.
+              Pull a multi-arch GHCR container image, download a static binary, or deploy to Railway, Fly.io, Render, or Coolify. No external database server and no Node runtime in production.
             </p>
           </div>
 
           <div class="host-grid">
             <ul class="host-list">
               <li>
-                <strong>Zero-CGO static binary</strong>
-                <span>Embedded Svelte 5 web app and pure-Go SQLite (<code>modernc.org/sqlite</code>).</span>
+                <strong>Zero-CGO static binary &amp; distroless image</strong>
+                <span>Embedded Svelte 5 web app and pure-Go SQLite (<code>modernc.org/sqlite</code>) for <code>linux/amd64</code>, <code>linux/arm64</code>, macOS (signed &amp; notarized), and Windows.</span>
               </li>
               <li>
                 <strong>Single data directory</strong>
@@ -566,18 +566,26 @@ onshelf export json       --user you@example.com --output backup.json</code></pr
                 <span>bcrypt passwords, HTTP-only sessions, API keys, and OIDC with PKCE.</span>
               </li>
               <li>
-                <strong>Offline-friendly enrichment</strong>
-                <span>Open Library, Google Books, and optional Hardcover—or disable outbound lookups completely.</span>
+                <strong>Simple upgrades &amp; backups</strong>
+                <span>UTC CalVer tags (<code>vYYYY.MM.DD-&lt;sha&gt;</code>), automatic forward migrations, and live <code>onshelf backup</code>.</span>
               </li>
             </ul>
 
             <div class="host-code-area">
               <div class="seg-control" role="tablist" aria-label="Deployment method">
-                <button type="button" class="seg-btn" role="tab" aria-selected="true" data-host-tab="binary">Run locally</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="true" data-host-tab="docker">Docker / GHCR</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" tabindex="-1" data-host-tab="binary">Static binary</button>
                 <button type="button" class="seg-btn" role="tab" aria-selected="false" tabindex="-1" data-host-tab="quadlet">Podman Quadlet</button>
               </div>
-              <div class="host-panel" data-host-panel="binary">
-                <pre class="code-block"><code>ONSHELF_DATA_DIR=./data ONSHELF_ADDR=:8085 onshelf serve
+              <div class="host-panel" data-host-panel="docker">
+                <pre class="code-block"><code>docker run --rm -p 127.0.0.1:8089:8089 \
+  -v onshelf-data:/data \
+  ghcr.io/jduncan-rva/onshelf:latest
+# Open http://localhost:8089 to create the first admin account</code></pre>
+              </div>
+              <div class="host-panel" data-host-panel="binary" hidden>
+                <pre class="code-block"><code># Download from GitHub Releases (Linux, signed macOS, Windows)
+ONSHELF_DATA_DIR=./data ONSHELF_ADDR=:8085 ./onshelf serve
 # Open http://localhost:8085 to create the first admin account</code></pre>
               </div>
               <div class="host-panel" data-host-panel="quadlet" hidden>
@@ -598,6 +606,11 @@ Restart=always
 [Install]
 WantedBy=multi-user.target</code></pre>
               </div>
+              <p class="figure-caption">
+                <a class="inline-link" href="/docs/self-hosting/">Self-hosting guide</a> ·
+                <a class="inline-link" href="/docs/upgrading/">Upgrading &amp; versioning</a> ·
+                <a class="inline-link" href="/docs/cloud-hosting/">Cloud &amp; external hosting</a>
+              </p>
             </div>
           </div>
         </div>

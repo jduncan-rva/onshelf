@@ -61,17 +61,29 @@
             <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
           </form>
           <nav aria-label="Documentation">
+            <p class="docs-nav-group">Install &amp; Operate</p>
             <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
-              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
+            </ul>
+            <p class="docs-nav-group">Using OnShelf</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
               <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+            </ul>
+            <p class="docs-nav-group">Connect &amp; Extend</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
               <li><a class="docs-nav-link" href="/docs/integrations/" aria-current="page">Integrations</a></li>
               <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
               <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
+            </ul>
+            <p class="docs-nav-group">Reference &amp; Community</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
               <li><a class="docs-nav-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a></li>
+              <li><a class="docs-nav-link" href="/docs/contributing/">Issues, Security &amp; Forks</a></li>
               <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
             </ul>
           </nav>
@@ -122,7 +134,7 @@
               <li>A member's <code>server_url</code> must match an entry exactly. Anything else is rejected with <code>400</code>.</li>
               <li>When the variable is empty or unset, the connector is disabled: saving credentials returns <code>503</code>, and so do test and sync requests.</li>
             </ul>
-            <p>The reference Podman Quadlet runs with host networking, so outbound Audiobookshelf requests are blocked unless they match this list. Plain <code>http://</code> is fine on a trusted LAN; prefer <code>https://</code> whenever traffic crosses an untrusted network.</p>
+            <p>Regardless of how you run the container or binary, OnShelf refuses outbound Audiobookshelf requests to any URL not on this allowlist. Plain <code>http://</code> is fine on a trusted LAN; prefer <code>https://</code> whenever traffic crosses an untrusted network.</p>
 
             <h3 class="subsection-heading" id="key-file">Protecting the encryption key</h3>
             <p>Tokens are encrypted with AES-256-GCM under a 32-byte key stored at <code>$ONSHELF_DATA_DIR/audiobookshelf.key</code> (file mode <code>0600</code>). Each token is bound to its owner's user ID, so a ciphertext cannot be moved to another account.</p>

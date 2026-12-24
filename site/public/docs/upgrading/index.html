@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Upgrading &amp; Versioning · OnShelf Docs</title>
+  <meta name="description" content="Understand OnShelf CalVer release tags, back up safely before upgrading, upgrade Docker, Podman Quadlet, binaries, or cloud hosts, and roll back cleanly.">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="OnShelf">
+  <meta property="og:title" content="Upgrading &amp; Versioning · OnShelf Docs">
+  <meta property="og:description" content="UTC CalVer tags, pre-upgrade backups, per-method upgrade commands, and rollback steps.">
+  <meta property="og:url" content="https://onshelf.cc/docs/upgrading/">
+  <meta property="og:image" content="https://static.onshelf.cc/screenshots/catalog-light.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="canonical" href="https://onshelf.cc/docs/upgrading/">
+  <script>
+    (function () {
+      var r = document.documentElement;
+      r.classList.add("js");
+      try {
+        var t = localStorage.getItem("onshelf-theme");
+        if (t === "light" || t === "dark") r.dataset.theme = t;
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/assets/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container site-header-inner">
+      <a class="site-brand" href="/">
+        <img src="/favicon.svg" alt="" width="30" height="30">
+        <span>OnShelf</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a class="site-nav-link" href="/">Home</a>
+        <a class="site-nav-link" href="/docs/" aria-current="page">Docs</a>
+        <a class="site-nav-link" href="https://github.com/jduncan-rva/onshelf" rel="noopener">GitHub</a>
+        <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" />
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" />
+          </svg>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="site-main">
+    <section class="site-section">
+      <div class="container docs-layout">
+        <aside class="docs-sidebar stack-md">
+          <form class="docs-search" role="search" method="get" action="/docs/search/">
+            <label class="subsection-heading" for="docs-q">Search docs</label>
+            <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
+          </form>
+          <nav aria-label="Documentation">
+            <p class="docs-nav-group">Install &amp; Operate</p>
+            <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/upgrading/" aria-current="page">Upgrading &amp; Versioning</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
+            </ul>
+            <p class="docs-nav-group">Using OnShelf</p>
+            <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
+              <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+            </ul>
+            <p class="docs-nav-group">Connect &amp; Extend</p>
+            <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
+              <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
+              <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
+              <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
+            </ul>
+            <p class="docs-nav-group">Reference &amp; Community</p>
+            <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
+              <li><a class="docs-nav-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a></li>
+              <li><a class="docs-nav-link" href="/docs/contributing/">Issues, Security &amp; Forks</a></li>
+              <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
+            </ul>
+          </nav>
+        </aside>
+
+        <div class="docs-main stack-lg">
+          <header class="stack-sm">
+            <p class="eyebrow"><a class="inline-link" href="/docs/">Documentation</a></p>
+            <h1 class="page-title">Upgrading &amp; Versioning</h1>
+            <p class="lead">How OnShelf versions releases, how to back up safely, and step-by-step upgrades and rollbacks for every install method.</p>
+          </header>
+          <article class="prose" id="content">
+            <p>OnShelf ships automatic SQLite schema migrations that run when the server starts. Upgrading is a backup followed by a container image or binary swap and a restart.</p>
+
+            <h2 id="versioning">How OnShelf versions releases</h2>
+            <p>Every published release uses a deterministic UTC CalVer tag built from the commit date and short SHA:</p>
+            <pre class="code-block"><code>vYYYY.MM.DD-&lt;shortsha&gt;   # e.g. v2026.12.24-1bca78b</code></pre>
+            <p>Each release publishes to two places from the same build artifacts:</p>
+            <ul>
+              <li><strong>GHCR container image (<code>ghcr.io/jduncan-rva/onshelf</code>):</strong> multi-arch distroless OCI manifest supporting <code>linux/amd64</code> and <code>linux/arm64</code>. Both <code>:latest</code> and <code>:&lt;VERSION&gt;</code> point to the exact same digest.</li>
+              <li><strong><a class="inline-link" href="https://github.com/jduncan-rva/onshelf/releases">GitHub Releases</a>:</strong> static <code>CGO_ENABLED=0</code> tarballs (<code>onshelf-&lt;VERSION&gt;-&lt;os&gt;-&lt;arch&gt;.tar.gz</code>) for <code>linux/amd64</code>, <code>linux/arm64</code>, <code>darwin/amd64</code>, <code>darwin/arm64</code>, and <code>windows/amd64</code>, plus <code>SHA256SUMS</code> and generated release notes. The macOS binaries are Developer ID codesigned and Apple notarized.</li>
+            </ul>
+            <table>
+              <thead>
+                <tr><th scope="col">Tag strategy</th><th scope="col">Best for</th><th scope="col">Trade-off</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>:latest</code></td><td>Most household installs</td><td>One-command pulls (<code>docker compose pull</code>); always gets the newest release.</td></tr>
+                <tr><td><code>:vYYYY.MM.DD-&lt;shortsha&gt;</code></td><td>Pinned production hosts &amp; easy rollback</td><td>Deterministic; edit the tag in your config to upgrade or roll back.</td></tr>
+              </tbody>
+            </table>
+
+            <h2 id="check-version">Checking your current version</h2>
+            <p>Record your current version before upgrading so you know which tag or binary to return to if you roll back:</p>
+            <pre class="code-block"><code># Binary install
+onshelf version
+
+# Docker
+docker exec onshelf /usr/local/bin/onshelf version
+
+# Podman / Quadlet
+sudo podman exec onshelf /usr/local/bin/onshelf version
+
+# HTTP health endpoint (works from anywhere)
+curl -fsS http://127.0.0.1:8089/api/v1/health</code></pre>
+            <p><code>/api/v1/health</code> returns JSON containing <code>status</code> and <code>version</code> metadata (version string, commit, and build time).</p>
+
+            <h2 id="before-upgrading">Back up first</h2>
+            <div class="callout callout-warning">
+              <p><strong>Migrations are forward-only.</strong> OnShelf applies pending SQLite migrations automatically when it starts. Take a live backup before every upgrade so you can roll back cleanly if needed.</p>
+            </div>
+            <pre class="code-block"><code># Docker (writes inside the mounted /data volume)
+docker exec onshelf /usr/local/bin/onshelf backup /data/pre-upgrade-$(date +%F).db
+
+# Podman / Quadlet
+sudo podman exec onshelf /usr/local/bin/onshelf backup /data/pre-upgrade-$(date +%F).db
+
+# Binary / systemd
+ONSHELF_DATA_DIR=/var/lib/onshelf /usr/local/bin/onshelf backup /var/backups/onshelf/pre-upgrade-$(date +%F).db</code></pre>
+            <p><code>onshelf backup</code> uses SQLite <code>VACUUM INTO</code> to write a WAL-consistent snapshot with mode <code>0600</code> without stopping the server. It does <em>not</em> copy <code>*.key</code> files; keep a separate, protected backup of <code>audiobookshelf.key</code>, <code>llm.key</code>, <code>embeddings.key</code>, and <code>reranker.key</code> whenever they exist.</p>
+
+            <h2 id="upgrade-compose">Docker Compose</h2>
+            <p>If your <code>compose.yaml</code> tracks <code>:latest</code>, pull and recreate the container (your <code>onshelf-data</code> volume stays intact):</p>
+            <pre class="code-block"><code>docker compose pull
+docker compose up -d
+curl -fsS http://127.0.0.1:8089/api/v1/health
+docker exec onshelf /usr/local/bin/onshelf version</code></pre>
+            <p>If you pin a CalVer tag, update the <code>image:</code> line in <code>compose.yaml</code> first, then run the same commands.</p>
+
+            <h2 id="upgrade-container">Standalone Docker or Podman</h2>
+            <p>Pull the new image, replace the running container, and keep the exact same volume mount and environment variables:</p>
+            <pre class="code-block"><code># Replace docker with podman if using Podman
+docker pull ghcr.io/jduncan-rva/onshelf:latest
+docker stop onshelf
+docker rm onshelf
+docker run -d --name onshelf --restart unless-stopped \
+  -p 127.0.0.1:8089:8089 \
+  -v /srv/onshelf/data:/data \
+  -e ONSHELF_COOKIE_SECURE=1 \
+  ghcr.io/jduncan-rva/onshelf:latest
+curl -fsS http://127.0.0.1:8089/api/v1/health</code></pre>
+
+            <h2 id="upgrade-quadlet">Podman Quadlet</h2>
+            <p>If your unit uses <code>:latest</code>, pull the new image and restart the service:</p>
+            <pre class="code-block"><code>sudo podman pull ghcr.io/jduncan-rva/onshelf:latest
+sudo systemctl restart onshelf.service
+sudo systemctl status onshelf.service
+curl -fsS http://127.0.0.1:8089/api/v1/health
+sudo podman exec onshelf /usr/local/bin/onshelf version</code></pre>
+            <p>If you pin a CalVer tag in <code>/etc/containers/systemd/onshelf.container</code>, update <code>Image=</code>, run <code>sudo systemctl daemon-reload</code>, then restart <code>onshelf.service</code>. Host-local overrides in <code>/etc/onshelf/onshelf.env</code> are preserved across restarts.</p>
+
+            <h2 id="upgrade-binary">Pre-built binary &amp; systemd</h2>
+            <p>Set <code>VERSION</code> to the new tag from <a class="inline-link" href="https://github.com/jduncan-rva/onshelf/releases">GitHub Releases</a>, verify its checksum against <code>SHA256SUMS</code>, swap the binary, and restart:</p>
+            <pre class="code-block"><code>VERSION=v2026.12.24-1bca78b   # replace with target release tag
+OS=linux                      # or darwin
+ARCH=amd64                    # or arm64
+FILE="onshelf-${VERSION}-${OS}-${ARCH}.tar.gz"
+BASE="https://github.com/jduncan-rva/onshelf/releases/download/${VERSION}"
+
+curl -fsSLO "${BASE}/${FILE}"
+curl -fsSLO "${BASE}/SHA256SUMS"
+# Linux:
+sha256sum --ignore-missing -c SHA256SUMS
+# macOS (instead of sha256sum):
+# shasum -a 256 --ignore-missing -c SHA256SUMS
+
+tar -xzf "${FILE}"
+sudo systemctl stop onshelf.service
+sudo install -m 0755 onshelf /usr/local/bin/onshelf
+sudo systemctl start onshelf.service
+/usr/local/bin/onshelf version
+/usr/local/bin/onshelf healthcheck</code></pre>
+
+            <h2 id="upgrade-cloud">Cloud &amp; PaaS hosts</h2>
+            <table>
+              <thead>
+                <tr><th scope="col">Platform</th><th scope="col">How to upgrade</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>Fly.io</strong></td><td>If pinned in <code>fly.toml</code>, bump <code>image = "ghcr.io/jduncan-rva/onshelf:&lt;VERSION&gt;"</code>, then run <code>fly deploy</code>.</td></tr>
+                <tr><td><strong>Railway</strong></td><td>Open the service and click <strong>Redeploy</strong> (or update the pinned image tag in service settings, which triggers a redeploy).</td></tr>
+                <tr><td><strong>Render</strong></td><td>Click <strong>Manual Deploy → Deploy latest</strong>, or update the image tag in <code>render.yaml</code> / service settings.</td></tr>
+                <tr><td><strong>Coolify</strong></td><td>Click <strong>Redeploy</strong> on the OnShelf resource (pulls the latest image for your configured tag).</td></tr>
+                <tr><td><strong>Dokploy</strong></td><td>Click <strong>Deploy</strong> on the application or Compose stack (or bump the pinned tag first).</td></tr>
+                <tr><td><strong>Portainer</strong></td><td>Open the stack, click <strong>Update the stack</strong>, and enable <strong>Re-pull image and redeploy</strong>.</td></tr>
+              </tbody>
+            </table>
+            <p>See <a class="inline-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a> for platform-specific backup and configuration notes.</p>
+
+            <h2 id="upgrade-source">Building from source</h2>
+            <p>For source builds or custom forks:</p>
+            <pre class="code-block"><code>git pull
+make build
+sudo systemctl stop onshelf.service
+sudo install -m 0755 bin/onshelf /usr/local/bin/onshelf
+sudo systemctl start onshelf.service
+/usr/local/bin/onshelf version
+/usr/local/bin/onshelf healthcheck</code></pre>
+
+            <h2 id="rollback">Rolling back an upgrade</h2>
+            <p>Because database migrations are forward-only, always pair an image or binary downgrade with the pre-upgrade database snapshot you took before starting:</p>
+            <ol>
+              <li>Stop OnShelf (<code>docker compose down</code>, <code>sudo systemctl stop onshelf.service</code>, or stop the container).</li>
+              <li>Remove stale WAL sidecar files so they cannot replay onto the restored snapshot:
+                <pre class="code-block"><code>rm -f /srv/onshelf/data/onshelf.db-wal /srv/onshelf/data/onshelf.db-shm</code></pre>
+              </li>
+              <li>Copy your pre-upgrade backup back into place as <code>onshelf.db</code> (keep your existing <code>*.key</code> files in place):
+                <pre class="code-block"><code>cp -p /srv/onshelf/data/pre-upgrade-YYYY-MM-DD.db /srv/onshelf/data/onshelf.db</code></pre>
+              </li>
+              <li>Switch your container tag (<code>ghcr.io/jduncan-rva/onshelf:&lt;PREVIOUS_VERSION&gt;</code>) or binary back to the previous version.</li>
+              <li>Start OnShelf and verify both <code>/api/v1/health</code> and <code>onshelf version</code>.</li>
+            </ol>
+            <p>If you only changed a container setting and no new migration ran, reverting the image tag and restarting is enough. If you hit an unexpected upgrade issue, check <a class="inline-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a> or <a class="inline-link" href="/docs/contributing/#reporting-bugs">open a bug report</a>.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container site-footer-inner">
+      <p>OnShelf · Open source, self-hosted.</p>
+      <ul class="site-footer-links">
+        <li><a href="/">Home</a></li>
+        <li><a href="/docs/">Docs</a></li>
+        <li><a href="https://github.com/jduncan-rva/onshelf" rel="noopener">GitHub</a></li>
+      </ul>
+    </div>
+  </footer>
+  <script src="/assets/site.js" defer></script>
+</body>
+</html>

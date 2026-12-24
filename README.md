@@ -73,7 +73,7 @@ Configuration is entirely through environment variables. The most common ones:
 | `ONSHELF_COOKIE_SECURE` | `0` | Set to `1` when served over HTTPS |
 | `ONSHELF_DISABLE_ENRICHMENT` | `0` | Set to `1` to turn off outbound metadata lookups |
 
-The full list is in the [configuration reference](https://onshelf.cc/docs/reference/). Setup guides cover [self-hosting](https://onshelf.cc/docs/self-hosting/), [cloud hosting](https://onshelf.cc/docs/cloud-hosting/), [single sign-on](https://onshelf.cc/docs/sso/), [integrations](https://onshelf.cc/docs/integrations/), and [troubleshooting](https://onshelf.cc/docs/troubleshooting/).
+The full list is in the [configuration reference](https://onshelf.cc/docs/reference/). Setup guides cover [self-hosting](https://onshelf.cc/docs/self-hosting/), [upgrading](https://onshelf.cc/docs/upgrading/), [cloud hosting](https://onshelf.cc/docs/cloud-hosting/), [single sign-on](https://onshelf.cc/docs/sso/), [integrations](https://onshelf.cc/docs/integrations/), and [troubleshooting](https://onshelf.cc/docs/troubleshooting/).
 
 ## Documentation
 
@@ -83,7 +83,7 @@ The full list is in the [configuration reference](https://onshelf.cc/docs/refere
 
 ## Contributing
 
-Bug reports, fixes and feature ideas are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md) before opening a pull request. To report a security issue, follow [SECURITY.md](SECURITY.md) rather than opening a public issue.
+Bug reports and feature ideas are welcome via GitHub Issues. OnShelf is maintained internally, so external pull requests are not accepted (unsolicited PRs are closed automatically); forks are welcome under the [MIT License](LICENSE). Read [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md) before opening an issue. To report a security issue, follow [SECURITY.md](SECURITY.md) rather than opening a public issue.
 
 ## License
 

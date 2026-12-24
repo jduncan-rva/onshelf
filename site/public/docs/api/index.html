@@ -61,17 +61,29 @@
             <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
           </form>
           <nav aria-label="Documentation">
+            <p class="docs-nav-group">Install &amp; Operate</p>
             <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
-              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
+            </ul>
+            <p class="docs-nav-group">Using OnShelf</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
               <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+            </ul>
+            <p class="docs-nav-group">Connect &amp; Extend</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
               <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
               <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
               <li><a class="docs-nav-link" href="/docs/api/" aria-current="page">REST API &amp; OpenAPI</a></li>
+            </ul>
+            <p class="docs-nav-group">Reference &amp; Community</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
               <li><a class="docs-nav-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a></li>
+              <li><a class="docs-nav-link" href="/docs/contributing/">Issues, Security &amp; Forks</a></li>
               <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
             </ul>
           </nav>
@@ -106,11 +118,31 @@
               <li><strong>Health endpoint:</strong> <code>GET /api/v1/health</code> returns <code>{"status":"ok","version":{...}}</code> for container health checks and uptime monitors.</li>
             </ul>
 
-            <h2 id="quick-example">Quick example</h2>
-            <pre class="code-block"><code>curl -fsS \
-  -H "Authorization: Bearer onshelf_YOUR_KEY" \
-  "https://onshelf.example.com/api/v1/check?q=9780141439518"</code></pre>
-            <p>For AI assistants using the Model Context Protocol, see <a class="inline-link" href="/docs/integrations/">Integrations</a> for the stateless <code>/api/v1/mcp</code> server.</p>
+            <h2 id="quick-example">Common examples</h2>
+            <p>Set your host and API key once in your shell to run the snippets below:</p>
+            <pre class="code-block"><code>ONSHELF_URL="https://onshelf.example.com"
+ONSHELF_KEY="onshelf_YOUR_KEY"
+
+# 1. Bookstore check by ISBN (or title/author)
+curl -fsS -H "Authorization: Bearer ${ONSHELF_KEY}" \
+  "${ONSHELF_URL}/api/v1/check?q=9780141439518"
+
+# 2. Search your TBR
+curl -fsS -H "Authorization: Bearer ${ONSHELF_KEY}" \
+  "${ONSHELF_URL}/api/v1/works?reading_state=tbr&amp;q=austen"
+
+# 3. Update reading status and quarter-star rating
+curl -fsS -X PUT \
+  -H "Authorization: Bearer ${ONSHELF_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"read","rating":4.5}' \
+  "${ONSHELF_URL}/api/v1/works/&lt;WORK_ID&gt;/user-state"
+
+# 4. Export a lossless JSON v1 backup
+curl -fsS -H "Authorization: Bearer ${ONSHELF_KEY}" \
+  -o onshelf-backup.json \
+  "${ONSHELF_URL}/api/v1/export/json"</code></pre>
+            <p>Pass <code>"log_completion": true</code> with <code>"status": "read"</code> or <code>"dnf"</code> on <code>PUT /api/v1/works/&lt;WORK_ID&gt;/user-state</code> if you also want to record a dated read run when none exists. For AI assistants using the Model Context Protocol, see <a class="inline-link" href="/docs/integrations/">Integrations</a> for the stateless <code>/api/v1/mcp</code> server.</p>
           </article>
         </div>
       </div>

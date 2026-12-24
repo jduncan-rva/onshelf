@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://onshelf.cc/docs/
+    about: Installation, upgrading, cloud hosting, and usage guides
+  - name: Security Vulnerability
+    url: https://github.com/jduncan-rva/onshelf/security/advisories/new
+    about: Report security issues privately instead of opening a public issue

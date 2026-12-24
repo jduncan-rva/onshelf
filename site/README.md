@@ -21,7 +21,7 @@ site/
     │   └── fonts/          # Self-hosted latin variable .woff2 fonts + OFL-1.1 licenses
     ├── index.html          # Landing page (/)
     ├── docs/index.html     # Documentation hub (/docs/)
-    ├── docs/{self-hosting,reading,import-export,sso,integrations,ai,reference}/index.html
+    ├── docs/{self-hosting,upgrading,cloud-hosting,reading,import-export,sso,integrations,ai,api,reference,troubleshooting,contributing}/index.html
     ├── docs/search/index.html  # Search (/docs/search/?q=term)
     ├── robots.txt          # Crawler directives + sitemap pointer
     ├── sitemap.xml         # Sitemap for landing and docs pages

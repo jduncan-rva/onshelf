@@ -61,17 +61,29 @@
             <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
           </form>
           <nav aria-label="Documentation">
+            <p class="docs-nav-group">Install &amp; Operate</p>
             <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
-              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
+            </ul>
+            <p class="docs-nav-group">Using OnShelf</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
               <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+            </ul>
+            <p class="docs-nav-group">Connect &amp; Extend</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
               <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
               <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
               <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
+            </ul>
+            <p class="docs-nav-group">Reference &amp; Community</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
               <li><a class="docs-nav-link" href="/docs/troubleshooting/" aria-current="page">Troubleshooting &amp; FAQ</a></li>
+              <li><a class="docs-nav-link" href="/docs/contributing/">Issues, Security &amp; Forks</a></li>
               <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
             </ul>
           </nav>
@@ -110,6 +122,9 @@
 
             <h2 id="healthcheck">Container health check in minimal image</h2>
             <p>The official container image is distroless and has no shell or <code>curl</code>. Use <code>/usr/local/bin/onshelf healthcheck</code> for container health probes, or point HTTP probes at <code>GET /api/v1/health</code>.</p>
+
+            <h2 id="checksum-gatekeeper">Verifying release downloads and macOS warnings</h2>
+            <p>Every GitHub Release includes a <code>SHA256SUMS</code> file covering all platform archives. Verify downloads with <code>sha256sum --ignore-missing -c SHA256SUMS</code> (Linux) or <code>shasum -a 256 --ignore-missing -c SHA256SUMS</code> (macOS). Official macOS (<code>darwin-amd64</code>, <code>darwin-arm64</code>) binaries are Developer ID codesigned and Apple notarized, so Gatekeeper runs them without quarantine overrides. If an upgrade fails and you need to revert, follow the rollback steps in <a class="inline-link" href="/docs/upgrading/#rollback">Upgrading &amp; Versioning</a>.</p>
           </article>
         </div>
       </div>

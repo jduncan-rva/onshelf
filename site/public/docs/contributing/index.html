@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Issues, Security &amp; Forks · OnShelf Docs</title>
+  <meta name="description" content="How OnShelf is maintained, how to report bugs, suggest features, disclose security issues privately, or fork and build from source under the MIT License.">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="OnShelf">
+  <meta property="og:title" content="Issues, Security &amp; Forks · OnShelf Docs">
+  <meta property="og:description" content="Bug reports, feature ideas, private security disclosures, and MIT-licensed forks.">
+  <meta property="og:url" content="https://onshelf.cc/docs/contributing/">
+  <meta property="og:image" content="https://static.onshelf.cc/screenshots/catalog-light.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="canonical" href="https://onshelf.cc/docs/contributing/">
+  <script>
+    (function () {
+      var r = document.documentElement;
+      r.classList.add("js");
+      try {
+        var t = localStorage.getItem("onshelf-theme");
+        if (t === "light" || t === "dark") r.dataset.theme = t;
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/assets/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container site-header-inner">
+      <a class="site-brand" href="/">
+        <img src="/favicon.svg" alt="" width="30" height="30">
+        <span>OnShelf</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a class="site-nav-link" href="/">Home</a>
+        <a class="site-nav-link" href="/docs/" aria-current="page">Docs</a>
+        <a class="site-nav-link" href="https://github.com/jduncan-rva/onshelf" rel="noopener">GitHub</a>
+        <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" />
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" />
+          </svg>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="site-main">
+    <section class="site-section">
+      <div class="container docs-layout">
+        <aside class="docs-sidebar stack-md">
+          <form class="docs-search" role="search" method="get" action="/docs/search/">
+            <label class="subsection-heading" for="docs-q">Search docs</label>
+            <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
+          </form>
+          <nav aria-label="Documentation">
+            <p class="docs-nav-group">Install &amp; Operate</p>
+            <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
+            </ul>
+            <p class="docs-nav-group">Using OnShelf</p>
+            <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
+              <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+            </ul>
+            <p class="docs-nav-group">Connect &amp; Extend</p>
+            <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
+              <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
+              <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
+              <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
+            </ul>
+            <p class="docs-nav-group">Reference &amp; Community</p>
+            <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
+              <li><a class="docs-nav-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a></li>
+              <li><a class="docs-nav-link" href="/docs/contributing/" aria-current="page">Issues, Security &amp; Forks</a></li>
+              <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
+            </ul>
+          </nav>
+        </aside>
+
+        <div class="docs-main stack-lg">
+          <header class="stack-sm">
+            <p class="eyebrow"><a class="inline-link" href="/docs/">Documentation</a></p>
+            <h1 class="page-title">Issues, Security &amp; Forks</h1>
+            <p class="lead">Bug reports, feature ideas, and forks are welcome. External pull requests are not accepted.</p>
+          </header>
+          <article class="prose" id="content">
+            <h2 id="how-onshelf-is-maintained">Open source, maintained internally</h2>
+            <p>OnShelf is open source under the <a class="inline-link" href="https://github.com/jduncan-rva/onshelf/blob/main/LICENSE" rel="noopener">MIT License</a>, and it is developed and maintained internally. To keep quality and review overhead sustainable, <strong>we do not accept external pull requests on GitHub</strong>—unsolicited pull requests are closed automatically without review.</p>
+            <p>If you want to help improve OnShelf, opening a clear issue is the best way. If you want to change the code for your own library or publish a customized build, you are completely free to fork it under the MIT License.</p>
+            <p>Please read the <a class="inline-link" href="https://github.com/jduncan-rva/onshelf/blob/main/CODE_OF_CONDUCT.md" rel="noopener">Code of Conduct</a> and <a class="inline-link" href="https://github.com/jduncan-rva/onshelf/blob/main/CONTRIBUTING.md" rel="noopener"><code>CONTRIBUTING.md</code></a> before participating.</p>
+
+            <h2 id="reporting-bugs">Reporting a bug</h2>
+            <p>Open a <a class="inline-link" href="https://github.com/jduncan-rva/onshelf/issues/new?template=bug_report.md" rel="noopener">bug report on GitHub</a> (this also covers inaccurate or missing documentation). Clear reports help us reproduce and fix issues quickly:</p>
+            <ul>
+              <li><strong>Version:</strong> output of <code>onshelf version</code>, or the GHCR tag/digest you are running.</li>
+              <li><strong>Install method:</strong> Docker Compose, Podman Quadlet, pre-built binary, cloud host, or source build.</li>
+              <li><strong>Environment:</strong> browser, OS, and reverse proxy if relevant.</li>
+              <li><strong>Steps to reproduce:</strong> what you did, what happened, and what you expected instead.</li>
+            </ul>
+
+            <h2 id="feature-requests">Suggesting a feature</h2>
+            <p>Open a <a class="inline-link" href="https://github.com/jduncan-rva/onshelf/issues/new?template=feature_request.md" rel="noopener">feature request on GitHub</a>. Focus on the problem you are trying to solve, the outcome you want, and any constraints or alternatives you considered. We prioritize requests against the project roadmap and cannot commit to implementing every suggestion.</p>
+
+            <h2 id="security-reports">Reporting a security issue</h2>
+            <div class="callout callout-warning">
+              <p><strong>Do not report security issues in public GitHub issues.</strong> Use private vulnerability reporting instead.</p>
+            </div>
+            <p>Open a private report via <a class="inline-link" href="https://github.com/jduncan-rva/onshelf/security/advisories/new" rel="noopener">GitHub Security Advisories</a>. Include the affected version or commit, steps to reproduce, and the impact you expect. Full trust-boundary notes are in <a class="inline-link" href="https://github.com/jduncan-rva/onshelf/blob/main/SECURITY.md" rel="noopener"><code>SECURITY.md</code></a>.</p>
+
+            <h2 id="forks-and-building">Forking and building from source</h2>
+            <p>Under the MIT License, you may fork, modify, self-host, and redistribute your own version of OnShelf. You need Go (see <code>go.mod</code>), Node.js and npm (Node 22 for release builds), <code>make</code>, and <code>git</code>. No C toolchain is required (<code>CGO_ENABLED=0</code>).</p>
+            <pre class="code-block"><code>git clone https://github.com/jduncan-rva/onshelf.git
+cd onshelf
+
+# Build web UI + binary and run locally on :8085 (data in ./data)
+make run
+
+# Run Go formatting, vet, and tests
+make test-go
+
+# Full gate (Go + Svelte tests + production web build)
+make test
+
+# Check this static documentation site (separate nested Go module)
+cd site &amp;&amp; test -z "$(gofmt -l .)" &amp;&amp; go vet ./... &amp;&amp; go test ./... &amp;&amp; go run ./tools/sitecheck public</code></pre>
+            <p>Keep <code>web/dist/.keep</code> tracked in your fork so Go builds and tests compile without running Vite first.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container site-footer-inner">
+      <p>OnShelf · Open source, self-hosted.</p>
+      <ul class="site-footer-links">
+        <li><a href="/">Home</a></li>
+        <li><a href="/docs/">Docs</a></li>
+        <li><a href="https://github.com/jduncan-rva/onshelf" rel="noopener">GitHub</a></li>
+      </ul>
+    </div>
+  </footer>
+  <script src="/assets/site.js" defer></script>
+</body>
+</html>

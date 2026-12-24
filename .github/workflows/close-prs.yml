@@ -1,0 +1,45 @@
+name: Close External PRs
+
+# OnShelf is maintained internally and does not accept external pull requests.
+# Politely redirect contributors to GitHub Issues or MIT-licensed forks.
+on:
+  pull_request_target:
+    types: [opened]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  close-external-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            if (!pr || pr.user.login === context.repo.owner) {
+              return;
+            }
+            const body = [
+              "Thank you for your interest in OnShelf!",
+              "",
+              "OnShelf is open source under the MIT License, but it is developed and maintained internally—so we do not accept external pull requests on GitHub. This PR has been closed automatically.",
+              "",
+              "- **Bug reports & feature ideas:** Please open an [Issue](https://github.com/jduncan-rva/onshelf/issues/new/choose).",
+              "- **Security vulnerabilities:** Report them privately via [GitHub Security Advisories](https://github.com/jduncan-rva/onshelf/security/advisories/new).",
+              "- **Custom changes:** You are welcome to fork the repository and maintain your own version under the terms of the [MIT License](https://github.com/jduncan-rva/onshelf/blob/main/LICENSE).",
+              "",
+              "See [CONTRIBUTING.md](https://github.com/jduncan-rva/onshelf/blob/main/CONTRIBUTING.md) for more details."
+            ].join("\n");
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: pr.number,
+              body,
+            });
+            await github.rest.pulls.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pr.number,
+              state: "closed",
+            });

@@ -1,6 +1,23 @@
 # Contributing to OnShelf
 
-Thanks for helping. This file covers how to set up, build, and check a change. For what the project is and how it is laid out, see [README.md](README.md). For internal engineering rules, see [AGENTS.md](AGENTS.md).
+Thank you for your interest in OnShelf.
+
+## Policy: issues welcome, no pull requests
+
+OnShelf is open source under the [MIT License](LICENSE), and it is developed and maintained internally. **We do not accept external pull requests on GitHub**, and unsolicited pull requests are closed automatically without review.
+
+What *is* welcome:
+
+- **Bug reports** — open an issue using the [bug report template](.github/ISSUE_TEMPLATE/bug_report.md). Include your OnShelf version (`onshelf version` or image digest), install method, browser/OS, and steps to reproduce.
+- **Feature requests & design feedback** — open an issue using the [feature request template](.github/ISSUE_TEMPLATE/feature_request.md). Describe the problem you are trying to solve and any constraints.
+- **Documentation fixes** — open a bug report issue naming the page and what is wrong or missing.
+- **Security vulnerabilities** — do not open a public issue. Report them privately through GitHub Security Advisories as described in [SECURITY.md](SECURITY.md).
+
+## Forking
+
+Because OnShelf is released under the [MIT License](LICENSE), you are free to fork the repository, modify it for your own needs, and build or distribute your own version under the terms of the license.
+
+The sections below are provided for anyone building from source, verifying releases, or maintaining a fork.
 
 ## Prerequisites
 
@@ -8,7 +25,7 @@ Thanks for helping. This file covers how to set up, build, and check a change. F
 - **Node.js and npm** — used only for the Svelte 5 SPA in `web/`. The release container builds with Node 22.
 - **make** and **git**.
 
-No C toolchain is needed. OnShelf must build with `CGO_ENABLED=0` (it uses `modernc.org/sqlite`), so keep it that way: prefer the standard library, and do not add dependencies that require cgo.
+No C toolchain is needed. OnShelf builds with `CGO_ENABLED=0` (it uses `modernc.org/sqlite`): prefer the standard library, and avoid dependencies that require cgo.
 
 ## Dev setup and run
 
@@ -40,38 +57,29 @@ For frontend iteration with hot reload, run `npm run dev` inside `web/` in a sep
 | `make test` | `test-go`, `test-web`, a web build, and the `web/dist/.keep` check. |
 | `make clean` | Remove `bin/` and generated web output. |
 
-Before reporting a Go change done, run `make test-go`. Run `make test` only when you touch `web/` or need the full gate. Run `make fmt-check` before any Go test, including focused `go test -run ...` runs. To fix formatting, run `gofmt -w` on the reported files.
+Run `make fmt-check` before any Go test, including focused `go test -run ...` runs. Run `gofmt -w` on any reported files.
 
 ## Formatting
 
-Go code is formatted with `gofmt`. Run `gofmt -w <file>` to fix a file, or `make fmt-check` to see every file that needs it. Web code follows the existing Svelte and TypeScript style in `web/src`.
+Go code is formatted with `gofmt`. Web code follows the existing Svelte and TypeScript style in `web/src`.
 
 ## Embedded web assets
 
-`web/embed.go` embeds `web/dist`. Keep `web/dist/.keep` tracked in git so `go build` and `go test` compile without running Vite first. Never delete it. `make clean` preserves it.
+`web/embed.go` embeds `web/dist`. Keep `web/dist/.keep` tracked in git so `go build` and `go test` compile without running Vite first. `make clean` preserves it.
 
 ## The `site/` module
 
-`site/` is the independent static `onshelf.cc` site. It has its own nested Go module (`site/go.mod`) and is not part of `make test`. Its checks run from `site/`, as described in [site/README.md](site/README.md):
+`site/` is the independent static `onshelf.cc` site. It has its own nested Go module (`site/go.mod`) and is not part of `make test`. Run its checks from `site/`, as described in [site/README.md](site/README.md):
 
 ```sh
 cd site && test -z "$(gofmt -l .)" && go vet ./... && go test ./... && go run ./tools/sitecheck public
 ```
 
-Run these when you change anything under `site/`.
-
 ## Design and specs
 
-Read these before changing UI or user-facing copy:
+Reference specs for the project:
 
 - [DESIGN.md](DESIGN.md) — engineering design specification.
 - [UX.md](UX.md) — UX and interaction rules.
 - [BRAND.md](BRAND.md) — brand and visual tokens.
-
-Changes to REST routes must keep `internal/api/openapi.yaml`, MCP tools, CLI behavior, and these docs in step. See [AGENTS.md](AGENTS.md) for the full contract rules.
-
-## Pull requests
-
-- Keep changes focused. One behavior per change.
-- Run the checks above that match what you touched.
-- Describe what changed and how you verified it.
+- [AGENTS.md](AGENTS.md) — repository layout and engineering invariants.

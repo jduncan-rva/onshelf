@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Getting Started &amp; Self-Hosting · OnShelf Docs</title>
-  <meta name="description" content="Run OnShelf from the GHCR container image, Docker Compose, pre-built binary, systemd, or Podman Quadlet, then create your first account.">
+  <meta name="description" content="Run OnShelf from the GHCR container image, Docker Compose, pre-built binary, systemd, or Podman Quadlet, then configure HTTPS with Caddy, Nginx, Traefik, or Tailscale.">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="OnShelf">
   <meta property="og:title" content="Getting Started &amp; Self-Hosting · OnShelf Docs">
-  <meta property="og:description" content="Run OnShelf from GHCR, Docker Compose, binary, systemd, or Podman Quadlet.">
+  <meta property="og:description" content="Run OnShelf from GHCR, Docker Compose, signed/static binary, systemd, or Podman Quadlet.">
   <meta property="og:url" content="https://onshelf.cc/docs/self-hosting/">
   <meta property="og:image" content="https://static.onshelf.cc/screenshots/catalog-light.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -61,17 +61,29 @@
             <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
           </form>
           <nav aria-label="Documentation">
+            <p class="docs-nav-group">Install &amp; Operate</p>
             <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/self-hosting/" aria-current="page">Getting Started &amp; Self-Hosting</a></li>
-              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
+            </ul>
+            <p class="docs-nav-group">Using OnShelf</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
               <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+            </ul>
+            <p class="docs-nav-group">Connect &amp; Extend</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
               <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
               <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
               <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
+            </ul>
+            <p class="docs-nav-group">Reference &amp; Community</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
               <li><a class="docs-nav-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a></li>
+              <li><a class="docs-nav-link" href="/docs/contributing/">Issues, Security &amp; Forks</a></li>
               <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
             </ul>
           </nav>
@@ -81,49 +93,147 @@
           <header class="stack-sm">
             <p class="eyebrow"><a class="inline-link" href="/docs/">Documentation</a></p>
             <h1 class="page-title">Getting Started &amp; Self-Hosting</h1>
-            <p class="lead">Run OnShelf from the binary, a container, or Podman Quadlet, then create your first account.</p>
+            <p class="lead">Run OnShelf from the GHCR image, a static release binary, systemd, or Podman Quadlet, then create your first admin account.</p>
           </header>
           <article class="prose" id="content">
-            <p>This guide runs one OnShelf instance on your own host, from a single binary or a container, then creates the first admin account. Every command and default here comes from the repository's <code>cmd/onshelf</code>, <code>deploy/</code>, and README.</p>
+            <p>OnShelf ships as a single static binary with an embedded web app, SQLite database, and local cover cache—no separate database or Node.js runtime needed. Use this guide to install it on your own machine or server.</p>
 
-            <h2 id="requirements">Before you start</h2>
-            <ul>
-              <li>A Linux host (<code>amd64</code> or <code>arm64</code>) with a local directory or block volume for OnShelf data.</li>
-              <li>For container installs: Docker (with Compose) or Podman. Multi-arch images are published at <code>ghcr.io/jduncan-rva/onshelf:latest</code>.</li>
-              <li>For binary installs: download a static <code>CGO_ENABLED=0</code> binary from <a class="inline-link" href="https://github.com/jduncan-rva/onshelf/releases">GitHub Releases</a>, or build from source with Go and Node.js.</li>
-              <li>A reverse proxy with a TLS certificate if people will reach OnShelf over HTTPS. Looking for managed PaaS? See <a class="inline-link" href="/docs/cloud-hosting/">Cloud Hosting</a>.</li>
-            </ul>
+            <h2 id="requirements">Pick an install method</h2>
+            <table>
+              <thead>
+                <tr><th scope="col">Method</th><th scope="col">Best for</th><th scope="col">Default port</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><a class="inline-link" href="#compose">Docker Compose (GHCR)</a></td><td>Fastest persistent install on Linux, macOS, or a VPS</td><td><code>8089</code></td></tr>
+                <tr><td><a class="inline-link" href="#binary">Pre-built binary / systemd</a></td><td>Bare-metal Linux, macOS, or Windows without containers</td><td><code>8085</code></td></tr>
+                <tr><td><a class="inline-link" href="#quadlet">Podman Quadlet</a></td><td>Rootful systemd-managed Podman hosts (Fedora, RHEL, Debian)</td><td><code>8089</code></td></tr>
+                <tr><td><a class="inline-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></td><td>Railway, Fly.io, Render, Coolify, Dokploy, Portainer, or VPS</td><td><code>8089</code></td></tr>
+              </tbody>
+            </table>
+            <p>For phone camera barcode scanning and Offline Mode, serve OnShelf over HTTPS using a <a class="inline-link" href="#https-proxy">reverse proxy or Tailscale</a> with <code>ONSHELF_COOKIE_SECURE=1</code>.</p>
 
             <h2 id="compose">Run with Docker Compose (recommended)</h2>
-            <p>Copy <code>deploy/examples/compose.yaml</code> (and optionally <code>deploy/examples/.env.example</code> to <code>.env</code>) and start the stack:</p>
+            <p>For a quick one-line trial with the multi-arch (<code>linux/amd64</code>, <code>linux/arm64</code>) GHCR image:</p>
+            <pre class="code-block"><code>docker run --rm -p 127.0.0.1:8089:8089 -v onshelf-data:/data ghcr.io/jduncan-rva/onshelf:latest
+# Open http://localhost:8089</code></pre>
+            <p>For a persistent deployment, save this as <code>compose.yaml</code> (also available at <code>deploy/examples/compose.yaml</code>):</p>
+            <pre class="code-block"><code>services:
+  onshelf:
+    image: ghcr.io/jduncan-rva/onshelf:latest
+    container_name: onshelf
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8089:8089"
+    environment:
+      ONSHELF_DATA_DIR: /data
+      PORT: "8089"
+      ONSHELF_COOKIE_SECURE: "1"
+      TZ: UTC
+    # Optional settings (SSO, metadata keys, Audiobookshelf allowlist):
+    # env_file:
+    #   - .env
+    volumes:
+      - onshelf-data:/data
+
+volumes:
+  onshelf-data:</code></pre>
+            <p>Start the stack and verify it is healthy:</p>
             <pre class="code-block"><code>docker compose up -d
 curl -fsS http://127.0.0.1:8089/api/v1/health</code></pre>
-            <p>The container listens on <code>PORT</code> (default <code>8089</code>), stores data in <code>/data</code>, and checks health with <code>/usr/local/bin/onshelf healthcheck</code>.</p>
+            <p>The container listens on <code>PORT</code> (default <code>8089</code>), stores data in <code>/data</code>, and uses <code>/usr/local/bin/onshelf healthcheck</code> for container health probes. To pin a specific release instead of tracking <code>:latest</code>, replace the tag with a UTC CalVer tag from <a class="inline-link" href="https://github.com/jduncan-rva/onshelf/releases">GitHub Releases</a> (see <a class="inline-link" href="/docs/upgrading/#versioning">Versioning</a>). If you test locally over plain <code>http://localhost:8089</code> before putting HTTPS in front, remove <code>ONSHELF_COOKIE_SECURE: "1"</code> or set it to <code>"0"</code> until TLS is configured.</p>
 
             <h2 id="binary">Run the binary</h2>
-            <h3 id="build-binary">Download or build the binary</h3>
-            <p>Download the archive for your OS and architecture from GitHub Releases and verify it against <code>SHA256SUMS</code>, or build from a checkout. The macOS (<code>darwin-amd64</code> and <code>darwin-arm64</code>) archives contain a binary signed with a Developer ID certificate and notarized by Apple, so Gatekeeper lets it run without a quarantine override:</p>
-            <pre class="code-block"><code>make build
-# writes bin/onshelf (static, CGO_ENABLED=0)</code></pre>
+            <h3 id="build-binary">Download a pre-built release (or build from source)</h3>
+            <p>Every release on <a class="inline-link" href="https://github.com/jduncan-rva/onshelf/releases">GitHub Releases</a> includes static <code>CGO_ENABLED=0</code> binaries plus a <code>SHA256SUMS</code> file:</p>
+            <table>
+              <thead>
+                <tr><th scope="col">Archive</th><th scope="col">Platform</th><th scope="col">Notes</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>onshelf-&lt;VERSION&gt;-linux-amd64.tar.gz</code></td><td>Linux x86-64</td><td>Static binary (no libc dependency)</td></tr>
+                <tr><td><code>onshelf-&lt;VERSION&gt;-linux-arm64.tar.gz</code></td><td>Linux ARM64</td><td>Static binary (Raspberry Pi, Graviton, etc.)</td></tr>
+                <tr><td><code>onshelf-&lt;VERSION&gt;-darwin-amd64.tar.gz</code></td><td>macOS Intel</td><td>Developer ID signed &amp; Apple notarized</td></tr>
+                <tr><td><code>onshelf-&lt;VERSION&gt;-darwin-arm64.tar.gz</code></td><td>macOS Apple Silicon</td><td>Developer ID signed &amp; Apple notarized</td></tr>
+                <tr><td><code>onshelf-&lt;VERSION&gt;-windows-amd64.tar.gz</code></td><td>Windows x86-64</td><td>Contains <code>onshelf.exe</code></td></tr>
+              </tbody>
+            </table>
+            <p>Download and verify on Linux or macOS (replace <code>VERSION</code> with the latest tag from GitHub Releases):</p>
+            <pre class="code-block"><code>VERSION=v2026.12.24-1bca78b   # replace with latest release tag
+OS=linux                      # or darwin
+ARCH=amd64                    # or arm64
+FILE="onshelf-${VERSION}-${OS}-${ARCH}.tar.gz"
+BASE="https://github.com/jduncan-rva/onshelf/releases/download/${VERSION}"
+
+curl -fsSLO "${BASE}/${FILE}"
+curl -fsSLO "${BASE}/SHA256SUMS"
+
+# Verify checksum (Linux):
+sha256sum --ignore-missing -c SHA256SUMS
+# Verify checksum (macOS):
+# shasum -a 256 --ignore-missing -c SHA256SUMS
+
+tar -xzf "${FILE}"
+./onshelf version</code></pre>
+            <p>Because the macOS binaries are signed and notarized by Apple, Gatekeeper allows them to run without a quarantine override.</p>
+            <p>To build from source instead (requires Go 1.26+, Node.js, and <code>make</code>):</p>
+            <pre class="code-block"><code>git clone https://github.com/jduncan-rva/onshelf.git
+cd onshelf
+make build    # writes static bin/onshelf</code></pre>
+
             <h3 id="serve">Start the server</h3>
-            <p><code>onshelf serve</code> is the default command when you run the binary with no arguments. Two environment variables control where it listens and where it keeps data:</p>
+            <p><code>onshelf serve</code> is the default command when you run the binary with no arguments:</p>
             <pre class="code-block"><code>mkdir -p /srv/onshelf/data
 ONSHELF_DATA_DIR=/srv/onshelf/data \
 ONSHELF_ADDR=:8085 \
-./bin/onshelf serve</code></pre>
+./onshelf serve</code></pre>
             <ul>
               <li><code>ONSHELF_ADDR</code> defaults to <code>:8085</code> (and overrides <code>PORT</code> if both are set).</li>
               <li><code>PORT</code> is used as <code>:&lt;PORT&gt;</code> when <code>ONSHELF_ADDR</code> is unset (the container image sets <code>PORT=8089</code>).</li>
               <li><code>ONSHELF_DATA_DIR</code> defaults to <code>./data</code>.</li>
-              <li><code>ONSHELF_COOKIE_SECURE</code> defaults to <code>0</code>; set it to <code>1</code> once users reach OnShelf over HTTPS (see <a class="inline-link" href="#https-proxy">HTTPS with a reverse proxy</a>).</li>
+              <li><code>ONSHELF_COOKIE_SECURE</code> defaults to <code>0</code>; set it to <code>1</code> once users reach OnShelf over HTTPS.</li>
             </ul>
             <p>Check that the server is up:</p>
-            <pre class="code-block"><code>./bin/onshelf healthcheck</code></pre>
-            <p>For a quick local trial from a checkout, <code>make run</code> builds and serves on <code>http://localhost:8085</code> with <code>./data</code>.</p>
+            <pre class="code-block"><code>./onshelf healthcheck</code></pre>
+            <p>For a quick local trial from a source checkout, <code>make run</code> builds and serves on <code>http://localhost:8085</code> with <code>./data</code>.</p>
+
             <h3 id="systemd">Run under systemd</h3>
-            <p>For bare-metal Linux hosts without containers, copy <code>deploy/examples/onshelf.service</code> to <code>/etc/systemd/system/onshelf.service</code>, place the binary at <code>/usr/local/bin/onshelf</code>, create an <code>onshelf</code> user owning <code>/var/lib/onshelf</code>, and run:</p>
+            <p>For bare-metal Linux hosts without containers, install the binary at <code>/usr/local/bin/onshelf</code>, create a dedicated user and data directory, and save the unit at <code>/etc/systemd/system/onshelf.service</code> (matching <code>deploy/examples/onshelf.service</code>):</p>
+            <pre class="code-block"><code>sudo useradd --system --no-create-home --shell /usr/sbin/nologin onshelf
+sudo install -d -o onshelf -g onshelf -m 0700 /var/lib/onshelf
+sudo install -m 0755 onshelf /usr/local/bin/onshelf
+sudo install -d -o root -g root -m 0700 /etc/onshelf
+sudo install -o root -g onshelf -m 0640 /dev/null /etc/onshelf/onshelf.env</code></pre>
+            <pre class="code-block"><code># /etc/systemd/system/onshelf.service
+[Unit]
+Description=OnShelf Home Library
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=onshelf
+Group=onshelf
+WorkingDirectory=/var/lib/onshelf
+Environment=ONSHELF_DATA_DIR=/var/lib/onshelf
+Environment=ONSHELF_ADDR=127.0.0.1:8085
+Environment=ONSHELF_COOKIE_SECURE=1
+EnvironmentFile=-/etc/onshelf/onshelf.env
+ExecStart=/usr/local/bin/onshelf serve
+Restart=always
+RestartSec=3
+TimeoutStopSec=30
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/onshelf
+
+[Install]
+WantedBy=multi-user.target</code></pre>
             <pre class="code-block"><code>sudo systemctl daemon-reload
-sudo systemctl enable --now onshelf.service</code></pre>
+sudo systemctl enable --now onshelf.service
+curl -fsS http://127.0.0.1:8085/api/v1/health</code></pre>
 
             <h2 id="container">Run the container</h2>
             <h3 id="build-image">Pull or build the image</h3>
@@ -131,30 +241,68 @@ sudo systemctl enable --now onshelf.service</code></pre>
             <pre class="code-block"><code>podman pull ghcr.io/jduncan-rva/onshelf:latest
 # or build from source:
 podman build -f deploy/Containerfile -t onshelf:local .</code></pre>
-            <p>The image is distroless, runs <code>onshelf serve</code> with <code>PORT=8089</code> and <code>ONSHELF_DATA_DIR=/data</code>, exposes port 8089, and uses <code>/usr/local/bin/onshelf healthcheck</code>. Mount a host directory at <code>/data</code> to keep your library:</p>
+            <p>The image is distroless (no shell or <code>curl</code>), runs <code>onshelf serve</code> with <code>PORT=8089</code> and <code>ONSHELF_DATA_DIR=/data</code>, exposes port 8089, and uses <code>/usr/local/bin/onshelf healthcheck</code>. Mount a host directory or named volume at <code>/data</code> to persist your library:</p>
             <pre class="code-block"><code>mkdir -p /srv/onshelf/data
 podman run -d --name onshelf \
   -p 127.0.0.1:8089:8089 \
   -v /srv/onshelf/data:/data \
   -e ONSHELF_COOKIE_SECURE=1 \
   ghcr.io/jduncan-rva/onshelf:latest</code></pre>
-            <p>Publishing on <code>127.0.0.1</code> keeps the port off other interfaces so that only your reverse proxy on the same host reaches it. On SELinux hosts, add <code>:Z</code> to the volume mount.</p>
+            <p>Publishing on <code>127.0.0.1</code> keeps the port off external interfaces so only your local reverse proxy reaches it. On SELinux hosts, append <code>:Z</code> to the volume mount (<code>/srv/onshelf/data:/data:Z</code>).</p>
 
             <h2 id="quadlet">Run as a rootful Podman Quadlet</h2>
-            <p>Use the generic template at <code>deploy/examples/onshelf.container</code> (it pulls <code>ghcr.io/jduncan-rva/onshelf:latest</code>, publishes <code>127.0.0.1:8089:8089</code>, and sets <code>ONSHELF_COOKIE_SECURE=1</code>). Install it as a rootful system service:</p>
-            <ol>
-              <li>Create the data directory: <code>sudo mkdir -p /srv/onshelf/data</code></li>
-              <li>Copy the unit: <code>sudo cp deploy/examples/onshelf.container /etc/containers/systemd/onshelf.container</code></li>
-              <li>Adjust <code>Volume=</code> or <code>TZ=</code> if needed, then load and start it: <code>sudo systemctl daemon-reload &amp;&amp; sudo systemctl enable --now onshelf.service</code></li>
-            </ol>
-            <p>Verify it with <code>sudo systemctl status onshelf.service</code>, <code>curl -fsS http://127.0.0.1:8089/api/v1/health</code>, and <code>sudo journalctl -u onshelf.service</code> for logs.</p>
+            <p>Save this unit to <code>/etc/containers/systemd/onshelf.container</code> (also at <code>deploy/examples/onshelf.container</code>), adjust <code>Volume=</code> and <code>TZ=</code> if needed, and start it with systemd:</p>
+            <pre class="code-block"><code>[Unit]
+Description=OnShelf Home Library
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName=onshelf
+Image=ghcr.io/jduncan-rva/onshelf:latest
+PublishPort=127.0.0.1:8089:8089
+StopTimeout=60
+
+Volume=/srv/onshelf/data:/data
+
+Environment=ONSHELF_DATA_DIR=/data
+Environment=PORT=8089
+Environment=ONSHELF_COOKIE_SECURE=1
+Environment=TZ=UTC
+
+# Optional host-local settings (root:root, mode 0600)
+PodmanArgs=--env=ONSHELF_SSO_*
+PodmanArgs=--env=ONSHELF_GOOGLE_BOOKS_KEY
+PodmanArgs=--env=ONSHELF_HARDCOVER_TOKEN
+PodmanArgs=--env=ONSHELF_AUDIOBOOKSHELF_URLS
+PodmanArgs=--env=ONSHELF_DISABLE_ENRICHMENT
+
+HealthCmd=/usr/local/bin/onshelf healthcheck
+HealthInterval=30s
+HealthRetries=3
+
+[Service]
+EnvironmentFile=-/etc/onshelf/onshelf.env
+TimeoutStopSec=75
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target</code></pre>
+            <pre class="code-block"><code>sudo mkdir -p /srv/onshelf/data
+sudo systemctl daemon-reload
+sudo systemctl enable --now onshelf.service
+sudo systemctl status onshelf.service
+curl -fsS http://127.0.0.1:8089/api/v1/health</code></pre>
+            <p>View logs with <code>sudo journalctl -u onshelf.service -f</code>.</p>
+
             <h3 id="host-overrides">Host-local overrides</h3>
-            <p>To pass optional settings without editing the unit, create <code>/etc/onshelf/onshelf.env</code> (root-owned, mode <code>0600</code>) using systemd <code>KEY=VALUE</code> syntax. Redeploys replace the unit, so keep host-local settings in this file rather than in the copied unit:</p>
+            <p>To pass optional settings without editing the unit, create <code>/etc/onshelf/onshelf.env</code> (root-owned, mode <code>0600</code>) using systemd <code>KEY=VALUE</code> syntax. Keep host-local secrets in this file so unit updates never overwrite them:</p>
             <pre class="code-block"><code>sudo install -d -o root -g root -m 0700 /etc/onshelf
 sudo install -o root -g root -m 0600 /dev/null /etc/onshelf/onshelf.env
 sudoedit /etc/onshelf/onshelf.env
 sudo systemctl restart onshelf.service</code></pre>
-            <p>The unit forwards only these keys: <code>ONSHELF_SSO_*</code>, <code>ONSHELF_GOOGLE_BOOKS_KEY</code>, <code>ONSHELF_HARDCOVER_TOKEN</code>, <code>ONSHELF_AUDIOBOOKSHELF_URLS</code>, and <code>ONSHELF_DISABLE_ENRICHMENT</code>. The deployment defaults in the unit cannot be overridden this way.</p>
+            <p>The unit forwards only these keys: <code>ONSHELF_SSO_*</code>, <code>ONSHELF_GOOGLE_BOOKS_KEY</code>, <code>ONSHELF_HARDCOVER_TOKEN</code>, <code>ONSHELF_AUDIOBOOKSHELF_URLS</code>, and <code>ONSHELF_DISABLE_ENRICHMENT</code>. The deployment defaults in the unit stay fixed.</p>
 
             <h2 id="data-layout">Data directory layout</h2>
             <p>Everything OnShelf stores lives under <code>ONSHELF_DATA_DIR</code> (<code>/data</code> in the container):</p>
@@ -163,28 +311,34 @@ sudo systemctl restart onshelf.service</code></pre>
                 <tr><th scope="col">Path</th><th scope="col">What it holds</th><th scope="col">Back up</th></tr>
               </thead>
               <tbody>
-                <tr><td><code>onshelf.db</code></td><td>SQLite database: accounts, catalog, reading state. Migrations are applied when it opens.</td><td>Yes</td></tr>
-                <tr><td><code>onshelf.db-wal</code>, <code>onshelf.db-shm</code></td><td>SQLite write-ahead log and shared-memory files while the server runs. They belong with <code>onshelf.db</code>.</td><td>With <code>onshelf.db</code></td></tr>
-                <tr><td><code>audiobookshelf.key</code></td><td>32-byte AES-256 key for saved Audiobookshelf tokens (mode <code>0600</code>).</td><td>Yes, stored apart from database backups</td></tr>
-                <tr><td><code>llm.key</code>, <code>embeddings.key</code>, <code>reranker.key</code></td><td>AES-256 keys that protect the stored API keys for the optional AI features.</td><td>Yes</td></tr>
+                <tr><td><code>onshelf.db</code></td><td>SQLite database: accounts, catalog, reading state. Migrations run automatically on startup.</td><td>Yes</td></tr>
+                <tr><td><code>onshelf.db-wal</code>, <code>onshelf.db-shm</code></td><td>SQLite write-ahead log and shared-memory files while running. They belong with <code>onshelf.db</code>.</td><td>With <code>onshelf.db</code></td></tr>
+                <tr><td><code>audiobookshelf.key</code></td><td>32-byte AES-256 key for saved Audiobookshelf tokens (mode <code>0600</code>).</td><td>Yes, stored separately</td></tr>
+                <tr><td><code>llm.key</code>, <code>embeddings.key</code>, <code>reranker.key</code></td><td>AES-256 keys protecting stored API keys for optional AI features.</td><td>Yes, stored separately</td></tr>
                 <tr><td><code>covers/</code></td><td>Local cache of cover images.</td><td>Optional</td></tr>
               </tbody>
             </table>
             <div class="callout">
               <p>The <code>*.key</code> files are secrets. Keep them readable only by the account that runs OnShelf. Each key is created the first time its feature is used. If encrypted credentials are saved but their key file is missing or corrupt, OnShelf refuses to start rather than generating a new key over them.</p>
             </div>
+
             <h3 id="backups">Backups</h3>
             <p>Take a live, WAL-consistent SQLite snapshot without stopping the server using <code>onshelf backup</code>, and copy encryption keys to a separate protected destination so a database backup alone cannot decrypt stored credentials:</p>
-            <pre class="code-block"><code>podman exec onshelf /usr/local/bin/onshelf backup /data/onshelf-backup-$(date +%F).db
+            <pre class="code-block"><code>docker exec onshelf /usr/local/bin/onshelf backup /data/onshelf-backup-$(date +%F).db
+# or with Podman:
+podman exec onshelf /usr/local/bin/onshelf backup /data/onshelf-backup-$(date +%F).db
+
 sudo cp -a /srv/onshelf/data/*.key /srv/backups/onshelf-keys-$(date +%F)/</code></pre>
-            <p>You can also stop the server and copy <code>onshelf.db*</code> directly. For a per-user, lossless JSON backup without credentials, run <code>onshelf export json --user you@example.com --output backup.json</code>. The <a class="inline-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a> guide covers restores.</p>
+            <p>You can also stop the server and copy <code>onshelf.db*</code> directly. For a per-user, lossless JSON export without credentials, run <code>onshelf export json --user you@example.com --output backup.json</code>. See <a class="inline-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a> for restore steps.</p>
 
             <h2 id="https-proxy">HTTPS with a reverse proxy</h2>
-            <p>Put OnShelf behind a TLS-terminating proxy and set <code>ONSHELF_COOKIE_SECURE=1</code> so session cookies are marked <code>Secure</code>. Keep the original <code>Host</code> header and allow long read timeouts (up to 30m for large imports, exports, or MCP/LLM requests).</p>
+            <p>Put OnShelf behind a TLS-terminating proxy and set <code>ONSHELF_COOKIE_SECURE=1</code> so session cookies are marked <code>Secure</code>. Keep the original <code>Host</code> header and allow long read timeouts (up to 30m for large imports, exports, or MCP/LLM requests). Replace port <code>8089</code> with <code>8085</code> if running the binary directly.</p>
+
             <h3 id="proxy-caddy">Caddy</h3>
             <pre class="code-block"><code>onshelf.example.com {
     reverse_proxy 127.0.0.1:8089
 }</code></pre>
+
             <h3 id="proxy-nginx">Nginx</h3>
             <pre class="code-block"><code>server {
     listen 443 ssl http2;
@@ -199,6 +353,7 @@ sudo cp -a /srv/onshelf/data/*.key /srv/backups/onshelf-keys-$(date +%F)/</code>
         proxy_read_timeout 1800s;
     }
 }</code></pre>
+
             <h3 id="proxy-traefik">Traefik (Docker Compose labels)</h3>
             <pre class="code-block"><code>labels:
   - "traefik.enable=true"
@@ -206,24 +361,30 @@ sudo cp -a /srv/onshelf/data/*.key /srv/backups/onshelf-keys-$(date +%F)/</code>
   - "traefik.http.routers.onshelf.entrypoints=websecure"
   - "traefik.http.routers.onshelf.tls.certresolver=letsencrypt"
   - "traefik.http.services.onshelf.loadbalancer.server.port=8089"</code></pre>
-            <p>Replace port <code>8089</code> with <code>8085</code> if you run the binary directly without a container.</p>
+
+            <h3 id="proxy-tailscale">Tailscale (private household HTTPS)</h3>
+            <p>If you only need OnShelf for your household and do not want to expose a port or manage a domain certificate, <a class="inline-link" href="https://tailscale.com/" rel="noopener">Tailscale</a> Serve gives every device on your tailnet automatic HTTPS—enough for phone barcode scanning and Offline Mode:</p>
+            <pre class="code-block"><code># Keep ONSHELF_COOKIE_SECURE=1 and bind OnShelf to 127.0.0.1:8089
+tailscale serve --bg http://127.0.0.1:8089
+tailscale serve status</code></pre>
+            <p>Enable MagicDNS and HTTPS certificates in your Tailscale admin console first, then open the printed <code>https://&lt;host&gt;.&lt;tailnet&gt;.ts.net</code> URL on your phone. Run <code>tailscale serve reset</code> to stop serving.</p>
 
             <h2 id="first-run">First-run setup</h2>
-            <p>OnShelf starts with no accounts. The first visit to the site shows a setup screen, and the first account you create becomes the admin. Open your HTTPS address, or <code>http://localhost:8085</code> for a local binary, and enter an email, a display name, and a password of at least 8 characters.</p>
+            <p>OnShelf starts with no accounts. The first visit shows a setup screen, and the first account you create becomes the admin. Open your HTTPS address (or <code>http://localhost:8089</code> / <code>http://localhost:8085</code> locally) and enter an email, display name, and password of at least 8 characters.</p>
             <p>To create the admin from the terminal instead, run the CLI against the same data directory:</p>
-            <pre class="code-block"><code>ONSHELF_DATA_DIR=/srv/onshelf/data ./bin/onshelf user create \
+            <pre class="code-block"><code>ONSHELF_DATA_DIR=/srv/onshelf/data ./onshelf user create \
   --email you@example.com --name "Your Name" --role admin</code></pre>
-            <p>In the container, run <code>podman exec -it onshelf /usr/local/bin/onshelf user create ...</code> with the same flags. It prompts for the password (hidden, with confirmation) or reads the first line of piped standard input. The old <code>--password</code> flag still works but is deprecated and warns, because arguments end up in shell history and process listings. New data directories are created <code>0700</code>, export files <code>0600</code>, and a key file with group or world permission bits logs a warning to run <code>chmod 600</code>. If you forget a password later, run <code>onshelf user set-password --email you@example.com</code> on the host that holds the database. It prompts for the new password in a hidden terminal and signs out that user's sessions.</p>
+            <p>In a container, run <code>docker exec -it onshelf /usr/local/bin/onshelf user create ...</code> (or <code>podman exec -it</code>) with the same flags. It prompts for the password (hidden, with confirmation) or reads the first line of piped standard input. The deprecated <code>--password</code> flag still works with a warning because CLI arguments appear in shell history and process listings.</p>
+            <p>New data directories are created <code>0700</code>, export files <code>0600</code>, and any <code>.key</code> file with group or world permission bits logs a startup warning suggesting <code>chmod 600</code>. If you forget a password later, run <code>onshelf user set-password --email you@example.com</code> to reset it and revoke that user's sessions.</p>
 
             <h2 id="upgrades">Upgrades</h2>
-            <p>Database migrations run automatically when OnShelf starts, so an upgrade is a binary or image swap plus a restart:</p>
+            <p>Database migrations run automatically on startup. Every upgrade follows three steps:</p>
             <ol>
-              <li>Back up the data directory (see <a class="inline-link" href="#backups">Backups</a>).</li>
-              <li>Build the new binary or image from the new revision.</li>
-              <li>Restart: <code>sudo systemctl restart onshelf.service</code> for the Quadlet, or stop and start your container or process.</li>
-              <li>Confirm with <code>./bin/onshelf version</code> and the health check.</li>
+              <li>Take a live pre-upgrade backup with <code>onshelf backup</code> (and confirm your <code>*.key</code> backup is current).</li>
+              <li>Pull the new GHCR image tag (<code>docker compose pull</code> / <code>podman pull</code>) or download and verify the new release binary from GitHub Releases.</li>
+              <li>Restart OnShelf and verify both <code>onshelf version</code> and <code>GET /api/v1/health</code>.</li>
             </ol>
-            <p>If an upgrade goes wrong, put back the previous binary or image and restore the backup you took in step 1.</p>
+            <p>See the full <a class="inline-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a> guide for UTC CalVer tags, per-method upgrade commands, cloud host upgrades, and rollback steps.</p>
 
             <h2 id="operator-note">Operator note: rootless Podman and NFS</h2>
             <div class="callout callout-warning">
@@ -232,7 +393,8 @@ sudo cp -a /srv/onshelf/data/*.key /srv/backups/onshelf-keys-$(date +%F)/</code>
 
             <h2 id="next-steps">Next steps</h2>
             <ul>
-              <li><a class="inline-link" href="/docs/reading/">Everyday Reading Guide</a> covers the library, reading states, and Up Next.</li>
+              <li><a class="inline-link" href="/docs/reading/">Everyday Reading Guide</a> walks through your first 10 minutes, Bookstore Check, and household privacy.</li>
+              <li><a class="inline-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a> covers CalVer tags, upgrades, and rollbacks.</li>
               <li><a class="inline-link" href="/docs/sso/">Single Sign-On</a> covers optional OAuth2 or OIDC sign-in.</li>
               <li><a class="inline-link" href="/docs/reference/">CLI &amp; Configuration Reference</a> lists every command and environment variable.</li>
             </ul>

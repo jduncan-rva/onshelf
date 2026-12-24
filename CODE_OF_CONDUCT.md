@@ -6,7 +6,7 @@ We pledge to make participation in the OnShelf project a welcoming, harassment-f
 
 ## Our Standards
 
-Be respectful, constructive, and welcoming. Give kind and helpful feedback on issues and pull requests.
+Be respectful, constructive, and welcoming. Give kind and helpful feedback on issues and project spaces.
 
 ## Enforcement
 

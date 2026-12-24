@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Cloud Hosting · OnShelf Docs</title>
-  <meta name="description" content="Deploy OnShelf to Railway, Fly.io, Render, or a VPS with Docker Compose and Caddy—and which serverless hosts do not fit SQLite.">
+  <title>Cloud &amp; External Hosting · OnShelf Docs</title>
+  <meta name="description" content="Deploy OnShelf to Railway, Fly.io, Render, Coolify, Dokploy, Portainer, or a VPS with Docker Compose and Caddy—plus which platforms do not fit SQLite.">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="OnShelf">
-  <meta property="og:title" content="Cloud Hosting · OnShelf Docs">
-  <meta property="og:description" content="Deploy OnShelf to Railway, Fly.io, Render, or a VPS with Docker Compose and Caddy.">
+  <meta property="og:title" content="Cloud &amp; External Hosting · OnShelf Docs">
+  <meta property="og:description" content="Deploy OnShelf to Railway, Fly.io, Render, Coolify, Dokploy, Portainer, or a VPS with persistent block storage.">
   <meta property="og:url" content="https://onshelf.cc/docs/cloud-hosting/">
   <meta property="og:image" content="https://static.onshelf.cc/screenshots/catalog-light.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -61,17 +61,29 @@
             <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
           </form>
           <nav aria-label="Documentation">
+            <p class="docs-nav-group">Install &amp; Operate</p>
             <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
-              <li><a class="docs-nav-link" href="/docs/cloud-hosting/" aria-current="page">Cloud Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/" aria-current="page">Cloud &amp; External Hosting</a></li>
+            </ul>
+            <p class="docs-nav-group">Using OnShelf</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
               <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+            </ul>
+            <p class="docs-nav-group">Connect &amp; Extend</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
               <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
               <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
               <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
+            </ul>
+            <p class="docs-nav-group">Reference &amp; Community</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
               <li><a class="docs-nav-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a></li>
+              <li><a class="docs-nav-link" href="/docs/contributing/">Issues, Security &amp; Forks</a></li>
               <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
             </ul>
           </nav>
@@ -80,69 +92,218 @@
         <div class="docs-main stack-lg">
           <header class="stack-sm">
             <p class="eyebrow"><a class="inline-link" href="/docs/">Documentation</a></p>
-            <h1 class="page-title">Cloud Hosting</h1>
-            <p class="lead">Run OnShelf on low-friction container hosts with persistent block storage.</p>
+            <h1 class="page-title">Cloud &amp; External Hosting</h1>
+            <p class="lead">Deploy the GHCR container image on managed PaaS hosts, self-hosted PaaS dashboards, or a small VPS with persistent storage.</p>
           </header>
           <article class="prose" id="content">
+            <h2 id="comparison">Hosting options at a glance</h2>
+            <table>
+              <thead>
+                <tr><th scope="col">Platform</th><th scope="col">Style</th><th scope="col">Typical cost</th><th scope="col">Background syncs</th><th scope="col">Upgrade flow</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><a class="inline-link" href="#railway">Railway</a></td><td>Managed PaaS (GUI)</td><td>~$5–$10/mo usage</td><td>Always on</td><td>Click Redeploy or bump tag</td></tr>
+                <tr><td><a class="inline-link" href="#fly">Fly.io</a></td><td>Managed micro-VMs (CLI)</td><td>~$3–$5/mo</td><td>Set <code>min_machines_running = 1</code></td><td><code>fly deploy</code></td></tr>
+                <tr><td><a class="inline-link" href="#render">Render</a></td><td>Managed PaaS (Blueprint)</td><td>~$7.50+/mo (paid disk)</td><td>Always on</td><td>Manual Deploy or bump tag</td></tr>
+                <tr><td><a class="inline-link" href="#coolify">Coolify</a></td><td>Self-hosted PaaS on VPS</td><td>$4–$6/mo VPS</td><td>Always on</td><td>Click Redeploy</td></tr>
+                <tr><td><a class="inline-link" href="#dokploy">Dokploy</a></td><td>Self-hosted PaaS on VPS</td><td>$4–$6/mo VPS</td><td>Always on</td><td>Click Deploy</td></tr>
+                <tr><td><a class="inline-link" href="#portainer">Portainer</a></td><td>Docker Stack manager</td><td>Existing host / VPS</td><td>Always on</td><td>Update &amp; re-pull stack</td></tr>
+                <tr><td><a class="inline-link" href="#vps">VPS + Caddy</a></td><td>Plain Docker Compose</td><td>$4–$6/mo VPS</td><td>Always on</td><td><code>docker compose pull &amp;&amp; up -d</code></td></tr>
+              </tbody>
+            </table>
+
             <h2 id="requirements">What a host needs</h2>
-            <p>OnShelf stores its SQLite database (WAL mode), cached covers, and encryption key files inside a single directory (<code>ONSHELF_DATA_DIR=/data</code>). Any cloud host must provide:</p>
+            <p>OnShelf stores its SQLite database (WAL mode), cached covers, and encryption key files inside a single directory (<code>ONSHELF_DATA_DIR=/data</code>). Any external host must provide:</p>
             <ul>
               <li><strong>A real POSIX persistent volume</strong> mounted at <code>/data</code> so data survives restarts and upgrades.</li>
               <li><strong>A single instance (replica count = 1).</strong> SQLite expects one writer process on local block storage.</li>
               <li><strong>TLS termination</strong> (with <code>ONSHELF_COOKIE_SECURE=1</code>) so camera scanning, Offline Mode, and session cookies work securely.</li>
             </ul>
-            <p>The container image listens on <code>PORT</code> (default <code>8089</code>), so platforms that inject <code>PORT</code> work without extra port flags. Background tasks (metadata enrichment, Audiobookshelf sync, Discover) pause while a scale-to-zero machine sleeps and resume on the next wake.</p>
+            <p>The container image listens on <code>PORT</code> (default <code>8089</code>), so platforms that inject <code>PORT</code> work without extra flags. Background workers (metadata enrichment, Audiobookshelf sync, Discover) pause while a scale-to-zero machine sleeps and resume on wake.</p>
 
             <h2 id="railway">Railway</h2>
-            <p>Lowest click-ops friction for a household instance. Start from the template config in <code>deploy/examples/railway.json</code>:</p>
+            <p>Lowest click-ops friction for a household instance. Deploy from the image in the dashboard or start from <code>deploy/examples/railway.json</code>:</p>
+            <pre class="code-block"><code>{
+  "$schema": "https://railway.com/railway.schema.json",
+  "services": {
+    "onshelf": {
+      "source": "image",
+      "image": "ghcr.io/jduncan-rva/onshelf:latest",
+      "volumes": [
+        {
+          "mountPath": "/data"
+        }
+      ],
+      "variables": {
+        "PORT": "8089",
+        "ONSHELF_DATA_DIR": "/data",
+        "ONSHELF_COOKIE_SECURE": "1"
+      }
+    }
+  }
+}</code></pre>
             <ol>
-              <li>Create a new project and add a service from Docker image <code>ghcr.io/jduncan-rva/onshelf:latest</code>.</li>
+              <li>Create a new project and add a service from Docker image <code>ghcr.io/jduncan-rva/onshelf:latest</code> (or a pinned CalVer tag).</li>
               <li>Attach a persistent volume mounted at <code>/data</code>.</li>
-              <li>Set environment variables: <code>PORT=8089</code>, <code>ONSHELF_DATA_DIR=/data</code>, and <code>ONSHELF_COOKIE_SECURE=1</code>.</li>
+              <li>Set <code>PORT=8089</code>, <code>ONSHELF_DATA_DIR=/data</code>, and <code>ONSHELF_COOKIE_SECURE=1</code>, plus any optional keys from <code>deploy/examples/.env.example</code>.</li>
               <li>Generate a public domain (HTTPS is automatic) and keep replicas at <code>1</code>.</li>
             </ol>
-            <p>Open the generated HTTPS URL to create your first admin account.</p>
+            <p><strong>Upgrades &amp; backups:</strong> Click <strong>Redeploy</strong> (or update the pinned image tag). Run live snapshots via <code>railway ssh -- /usr/local/bin/onshelf backup /data/onshelf-backup.db</code> alongside Railway volume snapshots, and keep copies of <code>/data/*.key</code> separately.</p>
 
             <h2 id="fly">Fly.io</h2>
-            <p>Good fit if you want low cost and optional scale-to-zero compute on NVMe volumes. Copy <code>deploy/examples/fly.toml</code> into an empty directory and run:</p>
+            <p>Low cost with NVMe volumes and optional scale-to-zero compute. Save this as <code>fly.toml</code> (matching <code>deploy/examples/fly.toml</code>):</p>
+            <pre class="code-block"><code>app = "my-onshelf"
+primary_region = "iad"
+
+[build]
+  image = "ghcr.io/jduncan-rva/onshelf:latest"
+
+[env]
+  PORT = "8089"
+  ONSHELF_DATA_DIR = "/data"
+  ONSHELF_COOKIE_SECURE = "1"
+
+[mounts]
+  source = "onshelf_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8089
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  # Set min_machines_running = 1 to keep background syncs running 24/7.
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/api/v1/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"</code></pre>
             <pre class="code-block"><code>fly launch --no-deploy --copy-config
 fly volumes create onshelf_data --size 3 --region iad
+# Optional secrets (SSO, metadata keys, Audiobookshelf allowlist):
+# fly secrets set ONSHELF_GOOGLE_BOOKS_KEY=... ONSHELF_AUDIOBOOKSHELF_URLS=https://abs.example.com
 fly deploy</code></pre>
             <div class="callout callout-warning">
               <p><strong>Keep Fly at one machine.</strong> Do not scale past 1 machine while using SQLite. Set <code>min_machines_running = 1</code> in <code>fly.toml</code> if you want Audiobookshelf sync and Discover to run continuously without waiting for HTTP traffic.</p>
             </div>
-            <p>Set up periodic backups with <code>fly ssh console -C "/usr/local/bin/onshelf backup /data/onshelf-backup.db"</code> alongside Fly volume snapshots, and copy your <code>*.key</code> files separately.</p>
+            <p><strong>Upgrades &amp; backups:</strong> Run <code>fly deploy</code> (update the pinned tag in <code>fly.toml</code> first if pinned). Back up live with <code>fly ssh console -C "/usr/local/bin/onshelf backup /data/onshelf-backup.db"</code> alongside Fly volume snapshots, and store <code>/data/*.key</code> separately.</p>
 
             <h2 id="render">Render</h2>
-            <p>Predictable flat-rate hosting using the Blueprint in <code>deploy/examples/render.yaml</code>. Persistent disks on Render require a paid compute plan (Starter or higher) and automatically enforce a single instance with stop-before-start deploys.</p>
+            <p>Predictable flat-rate hosting using the Blueprint below (matching <code>deploy/examples/render.yaml</code>). Persistent disks on Render require a paid compute plan (Starter or higher) and automatically enforce a single instance with stop-before-start deploys.</p>
+            <pre class="code-block"><code>services:
+  - type: web
+    name: onshelf
+    runtime: image
+    plan: starter
+    region: oregon
+    image:
+      url: ghcr.io/jduncan-rva/onshelf:latest
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: ONSHELF_DATA_DIR
+        value: /data
+      - key: ONSHELF_COOKIE_SECURE
+        value: "1"
+    disk:
+      name: onshelf-data
+      mountPath: /data
+      sizeGB: 5</code></pre>
             <ol>
               <li>Create a Web Service with <strong>Existing Image</strong> set to <code>ghcr.io/jduncan-rva/onshelf:latest</code> (or deploy the Blueprint).</li>
-              <li>Choose the Starter plan (or larger) and add a persistent disk mounted at <code>/data</code>.</li>
-              <li>Set <code>ONSHELF_DATA_DIR=/data</code> and <code>ONSHELF_COOKIE_SECURE=1</code>, and set the health check path to <code>/api/v1/health</code>.</li>
+              <li>Select the Starter plan (or larger) and add a persistent disk mounted at <code>/data</code>.</li>
+              <li>Set <code>ONSHELF_DATA_DIR=/data</code>, <code>ONSHELF_COOKIE_SECURE=1</code>, and health check path <code>/api/v1/health</code>.</li>
             </ol>
+            <p><strong>Upgrades:</strong> Choose <strong>Manual Deploy → Deploy latest</strong> in the Render dashboard, or bump a pinned tag and redeploy.</p>
+
+            <h2 id="coolify">Coolify (self-hosted PaaS)</h2>
+            <p><a class="inline-link" href="https://coolify.io/" rel="noopener">Coolify</a> turns a cheap VPS (Hetzner, DigitalOcean, Vultr) into a self-hosted dashboard with automatic HTTPS and backups—ideal if you already host multiple apps on one server.</p>
+            <ol>
+              <li>Create a new resource using <strong>Docker Compose Empty</strong> and paste this snippet (Coolify handles TLS routing to port <code>8089</code>, so do not publish a host port):</li>
+            </ol>
+            <pre class="code-block"><code>services:
+  onshelf:
+    image: ghcr.io/jduncan-rva/onshelf:latest
+    restart: unless-stopped
+    environment:
+      ONSHELF_DATA_DIR: /data
+      PORT: "8089"
+      ONSHELF_COOKIE_SECURE: "1"
+      TZ: UTC
+    volumes:
+      - onshelf-data:/data
+
+volumes:
+  onshelf-data:</code></pre>
+            <ol start="2">
+              <li>Assign your domain to the <code>onshelf</code> service with destination port <code>8089</code> (HTTPS is provisioned automatically).</li>
+              <li>Keep replicas at <code>1</code>, add optional env vars in Coolify's <strong>Environment Variables</strong> tab, and click <strong>Deploy</strong>.</li>
+            </ol>
+            <p><strong>Upgrades &amp; backups:</strong> Click <strong>Redeploy</strong> to pull the newest image for your tag. Coolify can snapshot the persistent volume; also store <code>*.key</code> files separately from database backups.</p>
+
+            <h2 id="dokploy">Dokploy (self-hosted PaaS)</h2>
+            <p><a class="inline-link" href="https://dokploy.com/" rel="noopener">Dokploy</a> is a lightweight open-source Docker PaaS with built-in Traefik routing and automatic Let's Encrypt certificates.</p>
+            <ol>
+              <li>Create a new <strong>Application</strong> (Provider: <strong>Docker</strong>) with image <code>ghcr.io/jduncan-rva/onshelf:latest</code>—or use a <strong>Compose</strong> service with the same snippet shown under <a class="inline-link" href="#coolify">Coolify</a>.</li>
+              <li>Under <strong>Advanced → Mounts</strong>, add a persistent Volume mounted to <code>/data</code>.</li>
+              <li>Add environment variables <code>PORT=8089</code>, <code>ONSHELF_DATA_DIR=/data</code>, and <code>ONSHELF_COOKIE_SECURE=1</code>.</li>
+              <li>Under <strong>Domains</strong>, attach your domain pointing to container port <code>8089</code> with HTTPS enabled, then click <strong>Deploy</strong>.</li>
+            </ol>
+            <p><strong>Upgrades:</strong> Click <strong>Deploy</strong> to pull the updated image tag.</p>
+
+            <h2 id="portainer">Portainer</h2>
+            <p>If you already manage Docker with <a class="inline-link" href="https://www.portainer.io/" rel="noopener">Portainer</a>, open <strong>Stacks → Add stack</strong>, paste the standard <code>compose.yaml</code> from <a class="inline-link" href="/docs/self-hosting/#compose">Getting Started &amp; Self-Hosting</a>, and click <strong>Deploy the stack</strong>.</p>
+            <p>Pair it with your existing reverse proxy (Caddy, Nginx, Traefik, or <a class="inline-link" href="/docs/self-hosting/#proxy-tailscale">Tailscale Serve</a>) pointing to <code>127.0.0.1:8089</code>. To upgrade later, open the stack, click <strong>Update the stack</strong>, and toggle <strong>Re-pull image and redeploy</strong>.</p>
 
             <h2 id="vps">VPS with Docker Compose &amp; Caddy</h2>
-            <p>For full control and simple flat pricing (DigitalOcean Droplet, Hetzner, or similar), run Docker Compose behind Caddy:</p>
-            <ol>
-              <li>Provision a small Linux VM with Docker (or Podman) and point your domain's DNS record at it.</li>
-              <li>Download <code>deploy/examples/compose.yaml</code> and start it with <code>docker compose up -d</code>.</li>
-              <li>Add Caddy in front:</li>
-            </ol>
-            <pre class="code-block"><code>onshelf.example.com {
+            <p>For full control and flat pricing on a small Linux VM (DigitalOcean Droplet, Hetzner, Linode, etc.), run Docker Compose behind Caddy:</p>
+            <pre class="code-block"><code># compose.yaml
+services:
+  onshelf:
+    image: ghcr.io/jduncan-rva/onshelf:latest
+    container_name: onshelf
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8089:8089"
+    environment:
+      ONSHELF_DATA_DIR: /data
+      PORT: "8089"
+      ONSHELF_COOKIE_SECURE: "1"
+      TZ: UTC
+    volumes:
+      - onshelf-data:/data
+
+volumes:
+  onshelf-data:</code></pre>
+            <pre class="code-block"><code># /etc/caddy/Caddyfile
+onshelf.example.com {
     reverse_proxy 127.0.0.1:8089
 }</code></pre>
-            <p>Back up the database live with <code>docker exec onshelf /usr/local/bin/onshelf backup /data/backup.db</code> (and copy <code>*.key</code> files to a separate location).</p>
+            <pre class="code-block"><code># Start
+docker compose up -d
+# Back up live (store *.key files separately)
+docker exec onshelf /usr/local/bin/onshelf backup /data/backup-$(date +%F).db
+# Upgrade
+docker compose pull &amp;&amp; docker compose up -d</code></pre>
+            <p>See <a class="inline-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a> for full backup and rollback steps.</p>
 
             <h2 id="unsupported">Platforms that do not fit SQLite</h2>
-            <p>Avoid deploying OnShelf onto platforms whose container storage is ephemeral or object-store-backed:</p>
+            <p>Avoid deploying OnShelf onto platforms whose container storage is ephemeral, object-store-backed, or limited to a curated catalog:</p>
             <table>
               <thead>
                 <tr><th scope="col">Platform</th><th scope="col">Why it does not fit</th></tr>
               </thead>
               <tbody>
-                <tr><td><strong>DigitalOcean App Platform</strong></td><td>No persistent block volumes; container disks are wiped on every restart or redeploy. Use a DigitalOcean Droplet instead.</td></tr>
+                <tr><td><strong>DigitalOcean App Platform</strong></td><td>No persistent block volumes; container disks are wiped on restart or redeploy. Use a DigitalOcean Droplet instead.</td></tr>
                 <tr><td><strong>Cloudflare Workers / Containers</strong></td><td>Workers cannot run a Go HTTP server with POSIX SQLite WAL, and Container disks are ephemeral across sleep/restart.</td></tr>
                 <tr><td><strong>Google Cloud Run</strong></td><td>GCS FUSE mounts sit on object storage rather than POSIX block storage, which breaks SQLite WAL write locking and random I/O.</td></tr>
+                <tr><td><strong>PikaPods</strong></td><td>Curated app catalog only; it does not currently allow deploying arbitrary GHCR container images.</td></tr>
               </tbody>
             </table>
           </article>

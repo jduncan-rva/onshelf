@@ -61,17 +61,29 @@
             <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
           </form>
           <nav aria-label="Documentation">
+            <p class="docs-nav-group">Install &amp; Operate</p>
             <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
-              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
+            </ul>
+            <p class="docs-nav-group">Using OnShelf</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reading/" aria-current="page">Everyday Reading Guide</a></li>
               <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+            </ul>
+            <p class="docs-nav-group">Connect &amp; Extend</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
               <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
               <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
               <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
+            </ul>
+            <p class="docs-nav-group">Reference &amp; Community</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
               <li><a class="docs-nav-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a></li>
+              <li><a class="docs-nav-link" href="/docs/contributing/">Issues, Security &amp; Forks</a></li>
               <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
             </ul>
           </nav>
@@ -85,6 +97,16 @@
           </header>
           <article class="prose" id="content">
             <p>OnShelf keeps your reading life in a few places. This guide walks through each one, what it does, and what stays private.</p>
+
+            <h2 class="section-heading" id="first-ten-minutes">First 10 minutes</h2>
+            <p>After your server is up and reachable over HTTPS, do these five quick steps:</p>
+            <ol>
+              <li><strong>Create household accounts.</strong> The first account you create on the setup screen becomes the admin. Add other readers from <strong>Settings → Users</strong>, or configure <a class="inline-link" href="/docs/sso/">Single Sign-On</a>.</li>
+              <li><strong>Bring in existing books.</strong> Upload a StoryGraph CSV, Goodreads CSV, or bulk ISBN list in <strong>Settings → Data / Import &amp; Export</strong> (see <a class="inline-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a>).</li>
+              <li><strong>Test a barcode scan.</strong> Open the <strong>Scan</strong> tab on your phone, scan a book from your shelf, and confirm camera permissions and ownership matching work.</li>
+              <li><strong>Confirm offline sync.</strong> Check <strong>Settings</strong> to verify your read-only offline snapshot has synced so Bookstore Check works in shops without cell signal.</li>
+              <li><strong>Connect extras (optional).</strong> Link <a class="inline-link" href="/docs/integrations/#audiobookshelf">Audiobookshelf</a>, add household library search links, or create an API key for MCP assistants.</li>
+            </ol>
 
             <h2 class="section-heading" id="reading-desk">Reading Desk</h2>
             <p>The Reading page is your starting point after you sign in. It is a set of short rails, one above the next:</p>
@@ -166,6 +188,9 @@
               <li>After you tap Read or DNF, a short sheet asks what worked, the mood, the pace, and whether to keep the book. Every field is optional, and you can skip the sheet.</li>
               <li>If you delete the last Read or DNF record for a book, its state goes back to TBR when you still own a print copy. Otherwise it goes back to having no state.</li>
             </ul>
+
+            <h3 class="subsection-heading" id="book-detail">Book detail, copies, and re-reads</h3>
+            <p>From any book's detail page you can record quarter-star ratings (<code>0.25</code>–<code>5.00</code>), personal reflections, tags, and multiple copies—including who currently has a borrowed copy. Re-reads are stored as separate read runs with their own start/finish dates, edition, and format, so your history stays intact across years.</p>
 
             <h2 class="section-heading" id="tbr-and-up-next">TBR and Up Next</h2>
 

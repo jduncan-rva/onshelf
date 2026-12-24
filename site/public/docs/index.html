@@ -61,17 +61,29 @@
             <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
           </form>
           <nav aria-label="Documentation">
+            <p class="docs-nav-group">Install &amp; Operate</p>
             <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
-              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
+            </ul>
+            <p class="docs-nav-group">Using OnShelf</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
               <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+            </ul>
+            <p class="docs-nav-group">Connect &amp; Extend</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
               <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
               <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
               <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
+            </ul>
+            <p class="docs-nav-group">Reference &amp; Community</p>
+            <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
               <li><a class="docs-nav-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a></li>
+              <li><a class="docs-nav-link" href="/docs/contributing/">Issues, Security &amp; Forks</a></li>
               <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
             </ul>
           </nav>
@@ -81,21 +93,35 @@
           <header class="stack-sm">
             <p class="eyebrow"><a class="inline-link" href="/docs/">Documentation</a></p>
             <h1 class="page-title">Docs</h1>
-            <p class="lead">Guides for running OnShelf, bringing your library in, and connecting it to other tools.</p>
+            <p class="lead">Guides for installing, upgrading, using, and integrating OnShelf.</p>
           </header>
           <article class="prose" id="content">
-            <h2 class="section-heading" id="guides">Guides</h2>
+            <h2 class="section-heading" id="install-operate">Install &amp; Operate</h2>
             <ul class="hairline-list stack-sm">
-            <li><a class="inline-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a><p class="section-subtitle">Run OnShelf from the GHCR image, Docker Compose, binary, systemd, or Podman Quadlet.</p></li>
-            <li><a class="inline-link" href="/docs/cloud-hosting/">Cloud Hosting</a><p class="section-subtitle">Deploy to Railway, Fly.io, Render, or a VPS with persistent block storage.</p></li>
-            <li><a class="inline-link" href="/docs/reading/">Everyday Reading Guide</a><p class="section-subtitle">Reading Desk, Bookstore Check, offline mode, reading states, and household privacy.</p></li>
-            <li><a class="inline-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a><p class="section-subtitle">Bring books in from StoryGraph or Goodreads, export your data, and back up safely.</p></li>
-            <li><a class="inline-link" href="/docs/sso/">Single Sign-On</a><p class="section-subtitle">Connect OnShelf to your OpenID Connect or OAuth2 identity provider.</p></li>
-            <li><a class="inline-link" href="/docs/integrations/">Integrations</a><p class="section-subtitle">Audiobookshelf sync, household search links, and the built-in MCP server.</p></li>
-            <li><a class="inline-link" href="/docs/ai/">Optional AI Features</a><p class="section-subtitle">Impression extraction, semantic search, and Discover, all off by default.</p></li>
-            <li><a class="inline-link" href="/docs/api/">REST API &amp; OpenAPI</a><p class="section-subtitle">Authentication, error conventions, and the embedded OpenAPI 3.1 contract.</p></li>
-            <li><a class="inline-link" href="/docs/reference/">CLI &amp; Configuration Reference</a><p class="section-subtitle">Every subcommand and environment variable, plus a security and privacy overview.</p></li>
-            <li><a class="inline-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a><p class="section-subtitle">Common fixes for HTTPS camera access, MCP 403 errors, key files, and recovery.</p></li>
+              <li><a class="inline-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a><p class="section-subtitle">Run OnShelf from the GHCR image, Docker Compose, signed/static binary, systemd, or Podman Quadlet, with Caddy, Nginx, Traefik, or Tailscale HTTPS.</p></li>
+              <li><a class="inline-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a><p class="section-subtitle">UTC CalVer tags, backing up before upgrades, per-method upgrade commands, and rollback steps.</p></li>
+              <li><a class="inline-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a><p class="section-subtitle">Deploy to Railway, Fly.io, Render, Coolify, Dokploy, Portainer, or a VPS with persistent storage.</p></li>
+            </ul>
+
+            <h2 class="section-heading" id="using-onshelf">Using OnShelf</h2>
+            <ul class="hairline-list stack-sm">
+              <li><a class="inline-link" href="/docs/reading/">Everyday Reading Guide</a><p class="section-subtitle">First 10 minutes, Reading Desk, Bookstore Check, offline mode, reading states, and household privacy.</p></li>
+              <li><a class="inline-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a><p class="section-subtitle">Bring books in from StoryGraph, Goodreads, or ISBN lists, export your data, and back up safely.</p></li>
+            </ul>
+
+            <h2 class="section-heading" id="connect-extend">Connect &amp; Extend</h2>
+            <ul class="hairline-list stack-sm">
+              <li><a class="inline-link" href="/docs/sso/">Single Sign-On</a><p class="section-subtitle">Connect OnShelf to your OpenID Connect or OAuth2 identity provider.</p></li>
+              <li><a class="inline-link" href="/docs/integrations/">Integrations</a><p class="section-subtitle">Audiobookshelf sync, household search links, and the built-in MCP server.</p></li>
+              <li><a class="inline-link" href="/docs/ai/">Optional AI Features</a><p class="section-subtitle">Impression extraction, semantic search, and Discover, all off by default.</p></li>
+              <li><a class="inline-link" href="/docs/api/">REST API &amp; OpenAPI</a><p class="section-subtitle">Authentication, error conventions, common curl recipes, and the embedded OpenAPI 3.1 contract.</p></li>
+            </ul>
+
+            <h2 class="section-heading" id="reference-community">Reference &amp; Community</h2>
+            <ul class="hairline-list stack-sm">
+              <li><a class="inline-link" href="/docs/reference/">CLI &amp; Configuration Reference</a><p class="section-subtitle">Every subcommand and environment variable, plus a security and privacy overview.</p></li>
+              <li><a class="inline-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a><p class="section-subtitle">Common fixes for HTTPS camera access, MCP 403 errors, checksums, key files, and recovery.</p></li>
+              <li><a class="inline-link" href="/docs/contributing/">Issues, Security &amp; Forks</a><p class="section-subtitle">How to report bugs or vulnerabilities, suggest features, or fork and build from source under MIT.</p></li>
             </ul>
           </article>
         </div>
