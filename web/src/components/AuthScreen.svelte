@@ -135,7 +135,7 @@
             type="text"
             required
             bind:value={displayName}
-            placeholder="Jamie"
+            placeholder="Alex"
             class="input-field w-full"
           />
         </div>
@@ -151,7 +151,7 @@
           required
           autocomplete="email"
           bind:value={email}
-          placeholder="reader@household.local"
+          placeholder="reader@example.com"
           class="input-field w-full"
         />
       </div>
