@@ -54,7 +54,131 @@
             <p class="lead">Every subcommand and environment variable, plus a security and privacy overview.</p>
           </header>
           <article class="prose" id="content">
-            <p>Content coming soon.</p>
+            <h2 id="environment-variables">Environment variables</h2>
+            <p>OnShelf reads its configuration from the environment when the process starts. Every variable is optional; unset variables use the default shown. Boolean switches are strict: only the literal value <code>1</code> turns them on.</p>
+            <table>
+              <thead>
+                <tr><th scope="col">Variable</th><th scope="col">Default</th><th scope="col">Purpose</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>ONSHELF_DATA_DIR</code></td><td><code>./data</code></td><td>Directory holding <code>onshelf.db</code>, the <code>covers/</code> cache and the encryption key files. Used by every subcommand, so CLI commands must see the same value as the server.</td></tr>
+                <tr><td><code>ONSHELF_ADDR</code></td><td><code>:8085</code></td><td>Listen address for <code>onshelf serve</code>, in Go <code>host:port</code> form.</td></tr>
+                <tr><td><code>ONSHELF_COOKIE_SECURE</code></td><td>off</td><td>Set to <code>1</code> to mark the session cookie <code>Secure</code>. Enable it whenever OnShelf is served over HTTPS.</td></tr>
+                <tr><td><code>ONSHELF_DISABLE_ENRICHMENT</code></td><td>off</td><td>Set to <code>1</code> to turn off all outbound metadata lookups and cover downloads. Books then keep only what you enter or import.</td></tr>
+                <tr><td><code>ONSHELF_GOOGLE_BOOKS_KEY</code></td><td>unset</td><td>Optional Google Books API key for metadata lookups.</td></tr>
+                <tr><td><code>ONSHELF_HARDCOVER_TOKEN</code></td><td>unset</td><td>Optional Hardcover API token (<code>read:catalog</code>) that adds Hardcover as a metadata source.</td></tr>
+                <tr><td><code>ONSHELF_AUDIOBOOKSHELF_URLS</code></td><td>unset</td><td>Comma-separated allowlist of Audiobookshelf base URLs. Users can only connect to servers on this list; when empty, the connector makes no outbound requests. An invalid entry stops <code>serve</code> at startup.</td></tr>
+                <tr><td><code>ONSHELF_SSO_*</code></td><td>unset</td><td>Optional single sign-on through one OAuth2/OIDC provider. SSO stays disabled unless at least one is set, and a partial or invalid configuration stops <code>serve</code> at startup. See the table below.</td></tr>
+              </tbody>
+            </table>
+
+            <h3 id="sso-variables">SSO variables</h3>
+            <p>All SSO variables share the <code>ONSHELF_SSO_</code> prefix. Setup walkthroughs, provider examples and error codes live in <a href="/docs/sso/">Single Sign-On</a>.</p>
+            <table>
+              <thead>
+                <tr><th scope="col">Suffix</th><th scope="col">Type</th><th scope="col">Summary</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>CLIENT_ID</code>, <code>CLIENT_SECRET</code>, <code>REDIRECT_URL</code></td><td>text</td><td>Client credentials and the public callback URL registered with the provider.</td></tr>
+                <tr><td><code>ISSUER_URL</code></td><td>URL</td><td>OIDC discovery mode.</td></tr>
+                <tr><td><code>AUTH_URL</code>, <code>TOKEN_URL</code>, <code>USERINFO_URL</code>, <code>NAMESPACE</code></td><td>URL / text</td><td>Explicit mode for plain OAuth2 providers.</td></tr>
+                <tr><td><code>SCOPES</code></td><td>space-separated</td><td>Scopes to request.</td></tr>
+                <tr><td><code>LABEL</code></td><td>text</td><td>Name shown on the sign-in button.</td></tr>
+                <tr><td><code>AUTO_REDIRECT</code>, <code>ALLOW_EMAIL_LINKING</code>, <code>ALLOW_PROVISIONING</code>, <code>TRUST_ADMIN_ROLE</code>, <code>INTROSPECTION</code></td><td><code>0</code> or <code>1</code></td><td>Behavior switches. Any other value is a startup error.</td></tr>
+                <tr><td><code>ADMIN_GROUP</code></td><td>text</td><td>Provider group that maps to the admin role.</td></tr>
+                <tr><td><code>RESOURCE_URI</code></td><td>URL</td><td>Enables provider-issued access tokens for the API and MCP endpoint.</td></tr>
+              </tbody>
+            </table>
+
+            <h2 id="cli">Command-line reference</h2>
+            <p>The <code>onshelf</code> binary is a single executable. Running it with no subcommand is the same as <code>onshelf serve</code>. Every subcommand except <code>version</code> opens the database in <code>ONSHELF_DATA_DIR</code>, so run them as the same user and with the same environment as the server. Commands that take <code>--user</code> match the account by email, ignoring case.</p>
+
+            <h3 id="cmd-serve">serve</h3>
+            <pre><code>onshelf serve</code></pre>
+            <p>Starts the web app, REST API and MCP server, plus the background workers (metadata enrichment, Discover, Audiobookshelf sync). It takes no flags and is configured only through the environment above. It shuts down gracefully on <code>SIGINT</code> or <code>SIGTERM</code>.</p>
+
+            <h3 id="cmd-check">check</h3>
+            <pre><code>onshelf check [--user email] &lt;isbn-or-title&gt;</code></pre>
+            <p>Runs the bookstore check from the terminal and prints the verdict as JSON.</p>
+            <ul>
+              <li><code>--user email</code>: the account whose reading status and copies are used. If omitted, the first user in the database is used.</li>
+              <li>The positional argument is required: an ISBN or a title.</li>
+            </ul>
+
+            <h3 id="cmd-import">import</h3>
+            <pre><code>onshelf import storygraph --user email file.csv
+onshelf import goodreads --user email file.csv
+onshelf import isbns --user email [--format paperback|hardcover] file.txt</code></pre>
+            <p>Imports a file into one user's library and prints a JSON summary. Imports are idempotent. Exactly one file argument is required.</p>
+            <ul>
+              <li><code>--user email</code> (required): the account that receives the books.</li>
+              <li><code>--format paperback|hardcover</code> (<code>isbns</code> only, default <code>paperback</code>): the format recorded for each imported copy.</li>
+            </ul>
+            <p>File formats and what each import keeps are covered in <a href="/docs/import-export/">Importing, Exporting &amp; Backups</a>.</p>
+
+            <h3 id="cmd-export">export</h3>
+            <pre><code>onshelf export storygraph --user email [--output path]
+onshelf export json --user email [--output path]</code></pre>
+            <p>Exports one user's library: <code>storygraph</code> writes a StoryGraph-compatible CSV and <code>json</code> writes a full JSON backup.</p>
+            <ul>
+              <li><code>--user email</code> (required): the account to export.</li>
+              <li><code>--output path</code>: write to this file instead of standard output. The file is written to a temporary sibling and renamed into place only after a complete write, so a failed export never damages an existing file.</li>
+            </ul>
+
+            <h3 id="cmd-user-create">user create</h3>
+            <pre><code>onshelf user create --email you@example.com --name "Your Name" --password "min 8 chars" [--role member]</code></pre>
+            <p>Creates a local account and prints it as JSON. This is how you create the first admin.</p>
+            <ul>
+              <li><code>--email</code>: the sign-in email.</li>
+              <li><code>--name</code>: the display name.</li>
+              <li><code>--password</code>: at least 8 characters. Note that a password given as an argument is visible in shell history and process listings.</li>
+              <li><code>--role</code>: <code>admin</code> or <code>member</code> (default <code>member</code>).</li>
+            </ul>
+
+            <h3 id="cmd-user-set-password">user set-password</h3>
+            <pre><code>onshelf user set-password --email you@example.com</code></pre>
+            <p>Resets a user's password, for example when no admin can sign in. On a terminal it prompts twice with hidden input; when standard input is piped it reads the first line. Every session for that user is revoked; API keys and SSO links are untouched.</p>
+            <ul>
+              <li><code>--email</code> (required): the account to update.</li>
+            </ul>
+
+            <h3 id="cmd-version">version</h3>
+            <pre><code>onshelf version</code></pre>
+            <p>Prints the version, commit and build time, then exits.</p>
+
+            <h2 id="security">Security &amp; privacy overview</h2>
+            <p>OnShelf is built for a household or small group that runs it on its own hardware. Nothing is sent to an OnShelf service, and there is no telemetry.</p>
+
+            <h3 id="security-accounts">Accounts and sessions</h3>
+            <ul>
+              <li>Accounts are local. Passwords are stored as bcrypt hashes, never in plain text.</li>
+              <li>Signing in sets an <code>HttpOnly</code>, <code>SameSite=Lax</code> session cookie that lasts 30 days. Set <code>ONSHELF_COOKIE_SECURE=1</code> behind HTTPS so the cookie is only sent over encrypted connections.</li>
+              <li>Changing a password revokes that user's sessions. Roles are <code>admin</code> and <code>member</code>; admin-only routes check the role on every request.</li>
+              <li>SSO is optional and supplements local login. See <a href="/docs/sso/">Single Sign-On</a>.</li>
+            </ul>
+
+            <h3 id="security-api-keys">API keys</h3>
+            <p>API keys start with <code>onshelf_</code> and are shown once when created. Only a SHA-256 hash is stored, so a lost key cannot be recovered, only revoked and replaced. A key acts as the user who created it and can see only what that user can see.</p>
+
+            <h3 id="security-encrypted">Encrypted credentials</h3>
+            <p>Secrets that OnShelf must be able to reuse, such as Audiobookshelf credentials and AI provider keys, are sealed with AES-256-GCM. The random 32-byte key files live in <code>ONSHELF_DATA_DIR</code> (for example <code>audiobookshelf.key</code> and <code>llm.key</code>) and are created on first use. Keep the data directory private, back up the key files together with the database, and treat both as sensitive. Without a key file its stored credentials cannot be decrypted and must be entered again.</p>
+
+            <h3 id="security-privacy">Household privacy</h3>
+            <ul>
+              <li>The catalog of works, editions and series is shared. Reading status, ratings, reflections, impressions, read history and connector credentials belong to each user and are not visible to others.</li>
+              <li>Physical copies you add belong to you. Another member checking a book sees only your name, the formats you own and a read or unread summary.</li>
+              <li>Outbound requests go only to the metadata sources you leave enabled, the Audiobookshelf servers on your allowlist, an SSO provider you configure and any AI provider an admin sets up. <code>ONSHELF_DISABLE_ENRICHMENT=1</code> stops metadata lookups entirely.</li>
+            </ul>
+
+            <h3 id="security-hardening">Deployment hardening</h3>
+            <ul>
+              <li>Put OnShelf behind a reverse proxy that terminates HTTPS, and set <code>ONSHELF_COOKIE_SECURE=1</code>.</li>
+              <li>Restrict the data directory to the account running OnShelf.</li>
+              <li>Keep <code>ONSHELF_AUDIOBOOKSHELF_URLS</code> to servers you control.</li>
+            </ul>
+
+            <h3 id="security-reporting">Reporting a security issue</h3>
+            <p>There is no <code>SECURITY.md</code> yet. Please report vulnerabilities through the <a href="https://github.com/jduncan-rva/onshelf/issues" rel="noopener">GitHub repository</a>. Do not include secrets, real credentials or private library data in a public issue; describe the problem and ask for a private channel if details are sensitive.</p>
           </article>
         </div>
       </div>
