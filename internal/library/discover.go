@@ -61,8 +61,7 @@ type DiscoverRail struct {
 
 // DiscoverDueUser identifies a user whose Discover rail needs regeneration.
 type DiscoverDueUser struct {
-	UserID       string
-	HistoryCount int
+	UserID string
 }
 
 // DiscoverProfileBook holds non-prose taste and exclusion data for one library book.
@@ -194,7 +193,7 @@ func (s *Store) ListDueDiscoverUsers(ctx context.Context) ([]DiscoverDueUser, er
 				)) AS history_count
 			FROM users u
 		)
-		SELECT c.user_id, c.history_count
+		SELECT c.user_id
 		FROM counts c
 		LEFT JOIN discover_state s ON s.user_id = c.user_id
 		WHERE s.user_id IS NULL
@@ -212,7 +211,7 @@ func (s *Store) ListDueDiscoverUsers(ctx context.Context) ([]DiscoverDueUser, er
 	out := []DiscoverDueUser{}
 	for rows.Next() {
 		var u DiscoverDueUser
-		if err := rows.Scan(&u.UserID, &u.HistoryCount); err != nil {
+		if err := rows.Scan(&u.UserID); err != nil {
 			return nil, fmt.Errorf("scan due discover user: %w", err)
 		}
 		out = append(out, u)
@@ -471,27 +470,27 @@ func filterDiscoverCandidates(candidates []DiscoverCandidate, ex *discoverExclus
 // ReplaceDiscoverCandidates atomically filters candidates against the caller's
 // own library and dismissals, deduplicates, caps at DiscoverMaxCandidates, replaces
 // the cached rail, and marks state ready. Dismissals are never removed.
-func (s *Store) ReplaceDiscoverCandidates(ctx context.Context, userID string, candidates []DiscoverCandidate, historyCount int) ([]DiscoverCandidate, error) {
+func (s *Store) ReplaceDiscoverCandidates(ctx context.Context, userID string, candidates []DiscoverCandidate, historyCount int) error {
 	if err := requireDiscoverUserID(userID); err != nil {
-		return nil, err
+		return err
 	}
 	if historyCount < 0 {
-		return nil, fmt.Errorf("%w: history_count cannot be negative", ErrInvalidInput)
+		return fmt.Errorf("%w: history_count cannot be negative", ErrInvalidInput)
 	}
 	now := s.now().UnixMilli()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	ex, err := loadDiscoverExclusionsTx(ctx, tx, userID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	kept := filterDiscoverCandidates(candidates, &ex)
 	if _, err := tx.ExecContext(ctx, `DELETE FROM discover_candidates WHERE user_id = ?`, userID); err != nil {
-		return nil, fmt.Errorf("clear discover candidates: %w", err)
+		return fmt.Errorf("clear discover candidates: %w", err)
 	}
 	for i, c := range kept {
 		var year any
@@ -505,7 +504,7 @@ func (s *Store) ReplaceDiscoverCandidates(ctx context.Context, userID string, ca
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, c.ID, userID, i, c.Title, encodeStringSlice(c.Authors), c.OpenLibraryWorkKey,
 			c.ISBN10, c.ISBN13, c.CoverURL, year, c.Reason, now); err != nil {
-			return nil, fmt.Errorf("insert discover candidate: %w", err)
+			return fmt.Errorf("insert discover candidate: %w", err)
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -520,12 +519,9 @@ func (s *Store) ReplaceDiscoverCandidates(ctx context.Context, userID string, ca
 			history_count = excluded.history_count,
 			updated_at = excluded.updated_at
 	`, userID, now, now, historyCount, now); err != nil {
-		return nil, fmt.Errorf("update discover ready state: %w", err)
+		return fmt.Errorf("update discover ready state: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return kept, nil
+	return tx.Commit()
 }
 
 // SetDiscoverStatus records insufficient_history or unavailable without touching

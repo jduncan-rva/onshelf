@@ -35,13 +35,17 @@ func TestDiscoverREST(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	cands, err := lib.ReplaceDiscoverCandidates(ctx, adminID, []library.DiscoverCandidate{
+	if err := lib.ReplaceDiscoverCandidates(ctx, adminID, []library.DiscoverCandidate{
 		{Title: "Parable of the Sower", Authors: []string{"Octavia E. Butler"}, OpenLibraryWorkKey: "/works/OL1W", Reason: "Matches your taste"},
 		{Title: "Dawn", Authors: []string{"Octavia E. Butler"}, OpenLibraryWorkKey: "/works/OL2W", Reason: "More Butler"},
-	}, 5)
-	if err != nil || len(cands) != 2 {
-		t.Fatalf("seed: %v %v", cands, err)
+	}, 5); err != nil {
+		t.Fatalf("seed: %v", err)
 	}
+	seeded, err := lib.GetDiscoverRail(ctx, adminID)
+	if err != nil {
+		t.Fatalf("seed rail: %v", err)
+	}
+	cands := seeded.Candidates
 
 	get := func(key string) library.DiscoverRail {
 		t.Helper()

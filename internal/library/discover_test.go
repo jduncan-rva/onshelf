@@ -63,7 +63,7 @@ func TestDiscoverTwoUserIsolation(t *testing.T) {
 		t.Fatal("expected alice work id")
 	}
 
-	aliceKept, err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
+	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
 		{
 			Title:              "The Starless Sea",
 			Authors:            []string{"Erin Morgenstern"},
@@ -76,16 +76,19 @@ func TestDiscoverTwoUserIsolation(t *testing.T) {
 			OpenLibraryWorkKey: "/works/OL20000002W",
 			Reason:             "Same author as Piranesi.",
 		},
-	}, 1)
-	if err != nil {
+	}, 1); err != nil {
 		t.Fatalf("replace alice candidates: %v", err)
 	}
-	if len(aliceKept) != 2 {
-		t.Fatalf("expected 2 alice candidates, got %d", len(aliceKept))
+	aliceRail, err := store.GetDiscoverRail(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("get alice rail: %v", err)
+	}
+	if len(aliceRail.Candidates) != 2 {
+		t.Fatalf("expected 2 alice candidates, got %d", len(aliceRail.Candidates))
 	}
 
 	// Alice dismisses Jonathan Strange.
-	if err := store.DismissDiscoverCandidate(ctx, aliceID, aliceKept[1].ID); err != nil {
+	if err := store.DismissDiscoverCandidate(ctx, aliceID, aliceRail.Candidates[1].ID); err != nil {
 		t.Fatalf("alice dismiss: %v", err)
 	}
 
@@ -99,23 +102,26 @@ func TestDiscoverTwoUserIsolation(t *testing.T) {
 	}
 
 	// Bob cannot dismiss or wishlist Alice's candidate.
-	if err := store.DismissDiscoverCandidate(ctx, bobID, aliceKept[0].ID); !errors.Is(err, ErrNotFound) {
+	if err := store.DismissDiscoverCandidate(ctx, bobID, aliceRail.Candidates[0].ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bob dismiss alice candidate: got %v, want ErrNotFound", err)
 	}
-	if _, err := store.WishlistDiscoverCandidate(ctx, bobID, aliceKept[0].ID); !errors.Is(err, ErrNotFound) {
+	if _, err := store.WishlistDiscoverCandidate(ctx, bobID, aliceRail.Candidates[0].ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bob wishlist alice candidate: got %v, want ErrNotFound", err)
 	}
 
 	// Bob's rail does NOT exclude Alice's owned work or Alice's dismissed book.
-	bobKept, err := store.ReplaceDiscoverCandidates(ctx, bobID, []DiscoverCandidate{
+	if err := store.ReplaceDiscoverCandidates(ctx, bobID, []DiscoverCandidate{
 		{Title: "Piranesi", Authors: []string{"Susanna Clarke"}, OpenLibraryWorkKey: "/works/OL20807447W"},
 		{Title: "Jonathan Strange & Mr Norrell", Authors: []string{"Susanna Clarke"}, OpenLibraryWorkKey: "/works/OL20000002W"},
-	}, 0)
-	if err != nil {
+	}, 0); err != nil {
 		t.Fatalf("replace bob candidates: %v", err)
 	}
-	if len(bobKept) != 2 {
-		t.Fatalf("expected Bob to keep both books (Alice isolation), got %d", len(bobKept))
+	bobRail, err = store.GetDiscoverRail(ctx, bobID)
+	if err != nil {
+		t.Fatalf("get bob rail after replace: %v", err)
+	}
+	if len(bobRail.Candidates) != 2 {
+		t.Fatalf("expected Bob to keep both books (Alice isolation), got %d", len(bobRail.Candidates))
 	}
 
 	// Bob's profile contains none of Alice's books.
@@ -234,10 +240,14 @@ func TestDiscoverOwnLibraryAndDismissalExclusion(t *testing.T) {
 		})
 	}
 
-	kept, err := store.ReplaceDiscoverCandidates(ctx, aliceID, batch, 1)
-	if err != nil {
+	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, batch, 1); err != nil {
 		t.Fatalf("replace candidates: %v", err)
 	}
+	rail, err := store.GetDiscoverRail(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("get rail: %v", err)
+	}
+	kept := rail.Candidates
 	if len(kept) != DiscoverMaxCandidates {
 		t.Fatalf("expected cap %d, got %d: %+v", DiscoverMaxCandidates, len(kept), kept)
 	}
@@ -254,16 +264,19 @@ func TestDiscoverOwnLibraryAndDismissalExclusion(t *testing.T) {
 	if err := store.DismissDiscoverCandidate(ctx, aliceID, kept[3].ID); err != nil {
 		t.Fatalf("dismiss keep 1: %v", err)
 	}
-	keptAfter, err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
+	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
 		{Title: "Keep 1 Renamed Edition", Authors: []string{"Someone"}, OpenLibraryWorkKey: "/works/OL101W"},
 		{Title: "The Keep 1", Authors: []string{"a."}, OpenLibraryWorkKey: "/works/OL999W"},
 		{Title: "Fresh Pick", Authors: []string{"New Author"}, OpenLibraryWorkKey: "/works/OL888W"},
-	}, 1)
-	if err != nil {
+	}, 1); err != nil {
 		t.Fatalf("replace after dismiss: %v", err)
 	}
-	if len(keptAfter) != 1 || keptAfter[0].Title != "Fresh Pick" {
-		t.Fatalf("expected only Fresh Pick after dismissal, got %+v", keptAfter)
+	rail, err = store.GetDiscoverRail(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("get rail after dismiss: %v", err)
+	}
+	if len(rail.Candidates) != 1 || rail.Candidates[0].Title != "Fresh Pick" {
+		t.Fatalf("expected only Fresh Pick after dismissal, got %+v", rail.Candidates)
 	}
 }
 
@@ -529,7 +542,7 @@ func TestDiscoverDueUserRulesAndStatusPreservation(t *testing.T) {
 
 	// Replace candidates -> ready, generated_at set, not due until > 7 days.
 	genTime := now.UnixMilli()
-	if _, err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
+	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
 		{Title: "Cached Pick", Authors: []string{"Cached Author"}, OpenLibraryWorkKey: "/works/OLC1W", Reason: "Cached."},
 	}, 1); err != nil {
 		t.Fatalf("replace candidates: %v", err)
@@ -641,14 +654,17 @@ func TestDiscoverProfileCapPrioritizesSignalAndKeepsExclusions(t *testing.T) {
 		t.Fatalf("impression-rich book should lead, got %q", profile.Books[0].Title)
 	}
 
-	kept, err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
+	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
 		{Title: "TBR 14", Authors: []string{"Author"}, OpenLibraryWorkKey: "/works/OLT14W"},
 		{Title: "Fresh", Authors: []string{"New"}, OpenLibraryWorkKey: "/works/OLF1W"},
-	}, profile.HistoryCount)
-	if err != nil {
+	}, profile.HistoryCount); err != nil {
 		t.Fatalf("replace: %v", err)
 	}
-	if len(kept) != 1 || kept[0].Title != "Fresh" {
-		t.Fatalf("omitted library book must stay excluded, got %+v", kept)
+	rail, err := store.GetDiscoverRail(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("get rail: %v", err)
+	}
+	if len(rail.Candidates) != 1 || rail.Candidates[0].Title != "Fresh" {
+		t.Fatalf("omitted library book must stay excluded, got %+v", rail.Candidates)
 	}
 }
