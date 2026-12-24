@@ -708,6 +708,47 @@ func TestEnricherIndependentItemBudgets(t *testing.T) {
 	}
 }
 
+// A successful lookup followed by a hanging best-effort asset download must still persist as complete.
+func TestEnricherAssetTimeoutIsNotLookupFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e, store, conn, user, srvURL, _ := budgetFixture(t)
+	next := e.resolver.coverClient.Transport
+	e.resolver.coverClient.Transport = coverTestTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "covers.openlibrary.org" || req.URL.Path == "/hang" {
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		}
+		return next.RoundTrip(req)
+	})
+	w, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Dune", Authors: []string{"Frank Herbert"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`UPDATE works SET cover_source_url = ? WHERE id = ?`, srvURL+"/hang", w.ID); err != nil {
+		t.Fatal(err)
+	}
+	var notified atomic.Int32
+	e.OnCatalogEnriched = func() { notified.Add(1) }
+	e.workTimeout = 300 * time.Millisecond
+	e.processOnce()
+
+	got, err := store.GetWork(ctx, user, w.ID)
+	if err != nil || got.EnrichmentStatus != "complete" || got.EnrichmentError != "" || got.HasCover {
+		t.Fatalf("work %+v err=%v", got, err)
+	}
+	if notified.Load() != 1 {
+		t.Fatalf("OnCatalogEnriched calls = %d, want 1", notified.Load())
+	}
+	var attempts int
+	if err := conn.QueryRow(`SELECT enrichment_attempts FROM works WHERE id = ?`, w.ID).Scan(&attempts); err != nil || attempts != 0 {
+		t.Fatalf("work attempts = %d err=%v", attempts, err)
+	}
+	if _, status, photo := authorState(t, conn, "Frank Herbert"); status != "complete" || photo != "" {
+		t.Fatalf("author status=%q photo=%q", status, photo)
+	}
+}
+
 // Serial: captures the process-global logger.
 func TestEnricherLogsFailedAssetDownloads(t *testing.T) {
 	var buf strings.Builder
