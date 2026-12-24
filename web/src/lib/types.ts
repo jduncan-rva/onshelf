@@ -455,6 +455,8 @@ export interface ShellStatus {
 export interface SearchLink {
   label: string;
   url_template: string;
+  copy_isbn?: boolean;
+  owned_only?: boolean;
 }
 
 export interface IsbnImportSummary {
