@@ -4,7 +4,7 @@
 
 OnShelf is a self-hosted home library and reading essentials tracker. Scan a barcode in a bookstore, see whether a copy is already on the shelf, and check your reading history in under a second.
 
-It ships as one static, zero-CGO Go binary with an embedded Svelte 5 web app, a SQLite database, and a local cover cache. Homepage: [onshelf.cc](https://onshelf.cc) · Docs: [onshelf.cc/docs](https://onshelf.cc/docs) · License: [MIT](LICENSE)
+It ships as one static, zero-CGO Go binary with an embedded Svelte 5 web app, a SQLite database, and a local cover cache. Homepage: [onshelf.cc](https://onshelf.cc/) · Docs: [onshelf.cc/docs](https://onshelf.cc/docs/) · License: [MIT](LICENSE)
 
 ## Screenshots
 
@@ -70,7 +70,7 @@ Configuration is entirely through environment variables. The most common ones:
 | `ONSHELF_COOKIE_SECURE` | `0` | Set to `1` when served over HTTPS |
 | `ONSHELF_DISABLE_ENRICHMENT` | `0` | Set to `1` to turn off outbound metadata lookups |
 
-The full list, including SSO, Audiobookshelf and metadata provider settings, is in the [documentation](https://onshelf.cc/docs).
+The full list is in the [configuration reference](https://onshelf.cc/docs/reference/). Setup guides cover [self-hosting](https://onshelf.cc/docs/self-hosting/), [single sign-on](https://onshelf.cc/docs/sso/) and [integrations](https://onshelf.cc/docs/integrations/), including Audiobookshelf.
 
 ## Host Environment Overrides
 
@@ -87,13 +87,13 @@ Use one `KEY=VALUE` per line in systemd `EnvironmentFile` format. Only SSO, meta
 
 ## Documentation
 
-- **Guides and reference:** [onshelf.cc/docs](https://onshelf.cc/docs)
+- **Guides and reference:** [onshelf.cc/docs](https://onshelf.cc/docs/)
 - **Design and UX:** [DESIGN.md](DESIGN.md), [UX.md](UX.md), [BRAND.md](BRAND.md)
 - **API contract:** `internal/api/openapi.yaml`, served by the running server
 
 ## Contributing
 
-Bug reports, fixes and feature ideas are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. To report a security issue, follow [SECURITY.md](SECURITY.md) rather than opening a public issue.
+Bug reports, fixes and feature ideas are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. To report a security issue, follow the [security overview](https://onshelf.cc/docs/reference/#security) rather than opening a public issue.
 
 ## License
 
