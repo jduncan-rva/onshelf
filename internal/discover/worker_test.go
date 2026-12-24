@@ -274,7 +274,7 @@ func TestWorkerVerifiesAndFiltersCandidates(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("save llm settings: %v", err)
 	}
-	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL})
+	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}})
 	worker := NewWorker(env.lib, env.settings, resolver)
 	worker.ProcessPending()
 
@@ -375,7 +375,7 @@ func TestWorkerLowHistoryAndUnavailablePaths(t *testing.T) {
 	olOK := mockOLServer(t, map[string][]map[string]any{
 		"Picked Book Pick Author": {{"key": "/works/OL2W", "title": "Picked Book", "author_name": []string{"Pick Author"}}},
 	})
-	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: olOK.URL})
+	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: olOK.URL, HTTPClient: &http.Client{}})
 	worker := NewWorker(env.lib, env.settings, resolver)
 	worker.ProcessPending()
 
@@ -445,7 +445,7 @@ func TestWorkerLowHistoryAndUnavailablePaths(t *testing.T) {
 	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
 		t.Fatal(err)
 	}
-	NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olErrSrv.URL})).ProcessPending()
+	NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olErrSrv.URL, HTTPClient: &http.Client{}})).ProcessPending()
 	assertCachedKept("ol 500")
 
 	// 6. Undecryptable LLM API key: unavailable, keeps cache.
@@ -488,7 +488,7 @@ func TestWorkerLifecycleAndNilNotify(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	worker := NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL}))
+	worker := NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}}))
 	worker.Start()
 	defer worker.Stop()
 
@@ -570,7 +570,7 @@ func TestWorkerPartialAndLoggedFailures(t *testing.T) {
 	if _, err := env.settings.Save(ctx, llm.Update{Enabled: true, BaseURL: llmSrv.URL + "/v1", ModelID: "m", APIKey: ptrStr("sk-llm-log-secret")}); err != nil {
 		t.Fatal(err)
 	}
-	worker := NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL}))
+	worker := NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}}))
 
 	// 1. One failing OL lookup with another verified -> ready with survivor; error logged without body/secrets.
 	llmBody = `{"suggestions":[{"title":"Broken Pick","author":"Good Author","reason":"Fails"},{"title":"Good Pick","author":"Good Author","reason":"Survives"}]}`
