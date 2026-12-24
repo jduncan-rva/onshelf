@@ -63,7 +63,8 @@ done
 
 content_type() {
   local ext="${1##*.}"
-  case "${ext,,}" in
+  ext="$(printf '%s' "$ext" | tr '[:upper:]' '[:lower:]')"
+  case "$ext" in
     png) echo image/png ;;
     jpg | jpeg) echo image/jpeg ;;
     webp) echo image/webp ;;

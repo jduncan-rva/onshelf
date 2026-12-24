@@ -6,6 +6,17 @@
   <title>Single Sign-On · OnShelf Docs</title>
   <meta name="description" content="Connect OnShelf to your OpenID Connect or OAuth2 identity provider.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="canonical" href="https://onshelf.cc/docs/sso/">
+  <script>
+    (function () {
+      var r = document.documentElement;
+      r.classList.add("js");
+      try {
+        var t = localStorage.getItem("onshelf-theme");
+        if (t === "light" || t === "dark") r.dataset.theme = t;
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/assets/site.css">
 </head>
 <body>
@@ -21,6 +32,15 @@
         <a class="site-nav-link" href="/">Home</a>
         <a class="site-nav-link" href="/docs/" aria-current="page">Docs</a>
         <a class="site-nav-link" href="https://github.com/jduncan-rva/onshelf" rel="noopener">GitHub</a>
+        <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" />
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" />
+          </svg>
+        </button>
       </nav>
     </div>
   </header>
@@ -64,9 +84,9 @@
             <table>
               <thead>
                 <tr>
-                  <th>Aspect</th>
-                  <th>Discovery mode (OIDC)</th>
-                  <th>Explicit mode (plain OAuth2)</th>
+                  <th scope="col">Aspect</th>
+                  <th scope="col">Discovery mode (OIDC)</th>
+                  <th scope="col">Explicit mode (plain OAuth2)</th>
                 </tr>
               </thead>
               <tbody>
@@ -124,9 +144,9 @@
             <table>
               <thead>
                 <tr>
-                  <th>Variable</th>
-                  <th>Default</th>
-                  <th>Purpose</th>
+                  <th scope="col">Variable</th>
+                  <th scope="col">Default</th>
+                  <th scope="col">Purpose</th>
                 </tr>
               </thead>
               <tbody>
@@ -269,8 +289,8 @@
             <table>
               <thead>
                 <tr>
-                  <th>Code</th>
-                  <th>Meaning</th>
+                  <th scope="col">Code</th>
+                  <th scope="col">Meaning</th>
                 </tr>
               </thead>
               <tbody>
@@ -324,9 +344,9 @@
             <table>
               <thead>
                 <tr>
-                  <th>Scope</th>
-                  <th>REST routes</th>
-                  <th>MCP tools</th>
+                  <th scope="col">Scope</th>
+                  <th scope="col">REST routes</th>
+                  <th scope="col">MCP tools</th>
                 </tr>
               </thead>
               <tbody>
@@ -352,7 +372,7 @@ onshelf user set-password --email reader@example.com
 
 # Pre-create a local account before email linking
 onshelf user create --email reader@example.com --name "Reader" --role member</code></pre>
-            <p><code>onshelf user set-password</code> and <code>onshelf user create</code> prompt interactively with hidden input when attached to a terminal, or reads the first line from stdin when scripted. Signed-in users can change their own password via <code>PUT /api/v1/auth/password</code>, and admins can reset another user’s via <code>PUT /api/v1/users/{id}/password</code>.</p>
+            <p><code>onshelf user set-password</code> and <code>onshelf user create</code> prompt interactively with hidden input when attached to a terminal, or read the first line from stdin when scripted. Signed-in users can change their own password via <code>PUT /api/v1/auth/password</code>, and admins can reset another user’s via <code>PUT /api/v1/users/{id}/password</code>.</p>
 
             <h2 id="providers">Provider Walkthroughs</h2>
             <p>All three examples use OIDC discovery mode and placeholder domains. In each provider, configure a <strong>confidential</strong> client and register <code>https://onshelf.example.com/api/v1/auth/sso/callback</code> as the exact redirect URI.</p>
@@ -416,5 +436,6 @@ ONSHELF_SSO_ALLOW_PROVISIONING=1
       </ul>
     </div>
   </footer>
+  <script src="/assets/site.js" defer></script>
 </body>
 </html>

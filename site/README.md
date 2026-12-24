@@ -7,18 +7,24 @@ Independent, zero-build static website for OnShelf. Kept in its own nested Go mo
 ```text
 site/
 ├── go.mod                  # Nested stdlib-only Go module for sitecheck
+├── deploy.sh               # Deploys site/public to Cloudflare Pages
 ├── upload-static.sh        # Uploads static media to the R2 bucket (see Static media)
 ├── tools/sitecheck/        # Static link, asset, CDN, and color checker
 └── public/                 # Deploy output directory (serve directly)
     ├── favicon.svg         # Circular Shelf Seal mark (copied from web/public/favicon.svg)
     ├── assets/
     │   ├── site.css        # BRAND.md tokens, @font-face rules, shared vocabulary, docs layout
+    │   ├── site.js         # Shared theme toggle, code copy buttons, scroll reveal, docs TOC/pager
+    │   ├── landing.css     # Landing page layout, Bookstore Check stage, and tour styles
+    │   ├── landing.js      # Landing page animations and interactive demos
     │   ├── docs-search.js  # Self-hosted docs search (loaded only by /docs/search/)
     │   └── fonts/          # Self-hosted latin variable .woff2 fonts + OFL-1.1 licenses
     ├── index.html          # Landing page (/)
     ├── docs/index.html     # Documentation hub (/docs/)
     ├── docs/{self-hosting,reading,import-export,sso,integrations,ai,reference}/index.html
     ├── docs/search/index.html  # Search (/docs/search/?q=term)
+    ├── robots.txt          # Crawler directives + sitemap pointer
+    ├── sitemap.xml         # Sitemap for landing and docs pages
     └── 404.html            # Not-found page
 ```
 

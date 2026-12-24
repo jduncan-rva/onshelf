@@ -6,6 +6,17 @@
   <title>Getting Started &amp; Self-Hosting · OnShelf Docs</title>
   <meta name="description" content="Run OnShelf from the binary, a container, or Podman Quadlet, then create your first account.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="canonical" href="https://onshelf.cc/docs/self-hosting/">
+  <script>
+    (function () {
+      var r = document.documentElement;
+      r.classList.add("js");
+      try {
+        var t = localStorage.getItem("onshelf-theme");
+        if (t === "light" || t === "dark") r.dataset.theme = t;
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/assets/site.css">
 </head>
 <body>
@@ -21,6 +32,15 @@
         <a class="site-nav-link" href="/">Home</a>
         <a class="site-nav-link" href="/docs/" aria-current="page">Docs</a>
         <a class="site-nav-link" href="https://github.com/jduncan-rva/onshelf" rel="noopener">GitHub</a>
+        <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" />
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" />
+          </svg>
+        </button>
       </nav>
     </div>
   </header>
@@ -102,7 +122,7 @@ podman run -d --name onshelf \
               <li>Build the image into the rootful image store: <code>sudo podman build -f deploy/Containerfile -t onshelf:local .</code></li>
               <li>Create the data directory: <code>sudo mkdir -p /srv/onshelf/data</code></li>
               <li>Copy the unit: <code>sudo cp deploy/onshelf.container /etc/containers/systemd/onshelf.container</code></li>
-              <li>Edit the copy. Set <code>Image=</code> to your <code>onshelf:local</code> tag or your own registry path, set the host side of <code>Volume=</code> to your data directory, and set <code>TZ=</code> to your timezone.</li>
+              <li>Edit the copy. Set <code>Image=</code> to your <code>onshelf:local</code> tag or your own registry path, set the host side of <code>Volume=</code> to your data directory, update <code>RequiresMountsFor=</code> to match that directory (or remove it if it is not on a separate mount), remove <code>Pull=never</code> if you pull from a registry, and set <code>TZ=</code> to your timezone.</li>
               <li>Load and start it: <code>sudo systemctl daemon-reload &amp;&amp; sudo systemctl start onshelf.service</code></li>
             </ol>
             <p>Verify it with <code>sudo systemctl status onshelf.service</code>, <code>curl -fsS http://127.0.0.1:8089/api/v1/health</code>, and <code>sudo journalctl -u onshelf.service</code> for logs.</p>
@@ -121,7 +141,7 @@ sudo systemctl restart onshelf.service</code></pre>
             <p>Everything OnShelf stores lives under <code>ONSHELF_DATA_DIR</code> (<code>/data</code> in the container):</p>
             <table>
               <thead>
-                <tr><th>Path</th><th>What it holds</th><th>Back up</th></tr>
+                <tr><th scope="col">Path</th><th scope="col">What it holds</th><th scope="col">Back up</th></tr>
               </thead>
               <tbody>
                 <tr><td><code>onshelf.db</code></td><td>SQLite database: accounts, catalog, reading state. Migrations are applied when it opens.</td><td>Yes</td></tr>
@@ -135,9 +155,10 @@ sudo systemctl restart onshelf.service</code></pre>
               <p>The <code>*.key</code> files are secrets. Keep them readable only by the account that runs OnShelf. Each key is created the first time its feature is used. If encrypted credentials are saved but their key file is missing or corrupt, OnShelf refuses to start rather than generating a new key over them.</p>
             </div>
             <h3 id="backups">Backups</h3>
-            <p>The simplest consistent backup stops the server and copies the whole data directory, including the <code>-wal</code> and <code>-shm</code> files and every <code>*.key</code> file:</p>
+            <p>For a consistent backup, stop the server and copy the database files and encryption keys to separate protected destinations so a database backup alone cannot decrypt stored credentials:</p>
             <pre class="code-block"><code>sudo systemctl stop onshelf.service
-sudo cp -a /srv/onshelf/data /srv/backups/onshelf-$(date +%F)
+sudo cp -a /srv/onshelf/data/onshelf.db* /srv/backups/onshelf-db-$(date +%F)/
+sudo cp -a /srv/onshelf/data/*.key /srv/backups/onshelf-keys-$(date +%F)/
 sudo systemctl start onshelf.service</code></pre>
             <p>For a per-user, lossless JSON backup without credentials, run <code>onshelf export json --user you@example.com --output backup.json</code>. The <a class="inline-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a> guide covers restores.</p>
 
@@ -192,5 +213,6 @@ sudo systemctl start onshelf.service</code></pre>
       </ul>
     </div>
   </footer>
+  <script src="/assets/site.js" defer></script>
 </body>
 </html>

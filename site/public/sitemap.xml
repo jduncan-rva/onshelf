@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://onshelf.cc/</loc>
+  </url>
+  <url>
+    <loc>https://onshelf.cc/docs/</loc>
+  </url>
+  <url>
+    <loc>https://onshelf.cc/docs/self-hosting/</loc>
+  </url>
+  <url>
+    <loc>https://onshelf.cc/docs/reading/</loc>
+  </url>
+  <url>
+    <loc>https://onshelf.cc/docs/import-export/</loc>
+  </url>
+  <url>
+    <loc>https://onshelf.cc/docs/sso/</loc>
+  </url>
+  <url>
+    <loc>https://onshelf.cc/docs/integrations/</loc>
+  </url>
+  <url>
+    <loc>https://onshelf.cc/docs/ai/</loc>
+  </url>
+  <url>
+    <loc>https://onshelf.cc/docs/reference/</loc>
+  </url>
+</urlset>

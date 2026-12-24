@@ -6,6 +6,17 @@
   <title>Integrations · OnShelf Docs</title>
   <meta name="description" content="Audiobookshelf sync, household search links, and the built-in MCP server.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="canonical" href="https://onshelf.cc/docs/integrations/">
+  <script>
+    (function () {
+      var r = document.documentElement;
+      r.classList.add("js");
+      try {
+        var t = localStorage.getItem("onshelf-theme");
+        if (t === "light" || t === "dark") r.dataset.theme = t;
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/assets/site.css">
 </head>
 <body>
@@ -21,6 +32,15 @@
         <a class="site-nav-link" href="/">Home</a>
         <a class="site-nav-link" href="/docs/" aria-current="page">Docs</a>
         <a class="site-nav-link" href="https://github.com/jduncan-rva/onshelf" rel="noopener">GitHub</a>
+        <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" />
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" />
+          </svg>
+        </button>
       </nav>
     </div>
   </header>
@@ -168,34 +188,34 @@
             <p>The server exposes twelve tools. Work IDs come from <code>check_book</code> or <code>search_library</code>; status, copy, and run tools only act on works already in the library and never import new catalog entries.</p>
 
             <h4 id="read-tools">Read tools</h4>
-                          <table>
-                <thead>
-                  <tr><th scope="col">Tool</th><th scope="col">What it does</th></tr>
-                </thead>
-                <tbody>
-                  <tr><td><code>check_book</code></td><td>Bookstore verdict for an ISBN or a title/author query: owned, read, or TBR, with format-aware wording, <code>owned_formats</code>, your reading state, and minimal details of other members' copies. Text misses return upstream candidates, each with its own verdict, when metadata lookup is enabled. Takes <code>q</code> (required).</td></tr>
-                  <tr><td><code>search_library</code></td><td>Searches the works you own or track. Filters include <code>q</code>, <code>ownership</code>, <code>reading_state</code>, <code>format</code>, <code>author_id</code>, <code>series_id</code>, <code>title</code>, <code>author</code>, <code>tag</code>, <code>genre</code>, <code>length</code>, page and duration bounds, your rating bounds, and <code>sort</code>. Returns <code>works</code>, <code>total</code>, and <code>search_mode</code> (<code>lexical</code>, <code>hybrid</code>, or <code>degraded</code>). Paged with <code>limit</code> (default 200, max 500) and <code>offset</code>.</td></tr>
-                  <tr><td><code>get_work</code></td><td>Full details for one work: editions, your copies, <code>owned_formats</code>, your reading state, reflection, impression, and read runs. Takes <code>work_id</code> (required).</td></tr>
-                  <tr><td><code>get_impression_stats</code></td><td>Your impression labels across finished runs for a year (default: current year) and all time, with the mean rating of rated works. Takes optional <code>year</code>.</td></tr>
-                  <tr><td><code>get_up_next</code></td><td>Your ordered reading queue. No arguments.</td></tr>
-                </tbody>
-              </table>
+            <table>
+              <thead>
+                <tr><th scope="col">Tool</th><th scope="col">What it does</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>check_book</code></td><td>Bookstore verdict for an ISBN or a title/author query: owned, read, or TBR, with format-aware wording, <code>owned_formats</code>, your reading state, and minimal details of other members' copies. Text misses return upstream candidates, each with its own verdict, when metadata lookup is enabled. Takes <code>q</code> (required).</td></tr>
+                <tr><td><code>search_library</code></td><td>Searches the works you own or track. Filters include <code>q</code>, <code>ownership</code>, <code>reading_state</code>, <code>format</code>, <code>author_id</code>, <code>series_id</code>, <code>title</code>, <code>author</code>, <code>tag</code>, <code>genre</code>, <code>length</code>, page and duration bounds, your rating bounds, and <code>sort</code>. Returns <code>works</code>, <code>total</code>, and <code>search_mode</code> (<code>lexical</code>, <code>hybrid</code>, or <code>degraded</code>). Paged with <code>limit</code> (default 200, max 500) and <code>offset</code>.</td></tr>
+                <tr><td><code>get_work</code></td><td>Full details for one work: editions, your copies, <code>owned_formats</code>, your reading state, reflection, impression, and read runs. Takes <code>work_id</code> (required).</td></tr>
+                <tr><td><code>get_impression_stats</code></td><td>Your impression labels across finished runs for a year (default: current year) and all time, with the mean rating of rated works. Takes optional <code>year</code>.</td></tr>
+                <tr><td><code>get_up_next</code></td><td>Your ordered reading queue. No arguments.</td></tr>
+              </tbody>
+            </table>
 
             <h4 id="write-tools">Write tools</h4>
-                          <table>
-                <thead>
-                  <tr><th scope="col">Tool</th><th scope="col">What it does</th></tr>
-                </thead>
-                <tbody>
-                  <tr><td><code>set_reading_status</code></td><td>Sets your status to <code>tbr</code>, <code>reading</code>, <code>read</code>, or <code>dnf</code>, and optionally your rating, reflection, and impression. Omitted fields keep their values. <code>log_completion: true</code> with <code>read</code> or <code>dnf</code> also logs a run dated today if you have none for the work.</td></tr>
-                  <tr><td><code>mark_copy_owned</code></td><td>Adds a copy you own. Each call adds another record. Takes <code>work_id</code> (required) and optionally <code>edition_id</code>, <code>format</code> (default <code>paperback</code>), <code>quantity</code>, <code>lent_to</code>, <code>notes</code>, and <code>acquired_at</code>. A print copy moves an unset status to TBR.</td></tr>
-                  <tr><td><code>leave_tbr</code></td><td>Takes a work off your TBR, for a print book you gave away, sold, or donated. It removes exactly the print copies you confirm and clears your status. Ebooks, Audiobookshelf-managed audiobooks, and other members' copies are kept. Returns <code>visible</code>. Use <code>set_reading_status</code> for ordinary changes.</td></tr>
-                  <tr><td><code>log_read_run</code></td><td>Logs one of your read-throughs. Takes <code>work_id</code> (required) and optionally <code>status</code> (<code>reading</code>, <code>finished</code>, or <code>dnf</code>; default <code>finished</code>), <code>edition_id</code>, <code>format</code>, <code>started_at</code>, <code>finished_at</code>, <code>pages_read</code>, and <code>duration_seconds</code>.</td></tr>
-                  <tr><td><code>add_to_up_next</code></td><td>Adds a work to your queue, or moves it to a one-based <code>position</code>.</td></tr>
-                  <tr><td><code>remove_from_up_next</code></td><td>Removes a work from your queue. Takes <code>work_id</code>.</td></tr>
-                  <tr><td><code>reorder_up_next</code></td><td>Replaces the queue order. Takes <code>work_ids</code>, which must list every queued work exactly once.</td></tr>
-                </tbody>
-              </table>
+            <table>
+              <thead>
+                <tr><th scope="col">Tool</th><th scope="col">What it does</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>set_reading_status</code></td><td>Sets your status to <code>tbr</code>, <code>reading</code>, <code>read</code>, or <code>dnf</code>, and optionally your rating, reflection, and impression. Omitted fields keep their values. <code>log_completion: true</code> with <code>read</code> or <code>dnf</code> also logs a run dated today if you have none for the work.</td></tr>
+                <tr><td><code>mark_copy_owned</code></td><td>Adds a copy you own. Each call adds another record. Takes <code>work_id</code> (required) and optionally <code>edition_id</code>, <code>format</code> (default <code>paperback</code>), <code>quantity</code>, <code>lent_to</code>, <code>notes</code>, and <code>acquired_at</code>. A print copy moves an unset status to TBR.</td></tr>
+                <tr><td><code>leave_tbr</code></td><td>Takes a work off your TBR, for a print book you gave away, sold, or donated. It removes exactly the print copies you confirm and clears your status. Ebooks, Audiobookshelf-managed audiobooks, and other members' copies are kept. Returns <code>visible</code>. Use <code>set_reading_status</code> for ordinary changes.</td></tr>
+                <tr><td><code>log_read_run</code></td><td>Logs one of your read-throughs. Takes <code>work_id</code> (required) and optionally <code>status</code> (<code>reading</code>, <code>finished</code>, or <code>dnf</code>; default <code>finished</code>), <code>edition_id</code>, <code>format</code>, <code>started_at</code>, <code>finished_at</code>, <code>pages_read</code>, and <code>duration_seconds</code>.</td></tr>
+                <tr><td><code>add_to_up_next</code></td><td>Adds a work to your queue, or moves it to a one-based <code>position</code>.</td></tr>
+                <tr><td><code>remove_from_up_next</code></td><td>Removes a work from your queue. Takes <code>work_id</code>.</td></tr>
+                <tr><td><code>reorder_up_next</code></td><td>Replaces the queue order. Takes <code>work_ids</code>, which must list every queued work exactly once.</td></tr>
+              </tbody>
+            </table>
 
             <h3 class="subsection-heading" id="read-write-access">Read and write access</h3>
             <p>Tools that change your data are write tools: <code>set_reading_status</code>, <code>mark_copy_owned</code>, <code>leave_tbr</code>, <code>log_read_run</code>, <code>add_to_up_next</code>, <code>remove_from_up_next</code>, and <code>reorder_up_next</code>. Everything else is a read tool.</p>
@@ -217,5 +237,6 @@
       </ul>
     </div>
   </footer>
+  <script src="/assets/site.js" defer></script>
 </body>
 </html>

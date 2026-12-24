@@ -4,13 +4,24 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>OnShelf — Self-hosted home library and reading tracker</title>
-    <meta name="description" content="OnShelf is a self-hosted home library and reading tracker: Do we already own a copy of this at home, and have I read it? Single static Go binary with offline Bookstore Check, StoryGraph/Goodreads import, Audiobookshelf sync, and a 12-tool MCP server." />
+    <meta name="description" content="OnShelf is a self-hosted home library and reading tracker. Check an ISBN in a bookstore aisle, track your reading history, sync Audiobookshelf, and connect AI agents via MCP." />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="OnShelf" />
     <meta property="og:title" content="OnShelf — Self-hosted home library and reading tracker" />
-    <meta property="og:description" content="Answer the bookstore question in under a second. One static Go binary for your books, reading history, Audiobookshelf sync, and AI agents." />
+    <meta property="og:description" content="Do we already own a copy of this at home, and have I read it? One static Go binary for your shelves, reading history, Audiobookshelf sync, and AI agents." />
     <meta property="og:url" content="https://onshelf.cc/" />
+    <link rel="canonical" href="https://onshelf.cc/" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <script>
+      (function () {
+        var r = document.documentElement;
+        r.classList.add("js");
+        try {
+          var t = localStorage.getItem("onshelf-theme");
+          if (t === "light" || t === "dark") r.dataset.theme = t;
+        } catch (e) {}
+      })();
+    </script>
     <link rel="stylesheet" href="/assets/site.css" />
     <link rel="stylesheet" href="/assets/landing.css" />
   </head>
@@ -24,287 +35,377 @@
           <span>OnShelf</span>
         </a>
         <nav class="site-nav" aria-label="Primary">
-          <a class="site-nav-link" href="#features">Features</a>
-          <a class="site-nav-link" href="#self-hosting">Self-hosting</a>
+          <a class="site-nav-link site-nav-link-desktop" href="#tour">Tour</a>
+          <a class="site-nav-link site-nav-link-desktop" href="#features">Features</a>
+          <a class="site-nav-link" href="#self-hosting">Self-host</a>
           <a class="site-nav-link" href="/docs/">Docs</a>
           <a class="site-nav-link" href="https://github.com/jduncan-rva/onshelf">GitHub</a>
+          <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch theme">
+            <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" />
+            </svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" />
+            </svg>
+          </button>
         </nav>
       </div>
     </header>
 
     <main id="main" class="site-main">
       <!-- Hero -->
-      <section class="hero" aria-labelledby="hero-heading">
+      <section id="top" class="hero" aria-labelledby="hero-heading">
         <div class="container hero-grid">
           <div class="hero-copy">
             <p class="eyebrow">Self-hosted home library · MIT license</p>
-            <h1 id="hero-heading" class="hero-title">Do we already own a copy of this at home, and have I read it?</h1>
-            <p class="hero-lead">OnShelf tracks the books on your shelves, your reading history, and the audiobooks you listen to—so you can check an ISBN in a bookstore aisle in under a second. One static Go binary, SQLite, zero external font CDNs, and no gamification.</p>
+            <h1 id="hero-heading" class="hero-title">
+              Do we already own this at home,
+              <span class="hero-title-accent">
+                and have I read it?
+                <svg class="hero-underline" viewBox="0 0 260 12" preserveAspectRatio="none" aria-hidden="true">
+                  <path d="M2 8.5C58 2.5 142 3 258 7.5" />
+                </svg>
+              </span>
+            </h1>
+            <p class="hero-lead">
+              OnShelf remembers every book on your shelves, your full reading history, and the audiobooks you listen to—so standing in a bookstore aisle, one scan tells you whether to buy it or put it back. Calm, private, and free of streaks or clutter.
+            </p>
             <div class="cluster hero-actions">
               <a class="btn-primary" href="/docs/">Read the Docs</a>
-              <a class="btn-secondary" href="https://github.com/jduncan-rva/onshelf">GitHub</a>
+              <a class="btn-secondary" href="#tour">Take the Tour</a>
             </div>
             <div class="hero-meta" aria-label="Key properties">
-              <span>Single zero-CGO binary</span>
+              <span>Single Go binary + SQLite</span>
               <span>Offline Bookstore Check</span>
-              <span>12-tool MCP server</span>
+              <span>Household-private</span>
             </div>
           </div>
 
-          <figure class="elevated verdict-card" aria-label="Example Bookstore Check verdict">
-            <div class="verdict-head">
-              <div>
-                <p class="verdict-label">Bookstore Check</p>
-                <p class="verdict-headline">Owned · Read</p>
+          <!-- Animated Bookstore Check Stage -->
+          <div id="bookstore-stage" class="elevated stage" data-phase="done" aria-label="Interactive Bookstore Check preview">
+            <div class="stage-top">
+              <div class="stage-tabs" role="tablist" aria-label="Example bookstore scans">
+                <button type="button" class="stage-tab" role="tab" aria-selected="true" data-stage-tab="0">In print</button>
+                <button type="button" class="stage-tab" role="tab" aria-selected="false" tabindex="-1" data-stage-tab="1">Audiobook</button>
+                <button type="button" class="stage-tab" role="tab" aria-selected="false" tabindex="-1" data-stage-tab="2">Not owned</button>
               </div>
-              <span class="badge badge-pine">Work match</span>
+              <button type="button" id="st-pause" class="stage-pause" aria-pressed="false">Pause</button>
             </div>
 
-            <div class="verdict-book">
-              <div class="cloth-cover cloth-cover-lg cloth-cover-pine" aria-hidden="true">
-                <span class="cloth-cover-title">Middlemarch</span>
-                <span class="cloth-cover-author">G. Eliot</span>
+            <div class="stage-scan" aria-live="polite">
+              <div class="stage-beam" aria-hidden="true"></div>
+              <svg class="barcode-icon" viewBox="0 0 36 22" fill="currentColor" aria-hidden="true">
+                <rect x="0" y="1" width="2" height="20" />
+                <rect x="4" y="1" width="1" height="20" />
+                <rect x="7" y="1" width="3" height="20" />
+                <rect x="12" y="1" width="1.5" height="20" />
+                <rect x="15.5" y="1" width="2" height="20" />
+                <rect x="19.5" y="1" width="1" height="20" />
+                <rect x="22.5" y="1" width="3.5" height="20" />
+                <rect x="28" y="1" width="1" height="20" />
+                <rect x="31" y="1" width="2" height="20" />
+                <rect x="34.5" y="1" width="1.5" height="20" />
+              </svg>
+              <div class="stage-scan-meta">
+                <span id="st-scan-label" class="stage-scan-label">Checked ISBN</span>
+                <span class="stage-isbn"><span id="st-isbn">978-0-14-143951-8</span><span class="stage-cursor" aria-hidden="true"></span></span>
               </div>
-              <div class="verdict-book-meta">
-                <p class="book-title">Middlemarch</p>
-                <p class="book-author">George Eliot</p>
-                <p class="book-mono">ISBN 9780141439518</p>
-                <div class="verdict-badges">
-                  <span class="badge badge-pine">Hardcover</span>
-                  <span class="badge badge-read">Read</span>
+            </div>
+
+            <div class="stage-verdict">
+              <div class="verdict-head">
+                <div>
+                  <p class="verdict-label">Bookstore Verdict</p>
+                  <p id="st-headline" class="verdict-headline">Owned · Unread (TBR)</p>
+                </div>
+                <span id="st-match" class="badge badge-pine">Work match</span>
+              </div>
+
+              <div class="verdict-book">
+                <div id="st-cover" class="cloth-cover cloth-cover-pine" aria-hidden="true">
+                  <svg id="st-audio-mark" class="cover-audio-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" hidden>
+                    <path d="M4 13a8 8 0 0 1 16 0" />
+                    <rect x="3" y="13" width="4" height="6" rx="1.5" />
+                    <rect x="17" y="13" width="4" height="6" rx="1.5" />
+                  </svg>
+                  <span id="st-cover-title" class="cloth-cover-title">Pride &amp; Prejudice</span>
+                  <span id="st-cover-author" class="cloth-cover-author">J. Austen</span>
+                </div>
+                <div class="verdict-book-meta">
+                  <p id="st-title" class="book-title">Pride and Prejudice</p>
+                  <p id="st-author" class="book-author">Jane Austen</p>
+                  <p id="st-note" class="verdict-note">Already on your shelf at home—skip buying a duplicate.</p>
+                  <div id="st-badges" class="verdict-badges">
+                    <span class="badge badge-pine">Hardcover</span>
+                    <span class="badge badge-brass">TBR</span>
+                  </div>
+                </div>
+              </div>
+
+              <div id="st-rows" class="verdict-rows">
+                <div class="verdict-row">
+                  <span class="verdict-row-key">Scanned edition</span>
+                  <span class="verdict-row-val">Paperback · matches hardcover</span>
+                </div>
+                <div class="verdict-row">
+                  <span class="verdict-row-key">Household</span>
+                  <span class="verdict-row-val">Alex · Print · Read</span>
                 </div>
               </div>
             </div>
 
-            <div class="verdict-rows">
-              <div class="verdict-row">
-                <span class="verdict-row-key">Scanned edition</span>
-                <span class="verdict-row-val">Paperback · matches hardcover</span>
-              </div>
-              <div class="verdict-row">
-                <span class="verdict-row-key">Your rating</span>
-                <span class="verdict-row-val"><svg class="star-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.5l2.84 5.75 6.35.92-4.6 4.48 1.09 6.32L12 17l-5.68 2.97 1.09-6.32-4.6-4.48 6.35-.92L12 2.5z" /></svg>4.75 / 5</span>
-              </div>
-              <div class="verdict-row">
-                <span class="verdict-row-key">Household</span>
-                <span class="verdict-row-val">Alex · Print · Read</span>
-              </div>
-            </div>
-            <figcaption class="figure-caption">Typeset illustration of a Tier 2 Bookstore Verdict sheet.</figcaption>
-          </figure>
+            <script type="application/json" id="stage-data">
+              [
+                {
+                  "isbn": "978-0-14-143951-8",
+                  "headline": "Owned · Unread (TBR)",
+                  "match": "Work match",
+                  "coverClass": "cloth-cover-pine",
+                  "coverTitle": "Pride & Prejudice",
+                  "coverAuthor": "J. Austen",
+                  "audio": false,
+                  "title": "Pride and Prejudice",
+                  "author": "Jane Austen",
+                  "note": "Already on your shelf at home—skip buying a duplicate.",
+                  "badges": [
+                    { "cls": "badge-pine", "label": "Hardcover" },
+                    { "cls": "badge-brass", "label": "TBR" }
+                  ],
+                  "rows": [
+                    { "key": "Scanned edition", "val": "Paperback · matches hardcover" },
+                    { "key": "Household", "val": "Alex · Print · Read" }
+                  ]
+                },
+                {
+                  "isbn": "978-0-14-043408-8",
+                  "headline": "Owned (audio) · Read",
+                  "match": "Audiobookshelf",
+                  "coverClass": "cloth-cover-cerulean",
+                  "coverTitle": "The Moonstone",
+                  "coverAuthor": "W. Collins",
+                  "audio": true,
+                  "title": "The Moonstone",
+                  "author": "Wilkie Collins",
+                  "note": "No physical copy on your shelf. Listening history synced.",
+                  "badges": [
+                    { "cls": "badge-reading", "label": "Audiobook" },
+                    { "cls": "badge-read", "label": "Read" }
+                  ],
+                  "rows": [
+                    { "key": "Your rating", "val": "4.75 / 5", "star": true },
+                    { "key": "Physical copy", "val": "None owned" }
+                  ]
+                },
+                {
+                  "isbn": "978-1-63-557563-7",
+                  "headline": "Not in your library",
+                  "match": "No match",
+                  "coverClass": "cloth-cover-umber",
+                  "coverTitle": "Piranesi",
+                  "coverAuthor": "S. Clarke",
+                  "audio": false,
+                  "title": "Piranesi",
+                  "author": "Susanna Clarke",
+                  "note": "Safe to pick up—or save it to your Wishlist for later.",
+                  "badges": [
+                    { "cls": "badge-neutral", "label": "Not owned" }
+                  ],
+                  "rows": [
+                    { "key": "Household", "val": "No member owns this" },
+                    { "key": "Lookup", "val": "Works offline too" }
+                  ]
+                }
+              ]
+            </script>
+          </div>
         </div>
       </section>
 
-      <!-- Features -->
-      <section id="features" class="site-section site-section-ruled" aria-labelledby="features-heading">
+      <!-- Real Product Tour -->
+      <section id="tour" class="site-section site-section-ruled" aria-labelledby="tour-heading" data-reveal>
         <div class="container">
           <div class="section-intro">
-            <p class="eyebrow">Features</p>
-            <h2 id="features-heading" class="section-heading">Quiet tools for people who buy and read books</h2>
+            <p class="eyebrow">Product Tour</p>
+            <h2 id="tour-heading" class="section-heading">See OnShelf in Rag Paper &amp; Midnight Cloth</h2>
             <p class="section-subtitle">
-              Catalog records (works, editions, series, genres) are shared across your household. Copies, reading states, ratings, reflections, and read runs stay private to each reader.
+              Switch between mobile Bookstore Check and the desktop catalog, and preview both warm paper and dark cloth themes.
             </p>
           </div>
 
-          <!-- 1. Reading Desk -->
-          <article class="feature-band" aria-labelledby="feat-desk">
-            <div class="feature-copy">
-              <p class="eyebrow">Reading Desk</p>
-              <h3 id="feat-desk" class="feature-title">Pick up where you left off, without KPI boxes</h3>
-              <p class="feature-body">
-                The home view opens to hairline-separated rails: Currently Reading, your ordered Up Next queue, Next in Series gap cues, and From Your TBR. One quiet goal line links to Stats.
-              </p>
-              <ul class="feature-points">
-                <li>Zero streaks, badges, XP, or social feeds.</li>
-                <li>Covers stay unobstructed; ownership, status, and ratings sit below.</li>
-                <li>Empty-library onboarding replaces the rails until you add your first book.</li>
-              </ul>
+          <div class="tour-toolbar">
+            <div class="seg-control" role="tablist" aria-label="App view">
+              <button type="button" class="seg-btn" role="tab" aria-selected="true" data-tour-view="check">Bookstore Check</button>
+              <button type="button" class="seg-btn" role="tab" aria-selected="false" tabindex="-1" data-tour-view="catalog">Your Shelf</button>
             </div>
-            <figure class="feature-figure" aria-label="Example Reading Desk layout">
-              <div class="desk-goal">
-                <span>Reading Desk</span>
-                <span>2026 progress · <strong>18 / 36</strong></span>
-              </div>
-              <div class="desk-rail">
-                <div class="desk-rail-head">
-                  <span class="subsection-heading">Currently Reading</span>
-                </div>
-                <div class="desk-row">
-                  <div class="cloth-cover cloth-cover-reading" aria-hidden="true">
-                    <svg class="cover-audio-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M4 13a8 8 0 0 1 16 0" />
-                      <rect x="3" y="13" width="4" height="6" rx="1.5" />
-                      <rect x="17" y="13" width="4" height="6" rx="1.5" />
-                    </svg>
-                    <span class="cloth-cover-title">The Moonstone</span>
-                    <span class="cloth-cover-author">W. Collins</span>
-                  </div>
-                  <div class="stack-sm">
-                    <p class="book-title">The Moonstone</p>
-                    <p class="book-author">Wilkie Collins</p>
-                    <div class="cluster">
-                      <span class="badge badge-pine">Owned · Audio</span>
-                      <span class="badge badge-reading">Reading</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <div class="desk-rail">
-                <div class="desk-rail-head">
-                  <span class="subsection-heading">Up Next</span>
-                  <span class="desk-action-hint">Reorder</span>
-                </div>
-                <div class="desk-covers">
-                  <div class="desk-cover-item">
-                    <div class="cloth-cover cloth-cover-lg cloth-cover-pine" aria-hidden="true">
-                      <span class="cloth-cover-title">Persuasion</span>
-                      <span class="cloth-cover-author">J. Austen</span>
-                    </div>
-                    <span class="badge badge-brass font-mono-meta">#1</span>
-                  </div>
-                  <div class="desk-cover-item">
-                    <div class="cloth-cover cloth-cover-lg cloth-cover-dnf" aria-hidden="true">
-                      <span class="cloth-cover-title">Jane Eyre</span>
-                      <span class="cloth-cover-author">C. Brontë</span>
-                    </div>
-                    <span class="badge badge-brass font-mono-meta">#2</span>
-                  </div>
-                </div>
-              </div>
-              <figcaption class="figure-caption">Typeset illustration of the Reading Desk. Solid cloth swatches stand in for book covers.</figcaption>
-            </figure>
-          </article>
+            <div class="seg-control" role="group" aria-label="Screenshot theme preview">
+              <button type="button" class="seg-btn" aria-pressed="true" data-tour-theme="light">Rag Paper</button>
+              <button type="button" class="seg-btn" aria-pressed="false" data-tour-theme="dark">Midnight Cloth</button>
+            </div>
+          </div>
 
-          <!-- 2. Bookstore Check & offline scan -->
-          <article class="feature-band feature-band-flip" aria-labelledby="feat-check">
-            <div class="feature-copy">
-              <p class="eyebrow">Bookstore Check</p>
-              <h3 id="feat-check" class="feature-title">Work-level ISBN answers, online or offline</h3>
-              <p class="feature-body">
-                Scan a barcode with your phone camera or type a title and ISBN. Scanning a paperback matches an owned hardcover of the same work at home, with format-aware headlines that never claim an ebook or audiobook is physically on your shelf.
-              </p>
-              <ul class="feature-points">
-                <li>Browser camera scanning via <code>BarcodeDetector</code> with <code>@zxing/browser</code> fallback.</li>
-                <li>Read-only offline snapshot synced from <code>GET /api/v1/offline-snapshot</code> works when the server is unreachable (HTTPS or localhost).</li>
-                <li>Shows minimal owner names, owned formats, and read/unread summaries across your household.</li>
-              </ul>
+          <div class="tour-stage">
+            <div class="tour-panel" data-tour-panel="check">
+              <div class="tour-check-grid">
+                <figure class="tour-phone-figure">
+                  <img
+                    class="product-shot product-shot-phone"
+                    src="https://static.onshelf.cc/screenshots/scan-check-light.png"
+                    data-src-light="https://static.onshelf.cc/screenshots/scan-check-light.png"
+                    data-src-dark="https://static.onshelf.cc/screenshots/scan-check-dark.png"
+                    width="780"
+                    height="1688"
+                    alt="OnShelf mobile Bookstore Check verdict showing Pride and Prejudice owned in print and unread on the TBR."
+                  />
+                  <figcaption class="figure-caption">Mobile verdict screen after checking an ISBN.</figcaption>
+                </figure>
+                <div class="tour-copy">
+                  <p class="eyebrow">Built for the aisle</p>
+                  <h3 class="workflow-title">Fast answers even when cell signal drops</h3>
+                  <p class="workflow-body">
+                    Scan a paperback barcode with your phone camera or type an ISBN or title. OnShelf matches across editions of the same work and keeps the verdict blunt and format-aware.
+                  </p>
+                  <ul class="tour-points">
+                    <li>
+                      <strong>Work-level matching</strong>
+                      <span>Scanning a new paperback recognizes the hardcover already sitting on your shelf at home.</span>
+                    </li>
+                    <li>
+                      <strong>Format-aware honesty</strong>
+                      <span>Ebooks and audiobooks never masquerade as physical copies on your bookshelf.</span>
+                    </li>
+                    <li>
+                      <strong>Works offline</strong>
+                      <span>A synced read-only snapshot answers checks instantly when the bookstore has dead signal.</span>
+                    </li>
+                  </ul>
+                </div>
+              </div>
             </div>
-            <figure class="feature-figure">
-              <picture>
-                <source media="(prefers-color-scheme: dark)" srcset="https://static.onshelf.cc/screenshots/scan-check-dark.png" />
+
+            <div class="tour-panel" data-tour-panel="catalog" hidden>
+              <figure class="tour-catalog-figure">
                 <img
-                  class="product-shot product-shot-phone"
-                  src="https://static.onshelf.cc/screenshots/scan-check-light.png"
-                  width="780"
-                  height="1688"
-                  loading="lazy"
-                  alt="Bookstore Check verdict for Pride and Prejudice: owned in print and unread on the TBR, with a note to skip buying a duplicate."
+                  class="product-shot"
+                  src="https://static.onshelf.cc/screenshots/catalog-light.png"
+                  data-src-light="https://static.onshelf.cc/screenshots/catalog-light.png"
+                  data-src-dark="https://static.onshelf.cc/screenshots/catalog-dark.png"
+                  width="1280"
+                  height="800"
+                  alt="OnShelf desktop Your Shelf catalog showing book covers with ownership, reading status, and quarter-star ratings underneath."
                 />
-              </picture>
-              <figcaption class="figure-caption">Format-aware verdict headlines follow BRAND.md voice. Offline mode requires a prior online sync.</figcaption>
-            </figure>
-          </article>
-
-          <!-- 3. TBR & Up Next -->
-          <article class="feature-band" aria-labelledby="feat-tbr">
-            <div class="feature-copy">
-              <p class="eyebrow">TBR &amp; Up Next</p>
-              <h3 id="feat-tbr" class="feature-title">Separate what you own from what you wish for</h3>
-              <p class="feature-body">
-                A dedicated <code>/tbr</code> view filters your unread list between everything, books you already own, and your Wishlist. Promote picks into your ordered Up Next queue with one tap and reorder by drag, arrows, or keyboard.
-              </p>
-              <ul class="feature-points">
-                <li>Brass <code>#N</code> queue badges stay below the cover, never on top of art.</li>
-                <li>Removing a book from Up Next leaves it on your TBR.</li>
-                <li>Leaving TBR uses the confirmed atomic <code>POST /api/v1/works/{id}/leave-tbr</code> action—removing only your confirmed manual print copies, never ebooks, managed audiobooks, or another member’s copies.</li>
-              </ul>
+                <figcaption class="figure-caption">Desktop catalog with ownership, reading state, and quarter-star ratings tucked cleanly below each cover. Headphone icons mark synced audiobooks.</figcaption>
+              </figure>
             </div>
-            <figure class="feature-figure" aria-label="Example TBR segmented control and queue">
-              <div class="seg-control" role="presentation">
-                <span class="seg-item seg-item-active">All</span>
-                <span class="seg-item">Owned</span>
-                <span class="seg-item">Wishlist</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Interactive Workflows -->
+      <section id="features" class="site-section site-section-ruled" aria-labelledby="features-heading" data-reveal>
+        <div class="container">
+          <div class="section-intro">
+            <p class="eyebrow">Reading Workflows</p>
+            <h2 id="features-heading" class="section-heading">Quiet tools for people who buy and read books</h2>
+            <p class="section-subtitle">
+              Shared catalog across your household; private copies, reading states, ratings, reflections, and read history for every reader.
+            </p>
+          </div>
+
+          <div class="workflow-grid">
+            <!-- Interactive TBR & Up Next -->
+            <div class="workflow-block">
+              <div class="workflow-head">
+                <p class="eyebrow">TBR &amp; Up Next</p>
+                <h3 class="workflow-title">Separate what you own from what you wish for</h3>
+                <p class="workflow-body">
+                  Filter your unread pile by ownership and promote favorites into an ordered Up Next queue. Try it right here:
+                </p>
               </div>
-              <ul class="tbr-list">
+              <div class="demo-bar">
+                <div class="seg-control" role="group" aria-label="Filter TBR demo">
+                  <button type="button" class="seg-btn" aria-pressed="true" data-tbr-filter="all">All</button>
+                  <button type="button" class="seg-btn" aria-pressed="false" data-tbr-filter="owned">Owned</button>
+                  <button type="button" class="seg-btn" aria-pressed="false" data-tbr-filter="wishlist">Wishlist</button>
+                </div>
+                <span class="demo-hint">Interactive preview</span>
+              </div>
+              <ul id="tbr-demo-list" class="tbr-list" aria-live="polite">
                 <li class="tbr-item">
-                  <div>
+                  <div class="tbr-item-info">
                     <p class="tbr-item-title">Persuasion</p>
                     <p class="tbr-item-author">Jane Austen</p>
                   </div>
-                  <div class="cluster">
+                  <div class="tbr-item-actions">
                     <span class="badge badge-pine">Owned</span>
                     <span class="badge badge-brass font-mono-meta">Up Next #1</span>
                   </div>
                 </li>
                 <li class="tbr-item">
-                  <div>
+                  <div class="tbr-item-info">
                     <p class="tbr-item-title">Jane Eyre</p>
                     <p class="tbr-item-author">Charlotte Brontë</p>
                   </div>
-                  <div class="cluster">
+                  <div class="tbr-item-actions">
                     <span class="badge badge-pine">Owned</span>
                     <span class="badge badge-brass font-mono-meta">Up Next #2</span>
                   </div>
                 </li>
                 <li class="tbr-item">
-                  <div>
+                  <div class="tbr-item-info">
                     <p class="tbr-item-title">Frankenstein</p>
                     <p class="tbr-item-author">Mary Shelley</p>
                   </div>
-                  <div class="cluster">
+                  <div class="tbr-item-actions">
                     <span class="badge badge-neutral">Wishlist</span>
                     <span class="badge badge-brass">TBR</span>
                   </div>
                 </li>
               </ul>
-              <figcaption class="figure-caption">TBR scope switcher pairs a recessed track with a raised active option.</figcaption>
-            </figure>
-          </article>
-
-          <!-- 4. Series & Stats -->
-          <article class="feature-band feature-band-flip" aria-labelledby="feat-series">
-            <div class="feature-copy">
-              <p class="eyebrow">Series &amp; Stats</p>
-              <h3 id="feat-series" class="feature-title">Catch missing volumes and look back honestly</h3>
-              <p class="feature-body">
-                Series strips handle decimal positions like <code>#0.5</code> and <code>#2.5</code>, highlighting gaps with a direct <code>+ Add missing</code> tile. Stats keeps present-day library counts above the fold and year-scoped reading history, quarter-star ratings, and impression breakdowns below.
-              </p>
-              <ul class="feature-points">
-                <li>Present-day counts for Owned, TBR, Wishlist, and Owned &amp; Unread.</li>
-                <li>Year-scoped reading log tracks re-reads as separate timestamped <code>read_runs</code>.</li>
-                <li>Filter the Catalog by ownership, format (<code>All</code> / <code>Physical</code> / <code>Audio</code>), genre, tags, length, rating, or impressions.</li>
-              </ul>
             </div>
-            <figure class="feature-figure" aria-label="Example series gap strip and library stats">
+
+            <!-- Interactive Series Gaps & Stats -->
+            <div class="workflow-block">
+              <div class="workflow-head">
+                <p class="eyebrow">Series &amp; Stats</p>
+                <h3 class="workflow-title">Spot missing volumes and track real counts</h3>
+                <p class="workflow-body">
+                  Series strips handle decimal novellas like <code>#2.5</code> and surface gaps directly. Click the missing slot below to add it to the shelf:
+                </p>
+              </div>
+              <div class="demo-bar">
+                <span class="demo-hint">Click <strong>+ Add missing</strong> to fill the gap</span>
+                <button type="button" id="series-reset-btn" class="mini-btn" hidden>Reset</button>
+              </div>
               <div class="series-strip">
                 <div class="series-slot">
                   <div class="series-swatch cloth-cover-pine">
-                    <span>#1</span>
+                    <span class="series-swatch-num">#1</span>
                     <span>Owned</span>
                   </div>
                 </div>
                 <div class="series-slot">
-                  <div class="series-swatch cloth-cover-read">
-                    <span>#2</span>
+                  <div class="series-swatch cloth-cover-cerulean">
+                    <span class="series-swatch-num">#2</span>
                     <span>Read</span>
                   </div>
                 </div>
-                <div class="series-slot">
-                  <div class="series-gap">
+                <div id="series-gap-slot" class="series-slot">
+                  <button type="button" class="series-gap-btn">
                     <span>#2.5</span>
                     <span class="series-gap-action">+ Add missing</span>
-                  </div>
+                  </button>
                 </div>
                 <div class="series-slot">
                   <div class="series-swatch cloth-cover-pine">
-                    <span>#3</span>
+                    <span class="series-swatch-num">#3</span>
                     <span>Owned</span>
                   </div>
                 </div>
               </div>
-              <div class="stats-strip" aria-label="Illustrative library counts">
+              <div class="stats-strip" aria-label="Example library counts" aria-live="polite">
                 <div class="stat-cell">
-                  <p class="stat-num">142</p>
+                  <p id="stat-owned" class="stat-num">142</p>
                   <p class="stat-label">Owned</p>
                 </div>
                 <div class="stat-cell">
@@ -316,190 +417,132 @@
                   <p class="stat-label">Wishlist</p>
                 </div>
                 <div class="stat-cell">
-                  <p class="stat-num">32</p>
+                  <p id="stat-unread" class="stat-num">32</p>
                   <p class="stat-label">Owned &amp; Unread</p>
                 </div>
               </div>
-              <figcaption class="figure-caption">Series gap strip with a decimal novella slot and tabular-nums library counts.</figcaption>
-              <picture>
-                <source media="(prefers-color-scheme: dark)" srcset="https://static.onshelf.cc/screenshots/catalog-dark.png" />
-                <img
-                  class="product-shot"
-                  src="https://static.onshelf.cc/screenshots/catalog-light.png"
-                  width="1280"
-                  height="800"
-                  loading="lazy"
-                  alt="Your Shelf catalog grid of book covers with Owned, Read, TBR, and Reading badges and star ratings."
-                />
-              </picture>
-              <figcaption class="figure-caption">Catalog shelf with ownership and reading-state badges on each cover.</figcaption>
-            </figure>
-          </article>
-
-          <!-- 5. StoryGraph / Goodreads import -->
-          <article class="feature-band" aria-labelledby="feat-import">
-            <div class="feature-copy">
-              <p class="eyebrow">Import &amp; Export</p>
-              <h3 id="feat-import" class="feature-title">Bring your reading history with zero duplicates</h3>
-              <p class="feature-body">
-                Import StoryGraph and Goodreads CSV exports directly from the web UI, REST API, or CLI. Re-imports are idempotent: multi-range dates split cleanly into separate <code>read_runs</code>, quarter-star ratings stay intact, and unknown dates stay unknown.
-              </p>
-              <ul class="feature-points">
-                <li>Bulk ISBN-10/13 list import queues placeholder works for background enrichment.</li>
-                <li>Every enriched metadata field can be edited and locked against future overwrites.</li>
-                <li>Export anytime to StoryGraph-shaped CSV or a lossless versioned JSON backup (no credentials).</li>
-              </ul>
             </div>
-            <figure class="feature-figure" aria-label="CLI import and export commands">
-              <pre class="code-block"><code>$ onshelf import storygraph --user reader@example.com export.csv
-$ onshelf import goodreads  --user reader@example.com library.csv
-$ onshelf import isbns      --user reader@example.com --format paperback list.txt
-
-$ onshelf export storygraph --user reader@example.com --output books.csv
-$ onshelf export json       --user reader@example.com --output backup.json</code></pre>
-              <figcaption class="figure-caption">The same importers and exporters are available under Settings → Data and over <code>/api/v1/</code>.</figcaption>
-            </figure>
-          </article>
-
-          <!-- 6. Audiobookshelf sync -->
-          <article class="feature-band feature-band-flip" aria-labelledby="feat-abs">
-            <div class="feature-copy">
-              <p class="eyebrow">Audiobookshelf Sync</p>
-              <h3 id="feat-abs" class="feature-title">Keep managed audiobooks in step with your shelf</h3>
-              <p class="feature-body">
-                Each household member can link a personal Audiobookshelf account with credentials encrypted at rest using AES-256-GCM. OnShelf polls every 15 minutes (or on demand) against an explicit server allowlist.
-              </p>
-              <ul class="feature-points">
-                <li>Audio-bearing library items appear as read-only managed copies with direct links back to Audiobookshelf.</li>
-                <li>In-progress and finished listening snapshots match works by ISBN, ASIN, or title and author.</li>
-                <li>Outbound requests stay disabled until you set <code>ONSHELF_AUDIOBOOKSHELF_URLS</code>.</li>
-              </ul>
-            </div>
-            <figure class="feature-figure" aria-label="Audiobookshelf connector properties">
-              <dl class="spec-list">
-                <div class="spec-row">
-                  <dt>
-                    <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M4 13a8 8 0 0 1 16 0" />
-                      <rect x="3" y="13" width="4" height="6" rx="1.5" />
-                      <rect x="17" y="13" width="4" height="6" rx="1.5" />
-                    </svg>
-                    <span>Allowed server</span>
-                  </dt>
-                  <dd>https://media.example.com</dd>
-                </div>
-                <div class="spec-row">
-                  <dt>Token storage</dt>
-                  <dd>AES-256-GCM (audiobookshelf.key)</dd>
-                </div>
-                <div class="spec-row">
-                  <dt>Polling interval</dt>
-                  <dd>15m + manual sync</dd>
-                </div>
-                <div class="spec-row">
-                  <dt>Copy ownership</dt>
-                  <dd>Per observing account</dd>
-                </div>
-              </dl>
-              <figcaption class="figure-caption">Managed audiobook copies are read-only inside OnShelf; changes reconcile from Audiobookshelf.</figcaption>
-            </figure>
-          </article>
-
-          <!-- 7. Built-in MCP server -->
-          <article class="feature-band" aria-labelledby="feat-mcp">
-            <div class="feature-copy">
-              <p class="eyebrow">AI Agents &amp; API</p>
-              <h3 id="feat-mcp" class="feature-title">A 12-tool user-scoped MCP server on the same listener</h3>
-              <p class="feature-body">
-                Point Claude Code, Gemini CLI, Cursor, or any Streamable HTTP MCP client at <code>POST /api/v1/mcp</code>. Every tool acts strictly as the Bearer credential’s owner—no tool accepts a user ID, so an agent can never read or modify another member’s shelf.
-              </p>
-              <ul class="feature-points">
-                <li>Authenticate with revocable <code>onshelf_...</code> API keys or OIDC access tokens (<code>onshelf:read</code> / <code>onshelf:write</code>).</li>
-                <li>Stateless JSON responses with zero session cookies accepted on the MCP route.</li>
-                <li>Full REST API under <code>/api/v1/</code> with embedded OpenAPI 3.1 at <code>/api/v1/openapi.yaml</code>.</li>
-              </ul>
-            </div>
-            <figure class="feature-figure" aria-label="MCP client configuration and tool list">
-              <pre class="code-block"><code>{
-  "mcpServers": {
-    "onshelf": {
-      "type": "http",
-      "url": "https://onshelf.example.com/api/v1/mcp",
-      "headers": {
-        "Authorization": "Bearer onshelf_your_key_here"
-      }
-    }
-  }
-}</code></pre>
-              <ul class="tool-grid" aria-label="12 MCP tools">
-                <li>check_book</li>
-                <li>search_library</li>
-                <li>get_impression_stats</li>
-                <li>get_work</li>
-                <li>set_reading_status</li>
-                <li>mark_copy_owned</li>
-                <li>leave_tbr</li>
-                <li>log_read_run</li>
-                <li>get_up_next</li>
-                <li>add_to_up_next</li>
-                <li>remove_from_up_next</li>
-                <li>reorder_up_next</li>
-              </ul>
-              <figcaption class="figure-caption">All 12 tools registered at <code>/api/v1/mcp</code>.</figcaption>
-            </figure>
-          </article>
-
-          <!-- 8. Optional self-hosted LLM & Discover -->
-          <article class="feature-band feature-band-flip" aria-labelledby="feat-discover">
-            <div class="feature-copy">
-              <p class="eyebrow">Optional LLM &amp; Discover</p>
-              <h3 id="feat-discover" class="feature-title">Recommendations from outside your shelf, verified first</h3>
-              <p class="feature-body">
-                Connect any OpenAI-compatible chat endpoint—Ollama, vLLM, LM Studio, OpenRouter, or OpenAI—using an encrypted household key. The async Discover worker refreshes hourly and on demand, and verifies every suggestion against Open Library search before it reaches your rail.
-              </p>
-              <ul class="feature-points">
-                <li><strong>Raw reflections are never sent to the Discover LLM</strong>—only your non-prose taste profile (genres, ratings, moods, pace, worked/dragged facets, keep signals, and DNF reasons).</li>
-                <li>Saving a changed reflection optionally queues structured impression extraction in the background without blocking the save.</li>
-                <li>Disable completely by leaving the household LLM turned off.</li>
-              </ul>
-            </div>
-            <figure class="feature-figure" aria-label="Example Discover suggestion rail">
-              <ul class="discover-list">
-                <li class="discover-item">
-                  <div class="discover-head">
-                    <div>
-                      <span class="book-title">The Tenant of Wildfell Hall</span>
-                      <span class="book-author"> · Anne Brontë</span>
-                    </div>
-                    <span class="badge badge-neutral">Verified · Open Library</span>
-                  </div>
-                  <p class="discover-reason">Matches your high ratings for slow-burn Victorian fiction and character-driven plots.</p>
-                </li>
-                <li class="discover-item">
-                  <div class="discover-head">
-                    <div>
-                      <span class="book-title">Wives and Daughters</span>
-                      <span class="book-author"> · Elizabeth Gaskell</span>
-                    </div>
-                    <span class="badge badge-neutral">Verified · Open Library</span>
-                  </div>
-                  <p class="discover-reason">Fits your calm, observant mood preference and favorite sprawling town novels.</p>
-                </li>
-              </ul>
-              <figcaption class="figure-caption">Discover suggestions sit below your own shelf with + Wishlist and Dismiss actions.</figcaption>
-            </figure>
-          </article>
+          </div>
         </div>
       </section>
 
-      <!-- Self-hosting -->
-      <section id="self-hosting" class="site-section site-section-ruled" aria-labelledby="host-heading">
+      <!-- Compact 2x2 Stack Grid -->
+      <section id="stack" class="site-section site-section-ruled" aria-labelledby="stack-heading" data-reveal>
+        <div class="container">
+          <div class="section-intro">
+            <p class="eyebrow">Integrations &amp; AI</p>
+            <h2 id="stack-heading" class="section-heading">Fits neatly into a self-hosted stack</h2>
+            <p class="section-subtitle">
+              Import existing history without duplicates, sync audiobooks automatically, and give AI agents scoped access to your own shelf.
+            </p>
+          </div>
+
+          <div class="stack-grid">
+            <!-- 1. Import & Export -->
+            <article class="stack-card">
+              <div class="stack-card-head">
+                <h3 class="stack-card-title">StoryGraph &amp; Goodreads Import</h3>
+                <span class="badge badge-neutral">Idempotent</span>
+              </div>
+              <p class="stack-card-body">
+                Import CSV exports from the web UI, API, or CLI. Re-reads split cleanly into separate dated runs, quarter-star ratings stay intact, and you can export a lossless JSON backup anytime.
+              </p>
+              <pre class="code-block"><code>onshelf import storygraph --user you@example.com export.csv
+onshelf import goodreads  --user you@example.com library.csv
+onshelf export json       --user you@example.com --output backup.json</code></pre>
+            </article>
+
+            <!-- 2. Audiobookshelf -->
+            <article class="stack-card">
+              <div class="stack-card-head">
+                <h3 class="stack-card-title">Audiobookshelf Sync</h3>
+                <span class="badge badge-reading">Per-user</span>
+              </div>
+              <p class="stack-card-body">
+                Link your personal Audiobookshelf account with tokens encrypted at rest. Audio items show up as read-only managed copies with direct links back to your server, and listening progress stays current automatically.
+              </p>
+              <dl class="stack-kv">
+                <div class="stack-kv-row">
+                  <dt>Encryption</dt>
+                  <dd>AES-256-GCM</dd>
+                </div>
+                <div class="stack-kv-row">
+                  <dt>Sync cadence</dt>
+                  <dd>Every 15m + manual</dd>
+                </div>
+                <div class="stack-kv-row">
+                  <dt>Outbound policy</dt>
+                  <dd>Explicit allowlist</dd>
+                </div>
+              </dl>
+            </article>
+
+            <!-- 3. MCP Server -->
+            <article class="stack-card">
+              <div class="stack-card-head">
+                <h3 class="stack-card-title">12-Tool User-Scoped MCP Server</h3>
+                <span class="badge badge-pine">/api/v1/mcp</span>
+              </div>
+              <p class="stack-card-body">
+                Connect Claude Code, Gemini CLI, Cursor, or any HTTP MCP client using a revocable API key or OIDC token. Every tool acts strictly as the credential owner—agents can never cross household boundaries.
+              </p>
+              <div class="tool-filter" role="group" aria-label="Filter MCP tools">
+                <button type="button" class="mini-btn" aria-pressed="true" data-tool-filter="all">All (12)</button>
+                <button type="button" class="mini-btn" aria-pressed="false" data-tool-filter="read">Read (5)</button>
+                <button type="button" class="mini-btn" aria-pressed="false" data-tool-filter="write">Write (7)</button>
+              </div>
+              <ul id="mcp-tool-grid" class="tool-grid" aria-label="Registered MCP tools">
+                <li data-tool-kind="read">check_book</li>
+                <li data-tool-kind="read">search_library</li>
+                <li data-tool-kind="read">get_impression_stats</li>
+                <li data-tool-kind="read">get_work</li>
+                <li data-tool-kind="read">get_up_next</li>
+                <li data-tool-kind="write">set_reading_status</li>
+                <li data-tool-kind="write">mark_copy_owned</li>
+                <li data-tool-kind="write">leave_tbr</li>
+                <li data-tool-kind="write">log_read_run</li>
+                <li data-tool-kind="write">add_to_up_next</li>
+                <li data-tool-kind="write">remove_from_up_next</li>
+                <li data-tool-kind="write">reorder_up_next</li>
+              </ul>
+            </article>
+
+            <!-- 4. Optional LLM & Discover -->
+            <article class="stack-card">
+              <div class="stack-card-head">
+                <h3 class="stack-card-title">Optional Local LLM &amp; Discover</h3>
+                <span class="badge badge-brass">Verified</span>
+              </div>
+              <p class="stack-card-body">
+                Bring any OpenAI-compatible endpoint—Ollama, vLLM, LM Studio, OpenRouter, or OpenAI—for book recommendations outside your shelf. Raw reflections are never sent to the Discover prompt, and every suggestion is verified against Open Library before it appears.
+              </p>
+              <dl class="stack-kv">
+                <div class="stack-kv-row">
+                  <dt>Default state</dt>
+                  <dd>Disabled until configured</dd>
+                </div>
+                <div class="stack-kv-row">
+                  <dt>Sent to Discover</dt>
+                  <dd>Ratings, genres &amp; tags only</dd>
+                </div>
+                <div class="stack-kv-row">
+                  <dt>Verification</dt>
+                  <dd>Open Library search</dd>
+                </div>
+              </dl>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Self-Hosting Quickstart -->
+      <section id="self-hosting" class="site-section site-section-ruled" aria-labelledby="host-heading" data-reveal>
         <div class="container">
           <div class="section-intro">
             <p class="eyebrow">Self-hosting</p>
-            <h2 id="host-heading" class="section-heading">One static Go binary, ready for Podman Quadlet</h2>
+            <h2 id="host-heading" class="section-heading">One static binary. One data directory.</h2>
             <p class="section-subtitle">
-              No external database server, no Node runtime in production, and no external font CDNs. The Svelte 5 PWA, SQLite (WAL + FTS5), and cover cache all live in one binary and one data directory.
+              No external database server, no Node runtime in production, and no font CDNs. Everything lives in one SQLite-backed binary ready for bare metal or Podman Quadlet.
             </p>
           </div>
 
@@ -507,30 +550,32 @@ $ onshelf export json       --user reader@example.com --output backup.json</code
             <ul class="host-list">
               <li>
                 <strong>Zero-CGO static binary</strong>
-                <span>Built with <code>modernc.org/sqlite</code> and embedded assets via <code>web/embed.go</code>.</span>
+                <span>Embedded Svelte 5 web app and pure-Go SQLite (<code>modernc.org/sqlite</code>).</span>
               </li>
               <li>
                 <strong>Single data directory</strong>
-                <span>Stores <code>onshelf.db</code>, cached covers, and separate <code>0600</code> encryption keys for Audiobookshelf and optional LLM settings.</span>
+                <span>Holds <code>onshelf.db</code>, cached covers, and <code>0600</code> encryption keys.</span>
               </li>
               <li>
                 <strong>Local accounts + optional SSO</strong>
-                <span>bcrypt passwords, HTTP-only sessions, Bearer API keys, and optional OAuth2/OIDC sign-in with PKCE (S256).</span>
+                <span>bcrypt passwords, HTTP-only sessions, API keys, and OIDC with PKCE.</span>
               </li>
               <li>
-                <strong>Background enrichment</strong>
-                <span>Queues Open Library, Google Books, and optional Hardcover lookups—or set <code>ONSHELF_DISABLE_ENRICHMENT=1</code>.</span>
+                <strong>Offline-friendly enrichment</strong>
+                <span>Open Library, Google Books, and optional Hardcover—or disable outbound lookups completely.</span>
               </li>
             </ul>
 
-            <div class="host-code-stack">
-              <div>
-                <p class="code-label">Run locally</p>
+            <div class="host-code-area">
+              <div class="seg-control" role="tablist" aria-label="Deployment method">
+                <button type="button" class="seg-btn" role="tab" aria-selected="true" data-host-tab="binary">Run locally</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" tabindex="-1" data-host-tab="quadlet">Podman Quadlet</button>
+              </div>
+              <div class="host-panel" data-host-panel="binary">
                 <pre class="code-block"><code>ONSHELF_DATA_DIR=./data ONSHELF_ADDR=:8085 onshelf serve
 # Open http://localhost:8085 to create the first admin account</code></pre>
               </div>
-              <div>
-                <p class="code-label">Podman Quadlet (/etc/containers/systemd/onshelf.container)</p>
+              <div class="host-panel" data-host-panel="quadlet" hidden>
                 <pre class="code-block"><code>[Container]
 ContainerName=onshelf
 Image=ghcr.io/example/onshelf:latest
@@ -553,11 +598,11 @@ WantedBy=multi-user.target</code></pre>
       </section>
 
       <!-- Closing CTA -->
-      <section class="site-section site-section-ruled" aria-labelledby="cta-heading">
+      <section class="site-section site-section-ruled" aria-labelledby="cta-heading" data-reveal>
         <div class="container closing-cta">
           <div class="stack-sm">
             <h2 id="cta-heading" class="section-heading">Keep your shelves on your own server.</h2>
-            <p class="section-subtitle">MIT-licensed open source. Read the documentation or inspect the code on GitHub.</p>
+            <p class="section-subtitle">MIT-licensed open source. Read the guides or inspect the source on GitHub.</p>
           </div>
           <div class="cluster">
             <a class="btn-primary" href="/docs/">Read the Docs</a>
@@ -571,6 +616,7 @@ WantedBy=multi-user.target</code></pre>
       <div class="container site-footer-inner">
         <p>OnShelf · Quiet, self-hosted home library tracking.</p>
         <ul class="site-footer-links">
+          <li><a href="#tour">Tour</a></li>
           <li><a href="#features">Features</a></li>
           <li><a href="#self-hosting">Self-hosting</a></li>
           <li><a href="/docs/">Docs</a></li>
@@ -579,5 +625,8 @@ WantedBy=multi-user.target</code></pre>
         </ul>
       </div>
     </footer>
+
+    <script src="/assets/site.js" defer></script>
+    <script src="/assets/landing.js" defer></script>
   </body>
 </html>

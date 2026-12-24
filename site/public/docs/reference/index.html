@@ -6,6 +6,17 @@
   <title>CLI &amp; Configuration Reference · OnShelf Docs</title>
   <meta name="description" content="Every subcommand and environment variable, plus a security and privacy overview.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="canonical" href="https://onshelf.cc/docs/reference/">
+  <script>
+    (function () {
+      var r = document.documentElement;
+      r.classList.add("js");
+      try {
+        var t = localStorage.getItem("onshelf-theme");
+        if (t === "light" || t === "dark") r.dataset.theme = t;
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/assets/site.css">
 </head>
 <body>
@@ -21,6 +32,15 @@
         <a class="site-nav-link" href="/">Home</a>
         <a class="site-nav-link" href="/docs/" aria-current="page">Docs</a>
         <a class="site-nav-link" href="https://github.com/jduncan-rva/onshelf" rel="noopener">GitHub</a>
+        <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" />
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" />
+          </svg>
+        </button>
       </nav>
     </div>
   </header>
@@ -161,7 +181,7 @@ onshelf export json --user email [--output path]</code></pre>
             <p>API keys start with <code>onshelf_</code> and are shown once when created. Only a SHA-256 hash is stored, so a lost key cannot be recovered, only revoked and replaced. A key acts as the user who created it and can see only what that user can see.</p>
 
             <h3 id="security-encrypted">Encrypted credentials</h3>
-            <p>Secrets that OnShelf must be able to reuse, such as Audiobookshelf credentials and AI provider keys, are sealed with AES-256-GCM. The random 32-byte key files live in <code>ONSHELF_DATA_DIR</code> (for example <code>audiobookshelf.key</code> and <code>llm.key</code>) and are created on first use. Keep the data directory private, back up the key files together with the database, and treat both as sensitive. Without a key file its stored credentials cannot be decrypted and must be entered again.</p>
+            <p>Secrets that OnShelf must be able to reuse, such as Audiobookshelf credentials and AI provider keys, are sealed with AES-256-GCM. The random 32-byte key files live in <code>ONSHELF_DATA_DIR</code> (for example <code>audiobookshelf.key</code> and <code>llm.key</code>) and are created on first use. Keep the data directory private, back up the key files separately from database backups so a leaked database copy cannot decrypt stored credentials, and treat both as sensitive. Without a key file its stored credentials cannot be decrypted and must be entered again.</p>
 
             <h3 id="security-privacy">Household privacy</h3>
             <ul>
@@ -178,7 +198,7 @@ onshelf export json --user email [--output path]</code></pre>
             </ul>
 
             <h3 id="security-reporting">Reporting a security issue</h3>
-            <p>There is no <code>SECURITY.md</code> yet. Please report vulnerabilities through the <a href="https://github.com/jduncan-rva/onshelf/issues" rel="noopener">GitHub repository</a>. Do not include secrets, real credentials or private library data in a public issue; describe the problem and ask for a private channel if details are sensitive.</p>
+            <p>Please report vulnerabilities privately—do not open a public GitHub issue, pull request, or discussion. Open the repository’s <strong>Security</strong> tab on GitHub and choose <strong>Report a vulnerability</strong> (private vulnerability reporting), as documented in <a href="https://github.com/jduncan-rva/onshelf/blob/main/SECURITY.md" rel="noopener"><code>SECURITY.md</code></a>. Include the affected version or commit, steps to reproduce, and expected impact.</p>
           </article>
         </div>
       </div>
@@ -195,5 +215,6 @@ onshelf export json --user email [--output path]</code></pre>
       </ul>
     </div>
   </footer>
+  <script src="/assets/site.js" defer></script>
 </body>
 </html>
