@@ -251,7 +251,7 @@
       message: `Anything using the key starting ${key.prefix}… will stop working immediately. This cannot be undone.`,
       confirmLabel: 'Revoke key',
       run: async () => {
-        await api(`/api/v1/api-keys/${key.id}`, { method: 'DELETE' });
+        await api(`/api/v1/api-keys/${encodeURIComponent(key.id)}`, { method: 'DELETE' });
         feedback.success(`Revoked “${key.name}”`);
         await loadKeys();
       }
