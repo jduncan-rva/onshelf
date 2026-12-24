@@ -464,7 +464,7 @@
       <div>
         <h2 class="section-heading">API Keys &amp; MCP</h2>
         <p class="mt-1 text-xs leading-relaxed" style="color: var(--ink-muted);">
-          Connect scripts, assistants, or agents to <span class="font-mono-meta">/api/v1/</span> (<a href="/api/v1/openapi.yaml" target="_blank" class="underline" style="color: var(--pine-ink);">OpenAPI 3.1</a>).
+          Connect scripts, assistants, or agents to <span class="font-mono-meta">/api/v1/</span> (<a href="/api/v1/openapi.yaml" target="_blank" class="underline" style="color: var(--pine-ink);">OpenAPI 3.1</a>, <a href="https://onshelf.cc/docs/" target="_blank" rel="noopener" class="underline" style="color: var(--pine-ink);">Documentation</a>).
         </p>
       </div>
 
