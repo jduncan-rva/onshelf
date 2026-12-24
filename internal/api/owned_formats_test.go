@@ -48,7 +48,7 @@ func newOwnedFormatsFixture(t *testing.T) *ownedFormatsFixture {
 	base := &mcpFixture{t: t, url: hs.URL}
 
 	res, body := base.rest("POST", "/api/v1/auth/setup", nil, map[string]string{
-		"email": "jamie@example.test", "display_name": "Jamie", "password": "password123",
+		"email": "alex@example.test", "display_name": "Alex Reader", "password": "password123",
 	})
 	if res.StatusCode != http.StatusCreated {
 		t.Fatalf("setup = %d: %s", res.StatusCode, body)

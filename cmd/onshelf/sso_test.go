@@ -27,7 +27,7 @@ var ssoExplicitEnv = map[string]string{
 	"ONSHELF_SSO_USERINFO_URL":        "https://idp.example.test/oauth/userinfo",
 	"ONSHELF_SSO_NAMESPACE":           "idp",
 	"ONSHELF_SSO_SCOPES":              "profile email",
-	"ONSHELF_SSO_LABEL":               "  Sadie  ",
+	"ONSHELF_SSO_LABEL":               "  Authentik  ",
 	"ONSHELF_SSO_ALLOW_EMAIL_LINKING": "1",
 	"ONSHELF_SSO_ALLOW_PROVISIONING":  "0",
 	"ONSHELF_SSO_TRUST_ADMIN_ROLE":    "1",
@@ -79,8 +79,8 @@ func TestSSOProviderFromEnv(t *testing.T) {
 	if err != nil || p == nil {
 		t.Fatalf("explicit config: provider=%v err=%v", p, err)
 	}
-	if p.Label() != "Sadie" {
-		t.Fatalf("trimmed label = %q, want Sadie", p.Label())
+	if p.Label() != "Authentik" {
+		t.Fatalf("trimmed label = %q, want Authentik", p.Label())
 	}
 	if pol := p.Policy(); pol != (auth.SSOPolicy{AllowEmailLinking: true, TrustAdminRole: true}) {
 		t.Fatalf("explicit policy: %+v", pol)
@@ -105,7 +105,7 @@ func TestSSOProviderFromEnvRejectsPartialOrInvalid(t *testing.T) {
 		"oversized admin group":     withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_ADMIN_GROUP", strings.Repeat("g", 256)),
 		"policy only":               {"ONSHELF_SSO_ALLOW_PROVISIONING": "1"},
 		"auto-redirect only":        {"ONSHELF_SSO_AUTO_REDIRECT": "1"},
-		"label only":                {"ONSHELF_SSO_LABEL": "Sadie"},
+		"label only":                {"ONSHELF_SSO_LABEL": "Authentik"},
 		"client only":               {"ONSHELF_SSO_CLIENT_ID": "client", "ONSHELF_SSO_CLIENT_SECRET": "secret"},
 		"missing secret":            withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_CLIENT_SECRET", ""),
 		"missing redirect":          withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_REDIRECT_URL", " "),
@@ -117,7 +117,7 @@ func TestSSOProviderFromEnvRejectsPartialOrInvalid(t *testing.T) {
 		"non-boolean policy":        withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_ALLOW_PROVISIONING", "true"),
 		"non-boolean auto-redirect": withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_AUTO_REDIRECT", "true"),
 		"oversized label":           withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_LABEL", strings.Repeat("a", 65)),
-		"control char label":        withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_LABEL", "Sadie\x00Auth"),
+		"control char label":        withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_LABEL", "Authentik\x00Auth"),
 		"resource uri only":         {"ONSHELF_SSO_RESOURCE_URI": "https://onshelf.example.test/api/v1"},
 		"introspection only":        {"ONSHELF_SSO_INTROSPECTION": "1"},
 		"resource uri explicit":     withEnv(ssoExplicitEnv, "ONSHELF_SSO_RESOURCE_URI", "https://onshelf.example.test/api/v1"),

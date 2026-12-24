@@ -44,7 +44,7 @@ const eligibleStatus = (over = {}) => ({
   user: null,
   sso_enabled: true,
   sso_auto_redirect: true,
-  sso_label: 'Sadie IdP',
+  sso_label: 'Authentik',
   ...over
 });
 
@@ -72,7 +72,7 @@ const CONTRACT_CODES = [
 ];
 
 test('ssoErrorMessage gives a distinct plain sentence for every contract code', () => {
-  const messages = CONTRACT_CODES.map((code) => ssoErrorMessage(code, 'Sadie IdP'));
+  const messages = CONTRACT_CODES.map((code) => ssoErrorMessage(code, 'Authentik'));
   for (const message of messages) {
     assert.ok(message.length > 0);
     assert.doesNotMatch(message, /_/, 'messages must not leak raw codes');
@@ -89,7 +89,7 @@ test('ssoErrorMessage matches the intended wording for key codes', () => {
 test('ssoErrorMessage mentions the provider label where useful', () => {
   assert.match(ssoErrorMessage('provider', 'PocketID'), /Couldn't reach PocketID\./);
   assert.match(ssoErrorMessage('rejected', 'Authentik'), /^Authentik didn't share/);
-  assert.match(ssoErrorMessage('disabled', 'Sadie IdP'), /^Sadie IdP sign-in/);
+  assert.match(ssoErrorMessage('disabled', 'Authentik'), /^Authentik sign-in/);
 });
 
 test('ssoErrorMessage falls back to a generic sentence for unknown codes', () => {

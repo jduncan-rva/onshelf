@@ -86,16 +86,16 @@ Set either the issuer URL **or** the explicit endpoints plus namespace, never bo
 
 Register the exact `ONSHELF_SSO_REDIRECT_URL` (`https://<your-onshelf-host>/api/v1/auth/sso/callback`) as an allowed redirect URI at the provider.
 
-**Sadie (OIDC discovery mode):**
+**Keycloak (OIDC discovery mode):**
 
-Uses standard OIDC discovery with the default `openid profile email` scopes (omit `ONSHELF_SSO_SCOPES`). Set `ONSHELF_SSO_ALLOW_EMAIL_LINKING=1` and `ONSHELF_SSO_ALLOW_PROVISIONING=1` so existing local accounts link by verified email and new household members are auto-provisioned as `member`. Add `ONSHELF_SSO_AUTO_REDIRECT=1` if you want unauthenticated online visits to jump straight into SSO sign-in:
+Uses standard OIDC discovery with the default `openid profile email` scopes (omit `ONSHELF_SSO_SCOPES`). Set `ONSHELF_SSO_ALLOW_EMAIL_LINKING=1` and `ONSHELF_SSO_ALLOW_PROVISIONING=1` so existing local accounts link by verified email and new household members are auto-provisioned as `member`. Add `ONSHELF_SSO_AUTO_REDIRECT=1` if you want unauthenticated online visits to jump straight into SSO sign-in. The issuer is the realm URL (`https://<keycloak-host>/realms/<realm>`):
 
 ```bash
-ONSHELF_SSO_LABEL=Sadie
+ONSHELF_SSO_LABEL=Keycloak
 ONSHELF_SSO_CLIENT_ID=your-client-id
 ONSHELF_SSO_CLIENT_SECRET=your-client-secret
 ONSHELF_SSO_REDIRECT_URL=https://onshelf.example.com/api/v1/auth/sso/callback
-ONSHELF_SSO_ISSUER_URL=https://auth.example.com
+ONSHELF_SSO_ISSUER_URL=https://auth.example.com/realms/onshelf
 ONSHELF_SSO_ALLOW_EMAIL_LINKING=1
 ONSHELF_SSO_ALLOW_PROVISIONING=1
 # Optional: automatically redirect unauthenticated online visits to SSO
@@ -134,9 +134,9 @@ With `ONSHELF_SSO_RESOURCE_URI` set, REST routes and the MCP endpoint also accep
 
 The token's `scope` claim limits what it can do: `onshelf:read` allows `GET`/`HEAD` routes and the read-only MCP tools; `onshelf:write` (which implies read) also allows every other method and the mutating MCP tools (`set_reading_status`, `mark_copy_owned`, `leave_tbr`, `log_read_run`, `add_to_up_next`, `remove_from_up_next`, `reorder_up_next`). Scopes never change the account's role, so admin-only routes still require an admin account. Access tokens cannot create API keys, create accounts (`POST /users`), or change passwords (`PUT /auth/password`, `PUT /users/{id}/password`), even for admins (`403`). Rejected tokens (invalid, expired, wrong audience, inactive, or unlinked) get `401` with `WWW-Authenticate: Bearer error="invalid_token"`; a missing scope gets `403` with `error="insufficient_scope", scope="onshelf:write"` (or `onshelf:read`). Responses never echo the token or provider details. API keys and session cookies are not scope-limited.
 
-### Production Host-Local Environment (Podman Quadlet)
+### Host Environment Overrides (Podman Quadlet)
 
-Because `deploy/deploy.sh` replaces `/etc/containers/systemd/onshelf.container` with the tracked `deploy/onshelf.container` on every production deploy, host-local secrets and operator overrides live outside the repository and Quadlet unit at `/etc/onshelf/onshelf.env`.
+Because `deploy/deploy.sh` replaces `/etc/containers/systemd/onshelf.container` with the tracked reference unit `deploy/onshelf.container` on every deploy, host-local secrets and operator overrides live outside the repository and Quadlet unit at `/etc/onshelf/onshelf.env`.
 
 - **Setup (root-owned, mode `0600`):**
 
@@ -156,7 +156,7 @@ Because `deploy/deploy.sh` replaces `/etc/containers/systemd/onshelf.container` 
   - `ONSHELF_AUDIOBOOKSHELF_URLS`
   - `ONSHELF_DISABLE_ENRICHMENT`
 
-  Deployment-critical defaults (`ONSHELF_DATA_DIR=/data`, `ONSHELF_ADDR=:8089`, `ONSHELF_COOKIE_SECURE=1`, `TZ=America/New_York`, `Network=host`, `Volume=/home/jduncan/onshelf-data:/data`, and the health check) remain fixed in the Quadlet and are not forwarded from `/etc/onshelf/onshelf.env`.
+  Deployment-critical defaults (`ONSHELF_DATA_DIR=/data`, `ONSHELF_ADDR=:8089`, `ONSHELF_COOKIE_SECURE=1`, the timezone, `Network=host`, the data volume host path, and the health check) remain fixed in the Quadlet and are not forwarded from `/etc/onshelf/onshelf.env`. Adjust the Quadlet's `Volume=` and `Environment=TZ=` lines for your host before deploying.
 - **Applying & removing overrides:** Changes take effect on `sudo systemctl restart onshelf.service` (no `daemon-reload` needed unless the Quadlet unit itself changed). To remove overrides, delete those lines or delete `/etc/onshelf/onshelf.env` and restart `onshelf.service`. Secret values stay host-local and are never written into the Quadlet unit, SSH payload, or rollout logs.
 - **Deploy & rollback behavior:** `deploy/deploy.sh` never creates, reads, modifies, or deletes `/etc/onshelf/onshelf.env`, leaving it intact across both deploys and rollbacks. Rollbacks restore the exact predecessor Quadlet unit verbatim; if a rollout rolls back to a unit predating this feature, `/etc/onshelf/onshelf.env` remains preserved on disk, but that older unit cannot load or forward its settings until a supporting unit is deployed again.
 
@@ -174,7 +174,7 @@ Settings also shows the endpoint URL and a copyable connection snippet next to y
 
 ### Client setup
 
-Generic Streamable HTTP JSON (same snippet as Settings; works in Claude Code `.mcp.json`, Cursor, Sadie, and other clients that accept custom headers):
+Generic Streamable HTTP JSON (same snippet as Settings; works in Claude Code `.mcp.json`, Cursor, Gemini CLI, and other clients that accept custom headers):
 
 ```json
 {
@@ -252,7 +252,7 @@ Each household member can link a personal Audiobookshelf account in **Settings**
 
 ### Trust Boundary & Networking
 
-Because the production Podman Quadlet runs with host networking (`Network=host`), outbound Audiobookshelf requests are disabled by default and permitted only to exact canonical base URLs listed in `ONSHELF_AUDIOBOOKSHELF_URLS` (including any reverse-proxy path prefix, e.g. `https://media.example.com/audiobookshelf`). Userinfo, query strings, fragments, and HTTP redirects are refused on every request. Plain `http://` is supported for trusted LAN / self-hosted instances, though `https://` is preferred whenever traffic crosses untrusted networks.
+Because the reference Podman Quadlet (`deploy/onshelf.container`) runs with host networking (`Network=host`), outbound Audiobookshelf requests are disabled by default and permitted only to exact canonical base URLs listed in `ONSHELF_AUDIOBOOKSHELF_URLS` (including any reverse-proxy path prefix, e.g. `https://media.example.com/audiobookshelf`). Userinfo, query strings, fragments, and HTTP redirects are refused on every request. Plain `http://` is supported for trusted LAN / self-hosted instances, though `https://` is preferred whenever traffic crosses untrusted networks.
 
 ### Encryption Key & Data Directory Protection
 

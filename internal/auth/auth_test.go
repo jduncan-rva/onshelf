@@ -34,21 +34,21 @@ func TestSetupAuthSessionsAndAPIKeys(t *testing.T) {
 		t.Fatalf("expected 0 users, got %d (err=%v)", n, err)
 	}
 
-	admin, err := store.SetupAdmin(ctx, "Jamie@Example.com", "Jamie", "correct horse battery")
+	admin, err := store.SetupAdmin(ctx, "Alex@Example.com", "Alex Reader", "correct horse battery")
 	if err != nil {
 		t.Fatalf("setup admin: %v", err)
 	}
-	if admin.Role != "admin" || admin.Email != "jamie@example.com" {
+	if admin.Role != "admin" || admin.Email != "alex@example.com" {
 		t.Fatalf("unexpected admin: %+v", admin)
 	}
 	if _, err := store.SetupAdmin(ctx, "other@example.com", "Other", "another password"); !errors.Is(err, ErrAlreadySetUp) {
 		t.Fatalf("expected ErrAlreadySetUp, got %v", err)
 	}
 
-	if _, err := store.AuthenticatePassword(ctx, "jamie@example.com", "wrong"); !errors.Is(err, ErrInvalidCreds) {
+	if _, err := store.AuthenticatePassword(ctx, "alex@example.com", "wrong"); !errors.Is(err, ErrInvalidCreds) {
 		t.Fatalf("expected ErrInvalidCreds, got %v", err)
 	}
-	u, err := store.AuthenticatePassword(ctx, "JAMIE@EXAMPLE.COM", "correct horse battery")
+	u, err := store.AuthenticatePassword(ctx, "ALEX@EXAMPLE.COM", "correct horse battery")
 	if err != nil || u.ID != admin.ID {
 		t.Fatalf("auth password failed: user=%v err=%v", u, err)
 	}
@@ -70,7 +70,7 @@ func TestSetupAuthSessionsAndAPIKeys(t *testing.T) {
 		t.Fatalf("expected expired session ErrUnauthorized, got %v", err)
 	}
 
-	key, raw, err := store.CreateAPIKey(ctx, admin.ID, "Sadie")
+	key, raw, err := store.CreateAPIKey(ctx, admin.ID, "agent")
 	if err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
