@@ -293,6 +293,20 @@ components:
           description: >-
             Absolute http:// or https:// URL template supporting URL-encoded
             {query}, {title}, {author}, and {isbn} placeholders.
+        copy_isbn:
+          type: boolean
+          default: false
+          description: >-
+            When true, the link shows only for books with a stored ISBN and
+            copies the raw unhyphenated ISBN (ISBN-13 preferred) before opening
+            in a new tab. Optional on PUT (absent = false); always returned by GET.
+        owned_only:
+          type: boolean
+          default: false
+          description: >-
+            When true, the link appears only on books the caller owns in Book
+            Detail and never on Scan results. Optional on PUT (absent = false);
+            always returned by GET.
     HouseholdSearchLinks:
       type: object
       additionalProperties: false

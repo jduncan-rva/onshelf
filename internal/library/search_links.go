@@ -14,6 +14,8 @@ const MaxHouseholdSearchLinks = 5
 type HouseholdSearchLink struct {
 	Label       string `json:"label"`
 	URLTemplate string `json:"url_template"`
+	CopyISBN    bool   `json:"copy_isbn"`
+	OwnedOnly   bool   `json:"owned_only"`
 }
 
 var searchLinkSampleReplacer = strings.NewReplacer(
@@ -51,12 +53,14 @@ func normalizeHouseholdSearchLink(index int, link HouseholdSearchLink) (Househol
 	return HouseholdSearchLink{
 		Label:       label,
 		URLTemplate: tmpl,
+		CopyISBN:    link.CopyISBN,
+		OwnedOnly:   link.OwnedOnly,
 	}, nil
 }
 
 // ListHouseholdSearchLinks returns the ordered household external search links.
 func (s *Store) ListHouseholdSearchLinks(ctx context.Context) ([]HouseholdSearchLink, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT label, url_template FROM household_search_links ORDER BY position ASC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT label, url_template, copy_isbn, owned_only FROM household_search_links ORDER BY position ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("list household search links: %w", err)
 	}
@@ -65,7 +69,7 @@ func (s *Store) ListHouseholdSearchLinks(ctx context.Context) ([]HouseholdSearch
 	links := []HouseholdSearchLink{}
 	for rows.Next() {
 		var link HouseholdSearchLink
-		if err := rows.Scan(&link.Label, &link.URLTemplate); err != nil {
+		if err := rows.Scan(&link.Label, &link.URLTemplate, &link.CopyISBN, &link.OwnedOnly); err != nil {
 			return nil, fmt.Errorf("scan household search link: %w", err)
 		}
 		links = append(links, link)
@@ -103,8 +107,8 @@ func (s *Store) SetHouseholdSearchLinks(ctx context.Context, links []HouseholdSe
 	for i, link := range normalized {
 		if _, err := tx.ExecContext(
 			ctx,
-			`INSERT INTO household_search_links (position, label, url_template, updated_at) VALUES (?, ?, ?, ?)`,
-			i+1, link.Label, link.URLTemplate, updatedAt,
+			`INSERT INTO household_search_links (position, label, url_template, copy_isbn, owned_only, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			i+1, link.Label, link.URLTemplate, link.CopyISBN, link.OwnedOnly, updatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("insert household search link %d: %w", i+1, err)
 		}

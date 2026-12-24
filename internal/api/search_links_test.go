@@ -124,8 +124,8 @@ func TestHouseholdSearchLinksAPI(t *testing.T) {
 
 	// Admin PUT saves ordered list and returns saved trimmed links.
 	putBody := `{"links":[
-		{"label":" Wake County ","url_template":" https://catalog.wake.gov/Search/Results?lookfor0%5B%5D={query} "},
-		{"label":"Libby","url_template":"https://libbyapp.com/search?q={title}%20{author}"}
+		{"label":" Wake County ","url_template":" https://catalog.wake.gov/Search/Results?lookfor0%5B%5D={query} ","copy_isbn":true},
+		{"label":"Libby","url_template":"https://libbyapp.com/search?q={title}%20{author}","owned_only":true}
 	]}`
 	r = do(http.MethodPut, putBody, adminCookie)
 	if r.Code != http.StatusOK {
@@ -133,8 +133,8 @@ func TestHouseholdSearchLinksAPI(t *testing.T) {
 	}
 	want := householdSearchLinksPayload{
 		Links: []library.HouseholdSearchLink{
-			{Label: "Wake County", URLTemplate: "https://catalog.wake.gov/Search/Results?lookfor0%5B%5D={query}"},
-			{Label: "Libby", URLTemplate: "https://libbyapp.com/search?q={title}%20{author}"},
+			{Label: "Wake County", URLTemplate: "https://catalog.wake.gov/Search/Results?lookfor0%5B%5D={query}", CopyISBN: true},
+			{Label: "Libby", URLTemplate: "https://libbyapp.com/search?q={title}%20{author}", OwnedOnly: true},
 		},
 	}
 	var gotPut householdSearchLinksPayload
@@ -156,6 +156,9 @@ func TestHouseholdSearchLinksAPI(t *testing.T) {
 	}
 	if !reflect.DeepEqual(gotGet, want) {
 		t.Fatalf("member GET mismatch:\ngot:  %#v\nwant: %#v", gotGet, want)
+	}
+	if !strings.Contains(r.Body.String(), `"copy_isbn":false`) || !strings.Contains(r.Body.String(), `"owned_only":false`) {
+		t.Fatalf("GET must always include both option booleans, got %q", r.Body.String())
 	}
 
 	// Admin PUT empty array clears the list.
