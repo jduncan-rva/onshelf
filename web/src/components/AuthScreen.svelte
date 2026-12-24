@@ -178,7 +178,7 @@
     </form>
 
     <div class="mt-6 text-center text-xs" style="color: var(--ink-faint);">
-      Self-hosted home library · <span class="font-mono-meta">onshelf.cc</span>
+      Self-hosted home library · <a href="https://onshelf.cc/" target="_blank" rel="noopener" class="font-mono-meta" style="color: inherit;">onshelf.cc</a>
     </div>
   </div>
 </div>
