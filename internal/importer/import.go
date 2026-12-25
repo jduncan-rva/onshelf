@@ -102,12 +102,13 @@ func (s csvSource) saveRuns(ctx context.Context, store *library.Store, userID st
 
 // importRow is one normalized CSV row.
 type importRow struct {
-	work       library.CreateWorkInput
-	state      library.UserStateInput
-	ownedMin   int    // quantity the reader reports owning
-	acquiredAt string // for a newly added copy
-	runs       []parsedRun
-	runsErr    error // reported instead of expanding runs
+	work            library.CreateWorkInput
+	state           library.UserStateInput
+	ownedMin        int    // quantity the reader reports owning
+	acquiredAt      string // for a newly added copy
+	runs            []parsedRun
+	runsErr         error // reported instead of expanding runs
+	contentWarnings []library.ContentWarningInput
 }
 
 type parsedRun struct {
@@ -335,10 +336,23 @@ func persistRow(ctx context.Context, store *library.Store, userID string, rowNum
 			return ctxErr
 		}
 	}
+	if err := persistContentWarnings(ctx, store, userID, res.WorkID, src.label, in.contentWarnings, report); err != nil {
+		return err
+	}
 	if in.ownedMin == 0 && len(in.runs) == 0 && in.runsErr == nil {
 		return nil
 	}
 	return persistRowDetails(ctx, store, userID, res, src, in, sum, report)
+}
+
+func persistContentWarnings(ctx context.Context, store *library.Store, userID, workID, source string, warnings []library.ContentWarningInput, report func(string, error)) error {
+	if len(warnings) == 0 {
+		return nil
+	}
+	if err := store.ImportContentWarnings(ctx, userID, workID, warnings, source); err != nil {
+		return reportOrCancel(ctx, "content warnings", err, report)
+	}
+	return nil
 }
 
 func persistRowDetails(ctx context.Context, store *library.Store, userID string, res library.CommitResult, src csvSource, in importRow, sum *Summary, report func(string, error)) error {

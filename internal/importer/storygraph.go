@@ -54,7 +54,8 @@ func interpretStoryGraphRow(rawGet func(string) string) importRow {
 			Rating: rating, Tags: tags,
 			Impression: impression, ImpressionOverflow: overflow,
 		},
-		runs: parseDatesRead(get("Dates Read"), normalizeDate(get("Last Date Read")), status),
+		runs:            parseDatesRead(get("Dates Read"), normalizeDate(get("Last Date Read")), status),
+		contentWarnings: parseContentWarnings(get("Content Warnings"), get("Content Warning Description")),
 	}
 	if status != "none" {
 		in.state.Status = &status // a blank or unknown status keeps the current status
@@ -70,6 +71,42 @@ func interpretStoryGraphRow(rawGet func(string) string) importRow {
 		in.state.DateAdded = &dateAdded
 	}
 	return in
+}
+
+func parseContentWarnings(rawWarnings, rawDescription string) []library.ContentWarningInput {
+	note := strings.TrimSpace(rawDescription)
+	var out []library.ContentWarningInput
+	for _, group := range strings.Split(rawWarnings, ";") {
+		group = strings.TrimSpace(group)
+		if group == "" {
+			continue
+		}
+		severity, rest := parseSeverityGroup(group)
+		for _, label := range splitList(rest) {
+			out = append(out, library.ContentWarningInput{
+				Label:    label,
+				Severity: severity,
+				Note:     note,
+			})
+		}
+	}
+	if len(out) == 0 && note != "" {
+		return []library.ContentWarningInput{{Label: "Content warning", Note: note}}
+	}
+	return out
+}
+
+func parseSeverityGroup(group string) (severity, rest string) {
+	prefix, after, ok := strings.Cut(group, ":")
+	if !ok {
+		return "", group
+	}
+	switch p := strings.ToLower(strings.TrimSpace(prefix)); p {
+	case "graphic", "moderate", "minor":
+		return p, after
+	default:
+		return "", group
+	}
 }
 
 func mergeAuthors(primary, contributors string) []string {

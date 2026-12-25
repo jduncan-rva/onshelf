@@ -85,6 +85,15 @@ func seed(t *testing.T) env {
 	}))
 	must(store.AddReadRun(ctx, a.ID, tricky.ID, library.ReadRunInput{Format: "hardcover", Status: "finished", StartedAt: "2024-01-05", FinishedAt: "2024-01-28"}))
 	must(store.AddReadRun(ctx, a.ID, tricky.ID, library.ReadRunInput{Format: "hardcover", Status: "finished", StartedAt: "2025-01-15", FinishedAt: "2025-02-10"}))
+	for _, cw := range []library.ContentWarningInput{
+		{Label: "Gore", Severity: "graphic", Note: "Battle scenes."},
+		{Label: "Violence", Severity: "graphic", Note: "Battle scenes."},
+		{Label: "Grief", Severity: "moderate", Note: "Loss of a parent."},
+		{Label: "Alcohol", Severity: "minor"},
+		{Label: "Spiders", Note: "Brief scene."},
+	} {
+		must(store.AddContentWarning(ctx, a.ID, tricky.ID, cw))
+	}
 
 	// B's personal state on A's household book.
 	must(store.UpsertUserState(ctx, b.ID, tricky.ID, library.UserStateInput{
@@ -145,6 +154,12 @@ func TestStoryGraphCSVEscapingIsolationAndRoundTrip(t *testing.T) {
 	if got := row[col["Review"]]; got != "Great, \"really\"\nsecond line 日本語\n\nA-SECRET-NOTE" {
 		t.Fatalf("review = %q", got)
 	}
+	if row[col["Content Warnings"]] != "Graphic: Gore, Violence; Moderate: Grief; Minor: Alcohol; Spiders" {
+		t.Fatalf("content warnings = %q", row[col["Content Warnings"]])
+	}
+	if row[col["Content Warning Description"]] != "Battle scenes. Loss of a parent. Brief scene." {
+		t.Fatalf("content warning description = %q", row[col["Content Warning Description"]])
+	}
 	if row[col["Authors"]] != "Ann Author, 日本語 Writer" || row[col["Star Rating"]] != "4.75" ||
 		row[col["Read Status"]] != "read" || row[col["Owned?"]] != "Yes" || row[col["Read Count"]] != "2" ||
 		row[col["Last Date Read"]] != "2025/02/10" || row[col["Dates Read"]] != "2024/01/05-2024/01/28, 2025/01/15-2025/02/10" {
@@ -184,6 +199,17 @@ func TestStoryGraphCSVEscapingIsolationAndRoundTrip(t *testing.T) {
 		for j := range o.ReadRuns {
 			if g.ReadRuns[j].StartedAt != o.ReadRuns[j].StartedAt || g.ReadRuns[j].FinishedAt != o.ReadRuns[j].FinishedAt {
 				t.Fatalf("run dates mismatch: %+v vs %+v", g.ReadRuns[j], o.ReadRuns[j])
+			}
+		}
+		if len(g.ContentWarnings) != len(o.ContentWarnings) {
+			t.Fatalf("content warnings mismatch for %q: got %+v want %+v", o.Title, g.ContentWarnings, o.ContentWarnings)
+		}
+		for j := range o.ContentWarnings {
+			if g.ContentWarnings[j].Label != o.ContentWarnings[j].Label ||
+				g.ContentWarnings[j].Severity != o.ContentWarnings[j].Severity ||
+				g.ContentWarnings[j].Source != "StoryGraph" ||
+				g.ContentWarnings[j].Note != "Battle scenes. Loss of a parent. Brief scene." {
+				t.Fatalf("warning[%d] mismatch for %q: got %+v want %+v", j, o.Title, g.ContentWarnings[j], o.ContentWarnings[j])
 			}
 		}
 	}
@@ -231,6 +257,12 @@ func TestJSONBackupContentAndIsolation(t *testing.T) {
 	}
 	if len(w.ReadRuns) != 2 {
 		t.Fatalf("runs: %+v", w.ReadRuns)
+	}
+	if len(w.ContentWarnings) != 5 || w.ContentWarnings[0].Label != "Gore" || w.ContentWarnings[0].Severity != "graphic" || w.ContentWarnings[0].Note != "Battle scenes." || w.ContentWarnings[4].Label != "Spiders" {
+		t.Fatalf("content_warnings: %+v", w.ContentWarnings)
+	}
+	if !strings.Contains(out, `"content_warnings": []`) {
+		t.Fatalf("JSON missing empty content_warnings array for work without warnings")
 	}
 }
 
@@ -301,6 +333,8 @@ func TestStoryGraphCSVFormulaSafeRoundTrip(t *testing.T) {
 	store, as, _ := newStore(t)
 	a := must(as.CreateUser(ctx, "a@example.test", "Alice", "password123", "admin"))
 	titles := []string{"=cmd|' /C calc'!A0", "'=quoted", "''@SUM(1+1)", "+plus", "-minus", "\tTab", "'Salem's Lot"}
+	cwLabels := []string{"=cw", "'=cw", "''@cw", "+cw", "-cw", "plain", "'Salem"}
+	cwNotes := []string{"=note", "'+note", "''-note", "@note", "-note", "plain note", "'ok"}
 	for i, title := range titles {
 		w := must(store.CreateWork(ctx, a.ID, library.CreateWorkInput{
 			Title: title, Authors: []string{"=Evil Author"}, Status: "read", Rating: fp(4.5),
@@ -309,6 +343,7 @@ func TestStoryGraphCSVFormulaSafeRoundTrip(t *testing.T) {
 		must(store.AddCopy(ctx, a.ID, w.ID, library.CopyInput{Format: "hardcover", Quantity: 1}))
 		must(store.UpsertUserState(ctx, a.ID, w.ID, library.UserStateInput{Reflection: sp([]string{"=1+1", "'+x", "''-y", "plain", "@z", "\rcr", "-q"}[i])}))
 		must(store.AddReadRun(ctx, a.ID, w.ID, library.ReadRunInput{Format: "hardcover", Status: "finished", FinishedAt: "2024-01-28"}))
+		must(store.AddContentWarning(ctx, a.ID, w.ID, library.ContentWarningInput{Label: cwLabels[i], Note: cwNotes[i]}))
 	}
 	var buf bytes.Buffer
 	if err := StoryGraphCSV(ctx, store, a.ID, &buf); err != nil {
@@ -354,6 +389,11 @@ func TestStoryGraphCSVFormulaSafeRoundTrip(t *testing.T) {
 			*g.UserBook.Rating != *o.UserBook.Rating || !reflect.DeepEqual(g.UserBook.Tags, o.UserBook.Tags) ||
 			len(g.ReadRuns) != len(o.ReadRuns) || g.Owned != o.Owned || len(g.Copies) != len(o.Copies) {
 			t.Fatalf("mismatch:\n got %+v\nwant %+v", g, o)
+		}
+		if len(g.ContentWarnings) != len(o.ContentWarnings) ||
+			g.ContentWarnings[0].Label != o.ContentWarnings[0].Label ||
+			g.ContentWarnings[0].Note != o.ContentWarnings[0].Note {
+			t.Fatalf("content warning mismatch for %q:\n got %+v\nwant %+v", o.Title, g.ContentWarnings, o.ContentWarnings)
 		}
 	}
 }
