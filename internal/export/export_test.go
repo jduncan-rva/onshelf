@@ -522,3 +522,79 @@ func TestExportsExcludeUnmodifiedOpenWarningsDatasetRows(t *testing.T) {
 		t.Fatalf("unexpected StoryGraph CSV content warnings: %s", csvOut)
 	}
 }
+
+func TestExportFormatSkipsBlankRunsToEarlierRunOrEdition(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, as, conn := newStore(t)
+	a := must(as.CreateUser(ctx, "a@example.test", "Alice", "password123", "admin"))
+
+	// Older run is hardcover; newer run has a blank format. The edition is
+	// paperback so falling back to the edition would be wrong here.
+	earlier := must(store.CreateWork(ctx, a.ID, library.CreateWorkInput{Title: "Earlier Run", Authors: []string{"A"}}))
+	addEdition(t, conn, earlier.ID, "paperback")
+	must(store.AddReadRun(ctx, a.ID, earlier.ID, library.ReadRunInput{Format: "hardcover", Status: "finished", FinishedAt: "2023-01-01"}))
+	must(store.AddReadRun(ctx, a.ID, earlier.ID, library.ReadRunInput{Format: "", Status: "finished", FinishedAt: "2024-01-01"}))
+
+	// Only a blank-format run exists; the edition format is used.
+	edition := must(store.CreateWork(ctx, a.ID, library.CreateWorkInput{Title: "Edition Fallback", Authors: []string{"A"}}))
+	addEdition(t, conn, edition.ID, "ebook")
+	must(store.UpsertUserState(ctx, a.ID, edition.ID, library.UserStateInput{Status: sp("read"), LogCompletion: true}))
+
+	// Nothing known anywhere: blank.
+	none := must(store.CreateWork(ctx, a.ID, library.CreateWorkInput{Title: "Nothing Known", Authors: []string{"A"}}))
+	must(store.UpsertUserState(ctx, a.ID, none.ID, library.UserStateInput{Status: sp("read"), LogCompletion: true}))
+
+	want := map[string]string{"Earlier Run": "hardcover", "Edition Fallback": "ebook", "Nothing Known": ""}
+	works := must(store.ExportWorks(ctx, a.ID))
+	if len(works) != len(want) {
+		t.Fatalf("works: got %d want %d", len(works), len(want))
+	}
+	for _, d := range works {
+		if d.Title == "Earlier Run" && (len(d.ReadRuns) < 2 || isKnownFormat(d.ReadRuns[0].Format)) {
+			t.Fatalf("precondition: want blank newest run over an earlier run, got %+v", d.ReadRuns)
+		}
+		if got := exportFormat(d); got != want[d.Title] {
+			t.Errorf("%q: exportFormat = %q, want %q", d.Title, got, want[d.Title])
+		}
+	}
+}
+
+func TestStoryGraphCSVLogCompletionFormatRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, as, conn := newStore(t)
+	a := must(as.CreateUser(ctx, "a@example.test", "Alice", "password123", "admin"))
+	formats := []string{"hardcover", "ebook", "audiobook"}
+	for _, f := range formats {
+		w := must(store.CreateWork(ctx, a.ID, library.CreateWorkInput{Title: "Book " + f, Authors: []string{"A"}}))
+		addEdition(t, conn, w.ID, f)
+		must(store.UpsertUserState(ctx, a.ID, w.ID, library.UserStateInput{Status: sp("read"), LogCompletion: true}))
+	}
+
+	var buf bytes.Buffer
+	if err := StoryGraphCSV(ctx, store, a.ID, &buf); err != nil {
+		t.Fatal(err)
+	}
+	store2, as2, _ := newStore(t)
+	u2 := must(as2.CreateUser(ctx, "c@example.test", "Carol", "password123", "admin"))
+	if _, err := importer.ImportStoryGraphCSV(ctx, store2, u2.ID, strings.NewReader(buf.String())); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, d := range must(store2.ExportWorks(ctx, u2.ID)) {
+		got[d.Title] = exportFormat(d)
+	}
+	for _, f := range formats {
+		if got["Book "+f] != f {
+			t.Errorf("round-trip format for %s: got %q", f, got["Book "+f])
+		}
+	}
+}
+
+func addEdition(t *testing.T, conn *sql.DB, workID, format string) {
+	t.Helper()
+	if _, err := conn.Exec(`INSERT INTO editions (id, work_id, format, title, created_at) VALUES (?, ?, ?, 'Ed', 0)`, db.NewID(), workID, format); err != nil {
+		t.Fatal(err)
+	}
+}
