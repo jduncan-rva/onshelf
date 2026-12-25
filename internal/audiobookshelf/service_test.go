@@ -1571,3 +1571,109 @@ func TestServiceRecordSyncSuccessFailureAndIdempotentRetry(t *testing.T) {
 		t.Fatalf("converged counts: runs=%d copies=%d, want 2 and 3", runs, copies)
 	}
 }
+
+func TestServiceAllowlistRevocationBlocksCallsAndPreservesStatus(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fx := newServiceFixture(t)
+	const secretToken = "tok_secret_revoked_allowlist"
+
+	var upstreamReqs atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamReqs.Add(1)
+		switch r.URL.Path {
+		case "/api/libraries":
+			_, _ = w.Write([]byte(`{"libraries":[]}`))
+		case "/api/me":
+			_, _ = w.Write([]byte(`{"id":"abs_revoked","mediaProgress":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	svc1, err := NewService(Config{
+		DB:             fx.conn,
+		Library:        fx.lib,
+		DataDir:        fx.dir,
+		AllowedURLsEnv: upstream.URL,
+		Now:            fx.now,
+	})
+	if err != nil {
+		t.Fatalf("new initial service: %v", err)
+	}
+	if _, err := svc1.SaveCredentials(ctx, fx.alice.ID, upstream.URL, secretToken); err != nil {
+		t.Fatalf("save credentials: %v", err)
+	}
+	st0, err := svc1.SyncUser(ctx, fx.alice.ID)
+	if err != nil || st0.LastSyncAt == nil {
+		t.Fatalf("initial sync: st=%+v err=%v", st0, err)
+	}
+	priorSyncAt := *st0.LastSyncAt
+	svc1.Stop()
+
+	upstreamReqs.Store(0)
+
+	svc2, err := NewService(Config{
+		DB:             fx.conn,
+		Library:        fx.lib,
+		DataDir:        fx.dir,
+		AllowedURLsEnv: "https://other.example",
+		Now:            fx.now,
+	})
+	if err != nil {
+		t.Fatalf("new restricted service: %v", err)
+	}
+	t.Cleanup(svc2.Stop)
+	if !svc2.Enabled() {
+		t.Fatal("expected restricted service to remain enabled with non-empty allowlist")
+	}
+
+	if err := svc2.TestConnection(ctx, fx.alice.ID); !errors.Is(err, ErrDisallowedURL) {
+		t.Fatalf("TestConnection err = %v; want ErrDisallowedURL", err)
+	} else if strings.Contains(err.Error(), secretToken) {
+		t.Fatalf("TestConnection leaked token: %v", err)
+	}
+	if upstreamReqs.Load() != 0 {
+		t.Fatalf("TestConnection sent %d upstream requests, want 0", upstreamReqs.Load())
+	}
+
+	fx.advance(15 * time.Minute)
+	if _, err := svc2.SyncUser(ctx, fx.alice.ID); !errors.Is(err, ErrDisallowedURL) {
+		t.Fatalf("SyncUser err = %v; want ErrDisallowedURL", err)
+	} else if strings.Contains(err.Error(), secretToken) {
+		t.Fatalf("SyncUser leaked token: %v", err)
+	}
+	if upstreamReqs.Load() != 0 {
+		t.Fatalf("SyncUser sent %d upstream requests, want 0", upstreamReqs.Load())
+	}
+	assertRevokedSyncStatus(t, svc2, fx.alice.ID, priorSyncAt, secretToken)
+
+	// Clear last_error so PollAll must independently record the revocation error.
+	if _, err := fx.conn.ExecContext(ctx, `UPDATE audiobookshelf_connections SET last_error = '' WHERE user_id = ?`, fx.alice.ID); err != nil {
+		t.Fatalf("clear last_error: %v", err)
+	}
+	fx.advance(15 * time.Minute)
+	svc2.PollAll(ctx)
+	if upstreamReqs.Load() != 0 {
+		t.Fatalf("PollAll sent %d upstream requests, want 0", upstreamReqs.Load())
+	}
+	assertRevokedSyncStatus(t, svc2, fx.alice.ID, priorSyncAt, secretToken)
+}
+
+func assertRevokedSyncStatus(t *testing.T, svc *Service, userID, priorSyncAt, secretToken string) {
+	t.Helper()
+	st, err := svc.Status(context.Background(), userID)
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if st.LastSyncAt == nil || *st.LastSyncAt != priorSyncAt {
+		t.Fatalf("last_sync_at = %v, want preserved %q", st.LastSyncAt, priorSyncAt)
+	}
+	if !strings.Contains(st.LastError, "not permitted by ONSHELF_AUDIOBOOKSHELF_URLS") {
+		t.Fatalf("last_error = %q, want substring %q", st.LastError, "not permitted by ONSHELF_AUDIOBOOKSHELF_URLS")
+	}
+	if strings.Contains(st.LastError, secretToken) {
+		t.Fatalf("last_error leaked token: %q", st.LastError)
+	}
+}
