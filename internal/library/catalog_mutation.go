@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -70,18 +71,85 @@ func (s *Store) replaceAuthorsTx(ctx context.Context, tx *sql.Tx, workID string,
 }
 
 func (s *Store) attachSeriesTx(ctx context.Context, tx *sql.Tx, workID, name string, position *float64) error {
+	_, err := s.attachSeriesWithLabelTx(ctx, tx, workID, name, position, "")
+	return err
+}
+
+func (s *Store) attachSeriesWithLabelTx(ctx context.Context, tx *sql.Tx, workID, name string, position *float64, positionLabel string) (bool, error) {
 	sid, err := s.upsertSeriesTx(ctx, tx, name)
 	if err != nil || sid == "" {
-		return err
+		return false, err
 	}
-	_, err = tx.ExecContext(ctx, `
+	label := strings.TrimSpace(positionLabel)
+	if label == "" {
+		label = formatPositionLabel(position)
+	}
+	res, err := tx.ExecContext(ctx, `
 		INSERT INTO work_series (work_id, series_id, position, position_label)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT(work_id, series_id) DO UPDATE SET
 			position = COALESCE(excluded.position, work_series.position),
 			position_label = CASE WHEN excluded.position_label != '' THEN excluded.position_label ELSE work_series.position_label END
-	`, workID, sid, position, formatPositionLabel(position))
-	return err
+	`, workID, sid, position, label)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+func hasNamedSeries(series []AudiobookSeriesInput) bool {
+	for _, entry := range series {
+		if NormalizeText(entry.Name) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) backfillWorkSeriesTx(ctx context.Context, tx *sql.Tx, workID string, series []AudiobookSeriesInput, now int64) (bool, error) {
+	if !hasNamedSeries(series) {
+		return false, nil
+	}
+	var rawOverrides string
+	if err := tx.QueryRowContext(ctx, `SELECT metadata_overrides_json FROM works WHERE id = ?`, workID).Scan(&rawOverrides); err != nil {
+		return false, fmt.Errorf("load work overrides for series backfill: %w", err)
+	}
+	var overrides []string
+	if err := json.Unmarshal([]byte(rawOverrides), &overrides); err != nil {
+		return false, fmt.Errorf("decode overrides for series backfill: %w", err)
+	}
+	if slices.Contains(overrides, "series") {
+		return false, nil
+	}
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM work_series WHERE work_id = ?`, workID).Scan(&count); err != nil {
+		return false, fmt.Errorf("count work series for backfill: %w", err)
+	}
+	if count > 0 {
+		return false, nil
+	}
+	inserted := false
+	for _, entry := range series {
+		ok, err := s.attachSeriesWithLabelTx(ctx, tx, workID, entry.Name, entry.Position, entry.PositionLabel)
+		if err != nil {
+			return false, fmt.Errorf("backfill work series: %w", err)
+		}
+		inserted = inserted || ok
+	}
+	if !inserted {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE works SET updated_at = ? WHERE id = ?`, now, workID); err != nil {
+		return false, fmt.Errorf("update work timestamp after series backfill: %w", err)
+	}
+	if err := s.rebuildFTSTx(ctx, tx, workID); err != nil {
+		return false, fmt.Errorf("rebuild catalog fts after series backfill: %w", err)
+	}
+	return true, nil
 }
 
 func (s *Store) recomputeNormalizedKeyTx(ctx context.Context, tx *sql.Tx, workID string) error {

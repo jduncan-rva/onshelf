@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -468,5 +469,188 @@ func TestAudiobookRunLookupUsesSourceKeyIndex(t *testing.T) {
 	plan := explainAudiobookPlan(t, s, audiobookRunLookupSQL, user, "key")
 	if !strings.Contains(plan, "USING INDEX idx_read_runs_source_key") {
 		t.Fatalf("run lookup plan does not use idx_read_runs_source_key: %s", plan)
+	}
+}
+
+func ptrFloat64(v float64) *float64 { return &v }
+
+func assertSeriesRefs(t *testing.T, got []SeriesRef, want []struct {
+	name  string
+	pos   *float64
+	label string
+}) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("series = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		posMatch := (got[i].Position == nil && want[i].pos == nil) ||
+			(got[i].Position != nil && want[i].pos != nil && *got[i].Position == *want[i].pos)
+		if got[i].Name != want[i].name || !posMatch || got[i].PositionLabel != want[i].label {
+			t.Fatalf("series[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+func workUpdatedAt(t *testing.T, s *Store, workID string) int64 {
+	t.Helper()
+	var ts int64
+	if err := s.db.QueryRowContext(context.Background(), `SELECT updated_at FROM works WHERE id = ?`, workID).Scan(&ts); err != nil {
+		t.Fatalf("select updated_at(%s): %v", workID, err)
+	}
+	return ts
+}
+
+func TestAudiobookRunSeriesBackfillAndOverrides(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, alice, _ := audiobookFixture(t)
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+
+	multiSeries := []AudiobookSeriesInput{
+		{Name: "Cosmere", Position: ptrFloat64(2.5)},
+		{Name: "Stormlight", PositionLabel: "Prologue"},
+		{Name: "Standalone Arc"},
+		{Name: "Alpha", Position: ptrFloat64(1)},
+		{Name: "alpha", PositionLabel: "Book 1"},
+		{Name: "   "},
+		{Name: "!!!"},
+	}
+	wantMulti := []struct {
+		name  string
+		pos   *float64
+		label string
+	}{
+		{"Alpha", ptrFloat64(1), "Book 1"},
+		{"Cosmere", ptrFloat64(2.5), "2.5"},
+		{"Standalone Arc", nil, ""},
+		{"Stormlight", nil, "Prologue"},
+	}
+
+	// 1. Existing run without series is backfilled on subsequent sync and indexed in FTS.
+	if err := s.UpsertAudiobookRun(ctx, alice, AudiobookRunInput{
+		Title: "Oathbringer", Author: "Brandon Sanderson", SourceKey: "sk_backfill", Status: "reading",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	backfillID, _ := mustFindSingleRunWork(t, s, alice, "Oathbringer")
+	initialTS := workUpdatedAt(t, s, backfillID)
+
+	// Blank/punctuation-only series names do not bump updated_at.
+	now = now.Add(time.Minute)
+	if err := s.UpsertAudiobookRun(ctx, alice, AudiobookRunInput{
+		Title: "Oathbringer", Author: "Brandon Sanderson", SourceKey: "sk_backfill", Status: "reading",
+		Series: []AudiobookSeriesInput{{Name: "  "}, {Name: "---"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := workUpdatedAt(t, s, backfillID); got != initialTS {
+		t.Fatalf("blank series updated_at = %d, want %d", got, initialTS)
+	}
+
+	now = now.Add(time.Minute)
+	if err := s.UpsertAudiobookRun(ctx, alice, AudiobookRunInput{
+		Title: "Oathbringer", Author: "Brandon Sanderson", SourceKey: "sk_backfill", Status: "reading",
+		Series: multiSeries,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gotWork, err := s.GetWork(ctx, alice, backfillID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSeriesRefs(t, gotWork.Series, wantMulti)
+	backfilledTS := workUpdatedAt(t, s, backfillID)
+	if backfilledTS != now.UnixMilli() {
+		t.Fatalf("backfilled updated_at = %d, want %d", backfilledTS, now.UnixMilli())
+	}
+	if found, total, err := s.ListWorks(ctx, alice, ListFilter{Query: "Cosmere"}); err != nil || total != 1 || found[0].ID != backfillID {
+		t.Fatalf("FTS lookup by backfilled series failed: total=%d found=%+v err=%v", total, found, err)
+	}
+
+	// 2. Existing work with series, manually edited series, and manually cleared series are untouched.
+	existingSeries, err := s.CreateWork(ctx, alice, CreateWorkInput{
+		Title: "Has Series", Authors: []string{"A"}, ASIN: "B001", SeriesName: "Original", SeriesPosition: ptrFloat64(3),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	editedSeries, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Edited Series", ASIN: "B002"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	editName := "User Choice"
+	if _, err := s.UpdateWork(ctx, alice, editedSeries.ID, UpdateWorkInput{SeriesName: &editName, SeriesPosition: ptrFloat64(9)}); err != nil {
+		t.Fatal(err)
+	}
+	clearedSeries, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Cleared Series", ASIN: "B003"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateWork(ctx, alice, clearedSeries.ID, UpdateWorkInput{ClearSeries: true}); err != nil {
+		t.Fatal(err)
+	}
+	matchedEmpty, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Matched Empty", ASIN: "B004"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsExisting, tsEdited, tsCleared := workUpdatedAt(t, s, existingSeries.ID), workUpdatedAt(t, s, editedSeries.ID), workUpdatedAt(t, s, clearedSeries.ID)
+
+	now = now.Add(time.Minute)
+	overrideSeries := []AudiobookSeriesInput{{Name: "Should Not Apply", Position: ptrFloat64(1)}}
+	for _, tc := range []AudiobookRunInput{
+		{Title: "Has Series", ASIN: "B001", SourceKey: "sk_has", Status: "reading", Series: overrideSeries},
+		{Title: "Edited Series", ASIN: "B002", SourceKey: "sk_edit", Status: "reading", Series: overrideSeries},
+		{Title: "Cleared Series", ASIN: "B003", SourceKey: "sk_clear", Status: "reading", Series: overrideSeries},
+		{Title: "Matched Empty", ASIN: "B004", SourceKey: "sk_match", Status: "reading", Series: multiSeries},
+		{Title: "Brand New", Author: "New", SourceKey: "sk_new", Status: "reading", Series: multiSeries},
+	} {
+		if err := s.UpsertAudiobookRun(ctx, alice, tc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkSeries := func(workID string, want []struct {
+		name  string
+		pos   *float64
+		label string
+	}) {
+		w, err := s.GetWork(ctx, alice, workID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertSeriesRefs(t, w.Series, want)
+	}
+	checkSeries(existingSeries.ID, []struct {
+		name  string
+		pos   *float64
+		label string
+	}{{"Original", ptrFloat64(3), "3"}})
+	checkSeries(editedSeries.ID, []struct {
+		name  string
+		pos   *float64
+		label string
+	}{{"User Choice", ptrFloat64(9), "9"}})
+	checkSeries(clearedSeries.ID, nil)
+	checkSeries(matchedEmpty.ID, wantMulti)
+	newID, _ := mustFindSingleRunWork(t, s, alice, "Brand New")
+	checkSeries(newID, wantMulti)
+	if workUpdatedAt(t, s, existingSeries.ID) != tsExisting || workUpdatedAt(t, s, editedSeries.ID) != tsEdited || workUpdatedAt(t, s, clearedSeries.ID) != tsCleared {
+		t.Fatalf("protected works updated_at changed")
+	}
+
+	// 3. Repeat sync on already-backfilled/protected works does not rebuild works_fts or bump updated_at.
+	if _, err := s.db.ExecContext(ctx, `DROP TABLE works_fts`); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if err := s.UpsertAudiobookRun(ctx, alice, AudiobookRunInput{
+		Title: "Oathbringer", Author: "Brandon Sanderson", SourceKey: "sk_backfill", Status: "finished",
+		Series: multiSeries,
+	}); err != nil {
+		t.Fatalf("repeat run with existing series should not rebuild FTS: %v", err)
+	}
+	if got := workUpdatedAt(t, s, backfillID); got != backfilledTS {
+		t.Fatalf("repeat sync updated_at = %d, want %d", got, backfilledTS)
 	}
 }
