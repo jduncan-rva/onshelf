@@ -3,9 +3,11 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -158,5 +160,125 @@ func TestHouseholdLLMSettingsAPI(t *testing.T) {
 	}
 	if r := do(http.MethodPost, "/api/v1/household/llm/test", `{"x":1}`, admin); r.Code != http.StatusBadRequest {
 		t.Fatalf("test with body: %d", r.Code)
+	}
+}
+
+func TestHouseholdLLMDecryptRecovery(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "api.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	store, err := llm.NewStore(ctx, conn, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authStore := auth.NewStore(conn)
+	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
+	newServer := func(s *llm.Store) *Server {
+		return NewServer(Config{Auth: authStore, Library: lib, LLM: s})
+	}
+	srv := newServer(store)
+
+	const (
+		origKey        = "sk-household-original-secret"
+		replacementKey = "sk-household-replacement-secret"
+	)
+	var gotAuth string
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		if gotAuth != "Bearer "+origKey && gotAuth != "Bearer "+replacementKey {
+			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": `{"ok":true}`}}}})
+	}))
+	t.Cleanup(mock.Close)
+
+	do := func(s *Server, method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		return rec
+	}
+
+	setup := do(srv, http.MethodPost, "/api/v1/auth/setup", `{"email":"admin@example.test","display_name":"Admin","password":"password123"}`, nil)
+	if setup.Code != http.StatusCreated {
+		t.Fatalf("setup: %d %s", setup.Code, setup.Body.String())
+	}
+	admin := setup.Result().Cookies()[0]
+
+	saveBody := func(key string) string {
+		return `{"enabled":true,"base_url":"` + mock.URL + `/v1","model_id":"m","api_key":"` + key + `"}`
+	}
+	if r := do(srv, http.MethodPut, "/api/v1/household/llm", saveBody(origKey), admin); r.Code != http.StatusOK {
+		t.Fatalf("initial PUT: %d %s", r.Code, r.Body.String())
+	}
+	var cipherBlob []byte
+	if err := conn.QueryRowContext(ctx, `SELECT encrypted_api_key FROM household_llm_settings WHERE id = 1`).Scan(&cipherBlob); err != nil {
+		t.Fatal(err)
+	}
+	cipherB64 := base64.StdEncoding.EncodeToString(cipherBlob)
+
+	noLeak := func(rec *httptest.ResponseRecorder) {
+		t.Helper()
+		body := rec.Body.String()
+		for _, needle := range []string{origKey, replacementKey, "encrypted", cipherB64} {
+			if needle != "" && strings.Contains(body, needle) {
+				t.Fatalf("response leaked key material: %s", body)
+			}
+		}
+	}
+
+	// Open a store against the same DB with a mismatched llm.key.
+	otherDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(otherDir, llm.KeyFileName), bytes.Repeat([]byte{9}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := llm.NewStore(ctx, conn, otherDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := newServer(foreign)
+
+	// GET remains 200 OK with api_key_set: true and no leaked key or ciphertext material.
+	r := do(broken, http.MethodGet, "/api/v1/household/llm", "", admin)
+	noLeak(r)
+	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"api_key_set":true`) {
+		t.Fatalf("GET with undecryptable key: %d %s", r.Code, r.Body.String())
+	}
+
+	// POST test returns 409 Conflict with actionable recovery guidance and no leak.
+	r = do(broken, http.MethodPost, "/api/v1/household/llm/test", "", admin)
+	noLeak(r)
+	if r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "save a new key") {
+		t.Fatalf("test with undecryptable key: %d %s", r.Code, r.Body.String())
+	}
+
+	// Saving a replacement key under the mismatched key file restores 200 OK test operation.
+	r = do(broken, http.MethodPut, "/api/v1/household/llm", saveBody(replacementKey), admin)
+	noLeak(r)
+	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"api_key_set":true`) {
+		t.Fatalf("recovery PUT: %d %s", r.Code, r.Body.String())
+	}
+
+	gotAuth = ""
+	r = do(broken, http.MethodPost, "/api/v1/household/llm/test", "", admin)
+	noLeak(r)
+	if r.Code != http.StatusOK || gotAuth != "Bearer "+replacementKey {
+		t.Fatalf("recovery test: %d %s auth=%q", r.Code, r.Body.String(), gotAuth)
 	}
 }
