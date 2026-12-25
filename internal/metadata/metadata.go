@@ -60,7 +60,7 @@ func NewResolver(cfg Config) *Resolver {
 	}
 	var client http.Client
 	if cfg.HTTPClient == nil {
-		client = http.Client{Timeout: 8 * time.Second, Transport: newGuardedTransport(library.PublicCoverAddr)}
+		client = http.Client{Timeout: 8 * time.Second, Transport: NewGuardedTransport(library.PublicCoverAddr)}
 	} else {
 		client = *cfg.HTTPClient
 	}
