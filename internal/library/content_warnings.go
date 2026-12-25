@@ -15,7 +15,7 @@ import (
 
 const (
 	maxContentWarningLabelRunes     = 80
-	maxContentWarningNoteRunes      = 500
+	MaxContentWarningNoteRunes      = 500
 	maxContentWarningSourceURLRunes = 2000
 	contentWarningSourceManual      = "manual"
 )
@@ -209,8 +209,8 @@ func normalizeContentWarningInput(in ContentWarningInput) (normalizedContentWarn
 		return normalizedContentWarning{}, fmt.Errorf("%w: invalid severity %q (expected empty, minor, moderate, or graphic)", ErrInvalidInput, in.Severity)
 	}
 	note := strings.TrimSpace(in.Note)
-	if utf8.RuneCountInString(note) > maxContentWarningNoteRunes {
-		return normalizedContentWarning{}, fmt.Errorf("%w: content warning note must be at most %d characters", ErrInvalidInput, maxContentWarningNoteRunes)
+	if utf8.RuneCountInString(note) > MaxContentWarningNoteRunes {
+		return normalizedContentWarning{}, fmt.Errorf("%w: content warning note must be at most %d characters", ErrInvalidInput, MaxContentWarningNoteRunes)
 	}
 	sourceURL := strings.TrimSpace(in.SourceURL)
 	if sourceURL != "" {

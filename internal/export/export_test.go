@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -394,6 +395,45 @@ func TestStoryGraphCSVFormulaSafeRoundTrip(t *testing.T) {
 			g.ContentWarnings[0].Label != o.ContentWarnings[0].Label ||
 			g.ContentWarnings[0].Note != o.ContentWarnings[0].Note {
 			t.Fatalf("content warning mismatch for %q:\n got %+v\nwant %+v", o.Title, g.ContentWarnings, o.ContentWarnings)
+		}
+	}
+}
+
+func TestStoryGraphCSVCapsContentWarningDescriptionRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, as, _ := newStore(t)
+	a := must(as.CreateUser(ctx, "a@example.test", "Alice", "password123", "admin"))
+	w := must(store.CreateWork(ctx, a.ID, library.CreateWorkInput{
+		Title: "Long Warnings", Authors: []string{"Author"}, Status: "read", Format: "hardcover",
+	}))
+	// Formula-leading multi-byte note, then a multi-byte note that pushes the joined description past 500 runes.
+	noteA := "=" + strings.Repeat("é", 299)
+	noteB := strings.Repeat("漢", 400)
+	must(store.AddContentWarning(ctx, a.ID, w.ID, library.ContentWarningInput{Label: "Gore", Severity: "graphic", Note: noteA}))
+	must(store.AddContentWarning(ctx, a.ID, w.ID, library.ContentWarningInput{Label: "Murder", Severity: "moderate", Note: noteB}))
+
+	var buf bytes.Buffer
+	if err := StoryGraphCSV(ctx, store, a.ID, &buf); err != nil {
+		t.Fatal(err)
+	}
+	store2, as2, _ := newStore(t)
+	u2 := must(as2.CreateUser(ctx, "c@example.test", "Carol", "password123", "admin"))
+	sum, err := importer.ImportStoryGraphCSV(ctx, store2, u2.ID, strings.NewReader(buf.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sum.Errors) != 0 {
+		t.Fatalf("row errors: %v", sum.Errors)
+	}
+	got := must(store2.ExportWorks(ctx, u2.ID))
+	if len(got) != 1 || len(got[0].ContentWarnings) != 2 {
+		t.Fatalf("want 1 work with 2 warnings, got %+v", got)
+	}
+	wantNote := []rune(noteA + " " + noteB)[:library.MaxContentWarningNoteRunes]
+	for _, cw := range got[0].ContentWarnings {
+		if cw.Note != string(wantNote) {
+			t.Fatalf("warning %q note: got %d runes, want %d capped runes", cw.Label, utf8.RuneCountInString(cw.Note), len(wantNote))
 		}
 	}
 }
