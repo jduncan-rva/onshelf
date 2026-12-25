@@ -8,6 +8,7 @@
     warningToneStyle
   } from '../lib/content_warnings.mjs';
   import { audiobookLinkUrl, formatISBN, formatOfflineOwnership, statusLabel, verdictActionHint, verdictTone } from '../lib/format.mjs';
+  import { SHORT_LINK_NOTICE } from '../lib/kindle.mjs';
   import type { OfflineMatch, OfflineWork } from '../lib/types';
 
   interface Props {
@@ -57,6 +58,8 @@
         {single.headline}
       {:else if match.matches.length > 1}
         {match.matches.length} cached records match
+      {:else if match.kind === 'short_link'}
+        Short link not expanded
       {:else}
         No matching cached record
       {/if}
@@ -64,6 +67,8 @@
     <p class="mt-1 text-sm">
       {#if checkingOnline}
         Showing your last sync while checking OnShelf for live details.
+      {:else if match.kind === 'short_link'}
+        {reason ? `${reason} ` : ''}OnShelf checks links locally without opening short links.
       {:else}
         {reason ? `${reason} ` : ''}From your last sync — read-only and may be out of date.
       {/if}
@@ -140,10 +145,16 @@
           +{match.matches.length - LIST_LIMIT} more
         </p>
       {/if}
+    {:else if match.kind === 'short_link'}
+      <p class="text-sm" style="color: var(--ink-body);">
+        {match.notice || SHORT_LINK_NOTICE}
+      </p>
     {:else}
       <p class="text-sm" style="color: var(--ink-body);">
         {#if match.kind === 'isbn'}
           No cached edition has ISBN <span class="font-mono-meta tabular-nums">{formatISBN(match.query)}</span>.
+        {:else if match.kind === 'asin'}
+          No cached edition has ASIN <span class="font-mono-meta tabular-nums">{match.asin || match.query}</span>.
         {:else}
           No cached title or author matches “{match.query}”.
         {/if}

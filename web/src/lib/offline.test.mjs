@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MessageChannel } from 'node:worker_threads';
+import { SHORT_LINK_NOTICE } from './kindle.mjs';
 import {
   LEGACY_SNAPSHOT_KEY,
   LOGOUT_PENDING_KEY,
@@ -380,4 +381,75 @@ test('expiryDelay clamps to the setTimeout maximum and never goes negative', asy
   assert.equal(expiryDelay(1000, 400), 600);
   assert.equal(expiryDelay(100, 400), 0);
   assert.equal(expiryDelay(MAX_TIMER_MS * 3, 0), MAX_TIMER_MS);
+});
+
+test('validSnapshot accepts optional asins arrays and preserves pre-upgrade snapshots without asins', () => {
+  assert.equal(validSnapshot(snapshot({ works: [work()] }), NOW), true);
+  assert.equal(validSnapshot(snapshot({ works: [work({ asins: [] })] }), NOW), true);
+  assert.equal(validSnapshot(snapshot({ works: [work({ asins: ['B00B7NPRY8', 'b08fhbv4zx'] })] }), NOW), true);
+
+  assert.equal(validSnapshot(snapshot({ works: [work({ asins: 'B00B7NPRY8' })] }), NOW), false);
+  assert.equal(validSnapshot(snapshot({ works: [work({ asins: ['B00B7NPRY8', 42] })] }), NOW), false);
+  assert.equal(validSnapshot(snapshot({ works: [work({ asins: null })] }), NOW), false);
+});
+
+test('searchSnapshot matches stored ASINs, falls back to title slug/share text, cleans share snippets, and notices short links', () => {
+  const snap = snapshot({
+    works: [
+      work({ id: 'w1', title: 'Dune', authors: [{ id: 'a1', name: 'Frank Herbert' }], isbn10s: ['0441172717'], asins: ['b00b7npry8'] }),
+      work({ id: 'w2', title: 'Project Hail Mary', authors: [{ id: 'a2', name: 'Andy Weir' }], asins: [] }),
+      work({ id: 'w3', title: 'Legacy Book', authors: [{ id: 'a3', name: 'Anon' }] }) // no asins field (pre-upgrade)
+    ]
+  });
+
+  // Bare ASIN and Kindle/Amazon URLs hit stored ASINs case-insensitively.
+  for (const q of [
+    'B00B7NPRY8',
+    '  b00b7npry8  ',
+    'https://www.amazon.com/dp/B00B7NPRY8',
+    'https://read.amazon.com/?asin=b00b7npry8',
+    'kindle://book?action=open&asin=B00B7NPRY8'
+  ]) {
+    const r = searchSnapshot(snap, q);
+    assert.equal(r.kind, 'asin', q);
+    assert.equal(r.asin, 'B00B7NPRY8', q);
+    assert.deepEqual(r.matches.map((w) => w.id), ['w1'], q);
+  }
+
+  // ASIN miss with a title slug falls back to text match while preserving the ASIN.
+  const slugFallback = searchSnapshot(snap, 'https://www.amazon.com/Project-Hail-Mary-Andy-Weir-ebook/dp/B08FHBV4ZX/ref=sr_1_1');
+  assert.equal(slugFallback.kind, 'text');
+  assert.equal(slugFallback.asin, 'B08FHBV4ZX');
+  assert.deepEqual(slugFallback.matches.map((w) => w.id), ['w2']);
+
+  // Bare ASIN miss returns kind 'asin' with canonical ASIN and empty matches.
+  const bareMiss = searchSnapshot(snap, 'b099999999');
+  assert.equal(bareMiss.kind, 'asin');
+  assert.equal(bareMiss.asin, 'B099999999');
+  assert.deepEqual(bareMiss.matches, []);
+
+  // Multi-line and newline-stripped Kindle share snippets with a.co clean boilerplate & "by".
+  const shareHit = searchSnapshot(snap, 'Dune\nby Frank Herbert\nhttps://a.co/d/0123abcd');
+  assert.equal(shareHit.kind, 'text');
+  assert.equal(shareHit.query, 'Dune by Frank Herbert');
+  assert.deepEqual(shareHit.matches.map((w) => w.id), ['w1']);
+
+  const gluedShareHit = searchSnapshot(snap, 'Project Hail Mary by Andy Weirhttps://a.co/d/0123abcd');
+  assert.equal(gluedShareHit.kind, 'text');
+  assert.deepEqual(gluedShareHit.matches.map((w) => w.id), ['w2']);
+
+  // Bare a.co short link returns short_link kind and notice with zero matches.
+  const shortRes = searchSnapshot(snap, 'https://a.co/d/0123abcd');
+  assert.equal(shortRes.kind, 'short_link');
+  assert.equal(shortRes.notice, SHORT_LINK_NOTICE);
+  assert.deepEqual(shortRes.matches, []);
+
+  // Amazon /dp/<ISBN10> URL matches stored ISBN editions and formats cleanly via parsed isbn.
+  const isbnUrlHit = searchSnapshot(snap, 'https://www.amazon.com/Dune-Frank-Herbert/dp/0441172717/ref=tmm_pap_swatch_0');
+  assert.equal(isbnUrlHit.kind, 'isbn');
+  assert.equal(isbnUrlHit.query, '0441172717');
+  assert.deepEqual(isbnUrlHit.matches.map((w) => w.id), ['w1']);
+
+  // Pre-upgrade snapshot work without `asins` stays searchable by title.
+  assert.deepEqual(searchSnapshot(snap, 'Legacy Book').matches.map((w) => w.id), ['w3']);
 });

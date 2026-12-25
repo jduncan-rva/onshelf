@@ -172,6 +172,7 @@ export interface CandidateBook {
   hardcover_book_id?: number;
   isbn10?: string;
   isbn13?: string;
+  asin?: string;
   format?: string;
   publisher?: string;
   page_count?: number;
@@ -213,9 +214,14 @@ export interface CheckCandidate {
   content_warning_status?: ContentWarningStatus;
 }
 
+export type LookupInputKind = 'isbn' | 'asin' | 'kindle_link' | 'kindle_share' | 'short_link' | 'text';
+
 export interface CheckResult {
   query: string;
   matched_by: string;
+  asin?: string;
+  input_kind?: LookupInputKind;
+  input_notice?: string;
   verdict: 'owned_unread' | 'owned_reading' | 'owned_read' | 'not_owned_tbr' | 'not_owned_read' | 'not_in_library';
   headline: string;
   household_activity?: MemberSummary[];
@@ -436,23 +442,16 @@ export interface OfflineWork {
   user_status: 'none' | 'tbr' | 'reading' | 'read' | 'dnf';
   isbn10s: string[];
   isbn13s: string[];
+  // Optional on pre-upgrade cached snapshots; always emitted by current servers.
+  asins?: string[];
   verdict: CheckResult['verdict'];
   headline: string;
 }
 
 /** GET /api/v1/offline-snapshot; times are Unix milliseconds. */
-export interface OfflineSnapshot {
-  user_id: string;
-  session_expires_at: number;
-  synced_at: number;
-  works: OfflineWork[];
-}
+export interface OfflineSnapshot { user_id: string; session_expires_at: number; synced_at: number; works: OfflineWork[]; }
 
-export interface OfflineMatch {
-  query: string;
-  kind: 'isbn' | 'text';
-  matches: OfflineWork[];
-}
+export interface OfflineMatch { query: string; kind: 'isbn' | 'asin' | 'short_link' | 'text'; matches: OfflineWork[]; asin?: string; notice?: string; }
 
 export interface ShellStatus { state: 'pending' | 'ready' | 'disabled' | 'unsupported' | 'failed'; detail: string; }
 
