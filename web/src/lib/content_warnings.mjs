@@ -112,17 +112,44 @@ export function isDuplicateWarningLabel(existingWarnings, label, ignoreId = '') 
   });
 }
 
+function normalizeAliases(aliases, labelKey) {
+  if (!Array.isArray(aliases)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of aliases) {
+    const alias = String(raw ?? '').trim();
+    if (!alias) continue;
+    const key = alias.toLowerCase();
+    if (key === labelKey || seen.has(key)) continue;
+    seen.add(key);
+    out.push(alias);
+  }
+  return out;
+}
+
+function normalizeStringList(values) {
+  if (!Array.isArray(values)) return [];
+  return values.map((v) => String(v ?? '').trim()).filter(Boolean);
+}
+
 function mergeVocabulary(vocabulary) {
   const map = new Map();
   const canonical = Array.isArray(vocabulary?.canonical) ? vocabulary.canonical : [];
   for (const item of canonical) {
+    if (item?.deprecated) continue;
     const label = String(item?.label ?? '').trim();
     if (!label) continue;
     const key = label.toLowerCase();
     if (map.has(key)) continue;
     map.set(key, {
+      id: String(item?.id ?? '').trim(),
       label,
       domain: String(item?.domain ?? '').trim(),
+      domain_id: String(item?.domain_id ?? '').trim(),
+      parent: String(item?.parent ?? '').trim(),
+      parent_label: String(item?.parent_label ?? '').trim(),
+      aliases: normalizeAliases(item?.aliases, key),
+      media_types: normalizeStringList(item?.media_types),
       count: 0,
       source: 'canonical'
     });
@@ -138,26 +165,72 @@ function mergeVocabulary(vocabulary) {
       existing.count = Math.max(existing.count, count);
       existing.source = 'both';
     } else {
-      map.set(key, { label, domain: '', count, source: 'household' });
+      map.set(key, {
+        id: '',
+        label,
+        domain: '',
+        domain_id: '',
+        parent: '',
+        parent_label: '',
+        aliases: [],
+        media_types: [],
+        count,
+        source: 'household'
+      });
     }
   }
   return [...map.values()];
 }
 
-function suggestionScore(item, query) {
-  if (!query) return item.count > 0 ? 0 : 1;
+function matchAlias(aliases, query) {
+  let best = null;
+  for (const alias of aliases) {
+    const lower = alias.toLowerCase();
+    let score = -1;
+    if (lower === query) score = 2;
+    else if (lower.startsWith(query)) score = 4;
+    else if (lower.includes(query)) score = 5;
+    if (score >= 0 && (!best || score < best.score)) {
+      best = { alias, score };
+    }
+  }
+  return best;
+}
+
+function suggestionMatch(item, query) {
+  if (!query) return { score: item.count > 0 ? 0 : 1, matched_alias: '' };
   const label = item.label.toLowerCase();
-  const domain = item.domain.toLowerCase();
-  if (label === query) return 0;
-  if (label.startsWith(query)) return 1;
-  if (label.includes(query)) return 2;
-  if (domain.includes(query)) return 3;
-  return -1;
+  if (label === query) return { score: 0, matched_alias: '' };
+  if (label.startsWith(query)) return { score: 1, matched_alias: '' };
+  const aliasMatch = matchAlias(item.aliases, query);
+  if (aliasMatch && aliasMatch.score === 2) return { score: 2, matched_alias: aliasMatch.alias };
+  if (label.includes(query)) return { score: 3, matched_alias: '' };
+  if (aliasMatch) return { score: aliasMatch.score, matched_alias: aliasMatch.alias };
+  if (item.domain.toLowerCase().includes(query)) return { score: 6, matched_alias: '' };
+  if (item.parent_label.toLowerCase().includes(query)) return { score: 7, matched_alias: '' };
+  return null;
+}
+
+/**
+ * Formats domain, optional parent label, and household usage count for a typeahead suggestion.
+ */
+export function formatSuggestionMeta(item) {
+  const domain = String(item?.domain ?? '').trim();
+  const parentLabel = String(item?.parent_label ?? '').trim();
+  const count = Number.isFinite(Number(item?.count)) ? Math.max(0, Math.trunc(Number(item.count))) : 0;
+  const context =
+    domain && parentLabel && parentLabel.toLowerCase() !== domain.toLowerCase()
+      ? `${domain} › ${parentLabel}`
+      : domain || parentLabel;
+  if (count > 0 && context) return `${context} · ${count}`;
+  if (count > 0) return `${count} ${count === 1 ? 'book' : 'books'}`;
+  return context;
 }
 
 /**
  * Merges and deduplicates canonical + household warning suggestions (case-insensitive),
- * drops labels already present on the work, filters by label or domain substring, and ranks.
+ * skips deprecated canonical entries, drops labels already present on the work,
+ * filters by label, alias, domain, or parent label substring, and ranks matches.
  */
 export function filterWarningSuggestions(vocabulary, query = '', existingWarnings = [], limit = 8) {
   const q = String(query ?? '').trim().toLowerCase();
@@ -169,9 +242,9 @@ export function filterWarningSuggestions(vocabulary, query = '', existingWarning
   const candidates = mergeVocabulary(vocabulary).filter((item) => !existing.has(item.label.toLowerCase()));
   const ranked = [];
   for (const item of candidates) {
-    const score = suggestionScore(item, q);
-    if (score < 0) continue;
-    ranked.push({ item, score });
+    const match = suggestionMatch(item, q);
+    if (!match) continue;
+    ranked.push({ item: { ...item, matched_alias: match.matched_alias }, score: match.score });
   }
   ranked.sort((a, b) => {
     if (a.score !== b.score) return a.score - b.score;

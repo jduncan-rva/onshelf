@@ -3,6 +3,7 @@
   import EmbeddingSettings from './EmbeddingSettings.svelte';
   import RerankerSettings from './RerankerSettings.svelte';
   import BulkIsbnImport from './BulkIsbnImport.svelte';
+  import OpenWarningsSettings from './OpenWarningsSettings.svelte';
   import HouseholdSearchLinks from './HouseholdSearchLinks.svelte';
   import ImportView from './ImportView.svelte';
   import PasswordSettings from './PasswordSettings.svelte';
@@ -319,6 +320,7 @@
       <div><h2 class="section-heading">Index book tags</h2><p class="mt-1 text-xs" style="color: var(--ink-muted);">Queue books without index tags to improve search and research.</p></div>
       <div class="space-y-3"><button type="button" class="btn-secondary" disabled={tagBackfillBusy} onclick={backfillTags}>{tagBackfillBusy ? 'Queueing…' : 'Index missing tags'}</button>{#if tagBackfillError}<div role="alert" class="alert alert-error">{tagBackfillError}</div>{/if}{#if tagBackfillResult}<p role="status" class="text-sm">{tagBackfillResult}</p>{/if}</div>
     </section>
+    <OpenWarningsSettings {user} />
   {:else if section === 'household' && user.role === 'admin'}
     {#if usersError}
       <div role="alert" class="alert alert-error">{usersError}</div>
