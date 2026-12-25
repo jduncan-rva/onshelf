@@ -276,6 +276,8 @@ PodmanArgs=--env=ONSHELF_GOOGLE_BOOKS_KEY
 PodmanArgs=--env=ONSHELF_HARDCOVER_TOKEN
 PodmanArgs=--env=ONSHELF_AUDIOBOOKSHELF_URLS
 PodmanArgs=--env=ONSHELF_OPENWARNINGS_BASE_URL
+PodmanArgs=--env=ONSHELF_OPENWARNINGS_CONTRIBUTE_URL
+PodmanArgs=--env=ONSHELF_OPENWARNINGS_CONTRIBUTE_TOKEN
 PodmanArgs=--env=ONSHELF_DISABLE_ENRICHMENT
 
 HealthCmd=/usr/local/bin/onshelf healthcheck
@@ -303,7 +305,7 @@ curl -fsS http://127.0.0.1:8089/api/v1/health</code></pre>
 sudo install -o root -g root -m 0600 /dev/null /etc/onshelf/onshelf.env
 sudoedit /etc/onshelf/onshelf.env
 sudo systemctl restart onshelf.service</code></pre>
-            <p>The unit forwards only these keys: <code>ONSHELF_SSO_*</code>, <code>ONSHELF_GOOGLE_BOOKS_KEY</code>, <code>ONSHELF_HARDCOVER_TOKEN</code>, <code>ONSHELF_AUDIOBOOKSHELF_URLS</code>, <code>ONSHELF_OPENWARNINGS_BASE_URL</code>, and <code>ONSHELF_DISABLE_ENRICHMENT</code>. The deployment defaults in the unit stay fixed.</p>
+            <p>The unit forwards only these keys: <code>ONSHELF_SSO_*</code>, <code>ONSHELF_GOOGLE_BOOKS_KEY</code>, <code>ONSHELF_HARDCOVER_TOKEN</code>, <code>ONSHELF_AUDIOBOOKSHELF_URLS</code>, <code>ONSHELF_OPENWARNINGS_BASE_URL</code>, <code>ONSHELF_OPENWARNINGS_CONTRIBUTE_URL</code>, <code>ONSHELF_OPENWARNINGS_CONTRIBUTE_TOKEN</code>, and <code>ONSHELF_DISABLE_ENRICHMENT</code>. The deployment defaults in the unit stay fixed.</p>
 
             <h2 id="data-layout">Data directory layout</h2>
             <p>Everything OnShelf stores lives under <code>ONSHELF_DATA_DIR</code> (<code>/data</code> in the container):</p>
