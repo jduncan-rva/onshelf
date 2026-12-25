@@ -389,3 +389,61 @@ func TestOIDCBearerRejectsInvalidAndUnlinkedTokens(t *testing.T) {
 		wantChallenge(t, name+" mcp", res, body, http.StatusUnauthorized, `error="invalid_token"`, token)
 	}
 }
+
+func TestOIDCBearerMCPBatchScopeEscalation(t *testing.T) {
+	t.Parallel()
+	f := newBearerFixture(t)
+	f.reveal(f.workB)
+	read := f.idp.mint(t, "sam-sub", "openid onshelf:read", nil)
+
+	batch := []map[string]any{
+		{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "search_library", "arguments": map[string]any{}}},
+		{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": map[string]any{"name": "set_reading_status", "arguments": map[string]any{"work_id": f.workB, "status": "dnf"}}},
+	}
+	res, body := f.post(map[string]string{"Authorization": "Bearer " + read}, batch)
+	wantChallenge(t, "batch escalation", res, body, http.StatusForbidden, `error="insufficient_scope", scope="onshelf:write"`, read)
+	if st := f.restWork(f.memberKey, f.workB).UserBook.Status; st == "dnf" {
+		t.Fatalf("batch escalation mutated sam workB status to %q", st)
+	}
+	if st := f.restWork(f.adminKey, f.workA).UserBook.Status; st != "tbr" {
+		t.Fatalf("batch escalation mutated admin workA status to %q", st)
+	}
+}
+
+func TestOIDCBearerMCPBodyCap(t *testing.T) {
+	t.Parallel()
+	f := newBearerFixture(t)
+	for _, tc := range []struct{ name, scope string }{
+		{"read scope", "onshelf:read"},
+		{"write scope", "onshelf:write"},
+	} {
+		token := f.idp.mint(t, "alex-sub", tc.scope, nil)
+		res, body := f.do(oversizedMCPRequest(t, f.url, token, f.workA))
+		if res.StatusCode != http.StatusRequestEntityTooLarge && res.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s oversized POST = %d, want 413 or 400: %s", tc.name, res.StatusCode, body)
+		}
+		if strings.Contains(string(body), token) {
+			t.Fatalf("%s oversized POST leaked token", tc.name)
+		}
+		if st := f.restWork(f.adminKey, f.workA).UserBook.Status; st != "tbr" {
+			t.Fatalf("%s oversized POST mutated status to %q", tc.name, st)
+		}
+	}
+}
+
+func TestOIDCBearerMCPNonPOSTScope(t *testing.T) {
+	t.Parallel()
+	f := newBearerFixture(t)
+	none := f.idp.mint(t, "sam-sub", "openid profile", nil)
+	read := f.idp.mint(t, "sam-sub", "openid onshelf:read", nil)
+
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		res, body := f.bearer(method, "/api/v1/mcp", none, nil)
+		wantChallenge(t, method+" no scope", res, body, http.StatusForbidden, `error="insufficient_scope", scope="onshelf:read"`, none)
+
+		res, body = f.bearer(method, "/api/v1/mcp", read, nil)
+		if res.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("%s read scope = %d, want 405: %s", method, res.StatusCode, body)
+		}
+	}
+}

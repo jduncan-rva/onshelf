@@ -457,9 +457,12 @@ func TestMCPAuthAndOrigin(t *testing.T) {
 		t.Fatalf("lowercase bearer = %d: %s", res.StatusCode, body)
 	}
 
-	// Stateless transport: authenticated GET has no stream to resume.
+	// Stateless transport: authenticated GET and DELETE have no stream/session.
 	if res, body := f.do(newReq("GET", "Bearer "+f.memberKey)); res.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("authenticated GET = %d: %s", res.StatusCode, body)
+	}
+	if res, body := f.do(newReq("DELETE", "Bearer "+f.memberKey)); res.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("authenticated DELETE = %d: %s", res.StatusCode, body)
 	}
 
 	// Browser requests from untrusted origins are denied even with a valid key.
@@ -492,6 +495,46 @@ func TestMCPAuthAndOrigin(t *testing.T) {
 		}
 	}
 	expect401("revoked key", newReq("POST", "Bearer "+key))
+}
+
+func oversizedMCPRequest(t *testing.T, url, token, workID string) *http.Request {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "set_reading_status",
+			"arguments": map[string]any{
+				"work_id":    workID,
+				"status":     "dnf",
+				"reflection": strings.Repeat("x", mcpMaxBodyBytes),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal oversized payload: %v", err)
+	}
+	if len(payload) <= mcpMaxBodyBytes {
+		t.Fatalf("payload len %d <= mcpMaxBodyBytes %d", len(payload), mcpMaxBodyBytes)
+	}
+	req, _ := http.NewRequest(http.MethodPost, url+"/api/v1/mcp", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+token)
+	return req
+}
+
+func TestMCPBodyCap(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	res, body := f.do(oversizedMCPRequest(t, f.url, f.adminKey, f.workA))
+	if res.StatusCode != http.StatusRequestEntityTooLarge && res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("oversized API-key POST = %d, want 413 or 400: %s", res.StatusCode, body)
+	}
+	if st := f.restWork(f.adminKey, f.workA).UserBook.Status; st != "tbr" {
+		t.Fatalf("oversized API-key POST mutated status to %q", st)
+	}
 }
 
 func TestMCPInvalidCalls(t *testing.T) {
