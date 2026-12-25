@@ -315,14 +315,26 @@ type SeriesEntry struct {
 	PositionLabel string      `json:"position_label,omitempty"`
 }
 
+// MissingSeriesVolume is an enriched main-line volume missing from the caller's visible series entries.
+type MissingSeriesVolume struct {
+	Position           int      `json:"position"`
+	Title              string   `json:"title"`
+	Authors            []string `json:"authors"`
+	ISBN               string   `json:"isbn"`
+	CoverURL           string   `json:"cover_url,omitempty"`
+	FirstPublishedYear *int     `json:"first_published_year,omitempty"`
+	Trailing           bool     `json:"trailing"`
+}
+
 type SeriesDetail struct {
-	ID               string        `json:"id"`
-	Name             string        `json:"name"`
-	TotalBooks       int           `json:"total_books"`
-	OwnedBooks       int           `json:"owned_books"`
-	ReadBooks        int           `json:"read_books"`
-	MissingPositions []int         `json:"missing_positions"`
-	Entries          []SeriesEntry `json:"entries"`
+	ID               string                `json:"id"`
+	Name             string                `json:"name"`
+	TotalBooks       int                   `json:"total_books"`
+	OwnedBooks       int                   `json:"owned_books"`
+	ReadBooks        int                   `json:"read_books"`
+	MissingPositions []int                 `json:"missing_positions"`
+	MissingVolumes   []MissingSeriesVolume `json:"missing_volumes"`
+	Entries          []SeriesEntry         `json:"entries"`
 }
 
 type ListFilter struct {
