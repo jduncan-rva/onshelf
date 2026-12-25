@@ -7,15 +7,16 @@
   import { planAddBookLookup } from '../lib/scan.mjs';
   import { tick, untrack } from 'svelte';
   import { confirmer, feedback } from '../lib/feedback.mjs';
-  import type { CandidateBook, WorkDetail } from '../lib/types';
+  import type { AddBookPrefill, CandidateBook, WorkDetail } from '../lib/types';
 
   interface Props {
     open: boolean;
-    prefill?: { seriesName: string; seriesPosition: number } | null;
+    prefill?: AddBookPrefill | null;
+    returnFocusEl?: HTMLElement | null;
     onClose: () => void;
     onCreated: (work: WorkDetail) => void;
   }
-  let { open, prefill = null, onClose, onCreated }: Props = $props();
+  let { open, prefill = null, returnFocusEl = null, onClose, onCreated }: Props = $props();
 
   let title = $state('');
   let authors = $state('');
@@ -45,9 +46,15 @@
   $effect(() => {
     if (open) {
       untrack(() => {
-        if (prefill) { seriesName = prefill.seriesName; seriesPos = String(prefill.seriesPosition); }
+        if (prefill) {
+          seriesName = prefill.seriesName;
+          seriesPos = String(prefill.seriesPosition);
+          title = prefill.title ?? '';
+          authors = prefill.author ?? '';
+          isbn = prefill.isbn ?? '';
+        }
+        trigger = returnFocusEl ?? (document.activeElement as HTMLElement | null);
       });
-      trigger = document.activeElement as HTMLElement;
       void tick().then(() => dialog?.querySelector<HTMLElement>('input')?.focus());
       return () => { reset(); restoreFocus(trigger); };
     }

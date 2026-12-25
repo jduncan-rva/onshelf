@@ -800,3 +800,73 @@ test('Scan & Check and AddBookModal uphold Kindle capture, short-link, and BRAND
   assert.match(addModal, /role="status" class="alert alert-info mt-2"/);
   assert.ok(addModal.indexOf("plan.action === 'short_link'") < addModal.indexOf('/api/v1/lookup?q='));
 });
+
+test('MissingVolumeSheet, conditional ExternalSearchLinks heading, and series gap wiring uphold BRAND/UX invariants', () => {
+  const sheet = readSrc('components/MissingVolumeSheet.svelte');
+  const links = readSrc('components/ExternalSearchLinks.svelte');
+  const strip = readSrc('components/SeriesStrip.svelte');
+  const seriesView = readSrc('components/SeriesView.svelte');
+  const authorDetail = readSrc('components/AuthorDetailView.svelte');
+  const authorsView = readSrc('components/AuthorsView.svelte');
+  const desk = readSrc('components/ReadingDeskView.svelte');
+  const addModal = readSrc('components/AddBookModal.svelte');
+  const app = readSrc('App.svelte');
+
+  // Semantic tokens only, no hardcoded hex or slate/zinc.
+  assert.doesNotMatch(sheet, /#[0-9a-fA-F]{3,8}\b/);
+  assert.doesNotMatch(sheet, /\bslate-|\bzinc-/);
+
+  // Tier 2 bottom-sheet/centered-modal, safe-area padding, >=44px targets, >=12px text.
+  assert.match(sheet, /fixed inset-0 z-50 flex items-end justify-center[\s\S]*?sm:items-center/);
+  assert.match(sheet, /role="dialog"/);
+  assert.match(sheet, /aria-modal="true"/);
+  assert.match(sheet, /data-modal-search-lock/);
+  assert.match(sheet, /env\(safe-area-inset-bottom/);
+  assert.match(sheet, /min-h-11/);
+  assert.doesNotMatch(sheet, /text-\[(?:[0-9]|1[01])px\]/);
+
+  // Scroll lock precedes focus restore, Escape + backdrop + Tab trap + clean handoff guard.
+  const lockIdx = sheet.indexOf('lockBodyScroll()');
+  const restoreIdx = sheet.indexOf('restoreFocus(returnFocus)');
+  assert.ok(lockIdx !== -1 && restoreIdx !== -1 && lockIdx < restoreIdx);
+  assert.match(sheet, /trapTabKey\(e, dialogEl\)/);
+  assert.match(sheet, /e\.key === 'Escape'/);
+  assert.match(sheet, /e\.target === e\.currentTarget/);
+  assert.match(sheet, /if \(!handingOff\) restoreFocus\(returnFocus\)/);
+  assert.match(sheet, /Add to library/);
+  assert.match(sheet, /<ExternalSearchLinks[\s\S]*?owned=\{false\}/);
+
+  // ExternalSearchLinks renders optional heading strictly inside the non-empty expanded branch.
+  const expandedIdx = links.indexOf('{#if expanded.length}');
+  const headingRenderIdx = links.indexOf('{#if heading}', expandedIdx);
+  assert.ok(expandedIdx !== -1 && headingRenderIdx > expandedIdx);
+  assert.match(links, /heading = ''/);
+
+  // Gap tiles open MissingVolumeSheet across Series, Author Detail, and Reading Desk with trigger capture.
+  assert.match(strip, /missingVolumeContext\(series, slot\.pos\)/);
+  assert.match(strip, /e\.currentTarget/);
+  assert.match(desk, /missingVolumeContext\(item\.series, item\.position\)/);
+  assert.match(desk, /e\.currentTarget/);
+  assert.match(seriesView, /\{onSelectMissing\}/);
+  assert.match(authorDetail, /\{onSelectMissing\}/);
+  assert.match(authorsView, /\{onSelectMissing\}/);
+
+  // AddBookModal accepts optional resolved title/author/ISBN prefill and returnFocusEl.
+  assert.match(addModal, /prefill\?: AddBookPrefill \| null/);
+  assert.match(addModal, /returnFocusEl\?: HTMLElement \| null/);
+  assert.match(addModal, /title = prefill\.title \?\? ''/);
+  assert.match(addModal, /authors = prefill\.author \?\? ''/);
+  assert.match(addModal, /isbn = prefill\.isbn \?\? ''/);
+  assert.match(addModal, /trigger = returnFocusEl \?\?/);
+
+  // App wires MissingVolumeSheet, handoff via missingVolumeAddPrefill, and clears state in resetTransient.
+  assert.match(app, /<MissingVolumeSheet\b/);
+  assert.match(app, /missingVolumeAddPrefill\(selection\)/);
+  assert.match(app, /returnFocusEl=\{addReturnFocus\}/);
+  const resetStart = app.indexOf('function resetTransient()');
+  const resetEnd = app.indexOf('}', resetStart);
+  const resetBody = app.slice(resetStart, resetEnd);
+  assert.match(resetBody, /missingVolume = null/);
+  assert.match(resetBody, /missingVolumeTrigger = null/);
+  assert.match(resetBody, /addReturnFocus = null/);
+});

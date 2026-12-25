@@ -14,6 +14,7 @@
   import StatsView from './components/StatsView.svelte';
   import SettingsView from './components/SettingsView.svelte';
   import BookDetailDrawer from './components/BookDetailDrawer.svelte';
+  import MissingVolumeSheet from './components/MissingVolumeSheet.svelte';
   import AddBookModal from './components/AddBookModal.svelte';
   import ToastHost from './components/ToastHost.svelte';
   import ConfirmDialog from './components/ConfirmDialog.svelte';
@@ -47,8 +48,9 @@
     viewLabel,
     viewTitle
   } from './lib/route.mjs';
+  import { missingVolumeAddPrefill } from './lib/series.mjs';
   import { clearSSOGuards, markSSOAttempt, markSSOLogout, ssoErrorFromSearch, tryStartAutoSSO } from './lib/sso.mjs';
-  import type { ImpressionFilters, OfflineSnapshot, ShelfFilters, ShellStatus, User } from './lib/types';
+  import type { AddBookPrefill, ImpressionFilters, MissingVolumeSelection, OfflineSnapshot, ShelfFilters, ShellStatus, User } from './lib/types';
 
   type PrimaryView = 'reading' | 'catalog' | 'tbr' | 'shelf' | 'scan' | 'stats';
   type CatalogView = 'shelf' | 'series' | 'authors';
@@ -93,8 +95,11 @@
   let route = $state<Route>(parseRoute(window.location) as Route);
   let selectedSeriesName = $state('');
   let selectedSeriesId = $state('');
+  let missingVolume = $state<MissingVolumeSelection | null>(null);
+  let missingVolumeTrigger = $state<HTMLElement | null>(null);
   let addOpen = $state(false);
-  let addPrefill = $state<{ seriesName: string; seriesPosition: number } | null>(null);
+  let addPrefill = $state<AddBookPrefill | null>(null);
+  let addReturnFocus = $state<HTMLElement | null>(null);
   let refreshTick = $state(0);
 
   $effect(() => {
@@ -313,12 +318,39 @@
     retryable = canRetry;
   }
 
+  function openMissingVolume(selection: MissingVolumeSelection, trigger?: HTMLElement | null) {
+    missingVolumeTrigger = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    missingVolume = selection;
+  }
+
+  function closeMissingVolume() {
+    missingVolume = null;
+    missingVolumeTrigger = null;
+  }
+
+  function addFromMissingVolume(selection: MissingVolumeSelection) {
+    addReturnFocus = missingVolumeTrigger;
+    addPrefill = missingVolumeAddPrefill(selection);
+    missingVolume = null;
+    missingVolumeTrigger = null;
+    addOpen = true;
+  }
+
+  function openAddBook() {
+    addPrefill = null;
+    addReturnFocus = null;
+    addOpen = true;
+  }
+
   // Toasts and pending confirmations never outlive the signed-in identity.
   function resetTransient() {
     feedback.clear();
     confirmer.reset();
+    missingVolume = null;
+    missingVolumeTrigger = null;
     addOpen = false;
     addPrefill = null;
+    addReturnFocus = null;
     syncError = '';
     syncBusy = false;
   }
@@ -614,8 +646,8 @@
           <ReadingDeskView
             {refreshTick}
             onSelectWork={openBook}
-            onOpenAdd={() => { addPrefill = null; addOpen = true; }}
-            onAddMissing={(prefill) => { addPrefill = prefill; addOpen = true; }}
+            onOpenAdd={openAddBook}
+            onSelectMissing={openMissingVolume}
             onOpenTbr={() => navigateView('tbr')}
             onOpenStats={() => navigateView('stats')}
             onOpenScan={() => navigateView('scan')}
@@ -654,7 +686,7 @@
             {refreshTick}
             onFiltersChange={updateShelfFilters}
             onSelectWork={openBook}
-            onOpenAdd={() => { addPrefill = null; addOpen = true; }}
+            onOpenAdd={openAddBook}
             onSelectAuthor={selectAuthor}
             onOpenSeries={openSeriesMatches}
           />
@@ -664,7 +696,7 @@
             paused={Boolean(route.book)}
             onSelectWork={openBook}
             onLibraryChanged={bump}
-            onOpenAdd={() => { addPrefill = null; addOpen = true; }}
+            onOpenAdd={openAddBook}
           />
         {:else if route.view === 'series'}
           <SeriesView
@@ -672,7 +704,7 @@
             q={route.filters.q}
             onQueryChange={updateCatalogQuery}
             onSelectWork={openBook}
-            onAddMissing={(prefill) => { addPrefill = prefill; addOpen = true; }}
+            onSelectMissing={openMissingVolume}
           />
         {:else if route.view === 'authors'}
           <AuthorsView
@@ -684,7 +716,7 @@
             onBackToAuthors={backToAuthors}
             onOpenInShelf={openAuthorInShelf}
             onSelectWork={openBook}
-            onAddMissing={(prefill) => { addPrefill = prefill; addOpen = true; }}
+            onSelectMissing={openMissingVolume}
           />
         {:else if route.view === 'stats'}
           <StatsView
@@ -720,12 +752,20 @@
       onFilterSeries={(series) => { selectedSeriesId = series.id; selectedSeriesName = series.name; commitRoute({ view: 'shelf', filters: { ...(defaultShelfFilters() as ShelfFilters), series: series.id }, book: null }, 'push'); }}
       onFilterTag={(tag) => commitRoute({ view: 'shelf', filters: { ...(defaultShelfFilters() as ShelfFilters), tag: [tag] }, book: null }, 'push')}
     />
+    <MissingVolumeSheet
+      selection={missingVolume}
+      triggerEl={missingVolumeTrigger}
+      onClose={closeMissingVolume}
+      onAdd={addFromMissingVolume}
+    />
     <AddBookModal
       open={addOpen}
       prefill={addPrefill}
-      onClose={() => { addOpen = false; addPrefill = null; }}
+      returnFocusEl={addReturnFocus}
+      onClose={() => { addOpen = false; addPrefill = null; addReturnFocus = null; }}
       onCreated={(w) => {
         addPrefill = null;
+        addReturnFocus = null;
         bump();
         openBook(w.id);
       }}

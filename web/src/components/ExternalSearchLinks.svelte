@@ -5,7 +5,7 @@
   import { copyISBN, expandSearchLinks } from '../lib/searchLinks.mjs';
   import type { SearchLink } from '../lib/types';
 
-  let { title = '', author = '', isbn = '', query = '', owned = false }: { title?: string; author?: string; isbn?: string; query?: string; owned?: boolean } = $props();
+  let { title = '', author = '', isbn = '', query = '', owned = false, heading = '' }: { title?: string; author?: string; isbn?: string; query?: string; owned?: boolean; heading?: string } = $props();
   let links = $state<SearchLink[]>([]);
   let copyError = $state<{ message: string; isbn: string } | null>(null);
   let expanded = $derived(expandSearchLinks(links, { title, author, isbn, query, owned }));
@@ -24,8 +24,8 @@
   }
 </script>
 
-{#if expanded.length}
-  <div class="flex flex-wrap gap-2" aria-label="External search links">
+{#snippet linkChips()}
+  <div class="flex flex-wrap gap-2" aria-label={heading || 'External search links'}>
     {#each expanded as link}
       <a href={link.url} target="_blank" rel="noopener noreferrer" class="link-chip" onclick={() => { if (link.copyIsbn) void copy(link.isbn); }}>
         <span class="link-chip-label">{link.label}</span>
@@ -37,6 +37,17 @@
       </a>
     {/each}
   </div>
+{/snippet}
+
+{#if expanded.length}
+  {#if heading}
+    <div class="space-y-2 border-t pt-4" style="border-color: var(--border);">
+      <h3 class="subsection-heading">{heading}</h3>
+      {@render linkChips()}
+    </div>
+  {:else}
+    {@render linkChips()}
+  {/if}
   {#if copyError}
     <div role="alert" class="alert alert-error mt-2 text-xs">
       <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
