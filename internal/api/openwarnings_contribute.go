@@ -70,6 +70,9 @@ func (s *Server) contributionIntakeState(r *http.Request) (intakeURL string, enr
 		return "", false, err
 	}
 	endpoint, _, err := s.cfg.OpenWarnings.ContributionEndpoint(r.Context())
+	if errors.Is(err, openwarnings.ErrContributeNotConfigured) {
+		return "", st.EnrichmentDisabled, nil
+	}
 	if err != nil {
 		return "", false, err
 	}

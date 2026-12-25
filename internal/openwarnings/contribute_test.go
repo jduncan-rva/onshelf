@@ -67,7 +67,9 @@ func TestContributeStartupValidation(t *testing.T) {
 		"http://224.0.0.1/intake",
 		"ftp://intake.example.org/",
 		"https://intake.example.org/?key=hiddenval",
+		"https://intake.example.org/?",
 		"https://intake.example.org/#fragval",
+		"https://intake.example.org/#",
 		"https://user:passsecret@intake.example.org/",
 		"https://exa mple.org/%zz",
 	}
@@ -221,6 +223,66 @@ func TestContributeDisabledAndUnconfiguredRefuseOutbound(t *testing.T) {
 	}
 	if _, err := unconfigured.SubmitContribution(context.Background(), validContributionPayload()); !errors.Is(err, ErrContributeNotConfigured) {
 		t.Fatalf("unconfigured err = %v, want ErrContributeNotConfigured", err)
+	}
+}
+
+func TestManifestContributeURLContract(t *testing.T) {
+	t.Parallel()
+	badURLs := []struct {
+		name   string
+		raw    string
+		secret string
+	}{
+		{"query", "https://intake.example.org/?key=hiddenval", "hiddenval"},
+		{"bare query", "https://intake.example.org/?", ""},
+		{"fragment", "https://intake.example.org/#fragval", "fragval"},
+		{"bare hash", "https://intake.example.org/#", ""},
+	}
+	for _, tc := range badURLs {
+		t.Run("manifest/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			rel := newRelease(t, "1.0.0")
+			rel.manifest.ContributeURL = tc.raw
+			raw, err := json.Marshal(rel.manifest)
+			if err != nil {
+				t.Fatalf("marshal manifest: %v", err)
+			}
+			if _, err := parseManifest(raw); err == nil {
+				t.Fatalf("parseManifest accepted contribute_url %q", tc.raw)
+			} else if tc.secret != "" && strings.Contains(err.Error(), tc.secret) {
+				t.Fatalf("parseManifest leaked %q in %v", tc.secret, err)
+			}
+		})
+	}
+
+	for _, tc := range badURLs {
+		t.Run("persisted/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			var hits atomic.Int32
+			rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+				hits.Add(1)
+				return nil, errors.New("unexpected outbound request")
+			})
+			f := newFixture(t)
+			seedManifestContributeURL(t, f, tc.raw)
+			s := f.service(t, Config{HTTPClient: &http.Client{Transport: rt}})
+			if _, _, err := s.ContributionEndpoint(context.Background()); !errors.Is(err, ErrContributeNotConfigured) {
+				t.Fatalf("ContributionEndpoint(%q) err = %v, want ErrContributeNotConfigured", tc.raw, err)
+			}
+			if _, err := s.SubmitContribution(context.Background(), validContributionPayload()); !errors.Is(err, ErrContributeNotConfigured) {
+				t.Fatalf("SubmitContribution(%q) err = %v, want ErrContributeNotConfigured", tc.raw, err)
+			}
+			disabled := f.service(t, Config{Disabled: true, HTTPClient: &http.Client{Transport: rt}})
+			if _, _, err := disabled.ContributionEndpoint(context.Background()); !errors.Is(err, ErrContributeNotConfigured) {
+				t.Fatalf("disabled ContributionEndpoint(%q) err = %v, want ErrContributeNotConfigured", tc.raw, err)
+			}
+			if _, err := disabled.SubmitContribution(context.Background(), validContributionPayload()); !errors.Is(err, ErrEnrichmentDisabled) {
+				t.Fatalf("disabled SubmitContribution(%q) err = %v, want ErrEnrichmentDisabled", tc.raw, err)
+			}
+			if hits.Load() != 0 {
+				t.Fatalf("invalid persisted contribute_url %q made %d outbound requests", tc.raw, hits.Load())
+			}
+		})
 	}
 }
 

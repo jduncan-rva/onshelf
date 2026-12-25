@@ -351,6 +351,10 @@ func TestSyncFailuresPreservePriorDataset(t *testing.T) {
 			r.setArtifact(artifactSQLite, func(a *Artifact) { a.SHA256, a.SizeBytes = sum(raw), int64(len(raw)) })
 		},
 		"contribute http":        func(_ *testing.T, r *release) { r.manifest.ContributeURL = "http://example.org/contribute" },
+		"contribute query":       func(_ *testing.T, r *release) { r.manifest.ContributeURL = "https://example.org/contribute?key=val" },
+		"contribute bare query":  func(_ *testing.T, r *release) { r.manifest.ContributeURL = "https://example.org/contribute?" },
+		"contribute fragment":    func(_ *testing.T, r *release) { r.manifest.ContributeURL = "https://example.org/contribute#frag" },
+		"contribute bare hash":   func(_ *testing.T, r *release) { r.manifest.ContributeURL = "https://example.org/contribute#" },
 		"contribute credentials": func(_ *testing.T, r *release) { r.manifest.ContributeURL = "https://u:p@example.org/" },
 		"contribute localhost":   func(_ *testing.T, r *release) { r.manifest.ContributeURL = "https://localhost/contribute" },
 		"contribute private":     func(_ *testing.T, r *release) { r.manifest.ContributeURL = "https://10.0.0.1/contribute" },
