@@ -4,6 +4,7 @@ import {
   CONTENT_WARNING_SEVERITIES,
   buildContentWarningPayload,
   filterWarningSuggestions,
+  formatSuggestionMeta,
   formatWarningBadgeText,
   formatWarningSummary,
   formatWarningTimestamp,
@@ -111,6 +112,72 @@ test('filterWarningSuggestions merges, dedupes case-insensitively, excludes exis
     1
   );
   assert.deepEqual(limited.map((s) => s.label), ['Abuse']);
+});
+
+test('filterWarningSuggestions matches aliases, preserves parent metadata, and skips deprecated canonical entries', () => {
+  const vocab = {
+    taxonomy_version: '2026.1',
+    canonical: [
+      {
+        id: 'cw_sa',
+        label: 'Sexual assault',
+        domain: 'Sexual Violence',
+        domain_id: 'sexual_violence',
+        parent: 'cw_violence',
+        parent_label: 'Violence',
+        aliases: ['SA', 'non-consensual sex', 'sexual assault'],
+        media_types: ['book', 'audiobook']
+      },
+      {
+        id: 'cw_old',
+        label: 'Legacy term',
+        domain: 'Other',
+        domain_id: 'other',
+        deprecated: true,
+        replaced_by: 'cw_sa'
+      },
+      {
+        id: 'cw_legacy_used',
+        label: 'Old household label',
+        domain: 'Other',
+        domain_id: 'other',
+        deprecated: true
+      }
+    ],
+    household: [
+      { label: 'sexual assault', count: 3 },
+      { label: 'Old household label', count: 1 }
+    ]
+  };
+
+  // Deprecated canonical entry is excluded from suggestions.
+  const all = filterWarningSuggestions(vocab, '', [], 10);
+  assert.deepEqual(all.map((s) => s.label), ['Sexual assault', 'Old household label']);
+  assert.equal(all[1].source, 'household');
+  assert.equal(all[1].domain, '');
+
+  // Exact alias match surfaces matched_alias and parent metadata; label self-alias is deduped.
+  const byAlias = filterWarningSuggestions(vocab, 'sa', [], 5);
+  assert.equal(byAlias.length, 1);
+  assert.equal(byAlias[0].label, 'Sexual assault');
+  assert.equal(byAlias[0].matched_alias, 'SA');
+  assert.equal(byAlias[0].parent_label, 'Violence');
+  assert.equal(byAlias[0].count, 3);
+  assert.deepEqual(byAlias[0].aliases, ['SA', 'non-consensual sex']);
+
+  // Matching label directly leaves matched_alias empty.
+  const byLabel = filterWarningSuggestions(vocab, 'sexual', [], 5);
+  assert.equal(byLabel[0].matched_alias, '');
+
+  // Substring alias match and parent_label match both work.
+  assert.equal(filterWarningSuggestions(vocab, 'non-consensual', [], 5)[0].matched_alias, 'non-consensual sex');
+  assert.equal(filterWarningSuggestions(vocab, 'violence', [], 5)[0].label, 'Sexual assault');
+
+  // formatSuggestionMeta combines domain, distinct parent, and count cleanly.
+  assert.equal(formatSuggestionMeta(byAlias[0]), 'Sexual Violence › Violence · 3');
+  assert.equal(formatSuggestionMeta({ domain: 'Violence', parent_label: 'Violence', count: 0 }), 'Violence');
+  assert.equal(formatSuggestionMeta({ domain: '', parent_label: '', count: 1 }), '1 book');
+  assert.equal(formatSuggestionMeta({ domain: '', parent_label: '', count: 2 }), '2 books');
 });
 
 test('buildContentWarningPayload validates label, severity, and source_url scheme', () => {

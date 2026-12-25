@@ -5,6 +5,7 @@
     CONTENT_WARNING_SEVERITIES,
     buildContentWarningPayload,
     filterWarningSuggestions,
+    formatSuggestionMeta,
     formatWarningTimestamp,
     highestSeverity,
     isDuplicateWarningLabel,
@@ -17,10 +18,26 @@
   import { trapTabKey } from '../lib/dialog.mjs';
   import { confirmer } from '../lib/feedback.mjs';
   import { safeExternalUrl } from '../lib/format.mjs';
-  import type { ContentWarning } from '../lib/types';
+  import type { ContentWarning, LabelCount } from '../lib/types';
 
   type ContentWarningSeverity = ContentWarning['severity'];
-  type ContentWarningsVocabulary = { canonical: { label: string; domain: string }[]; household: { label: string; count: number }[] };
+  interface CanonicalContentWarning {
+    id: string;
+    label: string;
+    domain: string;
+    domain_id: string;
+    parent?: string;
+    parent_label?: string;
+    aliases?: string[];
+    media_types?: string[];
+    deprecated?: boolean;
+    replaced_by?: string;
+  }
+  interface ContentWarningsVocabulary {
+    canonical: CanonicalContentWarning[];
+    household: LabelCount[];
+    taxonomy_version?: string;
+  }
 
   interface Props {
     workId: string;
@@ -136,7 +153,8 @@
       if (seq !== vocabSeq) return;
       vocabulary = {
         canonical: Array.isArray(res?.canonical) ? res.canonical : [],
-        household: Array.isArray(res?.household) ? res.household : []
+        household: Array.isArray(res?.household) ? res.household : [],
+        taxonomy_version: typeof res?.taxonomy_version === 'string' ? res.taxonomy_version : undefined
       };
     } catch {
       if (seq !== vocabSeq) return;
@@ -331,11 +349,6 @@
     });
   }
 
-  function suggestionMeta(item: { domain: string; count: number }) {
-    if (item.count > 0 && item.domain) return `${item.domain} · ${item.count}`;
-    if (item.count > 0) return `${item.count} ${item.count === 1 ? 'book' : 'books'}`;
-    return item.domain;
-  }
 </script>
 
 <svelte:window onkeydowncapture={onWindowKeydownCapture} />
@@ -425,9 +438,16 @@
                 class="flex min-h-11 cursor-pointer items-center justify-between gap-2 px-3 py-2 text-sm"
                 style={idx === activeSuggestionIdx ? 'background-color: var(--pine-soft); color: var(--pine-ink);' : 'color: var(--ink);'}
               >
-                <span class="min-w-0 truncate font-medium">{item.label}</span>
-                <span class="font-mono-meta shrink-0 text-xs" style="color: {idx === activeSuggestionIdx ? 'var(--pine-ink)' : 'var(--ink-muted)'};">
-                  {suggestionMeta(item)}
+                <span class="min-w-0">
+                  <span class="block truncate font-medium">{item.label}</span>
+                  {#if item.matched_alias}
+                    <span class="block truncate text-xs" style="color: {idx === activeSuggestionIdx ? 'var(--pine-ink)' : 'var(--ink-muted)'};">
+                      aka {item.matched_alias}
+                    </span>
+                  {/if}
+                </span>
+                <span class="font-mono-meta shrink-0 text-right text-xs" style="color: {idx === activeSuggestionIdx ? 'var(--pine-ink)' : 'var(--ink-muted)'};">
+                  {formatSuggestionMeta(item)}
                 </span>
               </li>
             {/each}
