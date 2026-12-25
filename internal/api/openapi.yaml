@@ -745,11 +745,61 @@ components:
         notes: { type: string }
         acquired_at: { type: string }
         source: { type: string }
+    ContentWarning:
+      type: object
+      additionalProperties: false
+      required: [id, work_id, label, domain, severity, note, source, source_url, created_at, updated_at]
+      description: Shared catalog content warning attached to a work.
+      properties:
+        id: { type: string }
+        work_id: { type: string }
+        label: { type: string, maxLength: 80 }
+        domain: { type: string, description: Curated starter domain for canonical labels, or empty string for custom labels. }
+        severity: { type: string, enum: ["", minor, moderate, graphic] }
+        note: { type: string, maxLength: 500 }
+        source: { type: string, description: Origin of the row (manual writes set manual). }
+        source_url: { type: string, maxLength: 2000, description: Optional http or https reference URL, or empty string. }
+        created_at: { type: integer, format: int64 }
+        updated_at: { type: integer, format: int64 }
+    ContentWarningInput:
+      type: object
+      additionalProperties: false
+      required: [label]
+      description: Editable fields for creating or replacing a content warning. Omitted optional strings clear the field to empty string.
+      properties:
+        label: { type: string, minLength: 1, maxLength: 80 }
+        severity: { type: string, enum: ["", minor, moderate, graphic] }
+        note: { type: string, maxLength: 500 }
+        source_url: { type: string, maxLength: 2000, description: Empty or absolute http/https URL with a host. }
+    ContentWarningVocabulary:
+      type: object
+      additionalProperties: false
+      required: [canonical, household]
+      properties:
+        canonical:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [label, domain]
+            properties:
+              label: { type: string }
+              domain: { type: string }
+        household:
+          type: array
+          description: Warning labels used on works visible to the caller, ordered by descending count then label.
+          items:
+            type: object
+            additionalProperties: false
+            required: [label, count]
+            properties:
+              label: { type: string }
+              count: { type: integer }
     WorkDetail:
       allOf:
         - $ref: "#/components/schemas/WorkSummary"
         - type: object
-          required: [metadata_overrides, editions, copies, user_book, read_runs]
+          required: [metadata_overrides, editions, copies, user_book, read_runs, content_warnings]
           properties:
             metadata_overrides:
               type: array
@@ -767,6 +817,10 @@ components:
             read_runs:
               type: array
               items: { $ref: "#/components/schemas/ReadRun" }
+            content_warnings:
+              type: array
+              description: Shared work-level content warnings ordered graphic, moderate, minor, unset then label. Always present; an empty list never means verified safe.
+              items: { $ref: "#/components/schemas/ContentWarning" }
     CheckResult:
       type: object
       required: [query, matched_by, verdict, headline]
@@ -1849,6 +1903,89 @@ paths:
         "401": { description: Authentication required }
         "409":
           description: LLM features are disabled
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+  /content-warnings:
+    get:
+      summary: List curated starter content warning vocabulary and caller-visible label counts
+      responses:
+        "200":
+          description: Curated canonical entries and household label counts for works visible to the caller
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContentWarningVocabulary" }
+        "401": { $ref: "#/components/responses/InvalidToken" }
+        "403": { $ref: "#/components/responses/InsufficientScope" }
+  /works/{id}/content-warnings:
+    post:
+      summary: Add a manual shared content warning to a visible work
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContentWarningInput" }
+      responses:
+        "201":
+          description: Content warning created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContentWarning" }
+        "400":
+          description: Invalid JSON, unknown field, invalid label/severity/note/source_url, or duplicate label on the work
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401": { $ref: "#/components/responses/InvalidToken" }
+        "403": { $ref: "#/components/responses/InsufficientScope" }
+        "404":
+          description: Work not found or not visible to caller
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+  /content-warnings/{id}:
+    patch:
+      summary: Replace all editable fields of a content warning on a visible work
+      description: Full replacement of label, severity, note, and source_url; sets source to manual.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContentWarningInput" }
+      responses:
+        "200":
+          description: Content warning updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContentWarning" }
+        "400":
+          description: Invalid JSON, unknown field, invalid label/severity/note/source_url, or duplicate label on the work
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401": { $ref: "#/components/responses/InvalidToken" }
+        "403": { $ref: "#/components/responses/InsufficientScope" }
+        "404":
+          description: Content warning not found or parent work not visible to caller
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+    delete:
+      summary: Remove a content warning from a visible work
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/InvalidToken" }
+        "403": { $ref: "#/components/responses/InsufficientScope" }
+        "404":
+          description: Content warning not found or parent work not visible to caller
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }

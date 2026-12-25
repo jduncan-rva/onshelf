@@ -189,6 +189,7 @@ func (s *Server) routes() {
 	s.registerRerankerRoutes(m)
 	s.registerImpressionExtractionRoutes(m)
 	s.registerUpNextRoutes(m)
+	s.registerContentWarningRoutes(m)
 
 	// MCP Streamable HTTP (Bearer API key or OIDC access token, all methods)
 	m.Handle("/api/v1/mcp", s.mcpHandler())
