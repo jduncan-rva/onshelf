@@ -273,7 +273,7 @@ export function resolveSelectedCheckMatch(checked, matchId, existingMatches) {
 
 /**
  * Selects one upstream CheckCandidate without carrying over stale verdict,
- * work, household_activity, or series_context fields from the previous choice.
+ * work, household_activity, series_context, or content-warning fields from the previous choice.
  */
 export function selectCheckCandidate(result, index) {
   if (!result || !Array.isArray(result.candidates)) return result;
@@ -289,6 +289,8 @@ export function selectCheckCandidate(result, index) {
     work: entry.work,
     household_activity: entry.household_activity,
     series_context: entry.series_context,
+    content_warnings: entry.content_warnings,
+    content_warning_status: entry.content_warning_status,
     candidate: entry.candidate,
     candidates: result.candidates,
     lookup_error: result.lookup_error
@@ -366,7 +368,9 @@ export function reconcileCandidateList(targetResult, candidates, candidateIndex,
           headline: targetResult.headline,
           work: targetResult.work,
           household_activity: targetResult.household_activity,
-          series_context: targetResult.series_context
+          series_context: targetResult.series_context,
+          content_warnings: targetResult.content_warnings ?? current.content_warnings,
+          content_warning_status: targetResult.content_warning_status ?? current.content_warning_status
         }
   );
   return {
@@ -801,6 +805,8 @@ export async function refreshAfterWrite(
       work,
       household_activity: outcome.result.household_activity,
       series_context: outcome.result.series_context,
+      content_warnings: work?.content_warnings ?? outcome.result.content_warnings,
+      content_warning_status: work?.content_warning_status ?? outcome.result.content_warning_status,
       matches,
       candidate: outcome.result.candidate,
       candidates: reconciledCandidates,

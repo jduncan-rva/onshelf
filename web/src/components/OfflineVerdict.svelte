@@ -1,5 +1,12 @@
 <script lang="ts">
   import BookCover from './BookCover.svelte';
+  import {
+    VERIFIED_NONE_COPY,
+    formatWarningSummary,
+    highestSeverity,
+    shouldShowVerifiedNone,
+    warningToneStyle
+  } from '../lib/content_warnings.mjs';
   import { audiobookLinkUrl, formatISBN, formatOfflineOwnership, statusLabel, verdictActionHint, verdictTone } from '../lib/format.mjs';
   import type { OfflineMatch, OfflineWork } from '../lib/types';
 
@@ -15,6 +22,9 @@
   let single = $derived(match.matches.length === 1 ? match.matches[0] : null);
   let singleAbsUrl = $derived(single ? audiobookLinkUrl(single) : '');
   let singleStatus = $derived(single ? statusLabel(single.user_status) : '');
+  let singleWarningSummary = $derived(single ? formatWarningSummary(single.content_warnings) : '');
+  let singleWarningStyle = $derived(singleWarningSummary ? warningToneStyle(highestSeverity(single?.content_warnings)) : '');
+  let singleVerifiedNone = $derived(single ? shouldShowVerifiedNone(single.content_warning_status, single.content_warnings) : false);
   let syncedLabel = $derived(new Date(syncedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }));
 
   function palette(work: OfflineWork | null) {
@@ -91,6 +101,26 @@
           {/if}
         </div>
       </div>
+      {#if singleWarningSummary}
+        <div
+          role="note"
+          aria-label="Content warnings"
+          class="mt-4 flex items-start gap-2.5 rounded-[0.625rem] border px-3.5 py-2.5 text-sm"
+          style={singleWarningStyle}
+        >
+          <svg class="mt-0.5 h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z" />
+          </svg>
+          <div class="min-w-0">
+            <div class="text-xs font-semibold uppercase tracking-wide">Content warnings</div>
+            <p class="mt-0.5 text-sm leading-snug" style="color: var(--ink);">{singleWarningSummary}</p>
+          </div>
+        </div>
+      {:else if singleVerifiedNone}
+        <p role="note" aria-label="Content warnings" class="mt-4 text-xs" style="color: var(--ink-muted);">
+          {VERIFIED_NONE_COPY}
+        </p>
+      {/if}
     {:else if match.matches.length > 1}
       <p class="mb-3 text-sm" style="color: var(--ink-body);">
         More than one cached book matches. Scan the barcode or add words to narrow it down.

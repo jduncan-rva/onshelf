@@ -320,6 +320,38 @@ test('validSnapshot accepts legacy snapshots without owned_formats/audiobookshel
   assert.equal(validSnapshot(snapshot({ works: [work({ audiobookshelf_url: null })] }), NOW), false);
 });
 
+test('validSnapshot accepts optional content_warnings and content_warning_status and rejects invalid shapes', () => {
+  // Backward compatibility: omitting both fields remains valid.
+  assert.equal(validSnapshot(snapshot({ works: [work()] }), NOW), true);
+
+  assert.equal(
+    validSnapshot(
+      snapshot({
+        works: [
+          work({
+            content_warnings: [
+              { label: 'Gore', severity: 'graphic', spoiler: false },
+              { label: 'Grief' }
+            ],
+            content_warning_status: 'has_warnings'
+          }),
+          work({ id: 'w2', content_warnings: [], content_warning_status: 'verified_none' }),
+          work({ id: 'w3', content_warning_status: 'unreviewed' })
+        ]
+      }),
+      NOW
+    ),
+    true
+  );
+
+  assert.equal(validSnapshot(snapshot({ works: [work({ content_warnings: 'gore' })] }), NOW), false);
+  assert.equal(validSnapshot(snapshot({ works: [work({ content_warnings: [{ label: 123 }] })] }), NOW), false);
+  assert.equal(validSnapshot(snapshot({ works: [work({ content_warnings: [{ label: 'Gore', severity: 1 }] })] }), NOW), false);
+  assert.equal(validSnapshot(snapshot({ works: [work({ content_warnings: [{ label: 'Gore', spoiler: 'yes' }] })] }), NOW), false);
+  assert.equal(validSnapshot(snapshot({ works: [work({ content_warning_status: 'safe' })] }), NOW), false);
+  assert.equal(validSnapshot(snapshot({ works: [work({ content_warning_status: null })] }), NOW), false);
+});
+
 test('legacy household offline snapshot key is purged and never displayed after upgrade', async () => {
   assert.notEqual(SNAPSHOT_KEY, LEGACY_SNAPSHOT_KEY);
   const storage = memoryStorage();

@@ -751,6 +751,8 @@
         <ContentWarnings
           workId={detail.id}
           warnings={detail.content_warnings ?? []}
+          status={detail.content_warning_status}
+          dismissedWarnings={detail.dismissed_content_warnings ?? []}
           mutate={(id, action, success) => session.mutate(id, action, success, { report: false })}
         />
 

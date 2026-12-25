@@ -1,7 +1,11 @@
 /**
- * Pure content-warning helpers shared by ContentWarnings, ScanResultSheet, and Node tests.
+ * Pure content-warning helpers shared by ContentWarnings, ContentWarningDetail,
+ * ScanResultSheet, OfflineVerdict, and Node tests.
  */
 import { safeExternalUrl } from './format.mjs';
+import { formatOpenWarningsTimestamp } from './openwarnings.mjs';
+
+export const VERIFIED_NONE_COPY = 'No content warnings reported (reviewed).';
 
 export const CONTENT_WARNING_SEVERITIES = [
   { value: '', label: 'Unset' },
@@ -60,25 +64,65 @@ export function sortContentWarnings(warnings) {
   });
 }
 
-export function formatWarningBadgeText(warning) {
-  const label = String(warning?.label ?? '').trim();
-  const sev = severityLabel(warning?.severity);
-  return sev ? `${label} · ${sev}` : label;
+export function isOpenWarningsWarning(warning) {
+  return warning?.origin === 'openwarnings';
+}
+
+export function shouldShowVerifiedNone(status, warnings) {
+  if (status !== 'verified_none') return false;
+  if (!Array.isArray(warnings)) return true;
+  return warnings.every((w) => String(w?.label ?? '').trim() === '');
 }
 
 /**
- * Returns a compact summary string for ScanResultSheet, or '' when there are no warnings.
- * Never returns "safe" or "no warnings" copy.
+ * Resolves content warnings and review status for a CheckResult, preferring
+ * top-level overlay fields and falling back to the matched work when unset.
+ */
+export function resolveCheckContentWarnings(result) {
+  const warnings =
+    Array.isArray(result?.content_warnings) && result.content_warnings.length > 0
+      ? result.content_warnings
+      : Array.isArray(result?.work?.content_warnings)
+        ? result.work.content_warnings
+        : [];
+  const status = result?.content_warning_status || result?.work?.content_warning_status || '';
+  return { warnings, status };
+}
+
+export function formatWarningBadgeText(warning) {
+  const parts = [String(warning?.label ?? '').trim()];
+  const sev = severityLabel(warning?.severity);
+  if (sev) parts.push(sev);
+  if (warning?.spoiler === true) parts.push('Spoiler');
+  return parts.filter(Boolean).join(' · ');
+}
+
+export function warningBadgeAriaLabel(warning) {
+  const parts = [String(warning?.label ?? '').trim()];
+  const sev = severityLabel(warning?.severity);
+  if (sev) parts.push(`${sev} severity`);
+  if (warning?.spoiler === true) parts.push('spoiler');
+  return `${parts.filter(Boolean).join(', ')}. View details.`;
+}
+
+function formatSummaryEntry(warning) {
+  const label = String(warning?.label ?? '').trim();
+  const details = [];
+  const sev = severityLabel(warning?.severity);
+  if (sev) details.push(sev);
+  if (warning?.spoiler === true) details.push('spoiler');
+  return details.length > 0 ? `${label} (${details.join(', ')})` : label;
+}
+
+/**
+ * Returns a compact summary string for ScanResultSheet and OfflineVerdict,
+ * or '' when there are no warnings. Never returns "safe" or "no warnings" copy.
  */
 export function formatWarningSummary(warnings, maxLabels = 3) {
   const sorted = sortContentWarnings(warnings).filter((w) => String(w?.label ?? '').trim() !== '');
   if (sorted.length === 0) return '';
   const limit = Math.max(1, Math.trunc(Number(maxLabels) || 3));
-  const shown = sorted.slice(0, limit).map((w) => {
-    const label = String(w.label).trim();
-    const sev = severityLabel(w.severity);
-    return sev ? `${label} (${sev})` : label;
-  });
+  const shown = sorted.slice(0, limit).map(formatSummaryEntry);
   const remaining = sorted.length - shown.length;
   return remaining > 0 ? `${shown.join(', ')} + ${remaining} more` : shown.join(', ');
 }
@@ -89,14 +133,22 @@ export function warningSourceLabel(source) {
   return trimmed;
 }
 
-export function formatWarningTimestamp(ms, { locale = 'en-US', timeZone } = {}) {
-  const num = Number(ms);
-  if (!Number.isFinite(num) || num <= 0) return '';
-  const date = new Date(num);
-  if (Number.isNaN(date.getTime())) return '';
-  const opts = { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
-  if (timeZone) opts.timeZone = timeZone;
-  return new Intl.DateTimeFormat(locale, opts).format(date);
+export function warningProvenanceLabel(warning) {
+  const list = Array.isArray(warning?.sources) ? warning.sources : [];
+  const names = [...new Set(list.map((s) => String(s ?? '').trim()).filter(Boolean))];
+  if (names.length > 0) return names.join(', ');
+  if (Array.isArray(warning?.assertions) && warning.assertions.length > 0) {
+    const assertionLabels = [
+      ...new Set(warning.assertions.map((a) => String(a?.source_label || a?.source_id || '').trim()).filter(Boolean))
+    ];
+    if (assertionLabels.length > 0) return assertionLabels.join(', ');
+  }
+  if (isOpenWarningsWarning(warning)) return 'OpenWarnings';
+  return warningSourceLabel(warning?.source);
+}
+
+export function formatWarningTimestamp(value, opts) {
+  return formatOpenWarningsTimestamp(value, opts);
 }
 
 /**
@@ -257,6 +309,7 @@ export function filterWarningSuggestions(vocabulary, query = '', existingWarning
 
 /**
  * Validates and builds the POST/PATCH content-warning request payload.
+ * When overriding an OpenWarnings warning, pass openwarnings_id.
  * Returns { payload } on success or { error } on invalid input.
  */
 export function buildContentWarningPayload(draft = {}) {
@@ -273,14 +326,32 @@ export function buildContentWarningPayload(draft = {}) {
   if (sourceUrl && !safeExternalUrl(sourceUrl)) {
     return { error: 'Source URL must start with http:// or https://.' };
   }
-  return {
-    payload: {
-      label,
-      severity,
-      note,
-      source_url: sourceUrl
-    }
+  const payload = {
+    label,
+    severity,
+    note,
+    source_url: sourceUrl
   };
+  const openwarningsId = String(draft?.openwarnings_id ?? '').trim();
+  if (openwarningsId) {
+    payload.openwarnings_id = openwarningsId;
+  }
+  return { payload };
+}
+
+/**
+ * Validates and builds the POST dismissal request payload for an OpenWarnings warning.
+ */
+export function buildDismissWarningPayload(warning = {}) {
+  const warningId = String(warning?.warning_id ?? '').trim();
+  const label = String(warning?.label ?? '').trim();
+  if (!warningId) {
+    return { error: 'Missing warning ID.' };
+  }
+  if (!label) {
+    return { error: 'Missing warning label.' };
+  }
+  return { payload: { warning_id: warningId, label } };
 }
 
 /**

@@ -866,3 +866,51 @@ test('acquisition delegates print TBR to domain, does not guess status from copy
   assert.equal(preservedCreate.result.work.user_status, 'reading');
   assert.equal(preservedCreate.toast, 'Added to library');
 });
+
+test('selectCheckCandidate propagates content_warnings and content_warning_status without leaking stale warnings', () => {
+  const cand0 = {
+    candidate: { title: 'Book One', authors: ['A. Author'] },
+    matched_by: 'none',
+    verdict: 'not_in_library',
+    headline: 'Not in your library',
+    content_warnings: [{ label: 'Violence', severity: 'graphic', origin: 'openwarnings' }],
+    content_warning_status: 'has_warnings'
+  };
+  const cand1 = {
+    candidate: { title: 'Book Two', authors: ['B. Author'] },
+    matched_by: 'none',
+    verdict: 'not_in_library',
+    headline: 'Not in your library',
+    content_warnings: [],
+    content_warning_status: 'verified_none'
+  };
+  const cand2 = {
+    candidate: { title: 'Book Three', authors: ['C. Author'] },
+    matched_by: 'none',
+    verdict: 'not_in_library',
+    headline: 'Not in your library'
+  };
+  const initial = {
+    query: 'book',
+    matched_by: cand0.matched_by,
+    verdict: cand0.verdict,
+    headline: cand0.headline,
+    content_warnings: cand0.content_warnings,
+    content_warning_status: cand0.content_warning_status,
+    candidate: cand0.candidate,
+    candidates: [cand0, cand1, cand2]
+  };
+
+  const selected1 = selectCheckCandidate(initial, 1);
+  assert.deepEqual(selected1.content_warnings, []);
+  assert.equal(selected1.content_warning_status, 'verified_none');
+
+  const selected2 = selectCheckCandidate(initial, 2);
+  assert.equal(selected2.content_warnings, undefined);
+  assert.equal(selected2.content_warning_status, undefined);
+
+  const backTo0 = selectCheckCandidate(selected1, 0);
+  assert.equal(backTo0.content_warnings.length, 1);
+  assert.equal(backTo0.content_warnings[0].label, 'Violence');
+  assert.equal(backTo0.content_warning_status, 'has_warnings');
+});

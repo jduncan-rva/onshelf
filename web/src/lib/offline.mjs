@@ -93,6 +93,30 @@ function validOptionalOwnership(w) {
   return true;
 }
 
+const VALID_CONTENT_WARNING_STATUSES = new Set(['has_warnings', 'verified_none', 'unreviewed']);
+
+function validOfflineWarning(item) {
+  if (!item || typeof item !== 'object' || typeof item.label !== 'string') return false;
+  if (item.severity !== undefined && typeof item.severity !== 'string') return false;
+  if (item.spoiler !== undefined && typeof item.spoiler !== 'boolean') return false;
+  return true;
+}
+
+function validOptionalWarnings(w) {
+  if (w.content_warnings !== undefined) {
+    if (!Array.isArray(w.content_warnings) || !w.content_warnings.every(validOfflineWarning)) {
+      return false;
+    }
+  }
+  if (
+    w.content_warning_status !== undefined &&
+    (typeof w.content_warning_status !== 'string' || !VALID_CONTENT_WARNING_STATUSES.has(w.content_warning_status))
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function validWork(w) {
   return (
     w &&
@@ -106,7 +130,8 @@ function validWork(w) {
     typeof w.user_status === 'string' &&
     typeof w.verdict === 'string' &&
     typeof w.headline === 'string' &&
-    validOptionalOwnership(w)
+    validOptionalOwnership(w) &&
+    validOptionalWarnings(w)
   );
 }
 
