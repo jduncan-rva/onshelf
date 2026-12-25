@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -271,5 +272,66 @@ func TestSpoolBoundedReaderWriteVsReadError(t *testing.T) {
 	_, err := ImportStoryGraphCSV(context.Background(), store, userID, &failingReader{prefix: strings.NewReader(data), err: clientBoom})
 	if !errors.Is(err, clientBoom) || errors.Is(err, ErrTempFile) {
 		t.Fatalf("client read err = %v, want unwrapped clientBoom (not ErrTempFile)", err)
+	}
+}
+
+func TestSpilledFileReadAndSeekTempFileError(t *testing.T) {
+	t.Parallel()
+	_, store, userID := importFixture(t)
+	ctx := context.Background()
+
+	// Closed *os.File fails Seek inside openBoundedReader.
+	closed, err := os.CreateTemp(t.TempDir(), "closed-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImportStoryGraphCSV(ctx, store, userID, closed); !errors.Is(err, ErrTempFile) || strings.HasPrefix(err.Error(), "read csv") {
+		t.Fatalf("closed file csv err = %v, want ErrTempFile without 'read csv' prefix", err)
+	}
+	if _, err := ImportISBNs(ctx, store, userID, "paperback", closed); !errors.Is(err, ErrTempFile) {
+		t.Fatalf("closed file isbn err = %v, want ErrTempFile", err)
+	}
+
+	// Write-only *os.File succeeds Seek but fails Read inside openBoundedReader.
+	woPath := filepath.Join(t.TempDir(), "writeonly.csv")
+	wo, err := os.OpenFile(woPath, os.O_WRONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = wo.Close() })
+	if _, err := ImportStoryGraphCSV(ctx, store, userID, wo); !errors.Is(err, ErrTempFile) || strings.HasPrefix(err.Error(), "read csv") {
+		t.Fatalf("write-only file csv err = %v, want ErrTempFile without 'read csv' prefix", err)
+	}
+	if _, err := ImportISBNs(ctx, store, userID, "paperback", wo); !errors.Is(err, ErrTempFile) {
+		t.Fatalf("write-only file isbn err = %v, want ErrTempFile", err)
+	}
+
+	// Mid-stream temp-file read failure during header read and body row read
+	// must surface ErrTempFile instead of 'read csv header:' or a skipped row.
+	ioBoom := errors.New("i/o error")
+	hdrReader := tempFileReader{r: &failingReader{prefix: strings.NewReader("Title,"), err: ioBoom}}
+	if _, err := ImportStoryGraphCSV(ctx, store, userID, nonSeekReader{hdrReader}); !errors.Is(err, ErrTempFile) || strings.HasPrefix(err.Error(), "read csv") {
+		t.Fatalf("header read err = %v, want ErrTempFile without 'read csv' prefix", err)
+	}
+	rowReader := tempFileReader{r: &failingReader{prefix: strings.NewReader("Title,Authors\nBook,Writer\n"), err: ioBoom}}
+	if _, err := ImportStoryGraphCSV(ctx, store, userID, nonSeekReader{rowReader}); !errors.Is(err, ErrTempFile) || !errors.Is(err, ioBoom) {
+		t.Fatalf("row read err = %v, want ErrTempFile wrapping ioBoom", err)
+	}
+
+	// Valid *os.File imports cleanly through tempFileReader (EOF is not an error).
+	okPath := filepath.Join(t.TempDir(), "ok.csv")
+	if err := os.WriteFile(okPath, []byte("Title,Authors\nFileBook,Writer\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	okFile, err := os.Open(okPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = okFile.Close() })
+	if sum, err := ImportStoryGraphCSV(ctx, store, userID, okFile); err != nil || sum.WorksCreated != 1 {
+		t.Fatalf("valid file import = %+v err=%v, want WorksCreated=1", sum, err)
 	}
 }

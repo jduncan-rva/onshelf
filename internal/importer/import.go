@@ -140,6 +140,9 @@ func importCSV(ctx context.Context, store *library.Store, userID string, r io.Re
 		if rowNum-1 > MaxCSVRows {
 			return sum, fmt.Errorf("%w (%d)", ErrTooManyRows, MaxCSVRows)
 		}
+		if errors.Is(err, ErrTempFile) {
+			return sum, err
+		}
 		if err != nil {
 			sum.addError(fmt.Sprintf("row %d: %v", rowNum, err))
 			sum.Skipped++
@@ -216,23 +219,50 @@ func reportOrCancel(ctx context.Context, effect string, err error, report func(s
 	return nil
 }
 
+func wrapTempFileErr(op string, err error) error {
+	if err == nil || errors.Is(err, ErrTempFile) {
+		return err
+	}
+	return fmt.Errorf("%w: %s: %w", ErrTempFile, op, err)
+}
+
+type tempFileReader struct{ r io.Reader }
+
+func (t tempFileReader) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	if err != nil && err != io.EOF {
+		return n, wrapTempFileErr("read", err)
+	}
+	return n, err
+}
+
 // openBoundedReader verifies r does not exceed MaxCSVBytes without buffering
 // the whole payload in memory, returning a reader positioned at the start.
 func openBoundedReader(r io.Reader) (io.Reader, func(), error) {
 	if rs, ok := r.(io.ReadSeeker); ok {
+		_, isFile := r.(*os.File)
+		wrap := func(op string, err error) error {
+			if isFile {
+				return wrapTempFileErr(op, err)
+			}
+			return err
+		}
 		start, err := rs.Seek(0, io.SeekCurrent)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, wrap("seek", err)
 		}
 		n, err := io.Copy(io.Discard, io.LimitReader(rs, MaxCSVBytes+1))
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, wrap("read", err)
 		}
 		if n > MaxCSVBytes {
 			return nil, nil, ErrCSVTooLarge
 		}
 		if _, err := rs.Seek(start, io.SeekStart); err != nil {
-			return nil, nil, err
+			return nil, nil, wrap("seek", err)
+		}
+		if isFile {
+			return tempFileReader{r: rs}, func() {}, nil
 		}
 		return rs, func() {}, nil
 	}
@@ -244,7 +274,7 @@ type spoolWriter struct{ w io.Writer }
 func (s spoolWriter) Write(p []byte) (int, error) {
 	n, err := s.w.Write(p)
 	if err != nil {
-		return n, fmt.Errorf("%w: write: %w", ErrTempFile, err)
+		return n, wrapTempFileErr("write", err)
 	}
 	return n, nil
 }
@@ -261,7 +291,7 @@ func spoolBoundedReader(r io.Reader) (io.Reader, func(), error) {
 	}
 	tmp, err := os.CreateTemp("", "onshelf-import-*")
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: create: %w", ErrTempFile, err)
+		return nil, nil, wrapTempFileErr("create", err)
 	}
 	cleanup := func() {
 		name := tmp.Name()
@@ -284,9 +314,9 @@ func spoolBoundedReader(r io.Reader) (io.Reader, func(), error) {
 	}
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		cleanup()
-		return nil, nil, fmt.Errorf("%w: seek: %w", ErrTempFile, err)
+		return nil, nil, wrapTempFileErr("seek", err)
 	}
-	return tmp, cleanup, nil
+	return tempFileReader{r: tmp}, cleanup, nil
 }
 
 func skipUTF8BOM(r io.Reader) *bufio.Reader {
@@ -311,6 +341,9 @@ func readCSV(r io.Reader, src csvSource) (*csv.Reader, map[string]int, func(), e
 	headers, err := cr.Read()
 	if err != nil {
 		cleanup()
+		if errors.Is(err, ErrTempFile) {
+			return nil, nil, nil, err
+		}
 		return nil, nil, nil, fmt.Errorf("read csv header: %w", err)
 	}
 	col := make(map[string]int, len(headers))
