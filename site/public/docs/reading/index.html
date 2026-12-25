@@ -121,13 +121,22 @@
 
             <h2 class="section-heading" id="bookstore-check">Bookstore Check</h2>
             <p>Bookstore Check is the <strong>Scan</strong> tab. Use it in a shop, at a library sale, or anywhere you are wondering, "Do I already have this?" It answers three things right away: whether you own a copy, where it is, and whether you have read it.</p>
-            <p>You can type an ISBN, a Kindle ASIN, or a title, or use the camera to scan a book's barcode.</p>
+            <p>You can type an ISBN, a Kindle ASIN, an Amazon or Kindle link, text copied from a Kindle share, or a title, or use the camera to scan a book's barcode.</p>
 
             <h3 class="subsection-heading" id="scanning-a-barcode">Scanning a barcode</h3>
             <ul>
               <li>Tap <em>Start camera</em> and allow camera access when your browser asks. Camera access works only on a secure connection (HTTPS) or on localhost.</li>
               <li>The scanner stops looking once it reads a barcode, so the result stays on screen. Tap <em>Scan next</em> to keep going.</li>
               <li>If your device has no camera, the scanner is replaced with a short note. Typing an ISBN or title still works.</li>
+            </ul>
+
+            <h3 class="subsection-heading" id="kindle-links">Kindle links and share text</h3>
+            <ul>
+              <li>A Kindle ASIN is 10 characters, usually starting with B. OnShelf matches it exactly to a book you own or track, and otherwise looks it up when online metadata lookup is on.</li>
+              <li>OnShelf reads the ASIN and title from an Amazon or Kindle link. It never opens the page.</li>
+              <li>You can paste a whole Kindle share message. OnShelf keeps the text as you pasted it and finds the book in it.</li>
+              <li>Short links such as <code>a.co</code> or <code>amzn.to</code> are not expanded. OnShelf shows a note asking you to enter the title, a full product link, or the ASIN instead, and sends no request.</li>
+              <li>If an ASIN is not found, the result says so and offers a title search. The ASIN is kept for that search.</li>
             </ul>
 
             <h3 class="subsection-heading" id="reading-the-verdict">Reading the verdict</h3>
@@ -137,7 +146,9 @@
             <h3 class="subsection-heading" id="adding-from-a-scan">Adding from a scan</h3>
             <ul>
               <li><em>Add to library</em> adds a paperback or hardcover copy. The format is detected for you, and you can change it.</li>
-              <li>If you have not set a status for the book yet, adding it puts it on your TBR. A book that already has a status keeps it.</li>
+              <li><em>Kindle</em> appears beside paperback and hardcover when your lookup was a Kindle ASIN, link, or share text, and it is selected by default for those. It adds one Kindle copy with that ASIN. Paperback and hardcover copies never get a Kindle ASIN.</li>
+              <li>If you already own the book as a Kindle copy, Kindle is not offered again. If you own only the print edition, Kindle is offered alone so you do not add a duplicate print copy.</li>
+              <li>If you have not set a status for the book yet, adding it puts it on your TBR. A book that already has a status keeps it. This applies to Kindle copies too.</li>
               <li>Tick <em>Read</em> before adding if you have already read the book. This sets the status to Read but does not record a date, because OnShelf does not invent reading history.</li>
               <li><em>Add to TBR</em> puts the book on your TBR without adding a copy.</li>
             </ul>
@@ -146,7 +157,7 @@
             <p>Bookstore Check can still work without a connection, as long as you have synced your library on this device while you were online. Offline checks are read-only.</p>
 
             <h3 class="subsection-heading" id="what-is-saved">What is saved</h3>
-            <p>Your device keeps a short index of your library: titles, authors, series, how many copies you have and in which formats, your reading status, and the ISBNs of each edition. It does not keep your ratings, reflections, or impressions. Only one account is saved per device.</p>
+            <p>Your device keeps a short index of your library: titles, authors, series, how many copies you have and in which formats, your reading status, and the ISBNs and Kindle ASINs of each edition. It does not keep your ratings, reflections, or impressions. Only one account is saved per device.</p>
 
             <h3 class="subsection-heading" id="syncing">Syncing</h3>
             <ul>
@@ -166,6 +177,7 @@
             <ul>
               <li>You cannot sign in offline, and you cannot add books, change statuses, or edit anything.</li>
               <li>Results reflect the last sync, so a recent change may not show up.</li>
+              <li>Kindle ASINs are matched only against the saved index. A link or share text is read on the device, but no online lookup runs, so a new Kindle edition may not be found.</li>
               <li>A miss does not prove you do not own a book. The saved index cannot cover every edition, so check online when it matters.</li>
             </ul>
 
@@ -191,7 +203,7 @@
 
             <h3 class="subsection-heading" id="book-detail">Book detail, copies, and re-reads</h3>
             <p>From any book's detail page you can record quarter-star ratings (<code>0.25</code>–<code>5.00</code>), personal reflections, tags, and multiple copies—including who currently has a borrowed copy. Re-reads are stored as separate read runs with their own start/finish dates, edition, and format, so your history stays intact across years.</p>
-            <p>In Add a book or on a book's detail page, choose Ebook and then Kindle to record a Kindle copy, and enter its Kindle ASIN if you have one. When a book you own as a Kindle copy has an ASIN, <em>Open in Kindle</em> opens it in Amazon's Kindle reader in a new tab. The link only opens Amazon's site; OnShelf does not connect to your Kindle account.</p>
+            <p>In Add a book or on a book's detail page, choose Ebook and then Kindle to record a Kindle copy, and enter its Kindle ASIN if you have one. Pasting an ASIN or an Amazon or Kindle link into the lookup field of Add a book fills in Ebook, Kindle, and the ASIN for you. When a book you own as a Kindle copy has an ASIN, <em>Open in Kindle</em> opens it in Amazon's Kindle reader in a new tab. The link only opens Amazon's site; OnShelf does not connect to your Kindle account.</p>
 
             <h2 class="section-heading" id="tbr-and-up-next">TBR and Up Next</h2>
 

@@ -144,6 +144,16 @@
             <h2 id="exports-and-offline">Exports and offline snapshot</h2>
             <p><code>GET /api/v1/export/json</code> and <code>GET /api/v1/export/storygraph</code> include only household-stored content warnings (the JSON backup also includes each work's <code>dismissed_content_warnings</code>). OpenWarnings dataset entries are never exported. <code>GET /api/v1/offline-snapshot</code> includes the merged warnings and their status as of the last sync, but no dismissal list.</p>
 
+            <h2 id="check-input">Bookstore check and lookup input</h2>
+            <p><code>GET /api/v1/check?q=</code> and <code>GET /api/v1/lookup?q=</code> accept an ISBN-10 or ISBN-13, a Kindle ASIN, an Amazon or Kindle link, pasted Kindle share text, or a title/author query. MCP <code>check_book</code> takes the same <code>q</code>. The input is classified on the server without network calls, and the check response reports how it was read:</p>
+            <ul>
+              <li><code>input_kind</code>: <code>isbn</code>, <code>asin</code>, <code>kindle_link</code>, <code>kindle_share</code>, <code>short_link</code>, or <code>text</code>.</li>
+              <li><code>asin</code>: the ASIN taken from the input. It is kept even when nothing matches, so a follow-up title search can carry it.</li>
+              <li><code>input_notice</code>: set only for <code>short_link</code> input.</li>
+            </ul>
+            <p>Short links such as <code>a.co</code> or <code>amzn.to</code> are not expanded. A bare short link returns <code>input_kind: "short_link"</code> with <code>input_notice</code> at once, without database or upstream calls. Amazon and Kindle pages are never fetched. Send the full product link, the title, or the ASIN instead.</p>
+            <p>For an ASIN or link, the server checks your visible and household-owned catalog first, with no upstream calls. On a miss with metadata lookup enabled, it asks Open Library (by <code>id_amazon</code>) and, if <code>ONSHELF_HARDCOVER_TOKEN</code> is set, Hardcover. Google Books and Amazon are not used for ASIN lookup. If the upstream lookup finds nothing and the link carried a title or share text, the server falls back to a title search. The extracted ASIN is attached to every candidate. With <code>ONSHELF_DISABLE_ENRICHMENT=1</code>, lookup stays local.</p>
+
             <h2 id="quick-example">Common examples</h2>
             <p>Set your host and API key once in your shell to run the snippets below:</p>
             <pre class="code-block"><code>ONSHELF_URL="https://onshelf.example.com"
