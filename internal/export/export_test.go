@@ -529,10 +529,12 @@ func TestExportFormatSkipsBlankRunsToEarlierRunOrEdition(t *testing.T) {
 	store, as, conn := newStore(t)
 	a := must(as.CreateUser(ctx, "a@example.test", "Alice", "password123", "admin"))
 
-	// Newest run is a blank-format log_completion; the earlier run is hardcover.
-	earlier := must(store.CreateWork(ctx, a.ID, library.CreateWorkInput{Title: "Earlier Run", Authors: []string{"A"}, Format: "hardcover"}))
+	// Older run is hardcover; newer run has a blank format. The edition is
+	// paperback so falling back to the edition would be wrong here.
+	earlier := must(store.CreateWork(ctx, a.ID, library.CreateWorkInput{Title: "Earlier Run", Authors: []string{"A"}}))
+	addEdition(t, conn, earlier.ID, "paperback")
 	must(store.AddReadRun(ctx, a.ID, earlier.ID, library.ReadRunInput{Format: "hardcover", Status: "finished", FinishedAt: "2023-01-01"}))
-	must(store.UpsertUserState(ctx, a.ID, earlier.ID, library.UserStateInput{Status: sp("read"), LogCompletion: true}))
+	must(store.AddReadRun(ctx, a.ID, earlier.ID, library.ReadRunInput{Format: "", Status: "finished", FinishedAt: "2024-01-01"}))
 
 	// Only a blank-format run exists; the edition format is used.
 	edition := must(store.CreateWork(ctx, a.ID, library.CreateWorkInput{Title: "Edition Fallback", Authors: []string{"A"}}))
@@ -549,6 +551,9 @@ func TestExportFormatSkipsBlankRunsToEarlierRunOrEdition(t *testing.T) {
 		t.Fatalf("works: got %d want %d", len(works), len(want))
 	}
 	for _, d := range works {
+		if d.Title == "Earlier Run" && (len(d.ReadRuns) < 2 || isKnownFormat(d.ReadRuns[0].Format)) {
+			t.Fatalf("precondition: want blank newest run over an earlier run, got %+v", d.ReadRuns)
+		}
 		if got := exportFormat(d); got != want[d.Title] {
 			t.Errorf("%q: exportFormat = %q, want %q", d.Title, got, want[d.Title])
 		}
