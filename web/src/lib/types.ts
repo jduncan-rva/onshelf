@@ -15,18 +15,9 @@ export interface APIKey {
   created_at: number;
 }
 
-export interface AuthorRef {
-  id: string;
-  name: string;
-  role?: string;
-}
+export interface AuthorRef { id: string; name: string; role?: string; }
 
-export interface SeriesRef {
-  id: string;
-  name: string;
-  position?: number;
-  position_label?: string;
-}
+export interface SeriesRef { id: string; name: string; position?: number; position_label?: string; }
 
 export interface WorkSummary {
   id: string;
@@ -144,7 +135,15 @@ export interface ReadRun {
   source: string;
 }
 
-export interface ContentWarning { id: string; work_id: string; label: string; domain: string; severity: '' | 'minor' | 'moderate' | 'graphic'; note: string; source: string; source_url: string; created_at: number; updated_at: number; }
+export type ContentWarningStatus = 'has_warnings' | 'verified_none' | 'unreviewed';
+
+export interface ContentWarningAssertion { source_id: string; source_label: string; severity: '' | 'minor' | 'moderate' | 'graphic'; spoiler?: boolean; scope?: string; source_url?: string; source_rev?: string; source_updated_at?: string; ingested_at?: string; note?: string; }
+
+export interface DismissedContentWarning { warning_id: string; label: string; created_at: number; }
+
+export interface ContentWarning { id: string; work_id: string; label: string; domain: string; severity: '' | 'minor' | 'moderate' | 'graphic'; note: string; source: string; source_url: string; warning_id?: string; origin?: 'local' | 'openwarnings'; spoiler?: boolean; sources?: string[]; assertions?: ContentWarningAssertion[]; created_at: number; updated_at: number; }
+
+export interface OfflineContentWarning { label: string; severity?: ContentWarning['severity']; spoiler?: boolean; }
 
 export interface WorkDetail extends WorkSummary {
   metadata_overrides: string[];
@@ -152,6 +151,8 @@ export interface WorkDetail extends WorkSummary {
   index_tags_error?: string;
   enrichment_error?: string;
   content_warnings: ContentWarning[];
+  content_warning_status?: ContentWarningStatus;
+  dismissed_content_warnings?: DismissedContentWarning[];
   editions: Edition[];
   copies: Copy[];
   user_book: UserBook;
@@ -178,10 +179,7 @@ export interface CandidateBook {
   source?: string;
 }
 
-export interface GenreCount {
-  label: string;
-  count: number;
-}
+export interface GenreCount { label: string; count: number; }
 
 export interface MemberSummary {
   user_id: string;
@@ -207,6 +205,8 @@ export interface CheckCandidate {
   work?: WorkDetail;
   household_activity?: MemberSummary[];
   series_context?: SeriesContext;
+  content_warnings?: ContentWarning[];
+  content_warning_status?: ContentWarningStatus;
 }
 
 export interface CheckResult {
@@ -216,6 +216,8 @@ export interface CheckResult {
   headline: string;
   household_activity?: MemberSummary[];
   series_context?: SeriesContext;
+  content_warnings?: ContentWarning[];
+  content_warning_status?: ContentWarningStatus;
   work?: WorkDetail;
   matches?: WorkSummary[];
   candidate?: CandidateBook;
@@ -271,16 +273,10 @@ export interface ReadingGoal {
 }
 
 /** A label with a count, as returned by the stats API. */
-export interface LabelCount {
-  label: string;
-  count: number;
-}
+export interface LabelCount { label: string; count: number; }
 
 /** Label counts for the selected year and for all time. */
-export interface ScopedLabelCounts {
-  year: LabelCount[];
-  all_time: LabelCount[];
-}
+export interface ScopedLabelCounts { year: LabelCount[]; all_time: LabelCount[]; }
 
 export type ImpressionFilterKey = 'mood' | 'pace' | 'worked' | 'dragged' | 'dnf_reason' | 'keep';
 
@@ -429,6 +425,8 @@ export interface OfflineWork {
   // Optional on pre-upgrade cached snapshots; always emitted by current servers.
   owned_formats?: string[];
   audiobookshelf_url?: string;
+  content_warnings?: OfflineContentWarning[];
+  content_warning_status?: ContentWarningStatus;
   user_status: 'none' | 'tbr' | 'reading' | 'read' | 'dnf';
   isbn10s: string[];
   isbn13s: string[];
@@ -450,10 +448,7 @@ export interface OfflineMatch {
   matches: OfflineWork[];
 }
 
-export interface ShellStatus {
-  state: 'pending' | 'ready' | 'disabled' | 'unsupported' | 'failed';
-  detail: string;
-}
+export interface ShellStatus { state: 'pending' | 'ready' | 'disabled' | 'unsupported' | 'failed'; detail: string; }
 
 export interface SearchLink {
   label: string;

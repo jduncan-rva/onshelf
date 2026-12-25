@@ -8,7 +8,14 @@
   import { restoreFocus, trapTabKey } from '../lib/dialog.mjs';
   import { confirmer } from '../lib/feedback.mjs';
   import { formatSeriesContext, isDigitalOnlyOwned, ownedFormatsLabel, safeExternalUrl, verdictActionHint, verdictTone } from '../lib/format.mjs';
-  import { formatWarningSummary, highestSeverity, warningToneStyle } from '../lib/content_warnings.mjs';
+  import {
+    VERIFIED_NONE_COPY,
+    formatWarningSummary,
+    highestSeverity,
+    resolveCheckContentWarnings,
+    shouldShowVerifiedNone,
+    warningToneStyle
+  } from '../lib/content_warnings.mjs';
   import {
     buildCallerReadSummary,
     buildCandidateSummary,
@@ -78,8 +85,10 @@
   let canAddToLibrary = $derived(canAddToLibraryForResult(result, { cachedOnly }));
   let canAddToTBR = $derived(canAddToTBRForResult(result, { cachedOnly }));
   let canOpenRecord = $derived(canOpenRecordForResult(result, { cachedOnly }));
-  let warningSummary = $derived(formatWarningSummary(result?.work?.content_warnings));
-  let warningBannerStyle = $derived(warningSummary ? warningToneStyle(highestSeverity(result?.work?.content_warnings)) : '');
+  let warningInfo = $derived(resolveCheckContentWarnings(result));
+  let warningSummary = $derived(formatWarningSummary(warningInfo.warnings));
+  let warningBannerStyle = $derived(warningSummary ? warningToneStyle(highestSeverity(warningInfo.warnings)) : '');
+  let verifiedNone = $derived(shouldShowVerifiedNone(warningInfo.status, warningInfo.warnings));
   let addingPhysicalCopy = $derived(Boolean(result?.work && isDigitalOnlyOwned(result.work)));
 
   $effect(() => {
@@ -271,6 +280,10 @@
                   <p class="mt-0.5 text-sm leading-snug" style="color: var(--ink);">{warningSummary}</p>
                 </div>
               </div>
+            {:else if verifiedNone}
+              <p role="note" aria-label="Content warnings" class="text-xs" style="color: var(--ink-muted);">
+                {VERIFIED_NONE_COPY}
+              </p>
             {/if}
 
             {#if result.lookup_error}

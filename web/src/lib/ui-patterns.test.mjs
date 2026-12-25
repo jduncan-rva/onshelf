@@ -665,3 +665,53 @@ test('four-state reading UI omits Unlisted, blank status summaries, and wires co
   assert.match(offline, /\{#if singleStatus\}/);
   assert.match(offline, /\.filter\(Boolean\)\.join\(' · '\)/);
 });
+
+test('OpenWarnings overlay, override/dismiss/restore UX, and Absence != Safe rendering hold across views', () => {
+  const cw = readSrc('components/ContentWarnings.svelte');
+  const detail = readSrc('components/ContentWarningDetail.svelte');
+  const drawer = readSrc('components/BookDetailDrawer.svelte');
+  const scanSheet = readSrc('components/ScanResultSheet.svelte');
+  const offline = readSrc('components/OfflineVerdict.svelte');
+
+  // Semantic tokens only, no hex literals in extracted overlay or ContentWarnings.
+  assert.doesNotMatch(cw, /#[0-9a-fA-F]{3,8}\b/);
+  assert.doesNotMatch(detail, /#[0-9a-fA-F]{3,8}\b/);
+
+  // Detail overlay extracted with Tier 2 popover/bottom-sheet, Escape focus restore, and safe links.
+  assert.match(cw, /<ContentWarningDetail\b/);
+  assert.match(detail, /role="dialog"/);
+  assert.match(detail, /aria-modal="true"/);
+  assert.match(detail, /env\(safe-area-inset-bottom/);
+  assert.match(detail, /e\.key === 'Escape'/);
+  assert.match(detail, /onClose\(true\)/);
+  assert.match(detail, /safeExternalUrl\(/);
+  assert.match(detail, /rel="noopener noreferrer"/);
+  assert.match(detail, /isOpenWarnings \? 'Dismiss' : 'Remove'/);
+
+  // Override, confirm-then-dismiss, and quiet restore disclosure wiring.
+  assert.match(cw, /openwarnings_id:/);
+  assert.match(cw, /content-warnings\/dismissals/);
+  assert.match(cw, /confirmer\.ask\(/);
+  assert.match(cw, /method:\s*'DELETE'/);
+  assert.match(cw, /Dismissed \(\{dismissedWarnings\.length\}\)/);
+  assert.match(cw, /shouldShowVerifiedNone\(status,\s*sortedWarnings\)/);
+  assert.match(cw, /\+ Add content warning/);
+  assert.doesNotMatch(cw, /\b(Trigger-free|Safe)\b/);
+
+  // BookDetailDrawer passes status and dismissed warnings.
+  assert.match(drawer, /status=\{detail\.content_warning_status\}/);
+  assert.match(drawer, /dismissedWarnings=\{detail\.dismissed_content_warnings \?\? \[\]\}/);
+
+  // ScanResultSheet uses resolveCheckContentWarnings and shows honest verified_none copy only when reviewed.
+  assert.match(scanSheet, /resolveCheckContentWarnings\(result\)/);
+  assert.match(scanSheet, /shouldShowVerifiedNone\(warningInfo\.status,\s*warningInfo\.warnings\)/);
+  assert.match(scanSheet, /VERIFIED_NONE_COPY/);
+  assert.doesNotMatch(scanSheet, /\bTrigger-free\b/i);
+
+  // OfflineVerdict renders warnings and verified_none copy below cover/ownership without touching cover art.
+  assert.match(offline, /formatWarningSummary\(single\.content_warnings\)/);
+  assert.match(offline, /shouldShowVerifiedNone\(single\.content_warning_status,\s*single\.content_warnings\)/);
+  assert.match(offline, /VERIFIED_NONE_COPY/);
+  assert.doesNotMatch(offline, /\bTrigger-free\b/i);
+  assert.ok(offline.indexOf('Cached verdict') < offline.indexOf('aria-label="Content warnings"'));
+});

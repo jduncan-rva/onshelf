@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CONTENT_WARNING_SEVERITIES,
+  VERIFIED_NONE_COPY,
   buildContentWarningPayload,
+  buildDismissWarningPayload,
   filterWarningSuggestions,
   formatSuggestionMeta,
   formatWarningBadgeText,
@@ -10,10 +12,15 @@ import {
   formatWarningTimestamp,
   highestSeverity,
   isDuplicateWarningLabel,
+  isOpenWarningsWarning,
   popoverPlacement,
+  resolveCheckContentWarnings,
   severityLabel,
   severityRank,
+  shouldShowVerifiedNone,
   sortContentWarnings,
+  warningBadgeAriaLabel,
+  warningProvenanceLabel,
   warningSourceLabel,
   warningToneStyle
 } from './content_warnings.mjs';
@@ -249,4 +256,90 @@ test('warningToneStyle uses semantic Terracotta/Umber tokens without hex literal
     assert.match(style, /var\(--(danger|dnf)/);
     assert.doesNotMatch(style, /#[0-9a-fA-F]{3,8}\b/);
   }
+});
+
+test('OpenWarnings provenance, spoiler cues, override/dismiss payloads, and verified_none helpers', () => {
+  assert.equal(VERIFIED_NONE_COPY, 'No content warnings reported (reviewed).');
+  assert.equal(shouldShowVerifiedNone('verified_none', []), true);
+  assert.equal(shouldShowVerifiedNone('verified_none', undefined), true);
+  assert.equal(shouldShowVerifiedNone('verified_none', [{ label: 'Grief' }]), false);
+  assert.equal(shouldShowVerifiedNone('unreviewed', []), false);
+  assert.equal(shouldShowVerifiedNone('has_warnings', []), false);
+  assert.equal(shouldShowVerifiedNone(undefined, []), false);
+
+  assert.equal(isOpenWarningsWarning({ origin: 'openwarnings' }), true);
+  assert.equal(isOpenWarningsWarning({ origin: 'local' }), false);
+  assert.equal(isOpenWarningsWarning(null), false);
+
+  // Spoiler cues appear on badges, aria labels, and Scan/Offline summaries.
+  assert.equal(
+    formatWarningBadgeText({ label: 'Character death', severity: 'moderate', spoiler: true }),
+    'Character death · Moderate · Spoiler'
+  );
+  assert.equal(
+    warningBadgeAriaLabel({ label: 'Character death', severity: 'moderate', spoiler: true }),
+    'Character death, Moderate severity, spoiler. View details.'
+  );
+  assert.equal(
+    formatWarningSummary([
+      { label: 'Character death', severity: 'moderate', spoiler: true },
+      { label: 'Grief', severity: '', spoiler: true }
+    ]),
+    'Character death (Moderate, spoiler), Grief (spoiler)'
+  );
+
+  // Provenance formatting prefers deduped sources, then assertions, then origin fallback.
+  assert.equal(warningProvenanceLabel({ sources: ['Source A', 'Source A', 'Source B'] }), 'Source A, Source B');
+  assert.equal(
+    warningProvenanceLabel({ assertions: [{ source_id: 's1', source_label: 'Reader Org' }, { source_id: 's2', source_label: '' }] }),
+    'Reader Org, s2'
+  );
+  assert.equal(warningProvenanceLabel({ origin: 'openwarnings' }), 'OpenWarnings');
+  assert.equal(warningProvenanceLabel({ source: 'manual' }), 'Manual');
+
+  // formatWarningTimestamp accepts both Unix ms numbers and ISO 8601 strings.
+  const isoFormatted = formatWarningTimestamp('2026-03-04T15:30:00Z', { locale: 'en-US', timeZone: 'UTC' });
+  assert.match(isoFormatted, /Mar 4, 2026/);
+
+  // Override payload includes openwarnings_id only when non-empty.
+  assert.deepEqual(
+    buildContentWarningPayload({ label: 'Gore', severity: 'minor', openwarnings_id: ' cw_gore ' }),
+    {
+      payload: {
+        label: 'Gore',
+        severity: 'minor',
+        note: '',
+        source_url: '',
+        openwarnings_id: 'cw_gore'
+      }
+    }
+  );
+
+  // Dismiss payload requires warning_id and label.
+  assert.deepEqual(buildDismissWarningPayload({ warning_id: 'cw_gore', label: 'Gore' }), {
+    payload: { warning_id: 'cw_gore', label: 'Gore' }
+  });
+  assert.equal(buildDismissWarningPayload({ warning_id: '', label: 'Gore' }).error, 'Missing warning ID.');
+  assert.equal(buildDismissWarningPayload({ warning_id: 'cw_gore', label: ' ' }).error, 'Missing warning label.');
+
+  // resolveCheckContentWarnings prefers top-level overlay warnings and falls back to work.
+  assert.deepEqual(
+    resolveCheckContentWarnings({
+      content_warnings: [{ label: 'Fire', severity: 'minor' }],
+      content_warning_status: 'has_warnings',
+      work: { content_warnings: [{ label: 'Grief', severity: '' }], content_warning_status: 'unreviewed' }
+    }),
+    { warnings: [{ label: 'Fire', severity: 'minor' }], status: 'has_warnings' }
+  );
+  assert.deepEqual(
+    resolveCheckContentWarnings({
+      content_warnings: [],
+      work: { content_warnings: [{ label: 'Grief', severity: '' }], content_warning_status: 'has_warnings' }
+    }),
+    { warnings: [{ label: 'Grief', severity: '' }], status: 'has_warnings' }
+  );
+  assert.deepEqual(
+    resolveCheckContentWarnings({ content_warning_status: 'verified_none' }),
+    { warnings: [], status: 'verified_none' }
+  );
 });
