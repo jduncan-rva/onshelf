@@ -18,8 +18,8 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/metadata"
 )
 
-// lookupFixture returns an authenticated GET helper for a server whose resolver talks to upstream.
-func lookupFixture(t *testing.T, cfg metadata.Config) func(path string) map[string]any {
+// lookupRequest returns an authenticated GET helper returning the HTTP status and decoded JSON body.
+func lookupRequest(t *testing.T, resolver *metadata.Resolver) func(path string) (int, map[string]any) {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -37,20 +37,31 @@ func lookupFixture(t *testing.T, cfg metadata.Config) func(path string) map[stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.HTTPClient = &http.Client{}
-	srv := NewServer(Config{Auth: authStore, Library: library.NewStore(conn, filepath.Join(dir, "covers")), Resolver: metadata.NewResolver(cfg)})
-	return func(path string) map[string]any {
+	srv := NewServer(Config{Auth: authStore, Library: library.NewStore(conn, filepath.Join(dir, "covers")), Resolver: resolver})
+	return func(path string) (int, map[string]any) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("Authorization", "Bearer "+key)
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s: status %d body %s", path, rec.Code, rec.Body.String())
-		}
 		var out map[string]any
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-			t.Fatal(err)
+			t.Fatalf("%s: status %d invalid JSON %q: %v", path, rec.Code, rec.Body.String(), err)
+		}
+		return rec.Code, out
+	}
+}
+
+// lookupFixture returns an authenticated GET helper for a server whose resolver talks to upstream.
+func lookupFixture(t *testing.T, cfg metadata.Config) func(path string) map[string]any {
+	t.Helper()
+	cfg.HTTPClient = &http.Client{}
+	do := lookupRequest(t, metadata.NewResolver(cfg))
+	return func(path string) map[string]any {
+		t.Helper()
+		code, out := do(path)
+		if code != http.StatusOK {
+			t.Fatalf("%s: status %d body %v", path, code, out)
 		}
 		return out
 	}
@@ -196,5 +207,124 @@ func TestLookupAndCheckTextCandidatesRESTAndMCP(t *testing.T) {
 	disabled.ok(disabled.memberKey, "check_book", map[string]any{"q": q}, &off)
 	if off.Candidates != nil || off.LookupError != "" || off.Verdict != "not_in_library" {
 		t.Fatalf("disabled metadata: %+v", off)
+	}
+}
+
+func TestLookupValidationAndDisabledResolver(t *testing.T) {
+	t.Parallel()
+	var upstreamHits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		http.Error(w, "unexpected upstream call", http.StatusInternalServerError)
+	}))
+	t.Cleanup(upstream.Close)
+
+	enabled := lookupRequest(t, metadata.NewResolver(metadata.Config{
+		OpenLibraryBase: upstream.URL,
+		GoogleBooksBase: upstream.URL,
+		HTTPClient:      &http.Client{},
+	}))
+	for _, path := range []string{"/api/v1/lookup", "/api/v1/lookup?q=", "/api/v1/lookup?q=%20%09%0a"} {
+		code, out := enabled(path)
+		if code != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d, want 400 (body=%v)", path, code, out)
+		}
+		if msg, _ := out["error"].(string); msg == "" {
+			t.Fatalf("%s: expected non-empty error field, got %v", path, out)
+		}
+	}
+
+	cases := []struct {
+		name     string
+		resolver *metadata.Resolver
+	}{
+		{name: "nil resolver", resolver: nil},
+		{name: "disabled resolver", resolver: metadata.NewResolver(metadata.Config{
+			OpenLibraryBase: upstream.URL,
+			GoogleBooksBase: upstream.URL,
+			Disabled:        true,
+			HTTPClient:      &http.Client{},
+		})},
+	}
+	for _, tc := range cases {
+		do := lookupRequest(t, tc.resolver)
+		code, out := do("/api/v1/lookup?q=dune")
+		if code != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200 (body=%v)", tc.name, code, out)
+		}
+		if enabledVal, ok := out["enrichment_enabled"].(bool); !ok || enabledVal {
+			t.Fatalf("%s: enrichment_enabled = %#v, want false", tc.name, out["enrichment_enabled"])
+		}
+		cands, ok := out["candidates"].([]any)
+		if !ok || len(cands) != 0 {
+			t.Fatalf("%s: candidates = %#v, want empty array", tc.name, out["candidates"])
+		}
+	}
+	if hits := upstreamHits.Load(); hits != 0 {
+		t.Fatalf("upstream received %d requests, want 0", hits)
+	}
+}
+
+func TestLookupTextSearchSuccessAndOutage(t *testing.T) {
+	t.Parallel()
+	const gbKey, hcToken = "gb-secret-key", "hc-secret-token"
+	var searchStatus atomic.Int32
+	searchStatus.Store(http.StatusOK)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/search.json" || r.URL.Query().Get("q") != "dune" {
+			http.NotFound(w, r)
+			return
+		}
+		status := int(searchStatus.Load())
+		w.WriteHeader(status)
+		if status != http.StatusOK {
+			_, _ = w.Write([]byte(`{"error":"upstream failed ` + gbKey + ` ` + hcToken + `"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"docs":[
+			{"key":"/works/OL1W","title":"Dune","author_name":["Frank Herbert"],"first_publish_year":1965,"isbn":["9780441172719"],"cover_i":101},
+			{"key":"/works/OL2W","title":"Dune Messiah","author_name":["Frank Herbert"],"first_publish_year":1969}
+		]}`))
+	}))
+	t.Cleanup(upstream.Close)
+
+	get := lookupFixture(t, metadata.Config{
+		OpenLibraryBase: upstream.URL,
+		GoogleBooksBase: upstream.URL,
+		GoogleBooksKey:  gbKey,
+		HardcoverURL:    upstream.URL + "/graphql",
+		HardcoverToken:  hcToken,
+	})
+
+	out := get("/api/v1/lookup?q=dune")
+	if out["error"] != nil {
+		t.Fatalf("success lookup error = %v", out["error"])
+	}
+	cands, ok := out["candidates"].([]any)
+	if !ok || len(cands) != 2 {
+		t.Fatalf("success lookup candidates = %#v, want 2 items", out["candidates"])
+	}
+	first := cands[0].(map[string]any)
+	if first["title"] != "Dune" || first["isbn13"] != "9780441172719" || first["openlibrary_work_key"] != "/works/OL1W" || first["source"] != "openlibrary" {
+		t.Fatalf("unexpected first candidate: %v", first)
+	}
+	second := cands[1].(map[string]any)
+	if second["title"] != "Dune Messiah" || second["openlibrary_work_key"] != "/works/OL2W" {
+		t.Fatalf("unexpected second candidate: %v", second)
+	}
+
+	searchStatus.Store(http.StatusServiceUnavailable)
+	out = get("/api/v1/lookup?q=dune")
+	cands, ok = out["candidates"].([]any)
+	if !ok || len(cands) != 0 {
+		t.Fatalf("outage lookup candidates = %#v, want empty array", out["candidates"])
+	}
+	if msg, _ := out["error"].(string); !strings.Contains(msg, "upstream 503") {
+		t.Fatalf("outage lookup error = %v, want upstream 503", out)
+	}
+	raw, _ := json.Marshal(out)
+	if strings.Contains(string(raw), gbKey) || strings.Contains(string(raw), hcToken) {
+		t.Fatalf("outage response leaks credentials: %s", raw)
 	}
 }
