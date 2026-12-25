@@ -3,16 +3,16 @@
 (function () {
   "use strict";
 
-  var reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var site = window.OnShelfSite;
+  var reducedMotion = Boolean(site && site.reducedMotion);
+  var withTransition = site && site.withTransition ? site.withTransition : function (fn) { fn(); };
 
-  function withTransition(fn) {
-    if (document.startViewTransition && !reducedMotion) {
-      var vt = document.startViewTransition(fn);
-      vt.ready.catch(function () {});
-      vt.finished.catch(function () {});
-    } else {
-      fn();
-    }
+  function selectRovingTab(tabs, activeIdx) {
+    tabs.forEach(function (tab, i) {
+      var active = i === activeIdx;
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+    });
   }
 
   function isFocusWithin(el) {
@@ -93,27 +93,34 @@
       }, ms));
     }
 
-    function settleCurrent() {
-      clearTimers();
+    function setSettled() {
       stage.dataset.phase = "done";
       statusEl.textContent = "Checked ISBN";
       isbnEl.textContent = scenarios[index].isbn;
     }
 
+    function syncPauseButton() {
+      pauseBtn.setAttribute("aria-pressed", String(paused));
+      pauseBtn.textContent = paused ? "Play" : "Pause";
+    }
+
+    function advanceScenario() {
+      index = (index + 1) % scenarios.length;
+      playCycle();
+    }
+
+    function settleCurrent() {
+      clearTimers();
+      setSettled();
+    }
+
     function scheduleNext(delay) {
       clearTimers();
-      later(delay, function () {
-        index = (index + 1) % scenarios.length;
-        playCycle();
-      });
+      later(delay, advanceScenario);
     }
 
     function renderScenario(s) {
-      tabs.forEach(function (tab, i) {
-        var active = i === index;
-        tab.setAttribute("aria-selected", String(active));
-        tab.tabIndex = active ? 0 : -1;
-      });
+      selectRovingTab(tabs, index);
       matchEl.textContent = s.match;
       headlineEl.textContent = s.headline;
       coverEl.className = "cloth-cover " + s.coverClass;
@@ -161,13 +168,10 @@
 
     function showImmediate(idx) {
       index = idx;
-      var s = scenarios[index];
       clearTimers();
-      stage.dataset.phase = "done";
-      statusEl.textContent = "Checked ISBN";
-      isbnEl.textContent = s.isbn;
+      setSettled();
       withTransition(function () {
-        renderScenario(s);
+        renderScenario(scenarios[index]);
       });
     }
 
@@ -190,24 +194,17 @@
       }
 
       var scanDone = 180 + s.isbn.length * step + 280;
-      later(scanDone, function () {
-        statusEl.textContent = "Checked ISBN";
-        stage.dataset.phase = "done";
-      });
+      later(scanDone, setSettled);
 
       later(scanDone + 3600, function () {
         stage.dataset.phase = "out";
-        later(280, function () {
-          index = (index + 1) % scenarios.length;
-          playCycle();
-        });
+        later(280, advanceScenario);
       });
     }
 
     function setPaused(next) {
       paused = next;
-      pauseBtn.setAttribute("aria-pressed", String(paused));
-      pauseBtn.textContent = paused ? "Play" : "Pause";
+      syncPauseButton();
       if (paused) {
         showImmediate(index);
       } else {
@@ -216,10 +213,8 @@
     }
 
     function selectTab(i) {
-      paused = true;
-      pauseBtn.setAttribute("aria-pressed", "true");
-      pauseBtn.textContent = "Play";
-      showImmediate(i);
+      index = i;
+      setPaused(true);
     }
 
     tabs.forEach(function (tab, i) {
@@ -241,11 +236,8 @@
 
     // Sync initial state cleanly (visible settled verdict on first paint)
     renderScenario(scenarios[0]);
-    isbnEl.textContent = scenarios[0].isbn;
-    statusEl.textContent = "Checked ISBN";
-    stage.dataset.phase = "done";
-    pauseBtn.setAttribute("aria-pressed", String(paused));
-    pauseBtn.textContent = paused ? "Play" : "Pause";
+    setSettled();
+    syncPauseButton();
 
     if ("IntersectionObserver" in window) {
       var io = new IntersectionObserver(function (entries) {
@@ -272,7 +264,7 @@
     var panels = Array.prototype.slice.call(tour.querySelectorAll("[data-tour-panel]"));
     var shots = Array.prototype.slice.call(tour.querySelectorAll("img[data-src-light][data-src-dark]"));
 
-    var currentTheme = window.OnShelfSite ? window.OnShelfSite.getEffectiveTheme() : "light";
+    var currentTheme = site ? site.getEffectiveTheme() : "light";
 
     function applyTourTheme(theme) {
       currentTheme = theme;
@@ -285,12 +277,9 @@
       });
     }
 
-    function selectView(view) {
-      viewBtns.forEach(function (btn) {
-        var active = btn.dataset.tourView === view;
-        btn.setAttribute("aria-selected", String(active));
-        btn.tabIndex = active ? 0 : -1;
-      });
+    function selectView(i) {
+      var view = viewBtns[i].dataset.tourView;
+      selectRovingTab(viewBtns, i);
       panels.forEach(function (p) {
         p.hidden = p.dataset.tourPanel !== view;
       });
@@ -298,7 +287,7 @@
 
     function activateView(i) {
       withTransition(function () {
-        selectView(viewBtns[i].dataset.tourView);
+        selectView(i);
       });
     }
 
@@ -555,11 +544,7 @@
 
     function selectHostTab(i) {
       var target = btns[i].dataset.hostTab;
-      btns.forEach(function (b, idx) {
-        var active = idx === i;
-        b.setAttribute("aria-selected", String(active));
-        b.tabIndex = active ? 0 : -1;
-      });
+      selectRovingTab(btns, i);
       panels.forEach(function (p) {
         p.hidden = p.dataset.hostPanel !== target;
       });
