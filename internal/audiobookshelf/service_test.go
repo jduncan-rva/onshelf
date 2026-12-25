@@ -1677,3 +1677,153 @@ func assertRevokedSyncStatus(t *testing.T, svc *Service, userID, priorSyncAt, se
 		t.Fatalf("last_error leaked token: %q", st.LastError)
 	}
 }
+
+func TestServiceProgressSeriesIngestionOverridesAndIdempotency(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fx := newServiceFixture(t)
+	mock := startIncrementalMockServer(t)
+
+	// Pre-create works for backfill (no series, no override), manual edit, and manual clear.
+	backfill, err := fx.lib.CreateWork(ctx, fx.alice.ID, library.CreateWorkInput{Title: "Backfill Prog", Authors: []string{"Auth B"}, ASIN: "B301"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited, err := fx.lib.CreateWork(ctx, fx.alice.ID, library.CreateWorkInput{Title: "Edited Prog", Authors: []string{"Auth E"}, ASIN: "B302"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manualName := "Manual Prog Series"
+	if _, err := fx.lib.UpdateWork(ctx, fx.alice.ID, edited.ID, library.UpdateWorkInput{SeriesName: &manualName, SeriesPosition: testFloatPtr(7)}); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := fx.lib.CreateWork(ctx, fx.alice.ID, library.CreateWorkInput{Title: "Cleared Prog", Authors: []string{"Auth C"}, ASIN: "B303"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.lib.UpdateWork(ctx, fx.alice.ID, cleared.ID, library.UpdateWorkInput{ClearSeries: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	setItem := func(id string, meta map[string]any) {
+		mock.mu.Lock()
+		mock.items[id] = map[string]any{
+			"id":        id,
+			"mediaType": "book",
+			"media": map[string]any{
+				"metadata":   meta,
+				"duration":   3600,
+				"audioFiles": []map[string]any{{"ino": "1"}},
+			},
+		}
+		mock.mu.Unlock()
+	}
+
+	setItem("li_struct", map[string]any{
+		"title":      "Structured Prog",
+		"authorName": "Auth S",
+		"series": []map[string]any{
+			{"name": "Main", "sequence": 1.5},
+			{"name": "Side", "sequence": "Prologue"},
+			{"name": "Unnumbered", "sequence": nil},
+		},
+	})
+	setItem("li_single", map[string]any{
+		"title":      "Single Obj Prog",
+		"authorName": "Auth O",
+		"series":     map[string]any{"name": "Solo", "sequence": "2"},
+	})
+	setItem("li_backfill", map[string]any{
+		"title":      "Backfill Prog",
+		"authorName": "Auth B",
+		"asin":       "B301",
+		"seriesName": "Fallbacks #3, Extra #1-2",
+	})
+	setItem("li_edited", map[string]any{
+		"title":      "Edited Prog",
+		"authorName": "Auth E",
+		"asin":       "B302",
+		"series":     []map[string]any{{"name": "Ignored", "sequence": "1"}},
+	})
+	setItem("li_cleared", map[string]any{
+		"title":      "Cleared Prog",
+		"authorName": "Auth C",
+		"asin":       "B303",
+		"series":     []map[string]any{{"name": "Ignored", "sequence": "1"}},
+	})
+	setItem("li_no_series", map[string]any{
+		"title":      "No Series Yet",
+		"authorName": "Auth N",
+	})
+
+	mock.setSnapshot([]map[string]any{
+		{"id": "mp_1", "libraryItemId": "li_struct", "duration": 3600, "progress": 0.5, "currentTime": 1800, "isFinished": false, "lastUpdate": 1735689600000},
+		{"id": "mp_2", "libraryItemId": "li_single", "duration": 3600, "progress": 1, "currentTime": 3600, "isFinished": true, "lastUpdate": 1735689600000},
+		{"id": "mp_3", "libraryItemId": "li_backfill", "duration": 3600, "progress": 0.25, "currentTime": 900, "isFinished": false, "lastUpdate": 1735689600000},
+		{"id": "mp_4", "libraryItemId": "li_edited", "duration": 3600, "progress": 0.25, "currentTime": 900, "isFinished": false, "lastUpdate": 1735689600000},
+		{"id": "mp_5", "libraryItemId": "li_cleared", "duration": 3600, "progress": 0.25, "currentTime": 900, "isFinished": false, "lastUpdate": 1735689600000},
+		{"id": "mp_6", "libraryItemId": "li_no_series", "duration": 3600, "progress": 0.25, "currentTime": 900, "isFinished": false, "lastUpdate": 1735689600000},
+	}, 0)
+
+	var notifies atomic.Int32
+	svc, err := NewService(Config{
+		DB: fx.conn, Library: fx.lib, DataDir: fx.dir, AllowedURLsEnv: mock.srv.URL, Now: fx.now,
+		OnWorksSynced: func() { notifies.Add(1) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(svc.Stop)
+	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, mock.srv.URL, "tok_prog_series"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := svc.SyncUser(ctx, fx.alice.ID); err != nil {
+		t.Fatalf("initial sync: %v", err)
+	}
+	if n, _ := mock.resetFetches(); n != 6 || notifies.Load() != 1 {
+		t.Fatalf("initial sync fetches=%d notifies=%d, want 6 and 1", n, notifies.Load())
+	}
+
+	findID := func(title string) string {
+		found, _, err := fx.lib.ListWorks(ctx, fx.alice.ID, library.ListFilter{Query: title})
+		if err != nil || len(found) != 1 {
+			t.Fatalf("find %q: %+v (%v)", title, found, err)
+		}
+		return found[0].ID
+	}
+	assertWorkSeries(t, fx.lib, fx.alice.ID, findID("Structured Prog"), []wantSeriesRef{
+		{name: "Main", pos: testFloatPtr(1.5), label: "1.5"},
+		{name: "Side", label: "Prologue"},
+		{name: "Unnumbered"},
+	})
+	assertWorkSeries(t, fx.lib, fx.alice.ID, findID("Single Obj Prog"), []wantSeriesRef{
+		{name: "Solo", pos: testFloatPtr(2), label: "2"},
+	})
+	assertWorkSeries(t, fx.lib, fx.alice.ID, backfill.ID, []wantSeriesRef{
+		{name: "Extra", label: "1-2"},
+		{name: "Fallbacks", pos: testFloatPtr(3), label: "3"},
+	})
+	assertWorkSeries(t, fx.lib, fx.alice.ID, edited.ID, []wantSeriesRef{
+		{name: "Manual Prog Series", pos: testFloatPtr(7), label: "7"},
+	})
+	assertWorkSeries(t, fx.lib, fx.alice.ID, cleared.ID, nil)
+	noSeriesID := findID("No Series Yet")
+	assertWorkSeries(t, fx.lib, fx.alice.ID, noSeriesID, nil)
+
+	// Adding series upstream to an already-imported run does NOT trigger redundant FetchItem
+	// calls or spurious OnWorksSynced wakes when progress is unchanged.
+	setItem("li_no_series", map[string]any{
+		"title":      "No Series Yet",
+		"authorName": "Auth N",
+		"series":     []map[string]any{{"name": "Later", "sequence": "1"}},
+	})
+	fx.advance(5 * time.Minute)
+	if _, err := svc.SyncUser(ctx, fx.alice.ID); err != nil {
+		t.Fatalf("repeat sync: %v", err)
+	}
+	if n, _ := mock.resetFetches(); n != 0 || notifies.Load() != 1 {
+		t.Fatalf("repeat sync fetches=%d notifies=%d, want 0 and 1", n, notifies.Load())
+	}
+	assertWorkSeries(t, fx.lib, fx.alice.ID, noSeriesID, nil)
+}

@@ -5,10 +5,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jduncan-rva/onshelf/internal/library"
 )
 
 func TestCanonicalizeAndAllowlist(t *testing.T) {
@@ -445,5 +448,165 @@ func TestClientFetchItemRejectsIndeterminateResponses(t *testing.T) {
 	pod, err := client.FetchItem(ctx, upstream.URL, token, "li_pod")
 	if err != nil || pod == nil || pod.MediaType != "podcast" {
 		t.Fatalf("FetchItem(podcast) = %+v, %v", pod, err)
+	}
+}
+
+func testFloatPtr(v float64) *float64 { return &v }
+
+func TestClientItemSeriesParsingAndValidation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const token = "abs_series_token_secret"
+	const leak = "UPSTREAM_SERIES_LEAK_TOKEN"
+
+	var body atomic.Value
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(body.Load().(string)))
+	}))
+	t.Cleanup(upstream.Close)
+
+	client, err := NewClient([]string{upstream.URL}, nil)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	validCases := []struct {
+		name string
+		meta string
+		want []library.AudiobookSeriesInput
+	}{
+		{
+			name: "structured_array_mixed_sequences",
+			meta: `{"title":"Book","series":[
+				{"name":" Alpha ","sequence":"2.50"},
+				{"name":"Beta","sequence":1},
+				{"name":"Zero","sequence":0},
+				{"name":"Trimmed","sequence":" 3.0 "},
+				{"name":"Missing","sequence":null},
+				{"name":"Omitted"},
+				{"name":"Blank","sequence":"   "},
+				{"name":"Label","sequence":"Book 1"},
+				{"name":"Prologue","sequence":"Prologue"},
+				{"name":"Range","sequence":"1-3"},
+				{"name":"Negative","sequence":-1},
+				{"name":"NegativeStr","sequence":"-0"},
+				{"name":"Sci","sequence":1e2},
+				{"name":"Plus","sequence":"+1"},
+				{"name":"TrailDot","sequence":"1."},
+				{"name":"LeadDot","sequence":".5"},
+				{"name":"Overflow","sequence":"` + strings.Repeat("9", 400) + `"}
+			],"seriesName":"Ignored #9"}`,
+			want: []library.AudiobookSeriesInput{
+				{Name: "Alpha", Position: testFloatPtr(2.5), PositionLabel: "2.5"},
+				{Name: "Beta", Position: testFloatPtr(1), PositionLabel: "1"},
+				{Name: "Zero", Position: testFloatPtr(0), PositionLabel: "0"},
+				{Name: "Trimmed", Position: testFloatPtr(3), PositionLabel: "3"},
+				{Name: "Missing"},
+				{Name: "Omitted"},
+				{Name: "Blank"},
+				{Name: "Label", PositionLabel: "Book 1"},
+				{Name: "Prologue", PositionLabel: "Prologue"},
+				{Name: "Range", PositionLabel: "1-3"},
+				{Name: "Negative", PositionLabel: "-1"},
+				{Name: "NegativeStr", PositionLabel: "-0"},
+				{Name: "Sci", PositionLabel: "1e2"},
+				{Name: "Plus", PositionLabel: "+1"},
+				{Name: "TrailDot", PositionLabel: "1."},
+				{Name: "LeadDot", PositionLabel: ".5"},
+				{Name: "Overflow", PositionLabel: strings.Repeat("9", 400)},
+			},
+		},
+		{
+			name: "structured_single_object_numeric",
+			meta: `{"title":"Book","series":{"name":"Saga","sequence":2.5}}`,
+			want: []library.AudiobookSeriesInput{{Name: "Saga", Position: testFloatPtr(2.5), PositionLabel: "2.5"}},
+		},
+		{
+			name: "structured_single_object_string",
+			meta: `{"title":"Book","series":{"name":"Saga","sequence":"Book 2"}}`,
+			want: []library.AudiobookSeriesInput{{Name: "Saga", PositionLabel: "Book 2"}},
+		},
+		{
+			name: "structured_single_object_null_sequence",
+			meta: `{"title":"Book","series":{"name":"Saga","sequence":null}}`,
+			want: []library.AudiobookSeriesInput{{Name: "Saga"}},
+		},
+		{
+			name: "fallback_when_series_empty_or_unnamed",
+			meta: `{"title":"Book","series":[{"name":"  "},{"name":"---"},{"name":null,"sequence":"1"}],"seriesName":"The Stormlight Archive #3, The Cosmere #6.5, Standalone, , Cycle #1-3, C# Programming, Series #1 #2, Trailing #"}`,
+			want: []library.AudiobookSeriesInput{
+				{Name: "The Stormlight Archive", Position: testFloatPtr(3), PositionLabel: "3"},
+				{Name: "The Cosmere", Position: testFloatPtr(6.5), PositionLabel: "6.5"},
+				{Name: "Standalone"},
+				{Name: "Cycle", PositionLabel: "1-3"},
+				{Name: "C# Programming"},
+				{Name: "Series #1", Position: testFloatPtr(2), PositionLabel: "2"},
+				{Name: "Trailing"},
+			},
+		},
+		{
+			name: "fallback_when_series_null",
+			meta: `{"title":"Book","series":null,"seriesName":"Dune #1.0"}`,
+			want: []library.AudiobookSeriesInput{{Name: "Dune", Position: testFloatPtr(1), PositionLabel: "1"}},
+		},
+		{
+			name: "no_series_data",
+			meta: `{"title":"Book","series":[],"seriesName":"   "}`,
+			want: nil,
+		},
+	}
+
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			body.Store(`{"id":"li_s","mediaType":"book","media":{"metadata":` + tc.meta + `,"numAudioFiles":1}}`)
+			item, err := client.FetchItem(ctx, upstream.URL, token, "li_s")
+			if err != nil {
+				t.Fatalf("FetchItem(%s) unexpected err: %v", tc.name, err)
+			}
+			got := item.Series()
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("Series() = %#v\nwant: %#v", got, tc.want)
+			}
+		})
+	}
+
+	invalidCases := []struct {
+		name string
+		meta string
+	}{
+		{name: "series_string", meta: `{"title":"Book","series":"Dune ` + leak + `"}`},
+		{name: "series_number", meta: `{"title":"Book","series":123}`},
+		{name: "series_bool", meta: `{"title":"Book","series":true}`},
+		{name: "series_array_null_entry", meta: `{"title":"Book","series":[null]}`},
+		{name: "series_array_string_entry", meta: `{"title":"Book","series":["Dune ` + leak + `"]}`},
+		{name: "series_array_number_entry", meta: `{"title":"Book","series":[42]}`},
+		{name: "series_array_bool_entry", meta: `{"title":"Book","series":[false]}`},
+		{name: "series_name_number", meta: `{"title":"Book","series":[{"name":123,"sequence":"1"}]}`},
+		{name: "series_name_bool", meta: `{"title":"Book","series":{"name":true}}`},
+		{name: "series_name_array", meta: `{"title":"Book","series":{"name":["Dune"]}}`},
+		{name: "series_sequence_bool_true", meta: `{"title":"Book","series":[{"name":"Dune","sequence":true}]}`},
+		{name: "series_sequence_bool_false", meta: `{"title":"Book","series":{"name":"Dune","sequence":false}}`},
+		{name: "series_sequence_array", meta: `{"title":"Book","series":[{"name":"Dune","sequence":[1]}]}`},
+		{name: "series_sequence_object", meta: `{"title":"Book","series":[{"name":"Dune","sequence":{"n":1}}]}`},
+		{name: "series_name_field_number", meta: `{"title":"Book","seriesName":123}`},
+		{name: "series_name_field_array", meta: `{"title":"Book","seriesName":["Dune ` + leak + `"]}`},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			body.Store(`{"id":"li_bad","mediaType":"book","media":{"metadata":` + tc.meta + `,"numAudioFiles":1}}`)
+			item, err := client.FetchItem(ctx, upstream.URL, token, "li_bad")
+			if item != nil {
+				t.Fatalf("expected nil item for %s, got %+v", tc.name, item)
+			}
+			var upErr *UpstreamError
+			if !errors.As(err, &upErr) {
+				t.Fatalf("expected *UpstreamError for %s, got %T %v", tc.name, err, err)
+			}
+			if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), leak) {
+				t.Fatalf("error leaked secret for %s: %v", tc.name, err)
+			}
+		})
 	}
 }

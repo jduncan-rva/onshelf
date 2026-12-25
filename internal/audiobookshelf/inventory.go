@@ -151,6 +151,7 @@ func inventoryPageItems(base, libraryID string, results []inventoryItem, seen ma
 			ISBN:    item.Media.Metadata.ISBN,
 			ASIN:    item.Media.Metadata.ASIN,
 			ItemURL: base + "/item/" + item.ID,
+			Series:  item.Series(),
 		})
 	}
 	return items, nil

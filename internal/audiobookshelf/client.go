@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jduncan-rva/onshelf/internal/library"
 )
 
 const (
@@ -434,8 +436,83 @@ type ItemMetadata struct {
 	Title      string        `json:"title"`
 	AuthorName string        `json:"authorName"`
 	Authors    []authorEntry `json:"authors"`
+	Series     seriesList    `json:"series"`
+	SeriesName string        `json:"seriesName"`
 	ISBN       string        `json:"isbn"`
 	ASIN       string        `json:"asin"`
+}
+
+type seriesList []seriesEntry
+
+func (l *seriesList) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*l = nil
+		return nil
+	}
+	switch trimmed[0] {
+	case '[':
+		var items []seriesEntry
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return err
+		}
+		*l = items
+		return nil
+	case '{':
+		var single seriesEntry
+		if err := json.Unmarshal(trimmed, &single); err != nil {
+			return err
+		}
+		*l = []seriesEntry{single}
+		return nil
+	default:
+		return errors.New("invalid series field")
+	}
+}
+
+type seriesEntry struct {
+	Name     string
+	Sequence string
+}
+
+func (e *seriesEntry) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return errors.New("invalid series entry")
+	}
+	var obj struct {
+		Name     string         `json:"name"`
+		Sequence seriesSequence `json:"sequence"`
+	}
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return err
+	}
+	e.Name = obj.Name
+	e.Sequence = string(obj.Sequence)
+	return nil
+}
+
+type seriesSequence string
+
+func (s *seriesSequence) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*s = ""
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var str string
+		if err := json.Unmarshal(trimmed, &str); err != nil {
+			return err
+		}
+		*s = seriesSequence(str)
+		return nil
+	}
+	if trimmed[0] == '-' || (trimmed[0] >= '0' && trimmed[0] <= '9') {
+		*s = seriesSequence(trimmed)
+		return nil
+	}
+	return errors.New("invalid series sequence")
 }
 
 type authorEntry struct {
@@ -472,6 +549,97 @@ func (it *ItemResponse) PrimaryAuthor() string {
 		return strings.TrimSpace(first)
 	}
 	return ""
+}
+
+// Series extracts series memberships from structured media.metadata.series or falls back
+// to comma-separated minified media.metadata.seriesName entries when structured series
+// yields no named entries.
+func (it *ItemResponse) Series() []library.AudiobookSeriesInput {
+	var out []library.AudiobookSeriesInput
+	for _, entry := range it.Media.Metadata.Series {
+		name := strings.TrimSpace(entry.Name)
+		if library.NormalizeText(name) == "" {
+			continue
+		}
+		pos, label := parseSeriesSequence(entry.Sequence)
+		out = append(out, library.AudiobookSeriesInput{
+			Name:          name,
+			Position:      pos,
+			PositionLabel: label,
+		})
+	}
+	if len(out) > 0 {
+		return out
+	}
+	return parseSeriesNameFallback(it.Media.Metadata.SeriesName)
+}
+
+func parseSeriesNameFallback(raw string) []library.AudiobookSeriesInput {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []library.AudiobookSeriesInput
+	for _, part := range strings.Split(raw, ",") {
+		if entry, ok := parseSeriesNamePart(part); ok {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+func parseSeriesNamePart(raw string) (library.AudiobookSeriesInput, bool) {
+	part := strings.TrimSpace(raw)
+	if part == "" {
+		return library.AudiobookSeriesInput{}, false
+	}
+	name, seq := part, ""
+	if idx := strings.LastIndex(part, " #"); idx > 0 {
+		name = strings.TrimSpace(part[:idx])
+		seq = strings.TrimSpace(part[idx+2:])
+	}
+	if library.NormalizeText(name) == "" {
+		return library.AudiobookSeriesInput{}, false
+	}
+	pos, label := parseSeriesSequence(seq)
+	return library.AudiobookSeriesInput{
+		Name:          name,
+		Position:      pos,
+		PositionLabel: label,
+	}, true
+}
+
+func parseSeriesSequence(raw string) (*float64, string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, ""
+	}
+	if !isCleanDecimal(trimmed) {
+		return nil, trimmed
+	}
+	fv, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || math.IsNaN(fv) || math.IsInf(fv, 0) || fv < 0 {
+		return nil, trimmed
+	}
+	return &fv, strconv.FormatFloat(fv, 'f', -1, 64)
+}
+
+func isCleanDecimal(s string) bool {
+	if s == "" {
+		return false
+	}
+	dot := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			continue
+		}
+		if c == '.' && !dot && i > 0 && i < len(s)-1 {
+			dot = true
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // IsEbookOnly reports whether the library item has no audio content (ebook-only).
