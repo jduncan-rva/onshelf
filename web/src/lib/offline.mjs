@@ -1,8 +1,19 @@
 /**
  * Offline bookstore check: shell worker registration, the single-user
- * snapshot lifecycle, and local ISBN/title matching. Pure helpers with
+ * snapshot lifecycle, and local ISBN/ASIN/link/title matching. Pure helpers with
  * injected storage/fetchers so node tests exercise the real behavior.
  */
+import {
+  SHORT_LINK_NOTICE,
+  isbn10Check,
+  isbn13Check,
+  isbnForms,
+  normalizeKindleASIN,
+  parseLookupInput,
+  stripISBNSeparators
+} from './kindle.mjs';
+
+export { isbn10Check, isbn13Check, isbnForms, stripISBNSeparators };
 
 export const LEGACY_SNAPSHOT_KEY = 'onshelf_offline_snapshot';
 export const SNAPSHOT_KEY = 'onshelf_offline_snapshot_v2';
@@ -117,6 +128,15 @@ function validOptionalWarnings(w) {
   return true;
 }
 
+function validOptionalASINs(w) {
+  if (w.asins !== undefined) {
+    if (!Array.isArray(w.asins) || !w.asins.every((a) => typeof a === 'string')) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function validWork(w) {
   return (
     w &&
@@ -131,6 +151,7 @@ function validWork(w) {
     typeof w.verdict === 'string' &&
     typeof w.headline === 'string' &&
     validOptionalOwnership(w) &&
+    validOptionalASINs(w) &&
     validOptionalWarnings(w)
   );
 }
@@ -302,45 +323,6 @@ export function adoptUser(store, userId) {
 
 /* ---------- Local matching ---------- */
 
-export function isbn10Check(nine) {
-  let sum = 0;
-  for (let i = 0; i < 9; i++) sum += (10 - i) * Number(nine[i]);
-  const c = (11 - (sum % 11)) % 11;
-  return c === 10 ? 'X' : String(c);
-}
-
-export function isbn13Check(twelve) {
-  let sum = 0;
-  for (let i = 0; i < 12; i++) sum += Number(twelve[i]) * (i % 2 === 0 ? 1 : 3);
-  return String((10 - (sum % 10)) % 10);
-}
-
-/** Strips ASCII/Unicode whitespace and hyphens/dashes and uppercases check digit x. */
-export function stripISBNSeparators(input) {
-  return String(input ?? '').replace(/[\s\-\u2010-\u2015\u2212]/g, '').toUpperCase();
-}
-
-/**
- * Normalizes ISBN input (hyphens, spaces, lowercase x). Returns every
- * equivalent form for a valid ISBN-10/13, the raw cleaned digits for a
- * checksum-invalid 10/13-character code, or null when it is not ISBN-shaped.
- */
-export function isbnForms(input) {
-  const clean = stripISBNSeparators(input);
-  if (/^\d{9}[\dX]$/.test(clean)) {
-    if (isbn10Check(clean) !== clean[9]) return [clean];
-    const twelve = `978${clean.slice(0, 9)}`;
-    return [clean, twelve + isbn13Check(twelve)];
-  }
-  if (/^\d{13}$/.test(clean)) {
-    if (isbn13Check(clean) !== clean[12]) return [clean];
-    if (!clean.startsWith('978')) return [clean];
-    const nine = clean.slice(3, 12);
-    return [clean, nine + isbn10Check(nine)];
-  }
-  return null;
-}
-
 function fold(text) {
   return String(text ?? '')
     .normalize('NFKD')
@@ -352,59 +334,104 @@ function fold(text) {
 
 const indexes = new WeakMap();
 
+function addToIndex(map, key, work) {
+  const list = map.get(key) ?? [];
+  if (!list.includes(work)) list.push(work);
+  map.set(key, list);
+}
+
 function indexFor(snapshot) {
   let idx = indexes.get(snapshot);
   if (idx) return idx;
   const byISBN = new Map();
+  const byASIN = new Map();
   const text = [];
   for (const work of snapshot.works) {
     for (const stored of [...work.isbn13s, ...work.isbn10s]) {
       for (const form of isbnForms(stored) ?? []) {
-        const list = byISBN.get(form) ?? [];
-        if (!list.includes(work)) list.push(work);
-        byISBN.set(form, list);
+        addToIndex(byISBN, form, work);
       }
+    }
+    for (const stored of Array.isArray(work.asins) ? work.asins : []) {
+      const asin = normalizeKindleASIN(stored);
+      if (asin) addToIndex(byASIN, asin, work);
     }
     const title = fold(work.title);
     text.push({ work, title, haystack: ` ${[title, ...work.authors.map((a) => fold(a.name))].join(' ')} ` });
   }
-  idx = { byISBN, text };
+  idx = { byISBN, byASIN, text };
   indexes.set(snapshot, idx);
   return idx;
 }
 
+function matchISBN(idx, raw) {
+  const forms = isbnForms(raw);
+  if (!forms) return null;
+  const seen = new Set();
+  const matches = [];
+  for (const form of forms) {
+    for (const work of idx.byISBN.get(form) ?? []) {
+      if (!seen.has(work.id)) {
+        seen.add(work.id);
+        matches.push(work);
+      }
+    }
+  }
+  return matches.sort(byTitle);
+}
+
+function matchText(idx, raw, dropBy = false) {
+  const needle = fold(raw);
+  if (!needle) return [];
+  const allWords = needle.split(' ');
+  const filtered = dropBy ? allWords.filter((w) => w !== 'by') : allWords;
+  const words = filtered.length ? filtered : allWords;
+  const rank = (e) => (e.title === needle ? 0 : e.title.startsWith(needle) ? 1 : 2);
+  return idx.text
+    .filter((e) => words.every((w) => e.haystack.includes(` ${w}`)))
+    .sort((a, b) => rank(a) - rank(b) || byTitle(a.work, b.work))
+    .map((e) => e.work);
+}
+
 /**
  * Matches a query against the cached snapshot. ISBN-shaped input is an exact
- * any-edition match; otherwise every word must appear in the title or an
- * author name. Results are deterministic (exact title, title prefix, then
- * title and ID order). Resolves { query, kind: 'isbn' | 'text', matches }.
+ * any-edition match; ASINs and Kindle/Amazon links match stored ASINs first
+ * and fall back to parsed title/share text on ASIN miss; bare short links
+ * return kind 'short_link' with guidance and zero matches; otherwise every
+ * word must appear in the title or an author name. Results are deterministic
+ * (exact title, title prefix, then title and ID order).
  */
 export function searchSnapshot(snapshot, query) {
   const q = String(query ?? '').trim();
   const idx = indexFor(snapshot);
-  const forms = isbnForms(q);
-  if (forms) {
-    const seen = new Set();
-    const matches = [];
-    for (const form of forms) {
-      for (const work of idx.byISBN.get(form) ?? []) {
-        if (!seen.has(work.id)) {
-          seen.add(work.id);
-          matches.push(work);
-        }
+  const parsed = parseLookupInput(q);
+  if (parsed.kind === 'short_link') {
+    return { query: q, kind: 'short_link', matches: [], notice: parsed.notice || SHORT_LINK_NOTICE };
+  }
+  if (parsed.kind === 'isbn') {
+    return { query: parsed.isbn, kind: 'isbn', matches: matchISBN(idx, parsed.isbn) ?? [] };
+  }
+  if (parsed.kind === 'asin' || parsed.kind === 'kindle_link') {
+    const asinMatches = [...(idx.byASIN.get(parsed.asin) ?? [])].sort(byTitle);
+    if (asinMatches.length > 0) {
+      return { query: q, kind: 'asin', asin: parsed.asin, matches: asinMatches };
+    }
+    if (parsed.text) {
+      const textMatches = matchText(idx, parsed.text, true);
+      if (textMatches.length > 0) {
+        return { query: parsed.text, kind: 'text', asin: parsed.asin, matches: textMatches };
       }
     }
-    return { query: q, kind: 'isbn', matches: matches.sort(byTitle) };
+    return { query: q, kind: 'asin', asin: parsed.asin, matches: [] };
   }
-  const needle = fold(q);
-  if (!needle) return { query: q, kind: 'text', matches: [] };
-  const words = needle.split(' ');
-  const rank = (e) => (e.title === needle ? 0 : e.title.startsWith(needle) ? 1 : 2);
-  const matches = idx.text
-    .filter((e) => words.every((w) => e.haystack.includes(` ${w}`)))
-    .sort((a, b) => rank(a) - rank(b) || byTitle(a.work, b.work))
-    .map((e) => e.work);
-  return { query: q, kind: 'text', matches };
+  if (parsed.kind === 'kindle_share') {
+    return { query: parsed.text, kind: 'text', matches: matchText(idx, parsed.text, true) };
+  }
+  const rawISBNMatches = matchISBN(idx, q);
+  if (rawISBNMatches) {
+    return { query: q, kind: 'isbn', matches: rawISBNMatches };
+  }
+  return { query: q, kind: 'text', matches: matchText(idx, q) };
 }
 
 function byTitle(a, b) {
