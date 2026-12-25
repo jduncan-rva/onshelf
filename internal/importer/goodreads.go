@@ -3,6 +3,7 @@ package importer
 import (
 	"context"
 	"io"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,8 +18,9 @@ var goodreads = csvSource{
 }
 
 var (
-	htmlBreakRe = regexp.MustCompile(`(?i)<br\s*/?>`)
-	labelRe     = regexp.MustCompile(`[^a-z]+`)
+	htmlBreakRe             = regexp.MustCompile(`(?i)<br\s*/?>`)
+	labelRe                 = regexp.MustCompile(`[^a-z]+`)
+	goodreadsSeriesSuffixRe = regexp.MustCompile(`^(.+?)\s+\(([^()#]+?)(?:,\s*|\s+)#(\d+(?:\.\d+)?)\)$`)
 )
 
 // ImportGoodreadsCSV imports a standard Goodreads library export for userID.
@@ -41,10 +43,12 @@ func interpretGoodreadsRow(get func(string) string) importRow {
 	if workYear == nil {
 		workYear = editionYear
 	}
+	title, seriesName, seriesPos := parseGoodreadsTitleSeries(get("Title"))
 	in := importRow{
 		work: library.CreateWorkInput{
-			Title: get("Title"), Authors: goodreadsAuthors(get("Author"), get("Additional Authors")),
-			ISBN: goodreadsISBN(get("ISBN13"), get("ISBN")), Format: library.NormalizeFormat(get("Binding")),
+			Title: title, SeriesName: seriesName, SeriesPosition: seriesPos,
+			Authors: goodreadsAuthors(get("Author"), get("Additional Authors")),
+			ISBN:    goodreadsISBN(get("ISBN13"), get("ISBN")), Format: library.NormalizeFormat(get("Binding")),
 			Publisher: get("Publisher"), PageCount: positiveInt(get("Number of Pages")),
 			FirstPublishedYear: workYear, EditionPublishedYear: editionYear, FillMissing: true,
 			Status: status, Rating: rating, Tags: tags, EnrichmentStatus: "pending",
@@ -166,6 +170,27 @@ func goodreadsAuthors(primary, additional string) []string {
 
 func plainText(raw string) string {
 	return strings.TrimSpace(htmlBreakRe.ReplaceAllString(raw, "\n"))
+}
+
+// parseGoodreadsTitleSeries extracts an unambiguous trailing Goodreads series
+// suffix such as "(Series Name, #1)", "(Series Name, #2.5)", or
+// "(Series Name #1)". Non-series parentheticals, malformed or range suffixes,
+// and suffixes leaving an empty title or normalized series name stay verbatim.
+func parseGoodreadsTitleSeries(raw string) (title, series string, position *float64) {
+	m := goodreadsSeriesSuffixRe.FindStringSubmatch(strings.TrimSpace(raw))
+	if m == nil {
+		return raw, "", nil
+	}
+	cleaned := strings.TrimSpace(m[1])
+	name := strings.TrimSpace(m[2])
+	if cleaned == "" || library.NormalizeText(name) == "" {
+		return raw, "", nil
+	}
+	pos, err := strconv.ParseFloat(m[3], 64)
+	if err != nil || math.IsNaN(pos) || math.IsInf(pos, 0) {
+		return raw, "", nil
+	}
+	return cleaned, name, &pos
 }
 
 func positiveInt(raw string) *int {
