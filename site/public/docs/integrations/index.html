@@ -145,11 +145,14 @@
             </ul>
 
             <h2 class="section-heading" id="search-links">Household External Search Links</h2>
-            <p>An administrator can configure up to five external search links for the household, such as a local library catalog or a used-book search. They appear on Book Detail, and on the scan result sheet for books you do not own. Each opens in a new tab.</p>
+            <p>An administrator can configure up to five external search links for the household, such as a local library catalog or a used-book search. They appear on Book Detail, on the scan result sheet for books you do not own, and in the missing-volume overlay that opens from a gap in a series (on Catalog · Series, on an author's page, and in Reading's Next in Series). Each opens in a new tab.</p>
             <ul>
               <li>Each link needs a <strong>label</strong> and a <strong>URL template</strong> that starts with <code>http://</code> or <code>https://</code>.</li>
               <li>Templates can use <code>{query}</code>, <code>{title}</code>, <code>{author}</code>, and <code>{isbn}</code>. Values are URL-encoded. <code>{query}</code> is the title and first author when a title is known.</li>
-              <li>A link whose template only uses <code>{isbn}</code> is hidden for books that have no ISBN.</li>
+              <li>For a missing volume whose details are not yet known, <code>{query}</code> is the series name and "book N" (for example "Dune book 4"), with the series' primary author added only when the books you can see agree on one primary author. Once the volume's title, author, or ISBN is known, those values are used automatically.</li>
+              <li>A link is left out of a page when the data its template needs is missing. A link whose template only uses <code>{isbn}</code> is hidden for books that have no ISBN, and a link that uses <code>{title}</code> is hidden when no title is known.</li>
+              <li>A link set to <strong>Owned books only</strong> is hidden for books you do not own. A link set to <strong>Copy ISBN on click</strong> is hidden when no ISBN is known. Copying puts the raw ISBN on the clipboard before the link opens.</li>
+              <li>When no link applies to a book, no links section appears.</li>
               <li>The browser opens each link directly. OnShelf does not fetch these URLs.</li>
             </ul>
             <p>Any signed-in member can read the list. Only admins can change it, through the <strong>Admin / Household</strong> section of Settings or <code>PUT /api/v1/household/search-links</code> with <code>{"links": [{"label": "...", "url_template": "..."}]}</code>. An empty array clears the list.</p>
