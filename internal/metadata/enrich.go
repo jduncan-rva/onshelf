@@ -74,6 +74,7 @@ func (e *Enricher) loop() {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 
+	e.queueHardcoverBackfill()
 	e.processOnce()
 	for {
 		select {
@@ -84,6 +85,24 @@ func (e *Enricher) loop() {
 		case <-ticker.C:
 			e.processOnce()
 		}
+	}
+}
+
+func (e *Enricher) queueHardcoverBackfill() {
+	if e.resolver.cfg.HardcoverToken == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(e.ctx, queueReadTimeout)
+	defer cancel()
+	n, err := e.store.QueueHardcoverSeriesBackfill(ctx)
+	if err != nil {
+		if e.ctx.Err() == nil {
+			log.Printf("enricher: queue hardcover series backfill failed: %v", e.resolver.redact(err))
+		}
+		return
+	}
+	if n > 0 {
+		log.Printf("enricher: queued %d work(s) for hardcover series backfill", n)
 	}
 }
 
@@ -186,34 +205,67 @@ func (e *Enricher) persistResult(p library.PendingWork, cand *library.CandidateB
 	}
 }
 
-// lookupCandidate uses ISBN-13 then ISBN-10 when present (no title fallback), else title + primary author search.
+// lookupCandidate runs the primary lookup (ISBN-13 then ISBN-10, else title + primary author
+// search), then falls back to Hardcover (ASIN, then strict title+author) when no Hardcover
+// match was found.
 func (e *Enricher) lookupCandidate(ctx context.Context, p library.PendingWork) (*library.CandidateBook, string) {
+	cand, err := e.lookupPrimary(ctx, p)
+	if err != nil {
+		return nil, err.Error()
+	}
+	if cand != nil && cand.HardcoverBookID != nil {
+		return cand, ""
+	}
+	title, author := fallbackIdentity(p, cand)
+	hc, err := e.resolver.LookupHardcoverFallback(ctx, p.ASIN, title, author)
+	if err != nil {
+		if cand == nil {
+			return nil, e.resolver.scrub(err.Error())
+		}
+		if e.ctx.Err() == nil {
+			log.Printf("enricher: hardcover fallback failed for %s: %s", p.ID, e.resolver.scrub(err.Error()))
+		}
+		return cand, ""
+	}
+	if hc == nil {
+		return cand, ""
+	}
+	return mergeHardcover(cand, hc), ""
+}
+
+func (e *Enricher) lookupPrimary(ctx context.Context, p library.PendingWork) (*library.CandidateBook, error) {
 	isbn := p.ISBN13
 	if isbn == "" {
 		isbn = p.ISBN10
 	}
 	if isbn != "" {
-		c, err := e.resolver.LookupISBN(ctx, isbn)
-		if err != nil {
-			return nil, err.Error()
-		}
-		return c, ""
+		return e.resolver.LookupISBN(ctx, isbn)
 	}
 	if p.Title == "" {
-		return nil, ""
+		return nil, nil
 	}
 	q := p.Title
 	if p.PrimaryAuthor != "" {
 		q += " " + p.PrimaryAuthor
 	}
 	matches, err := e.resolver.Search(ctx, q)
-	if err != nil {
-		return nil, err.Error()
+	if err != nil || len(matches) == 0 {
+		return nil, err
 	}
-	if len(matches) == 0 {
-		return nil, ""
+	return &matches[0], nil
+}
+
+func fallbackIdentity(p library.PendingWork, cand *library.CandidateBook) (title, author string) {
+	title, author = p.Title, p.PrimaryAuthor
+	if cand != nil {
+		if cand.Title != "" {
+			title = cand.Title
+		}
+		if len(cand.Authors) > 0 && cand.Authors[0] != "" {
+			author = cand.Authors[0]
+		}
 	}
-	return &matches[0], ""
+	return title, author
 }
 
 // fetchCover downloads a cover unless one exists; CoverSourceURL wins over the candidate's URL.

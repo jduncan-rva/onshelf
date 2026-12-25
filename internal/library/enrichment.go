@@ -77,6 +77,7 @@ type PendingWork struct {
 	PrimaryAuthor  string
 	ISBN13         string
 	ISBN10         string
+	ASIN           string // first valid normalized edition ASIN: lookup edition, then oldest
 	CoverSourceURL string
 	HasCover       bool
 }
@@ -150,7 +151,54 @@ func loadPendingIdentityTx(ctx context.Context, tx *sql.Tx, p *PendingWork) erro
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("pending enrichment edition for %s: %w", p.ID, err)
 	}
+	return loadPendingASINTx(ctx, tx, p)
+}
+
+// loadPendingASINTx sets p.ASIN to the first edition ASIN that normalizes,
+// checking the lookup edition first and then the others oldest first.
+func loadPendingASINTx(ctx context.Context, tx *sql.Tx, p *PendingWork) error {
+	rows, err := tx.QueryContext(ctx, `SELECT asin FROM editions WHERE work_id = ? AND asin != ''
+		ORDER BY id = ? DESC, created_at ASC, id ASC`, p.ID, p.EditionID)
+	if err != nil {
+		return fmt.Errorf("pending enrichment ASIN for %s: %w", p.ID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return fmt.Errorf("pending enrichment ASIN for %s: %w", p.ID, err)
+		}
+		if asin, ok := NormalizeASIN(raw); ok {
+			p.ASIN = asin
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("pending enrichment ASIN for %s: %w", p.ID, err)
+	}
 	return nil
+}
+
+// QueueHardcoverSeriesBackfill requeues, once per work, every completed work
+// with no series and no series override lock so a Hardcover-enabled enricher
+// can look its series up. Attempts and error reset; revisits are kept so
+// standalone books do not restart sparse revisits. It returns the count.
+func (s *Store) QueueHardcoverSeriesBackfill(ctx context.Context) (int, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE works SET hardcover_series_checked = 1,
+		enrichment_status = 'pending', enrichment_error = '', enrichment_attempts = 0, enrichment_next_at = 0,
+		enrichment_generation = enrichment_generation + 1, updated_at = ?
+		WHERE enrichment_status = 'complete' AND hardcover_series_checked = 0
+		AND NOT EXISTS (SELECT 1 FROM work_series ws WHERE ws.work_id = works.id)
+		AND NOT EXISTS (SELECT 1 FROM json_each(works.metadata_overrides_json) WHERE value = 'series')`,
+		s.now().UnixMilli())
+	if err != nil {
+		return 0, fmt.Errorf("queue hardcover series backfill: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("queue hardcover series backfill: %w", err)
+	}
+	return int(n), nil
 }
 
 // QueueEnrichment sets a work back to pending so the worker refreshes upstream

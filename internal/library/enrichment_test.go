@@ -764,3 +764,96 @@ func TestApplyEnrichmentRollsBackFailedCommit(t *testing.T) {
 		t.Fatalf("rolled-back claim persisted: status=%q desc=%q attempts=%d", status, desc, attempts)
 	}
 }
+
+func TestPendingWorkASIN(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user := catalogFixture(t)
+	w, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Primer", ISBN: "9780441172719"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []struct {
+		id, asin string
+		created  int64
+	}{{"old-bad", "b00bad", 1}, {"new-good", " b00abc1234 ", 1 << 50}} {
+		if _, err := store.db.Exec(`INSERT INTO editions (id, work_id, asin, created_at) VALUES (?, ?, ?, ?)`, e.id, w.ID, e.asin, e.created); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p := pendingSnapshot(t, store, w.ID); p.ASIN != "B00ABC1234" {
+		t.Fatalf("ASIN = %q, want newer valid B00ABC1234", p.ASIN)
+	}
+	if _, err := store.db.Exec(`UPDATE editions SET asin = 'B0LOOKUP12' WHERE work_id = ? AND isbn13 != ''`, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if p := pendingSnapshot(t, store, w.ID); p.ASIN != "B0LOOKUP12" {
+		t.Fatalf("ASIN = %q, want lookup edition B0LOOKUP12", p.ASIN)
+	}
+}
+
+func TestQueueHardcoverSeriesBackfill(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user := catalogFixture(t)
+	complete := func(in CreateWorkInput, sql string) string {
+		t.Helper()
+		w, err := store.CreateWork(ctx, user, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, w.ID), nil, "", ""); !committed || err != nil {
+			t.Fatalf("complete committed=%v err=%v", committed, err)
+		}
+		if sql != "" {
+			if _, err := store.db.Exec(sql, w.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return w.ID
+	}
+	eligible := complete(CreateWorkInput{Title: "Standalone"}, `UPDATE works SET enrichment_attempts = 1, enrichment_error = 'old', enrichment_revisits = 2, enrichment_next_at = 1 << 50 WHERE id = ?`)
+	others := []string{
+		complete(CreateWorkInput{Title: "Dune", SeriesName: "Dune"}, ""),
+		complete(CreateWorkInput{Title: "Marked"}, `UPDATE works SET hardcover_series_checked = 1 WHERE id = ?`),
+		complete(CreateWorkInput{Title: "Locked"}, `UPDATE works SET metadata_overrides_json = '["series"]' WHERE id = ?`),
+		complete(CreateWorkInput{Title: "Manual"}, `UPDATE works SET enrichment_status = 'manual' WHERE id = ?`),
+		complete(CreateWorkInput{Title: "Failed"}, `UPDATE works SET enrichment_status = 'failed' WHERE id = ?`),
+		complete(CreateWorkInput{Title: "Pending"}, `UPDATE works SET enrichment_status = 'pending' WHERE id = ?`),
+	}
+	cleared := complete(CreateWorkInput{Title: "Cleared", SeriesName: "Gone"}, "")
+	if _, err := store.UpdateWork(ctx, user, cleared, UpdateWorkInput{ClearSeries: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`UPDATE works SET enrichment_status = 'complete' WHERE id = ?`, cleared); err != nil {
+		t.Fatal(err)
+	}
+	others = append(others, cleared)
+
+	before := readEnrichRow(t, store, eligible)
+	othersBefore := map[string]enrichRow{}
+	for _, id := range others {
+		othersBefore[id] = readEnrichRow(t, store, id)
+	}
+	if n, err := store.QueueHardcoverSeriesBackfill(ctx); n != 1 || err != nil {
+		t.Fatalf("backfill n=%d err=%v, want 1", n, err)
+	}
+	want := enrichRow{status: "pending", revisits: 2, generation: before.generation + 1}
+	if got := readEnrichRow(t, store, eligible); got != want {
+		t.Fatalf("requeued row = %+v, want %+v", got, want)
+	}
+	for _, id := range others {
+		if got := readEnrichRow(t, store, id); got != othersBefore[id] {
+			t.Fatalf("ineligible work %s changed: %+v -> %+v", id, othersBefore[id], got)
+		}
+	}
+	if n, err := store.QueueHardcoverSeriesBackfill(ctx); n != 0 || err != nil {
+		t.Fatalf("second backfill n=%d err=%v, want 0", n, err)
+	}
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, eligible), nil, "", ""); !committed || err != nil {
+		t.Fatalf("requeued apply committed=%v err=%v", committed, err)
+	}
+	if n, err := store.QueueHardcoverSeriesBackfill(ctx); n != 0 || err != nil {
+		t.Fatalf("backfill after completed run n=%d err=%v, want 0", n, err)
+	}
+}
