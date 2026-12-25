@@ -3,6 +3,7 @@
   import BookCover from './BookCover.svelte';
   import { trapTabKey, restoreFocus } from '../lib/dialog.mjs';
   import { buildCreateWorkPayload, defaultManualStatus, defaultOwnedForStatus, resolveManualCreateStatus } from '../lib/book_workflows.mjs';
+  import { normalizeKindleASIN, validateKindleASIN } from '../lib/kindle.mjs';
   import { tick, untrack } from 'svelte';
   import { confirmer, feedback } from '../lib/feedback.mjs';
   import type { CandidateBook, WorkDetail } from '../lib/types';
@@ -19,6 +20,9 @@
   let authors = $state('');
   let isbn = $state('');
   let format = $state('hardcover');
+  let isKindle = $state(false);
+  let kindleAsin = $state('');
+  let kindleAsinError = $state('');
   let seriesName = $state('');
   let seriesPos = $state('');
   let status = $state<'tbr' | 'reading' | 'read' | 'dnf'>('tbr');
@@ -47,7 +51,7 @@
   });
   function reset() {
     lookupVersion++; looking = false;
-    title = ''; authors = ''; isbn = ''; format = 'hardcover'; seriesName = ''; seriesPos = '';
+    title = ''; authors = ''; isbn = ''; format = 'hardcover'; isKindle = false; kindleAsin = ''; kindleAsinError = ''; seriesName = ''; seriesPos = '';
     status = 'tbr'; ownedTouched = false; statusTouched = false; owned = defaultOwnedForStatus(status, false, false); pageCount = ''; error = ''; candidates = []; selected = null;
   }
   function close() { if (!busy) onClose(); }
@@ -58,6 +62,7 @@
     seriesPos = c.series_position !== undefined ? String(c.series_position) : prefill ? String(prefill.seriesPosition) : '';
     if (c.format && ['hardcover', 'paperback', 'ebook', 'audiobook'].includes(c.format)) {
       format = c.format;
+      if (format !== 'ebook') { isKindle = false; kindleAsinError = ''; }
       if (!statusTouched) status = defaultManualStatus();
     }
   }
@@ -90,11 +95,18 @@
     e.preventDefault();
     if (!title.trim()) return;
     lookupVersion++; looking = false;
+    kindleAsinError = '';
+    const kindleActive = owned && format === 'ebook' && isKindle;
+    if (kindleActive) {
+      kindleAsin = normalizeKindleASIN(kindleAsin);
+      const asinErr = validateKindleASIN(kindleAsin);
+      if (asinErr) { kindleAsinError = asinErr; return; }
+    }
     busy = true;
     error = '';
     try {
       const resolvedStatus = resolveManualCreateStatus({ owned, status, statusTouched });
-      const payload = buildCreateWorkPayload({ title, authors, isbn, format, series_name: seriesName, series_position: seriesPos, owned, status: resolvedStatus.status, status_if_unset: resolvedStatus.status_if_unset, page_count: pageCount }, selected);
+      const payload = buildCreateWorkPayload({ title, authors, isbn, format, provider: kindleActive ? 'kindle' : '', asin: kindleActive ? kindleAsin : '', series_name: seriesName, series_position: seriesPos, owned, status: resolvedStatus.status, status_if_unset: resolvedStatus.status_if_unset, page_count: pageCount }, selected);
       const created = await api<WorkDetail>('/api/v1/works', {
         method: 'POST',
         body: JSON.stringify(payload)
@@ -102,6 +114,9 @@
       title = '';
       authors = '';
       isbn = '';
+      isKindle = false;
+      kindleAsin = '';
+      kindleAsinError = '';
       seriesName = '';
       seriesPos = '';
       pageCount = '';
@@ -195,7 +210,7 @@
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div>
             <label for="add-format" class="field-label">Format</label>
-            <select id="add-format" bind:value={format} onchange={() => { if (!statusTouched) status = defaultManualStatus(); }} class="input-field mt-1.5 w-full">
+            <select id="add-format" bind:value={format} onchange={() => { if (format !== 'ebook') { isKindle = false; kindleAsinError = ''; } if (!statusTouched) status = defaultManualStatus(); }} class="input-field mt-1.5 w-full">
               <option value="hardcover">Hardcover</option>
               <option value="paperback">Paperback</option>
               <option value="ebook">Ebook</option>
@@ -217,15 +232,48 @@
           </div>
         </div>
 
-        <div class="flex items-center gap-4 pt-1">
+        <div class="space-y-2.5 pt-1">
           <label class="flex min-h-11 cursor-pointer items-center gap-2 text-sm" style="color: var(--ink);">
             <input type="checkbox" checked={owned} onchange={(e) => {
               owned = e.currentTarget.checked;
               ownedTouched = true;
+              if (!owned) { isKindle = false; kindleAsinError = ''; }
               if (!statusTouched) status = defaultManualStatus();
             }} class="h-4 w-4 accent-[var(--pine)]" />
             We own a copy ({format})
           </label>
+          {#if owned && format === 'ebook'}
+            <div class="space-y-2.5 pl-6">
+              <label class="flex min-h-11 cursor-pointer items-center gap-2 text-sm" style="color: var(--ink);">
+                <input type="checkbox" bind:checked={isKindle} onchange={() => { if (!isKindle) kindleAsinError = ''; }} class="h-4 w-4 accent-[var(--pine)]" />
+                <span>Kindle copy</span>
+              </label>
+              {#if isKindle}
+                <div>
+                  <label for="add-kindle-asin" class="field-label">Kindle ASIN (optional)</label>
+                  <input
+                    id="add-kindle-asin"
+                    type="text"
+                    bind:value={kindleAsin}
+                    oninput={() => { if (kindleAsinError) kindleAsinError = ''; }}
+                    onblur={() => {
+                      kindleAsin = normalizeKindleASIN(kindleAsin);
+                      kindleAsinError = validateKindleASIN(kindleAsin);
+                    }}
+                    placeholder="B08N5WRWNW"
+                    autocomplete="off"
+                    spellcheck="false"
+                    aria-invalid={kindleAsinError ? 'true' : undefined}
+                    aria-describedby={kindleAsinError ? 'add-kindle-asin-error' : undefined}
+                    class="input-field font-mono-meta mt-1.5 w-full"
+                  />
+                  {#if kindleAsinError}
+                    <p id="add-kindle-asin-error" role="alert" class="mt-1.5 text-xs" style="color: var(--danger);">{kindleAsinError}</p>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {/if}
         </div>
         </div>
 

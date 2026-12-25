@@ -35,6 +35,7 @@ export interface WorkSummary {
   owned: boolean;
   owned_formats: string[];
   audiobookshelf_url?: string;
+  kindle_url?: string;
   user_status: 'none' | 'tbr' | 'reading' | 'read' | 'dnf';
   user_rating?: number;
   tags: string[];
@@ -86,6 +87,8 @@ export interface Copy {
   notes: string;
   acquired_at: string;
   source: string;
+  provider?: 'kindle' | '';
+  kindle_asin?: string;
   // Server-generated, read-only link for your copies managed by Audiobookshelf.
   audiobookshelf_url?: string;
 }
@@ -283,7 +286,8 @@ export type ImpressionFilterKey = 'mood' | 'pace' | 'worked' | 'dragged' | 'dnf_
 
 export type ShelfOwnership = 'all' | 'owned' | 'not_owned';
 export type ShelfReadingState = 'all' | 'unread' | 'tbr' | 'up_next' | 'reading' | 'read' | 'dnf';
-export type ShelfFormatFilter = 'all' | 'physical' | 'audiobook';
+export type ShelfFormatFilter = 'all' | 'physical' | 'ebook' | 'audiobook';
+export type ShelfProviderFilter = 'all' | 'kindle';
 export type ShelfSort = '' | 'updated' | 'added' | 'title' | 'author' | 'rating' | 'finished' | 'year';
 export type ShelfLengthBucket = '' | 'short' | 'medium' | 'long';
 export type ShelfRatedFilter = '' | 'true' | 'false';
@@ -295,6 +299,7 @@ export interface ShelfFilters extends ImpressionFilters {
   ownership: ShelfOwnership;
   reading_state: ShelfReadingState;
   format: ShelfFormatFilter;
+  provider: ShelfProviderFilter;
   sort: ShelfSort;
   genre: string[];
   author: string;

@@ -4,6 +4,7 @@
  */
 import { buildCreateWorkPayload, computeWorkVerdict, isPhysicalFormat } from './book_workflows.mjs';
 import { formatISBN, formatOwnedFormats, formatRating, isDigitalOnlyOwned, ownedFormatsLabel, statusLabel } from './format.mjs';
+import { copyFormatLabel } from './kindle.mjs';
 
 export const DEFAULT_LOCK_COOLDOWN_MS = 2000;
 
@@ -562,7 +563,7 @@ export function buildResultMetadata(result) {
 }
 
 export function formatCopySummary(copy) {
-  const label = formatLabel(copy?.format) || 'Copy';
+  const label = copyFormatLabel(copy) || 'Copy';
   const qty = Number(copy?.quantity ?? 1);
   return {
     label: qty > 1 ? `${label} ×${qty}` : label,

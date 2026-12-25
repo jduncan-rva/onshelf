@@ -23,6 +23,7 @@
   import { api } from '../lib/api';
   import { confirmer, feedback } from '../lib/feedback.mjs';
   import { audiobookLinkUrl, formatISBN, ownedFormatsLabel, safeExternalUrl, statusLabel } from '../lib/format.mjs';
+  import { copyFormatLabel, isKindleCopy, kindleLinkUrl, normalizeKindleASIN, validateKindleASIN } from '../lib/kindle.mjs';
   import { formatUpNextBadge } from '../lib/upNext.mjs';
   import type { Impression, WorkDetail } from '../lib/types';
 
@@ -239,6 +240,9 @@
   let copyLentTo = $state('');
   let copyQuantity = $state('1');
   let copyNotes = $state('');
+  let copyIsKindle = $state(false);
+  let copyKindleAsin = $state('');
+  let copyAsinError = $state('');
   let editingCopy = $state<WorkDetail['copies'][number] | null>(null);
 
   // Add read run form
@@ -280,6 +284,7 @@
   };
 
   let topAbsUrl = $derived(detail ? audiobookLinkUrl(detail) : '');
+  let topKindleUrl = $derived(detail ? kindleLinkUrl(detail) : '');
   let preferredIsbn = $derived(detail ? pickPreferredISBN(detail) : '');
 
   // Lock background scroll on mobile while the full-height sheet is open.
@@ -399,13 +404,29 @@
   function editCopy(copy: WorkDetail['copies'][number] | null) {
     editingCopy = copy;
     copyFormat = copy?.format ?? 'hardcover'; copyQuantity = String(copy?.quantity ?? 1);
-    copyLentTo = copy?.lent_to ?? ''; copyNotes = copy?.notes ?? ''; showAddCopy = true;
+    copyLentTo = copy?.lent_to ?? ''; copyNotes = copy?.notes ?? '';
+    copyIsKindle = isKindleCopy(copy); copyKindleAsin = copy?.kindle_asin ?? ''; copyAsinError = '';
+    showAddCopy = true;
   }
   async function addCopy(e: SubmitEvent) {
     e.preventDefault();
     if (!detail) return;
-    const result = buildCopyPayload({ format: copyFormat, quantity: copyQuantity, lent_to: copyLentTo, notes: copyNotes }, editingCopy);
-    if (result.error) { session.setError(result.error); return; }
+    copyAsinError = '';
+    const isKindle = copyFormat === 'ebook' && copyIsKindle;
+    const result = buildCopyPayload({
+      format: copyFormat,
+      quantity: copyQuantity,
+      lent_to: copyLentTo,
+      notes: copyNotes,
+      provider: isKindle ? 'kindle' : '',
+      kindle_asin: isKindle ? copyKindleAsin : ''
+    }, editingCopy);
+    if (result.error) {
+      if (result.field === 'kindle_asin') copyAsinError = result.error;
+      else session.setError(result.error);
+      return;
+    }
+    if (isKindle) copyKindleAsin = normalizeKindleASIN(copyKindleAsin);
     const id = detail.id;
     const path = editingCopy ? `/api/v1/copies/${encodeURIComponent(editingCopy.id)}` : `/api/v1/works/${encodeURIComponent(id)}/copies`;
     const method = editingCopy ? 'PATCH' : 'POST';
@@ -471,7 +492,7 @@
   // Destructive actions confirm first. Record identity is captured before the dialog opens.
   function deleteCopy(copy: WorkDetail['copies'][number]) {
     const workId = detail!.id;
-    const label = `${copy.format}${copy.quantity > 1 ? ` ×${copy.quantity}` : ''}`;
+    const label = `${copyFormatLabel(copy) || copy.format}${copy.quantity > 1 ? ` ×${copy.quantity}` : ''}`;
     confirmer.ask({
       title: 'Remove this copy?',
       message: `The ${label} copy of “${detail!.title}” will be removed from your library.`,
@@ -615,6 +636,12 @@
               {#if topAbsUrl}
                 <a href={topAbsUrl} target="_blank" rel="noopener noreferrer" class="link-chip">
                   <span class="link-chip-label">Open in Audiobookshelf</span>
+                  <svg class="link-chip-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" /></svg><span class="sr-only">(opens in new tab)</span>
+                </a>
+              {/if}
+              {#if topKindleUrl}
+                <a href={topKindleUrl} target="_blank" rel="noopener noreferrer" class="link-chip">
+                  <span class="link-chip-label">Open in Kindle</span>
                   <svg class="link-chip-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" /></svg><span class="sr-only">(opens in new tab)</span>
                 </a>
               {/if}
@@ -914,13 +941,45 @@
               <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label for="copy-format" class="field-label">Format</label>
-                  <select id="copy-format" bind:value={copyFormat} class="input-field mt-1.5 w-full"><option value="hardcover">Hardcover</option><option value="paperback">Paperback</option><option value="ebook">Ebook</option><option value="audiobook">Audiobook</option>{#if copyFormat && !['hardcover', 'paperback', 'ebook', 'audiobook'].includes(copyFormat)}<option value={copyFormat}>{copyFormat}</option>{/if}</select>
+                  <select id="copy-format" bind:value={copyFormat} onchange={() => { if (copyFormat !== 'ebook') { copyIsKindle = false; copyAsinError = ''; } }} class="input-field mt-1.5 w-full"><option value="hardcover">Hardcover</option><option value="paperback">Paperback</option><option value="ebook">Ebook</option><option value="audiobook">Audiobook</option>{#if copyFormat && !['hardcover', 'paperback', 'ebook', 'audiobook'].includes(copyFormat)}<option value={copyFormat}>{copyFormat}</option>{/if}</select>
                 </div>
                 <div>
                   <label for="copy-quantity" class="field-label">Quantity</label>
                   <input id="copy-quantity" type="number" min="1" bind:value={copyQuantity} class="input-field font-mono-meta mt-1.5 w-full" />
                 </div>
               </div>
+              {#if copyFormat === 'ebook'}
+                <div class="space-y-2.5">
+                  <label class="flex min-h-11 cursor-pointer items-center gap-2 text-sm" style="color: var(--ink);">
+                    <input type="checkbox" bind:checked={copyIsKindle} onchange={() => { if (!copyIsKindle) copyAsinError = ''; }} class="h-4 w-4 accent-[var(--pine)]" />
+                    <span>Kindle copy</span>
+                  </label>
+                  {#if copyIsKindle}
+                    <div>
+                      <label for="copy-kindle-asin" class="field-label">Kindle ASIN (optional)</label>
+                      <input
+                        id="copy-kindle-asin"
+                        type="text"
+                        bind:value={copyKindleAsin}
+                        oninput={() => { if (copyAsinError) copyAsinError = ''; }}
+                        onblur={() => {
+                          copyKindleAsin = normalizeKindleASIN(copyKindleAsin);
+                          copyAsinError = validateKindleASIN(copyKindleAsin);
+                        }}
+                        placeholder="B08N5WRWNW"
+                        autocomplete="off"
+                        spellcheck="false"
+                        aria-invalid={copyAsinError ? 'true' : undefined}
+                        aria-describedby={copyAsinError ? 'copy-kindle-asin-error' : undefined}
+                        class="input-field font-mono-meta mt-1.5 w-full"
+                      />
+                      {#if copyAsinError}
+                        <p id="copy-kindle-asin-error" role="alert" class="mt-1.5 text-xs" style="color: var(--danger);">{copyAsinError}</p>
+                      {/if}
+                    </div>
+                  {/if}
+                </div>
+              {/if}
               <div>
                 <label for="copy-lent" class="field-label">Lent to</label>
                 <input id="copy-lent" bind:value={copyLentTo} class="input-field mt-1.5 w-full" />
@@ -943,9 +1002,10 @@
                 {@const copyAbsUrl = safeExternalUrl(copy.audiobookshelf_url)}
                 <li class="flex items-center justify-between gap-2 py-2 text-xs">
                   <div>
-                    <span class="font-semibold capitalize" style="color: var(--ink);">{copy.format}</span>
+                    <span class="font-semibold" style="color: var(--ink);">{copyFormatLabel(copy) || copy.format}</span>
                     {#if copy.quantity > 1}<span class="font-mono-meta ml-1">×{copy.quantity}</span>{/if}
                     {#if copy.lent_to}<span class="ml-1 rounded px-1.5 py-0.5" style="background-color: var(--brass-soft); color: var(--brass-ink);">Lent to {copy.lent_to}</span>{/if}
+                    {#if isKindleCopy(copy) && copy.kindle_asin}<p class="font-mono-meta tabular-nums" style="color: var(--ink-muted);">ASIN {copy.kindle_asin}</p>{/if}
                     {#if copy.notes}<p class="font-serif-editorial">{copy.notes}</p>{/if}
                     {#if copy.acquired_at}<p class="font-mono-meta tabular-nums">Acquired {copy.acquired_at}</p>{/if}
                     {#if copyAbsUrl}<p class="text-xs" style="color: var(--ink-faint);">Managed by Audiobookshelf</p>{/if}
@@ -955,7 +1015,7 @@
                   {:else}
                     <div class="flex shrink-0 items-center gap-2">
                       <button type="button" class="btn-quiet text-xs" onclick={() => editCopy(copy)}>Edit</button>
-                      <button type="button" onclick={() => deleteCopy(copy)} class="btn-quiet text-xs" style="color: var(--danger);" aria-label="Remove {copy.format} copy">Remove</button>
+                      <button type="button" onclick={() => deleteCopy(copy)} class="btn-quiet text-xs" style="color: var(--danger);" aria-label="Remove {copyFormatLabel(copy) || copy.format} copy">Remove</button>
                     </div>
                   {/if}
                 </li>

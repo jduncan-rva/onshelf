@@ -401,3 +401,144 @@ test('manual entry defaults to TBR for every format with conditional capture and
     }
   }
 });
+
+test('buildCopyPayload handles Kindle add, edit, ASIN validation, and clearing', () => {
+  // New Kindle ebook copy with lowercase/spaced ASIN normalizes and emits provider + kindle_asin.
+  assert.deepEqual(
+    buildCopyPayload({ format: 'ebook', provider: 'kindle', kindle_asin: '  b08n5wrwnw ', quantity: 1 }),
+    {
+      payload: {
+        format: 'ebook',
+        quantity: 1,
+        lent_to: '',
+        notes: '',
+        acquired_at: '',
+        provider: 'kindle',
+        kindle_asin: 'B08N5WRWNW'
+      }
+    }
+  );
+
+  // New Kindle ebook copy without ASIN emits provider only.
+  assert.deepEqual(
+    buildCopyPayload({ format: 'ebook', provider: 'kindle', kindle_asin: '   ', quantity: 1 }),
+    {
+      payload: {
+        format: 'ebook',
+        quantity: 1,
+        lent_to: '',
+        notes: '',
+        acquired_at: '',
+        provider: 'kindle'
+      }
+    }
+  );
+
+  // Invalid ASIN returns field-scoped error.
+  const badAsin = buildCopyPayload({ format: 'ebook', provider: 'kindle', kindle_asin: 'BABCDEFGHI', quantity: 1 });
+  assert.equal(badAsin.field, 'kindle_asin');
+  assert.ok(badAsin.error);
+
+  // Plain ebook copy omits provider and kindle_asin.
+  const plainEbook = buildCopyPayload({ format: 'ebook', provider: '', kindle_asin: 'B08N5WRWNW', quantity: 1 });
+  assert.equal('provider' in plainEbook.payload, false);
+  assert.equal('kindle_asin' in plainEbook.payload, false);
+
+  // Non-ebook copy never emits provider='kindle' or kindle_asin.
+  const nonEbook = buildCopyPayload({ format: 'paperback', provider: 'kindle', kindle_asin: 'B08N5WRWNW', quantity: 1 });
+  assert.equal('provider' in nonEbook.payload, false);
+  assert.equal('kindle_asin' in nonEbook.payload, false);
+
+  // Editing an existing Kindle copy: clearing ASIN sends kindle_asin: ''.
+  const existingKindle = { id: 'c1', format: 'ebook', provider: 'kindle', kindle_asin: 'B08N5WRWNW', acquired_at: '2025-01-02' };
+  assert.deepEqual(
+    buildCopyPayload({ format: 'ebook', provider: 'kindle', kindle_asin: '', quantity: 1 }, existingKindle),
+    {
+      payload: {
+        format: 'ebook',
+        quantity: 1,
+        lent_to: '',
+        notes: '',
+        acquired_at: '2025-01-02',
+        provider: 'kindle',
+        kindle_asin: ''
+      }
+    }
+  );
+
+  // Unchecking Kindle on an existing Kindle copy sends provider: '' and omits kindle_asin.
+  assert.deepEqual(
+    buildCopyPayload({ format: 'ebook', provider: '', kindle_asin: 'B08N5WRWNW', quantity: 1 }, existingKindle),
+    {
+      payload: {
+        format: 'ebook',
+        quantity: 1,
+        lent_to: '',
+        notes: '',
+        acquired_at: '2025-01-02',
+        provider: ''
+      }
+    }
+  );
+
+  // Converting an existing Kindle copy to paperback sends provider: '' and omits kindle_asin.
+  assert.deepEqual(
+    buildCopyPayload({ format: 'paperback', provider: 'kindle', kindle_asin: 'B08N5WRWNW', quantity: 1 }, existingKindle),
+    {
+      payload: {
+        format: 'paperback',
+        quantity: 1,
+        lent_to: '',
+        notes: '',
+        acquired_at: '2025-01-02',
+        provider: ''
+      }
+    }
+  );
+});
+
+test('buildCreateWorkPayload emits provider and normalized asin only for owned Kindle ebooks', () => {
+  const kindle = buildCreateWorkPayload({
+    title: 'Dune',
+    format: 'ebook',
+    owned: true,
+    provider: 'kindle',
+    asin: '  b08n5wrwnw ',
+    status: 'tbr'
+  });
+  assert.equal(kindle.provider, 'kindle');
+  assert.equal(kindle.asin, 'B08N5WRWNW');
+
+  const kindleNoAsin = buildCreateWorkPayload({
+    title: 'Dune',
+    format: 'ebook',
+    owned: true,
+    provider: 'kindle',
+    asin: '',
+    status: 'read'
+  });
+  assert.equal(kindleNoAsin.provider, 'kindle');
+  assert.equal('asin' in kindleNoAsin, false);
+
+  const unowned = buildCreateWorkPayload({
+    title: 'Dune',
+    format: 'ebook',
+    owned: false,
+    provider: 'kindle',
+    asin: 'B08N5WRWNW',
+    status: 'tbr'
+  });
+  assert.equal('provider' in unowned, false);
+  assert.equal('asin' in unowned, false);
+
+  const print = buildCreateWorkPayload({
+    title: 'Dune',
+    format: 'hardcover',
+    owned: true,
+    provider: 'kindle',
+    asin: 'B08N5WRWNW',
+    status: 'read'
+  });
+  assert.equal('provider' in print, false);
+  assert.equal('asin' in print, false);
+});

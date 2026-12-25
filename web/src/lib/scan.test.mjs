@@ -32,6 +32,7 @@ import {
   buildCallerReadSummary,
   resolveSheetView
 } from './scan.mjs';
+import { kindleLinkUrl } from './kindle.mjs';
 
 test('scan state transitions pause on lock, dedupe dismissed barcode, and keep stream warm', () => {
   let state = createScanState();
@@ -913,4 +914,69 @@ test('selectCheckCandidate propagates content_warnings and content_warning_statu
   assert.equal(backTo0.content_warnings.length, 1);
   assert.equal(backTo0.content_warnings[0].label, 'Violence');
   assert.equal(backTo0.content_warning_status, 'has_warnings');
+});
+
+test('formatCopySummary renders Ebook · Kindle and selectCheckCandidate/refreshAfterWrite preserve work.kindle_url', async () => {
+  assert.deepEqual(
+    formatCopySummary({ format: 'ebook', provider: 'kindle', quantity: 1, lent_to: '', notes: 'Kindle edition' }),
+    { label: 'Ebook · Kindle', lentTo: '', notes: 'Kindle edition' }
+  );
+  assert.deepEqual(
+    formatCopySummary({ format: 'ebook', provider: 'kindle', quantity: 2 }),
+    { label: 'Ebook · Kindle ×2', lentTo: '', notes: '' }
+  );
+  assert.deepEqual(
+    formatCopySummary({ format: 'ebook' }),
+    { label: 'Ebook', lentTo: '', notes: '' }
+  );
+
+  const cand0 = {
+    candidate: { title: 'Kindle Book', authors: ['A. Author'] },
+    matched_by: 'isbn',
+    verdict: 'owned_unread',
+    headline: 'Owned (ebook) · Unread',
+    work: { id: 'w_k', owned: true, owned_formats: ['ebook'], kindle_url: 'https://read.amazon.com/?asin=B08N5WRWNW' }
+  };
+  const cand1 = {
+    candidate: { title: 'Print Book', authors: ['B. Author'] },
+    matched_by: 'none',
+    verdict: 'not_in_library',
+    headline: 'Not in your library',
+    work: { id: 'w_p', owned: true, owned_formats: ['paperback'] }
+  };
+  const result = {
+    query: 'book',
+    matched_by: cand0.matched_by,
+    verdict: cand0.verdict,
+    headline: cand0.headline,
+    work: cand0.work,
+    candidate: cand0.candidate,
+    candidates: [cand0, cand1]
+  };
+  assert.equal(kindleLinkUrl(selectCheckCandidate(result, 1).work), '');
+  assert.equal('kindle_url' in selectCheckCandidate(result, 1), false);
+  assert.equal(kindleLinkUrl(selectCheckCandidate(result, 0).work), 'https://read.amazon.com/?asin=B08N5WRWNW');
+  assert.equal('kindle_url' in selectCheckCandidate(result, 0), false);
+
+  const outcome = {
+    ok: true,
+    targetWorkId: 'w_kindle',
+    copySaved: true,
+    result: { query: 'Dune', work: { id: 'w_kindle', owned: true, owned_formats: ['ebook'] } }
+  };
+  const fallback = await refreshAfterWrite(outcome, {
+    query: 'Dune',
+    fetchCheck: async () => { throw new Error('offline'); },
+    fetchWork: async (id) => ({
+      id,
+      title: 'Dune',
+      owned: true,
+      owned_formats: ['ebook'],
+      kindle_url: 'https://read.amazon.com/?asin=B08N5WRWNW',
+      user_status: 'tbr'
+    })
+  });
+  assert.equal(fallback.result.work.kindle_url, 'https://read.amazon.com/?asin=B08N5WRWNW');
+  assert.equal(kindleLinkUrl(fallback.result.work), 'https://read.amazon.com/?asin=B08N5WRWNW');
+  assert.equal('kindle_url' in fallback.result, false);
 });
