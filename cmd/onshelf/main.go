@@ -162,6 +162,7 @@ func runServe() {
 		embeddingIndexer.Notify()
 	}
 
+	enricher.SeriesSettings = llmStore
 	enricher.Start()
 	defer enricher.Stop()
 

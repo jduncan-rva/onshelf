@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/library"
+	"github.com/jduncan-rva/onshelf/internal/llm"
 )
 
 // Each queue read gets its own bound, and each work or author gets its own network budget, so time
@@ -23,7 +24,7 @@ const (
 	persistTimeout   = 5 * time.Second
 )
 
-// Enricher runs a lightweight background loop enriching pending works.
+// Enricher runs a background loop enriching pending works, authors, and series.
 type Enricher struct {
 	store       *library.Store
 	resolver    *Resolver
@@ -35,6 +36,8 @@ type Enricher struct {
 	// OnCatalogEnriched, when set before Start, is called after a successful
 	// enrichment commits so the tag indexer picks up refreshed catalog metadata.
 	OnCatalogEnriched func()
+	// SeriesSettings, when set before Start, supplies household LLM settings for series fallback.
+	SeriesSettings *llm.Store
 }
 
 func NewEnricher(store *library.Store, resolver *Resolver) *Enricher {
@@ -133,6 +136,7 @@ func (e *Enricher) processOnce() {
 		}
 		e.enrichAuthor(a)
 	}
+	e.processSeries()
 }
 
 // listPending reads one phase of the queue under its own bounded context.
