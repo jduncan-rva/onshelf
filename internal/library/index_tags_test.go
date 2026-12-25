@@ -129,6 +129,61 @@ func TestWorkIndexTagsFTSAndPrivacy(t *testing.T) {
 	}
 }
 
+func TestBackfillWorkTagIndexingVisibility(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	users := auth.NewStore(conn)
+	alice, err := users.SetupAdmin(ctx, "alice@test.test", "Alice", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := users.CreateUser(ctx, "bob@test.test", "Bob", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(conn, filepath.Join(dir, "covers"))
+
+	bobPrivate, err := s.CreateWork(ctx, bob.ID, CreateWorkInput{
+		Title: "Bob Unindexed",
+		Tags:  []string{"bob-only"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := func() string {
+		t.Helper()
+		var st string
+		if err := conn.QueryRowContext(ctx, `SELECT index_tags_status FROM works WHERE id = ?`, bobPrivate.ID).Scan(&st); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	if st := status(); st != "" {
+		t.Fatalf("setup bob work index_tags_status = %q, want empty", st)
+	}
+
+	if queued, err := s.BackfillWorkTagIndexing(ctx, alice.ID); err != nil || queued != 0 {
+		t.Fatalf("alice backfill = %d, %v; want 0", queued, err)
+	}
+	if st := status(); st != "" {
+		t.Fatalf("after alice backfill bob work index_tags_status = %q, want empty", st)
+	}
+
+	// Confirm the work was actually eligible for its owner.
+	if queued, err := s.BackfillWorkTagIndexing(ctx, bob.ID); err != nil || queued != 1 {
+		t.Fatalf("bob backfill = %d, %v; want 1", queued, err)
+	}
+	if st := status(); st != "pending" {
+		t.Fatalf("after bob backfill bob work index_tags_status = %q, want pending", st)
+	}
+}
+
 func TestWorkIndexTagsAutoBackfillAndRetryBackoff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
