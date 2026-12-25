@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 
 	"github.com/jduncan-rva/onshelf/internal/library"
 )
@@ -73,6 +74,40 @@ func (s *Server) handleGetSeries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleEnrichSeries(w http.ResponseWriter, r *http.Request) {
+	seriesID := r.PathValue("id")
+	if _, err := s.cfg.Library.GetSeries(r.Context(), currentUser(r).ID, seriesID); err != nil {
+		mapErr(w, err)
+		return
+	}
+	if s.cfg.Resolver == nil || !s.cfg.Resolver.Enabled() {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "disabled"})
+		return
+	}
+	if err := s.cfg.Library.QueueSeriesEnrichment(r.Context(), seriesID); err != nil {
+		mapErr(w, err)
+		return
+	}
+	if s.cfg.Enricher != nil {
+		s.cfg.Enricher.Notify()
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
+}
+
+func (s *Server) handleWishlistSeriesVolume(w http.ResponseWriter, r *http.Request) {
+	position, err := strconv.Atoi(r.PathValue("position"))
+	if err != nil || position < 1 {
+		writeErr(w, http.StatusBadRequest, "position must be a positive integer")
+		return
+	}
+	work, err := s.cfg.Library.WishlistSeriesVolume(r.Context(), currentUser(r).ID, r.PathValue("id"), position)
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, work)
 }
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
