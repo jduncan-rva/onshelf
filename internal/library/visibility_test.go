@@ -129,6 +129,10 @@ func (r *recordingResolver) LookupISBN(context.Context, string) (*CandidateBook,
 	return r.cand, r.err
 }
 
+func (r *recordingResolver) LookupASIN(context.Context, string) (*CandidateBook, error) {
+	return r.cand, r.err
+}
+
 func TestCheckBookPaths(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

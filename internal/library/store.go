@@ -76,9 +76,10 @@ func (s *Store) activeOpenWarningsLookup() OpenWarningsLookup {
 }
 
 // Resolver is satisfied by metadata.Resolver so CheckBook can resolve unknown
-// ISBNs and missed text queries to upstream catalog candidates.
+// ISBNs, ASINs, and missed text queries to upstream catalog candidates.
 type Resolver interface {
 	LookupISBN(ctx context.Context, isbn string) (*CandidateBook, error)
+	LookupASIN(ctx context.Context, asin string) (*CandidateBook, error)
 	Search(ctx context.Context, query string) ([]CandidateBook, error)
 }
 

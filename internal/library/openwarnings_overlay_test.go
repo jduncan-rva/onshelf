@@ -332,6 +332,10 @@ func (r stubResolver) LookupISBN(_ context.Context, isbn string) (*library.Candi
 	return r.isbn[isbn], nil
 }
 
+func (r stubResolver) LookupASIN(context.Context, string) (*library.CandidateBook, error) {
+	return nil, nil
+}
+
 func (r stubResolver) Search(context.Context, string) ([]library.CandidateBook, error) {
 	return r.find, nil
 }

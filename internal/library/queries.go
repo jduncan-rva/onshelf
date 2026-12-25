@@ -465,24 +465,34 @@ func listWorksOrder(userID, sortBy string, m searchMatch) (string, []any) {
 	}
 }
 
-// CheckBook executes the Bookstore Verdict lookup: exact ISBN, upstream work-key cross-match, or FTS title/author.
+// CheckBook executes the Bookstore Verdict lookup: exact ISBN, Kindle ASIN/link/share,
+// upstream work-key cross-match, or FTS title/author.
 func (s *Store) CheckBook(ctx context.Context, userID, query string, resolver Resolver) (*CheckResult, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return nil, fmt.Errorf("%w: query q is required", ErrInvalidInput)
 	}
-	res := &CheckResult{Query: q}
-	var (
-		detail   *WorkDetail
-		by       string
-		fallback OpenWarningsQuery
-		err      error
-	)
-	if i10, i13, ok := ParseISBNInput(q); ok {
-		fallback = OpenWarningsQuery{ISBN10: i10, ISBN13: i13}
-		detail, by, err = s.resolveISBNCheck(ctx, userID, i10, i13, resolver, res)
-	} else {
-		detail, by, err = s.resolveTextCheck(ctx, userID, q, resolver, res)
+	parsed := ParseLookupInput(q)
+	res := &CheckResult{Query: q, ASIN: parsed.ASIN, InputKind: parsed.Kind, InputNotice: parsed.Notice}
+	if parsed.Kind == LookupKindShortLink {
+		res.CheckVerdict = CheckVerdict{
+			MatchedBy: "none", Verdict: "not_in_library", Headline: "Not in your library",
+			ContentWarnings: []ContentWarning{}, ContentWarningStatus: ContentWarningStatusUnreviewed,
+		}
+		return res, nil
+	}
+	var detail *WorkDetail
+	var by string
+	var fallback OpenWarningsQuery
+	var err error
+	switch parsed.Kind {
+	case LookupKindISBN:
+		fallback = OpenWarningsQuery{ISBN10: parsed.ISBN10, ISBN13: parsed.ISBN13}
+		detail, by, err = s.resolveISBNCheck(ctx, userID, parsed.ISBN10, parsed.ISBN13, resolver, res)
+	case LookupKindASIN, LookupKindKindleLink:
+		detail, by, err = s.resolveASINCheck(ctx, userID, parsed.ASIN, parsed.Text, resolver, res)
+	default:
+		detail, by, err = s.resolveTextCheck(ctx, userID, parsed.Text, resolver, res, "")
 	}
 	if err != nil {
 		return nil, err
@@ -493,6 +503,36 @@ func (s *Store) CheckBook(ctx context.Context, userID, query string, resolver Re
 		return nil, err
 	}
 	return res, nil
+}
+
+// resolveASINCheck checks the caller's visible and family-owned catalog by ASIN
+// first, then resolves upstream via LookupASIN, falling back to text search
+// when no match is found and a URL slug or share title is available.
+func (s *Store) resolveASINCheck(ctx context.Context, userID, asin, text string, resolver Resolver, res *CheckResult) (*WorkDetail, string, error) {
+	match, err := findWorkByMatch(ctx, s.db, "", "", asin, "", "", "")
+	if err != nil {
+		return nil, "", err
+	}
+	detail, err := s.visibleCheckWork(ctx, userID, match.workID)
+	if err != nil || detail != nil {
+		return detail, match.by, err
+	}
+	if resolver != nil {
+		cand, err := resolver.LookupASIN(ctx, asin)
+		if err != nil {
+			res.LookupError = err.Error()
+			return nil, "", nil
+		}
+		if cand != nil {
+			cand.ASIN = asin
+			res.Candidate = cand
+			return s.matchCandidate(ctx, userID, cand)
+		}
+	}
+	if text != "" {
+		return s.resolveTextCheck(ctx, userID, text, resolver, res, asin)
+	}
+	return nil, "", nil
 }
 
 // resolveISBNCheck tries the caller's visible local catalog first, then falls
@@ -527,19 +567,21 @@ func (s *Store) matchCandidate(ctx context.Context, userID string, cand *Candida
 	if len(cand.Authors) > 0 {
 		primaryAuthor = cand.Authors[0]
 	}
-	workID, by, err := s.FindWorkByMatch(ctx, cand.ISBN10, cand.ISBN13, cand.OpenLibraryWorkKey, cand.Title, primaryAuthor)
+	asin, _ := NormalizeASIN(cand.ASIN)
+	match, err := findWorkByMatch(ctx, s.db, cand.ISBN10, cand.ISBN13, asin, cand.OpenLibraryWorkKey, cand.Title, primaryAuthor)
 	if err != nil {
 		return nil, "", err
 	}
-	detail, err := s.visibleCheckWork(ctx, userID, workID)
-	return detail, "work_" + by, err
+	detail, err := s.visibleCheckWork(ctx, userID, match.workID)
+	return detail, "work_" + match.by, err
 }
 
 // resolveTextCheck runs the visibility-filtered title/author search and
 // selects the top match. Only on a local miss does it ask the resolver's
 // catalog search, returning each candidate with its own Work-level verdict and
-// the first candidate as the initial choice.
-func (s *Store) resolveTextCheck(ctx context.Context, userID, q string, resolver Resolver, res *CheckResult) (*WorkDetail, string, error) {
+// the first candidate as the initial choice. When attachASIN is non-empty, it
+// is attached onto every returned candidate.
+func (s *Store) resolveTextCheck(ctx context.Context, userID, q string, resolver Resolver, res *CheckResult, attachASIN string) (*WorkDetail, string, error) {
 	matches, _, err := s.ListWorks(ctx, userID, ListFilter{Query: q, Limit: 8, family: true})
 	if err != nil {
 		return nil, "", err
@@ -560,6 +602,9 @@ func (s *Store) resolveTextCheck(ctx context.Context, userID, q string, resolver
 	var first *WorkDetail
 	firstBy := ""
 	for i, cand := range found {
+		if attachASIN != "" {
+			cand.ASIN = attachASIN
+		}
 		detail, by, err := s.matchCandidate(ctx, userID, &cand)
 		if err != nil {
 			return nil, "", err

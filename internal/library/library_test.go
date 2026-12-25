@@ -26,6 +26,10 @@ func (f fakeResolver) LookupISBN(_ context.Context, isbn string) (*CandidateBook
 	return f.byISBN[isbn], nil
 }
 
+func (fakeResolver) LookupASIN(context.Context, string) (*CandidateBook, error) {
+	return nil, nil
+}
+
 func (fakeResolver) Search(context.Context, string) ([]CandidateBook, error) {
 	return nil, nil
 }
