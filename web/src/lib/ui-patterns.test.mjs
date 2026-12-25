@@ -715,3 +715,55 @@ test('OpenWarnings overlay, override/dismiss/restore UX, and Absence != Safe ren
   assert.doesNotMatch(offline, /\bTrigger-free\b/i);
   assert.ok(offline.indexOf('Cached verdict') < offline.indexOf('aria-label="Content warnings"'));
 });
+
+test('OpenWarnings contribution modal and Book Detail trigger uphold BRAND/UX, CC0, and privacy invariants', () => {
+  const modal = readSrc('components/OpenWarningsContributeModal.svelte');
+  const cw = readSrc('components/ContentWarnings.svelte');
+  const drawer = readSrc('components/BookDetailDrawer.svelte');
+
+  // Semantic tokens only, no hex literals, no window.confirm.
+  assert.doesNotMatch(modal, /#[0-9a-fA-F]{3,8}\b/);
+  assert.doesNotMatch(modal, /window\.confirm/);
+  assert.doesNotMatch(modal, /\bslate-|\bzinc-/);
+
+  // Tier 2 accessible dialog overlay with focus trap, Escape handling, safe-area inset, and >=44px controls.
+  assert.match(modal, /fixed inset-0 z-50 flex items-end md:items-center md:justify-center/);
+  assert.match(modal, /role="dialog"/);
+  assert.match(modal, /aria-modal="true"/);
+  assert.match(modal, /trapTabKey\(e, dialogEl\)/);
+  assert.match(modal, /e\.key === 'Escape'/);
+  assert.match(modal, /e\.stopPropagation\(\)/);
+  assert.match(modal, /env\(safe-area-inset-bottom/);
+  assert.match(modal, /min-h-11/);
+
+  // Explicit unchecked-by-default CC0-1.0 & first-hand confirmations gate submission and manual exports.
+  assert.match(modal, /let cc0Confirmed = \$state\(false\);/);
+  assert.match(modal, /let originalObservation = \$state\(false\);/);
+  assert.match(modal, /CC0-1\.0/);
+  assert.match(modal, /StoryGraph, Hardcover, or DoesTheDogDie/);
+  assert.match(modal, /disabled=\{!canSubmitToIntake\}/);
+  assert.match(modal, /disabled=\{!canExportOrSubmit\}/);
+
+  // Canonical vs unmapped_labels separation, live UTF-8 byte counter, collapsible JSON preview, and manual fallbacks.
+  assert.match(modal, /Canonical warnings/);
+  assert.match(modal, /unmapped_labels/);
+  assert.match(modal, /\{noteCheck\.bytes\}\/\{CONTRIBUTION_NOTE_MAX_BYTES\} bytes/);
+  assert.match(modal, /Preview exact outgoing JSON payload/);
+  assert.match(modal, /Open pre-filled GitHub Issue/);
+  assert.match(modal, /Copy YAML/);
+  assert.match(modal, /Download YAML/);
+  assert.match(modal, /rel="noopener noreferrer"/);
+  assert.match(modal, /safeContributionLink\(result\)/);
+  assert.match(modal, /formatContributionError\(/);
+  assert.match(modal, /ONSHELF_DISABLE_ENRICHMENT=1/);
+
+  // ContentWarnings wires quiet trigger + omission caption and protects Escape while modal is open.
+  assert.match(cw, /Contribute to OpenWarnings/);
+  assert.match(cw, /<OpenWarningsContributeModal\b/);
+  assert.match(cw, /formatCompactExclusionCaption/);
+  assert.match(cw, /if \(confirmer\.current\(\) \|\| activeWarning \|\| contributeOpen\) return;/);
+
+  // BookDetailDrawer passes openwarnings_contribution_eligible and bookTitle.
+  assert.match(drawer, /contributionEligible=\{Boolean\(detail\.openwarnings_contribution_eligible\)\}/);
+  assert.match(drawer, /bookTitle=\{detail\.title\}/);
+});
