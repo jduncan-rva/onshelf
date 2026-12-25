@@ -43,9 +43,10 @@ release_init() {
     release_fail "GitHub token secret missing or empty at $token_file"
   fi
   GITHUB_TOKEN="$(tr -d '\r\n' < "$token_file")"
-  if [ -z "$GITHUB_TOKEN" ]; then
-    release_fail "GitHub token secret at $token_file is blank"
-  fi
+  case "$GITHUB_TOKEN" in
+    *[![:space:]]*) ;;
+    *) release_fail "GitHub token secret at $token_file is blank" ;;
+  esac
 }
 
 release_output() {
