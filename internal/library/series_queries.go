@@ -62,6 +62,13 @@ func (s *Store) visibleSeries(ctx context.Context, userID, seriesID string, seri
 	if err != nil {
 		return nil, err
 	}
+	if err := s.finishSeriesDetails(ctx, userID, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Store) finishSeriesDetails(ctx context.Context, userID string, out []SeriesDetail) error {
 	var works []*WorkSummary
 	for i := range out {
 		for j := range out[i].Entries {
@@ -69,10 +76,10 @@ func (s *Store) visibleSeries(ctx context.Context, userID, seriesID string, seri
 		}
 	}
 	if err := s.hydrateSummaries(ctx, userID, works); err != nil {
-		return nil, err
+		return err
 	}
 	for i := range out {
 		summarizeSeries(&out[i])
 	}
-	return out, nil
+	return s.attachMissingVolumes(ctx, out)
 }

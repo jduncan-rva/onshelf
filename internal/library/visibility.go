@@ -139,6 +139,9 @@ func summarizeSeries(sd *SeriesDetail) {
 	}
 	sd.TotalBooks = len(sd.Entries)
 	sd.MissingPositions = missingSeriesPositions(sd.Entries)
+	if sd.MissingVolumes == nil {
+		sd.MissingVolumes = make([]MissingSeriesVolume, 0)
+	}
 }
 
 const maxGapPosition = 1000

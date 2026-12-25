@@ -1,0 +1,152 @@
+package library
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+const maxTrailingSeriesVolumes = 3
+
+// attachMissingVolumes batch-loads enriched series_volumes for each series and
+// keeps only interior gaps (in MissingPositions) plus up to three trailing
+// volumes above the caller's highest visible integer position.
+func (s *Store) attachMissingVolumes(ctx context.Context, series []SeriesDetail) error {
+	if len(series) == 0 {
+		return nil
+	}
+	byID := make(map[string]*SeriesDetail, len(series))
+	ids := make([]string, len(series))
+	for i := range series {
+		ids[i] = series[i].ID
+		byID[series[i].ID] = &series[i]
+		series[i].MissingVolumes = make([]MissingSeriesVolume, 0)
+	}
+	volsBySeries := make(map[string][]MissingSeriesVolume)
+	for start := 0; start < len(ids); start += summaryBatchSize {
+		batch := ids[start:min(start+summaryBatchSize, len(ids))]
+		in, args := idList(batch)
+		err := s.eachRow(ctx, `
+			SELECT series_id, position, title, authors_json, isbn10, isbn13,
+			       COALESCE(cover_url, ''), first_published_year
+			FROM series_volumes
+			WHERE series_id IN (`+in+`)
+			ORDER BY series_id ASC, position ASC
+		`, args, func(rows *sql.Rows) error {
+			var seriesID, authorsJSON, isbn10, isbn13 string
+			var vol MissingSeriesVolume
+			if err := rows.Scan(&seriesID, &vol.Position, &vol.Title, &authorsJSON, &isbn10, &isbn13, &vol.CoverURL, &vol.FirstPublishedYear); err != nil {
+				return err
+			}
+			vol.Authors = decodeStringSlice(authorsJSON)
+			vol.ISBN = isbn13
+			if vol.ISBN == "" {
+				vol.ISBN = isbn10
+			}
+			volsBySeries[seriesID] = append(volsBySeries[seriesID], vol)
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("load series volumes: %w", err)
+		}
+	}
+	for id, sd := range byID {
+		sd.MissingVolumes = missingSeriesVolumes(sd.Entries, sd.MissingPositions, volsBySeries[id])
+	}
+	return nil
+}
+
+func missingSeriesVolumes(entries []SeriesEntry, missingPositions []int, volumes []MissingSeriesVolume) []MissingSeriesVolume {
+	if len(volumes) == 0 {
+		return make([]MissingSeriesVolume, 0)
+	}
+	missing := make(map[int]bool, len(missingPositions))
+	for _, pos := range missingPositions {
+		missing[pos] = true
+	}
+	maxPosition := 0
+	for _, entry := range entries {
+		if slot, ok := integerSlot(entry.Position); ok {
+			maxPosition = max(maxPosition, slot)
+		}
+	}
+	out := make([]MissingSeriesVolume, 0)
+	trailing := 0
+	for _, vol := range volumes {
+		if missing[vol.Position] {
+			vol.Trailing = false
+			out = append(out, vol)
+		} else if vol.Position > maxPosition && trailing < maxTrailingSeriesVolumes {
+			vol.Trailing = true
+			out = append(out, vol)
+			trailing++
+		}
+	}
+	return out
+}
+
+// WishlistSeriesVolume commits an enriched series_volumes row for a series
+// visible to the caller as an unowned TBR work (preserving any existing
+// non-none status and locked series memberships on matched works).
+func (s *Store) WishlistSeriesVolume(ctx context.Context, userID, seriesID string, position int) (*WorkDetail, error) {
+	if strings.TrimSpace(userID) == "" {
+		return nil, fmt.Errorf("%w: user_id is required", ErrInvalidInput)
+	}
+	if strings.TrimSpace(seriesID) == "" || position < 1 {
+		return nil, ErrNotFound
+	}
+	var seriesName, title, authorsJSON, isbn10, isbn13, coverURL, hcID, olKey string
+	var year *int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT se.name, sv.title, sv.authors_json, sv.isbn10, sv.isbn13,
+		       COALESCE(sv.cover_url, ''), sv.first_published_year,
+		       sv.hardcover_book_id, sv.openlibrary_work_key
+		FROM series se
+		JOIN series_volumes sv ON sv.series_id = se.id
+		WHERE se.id = ? AND sv.position = ?
+		  AND EXISTS (
+		      SELECT 1 FROM work_series ws
+		      JOIN works w ON w.id = ws.work_id
+		      WHERE ws.series_id = se.id AND `+visibleWork+`
+		  )
+	`, seriesID, position, userID, userID, userID, userID).Scan(
+		&seriesName, &title, &authorsJSON, &isbn10, &isbn13, &coverURL, &year, &hcID, &olKey,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load series volume: %w", err)
+	}
+	isbn := isbn13
+	if isbn == "" {
+		isbn = isbn10
+	}
+	pos := float64(position)
+	var hardcoverBookID *int
+	if id, err := strconv.Atoi(strings.TrimSpace(hcID)); err == nil && id > 0 {
+		hardcoverBookID = &id
+	}
+	res, err := s.CommitWork(ctx, userID, CreateWorkInput{
+		Title:              title,
+		Authors:            decodeStringSlice(authorsJSON),
+		FirstPublishedYear: year,
+		OpenLibraryWorkKey: strings.TrimSpace(olKey),
+		HardcoverBookID:    hardcoverBookID,
+		SeriesName:         seriesName,
+		SeriesPosition:     &pos,
+		ISBN:               isbn,
+		CoverSourceURL:     coverURL,
+		Owned:              false,
+		Status:             "tbr",
+		StatusIfUnset:      true,
+		FillMissing:        true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetWork(ctx, userID, res.WorkID)
+}
