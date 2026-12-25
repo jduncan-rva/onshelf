@@ -195,27 +195,33 @@ func TestResolveRequestUserPrecedence(t *testing.T) {
 
 	tests := []struct {
 		name      string
-		authHdr   string
+		authHdrs  []string
 		cookieVal string
 		wantID    string
 		wantErr   error
 	}{
-		{name: "bearer_overrides_cookie", authHdr: "Bearer " + memberKey, cookieVal: adminTok, wantID: member.ID},
-		{name: "lowercase_bearer_overrides_cookie", authHdr: "bearer " + memberKey, cookieVal: adminTok, wantID: member.ID},
-		{name: "invalid_bearer_fails_closed", authHdr: "Bearer onshelf_invalid", cookieVal: adminTok, wantErr: ErrUnauthorized},
-		{name: "revoked_bearer_fails_closed", authHdr: "Bearer " + revokedKey, cookieVal: adminTok, wantErr: ErrUnauthorized},
-		{name: "empty_bearer_fails_closed", authHdr: "Bearer   ", cookieVal: adminTok, wantErr: ErrUnauthorized},
-		{name: "basic_scheme_fails_closed", authHdr: "Basic dXNlcjpwYXNz", cookieVal: adminTok, wantErr: ErrUnauthorized},
-		{name: "bare_key_fails_closed", authHdr: memberKey, cookieVal: adminTok, wantErr: ErrUnauthorized},
-		{name: "whitespace_auth_falls_back_to_cookie", authHdr: "   \t  ", cookieVal: adminTok, wantID: admin.ID},
+		{name: "bearer_overrides_cookie", authHdrs: []string{"Bearer " + memberKey}, cookieVal: adminTok, wantID: member.ID},
+		{name: "lowercase_bearer_overrides_cookie", authHdrs: []string{"bearer " + memberKey}, cookieVal: adminTok, wantID: member.ID},
+		{name: "uppercase_bearer_overrides_cookie", authHdrs: []string{"BEARER " + memberKey}, cookieVal: adminTok, wantID: member.ID},
+		{name: "mixed_case_bearer_overrides_cookie", authHdrs: []string{"BeArEr " + memberKey}, cookieVal: adminTok, wantID: member.ID},
+		{name: "invalid_bearer_fails_closed", authHdrs: []string{"Bearer onshelf_invalid"}, cookieVal: adminTok, wantErr: ErrUnauthorized},
+		{name: "revoked_bearer_fails_closed", authHdrs: []string{"Bearer " + revokedKey}, cookieVal: adminTok, wantErr: ErrUnauthorized},
+		{name: "empty_bearer_fails_closed", authHdrs: []string{"Bearer   "}, cookieVal: adminTok, wantErr: ErrUnauthorized},
+		{name: "basic_scheme_fails_closed", authHdrs: []string{"Basic dXNlcjpwYXNz"}, cookieVal: adminTok, wantErr: ErrUnauthorized},
+		{name: "bare_key_fails_closed", authHdrs: []string{memberKey}, cookieVal: adminTok, wantErr: ErrUnauthorized},
+		{name: "multiple_blank_and_valid_bearer_fails_closed", authHdrs: []string{"", "Bearer " + memberKey}, cookieVal: adminTok, wantErr: ErrUnauthorized},
+		{name: "multiple_valid_bearer_and_blank_fails_closed", authHdrs: []string{"Bearer " + memberKey, ""}, cookieVal: adminTok, wantErr: ErrUnauthorized},
+		{name: "multiple_conflicting_bearer_fails_closed", authHdrs: []string{"Bearer " + memberKey, "Bearer onshelf_other"}, cookieVal: adminTok, wantErr: ErrUnauthorized},
+		{name: "multiple_blank_headers_fail_closed", authHdrs: []string{"", "   "}, cookieVal: adminTok, wantErr: ErrUnauthorized},
+		{name: "whitespace_auth_falls_back_to_cookie", authHdrs: []string{"   \t  "}, cookieVal: adminTok, wantID: admin.ID},
 		{name: "missing_credentials", wantErr: ErrUnauthorized},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
-			if tc.authHdr != "" {
-				req.Header.Set("Authorization", tc.authHdr)
+			for _, h := range tc.authHdrs {
+				req.Header.Add("Authorization", h)
 			}
 			if tc.cookieVal != "" {
 				req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: tc.cookieVal})
