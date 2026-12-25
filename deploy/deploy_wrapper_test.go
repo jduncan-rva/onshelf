@@ -75,7 +75,7 @@ func newWrapperFixture(t *testing.T) *wrapperFixture {
 			t.Fatalf("mkdir %s: %v", d, err)
 		}
 	}
-	for _, unit := range []string{"onshelf.container", "onshelf-dev.container"} {
+	for _, unit := range []string{"onshelf-dev.container"} {
 		data, err := os.ReadFile(unit)
 		if err != nil {
 			t.Fatalf("read %s: %v", unit, err)
@@ -323,6 +323,7 @@ func TestDeployTargetValidation(t *testing.T) {
 		{"missing target", nil, "Usage:"},
 		{"unknown target", []string{"staging"}, "Unknown deploy target staging"},
 		{"uppercase target", []string{"PROD"}, "Unknown deploy target PROD"},
+		{"retired prod target", []string{"prod"}, "Unknown deploy target prod"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := f.run(tc.args, nil)
@@ -362,7 +363,7 @@ func TestDeployImageRefGuards(t *testing.T) {
 		{"release outputs uppercase digest", map[string]string{"ONSHELF_IMAGE_REF": "", "WEDGWOOD_RELEASE_OUTPUTS": releaseOutputsJSON(t, map[string]string{"image_ref": upperDigest})}, "must be pinned by @sha256 digest"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f.assertFailure(f.run([]string{"prod"}, tc.env), tc.want)
+			f.assertFailure(f.run([]string{"dev"}, tc.env), tc.want)
 		})
 	}
 }
@@ -395,7 +396,7 @@ func TestDeploySSHPrerequisiteGuards(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f.assertFailure(f.run([]string{"prod"}, tc.env), tc.want)
+			f.assertFailure(f.run([]string{"dev"}, tc.env), tc.want)
 			f.assertTempCleaned()
 		})
 	}
@@ -417,7 +418,7 @@ func TestDeployQuadletValidationGuards(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newWrapperFixture(t)
-			quadletPath := filepath.Join(f.deployDir, "onshelf.container")
+			quadletPath := filepath.Join(f.deployDir, "onshelf-dev.container")
 			if tc.missing {
 				if err := os.Remove(quadletPath); err != nil {
 					t.Fatal(err)
@@ -425,7 +426,7 @@ func TestDeployQuadletValidationGuards(t *testing.T) {
 			} else if err := os.WriteFile(quadletPath, []byte(tc.content), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			f.assertFailure(f.run([]string{"prod"}, nil), tc.want)
+			f.assertFailure(f.run([]string{"dev"}, nil), tc.want)
 			f.assertTempCleaned()
 		})
 	}
@@ -451,10 +452,10 @@ func TestDeployHappyPathSSHPinningAndQuoting(t *testing.T) {
 		wantRegistry  string
 	}{
 		{
-			name: "prod via ONSHELF_IMAGE_REF", target: "prod", quadletFile: "onshelf.container",
-			wantImageRef: wrapperValidDigest, wantRepo: "onshelf/onshelf", wantContainer: "onshelf",
-			wantService: "onshelf.service", wantDataDir: "/home/jduncan/onshelf-data", wantPort: "8089",
-			wantTarget: "/etc/containers/systemd/onshelf.container", wantCommit: wrapperEnvSHA, wantRegistry: wrapperRegistry,
+			name: "dev via ONSHELF_IMAGE_REF", target: "dev", quadletFile: "onshelf-dev.container",
+			wantImageRef: wrapperValidDigest, wantRepo: "onshelf/onshelf-dev", wantContainer: "onshelf-dev",
+			wantService: "onshelf-dev.service", wantDataDir: "/home/jduncan/onshelf-dev-data", wantPort: "8090",
+			wantTarget: "/etc/containers/systemd/onshelf-dev.container", wantCommit: wrapperEnvSHA, wantRegistry: wrapperRegistry,
 		},
 		{
 			name: "dev via release outputs with default known_hosts", target: "dev", quadletFile: "onshelf-dev.container",
@@ -467,15 +468,15 @@ func TestDeployHappyPathSSHPinningAndQuoting(t *testing.T) {
 			wantPort: "8090", wantTarget: "/etc/containers/systemd/onshelf-dev.container", wantCommit: wrapperReleaseSHA, wantRegistry: wrapperRegistry,
 		},
 		{
-			name: "shell metacharacters quoted faithfully", target: "prod", quadletFile: "onshelf.container",
+			name: "shell metacharacters quoted faithfully", target: "dev", quadletFile: "onshelf-dev.container",
 			env: map[string]string{
 				"WEDGWOOD_REGISTRY":    "reg.example.test:5000/a'b $HOME",
-				"ONSHELF_QUADLET_PATH": "/tmp/dir with 'quote'/$HOME;echo PWNED/onshelf.container",
+				"ONSHELF_QUADLET_PATH": "/tmp/dir with 'quote'/$HOME;echo PWNED/onshelf-dev.container",
 				"WEDGWOOD_COMMIT_SHA":  "abc'123 $HOME;uname",
 			},
-			wantImageRef: wrapperValidDigest, wantRepo: "onshelf/onshelf", wantContainer: "onshelf",
-			wantService: "onshelf.service", wantDataDir: "/home/jduncan/onshelf-data", wantPort: "8089",
-			wantTarget: "/tmp/dir with 'quote'/$HOME;echo PWNED/onshelf.container", wantCommit: "abc'123 $HOME;uname",
+			wantImageRef: wrapperValidDigest, wantRepo: "onshelf/onshelf-dev", wantContainer: "onshelf-dev",
+			wantService: "onshelf-dev.service", wantDataDir: "/home/jduncan/onshelf-dev-data", wantPort: "8090",
+			wantTarget: "/tmp/dir with 'quote'/$HOME;echo PWNED/onshelf-dev.container", wantCommit: "abc'123 $HOME;uname",
 			wantRegistry: "reg.example.test:5000/a'b $HOME",
 		},
 	} {
@@ -549,7 +550,7 @@ func TestDeployExpectedCommitPrecedence(t *testing.T) {
 		{"git HEAD fallback", map[string]string{"WEDGWOOD_RELEASE_OUTPUTS": releaseOutputsJSON(t, map[string]string{"image_ref": wrapperValidDigest}), "WEDGWOOD_COMMIT_SHA": ""}, wrapperGitSHA, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := f.run([]string{"prod"}, tc.env)
+			res := f.run([]string{"dev"}, tc.env)
 			if res.exitCode != 0 {
 				t.Fatalf("deploy.sh failed code=%d output=%s", res.exitCode, res.output)
 			}
@@ -570,6 +571,6 @@ func TestDeployExpectedCommitPrecedence(t *testing.T) {
 	}
 
 	t.Run("malformed release outputs JSON fails closed", func(t *testing.T) {
-		f.assertFailure(f.run([]string{"prod"}, map[string]string{"WEDGWOOD_RELEASE_OUTPUTS": "{not-json"}), "parse error")
+		f.assertFailure(f.run([]string{"dev"}, map[string]string{"WEDGWOOD_RELEASE_OUTPUTS": "{not-json"}), "parse error")
 	})
 }
