@@ -500,14 +500,19 @@ func UserFromContext(ctx context.Context) (*User, bool) {
 
 // ResolveRequestUser checks Bearer API keys first, then the session cookie.
 func (s *Store) ResolveRequestUser(r *http.Request) (*User, error) {
-	if h := strings.TrimSpace(r.Header.Get("Authorization")); h != "" {
-		if token, ok := strings.CutPrefix(h, "Bearer "); ok {
-			return s.AuthenticateAPIKey(r.Context(), strings.TrimSpace(token))
-		}
-		if token, ok := strings.CutPrefix(h, "bearer "); ok {
-			return s.AuthenticateAPIKey(r.Context(), strings.TrimSpace(token))
-		}
+	values := r.Header.Values("Authorization")
+	if len(values) > 1 {
 		return nil, ErrUnauthorized
+	}
+	if len(values) == 1 {
+		if h := strings.TrimSpace(values[0]); h != "" {
+			scheme, token, ok := strings.Cut(h, " ")
+			token = strings.TrimSpace(token)
+			if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" || strings.ContainsAny(token, " \t") {
+				return nil, ErrUnauthorized
+			}
+			return s.AuthenticateAPIKey(r.Context(), token)
+		}
 	}
 	cookie, err := r.Cookie(SessionCookieName)
 	if err != nil || cookie.Value == "" {
