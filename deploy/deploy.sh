@@ -3,7 +3,7 @@ set -euo pipefail
 
 TARGET="${1:-}"
 if [ -z "$TARGET" ]; then
-  echo "Usage: ./deploy/deploy.sh <dev|prod>" >&2
+  echo "Usage: ./deploy/deploy.sh <dev>" >&2
   exit 2
 fi
 
@@ -17,17 +17,8 @@ case "$TARGET" in
     SERVICE_PORT="8090"
     IMAGE_REPO="onshelf/onshelf-dev"
     ;;
-  prod)
-    SERVICE_NAME="onshelf.service"
-    CONTAINER_NAME="onshelf"
-    QUADLET_SRC="deploy/onshelf.container"
-    QUADLET_TARGET="${ONSHELF_QUADLET_PATH:-/etc/containers/systemd/onshelf.container}"
-    DATA_DIR="/home/jduncan/onshelf-data"
-    SERVICE_PORT="8089"
-    IMAGE_REPO="onshelf/onshelf"
-    ;;
   *)
-    echo "Unknown deploy target $TARGET; allowed values: dev, prod" >&2
+    echo "Unknown deploy target $TARGET; allowed values: dev" >&2
     exit 2
     ;;
 esac

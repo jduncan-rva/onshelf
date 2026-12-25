@@ -16,7 +16,7 @@
 | `internal/api/` | JSON REST API (`/api/v1/`), built-in stateless MCP server (`/api/v1/mcp`), embedded OpenAPI 3.1 spec, cover serving, embedded SPA fallback |
 | `web/` | Svelte 5 + TypeScript + Tailwind CSS v4 SPA embedded via `web/embed.go` |
 | `site/` | Independent static `onshelf.cc` site (`site/public/`) and nested Go checker module (`site/tools/sitecheck/`) |
-| `deploy/` | `Containerfile`, rootful Podman Quadlet (`onshelf.container`), and `deploy.sh` |
+| `deploy/` | `Containerfile`, the dev rootful Podman Quadlet (`onshelf-dev.container`), `deploy.sh` (dev-only rollout), and `examples/` operator templates (generic `onshelf.container`, compose, systemd, PaaS) |
 
 Canonical specs: [`BRAND.md`](BRAND.md), [`UX.md`](UX.md), [`DESIGN.md`](DESIGN.md).
 
