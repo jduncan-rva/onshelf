@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/jduncan-rva/onshelf/internal/db"
+	"github.com/jduncan-rva/onshelf/internal/openwarnings/taxonomy"
 )
 
 const (
@@ -35,151 +37,42 @@ type ContentWarningInput struct {
 	SourceURL string `json:"source_url"`
 }
 
-// CanonicalContentWarning is one curated starter vocabulary entry.
+// CanonicalContentWarning is one canonical OpenWarnings vocabulary entry.
 type CanonicalContentWarning struct {
-	Label  string `json:"label"`
-	Domain string `json:"domain"`
+	ID          string   `json:"id"`
+	Label       string   `json:"label"`
+	Domain      string   `json:"domain"`
+	DomainID    string   `json:"domain_id"`
+	Parent      string   `json:"parent,omitempty"`
+	ParentLabel string   `json:"parent_label,omitempty"`
+	Aliases     []string `json:"aliases,omitempty"`
+	MediaTypes  []string `json:"media_types,omitempty"`
+	Deprecated  bool     `json:"deprecated,omitempty"`
+	ReplacedBy  string   `json:"replaced_by,omitempty"`
 }
 
-// ContentWarningVocabulary pairs the curated starter labels with labels used on works visible to the caller.
+// ContentWarningVocabulary pairs the active canonical OpenWarnings vocabulary
+// with labels used on works visible to the caller.
 type ContentWarningVocabulary struct {
-	Canonical []CanonicalContentWarning `json:"canonical"`
-	Household []LabelCount              `json:"household"`
+	TaxonomyVersion string                    `json:"taxonomy_version,omitempty"`
+	Canonical       []CanonicalContentWarning `json:"canonical"`
+	Household       []LabelCount              `json:"household"`
 }
 
-var canonicalContentWarnings = []CanonicalContentWarning{
-	// Animals
-	{Label: "Animal abuse", Domain: "Animals"},
-	{Label: "Animal death", Domain: "Animals"},
-	{Label: "Animal cruelty", Domain: "Animals"},
-
-	// Violence & Gore
-	{Label: "Violence", Domain: "Violence & Gore"},
-	{Label: "Graphic violence", Domain: "Violence & Gore"},
-	{Label: "Gore", Domain: "Violence & Gore"},
-	{Label: "Blood", Domain: "Violence & Gore"},
-	{Label: "Murder", Domain: "Violence & Gore"},
-	{Label: "Torture", Domain: "Violence & Gore"},
-	{Label: "Gun violence", Domain: "Violence & Gore"},
-	{Label: "Police brutality", Domain: "Violence & Gore"},
-	{Label: "Kidnapping", Domain: "Violence & Gore"},
-	{Label: "Death penalty", Domain: "Violence & Gore"},
-
-	// Sexual Violence
-	{Label: "Sexual assault", Domain: "Sexual Violence"},
-	{Label: "Rape", Domain: "Sexual Violence"},
-	{Label: "Sexual violence", Domain: "Sexual Violence"},
-	{Label: "Sexual harassment", Domain: "Sexual Violence"},
-	{Label: "Incest", Domain: "Sexual Violence"},
-	{Label: "Pedophilia", Domain: "Sexual Violence"},
-
-	// Abuse & Relationships
-	{Label: "Physical abuse", Domain: "Abuse & Relationships"},
-	{Label: "Emotional abuse", Domain: "Abuse & Relationships"},
-	{Label: "Domestic abuse", Domain: "Abuse & Relationships"},
-	{Label: "Child abuse", Domain: "Abuse & Relationships"},
-	{Label: "Sexual abuse", Domain: "Abuse & Relationships"},
-	{Label: "Gaslighting", Domain: "Abuse & Relationships"},
-	{Label: "Toxic relationship", Domain: "Abuse & Relationships"},
-	{Label: "Infidelity", Domain: "Abuse & Relationships"},
-	{Label: "Stalking", Domain: "Abuse & Relationships"},
-	{Label: "Bullying", Domain: "Abuse & Relationships"},
-	{Label: "Neglect", Domain: "Abuse & Relationships"},
-
-	// Mental Health & Suicide
-	{Label: "Suicide", Domain: "Mental Health & Suicide"},
-	{Label: "Suicidal ideation", Domain: "Mental Health & Suicide"},
-	{Label: "Self-harm", Domain: "Mental Health & Suicide"},
-	{Label: "Eating disorder", Domain: "Mental Health & Suicide"},
-	{Label: "Depression", Domain: "Mental Health & Suicide"},
-	{Label: "Anxiety", Domain: "Mental Health & Suicide"},
-	{Label: "Panic attack", Domain: "Mental Health & Suicide"},
-	{Label: "PTSD", Domain: "Mental Health & Suicide"},
-	{Label: "Psychosis", Domain: "Mental Health & Suicide"},
-	{Label: "Mental illness", Domain: "Mental Health & Suicide"},
-	{Label: "Confinement", Domain: "Mental Health & Suicide"},
-
-	// Death & Grief
-	{Label: "Death", Domain: "Death & Grief"},
-	{Label: "Death of a parent", Domain: "Death & Grief"},
-	{Label: "Death of a child", Domain: "Death & Grief"},
-	{Label: "Death of a loved one", Domain: "Death & Grief"},
-	{Label: "Grief", Domain: "Death & Grief"},
-	{Label: "Terminal illness", Domain: "Death & Grief"},
-	{Label: "Funeral", Domain: "Death & Grief"},
-
-	// Substance Use
-	{Label: "Alcohol", Domain: "Substance Use"},
-	{Label: "Alcoholism", Domain: "Substance Use"},
-	{Label: "Drug use", Domain: "Substance Use"},
-	{Label: "Drug abuse", Domain: "Substance Use"},
-	{Label: "Addiction", Domain: "Substance Use"},
-	{Label: "Overdose", Domain: "Substance Use"},
-	{Label: "Smoking", Domain: "Substance Use"},
-
-	// Medical & Bodily Harm
-	{Label: "Medical content", Domain: "Medical & Bodily Harm"},
-	{Label: "Hospitalization", Domain: "Medical & Bodily Harm"},
-	{Label: "Chronic illness", Domain: "Medical & Bodily Harm"},
-	{Label: "Cancer", Domain: "Medical & Bodily Harm"},
-	{Label: "Injury", Domain: "Medical & Bodily Harm"},
-	{Label: "Vomiting", Domain: "Medical & Bodily Harm"},
-	{Label: "Cannibalism", Domain: "Medical & Bodily Harm"},
-	{Label: "Dementia", Domain: "Medical & Bodily Harm"},
-	{Label: "Body horror", Domain: "Medical & Bodily Harm"},
-
-	// Pregnancy & Childbirth
-	{Label: "Pregnancy", Domain: "Pregnancy & Childbirth"},
-	{Label: "Childbirth", Domain: "Pregnancy & Childbirth"},
-	{Label: "Miscarriage", Domain: "Pregnancy & Childbirth"},
-	{Label: "Stillbirth", Domain: "Pregnancy & Childbirth"},
-	{Label: "Abortion", Domain: "Pregnancy & Childbirth"},
-	{Label: "Infertility", Domain: "Pregnancy & Childbirth"},
-	{Label: "Postpartum depression", Domain: "Pregnancy & Childbirth"},
-
-	// Discrimination
-	{Label: "Racism", Domain: "Discrimination"},
-	{Label: "Sexism", Domain: "Discrimination"},
-	{Label: "Misogyny", Domain: "Discrimination"},
-	{Label: "Homophobia", Domain: "Discrimination"},
-	{Label: "Transphobia", Domain: "Discrimination"},
-	{Label: "Ableism", Domain: "Discrimination"},
-	{Label: "Antisemitism", Domain: "Discrimination"},
-	{Label: "Islamophobia", Domain: "Discrimination"},
-	{Label: "Classism", Domain: "Discrimination"},
-	{Label: "Hate crime", Domain: "Discrimination"},
-	{Label: "Slurs", Domain: "Discrimination"},
-	{Label: "Religious bigotry", Domain: "Discrimination"},
-
-	// War & Genocide
-	{Label: "War", Domain: "War & Genocide"},
-	{Label: "Genocide", Domain: "War & Genocide"},
-	{Label: "Slavery", Domain: "War & Genocide"},
-	{Label: "Colonialism", Domain: "War & Genocide"},
-	{Label: "Terrorism", Domain: "War & Genocide"},
-	{Label: "Refugees", Domain: "War & Genocide"},
-	{Label: "Famine", Domain: "War & Genocide"},
-
-	// Disasters & Phobias
-	{Label: "Natural disaster", Domain: "Disasters & Phobias"},
-	{Label: "Fire", Domain: "Disasters & Phobias"},
-	{Label: "Drowning", Domain: "Disasters & Phobias"},
-	{Label: "Car accident", Domain: "Disasters & Phobias"},
-	{Label: "Plane crash", Domain: "Disasters & Phobias"},
-	{Label: "Spiders", Domain: "Disasters & Phobias"},
-	{Label: "Snakes", Domain: "Disasters & Phobias"},
-	{Label: "Insects", Domain: "Disasters & Phobias"},
-	{Label: "Claustrophobia", Domain: "Disasters & Phobias"},
-	{Label: "Heights", Domain: "Disasters & Phobias"},
-}
-
-var contentWarningDomainByNorm = func() map[string]string {
-	m := make(map[string]string, len(canonicalContentWarnings))
-	for _, entry := range canonicalContentWarnings {
-		m[normalizeContentWarningLabel(entry.Label)] = entry.Domain
+func toCanonicalContentWarning(w taxonomy.Warning) CanonicalContentWarning {
+	return CanonicalContentWarning{
+		ID:          w.ID,
+		Label:       w.Label,
+		Domain:      w.DomainLabel,
+		DomainID:    w.Domain,
+		Parent:      w.Parent,
+		ParentLabel: w.ParentLabel,
+		Aliases:     slices.Clone(w.Aliases),
+		MediaTypes:  slices.Clone(w.MediaTypes),
+		Deprecated:  w.Deprecated,
+		ReplacedBy:  w.ReplacedBy,
 	}
-	return m
-}()
+}
 
 type normalizedContentWarning struct {
 	label           string
@@ -194,7 +87,7 @@ func normalizeContentWarningLabel(raw string) string {
 	return strings.ToLower(strings.Join(strings.Fields(raw), " "))
 }
 
-func normalizeContentWarningInput(in ContentWarningInput) (normalizedContentWarning, error) {
+func normalizeContentWarningInput(in ContentWarningInput, tax *taxonomy.Taxonomy) (normalizedContentWarning, error) {
 	label := strings.Join(strings.Fields(in.Label), " ")
 	if label == "" {
 		return normalizedContentWarning{}, fmt.Errorf("%w: content warning label is required", ErrInvalidInput)
@@ -222,7 +115,7 @@ func normalizeContentWarningInput(in ContentWarningInput) (normalizedContentWarn
 	return normalizedContentWarning{
 		label:           label,
 		normalizedLabel: norm,
-		domain:          contentWarningDomainByNorm[norm],
+		domain:          tax.LookupDomain(label),
 		severity:        severity,
 		note:            note,
 		sourceURL:       sourceURL,
@@ -278,7 +171,7 @@ func (s *Store) AddContentWarning(ctx context.Context, userID, workID string, in
 	if err := requireVisibleWork(ctx, s.db, userID, workID); err != nil {
 		return nil, err
 	}
-	norm, err := normalizeContentWarningInput(in)
+	norm, err := normalizeContentWarningInput(in, s.activeTaxonomy())
 	if err != nil {
 		return nil, err
 	}
@@ -325,7 +218,7 @@ func (s *Store) UpdateContentWarning(ctx context.Context, userID, warningID stri
 	if err != nil {
 		return nil, fmt.Errorf("lookup content warning: %w", err)
 	}
-	norm, err := normalizeContentWarningInput(in)
+	norm, err := normalizeContentWarningInput(in, s.activeTaxonomy())
 	if err != nil {
 		return nil, err
 	}
@@ -372,9 +265,18 @@ func (s *Store) DeleteContentWarning(ctx context.Context, userID, warningID stri
 	return nil
 }
 
-// ContentWarningVocabulary returns the curated starter vocabulary and counts of
-// warning labels present on works visible to userID.
+// ContentWarningVocabulary returns the active canonical OpenWarnings vocabulary
+// and counts of warning labels present on works visible to userID.
 func (s *Store) ContentWarningVocabulary(ctx context.Context, userID string) (*ContentWarningVocabulary, error) {
+	return s.SearchContentWarningVocabulary(ctx, userID, "")
+}
+
+// SearchContentWarningVocabulary returns the active canonical OpenWarnings
+// vocabulary and caller-visible household warning counts filtered by query.
+// A blank query returns all entries. Canonical entries match case-insensitively
+// against label, aliases, domain, domain_id, or id; household labels match
+// case-insensitively against label.
+func (s *Store) SearchContentWarningVocabulary(ctx context.Context, userID, query string) (*ContentWarningVocabulary, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT MIN(cw.label), COUNT(*) AS n
 		FROM work_content_warnings cw
@@ -387,22 +289,31 @@ func (s *Store) ContentWarningVocabulary(ctx context.Context, userID string) (*C
 		return nil, fmt.Errorf("list content warning vocabulary: %w", err)
 	}
 	defer rows.Close()
+	normQuery := normalizeContentWarningLabel(query)
 	household := make([]LabelCount, 0)
 	for rows.Next() {
 		var lc LabelCount
 		if err := rows.Scan(&lc.Label, &lc.Count); err != nil {
 			return nil, err
 		}
+		if normQuery != "" && !strings.Contains(normalizeContentWarningLabel(lc.Label), normQuery) {
+			continue
+		}
 		household = append(household, lc)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	canonical := make([]CanonicalContentWarning, len(canonicalContentWarnings))
-	copy(canonical, canonicalContentWarnings)
+	tax := s.activeTaxonomy()
+	warnings := tax.Search(query)
+	canonical := make([]CanonicalContentWarning, 0, len(warnings))
+	for _, w := range warnings {
+		canonical = append(canonical, toCanonicalContentWarning(w))
+	}
 	return &ContentWarningVocabulary{
-		Canonical: canonical,
-		Household: household,
+		TaxonomyVersion: tax.Version,
+		Canonical:       canonical,
+		Household:       household,
 	}, nil
 }
 
@@ -419,9 +330,10 @@ func (s *Store) ImportContentWarnings(ctx context.Context, userID, workID string
 	if len(items) == 0 {
 		return nil
 	}
+	tax := s.activeTaxonomy()
 	normalized := make([]normalizedContentWarning, 0, len(items))
 	for _, in := range items {
-		norm, err := normalizeContentWarningInput(in)
+		norm, err := normalizeContentWarningInput(in, tax)
 		if err != nil {
 			return err
 		}

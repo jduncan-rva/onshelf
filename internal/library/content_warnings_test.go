@@ -12,6 +12,7 @@ import (
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
+	"github.com/jduncan-rva/onshelf/internal/openwarnings/taxonomy"
 )
 
 func openCWTestStore(t *testing.T) (*Store, *auth.Store, string, string) {
@@ -71,7 +72,7 @@ func TestContentWarningsCRUDAndOrdering(t *testing.T) {
 	if err != nil {
 		t.Fatalf("add spiders: %v", err)
 	}
-	if wUnsetB.Domain != "Disasters & Phobias" || wUnsetB.Source != "manual" || wUnsetB.CreatedAt != now.UnixMilli() || wUnsetB.UpdatedAt != now.UnixMilli() {
+	if wUnsetB.Domain != "Disasters, Horror & Phobias" || wUnsetB.Source != "manual" || wUnsetB.CreatedAt != now.UnixMilli() || wUnsetB.UpdatedAt != now.UnixMilli() {
 		t.Fatalf("unexpected canonical warning: %+v", wUnsetB)
 	}
 	wUnsetA, err := s.AddContentWarning(ctx, alice, work.ID, ContentWarningInput{Label: "custom   plague", Note: "Brief mention", SourceURL: "https://example.test/cw"})
@@ -285,20 +286,34 @@ func TestContentWarningsVisibilityAndVocabulary(t *testing.T) {
 	}
 	assertWarningLabels(t, "CheckBook", check.Work.ContentWarnings, []string{"Animal abuse", "Alice custom"})
 
-	// Vocabulary scopes household labels strictly to caller-visible works and includes all 12 domains.
+	// Vocabulary scopes household labels strictly to caller-visible works and includes all 12 OpenWarnings domains / 193 entries.
 	aliceVocab, err := s.ContentWarningVocabulary(ctx, alice)
 	if err != nil {
 		t.Fatalf("alice vocab: %v", err)
 	}
+	if aliceVocab.TaxonomyVersion != "0.1.0" {
+		t.Fatalf("taxonomy_version = %q, want 0.1.0", aliceVocab.TaxonomyVersion)
+	}
+	if len(aliceVocab.Canonical) != 193 {
+		t.Fatalf("canonical count = %d, want 193", len(aliceVocab.Canonical))
+	}
 	wantDomains := map[string]bool{
-		"Animals": true, "Violence & Gore": true, "Sexual Violence": true,
-		"Abuse & Relationships": true, "Mental Health & Suicide": true, "Death & Grief": true,
-		"Substance Use": true, "Medical & Bodily Harm": true, "Pregnancy & Childbirth": true,
-		"Discrimination": true, "War & Genocide": true, "Disasters & Phobias": true,
+		"Animals": true, "Violence & Crime": true, "Sexual Content & Violence": true,
+		"Abuse & Relationships": true, "Mental Health & Self-Harm": true, "Death & Grief": true,
+		"Substances & Addiction": true, "Medical & Bodily Harm": true, "Pregnancy & Childbirth": true,
+		"Discrimination & Oppression": true, "War & Atrocities": true, "Disasters, Horror & Phobias": true,
 	}
 	seenDomains := map[string]bool{}
 	seenLabels := map[string]bool{}
+	seenIDs := map[string]bool{}
 	for _, entry := range aliceVocab.Canonical {
+		if entry.ID == "" || entry.DomainID == "" || entry.Domain == "" || entry.Label == "" {
+			t.Fatalf("incomplete canonical entry: %+v", entry)
+		}
+		if seenIDs[entry.ID] {
+			t.Fatalf("duplicate canonical id %q", entry.ID)
+		}
+		seenIDs[entry.ID] = true
 		norm := normalizeContentWarningLabel(entry.Label)
 		if seenLabels[norm] {
 			t.Fatalf("duplicate canonical label %q", entry.Label)
@@ -388,7 +403,7 @@ func TestContentWarningsImportIdempotent(t *testing.T) {
 	if m := byLabel["Animal death"]; m.ID != manual.ID || m.Source != "manual" || m.Severity != "moderate" || m.Note != "Manual note" {
 		t.Fatalf("manual warning was overwritten: %+v", m)
 	}
-	if v := byLabel["Violence"]; v.Source != "StoryGraph" || v.Severity != "graphic" || v.Note != "First wins" || v.Domain != "Violence & Gore" {
+	if v := byLabel["Violence"]; v.Source != "StoryGraph" || v.Severity != "graphic" || v.Note != "First wins" || v.Domain != "Violence & Crime" {
 		t.Fatalf("imported Violence unexpected: %+v", v)
 	}
 	if g := byLabel["Grief"]; g.Source != "StoryGraph" || g.Severity != "" || g.Domain != "Death & Grief" {
@@ -420,5 +435,237 @@ func TestContentWarningMigrationConstraints(t *testing.T) {
 	defer rows.Close()
 	if rows.Next() || rows.Err() != nil {
 		t.Fatalf("foreign key violation detected: %v", rows.Err())
+	}
+}
+
+func TestContentWarningsTaxonomySearchAndRollups(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _, alice, bob := openCWTestStore(t)
+
+	aliceWork, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Alice Search", Owned: true})
+	if err != nil {
+		t.Fatalf("create alice work: %v", err)
+	}
+	// Alias lookup resolves domain on add, update, and import; custom labels keep empty domain.
+	byAlias, err := s.AddContentWarning(ctx, alice, aliceWork.ID, ContentWarningInput{Label: "  puppy   dies  "})
+	if err != nil {
+		t.Fatalf("add alias warning: %v", err)
+	}
+	if byAlias.Domain != "Animals" {
+		t.Fatalf("alias domain = %q, want Animals", byAlias.Domain)
+	}
+	updated, err := s.UpdateContentWarning(ctx, alice, byAlias.ID, ContentWarningInput{Label: "arachnophobia"})
+	if err != nil {
+		t.Fatalf("update alias warning: %v", err)
+	}
+	if updated.Domain != "Disasters, Horror & Phobias" {
+		t.Fatalf("updated alias domain = %q, want Disasters, Horror & Phobias", updated.Domain)
+	}
+	if err := s.ImportContentWarnings(ctx, alice, aliceWork.ID, []ContentWarningInput{
+		{Label: "pet death"},
+		{Label: "Custom household warning"},
+	}, "StoryGraph"); err != nil {
+		t.Fatalf("import alias and custom: %v", err)
+	}
+	gotWork, err := s.GetWork(ctx, alice, aliceWork.ID)
+	if err != nil {
+		t.Fatalf("get work: %v", err)
+	}
+	domainsByLabel := map[string]string{}
+	for _, cw := range gotWork.ContentWarnings {
+		domainsByLabel[cw.Label] = cw.Domain
+	}
+	if domainsByLabel["pet death"] != "Animals" {
+		t.Fatalf("imported alias domain = %q, want Animals", domainsByLabel["pet death"])
+	}
+	if domainsByLabel["Custom household warning"] != "" {
+		t.Fatalf("custom warning domain = %q, want empty", domainsByLabel["Custom household warning"])
+	}
+
+	bobWork, err := s.CreateWork(ctx, bob, CreateWorkInput{Title: "Bob Search", Owned: true})
+	if err != nil {
+		t.Fatalf("create bob work: %v", err)
+	}
+	if _, err := s.AddContentWarning(ctx, bob, bobWork.ID, ContentWarningInput{Label: "Custom bob secret"}); err != nil {
+		t.Fatalf("add bob custom warning: %v", err)
+	}
+
+	// Alias search finds child entry with resolved parent rollup metadata.
+	aliasRes, err := s.SearchContentWarningVocabulary(ctx, alice, "  PUPPY   DIES ")
+	if err != nil {
+		t.Fatalf("alias search: %v", err)
+	}
+	if len(aliasRes.Canonical) != 1 {
+		t.Fatalf("alias search count = %d, want 1: %+v", len(aliasRes.Canonical), aliasRes.Canonical)
+	}
+	dog := aliasRes.Canonical[0]
+	if dog.ID != "animals.dog-death" || dog.Label != "Dog death" || dog.Domain != "Animals" || dog.DomainID != "animals" ||
+		dog.Parent != "animals.death" || dog.ParentLabel != "Animal death" {
+		t.Fatalf("unexpected dog-death entry: %+v", dog)
+	}
+
+	// Domain ID, domain label, and warning ID searches match accurately.
+	for _, tc := range []struct {
+		query  string
+		wantID string
+	}{
+		{"disasters-phobias", "disasters-phobias.arachnids-insects"},
+		{"War & Atrocities", "war.combat"},
+		{"animals.dog-death", "animals.dog-death"},
+	} {
+		res, err := s.SearchContentWarningVocabulary(ctx, alice, tc.query)
+		if err != nil {
+			t.Fatalf("search %q: %v", tc.query, err)
+		}
+		found := false
+		for _, entry := range res.Canonical {
+			if entry.ID == tc.wantID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("search %q missing expected id %q (got %d results)", tc.query, tc.wantID, len(res.Canonical))
+		}
+	}
+
+	// Household filter is case/whitespace insensitive and visibility-scoped.
+	householdRes, err := s.SearchContentWarningVocabulary(ctx, alice, "  custom   household ")
+	if err != nil {
+		t.Fatalf("household search: %v", err)
+	}
+	wantHousehold := []LabelCount{{Label: "Custom household warning", Count: 1}}
+	if !reflect.DeepEqual(householdRes.Household, wantHousehold) {
+		t.Fatalf("alice filtered household = %+v, want %+v", householdRes.Household, wantHousehold)
+	}
+	emptyRes, err := s.SearchContentWarningVocabulary(ctx, alice, "no-such-warning-xyz")
+	if err != nil {
+		t.Fatalf("empty search: %v", err)
+	}
+	if emptyRes.Canonical == nil || len(emptyRes.Canonical) != 0 || emptyRes.Household == nil || len(emptyRes.Household) != 0 {
+		t.Fatalf("empty search want non-nil empty slices, got %+v", emptyRes)
+	}
+
+	// Blank query returns the same result as ContentWarningVocabulary.
+	fullVocab, err := s.ContentWarningVocabulary(ctx, alice)
+	if err != nil {
+		t.Fatalf("full vocab: %v", err)
+	}
+	blankVocab, err := s.SearchContentWarningVocabulary(ctx, alice, "   ")
+	if err != nil {
+		t.Fatalf("blank vocab: %v", err)
+	}
+	if !reflect.DeepEqual(blankVocab, fullVocab) {
+		t.Fatalf("blank SearchContentWarningVocabulary != ContentWarningVocabulary")
+	}
+}
+
+func TestContentWarningsDynamicTaxonomyProvider(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _, alice, _ := openCWTestStore(t)
+
+	work, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Dynamic Taxonomy", Owned: true})
+	if err != nil {
+		t.Fatalf("create work: %v", err)
+	}
+	// Existing warning stored under the embedded taxonomy remains untouched across swaps.
+	existing, err := s.AddContentWarning(ctx, alice, work.ID, ContentWarningInput{Label: "Spiders"})
+	if err != nil {
+		t.Fatalf("add spiders: %v", err)
+	}
+	if existing.Domain != "Disasters, Horror & Phobias" {
+		t.Fatalf("initial spiders domain = %q", existing.Domain)
+	}
+
+	customTax, err := taxonomy.Parse([]byte(`{
+		"version": "0.9.0",
+		"domains": [{"id": "custom", "label": "Custom Domain"}],
+		"warnings": [
+			{
+				"id": "custom.parent",
+				"domain": "custom",
+				"label": "Parent hazard",
+				"media_types": ["book"]
+			},
+			{
+				"id": "custom.child",
+				"domain": "custom",
+				"parent": "custom.parent",
+				"label": "Child hazard",
+				"aliases": ["tiny hazard"],
+				"media_types": ["book", "audiobook"],
+				"deprecated": true,
+				"replaced_by": "custom.parent"
+			}
+		]
+	}`))
+	if err != nil {
+		t.Fatalf("parse custom taxonomy: %v", err)
+	}
+
+	active := customTax
+	s.SetTaxonomyProvider(func() *taxonomy.Taxonomy { return active })
+
+	vocab, err := s.ContentWarningVocabulary(ctx, alice)
+	if err != nil {
+		t.Fatalf("custom vocab: %v", err)
+	}
+	if vocab.TaxonomyVersion != "0.9.0" || len(vocab.Canonical) != 2 {
+		t.Fatalf("custom vocab = version %q count %d, want 0.9.0 / 2", vocab.TaxonomyVersion, len(vocab.Canonical))
+	}
+	child := vocab.Canonical[1]
+	if child.ID != "custom.child" || child.Domain != "Custom Domain" || child.DomainID != "custom" ||
+		child.Parent != "custom.parent" || child.ParentLabel != "Parent hazard" ||
+		!reflect.DeepEqual(child.Aliases, []string{"tiny hazard"}) ||
+		!reflect.DeepEqual(child.MediaTypes, []string{"book", "audiobook"}) ||
+		!child.Deprecated || child.ReplacedBy != "custom.parent" {
+		t.Fatalf("unexpected custom child entry: %+v", child)
+	}
+
+	// Mutating returned slices must not corrupt subsequent reads.
+	child.Aliases[0] = "mutated"
+	child.MediaTypes[0] = "mutated"
+	vocabAgain, err := s.SearchContentWarningVocabulary(ctx, alice, "tiny hazard")
+	if err != nil {
+		t.Fatalf("search custom alias: %v", err)
+	}
+	if len(vocabAgain.Canonical) != 1 || vocabAgain.Canonical[0].Aliases[0] != "tiny hazard" || vocabAgain.Canonical[0].MediaTypes[0] != "book" {
+		t.Fatalf("taxonomy slice was mutated: %+v", vocabAgain.Canonical)
+	}
+
+	// Domain resolution uses the dynamic taxonomy.
+	added, err := s.AddContentWarning(ctx, alice, work.ID, ContentWarningInput{Label: "tiny hazard"})
+	if err != nil {
+		t.Fatalf("add dynamic alias warning: %v", err)
+	}
+	if added.Domain != "Custom Domain" {
+		t.Fatalf("dynamic alias domain = %q, want Custom Domain", added.Domain)
+	}
+
+	// Existing rows keep their stored domain.
+	gotWork, err := s.GetWork(ctx, alice, work.ID)
+	if err != nil {
+		t.Fatalf("get work: %v", err)
+	}
+	foundSpiders := false
+	for _, cw := range gotWork.ContentWarnings {
+		if cw.ID == existing.ID && cw.Domain == "Disasters, Horror & Phobias" {
+			foundSpiders = true
+		}
+	}
+	if !foundSpiders {
+		t.Fatalf("existing warning was not preserved: %+v", gotWork.ContentWarnings)
+	}
+
+	// Provider returning nil falls back to the embedded 193-entry taxonomy.
+	active = nil
+	fallbackVocab, err := s.ContentWarningVocabulary(ctx, alice)
+	if err != nil {
+		t.Fatalf("fallback vocab: %v", err)
+	}
+	if fallbackVocab.TaxonomyVersion != "0.1.0" || len(fallbackVocab.Canonical) != 193 {
+		t.Fatalf("fallback vocab = version %q count %d, want 0.1.0 / 193", fallbackVocab.TaxonomyVersion, len(fallbackVocab.Canonical))
 	}
 }
