@@ -101,29 +101,25 @@ func (c SSOConfig) validateAccessTokens() error {
 	return nil
 }
 
-// resolveAccessTokenEndpoints records the discovered JWKS and, when enabled,
+// resolveAccessTokenEndpoints records the validated JWKS and, when enabled,
 // introspection endpoints for access-token verification.
-func (p *SSOProvider) resolveAccessTokenEndpoints(ctx context.Context, provider *oidc.Provider, ep *ssoEndpoints) error {
+func (p *SSOProvider) resolveAccessTokenEndpoints(ctx context.Context, provider *oidc.Provider, jwksURL string, ep *ssoEndpoints) error {
 	if !p.AccessTokensEnabled() {
 		return nil
 	}
-	var meta struct {
-		JWKSURL       string `json:"jwks_uri"`
-		Introspection string `json:"introspection_endpoint"`
-	}
-	if err := provider.Claims(&meta); err != nil {
-		return fmt.Errorf("%w: discovery metadata: %v", ErrSSOUpstream, err)
-	}
-	if err := requireHTTPSURL("discovered jwks_uri", meta.JWKSURL); err != nil {
-		return fmt.Errorf("%w: %v", ErrSSOUpstream, err)
-	}
 	if p.cfg.Introspect {
+		var meta struct {
+			Introspection string `json:"introspection_endpoint"`
+		}
+		if err := provider.Claims(&meta); err != nil {
+			return fmt.Errorf("%w: discovery metadata: %v", ErrSSOUpstream, err)
+		}
 		if err := requireHTTPSURL("discovered introspection endpoint", meta.Introspection); err != nil {
 			return fmt.Errorf("%w: %v", ErrSSOUpstream, err)
 		}
 		ep.introspectionURL = meta.Introspection
 	}
-	ep.accessKeys = oidc.NewRemoteKeySet(ctx, meta.JWKSURL)
+	ep.accessKeys = oidc.NewRemoteKeySet(ctx, jwksURL)
 	return nil
 }
 
