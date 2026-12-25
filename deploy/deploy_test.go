@@ -120,6 +120,8 @@ func assertQuadletContract(t *testing.T, path, envFile, dataDir, port, imageLine
 				key == "ONSHELF_HARDCOVER_TOKEN" ||
 				key == "ONSHELF_AUDIOBOOKSHELF_URLS" ||
 				key == "ONSHELF_OPENWARNINGS_BASE_URL" ||
+				key == "ONSHELF_OPENWARNINGS_CONTRIBUTE_URL" ||
+				key == "ONSHELF_OPENWARNINGS_CONTRIBUTE_TOKEN" ||
 				key == "ONSHELF_DISABLE_ENRICHMENT" {
 				t.Fatalf("%s operator setting %q must not be hardcoded in Quadlet", path, line)
 			}
@@ -132,6 +134,8 @@ func assertQuadletContract(t *testing.T, path, envFile, dataDir, port, imageLine
 		"--env=ONSHELF_HARDCOVER_TOKEN",
 		"--env=ONSHELF_AUDIOBOOKSHELF_URLS",
 		"--env=ONSHELF_OPENWARNINGS_BASE_URL",
+		"--env=ONSHELF_OPENWARNINGS_CONTRIBUTE_URL",
+		"--env=ONSHELF_OPENWARNINGS_CONTRIBUTE_TOKEN",
 		"--env=ONSHELF_DISABLE_ENRICHMENT",
 	}
 	if !reflect.DeepEqual(podmanArgs, wantPodmanArgs) {
@@ -174,8 +178,22 @@ func TestDevQuadletOperatorEnvContract(t *testing.T) {
 		t.Fatalf("read examples/onshelf.container: %v", err)
 	}
 	exampleSections := parseQuadletSections(string(example))
-	if !containsLine(exampleSections["Container"], "PodmanArgs=--env=ONSHELF_OPENWARNINGS_BASE_URL") {
-		t.Fatalf("examples/onshelf.container missing PodmanArgs=--env=ONSHELF_OPENWARNINGS_BASE_URL: %v", exampleSections["Container"])
+	for _, want := range []string{
+		"PodmanArgs=--env=ONSHELF_OPENWARNINGS_BASE_URL",
+		"PodmanArgs=--env=ONSHELF_OPENWARNINGS_CONTRIBUTE_URL",
+		"PodmanArgs=--env=ONSHELF_OPENWARNINGS_CONTRIBUTE_TOKEN",
+	} {
+		if !containsLine(exampleSections["Container"], want) {
+			t.Fatalf("examples/onshelf.container missing %s: %v", want, exampleSections["Container"])
+		}
+	}
+	for _, line := range exampleSections["Container"] {
+		if strings.HasPrefix(line, "Environment=") {
+			key := strings.SplitN(strings.TrimPrefix(line, "Environment="), "=", 2)[0]
+			if key == "ONSHELF_OPENWARNINGS_CONTRIBUTE_URL" || key == "ONSHELF_OPENWARNINGS_CONTRIBUTE_TOKEN" {
+				t.Fatalf("examples/onshelf.container operator setting %q must not be hardcoded in Quadlet", line)
+			}
+		}
 	}
 
 	readme, err := os.ReadFile("../README.md")

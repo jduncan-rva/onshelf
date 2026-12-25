@@ -53,6 +53,12 @@ type Config struct {
 	DataDir string
 	// BaseURL overrides DefaultBaseURL (ONSHELF_OPENWARNINGS_BASE_URL) for self-hosted mirrors.
 	BaseURL string
+	// ContributeURL overrides the manifest's contribute_url (ONSHELF_OPENWARNINGS_CONTRIBUTE_URL).
+	ContributeURL string
+	// ContributeToken is an optional Bearer token pinned strictly to an explicit ContributeURL
+	// (ONSHELF_OPENWARNINGS_CONTRIBUTE_TOKEN). It is never logged, returned, or sent to a
+	// manifest-discovered contribute_url.
+	ContributeToken string
 	// Disabled (ONSHELF_DISABLE_ENRICHMENT=1) suppresses every outbound request.
 	Disabled bool
 	// HTTPClient, when set, supplies the transport (tests); redirect and scheme policy still apply.
@@ -61,22 +67,23 @@ type Config struct {
 
 // Status is the household dataset status shown in Settings -> Data.
 type Status struct {
-	Enabled            bool   `json:"enabled"`
-	EnrichmentDisabled bool   `json:"enrichment_disabled"`
-	Installed          bool   `json:"installed"`
-	Version            string `json:"version"`
-	SchemaVersion      string `json:"schema_version"`
-	TaxonomyVersion    string `json:"taxonomy_version"`
-	TaxonomySource     string `json:"taxonomy_source"`
-	GeneratedAt        string `json:"generated_at"`
-	ContributeURL      string `json:"contribute_url,omitempty"`
-	Counts             Counts `json:"counts"`
-	LastCheckedAt      string `json:"last_checked_at"`
-	LastSyncedAt       string `json:"last_synced_at"`
-	LastError          string `json:"last_error"`
-	Syncing            bool   `json:"syncing"`
-	Notice             string `json:"notice"`
-	CustomBaseURL      bool   `json:"custom_base_url"`
+	Enabled             bool   `json:"enabled"`
+	EnrichmentDisabled  bool   `json:"enrichment_disabled"`
+	Installed           bool   `json:"installed"`
+	Version             string `json:"version"`
+	SchemaVersion       string `json:"schema_version"`
+	TaxonomyVersion     string `json:"taxonomy_version"`
+	TaxonomySource      string `json:"taxonomy_source"`
+	GeneratedAt         string `json:"generated_at"`
+	ContributeURL       string `json:"contribute_url,omitempty"`
+	CustomContributeURL bool   `json:"custom_contribute_url"`
+	Counts              Counts `json:"counts"`
+	LastCheckedAt       string `json:"last_checked_at"`
+	LastSyncedAt        string `json:"last_synced_at"`
+	LastError           string `json:"last_error"`
+	Syncing             bool   `json:"syncing"`
+	Notice              string `json:"notice"`
+	CustomBaseURL       bool   `json:"custom_base_url"`
 }
 
 // dataset is one verified, opened release directory.
@@ -94,11 +101,12 @@ type syncCall struct {
 
 // Service owns the active dataset, the sync state row and the weekly background check.
 type Service struct {
-	db       *sql.DB
-	releases string
-	fetch    *fetcher
-	disabled bool
-	custom   bool
+	db         *sql.DB
+	releases   string
+	fetch      *fetcher
+	disabled   bool
+	custom     bool
+	contribute contributeConfig
 
 	mu     sync.RWMutex
 	active *dataset
@@ -137,13 +145,17 @@ func NewService(ctx context.Context, cfg Config) (*Service, error) {
 			override = http.DefaultTransport
 		}
 	}
+	contribute, err := newContributeConfig(cfg.ContributeURL, cfg.ContributeToken, override)
+	if err != nil {
+		return nil, err
+	}
 	releases := filepath.Join(cfg.DataDir, "openwarnings", "releases")
 	if err := os.MkdirAll(releases, 0o700); err != nil {
 		return nil, fmt.Errorf("openwarnings: create releases dir: %w", err)
 	}
 	svcCtx, cancel := context.WithCancel(context.Background())
 	s := &Service{
-		db: cfg.DB, releases: releases, disabled: cfg.Disabled, custom: custom,
+		db: cfg.DB, releases: releases, disabled: cfg.Disabled, custom: custom, contribute: contribute,
 		fetch: &fetcher{base: base, client: newHTTPClient(base, custom, override)},
 		wake:  make(chan struct{}, 1), ctx: svcCtx, cancel: cancel,
 	}
@@ -572,10 +584,11 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	s.syncMu.Unlock()
 	st := Status{
 		Enabled: r.enabled, EnrichmentDisabled: s.disabled, Syncing: syncing, CustomBaseURL: s.custom,
-		Version: r.version, SchemaVersion: r.schemaVersion, GeneratedAt: r.generatedAt, ContributeURL: r.contributeURL,
+		Version: r.version, SchemaVersion: r.schemaVersion, GeneratedAt: r.generatedAt,
 		LastCheckedAt: formatMillis(r.lastCheckedAt), LastSyncedAt: formatMillis(r.lastSyncedAt), LastError: r.lastError,
 		TaxonomySource: "embedded",
 	}
+	st.ContributeURL, st.CustomContributeURL = s.contribute.status(r.contributeURL)
 	if err := json.Unmarshal([]byte(r.countsJSON), &st.Counts); err != nil {
 		return Status{}, fmt.Errorf("decode OpenWarnings counts: %w", err)
 	}
