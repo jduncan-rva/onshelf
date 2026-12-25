@@ -569,6 +569,55 @@ func TestOpenWarningsContributionDisabledUnconfiguredAndNilService(t *testing.T)
 	}
 }
 
+func TestOpenWarningsContributionInvalidPersistedManifestURL(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		url      string
+		disabled bool
+	}{
+		{"query enabled", "https://intake.example.org/?key=hiddenval", false},
+		{"bare query enabled", "https://intake.example.org/?", false},
+		{"fragment enabled", "https://intake.example.org/#fragval", false},
+		{"query disabled", "https://intake.example.org/?key=hiddenval", true},
+		{"bare query disabled", "https://intake.example.org/?", true},
+		{"fragment disabled", "https://intake.example.org/#fragval", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newOWContributeFixture(t, owContributeOpts{
+				withService: true,
+				disabled:    tc.disabled,
+				manifestURL: tc.url,
+			})
+			cwID := f.seedRawCW(f.workID, "death.parent", "Death of a parent", "Death", "minor", "Off-page", "manual")
+			p := "/api/v1/works/" + f.workID + "/content-warnings/contribution"
+			res, body := f.call("GET", p, f.adminKey, "", nil)
+			if res.StatusCode != http.StatusOK {
+				t.Fatalf("GET = %d: %s", res.StatusCode, body)
+			}
+			var draft openWarningsContributionResponse
+			if err := json.Unmarshal(body, &draft); err != nil {
+				t.Fatalf("decode draft: %v", err)
+			}
+			if draft.IntakeAvailable || draft.EnrichmentDisabled != tc.disabled || draft.IntakeURL != "" {
+				t.Fatalf("draft = %+v, want intake_available=false enrichment_disabled=%v intake_url=\"\"", draft, tc.disabled)
+			}
+			res, body = f.call("POST", p, f.adminKey, "", map[string]any{
+				"warnings":             []map[string]any{{"local_id": cwID}},
+				"cc0_confirmed":        true,
+				"original_observation": true,
+			})
+			if res.StatusCode != http.StatusConflict {
+				t.Fatalf("POST = %d, want 409: %s", res.StatusCode, body)
+			}
+			if hits := len(f.intake.requests()); hits != 0 {
+				t.Fatalf("POST sent %d outbound requests, want 0", hits)
+			}
+		})
+	}
+}
+
 func TestOpenWarningsContributionOIDCAndOpenAPIParity(t *testing.T) {
 	t.Parallel()
 	f := newOWContributeFixture(t, owContributeOpts{

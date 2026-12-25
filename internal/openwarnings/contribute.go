@@ -29,7 +29,7 @@ const (
 )
 
 // ErrContributeNotConfigured reports that neither an operator override nor the manifest supplies
-// a contribution intake URL.
+// a usable contribution intake URL.
 var ErrContributeNotConfigured = errors.New("OpenWarnings contribution endpoint is not configured")
 
 // ContributeErrorKind classifies failures from SubmitContribution so callers can map HTTP status
@@ -157,7 +157,7 @@ func parseContributeBaseURL(raw string) (*url.URL, error) {
 	if u.User != nil {
 		return nil, fmt.Errorf("OpenWarnings contribute URL %s must not embed credentials", redactURL(u))
 	}
-	if u.Hostname() == "" || u.Opaque != "" || u.RawQuery != "" || u.Fragment != "" {
+	if u.Hostname() == "" || u.Opaque != "" || hasQueryOrFragment(u, raw) {
 		return nil, fmt.Errorf("OpenWarnings contribute URL %s must be an absolute URL without query or fragment", redactURL(u))
 	}
 	if addr, err := netip.ParseAddr(u.Hostname()); err == nil && !mirrorAddr(addr) {
@@ -202,7 +202,8 @@ func newContributeHTTPClient(custom bool, override http.RoundTripper) *http.Clie
 
 // ContributionEndpoint resolves the active, redacted intake base URL, preferring an operator
 // override (Config.ContributeURL) over the manifest's contribute_url. It returns ("", false, nil)
-// when no contribution endpoint is configured.
+// when no contribution endpoint is configured, and wraps ErrContributeNotConfigured when a persisted
+// manifest contribute_url is invalid.
 func (s *Service) ContributionEndpoint(ctx context.Context) (string, bool, error) {
 	u, custom, err := s.resolveContributionEndpoint(ctx)
 	if err != nil || u == nil {
@@ -224,15 +225,9 @@ func (s *Service) resolveContributionEndpoint(ctx context.Context) (*url.URL, bo
 	if raw == "" {
 		return nil, false, nil
 	}
-	if err := validateContributeURL(raw); err != nil {
-		return nil, false, err
-	}
-	u, err := url.Parse(raw)
+	u, err := parseManifestContributeURL(raw)
 	if err != nil {
-		return nil, false, errors.New("manifest contribute_url is malformed")
-	}
-	if u.RawQuery != "" || u.Fragment != "" {
-		return nil, false, fmt.Errorf("manifest contribute_url %s must not include query or fragment", redactURL(u))
+		return nil, false, fmt.Errorf("%w: %w", ErrContributeNotConfigured, err)
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	u.RawPath = strings.TrimRight(u.RawPath, "/")

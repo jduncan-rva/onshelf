@@ -132,23 +132,39 @@ func validateVersion(field, v string) error {
 	return nil
 }
 
-// validateContributeURL accepts an empty value or an absolute HTTPS URL to a public host without
-// credentials; it is surfaced to users as a link, so anything else rejects the manifest.
-func validateContributeURL(raw string) error {
+// parseManifestContributeURL validates a manifest contribute_url and returns (nil, nil) when
+// empty. Non-empty values must be absolute HTTPS URLs to a public host without credentials,
+// query string (including a bare '?'), or fragment.
+func parseManifestContributeURL(raw string) (*url.URL, error) {
 	if raw == "" {
-		return nil
+		return nil, nil
 	}
 	if len(raw) > maxContributeURL || strings.TrimSpace(raw) != raw {
-		return errors.New("manifest contribute_url is malformed")
+		return nil, errors.New("manifest contribute_url is malformed")
 	}
 	u, err := library.CheckCoverURL(raw, library.PublicCoverAddr)
 	if err != nil {
-		return fmt.Errorf("manifest contribute_url rejected: %w", err)
+		return nil, fmt.Errorf("manifest contribute_url rejected: %w", err)
 	}
 	if u.Scheme != "https" || u.Opaque != "" {
-		return errors.New("manifest contribute_url must be an absolute https URL")
+		return nil, errors.New("manifest contribute_url must be an absolute https URL")
 	}
-	return nil
+	if hasQueryOrFragment(u, raw) {
+		return nil, fmt.Errorf("manifest contribute_url %s must not include query or fragment", redactURL(u))
+	}
+	return u, nil
+}
+
+// validateContributeURL accepts an empty value or an absolute HTTPS URL to a public host without
+// credentials, query string, or fragment; it is surfaced to users as a link and used as an intake
+// base URL, so anything else rejects the manifest.
+func validateContributeURL(raw string) error {
+	_, err := parseManifestContributeURL(raw)
+	return err
+}
+
+func hasQueryOrFragment(u *url.URL, raw string) bool {
+	return u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || u.RawFragment != "" || strings.ContainsAny(raw, "?#")
 }
 
 // redactURL renders u without credentials, query string or fragment for logs and errors.
