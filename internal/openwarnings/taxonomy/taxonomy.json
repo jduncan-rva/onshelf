@@ -1,0 +1,2504 @@
+{
+  "version": "0.1.0",
+  "domains": [
+    {
+      "id": "animals",
+      "label": "Animals",
+      "description": "Harm, abuse, death, illness, or violence involving animals."
+    },
+    {
+      "id": "violence",
+      "label": "Violence \u0026 Crime",
+      "description": "Physical violence, gore, weapons, crime, captivity, and severe accidents."
+    },
+    {
+      "id": "sexual",
+      "label": "Sexual Content \u0026 Violence",
+      "description": "Sexual assault, coercion, exploitation, abuse, and explicit sexual content."
+    },
+    {
+      "id": "abuse",
+      "label": "Abuse \u0026 Relationships",
+      "description": "Interpersonal abuse, neglect, manipulation, betrayal, and harmful relationship dynamics."
+    },
+    {
+      "id": "mental-health",
+      "label": "Mental Health \u0026 Self-Harm",
+      "description": "Suicide, self-harm, psychological distress, mental illness, and memory or cognitive conditions."
+    },
+    {
+      "id": "death-grief",
+      "label": "Death \u0026 Grief",
+      "description": "Human deaths, bereavement, missing persons, corpses, and burial trauma."
+    },
+    {
+      "id": "substance",
+      "label": "Substances \u0026 Addiction",
+      "description": "Alcohol, drugs, addiction, drugging, and overdose."
+    },
+    {
+      "id": "medical",
+      "label": "Medical \u0026 Bodily Harm",
+      "description": "Bodily trauma, horror, illness, medical procedures, starvation, and involuntary treatment."
+    },
+    {
+      "id": "pregnancy",
+      "label": "Pregnancy \u0026 Childbirth",
+      "description": "Pregnancy, loss, childbirth, fertility, sterilization, and involuntary adoption."
+    },
+    {
+      "id": "discrimination",
+      "label": "Discrimination \u0026 Oppression",
+      "description": "Systemic oppression, bigotry, hate speech, harassment, and socioeconomic harm."
+    },
+    {
+      "id": "war",
+      "label": "War \u0026 Atrocities",
+      "description": "Armed conflict, genocide, colonialism, terrorism, and mass violence."
+    },
+    {
+      "id": "disasters-phobias",
+      "label": "Disasters, Horror \u0026 Phobias",
+      "description": "Natural disasters, sensory triggers, common phobias, and supernatural dread."
+    }
+  ],
+  "warnings": [
+    {
+      "id": "animals.death",
+      "domain": "animals",
+      "label": "Animal death",
+      "description": "Death of an animal, including pets, livestock, or wildlife.",
+      "aliases": [
+        "animal deaths",
+        "pet death",
+        "death of an animal",
+        "death of a pet",
+        "animal killed",
+        "pet dies",
+        "animal murder"
+      ]
+    },
+    {
+      "id": "animals.dog-death",
+      "domain": "animals",
+      "parent": "animals.death",
+      "label": "Dog death",
+      "description": "Death of a dog.",
+      "aliases": [
+        "dog dies",
+        "a dog dies",
+        "death of a dog",
+        "puppy dies",
+        "puppy death",
+        "dogs die"
+      ]
+    },
+    {
+      "id": "animals.cat-death",
+      "domain": "animals",
+      "parent": "animals.death",
+      "label": "Cat death",
+      "description": "Death of a cat.",
+      "aliases": [
+        "cat dies",
+        "a cat dies",
+        "death of a cat",
+        "kitten dies",
+        "kitten death",
+        "cats die"
+      ]
+    },
+    {
+      "id": "animals.horse-death",
+      "domain": "animals",
+      "parent": "animals.death",
+      "label": "Horse death",
+      "description": "Death of a horse.",
+      "aliases": [
+        "horse dies",
+        "a horse dies",
+        "death of a horse",
+        "horses die"
+      ]
+    },
+    {
+      "id": "animals.abuse",
+      "domain": "animals",
+      "label": "Animal abuse",
+      "description": "Cruelty, neglect, fighting, or intentional violence directed at animals.",
+      "aliases": [
+        "animal cruelty",
+        "violence against animals",
+        "animal cruelty and abuse",
+        "animal harm",
+        "animal violence",
+        "animal killing",
+        "animal mutilation",
+        "animal sacrifice",
+        "dog fighting",
+        "mistreatment of animals"
+      ]
+    },
+    {
+      "id": "animals.injury",
+      "domain": "animals",
+      "label": "Animal injury or illness",
+      "description": "Non-fatal injury, sickness, or distress experienced by an animal.",
+      "aliases": [
+        "animal injury",
+        "animal illness",
+        "injured animal",
+        "sick animal",
+        "pet injury",
+        "pet illness"
+      ]
+    },
+    {
+      "id": "animals.attack",
+      "domain": "animals",
+      "label": "Animal attack",
+      "description": "Attack on a human or another animal by an animal.",
+      "aliases": [
+        "animal attacks",
+        "dog attack",
+        "shark attack",
+        "bear attack",
+        "mauled by animal"
+      ]
+    },
+    {
+      "id": "animals.testing",
+      "domain": "animals",
+      "parent": "animals.abuse",
+      "label": "Animal testing",
+      "description": "Experimentation or laboratory testing performed on animals.",
+      "aliases": [
+        "animal experimentation",
+        "vivisection",
+        "lab animals"
+      ]
+    },
+    {
+      "id": "animals.hunting",
+      "domain": "animals",
+      "label": "Hunting",
+      "description": "Depicts hunting or trapping of animals.",
+      "aliases": [
+        "poaching",
+        "trapping animals"
+      ]
+    },
+    {
+      "id": "violence.graphic",
+      "domain": "violence",
+      "label": "Graphic violence",
+      "description": "Explicit, intense, or detailed depictions of physical violence.",
+      "aliases": [
+        "extreme violence",
+        "brutal violence",
+        "explicit violence",
+        "graphic depictions of violence",
+        "violence",
+        "general warning for violence",
+        "graphic death",
+        "disturbing imagery"
+      ]
+    },
+    {
+      "id": "violence.blood-gore",
+      "domain": "violence",
+      "label": "Blood and gore",
+      "description": "Graphic depictions of blood, wounds, viscera, or gore.",
+      "aliases": [
+        "blood",
+        "gore",
+        "blood and gore depiction",
+        "blood \u0026 gore depiction",
+        "blood and injury",
+        "bloodshed",
+        "gory"
+      ]
+    },
+    {
+      "id": "violence.murder",
+      "domain": "violence",
+      "label": "Murder",
+      "description": "Murder, homicide, or attempted murder.",
+      "aliases": [
+        "attempted murder",
+        "homicide",
+        "killing",
+        "execution",
+        "murder and attempted murder",
+        "murder \u0026 attempted murder",
+        "murders",
+        "infanticide",
+        "child serial murder",
+        "manslaughter",
+        "serial killer"
+      ]
+    },
+    {
+      "id": "violence.physical-assault",
+      "domain": "violence",
+      "label": "Physical assault",
+      "description": "Non-lethal physical attack, beating, or battery.",
+      "aliases": [
+        "assault",
+        "beating",
+        "physical violence",
+        "brawling",
+        "physical attack",
+        "battery",
+        "fighting"
+      ]
+    },
+    {
+      "id": "violence.torture",
+      "domain": "violence",
+      "label": "Torture",
+      "description": "Deliberate infliction of severe physical or psychological pain.",
+      "aliases": [
+        "interrogation torture",
+        "physical torture"
+      ]
+    },
+    {
+      "id": "violence.gun-violence",
+      "domain": "violence",
+      "label": "Gun violence",
+      "description": "Shootings, firearm threats, or gun-related injuries and deaths.",
+      "aliases": [
+        "shooting",
+        "shootings",
+        "guns",
+        "firearms",
+        "gunshot"
+      ]
+    },
+    {
+      "id": "violence.mass-shooting",
+      "domain": "violence",
+      "parent": "violence.gun-violence",
+      "label": "Mass shooting",
+      "description": "Mass, school, or workplace shooting event.",
+      "aliases": [
+        "mass shootings",
+        "school shooting",
+        "workplace shooting",
+        "active shooter"
+      ]
+    },
+    {
+      "id": "violence.weapon-violence",
+      "domain": "violence",
+      "label": "Weapon violence",
+      "description": "Violence involving knives, blades, axes, or blunt weapons.",
+      "aliases": [
+        "knife violence",
+        "stabbing",
+        "sword violence",
+        "axe violence",
+        "knife, sword \u0026 axe violence",
+        "blunt force",
+        "axes",
+        "knives",
+        "weapons"
+      ]
+    },
+    {
+      "id": "violence.kidnapping",
+      "domain": "violence",
+      "label": "Kidnapping",
+      "description": "Abduction or forcible removal of a person.",
+      "aliases": [
+        "abduction",
+        "abducted",
+        "kidnapped",
+        "child abduction"
+      ]
+    },
+    {
+      "id": "violence.captivity",
+      "domain": "violence",
+      "label": "Captivity",
+      "description": "Prolonged confinement, imprisonment, or incarceration.",
+      "aliases": [
+        "confinement",
+        "imprisonment",
+        "incarceration",
+        "prison",
+        "captivity and confinement",
+        "captivity \u0026 confinement"
+      ]
+    },
+    {
+      "id": "violence.stalking",
+      "domain": "violence",
+      "label": "Stalking",
+      "description": "Unwanted, obsessive surveillance, following, or pursuit.",
+      "aliases": [
+        "stalker",
+        "being stalked"
+      ]
+    },
+    {
+      "id": "violence.strangulation",
+      "domain": "violence",
+      "label": "Strangulation or suffocation",
+      "description": "Choking, asphyxia, strangulation, or suffocation.",
+      "aliases": [
+        "choking",
+        "suffocation",
+        "asphyxia",
+        "asphyxiation",
+        "garrotting",
+        "strangled",
+        "strangulation"
+      ]
+    },
+    {
+      "id": "violence.hanging-lynching",
+      "domain": "violence",
+      "label": "Hanging or lynching",
+      "description": "Hanging, execution by hanging, or lynching.",
+      "aliases": [
+        "hanging",
+        "lynching",
+        "hangings",
+        "gallows"
+      ]
+    },
+    {
+      "id": "violence.arson-fire",
+      "domain": "violence",
+      "label": "Fire or arson",
+      "description": "Intentional fire-setting, house fires, or burning alive.",
+      "aliases": [
+        "fire",
+        "arson",
+        "house fire",
+        "burning",
+        "fire injury",
+        "burns",
+        "burned alive",
+        "burning alive",
+        "immolation"
+      ]
+    },
+    {
+      "id": "violence.poisoning",
+      "domain": "violence",
+      "label": "Poisoning",
+      "description": "Administration of poison or toxic substances to harm someone.",
+      "aliases": [
+        "poison",
+        "poisoned"
+      ]
+    },
+    {
+      "id": "violence.police-brutality",
+      "domain": "violence",
+      "label": "Police brutality",
+      "description": "Excessive force, abuse, or violence by law enforcement.",
+      "aliases": [
+        "police violence",
+        "law enforcement abuse",
+        "police shooting",
+        "state violence"
+      ]
+    },
+    {
+      "id": "violence.gang-violence",
+      "domain": "violence",
+      "label": "Gang violence",
+      "description": "Violence involving street gangs or rival factions.",
+      "aliases": [
+        "gangs",
+        "gang warfare"
+      ]
+    },
+    {
+      "id": "violence.organized-crime",
+      "domain": "violence",
+      "label": "Organized crime",
+      "description": "Mafia, cartel, or criminal syndicate activity and violence.",
+      "aliases": [
+        "mafia",
+        "cartel",
+        "mobster",
+        "crime syndicate"
+      ]
+    },
+    {
+      "id": "violence.cults",
+      "domain": "violence",
+      "label": "Cults",
+      "description": "Coercive high-control groups or cult abuse.",
+      "aliases": [
+        "cult",
+        "high-control group",
+        "brainwashing"
+      ]
+    },
+    {
+      "id": "violence.home-invasion",
+      "domain": "violence",
+      "label": "Home invasion",
+      "description": "Violent break-in or intrusion into a residence.",
+      "aliases": [
+        "break-in",
+        "burglary",
+        "forced entry"
+      ]
+    },
+    {
+      "id": "violence.hostage",
+      "domain": "violence",
+      "label": "Hostage situation",
+      "description": "Holding individuals hostage under threat of violence.",
+      "aliases": [
+        "hostage",
+        "hostages",
+        "taken hostage"
+      ]
+    },
+    {
+      "id": "violence.blackmail",
+      "domain": "violence",
+      "label": "Blackmail or extortion",
+      "description": "Coercion through threats of exposure or harm.",
+      "aliases": [
+        "blackmail",
+        "extortion",
+        "coercion"
+      ]
+    },
+    {
+      "id": "violence.vehicle-accident",
+      "domain": "violence",
+      "label": "Severe accidents",
+      "description": "Car, plane, train, or boating crashes and collisions.",
+      "aliases": [
+        "car accident",
+        "car crash",
+        "plane crash",
+        "train accident",
+        "boating accident",
+        "maritime disaster",
+        "hit by a car",
+        "road trauma"
+      ]
+    },
+    {
+      "id": "violence.explosions",
+      "domain": "violence",
+      "label": "Explosions or bombings",
+      "description": "Bombs, blasts, or accidental explosions.",
+      "aliases": [
+        "explosions",
+        "explosion",
+        "bombing",
+        "bomb",
+        "bombs",
+        "electrocution",
+        "acid attack",
+        "vitriolage",
+        "stoning",
+        "lapidation",
+        "whipping",
+        "flogging"
+      ]
+    },
+    {
+      "id": "sexual.rape",
+      "domain": "sexual",
+      "label": "Rape",
+      "description": "Explicit or implied non-consensual sexual penetration.",
+      "aliases": [
+        "gang rape",
+        "date rape",
+        "rape/non-con",
+        "non-con",
+        "non-consensual sex",
+        "sexual violence",
+        "rape threats"
+      ]
+    },
+    {
+      "id": "sexual.assault",
+      "domain": "sexual",
+      "label": "Sexual assault",
+      "description": "Non-consensual sexual contact or attempted sexual assault.",
+      "aliases": [
+        "sa",
+        "attempted rape",
+        "attempted sexual assault",
+        "molestation",
+        "groping",
+        "sexual abuse",
+        "non-consensual kissing",
+        "sexual abuse and assault"
+      ]
+    },
+    {
+      "id": "sexual.dubious-consent",
+      "domain": "sexual",
+      "label": "Dubious consent",
+      "description": "Sexual encounters involving ambiguous, pressured, or impaired consent.",
+      "aliases": [
+        "dubcon",
+        "dub-con",
+        "sexual coercion",
+        "coerced sex"
+      ]
+    },
+    {
+      "id": "sexual.cnc",
+      "domain": "sexual",
+      "label": "Consensual non-consent",
+      "description": "Roleplayed non-consensual sexual scenarios or improper BDSM practices.",
+      "aliases": [
+        "cnc",
+        "consensual non-consent",
+        "improper bdsm",
+        "unsafe bdsm"
+      ]
+    },
+    {
+      "id": "sexual.bdsm",
+      "domain": "sexual",
+      "label": "BDSM",
+      "description": "Themes or depictions of consensual BDSM, dominance, or submission.",
+      "aliases": [
+        "bdsm themes",
+        "kink"
+      ]
+    },
+    {
+      "id": "sexual.harassment",
+      "domain": "sexual",
+      "label": "Sexual harassment",
+      "description": "Unwelcome sexual remarks, advances, or workplace harassment.",
+      "aliases": [
+        "workplace sexual harassment",
+        "catcalling",
+        "sexual intimidation"
+      ]
+    },
+    {
+      "id": "sexual.csa-grooming",
+      "domain": "sexual",
+      "label": "Child sexual abuse or grooming",
+      "description": "Sexual abuse, exploitation, or grooming of minors.",
+      "aliases": [
+        "csa",
+        "child sexual abuse",
+        "child sexual assault",
+        "childhood sexual assault",
+        "child molestation",
+        "child rape",
+        "child trafficking",
+        "grooming",
+        "pedophilia",
+        "paedophilia",
+        "underage sexual content",
+        "underage sex"
+      ]
+    },
+    {
+      "id": "sexual.statutory-rape",
+      "domain": "sexual",
+      "parent": "sexual.csa-grooming",
+      "label": "Statutory rape",
+      "description": "Sexual activity involving a minor below the age of consent.",
+      "aliases": [
+        "sex with a minor",
+        "underage relationship"
+      ]
+    },
+    {
+      "id": "sexual.incest",
+      "domain": "sexual",
+      "label": "Incest",
+      "description": "Sexual or romantic relationships between close blood relatives.",
+      "aliases": [
+        "familial sexual abuse",
+        "pseudo-incest",
+        "incestuous desire"
+      ]
+    },
+    {
+      "id": "sexual.trafficking",
+      "domain": "sexual",
+      "label": "Sex trafficking",
+      "description": "Human trafficking, sexual slavery, or forced prostitution.",
+      "aliases": [
+        "trafficking",
+        "sex slavery",
+        "sexual slavery",
+        "human trafficking",
+        "forced prostitution",
+        "forced sex work"
+      ]
+    },
+    {
+      "id": "sexual.revenge-porn",
+      "domain": "sexual",
+      "label": "Image-based sexual abuse",
+      "description": "Non-consensual sharing of intimate images or recordings.",
+      "aliases": [
+        "revenge porn",
+        "revenge pornography",
+        "non-consensual intimate images"
+      ]
+    },
+    {
+      "id": "sexual.explicit",
+      "domain": "sexual",
+      "label": "Explicit sexual content",
+      "description": "Graphic on-page depictions of consensual sexual activity.",
+      "aliases": [
+        "sexual content",
+        "sex",
+        "sex scenes",
+        "sex on-page",
+        "nudity",
+        "explicit sex",
+        "sexually explicit content",
+        "sexually explicit scenes",
+        "sexually explicit scene",
+        "sexual situations",
+        "sexual themes",
+        "oral sex",
+        "masturbation",
+        "bondage",
+        "erotica",
+        "smut",
+        "open door romance"
+      ]
+    },
+    {
+      "id": "sexual.sex-work",
+      "domain": "sexual",
+      "label": "Sex work",
+      "description": "Themes involving prostitution, escorting, or adult entertainment.",
+      "aliases": [
+        "prostitution",
+        "escorting",
+        "stripping"
+      ]
+    },
+    {
+      "id": "sexual.bestiality",
+      "domain": "sexual",
+      "label": "Bestiality",
+      "description": "Sexual acts involving animals.",
+      "aliases": [
+        "zoophilia"
+      ]
+    },
+    {
+      "id": "sexual.necrophilia",
+      "domain": "sexual",
+      "label": "Necrophilia",
+      "description": "Sexual acts involving corpses.",
+      "aliases": [
+        "desecration of corpse"
+      ]
+    },
+    {
+      "id": "abuse.general",
+      "domain": "abuse",
+      "label": "Abuse",
+      "description": "General or unspecified depictions of abuse."
+    },
+    {
+      "id": "abuse.physical",
+      "domain": "abuse",
+      "parent": "abuse.general",
+      "label": "Physical abuse",
+      "description": "Physical abuse or recurring bodily mistreatment within relationships or caregiving."
+    },
+    {
+      "id": "abuse.child",
+      "domain": "abuse",
+      "label": "Child abuse or neglect",
+      "description": "Physical, emotional abuse, or severe neglect of a child.",
+      "aliases": [
+        "child abuse",
+        "child neglect",
+        "child endangerment",
+        "parental neglect",
+        "abusive parent",
+        "abusive parents",
+        "absent parent",
+        "toxic parents",
+        "parental abuse",
+        "child maltreatment"
+      ]
+    },
+    {
+      "id": "abuse.domestic",
+      "domain": "abuse",
+      "label": "Domestic abuse",
+      "description": "Violence or abuse within an intimate partnership or household.",
+      "aliases": [
+        "domestic violence",
+        "intimate partner violence",
+        "ipv",
+        "intimate partner abuse",
+        "spousal abuse",
+        "abusive partner"
+      ]
+    },
+    {
+      "id": "abuse.emotional",
+      "domain": "abuse",
+      "label": "Emotional abuse",
+      "description": "Psychological manipulation, humiliation, or verbal abuse.",
+      "aliases": [
+        "verbal abuse",
+        "psychological abuse",
+        "mental abuse",
+        "emotional manipulation",
+        "manipulation"
+      ]
+    },
+    {
+      "id": "abuse.harassment",
+      "domain": "abuse",
+      "label": "Harassment",
+      "description": "Repeated unwanted contact, intimidation, or non-sexual harassment.",
+      "aliases": [
+        "harassment"
+      ]
+    },
+    {
+      "id": "abuse.gaslighting",
+      "domain": "abuse",
+      "parent": "abuse.emotional",
+      "label": "Gaslighting",
+      "description": "Deliberately making someone question their memory, perception, or sanity.",
+      "aliases": [
+        "gaslit",
+        "reality distortion"
+      ]
+    },
+    {
+      "id": "abuse.elder",
+      "domain": "abuse",
+      "label": "Elder abuse",
+      "description": "Physical, emotional, or financial abuse or neglect of older adults.",
+      "aliases": [
+        "elder neglect",
+        "abuse of the elderly"
+      ]
+    },
+    {
+      "id": "abuse.sibling",
+      "domain": "abuse",
+      "label": "Sibling abuse",
+      "description": "Physical or emotional abuse between siblings.",
+      "aliases": [
+        "abusive sibling"
+      ]
+    },
+    {
+      "id": "abuse.abandonment",
+      "domain": "abuse",
+      "label": "Abandonment",
+      "description": "Desertion or emotional abandonment by a parent, caregiver, or partner.",
+      "aliases": [
+        "parental abandonment",
+        "child abandonment",
+        "desertion",
+        "neglect"
+      ]
+    },
+    {
+      "id": "abuse.infidelity",
+      "domain": "abuse",
+      "label": "Infidelity",
+      "description": "Cheating, affairs, or romantic betrayal.",
+      "aliases": [
+        "cheating",
+        "affair",
+        "affairs",
+        "adultery",
+        "unfaithfulness"
+      ]
+    },
+    {
+      "id": "abuse.forced-marriage",
+      "domain": "abuse",
+      "label": "Forced or arranged marriage",
+      "description": "Coerced or arranged marriage without full free consent.",
+      "aliases": [
+        "forced marriage",
+        "arranged marriage",
+        "child marriage"
+      ]
+    },
+    {
+      "id": "abuse.adult-minor",
+      "domain": "abuse",
+      "label": "Adult-minor relationship",
+      "description": "Romantic or imbalanced dynamic between an adult and a minor.",
+      "aliases": [
+        "teacher-student relationship",
+        "adult/minor relationship",
+        "inappropriate age gap",
+        "age gap"
+      ]
+    },
+    {
+      "id": "abuse.exploitive-relationship",
+      "domain": "abuse",
+      "label": "Exploitive relationship",
+      "description": "Power-imbalanced or predatory interpersonal relationship.",
+      "aliases": [
+        "power imbalance",
+        "financial abuse",
+        "coercive control"
+      ]
+    },
+    {
+      "id": "abuse.bullying",
+      "domain": "abuse",
+      "label": "Bullying",
+      "description": "Repeated intimidation, cruelty, or social ostracism.",
+      "aliases": [
+        "bully",
+        "bullied",
+        "hazing",
+        "school bullying"
+      ]
+    },
+    {
+      "id": "abuse.cyberbullying",
+      "domain": "abuse",
+      "parent": "abuse.bullying",
+      "label": "Cyberbullying",
+      "description": "Online harassment, dogpiling, or doxxing.",
+      "aliases": [
+        "online harassment",
+        "doxxing",
+        "cyber-bullying"
+      ]
+    },
+    {
+      "id": "abuse.toxic-relationship",
+      "domain": "abuse",
+      "label": "Toxic relationships",
+      "description": "Unhealthy, codependent, or persistently harmful friendships or romances.",
+      "aliases": [
+        "toxic friendship",
+        "toxic family",
+        "toxic relationship",
+        "abusive relationship",
+        "abusive relationships",
+        "codependency",
+        "dysfunctional family"
+      ]
+    },
+    {
+      "id": "abuse.divorce",
+      "domain": "abuse",
+      "label": "Divorce",
+      "description": "Marital dissolution, custody battles, or parental separation.",
+      "aliases": [
+        "parental divorce",
+        "custody battle",
+        "marital separation"
+      ]
+    },
+    {
+      "id": "abuse.foster-adoption-trauma",
+      "domain": "abuse",
+      "label": "Foster care or adoption trauma",
+      "description": "Distress or mistreatment tied to foster care, orphanages, or adoption.",
+      "aliases": [
+        "foster care",
+        "adoption",
+        "orphanage abuse",
+        "care system trauma"
+      ]
+    },
+    {
+      "id": "mental-health.mental-illness",
+      "domain": "mental-health",
+      "label": "Mental illness",
+      "description": "General or unspecified mental illness or psychological distress.",
+      "aliases": [
+        "mental health",
+        "mental health issues",
+        "mental health struggles",
+        "mental breakdown",
+        "psychological distress"
+      ]
+    },
+    {
+      "id": "mental-health.suicide",
+      "domain": "mental-health",
+      "label": "Suicide",
+      "description": "Death by suicide or suicide attempt.",
+      "aliases": [
+        "attempted suicide",
+        "suicide attempt",
+        "suicide attempts",
+        "suicidal attempt",
+        "dies by suicide",
+        "suicide and attempted suicide"
+      ]
+    },
+    {
+      "id": "mental-health.suicidal-ideation",
+      "domain": "mental-health",
+      "label": "Suicidal ideation",
+      "description": "Thoughts, urges, or planning related to suicide.",
+      "aliases": [
+        "suicidal thoughts",
+        "suicide ideation",
+        "passive suicidal ideation",
+        "wish to die"
+      ]
+    },
+    {
+      "id": "mental-health.self-harm",
+      "domain": "mental-health",
+      "label": "Self-harm",
+      "description": "Non-suicidal self-injury such as cutting or burning.",
+      "aliases": [
+        "self harm",
+        "cutting",
+        "self-injury",
+        "self injury",
+        "self-mutilation",
+        "sh"
+      ]
+    },
+    {
+      "id": "mental-health.depression",
+      "domain": "mental-health",
+      "label": "Depression",
+      "description": "Clinical depression, severe hopelessness, or depressive episodes.",
+      "aliases": [
+        "depressive episode",
+        "major depression",
+        "postpartum depression"
+      ]
+    },
+    {
+      "id": "mental-health.anxiety",
+      "domain": "mental-health",
+      "label": "Anxiety",
+      "description": "Severe anxiety, chronic dread, or generalized anxiety disorder.",
+      "aliases": [
+        "anxiety disorder",
+        "severe anxiety",
+        "agoraphobia",
+        "social anxiety"
+      ]
+    },
+    {
+      "id": "mental-health.panic-attacks",
+      "domain": "mental-health",
+      "parent": "mental-health.anxiety",
+      "label": "Panic attacks",
+      "description": "Depictions of acute panic or anxiety attacks.",
+      "aliases": [
+        "panic attack",
+        "anxiety attack",
+        "anxiety attacks",
+        "anxiety \u0026 anxiety attacks",
+        "hyperventilation"
+      ]
+    },
+    {
+      "id": "mental-health.ptsd",
+      "domain": "mental-health",
+      "label": "PTSD",
+      "description": "Post-traumatic stress disorder, flashbacks, or severe trauma responses.",
+      "aliases": [
+        "post traumatic stress disorder",
+        "post-traumatic stress",
+        "flashbacks",
+        "shell shock",
+        "cptsd",
+        "trauma"
+      ]
+    },
+    {
+      "id": "mental-health.eating-disorder",
+      "domain": "mental-health",
+      "label": "Eating disorder",
+      "description": "Anorexia, bulimia, binge eating, or disordered eating behaviors.",
+      "aliases": [
+        "eating disorders",
+        "disordered eating",
+        "anorexia",
+        "bulimia",
+        "binge eating",
+        "restricting food",
+        "purging",
+        "dieting",
+        "ed"
+      ]
+    },
+    {
+      "id": "mental-health.body-dysmorphia",
+      "domain": "mental-health",
+      "label": "Body dysmorphia or dysphoria",
+      "description": "Intense distress regarding physical appearance or gender dysphoria.",
+      "aliases": [
+        "body dysmorphia",
+        "body-image issues",
+        "gender dysphoria",
+        "dysphoria",
+        "dysmorphia"
+      ]
+    },
+    {
+      "id": "mental-health.dissociation",
+      "domain": "mental-health",
+      "label": "Dissociation",
+      "description": "Depersonalization, derealization, or dissociative episodes.",
+      "aliases": [
+        "dissociative episodes",
+        "depersonalization",
+        "derealization",
+        "dissociative identity disorder"
+      ]
+    },
+    {
+      "id": "mental-health.psychosis-hallucinations",
+      "domain": "mental-health",
+      "label": "Psychosis or hallucinations",
+      "description": "Delusions, paranoia, hallucinations, or psychotic breaks.",
+      "aliases": [
+        "hallucinations",
+        "psychosis",
+        "schizophrenia",
+        "delusions",
+        "paranoia"
+      ]
+    },
+    {
+      "id": "mental-health.psychiatric-hospitalization",
+      "domain": "mental-health",
+      "label": "Psychiatric hospitalization",
+      "description": "Inpatient mental health treatment, asylums, or involuntary commitment.",
+      "aliases": [
+        "mental institution",
+        "mental health hospitalization",
+        "asylum",
+        "psych ward",
+        "psychiatric hospital",
+        "involuntary commitment",
+        "institutionalization",
+        "forced institutionalisation",
+        "forced institutionalization",
+        "electro-therapy"
+      ]
+    },
+    {
+      "id": "mental-health.ocd",
+      "domain": "mental-health",
+      "label": "OCD",
+      "description": "Obsessive-compulsive disorder or severe compulsive behaviors.",
+      "aliases": [
+        "obsessive-compulsive disorder",
+        "obsessive compulsive disorder",
+        "compulsions"
+      ]
+    },
+    {
+      "id": "mental-health.bipolar",
+      "domain": "mental-health",
+      "label": "Bipolar disorder",
+      "description": "Depictions of mania, hypomania, or bipolar mood episodes.",
+      "aliases": [
+        "bipolar",
+        "manic episode",
+        "mania"
+      ]
+    },
+    {
+      "id": "mental-health.personality-disorder",
+      "domain": "mental-health",
+      "label": "Personality disorder",
+      "description": "Depictions of personality or factitious disorders.",
+      "aliases": [
+        "borderline personality disorder",
+        "factitious disorder",
+        "munchausen syndrome"
+      ]
+    },
+    {
+      "id": "mental-health.dementia",
+      "domain": "mental-health",
+      "label": "Dementia or Alzheimer's",
+      "description": "Progressive cognitive decline, dementia, or Alzheimer's disease.",
+      "aliases": [
+        "dementia",
+        "alzheimer's",
+        "alzheimers",
+        "alzheimer's disease",
+        "memory decline"
+      ]
+    },
+    {
+      "id": "mental-health.amnesia",
+      "domain": "mental-health",
+      "label": "Amnesia",
+      "description": "Memory loss or memory disorders.",
+      "aliases": [
+        "memory loss",
+        "memory disorders"
+      ]
+    },
+    {
+      "id": "mental-health.nightmares",
+      "domain": "mental-health",
+      "label": "Nightmares or night terrors",
+      "description": "Recurring distressing dreams or night terrors.",
+      "aliases": [
+        "nightmares",
+        "night terrors",
+        "vivid nightmares"
+      ]
+    },
+    {
+      "id": "mental-health.sleep-disorder",
+      "domain": "mental-health",
+      "label": "Sleep disorders",
+      "description": "Severe insomnia, sleep paralysis, or narcolepsy.",
+      "aliases": [
+        "insomnia",
+        "sleep paralysis",
+        "narcolepsy"
+      ]
+    },
+    {
+      "id": "mental-health.intrusive-thoughts",
+      "domain": "mental-health",
+      "label": "Intrusive thoughts",
+      "description": "Unwanted, distressing, or frightening repetitive thoughts.",
+      "aliases": [
+        "intrusive thoughts",
+        "unwanted thoughts"
+      ]
+    },
+    {
+      "id": "mental-health.loss-of-autonomy",
+      "domain": "mental-health",
+      "label": "Loss of autonomy",
+      "description": "Severe loss of bodily, mental, or personal agency and freedom.",
+      "aliases": [
+        "loss of control",
+        "mind control",
+        "loss of agency",
+        "denial of bodily autonomy",
+        "bodily autonomy"
+      ]
+    },
+    {
+      "id": "death-grief.death",
+      "domain": "death-grief",
+      "label": "Death",
+      "description": "General depictions of death or dying.",
+      "aliases": [
+        "dying",
+        "death of a friend",
+        "death of a sibling"
+      ]
+    },
+    {
+      "id": "death-grief.child-death",
+      "domain": "death-grief",
+      "parent": "death-grief.death",
+      "label": "Death of a child",
+      "description": "Death of an infant, child, or minor character.",
+      "aliases": [
+        "child death",
+        "child murder",
+        "child loss",
+        "kids dying",
+        "kid dies",
+        "death of a baby",
+        "infant death"
+      ]
+    },
+    {
+      "id": "death-grief.parent-death",
+      "domain": "death-grief",
+      "parent": "death-grief.death",
+      "label": "Death of a parent",
+      "description": "Death of a mother, father, or parental guardian.",
+      "aliases": [
+        "parent death",
+        "death of parent",
+        "death of parents",
+        "parents dying",
+        "past death of a parent/s",
+        "death of a mother",
+        "death of a father",
+        "dead parent",
+        "parental death"
+      ]
+    },
+    {
+      "id": "death-grief.loved-one-death",
+      "domain": "death-grief",
+      "parent": "death-grief.death",
+      "label": "Death of a loved one",
+      "description": "Death of a spouse, partner, grandparent, or close loved one.",
+      "aliases": [
+        "death of a partner",
+        "death of a spouse",
+        "death of spouse",
+        "death of a grandparent",
+        "death of a family member",
+        "death of family member",
+        "death of family members",
+        "death of family",
+        "death of sibling",
+        "familial death",
+        "loss of a loved one",
+        "loss of loved one",
+        "loss of loved ones",
+        "death of loved one",
+        "death of loved ones",
+        "widowhood"
+      ]
+    },
+    {
+      "id": "death-grief.major-character-death",
+      "domain": "death-grief",
+      "parent": "death-grief.death",
+      "label": "Major character death",
+      "description": "Death of a protagonist or central character.",
+      "aliases": [
+        "character death",
+        "protagonist death",
+        "main character death"
+      ]
+    },
+    {
+      "id": "death-grief.grief",
+      "domain": "death-grief",
+      "label": "Grief or bereavement",
+      "description": "Intense mourning, bereavement, or funerary scenes.",
+      "aliases": [
+        "grief",
+        "bereavement",
+        "mourning",
+        "funeral"
+      ]
+    },
+    {
+      "id": "death-grief.dead-bodies",
+      "domain": "death-grief",
+      "label": "Dead bodies",
+      "description": "Discovery or depiction of corpses, cadavers, or human remains.",
+      "aliases": [
+        "corpse",
+        "corpses",
+        "corpse description",
+        "corpse descriptions",
+        "bones",
+        "skeletons",
+        "body parts",
+        "dead bodies \u0026 body parts",
+        "human remains",
+        "dead body",
+        "cadaver"
+      ]
+    },
+    {
+      "id": "death-grief.buried-alive",
+      "domain": "death-grief",
+      "label": "Buried alive",
+      "description": "Premature burial or being trapped underground alive.",
+      "aliases": [
+        "vivisepulture",
+        "premature burial",
+        "entombed alive"
+      ]
+    },
+    {
+      "id": "death-grief.grave-desecration",
+      "domain": "death-grief",
+      "label": "Grave desecration",
+      "description": "Grave robbing or desecration of burial sites.",
+      "aliases": [
+        "grave robbing",
+        "desecration of graves"
+      ]
+    },
+    {
+      "id": "death-grief.disappearance",
+      "domain": "death-grief",
+      "label": "Disappearance of a loved one",
+      "description": "Missing person or unexplained disappearance.",
+      "aliases": [
+        "missing person",
+        "missing child",
+        "vanished loved one"
+      ]
+    },
+    {
+      "id": "substance.alcohol-abuse",
+      "domain": "substance",
+      "label": "Alcohol abuse",
+      "description": "Alcoholism, heavy drinking, or alcohol-related harm.",
+      "aliases": [
+        "alcoholism",
+        "alcohol",
+        "alcohol use",
+        "alcohol consumption",
+        "drinking",
+        "heavy drinking",
+        "binge drinking",
+        "alcoholic parent",
+        "drunkenness"
+      ]
+    },
+    {
+      "id": "substance.drug-abuse",
+      "domain": "substance",
+      "label": "Drug abuse",
+      "description": "Illegal or prescription drug misuse and dependence.",
+      "aliases": [
+        "drug use",
+        "drugs",
+        "substance abuse",
+        "narcotics",
+        "heroin",
+        "opioid abuse"
+      ]
+    },
+    {
+      "id": "substance.addiction",
+      "domain": "substance",
+      "label": "Addiction",
+      "description": "Compulsive substance or behavioral addiction, including gambling.",
+      "aliases": [
+        "substance addiction",
+        "drug addiction",
+        "gambling",
+        "gambling addiction",
+        "sex addiction",
+        "relapse",
+        "withdrawal"
+      ]
+    },
+    {
+      "id": "substance.drugging",
+      "domain": "substance",
+      "label": "Drugging or spiking",
+      "description": "Surreptitiously drugging someone or spiking a drink.",
+      "aliases": [
+        "drugging",
+        "drugged",
+        "drink spiking",
+        "spiked drink",
+        "date rape drug",
+        "sedation without consent"
+      ]
+    },
+    {
+      "id": "substance.overdose",
+      "domain": "substance",
+      "label": "Overdose",
+      "description": "Fatal or non-fatal drug or alcohol overdose.",
+      "aliases": [
+        "od",
+        "drug overdose",
+        "alcohol poisoning"
+      ]
+    },
+    {
+      "id": "substance.underage-use",
+      "domain": "substance",
+      "label": "Underage substance use",
+      "description": "Alcohol, tobacco, or drug use by minors.",
+      "aliases": [
+        "underage drinking",
+        "underage drug use",
+        "underage alcohol use",
+        "teen drinking",
+        "teen drug use"
+      ]
+    },
+    {
+      "id": "substance.smoking",
+      "domain": "substance",
+      "label": "Smoking or tobacco",
+      "description": "Depictions of smoking, tobacco, or vaping.",
+      "aliases": [
+        "smoking",
+        "tobacco",
+        "cigarettes",
+        "vaping",
+        "on page smoking"
+      ]
+    },
+    {
+      "id": "medical.body-horror",
+      "domain": "medical",
+      "label": "Body horror",
+      "description": "Grotesque bodily transformation, decay, infestation, or mutilation.",
+      "aliases": [
+        "visceral horror",
+        "flesh horror",
+        "parasites",
+        "maggots"
+      ]
+    },
+    {
+      "id": "medical.amputation-dismemberment",
+      "domain": "medical",
+      "label": "Amputation or dismemberment",
+      "description": "Loss or severing of limbs or appendages.",
+      "aliases": [
+        "amputation",
+        "dismemberment",
+        "loss of limb",
+        "loss of limbs",
+        "severed limb"
+      ]
+    },
+    {
+      "id": "medical.decapitation",
+      "domain": "medical",
+      "label": "Decapitation",
+      "description": "Beheading or severing of the head.",
+      "aliases": [
+        "beheading",
+        "beheaded"
+      ]
+    },
+    {
+      "id": "medical.mutilation",
+      "domain": "medical",
+      "label": "Mutilation",
+      "description": "Severe disfigurement, genital mutilation, or deliberate bodily mutilation.",
+      "aliases": [
+        "genital mutilation",
+        "castration",
+        "branding",
+        "scars",
+        "disfigurement",
+        "body modification"
+      ]
+    },
+    {
+      "id": "medical.cannibalism",
+      "domain": "medical",
+      "label": "Cannibalism",
+      "description": "Consumption of human flesh.",
+      "aliases": [
+        "eating humans",
+        "consumption of human flesh",
+        "anthropophagy"
+      ]
+    },
+    {
+      "id": "medical.emesis",
+      "domain": "medical",
+      "label": "Vomiting",
+      "description": "Depictions of nausea, vomiting, or retching.",
+      "aliases": [
+        "emesis",
+        "vomit",
+        "throwing up",
+        "puking",
+        "nausea",
+        "emetophobia"
+      ]
+    },
+    {
+      "id": "medical.needles",
+      "domain": "medical",
+      "label": "Needles or syringes",
+      "description": "Injections, blood draws, or needle trauma.",
+      "aliases": [
+        "needles",
+        "syringes",
+        "injections",
+        "trypanophobia",
+        "blood draw"
+      ]
+    },
+    {
+      "id": "medical.cancer",
+      "domain": "medical",
+      "label": "Cancer",
+      "description": "Cancer diagnosis, treatment, or death from cancer.",
+      "aliases": [
+        "chemotherapy",
+        "tumor",
+        "leukemia"
+      ]
+    },
+    {
+      "id": "medical.terminal-illness",
+      "domain": "medical",
+      "label": "Terminal illness",
+      "description": "Fatal or incurable illness and end-of-life decline.",
+      "aliases": [
+        "dying of illness",
+        "hospice",
+        "fatal disease"
+      ]
+    },
+    {
+      "id": "medical.chronic-illness",
+      "domain": "medical",
+      "label": "Chronic illness or pain",
+      "description": "Ongoing serious illness, chronic pain, or autoimmune disease.",
+      "aliases": [
+        "chronic illness",
+        "chronic pain",
+        "asthma",
+        "hiv",
+        "aids",
+        "hiv/aids"
+      ]
+    },
+    {
+      "id": "medical.pandemic-plague",
+      "domain": "medical",
+      "label": "Pandemic or plague",
+      "description": "Contagion, epidemic, quarantine, or pandemic themes.",
+      "aliases": [
+        "pandemic",
+        "plague",
+        "epidemic",
+        "contagion",
+        "covid-19",
+        "covid",
+        "quarantine"
+      ]
+    },
+    {
+      "id": "medical.starvation-famine",
+      "domain": "medical",
+      "label": "Starvation or famine",
+      "description": "Severe hunger, food scarcity, malnutrition, or famine.",
+      "aliases": [
+        "starvation",
+        "famine",
+        "food scarcity",
+        "malnutrition"
+      ]
+    },
+    {
+      "id": "medical.dehydration",
+      "domain": "medical",
+      "label": "Dehydration or water scarcity",
+      "description": "Extreme thirst or lack of potable water.",
+      "aliases": [
+        "dehydration",
+        "water scarcity",
+        "dying of thirst"
+      ]
+    },
+    {
+      "id": "medical.seizures",
+      "domain": "medical",
+      "label": "Seizures or epilepsy",
+      "description": "Epileptic or non-epileptic seizures and convulsions.",
+      "aliases": [
+        "seizures",
+        "epilepsy",
+        "convulsions",
+        "seizure"
+      ]
+    },
+    {
+      "id": "medical.hospitalization",
+      "domain": "medical",
+      "label": "Hospitalization",
+      "description": "Emergency rooms, ICUs, hospital stays, or medical trauma.",
+      "aliases": [
+        "hospital",
+        "hospitals",
+        "hospitalisation",
+        "hospital scenes",
+        "medical content",
+        "medical trauma",
+        "medical emergency",
+        "icu",
+        "anaphylaxis",
+        "anaphylactic shock",
+        "severe allergy"
+      ]
+    },
+    {
+      "id": "medical.illness-injury",
+      "domain": "medical",
+      "label": "Physical illness or injury",
+      "description": "General physical illness, disease, injury, or medical violence.",
+      "aliases": [
+        "illness",
+        "injury",
+        "wounds",
+        "physical injuries",
+        "broken bones",
+        "diseases",
+        "disease",
+        "medical violence"
+      ]
+    },
+    {
+      "id": "medical.surgery",
+      "domain": "medical",
+      "label": "Surgery",
+      "description": "Surgical operations or invasive medical procedures.",
+      "aliases": [
+        "medical procedures",
+        "operation",
+        "surgical scene"
+      ]
+    },
+    {
+      "id": "medical.medical-experimentation",
+      "domain": "medical",
+      "label": "Medical experimentation",
+      "description": "Unethical human research, torture labs, or forced testing.",
+      "aliases": [
+        "human experimentation",
+        "unethical experiments",
+        "forced testing"
+      ]
+    },
+    {
+      "id": "medical.involuntary-treatment",
+      "domain": "medical",
+      "label": "Involuntary medical treatment",
+      "description": "Forced medication, drugging by caregivers, or non-consensual procedures.",
+      "aliases": [
+        "forced medication",
+        "forced treatment",
+        "medical abuse",
+        "medical neglect"
+      ]
+    },
+    {
+      "id": "medical.eye-trauma",
+      "domain": "medical",
+      "label": "Eye trauma",
+      "description": "Injury, mutilation, or loss of vision affecting the eyes.",
+      "aliases": [
+        "eyeball trauma",
+        "eye mutilation",
+        "loss of vision",
+        "blinding"
+      ]
+    },
+    {
+      "id": "medical.dental-trauma",
+      "domain": "medical",
+      "label": "Dental trauma",
+      "description": "Teeth pulled, broken, rotting, or graphic dental procedures.",
+      "aliases": [
+        "teeth damage",
+        "tooth extraction",
+        "teeth falling out",
+        "dentist horror"
+      ]
+    },
+    {
+      "id": "medical.paralysis-coma",
+      "domain": "medical",
+      "label": "Paralysis or coma",
+      "description": "Loss of mobility, paralysis, or prolonged unconsciousness.",
+      "aliases": [
+        "paralysis",
+        "coma",
+        "vegetative state",
+        "paralyzed"
+      ]
+    },
+    {
+      "id": "medical.heart-stroke",
+      "domain": "medical",
+      "label": "Heart attack or stroke",
+      "description": "Acute cardiac arrest, heart attack, or stroke.",
+      "aliases": [
+        "heart attack",
+        "cardiac arrest",
+        "stroke"
+      ]
+    },
+    {
+      "id": "medical.eugenics",
+      "domain": "medical",
+      "label": "Eugenics",
+      "description": "Selective breeding, racial hygiene, or genetic cleansing ideologies.",
+      "aliases": [
+        "forced breeding",
+        "selective breeding"
+      ]
+    },
+    {
+      "id": "pregnancy.pregnancy",
+      "domain": "pregnancy",
+      "label": "Pregnancy",
+      "description": "Pregnancy themes, risks, or complications.",
+      "aliases": [
+        "pregnant",
+        "pregnancy complications",
+        "pregnancy risks",
+        "pregnancy risks/complications"
+      ]
+    },
+    {
+      "id": "pregnancy.miscarriage",
+      "domain": "pregnancy",
+      "label": "Miscarriage",
+      "description": "Spontaneous pregnancy loss.",
+      "aliases": [
+        "pregnancy loss",
+        "miscarriages"
+      ]
+    },
+    {
+      "id": "pregnancy.stillbirth",
+      "domain": "pregnancy",
+      "label": "Stillbirth",
+      "description": "Birth of a baby who has died before or during delivery.",
+      "aliases": [
+        "stillborn",
+        "still birth"
+      ]
+    },
+    {
+      "id": "pregnancy.abortion",
+      "domain": "pregnancy",
+      "label": "Abortion",
+      "description": "Termination of a pregnancy.",
+      "aliases": [
+        "pregnancy termination",
+        "forced abortion"
+      ]
+    },
+    {
+      "id": "pregnancy.infertility",
+      "domain": "pregnancy",
+      "label": "Infertility",
+      "description": "Difficulty conceiving or inability to have biological children.",
+      "aliases": [
+        "sterility",
+        "barrenness"
+      ]
+    },
+    {
+      "id": "pregnancy.childbirth",
+      "domain": "pregnancy",
+      "label": "Childbirth",
+      "description": "Graphic or traumatic labor and delivery scenes.",
+      "aliases": [
+        "birth",
+        "child birth",
+        "premature birth",
+        "pre-mature birth",
+        "labor",
+        "delivery",
+        "traumatic birth",
+        "c-section",
+        "postpartum"
+      ]
+    },
+    {
+      "id": "pregnancy.involuntary-pregnancy",
+      "domain": "pregnancy",
+      "label": "Involuntary pregnancy",
+      "description": "Forced, coerced, or reproductive-abuse pregnancy.",
+      "aliases": [
+        "forced pregnancy",
+        "reproductive coercion",
+        "unwanted pregnancy"
+      ]
+    },
+    {
+      "id": "pregnancy.teen-child-pregnancy",
+      "domain": "pregnancy",
+      "label": "Teen or child pregnancy",
+      "description": "Pregnancy involving a teenager or minor.",
+      "aliases": [
+        "teen pregnancy",
+        "child pregnancy",
+        "pregnant minor"
+      ]
+    },
+    {
+      "id": "pregnancy.forced-sterilization",
+      "domain": "pregnancy",
+      "label": "Forced sterilization",
+      "description": "Non-consensual sterilization procedures.",
+      "aliases": [
+        "sterilization",
+        "forced hysterectomy"
+      ]
+    },
+    {
+      "id": "pregnancy.involuntary-adoption",
+      "domain": "pregnancy",
+      "label": "Involuntary adoption",
+      "description": "Forced removal or surrender of a newborn or child.",
+      "aliases": [
+        "forced adoption",
+        "baby taken away",
+        "child taken away"
+      ]
+    },
+    {
+      "id": "pregnancy.pregnant-death",
+      "domain": "pregnancy",
+      "label": "Death of a pregnant person",
+      "description": "Death occurring during pregnancy or childbirth.",
+      "aliases": [
+        "pregnant woman death",
+        "maternal death",
+        "death in childbirth"
+      ]
+    },
+    {
+      "id": "discrimination.racism",
+      "domain": "discrimination",
+      "label": "Racism",
+      "description": "Racial prejudice, discrimination, or systemic racism.",
+      "aliases": [
+        "racial prejudice",
+        "systemic racism",
+        "institutional racism",
+        "environmental racism",
+        "fantasy racism",
+        "anti-black racism",
+        "xenophobia",
+        "microaggressions"
+      ]
+    },
+    {
+      "id": "discrimination.white-supremacy",
+      "domain": "discrimination",
+      "parent": "discrimination.racism",
+      "label": "White supremacy",
+      "description": "White supremacist ideology, organizations, or extremists.",
+      "aliases": [
+        "kkk",
+        "ku klux klan",
+        "neo-nazi",
+        "white nationalism",
+        "nazis",
+        "nazi imagery"
+      ]
+    },
+    {
+      "id": "discrimination.antisemitism",
+      "domain": "discrimination",
+      "label": "Antisemitism",
+      "description": "Prejudice, hostility, or violence directed against Jewish people.",
+      "aliases": [
+        "anti-semitism",
+        "antisemitic",
+        "holocaust themes"
+      ]
+    },
+    {
+      "id": "discrimination.islamophobia",
+      "domain": "discrimination",
+      "label": "Islamophobia",
+      "description": "Prejudice, hostility, or violence directed against Muslims.",
+      "aliases": [
+        "anti-muslim bigotry",
+        "islamophobic"
+      ]
+    },
+    {
+      "id": "discrimination.homophobia",
+      "domain": "discrimination",
+      "label": "Homophobia",
+      "description": "Prejudice, hostility, or discrimination against LGBTQ+ people.",
+      "aliases": [
+        "queerphobia",
+        "lesbophobia",
+        "lesbiphobia",
+        "biphobia",
+        "aphobia",
+        "arophobia",
+        "anti-lgbtq"
+      ]
+    },
+    {
+      "id": "discrimination.transphobia",
+      "domain": "discrimination",
+      "label": "Transphobia",
+      "description": "Prejudice, hostility, or discrimination against transgender people.",
+      "aliases": [
+        "transphobic",
+        "anti-trans"
+      ]
+    },
+    {
+      "id": "discrimination.misgendering",
+      "domain": "discrimination",
+      "parent": "discrimination.transphobia",
+      "label": "Misgendering",
+      "description": "Referring to someone with incorrect pronouns or gender terms.",
+      "aliases": [
+        "wrong pronouns",
+        "misgendered"
+      ]
+    },
+    {
+      "id": "discrimination.deadnaming",
+      "domain": "discrimination",
+      "parent": "discrimination.transphobia",
+      "label": "Deadnaming",
+      "description": "Using a transgender person's former name without consent.",
+      "aliases": [
+        "deadname",
+        "deadnamed"
+      ]
+    },
+    {
+      "id": "discrimination.outing",
+      "domain": "discrimination",
+      "label": "Outing",
+      "description": "Disclosing someone's sexual orientation or gender identity without consent.",
+      "aliases": [
+        "forced outing",
+        "outed",
+        "outing of queer characters"
+      ]
+    },
+    {
+      "id": "discrimination.conversion-therapy",
+      "domain": "discrimination",
+      "label": "Conversion therapy",
+      "description": "Harmful attempts to change someone's sexual orientation or gender identity.",
+      "aliases": [
+        "conversion camp",
+        "reparative therapy"
+      ]
+    },
+    {
+      "id": "discrimination.sexism-misogyny",
+      "domain": "discrimination",
+      "label": "Sexism or misogyny",
+      "description": "Gender-based prejudice, stereotyping, or hostility against women.",
+      "aliases": [
+        "sexism",
+        "misogyny",
+        "sexism \u0026 misogyny",
+        "toxic masculinity",
+        "chauvinism",
+        "patriarchal oppression",
+        "gender discrimination"
+      ]
+    },
+    {
+      "id": "discrimination.ableism",
+      "domain": "discrimination",
+      "label": "Ableism",
+      "description": "Prejudice, mistreatment, or discrimination against disabled people.",
+      "aliases": [
+        "ableist",
+        "autism abuse",
+        "disability discrimination",
+        "disfiguremisia"
+      ]
+    },
+    {
+      "id": "discrimination.fatphobia",
+      "domain": "discrimination",
+      "label": "Fatphobia or body shaming",
+      "description": "Weight stigma, fat jokes, or shaming of body size.",
+      "aliases": [
+        "fatphobia",
+        "fat shaming",
+        "fatshaming",
+        "body shaming",
+        "body-shaming",
+        "fat jokes",
+        "weight stigma",
+        "weight loss talk"
+      ]
+    },
+    {
+      "id": "discrimination.classism",
+      "domain": "discrimination",
+      "label": "Classism",
+      "description": "Prejudice or systemic oppression based on socioeconomic class.",
+      "aliases": [
+        "class discrimination",
+        "elitism"
+      ]
+    },
+    {
+      "id": "discrimination.colourism",
+      "domain": "discrimination",
+      "label": "Colourism",
+      "description": "Prejudice based on skin tone within or across racial groups.",
+      "aliases": [
+        "colorism",
+        "skin tone bias"
+      ]
+    },
+    {
+      "id": "discrimination.slavery",
+      "domain": "discrimination",
+      "label": "Slavery or servitude",
+      "description": "Chattel slavery, forced labor, or indentured servitude.",
+      "aliases": [
+        "slavery",
+        "indentured servitude",
+        "forced labor",
+        "enslavement"
+      ]
+    },
+    {
+      "id": "discrimination.hate-crimes",
+      "domain": "discrimination",
+      "label": "Hate crimes",
+      "description": "Crimes motivated by bias against a protected identity group.",
+      "aliases": [
+        "hate crime",
+        "bias crime",
+        "hate speech",
+        "racial violence",
+        "targeted violence"
+      ]
+    },
+    {
+      "id": "discrimination.slurs",
+      "domain": "discrimination",
+      "label": "Slurs",
+      "description": "Use of racial, homophobic, ableist, or other derogatory slurs.",
+      "aliases": [
+        "slur",
+        "racial slur",
+        "racial slurs",
+        "racist slurs",
+        "n-word",
+        "homophobic slurs",
+        "transphobic slurs",
+        "transphobic language",
+        "ableist slurs",
+        "ableist language",
+        "derogatory language",
+        "strong language",
+        "swearing",
+        "some swearing",
+        "cursing",
+        "language",
+        "profanity"
+      ]
+    },
+    {
+      "id": "discrimination.religious-persecution",
+      "domain": "discrimination",
+      "label": "Religious persecution",
+      "description": "Oppression, abuse, or violence tied to religion or witch trials.",
+      "aliases": [
+        "religious abuse",
+        "religious trauma",
+        "religious bigotry",
+        "religion",
+        "witch trials",
+        "persecution for witchcraft"
+      ]
+    },
+    {
+      "id": "discrimination.deportation-displacement",
+      "domain": "discrimination",
+      "label": "Deportation or displacement",
+      "description": "Forced relocation, refugee crises, or deportation.",
+      "aliases": [
+        "deportation",
+        "displacement",
+        "refugee experience",
+        "forced migration",
+        "exile",
+        "banishment"
+      ]
+    },
+    {
+      "id": "discrimination.homelessness-poverty",
+      "domain": "discrimination",
+      "label": "Homelessness or poverty",
+      "description": "Housing instability, homelessness, or severe financial hardship.",
+      "aliases": [
+        "homelessness",
+        "poverty",
+        "financial difficulties",
+        "gentrification"
+      ]
+    },
+    {
+      "id": "discrimination.victim-blaming",
+      "domain": "discrimination",
+      "label": "Victim blaming",
+      "description": "Blaming survivors or victims for harm done to them.",
+      "aliases": [
+        "victim-blaming",
+        "gaslighting survivor"
+      ]
+    },
+    {
+      "id": "discrimination.slut-shaming",
+      "domain": "discrimination",
+      "label": "Slut-shaming or sex-worker shaming",
+      "description": "Shaming individuals for sexual behavior or sex work.",
+      "aliases": [
+        "slut-shaming",
+        "slut shaming",
+        "sex work shaming",
+        "sex-worker shaming"
+      ]
+    },
+    {
+      "id": "discrimination.disownment",
+      "domain": "discrimination",
+      "label": "Disownment",
+      "description": "Being cut off or cast out by family or community.",
+      "aliases": [
+        "disowned",
+        "estrangement",
+        "shunning"
+      ]
+    },
+    {
+      "id": "discrimination.ageism",
+      "domain": "discrimination",
+      "label": "Ageism",
+      "description": "Prejudice or discrimination based on age.",
+      "aliases": [
+        "age discrimination"
+      ]
+    },
+    {
+      "id": "discrimination.interphobia",
+      "domain": "discrimination",
+      "label": "Interphobia",
+      "description": "Prejudice, discrimination, or mistreatment directed at intersex people.",
+      "aliases": [
+        "intersexism",
+        "anti-intersex"
+      ]
+    },
+    {
+      "id": "discrimination.general",
+      "domain": "discrimination",
+      "label": "Discrimination",
+      "description": "General or unspecified prejudice, bigotry, or systemic oppression.",
+      "aliases": [
+        "oppression",
+        "bigotry"
+      ]
+    },
+    {
+      "id": "war.combat",
+      "domain": "war",
+      "label": "War or military violence",
+      "description": "Battlefield combat, warfare, or armed conflict.",
+      "aliases": [
+        "war",
+        "warfare",
+        "combat",
+        "military violence",
+        "war themes"
+      ]
+    },
+    {
+      "id": "war.genocide",
+      "domain": "war",
+      "label": "Genocide",
+      "description": "Systematic extermination or ethnic cleansing of a group.",
+      "aliases": [
+        "ethnic cleansing",
+        "holocaust",
+        "mass extermination"
+      ]
+    },
+    {
+      "id": "war.internment-camps",
+      "domain": "war",
+      "label": "Concentration or internment camps",
+      "description": "Forced detention camps, POW camps, or concentration camps.",
+      "aliases": [
+        "concentration camp",
+        "concentration camps",
+        "internment camp",
+        "internment camps",
+        "pow camp"
+      ]
+    },
+    {
+      "id": "war.massacres",
+      "domain": "war",
+      "label": "Massacres",
+      "description": "Mass killing of civilians or prisoners.",
+      "aliases": [
+        "massacre",
+        "mass murder",
+        "slaughter"
+      ]
+    },
+    {
+      "id": "war.colonialism",
+      "domain": "war",
+      "label": "Colonialism",
+      "description": "Imperial conquest, occupation, or colonial oppression.",
+      "aliases": [
+        "imperialism",
+        "colonization",
+        "colonisation",
+        "occupation"
+      ]
+    },
+    {
+      "id": "war.terrorism",
+      "domain": "war",
+      "label": "Terrorism",
+      "description": "Terrorist attacks, extremism, or threats of mass terror.",
+      "aliases": [
+        "terrorist attack",
+        "domestic terrorism"
+      ]
+    },
+    {
+      "id": "war.chemical-warfare",
+      "domain": "war",
+      "label": "Chemical or biological warfare",
+      "description": "Poison gas, chemical weapons, or bioweapons.",
+      "aliases": [
+        "chemical gassing",
+        "chemical warfare",
+        "bioweapon",
+        "mustard gas"
+      ]
+    },
+    {
+      "id": "war.nuclear",
+      "domain": "war",
+      "label": "Nuclear disaster or warfare",
+      "description": "Nuclear explosions, radiation poisoning, or nuclear war.",
+      "aliases": [
+        "nuclear war",
+        "nuclear disaster",
+        "nuclear explosion",
+        "radiation",
+        "fallout"
+      ]
+    },
+    {
+      "id": "war.conscription",
+      "domain": "war",
+      "label": "Conscription",
+      "description": "Forced military draft or deployment, including child soldiers.",
+      "aliases": [
+        "military draft",
+        "child soldiers",
+        "deployment"
+      ]
+    },
+    {
+      "id": "war.riots",
+      "domain": "war",
+      "label": "Riots or civil unrest",
+      "description": "Violent protests, looting, mob violence, or uprisings.",
+      "aliases": [
+        "riots",
+        "riot",
+        "civil unrest",
+        "mob violence",
+        "uprising"
+      ]
+    },
+    {
+      "id": "disasters-phobias.earthquake",
+      "domain": "disasters-phobias",
+      "label": "Earthquakes",
+      "description": "Seismic tremors or destructive earthquakes.",
+      "aliases": [
+        "earthquake"
+      ]
+    },
+    {
+      "id": "disasters-phobias.flood",
+      "domain": "disasters-phobias",
+      "label": "Floods",
+      "description": "Severe flooding, flash floods, or rising water hazards.",
+      "aliases": [
+        "flood",
+        "flooding",
+        "flash flood"
+      ]
+    },
+    {
+      "id": "disasters-phobias.wildfire",
+      "domain": "disasters-phobias",
+      "label": "Wildfires",
+      "description": "Bushfires, forest fires, or uncontrolled wildfires.",
+      "aliases": [
+        "wildfire",
+        "bushfire",
+        "forest fire"
+      ]
+    },
+    {
+      "id": "disasters-phobias.storm-hurricane",
+      "domain": "disasters-phobias",
+      "label": "Severe storms or hurricanes",
+      "description": "Hurricanes, cyclones, tornadoes, or destructive storms.",
+      "aliases": [
+        "hurricane",
+        "cyclone",
+        "tornado",
+        "severe storm"
+      ]
+    },
+    {
+      "id": "disasters-phobias.avalanche-blizzard",
+      "domain": "disasters-phobias",
+      "label": "Avalanches or blizzards",
+      "description": "Severe snowstorms, whiteouts, or avalanches.",
+      "aliases": [
+        "avalanche",
+        "blizzard",
+        "landslide",
+        "sinkhole"
+      ]
+    },
+    {
+      "id": "disasters-phobias.tsunami",
+      "domain": "disasters-phobias",
+      "label": "Tsunamis",
+      "description": "Massive ocean waves or coastal inundation.",
+      "aliases": [
+        "tsunami",
+        "tidal wave"
+      ]
+    },
+    {
+      "id": "disasters-phobias.collapse-cave-in",
+      "domain": "disasters-phobias",
+      "label": "Cave-in or building collapse",
+      "description": "Structural collapses, tunnel cave-ins, or being trapped in rubble.",
+      "aliases": [
+        "building collapse",
+        "cave-in",
+        "cave in",
+        "tunnel collapse",
+        "trapped in rubble"
+      ]
+    },
+    {
+      "id": "disasters-phobias.drowning",
+      "domain": "disasters-phobias",
+      "label": "Drowning",
+      "description": "Drowning, near-drowning, or sinking ship scenes.",
+      "aliases": [
+        "near drowning",
+        "drownings",
+        "shipwreck"
+      ]
+    },
+    {
+      "id": "disasters-phobias.claustrophobia",
+      "domain": "disasters-phobias",
+      "label": "Claustrophobia",
+      "description": "Prolonged tight, enclosed, or inescapable spaces.",
+      "aliases": [
+        "claustrophobic scenes",
+        "trapped in small space",
+        "tight spaces"
+      ]
+    },
+    {
+      "id": "disasters-phobias.arachnids-insects",
+      "domain": "disasters-phobias",
+      "label": "Spiders or insects",
+      "description": "Prominent spiders, bugs, swarms, or insect horror.",
+      "aliases": [
+        "spiders",
+        "bugs",
+        "insects",
+        "arachnophobia",
+        "insect swarm"
+      ]
+    },
+    {
+      "id": "disasters-phobias.snakes",
+      "domain": "disasters-phobias",
+      "label": "Snakes",
+      "description": "Prominent snakes, snakebites, or ophidiophobia triggers.",
+      "aliases": [
+        "snake",
+        "ophidiophobia",
+        "snakebite",
+        "snake bites"
+      ]
+    },
+    {
+      "id": "disasters-phobias.clowns",
+      "domain": "disasters-phobias",
+      "label": "Clowns",
+      "description": "Scary or prominent clowns.",
+      "aliases": [
+        "clown",
+        "coulrophobia"
+      ]
+    },
+    {
+      "id": "disasters-phobias.ghosts-possession",
+      "domain": "disasters-phobias",
+      "label": "Ghosts or demonic possession",
+      "description": "Hauntings, spirits, exorcisms, or possession.",
+      "aliases": [
+        "ghosts",
+        "haunting",
+        "demonic possession",
+        "possession",
+        "exorcism",
+        "demons"
+      ]
+    },
+    {
+      "id": "disasters-phobias.occult",
+      "domain": "disasters-phobias",
+      "label": "Occult or dark magic",
+      "description": "Occult rituals, dark magic, or witchcraft horror themes.",
+      "aliases": [
+        "occult",
+        "witchcraft horror",
+        "satanism",
+        "black magic"
+      ]
+    },
+    {
+      "id": "disasters-phobias.flashing-lights",
+      "domain": "disasters-phobias",
+      "label": "Flashing lights or strobe effects",
+      "description": "Photosensitive strobe, flicker, or rapidly flashing visual effects.",
+      "media_types": [
+        "movie",
+        "tv_series",
+        "tv_episode",
+        "game"
+      ],
+      "aliases": [
+        "strobe effects",
+        "photosensitivity",
+        "flashing lights",
+        "flicker"
+      ]
+    }
+  ]
+}
