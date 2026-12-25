@@ -878,3 +878,412 @@ func TestEnricherSafeAssetError(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestEnricherHardcoverFallback(t *testing.T) {
+	t.Parallel()
+	const token = "hc-enrich-secret"
+	ctx := context.Background()
+
+	t.Run("placeholder ISBN gains series from candidate title and author", func(t *testing.T) {
+		t.Parallel()
+		e, store, user, _ := enricherFixture(t, map[string]string{
+			"/isbn/9780441172719.json": `{"title":"Dune","authors":[{"key":"/authors/OL1A"}]}`,
+			"/authors/OL1A.json":       `{"name":"Frank Herbert"}`,
+		})
+		var sawTitleQuery atomic.Bool
+		srv, hits := newHardcoverTestServer(t, token, func(t *testing.T, w http.ResponseWriter, _ *http.Request, req hcGraphQLReq) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case strings.Contains(req.Query, "isbn_13"):
+				_, _ = w.Write([]byte(`{"data":{"editions":[]}}`))
+			case strings.Contains(req.Query, "books(where: {title:"):
+				sawTitleQuery.Store(true)
+				if req.Variables["title"] != "Dune" {
+					t.Errorf("title variable = %v, want Dune", req.Variables["title"])
+				}
+				_, _ = w.Write([]byte(`{"data":{"books":[{"id":42,"title":"Dune","book_series":[{"position":1,"series":{"name":"Dune"}}],"contributions":[{"author":{"name":"Frank Herbert"}}]}]}}`))
+			default:
+				t.Errorf("unexpected query: %s", req.Query)
+			}
+		})
+		e.resolver.cfg.HardcoverURL = srv.URL
+		e.resolver.cfg.HardcoverToken = token
+
+		w, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "ISBN 9780441172719", ISBN: "9780441172719"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.processOnce()
+
+		if !sawTitleQuery.Load() || hits.Load() != 2 {
+			t.Fatalf("sawTitleQuery=%v hits=%d, want true and 2 (ISBN miss + title fallback)", sawTitleQuery.Load(), hits.Load())
+		}
+		got, err := store.GetWork(ctx, user, w.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.EnrichmentStatus != "complete" || got.Title != "Dune" {
+			t.Fatalf("got status=%q title=%q, want complete and Dune", got.EnrichmentStatus, got.Title)
+		}
+		if len(got.Series) != 1 || got.Series[0].Name != "Dune" || got.Series[0].Position == nil || *got.Series[0].Position != 1 {
+			t.Fatalf("series = %+v, want Dune #1", got.Series)
+		}
+		if got.HardcoverBookID == nil || *got.HardcoverBookID != 42 {
+			t.Fatalf("HardcoverBookID = %v, want 42", got.HardcoverBookID)
+		}
+	})
+
+	t.Run("ASIN fallback hit with no primary candidate", func(t *testing.T) {
+		t.Parallel()
+		e, store, user, _ := enricherFixture(t, map[string]string{
+			"/search.json": `{"docs":[]}`,
+		})
+		srv, hits := newHardcoverTestServer(t, token, func(t *testing.T, w http.ResponseWriter, _ *http.Request, req hcGraphQLReq) {
+			if !strings.Contains(req.Query, "editions(where: {asin:") || req.Variables["asin"] != "B00123456X" {
+				t.Errorf("unexpected query=%s vars=%v", req.Query, req.Variables)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":{"editions":[{"book":{"id":77,"title":"Foundation","book_series":[{"position":1,"series":{"name":"Foundation"}}],"contributions":[{"author":{"name":"Isaac Asimov"}}]}}]}}`))
+		})
+		e.resolver.cfg.HardcoverURL = srv.URL
+		e.resolver.cfg.HardcoverToken = token
+
+		w, err := store.CreateWork(ctx, user, library.CreateWorkInput{
+			Title:    "Unknown Book",
+			ASIN:     "B00123456X",
+			Format:   "ebook",
+			Provider: "kindle",
+			Owned:    true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.processOnce()
+
+		if hits.Load() != 1 {
+			t.Fatalf("hardcover hits = %d, want 1", hits.Load())
+		}
+		got, err := store.GetWork(ctx, user, w.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.EnrichmentStatus != "complete" || got.HardcoverBookID == nil || *got.HardcoverBookID != 77 {
+			t.Fatalf("got status=%q hcID=%v, want complete and 77", got.EnrichmentStatus, got.HardcoverBookID)
+		}
+		if len(got.Series) != 1 || got.Series[0].Name != "Foundation" || got.Series[0].Position == nil || *got.Series[0].Position != 1 {
+			t.Fatalf("series = %+v, want Foundation #1", got.Series)
+		}
+	})
+
+	t.Run("locked and cleared series stay unchanged", func(t *testing.T) {
+		t.Parallel()
+		e, store, user, _ := enricherFixture(t, map[string]string{
+			"/search.json": `{"docs":[{"title":"Dune","author_name":["Frank Herbert"]}]}`,
+		})
+		srv, _ := newHardcoverTestServer(t, token, func(t *testing.T, w http.ResponseWriter, _ *http.Request, req hcGraphQLReq) {
+			title, _ := req.Variables["title"].(string)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"data":{"books":[{"id":42,"title":%q,"book_series":[{"position":1,"series":{"name":"Dune"}}],"contributions":[{"author":{"name":"Frank Herbert"}}]}]}}`, title)
+		})
+		e.resolver.cfg.HardcoverURL = srv.URL
+		e.resolver.cfg.HardcoverToken = token
+
+		manualName, manualPos := "Manual Series", 3.0
+		locked, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Dune", Authors: []string{"Frank Herbert"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.UpdateWork(ctx, user, locked.ID, library.UpdateWorkInput{SeriesName: &manualName, SeriesPosition: &manualPos}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.QueueEnrichment(ctx, user, locked.ID); err != nil {
+			t.Fatal(err)
+		}
+
+		cleared, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Dune Messiah", Authors: []string{"Frank Herbert"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.UpdateWork(ctx, user, cleared.ID, library.UpdateWorkInput{ClearSeries: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.QueueEnrichment(ctx, user, cleared.ID); err != nil {
+			t.Fatal(err)
+		}
+
+		e.processOnce()
+
+		gotLocked, err := store.GetWork(ctx, user, locked.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(gotLocked.Series) != 1 || gotLocked.Series[0].Name != manualName || gotLocked.Series[0].Position == nil || *gotLocked.Series[0].Position != manualPos {
+			t.Fatalf("locked series overwritten: %+v", gotLocked.Series)
+		}
+		gotCleared, err := store.GetWork(ctx, user, cleared.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(gotCleared.Series) != 0 {
+			t.Fatalf("cleared series repopulated: %+v", gotCleared.Series)
+		}
+	})
+
+	t.Run("no hardcover requests without token or when disabled", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name     string
+			token    string
+			disabled bool
+		}{
+			{name: "no token"},
+			{name: "disabled", token: token, disabled: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				e, store, user, _ := enricherFixture(t, map[string]string{
+					"/search.json": `{"docs":[{"title":"Dune","author_name":["Frank Herbert"]}]}`,
+				})
+				srv, hits := newHardcoverTestServer(t, token, func(_ *testing.T, w http.ResponseWriter, _ *http.Request, _ hcGraphQLReq) {
+					http.Error(w, "must not be called", http.StatusInternalServerError)
+				})
+				e.resolver.cfg.HardcoverURL = srv.URL
+				e.resolver.cfg.HardcoverToken = tc.token
+				e.resolver.cfg.Disabled = tc.disabled
+
+				if _, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Dune", Authors: []string{"Frank Herbert"}}); err != nil {
+					t.Fatal(err)
+				}
+				e.processOnce()
+				if hits.Load() != 0 {
+					t.Fatalf("hardcover hits = %d, want 0", hits.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("fallback error logs when candidate exists and fails when none", func(t *testing.T) {
+		t.Parallel()
+		srv, _ := newHardcoverTestServer(t, token, func(_ *testing.T, w http.ResponseWriter, _ *http.Request, _ hcGraphQLReq) {
+			http.Error(w, "hc down "+token, http.StatusInternalServerError)
+		})
+
+		eWithCand, store1, user1, _ := enricherFixture(t, map[string]string{
+			"/search.json": `{"docs":[{"title":"Dune","author_name":["Frank Herbert"]}]}`,
+		})
+		eWithCand.resolver.cfg.HardcoverURL = srv.URL
+		eWithCand.resolver.cfg.HardcoverToken = token
+		w1, err := store1.CreateWork(ctx, user1, library.CreateWorkInput{Title: "Dune", Authors: []string{"Frank Herbert"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		eWithCand.processOnce()
+		got1, err := store1.GetWork(ctx, user1, w1.ID)
+		if err != nil || got1.EnrichmentStatus != "complete" || got1.EnrichmentError != "" {
+			t.Fatalf("with candidate: status=%q err=%q getErr=%v", got1.EnrichmentStatus, got1.EnrichmentError, err)
+		}
+
+		eNoCand, store2, user2, _ := enricherFixture(t, map[string]string{
+			"/search.json": `{"docs":[]}`,
+		})
+		eNoCand.resolver.cfg.HardcoverURL = srv.URL
+		eNoCand.resolver.cfg.HardcoverToken = token
+		w2, err := store2.CreateWork(ctx, user2, library.CreateWorkInput{Title: "Dune", Authors: []string{"Frank Herbert"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		eNoCand.processOnce()
+		got2, err := store2.GetWork(ctx, user2, w2.ID)
+		if err != nil || got2.EnrichmentStatus != "failed" || got2.EnrichmentError == "" || strings.Contains(got2.EnrichmentError, token) {
+			t.Fatalf("without candidate: status=%q err=%q getErr=%v", got2.EnrichmentStatus, got2.EnrichmentError, err)
+		}
+	})
+}
+
+func TestEnricherHardcoverBackfillStartup(t *testing.T) {
+	t.Parallel()
+	const token = "hc-backfill-secret"
+	ctx := context.Background()
+
+	openDB := func(t *testing.T, coversDir string) *sql.DB {
+		t.Helper()
+		conn, err := db.Open(filepath.Join(filepath.Dir(coversDir), "onshelf.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return conn
+	}
+
+	t.Run("no token, disabled, or nil resolver does not backfill", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name        string
+			nilResolver bool
+			token       string
+			disabled    bool
+		}{
+			{name: "no token"},
+			{name: "disabled", token: token, disabled: true},
+			{name: "nil resolver", nilResolver: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				e, store, user, _ := enricherFixture(t, map[string]string{"/search.json": `{"docs":[]}`})
+				conn := openDB(t, e.resolver.cfg.CoversDir)
+				srv, hits := newHardcoverTestServer(t, token, func(_ *testing.T, w http.ResponseWriter, _ *http.Request, _ hcGraphQLReq) {
+					http.Error(w, "must not be called", http.StatusInternalServerError)
+				})
+				e.resolver.cfg.HardcoverURL = srv.URL
+				e.resolver.cfg.HardcoverToken = tc.token
+				e.resolver.cfg.Disabled = tc.disabled
+				if tc.nilResolver {
+					e = NewEnricher(store, nil)
+				}
+
+				w, err := store.CreateWork(ctx, user, library.CreateWorkInput{
+					Title:            "Dune",
+					Authors:          []string{"Frank Herbert"},
+					EnrichmentStatus: "complete",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.Start()
+				e.Stop()
+				if !tc.nilResolver && tc.token == "" && !tc.disabled {
+					e.queueHardcoverBackfill()
+				}
+
+				var status string
+				var checked int
+				if err := conn.QueryRow(`SELECT enrichment_status, hardcover_series_checked FROM works WHERE id = ?`, w.ID).Scan(&status, &checked); err != nil {
+					t.Fatal(err)
+				}
+				if status != "complete" || checked != 0 || hits.Load() != 0 {
+					t.Fatalf("status=%q checked=%d hits=%d, want complete 0 0", status, checked, hits.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("token requeues eligible work once and then not again", func(t *testing.T) {
+		t.Parallel()
+		e1, store, user, _ := enricherFixture(t, map[string]string{
+			"/search.json": `{"docs":[{"title":"Dune","author_name":["Frank Herbert"]}]}`,
+		})
+		conn := openDB(t, e1.resolver.cfg.CoversDir)
+		var hcHits atomic.Int32
+		srv, _ := newHardcoverTestServer(t, token, func(_ *testing.T, w http.ResponseWriter, _ *http.Request, _ hcGraphQLReq) {
+			hcHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":{"books":[{"id":42,"title":"Dune","book_series":[{"position":1,"series":{"name":"Dune"}}],"contributions":[{"author":{"name":"Frank Herbert"}}]}]}}`))
+		})
+		e1.resolver.cfg.HardcoverURL = srv.URL
+		e1.resolver.cfg.HardcoverToken = token
+
+		eligible, err := store.CreateWork(ctx, user, library.CreateWorkInput{
+			Title:            "Dune",
+			Authors:          []string{"Frank Herbert"},
+			EnrichmentStatus: "complete",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		locked, err := store.CreateWork(ctx, user, library.CreateWorkInput{
+			Title:            "Dune Messiah",
+			Authors:          []string{"Frank Herbert"},
+			EnrichmentStatus: "complete",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.UpdateWork(ctx, user, locked.ID, library.UpdateWorkInput{ClearSeries: true}); err != nil {
+			t.Fatal(err)
+		}
+
+		done1 := make(chan struct{}, 1)
+		e1.OnCatalogEnriched = func() {
+			select {
+			case done1 <- struct{}{}:
+			default:
+			}
+		}
+		e1.Start()
+		select {
+		case <-done1:
+		case <-time.After(5 * time.Second):
+			e1.Stop()
+			t.Fatal("first startup backfill did not enrich eligible work")
+		}
+		e1.Stop()
+
+		got, err := store.GetWork(ctx, user, eligible.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Series) != 1 || got.Series[0].Name != "Dune" {
+			t.Fatalf("eligible series after first startup = %+v, want Dune", got.Series)
+		}
+		var checked int
+		var genAfterFirst int64
+		if err := conn.QueryRow(`SELECT hardcover_series_checked, enrichment_generation FROM works WHERE id = ?`, eligible.ID).Scan(&checked, &genAfterFirst); err != nil {
+			t.Fatal(err)
+		}
+		if checked != 1 {
+			t.Fatalf("eligible hardcover_series_checked = %d, want 1", checked)
+		}
+		var lockedChecked int
+		if err := conn.QueryRow(`SELECT hardcover_series_checked FROM works WHERE id = ?`, locked.ID).Scan(&lockedChecked); err != nil {
+			t.Fatal(err)
+		}
+		if lockedChecked != 0 {
+			t.Fatalf("locked hardcover_series_checked = %d, want 0", lockedChecked)
+		}
+
+		// Clear series directly without setting a lock; a second startup must not requeue the already-checked work.
+		if _, err := conn.Exec(`DELETE FROM work_series WHERE work_id = ?`, eligible.ID); err != nil {
+			t.Fatal(err)
+		}
+		hitsAfterFirst := hcHits.Load()
+
+		sentinelSeen := make(chan struct{}, 1)
+		sentinelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/search.json" && strings.Contains(r.URL.Query().Get("q"), "Sentinel") {
+				select {
+				case sentinelSeen <- struct{}{}:
+				default:
+				}
+			}
+			_, _ = w.Write([]byte(`{"docs":[]}`))
+		}))
+		t.Cleanup(sentinelSrv.Close)
+
+		res2 := NewResolver(Config{
+			OpenLibraryBase: sentinelSrv.URL,
+			GoogleBooksBase: sentinelSrv.URL,
+			HardcoverURL:    srv.URL,
+			HardcoverToken:  token,
+			CoversDir:       e1.resolver.cfg.CoversDir,
+			HTTPClient:      sentinelSrv.Client(),
+		})
+		if _, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Sentinel"}); err != nil {
+			t.Fatal(err)
+		}
+		e2 := NewEnricher(store, res2)
+		e2.Start()
+		select {
+		case <-sentinelSeen:
+		case <-time.After(5 * time.Second):
+			e2.Stop()
+			t.Fatal("second startup enricher did not reach processOnce")
+		}
+		e2.Stop()
+
+		var genAfterSecond int64
+		if err := conn.QueryRow(`SELECT enrichment_generation FROM works WHERE id = ?`, eligible.ID).Scan(&genAfterSecond); err != nil {
+			t.Fatal(err)
+		}
+		if genAfterSecond != genAfterFirst || hcHits.Load() != hitsAfterFirst {
+			t.Fatalf("eligible work backfilled twice: gen %d->%d, hardcover hits %d->%d", genAfterFirst, genAfterSecond, hitsAfterFirst, hcHits.Load())
+		}
+	})
+}
