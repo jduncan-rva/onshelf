@@ -874,3 +874,160 @@ func TestGoodreadsImportPrintTBRLifecycle(t *testing.T) {
 		t.Fatalf("active work not matched: %s", w.ID)
 	}
 }
+
+func TestParseGoodreadsTitleSeries(t *testing.T) {
+	t.Parallel()
+	pos := func(v float64) *float64 { return &v }
+	for _, tc := range []struct {
+		raw        string
+		wantTitle  string
+		wantSeries string
+		wantPos    *float64
+	}{
+		{raw: "Dungeon Crawler Carl (Dungeon Crawler Carl, #1)", wantTitle: "Dungeon Crawler Carl", wantSeries: "Dungeon Crawler Carl", wantPos: pos(1)},
+		{raw: "Carl's Doomsday Scenario (Dungeon Crawler Carl, #2.5)", wantTitle: "Carl's Doomsday Scenario", wantSeries: "Dungeon Crawler Carl", wantPos: pos(2.5)},
+		{raw: "Book Title (Series Name #1)", wantTitle: "Book Title", wantSeries: "Series Name", wantPos: pos(1)},
+		{raw: "Book Title (Series Name #2.5)", wantTitle: "Book Title", wantSeries: "Series Name", wantPos: pos(2.5)},
+		{raw: "Prequel (Series Name, #0.5)", wantTitle: "Prequel", wantSeries: "Series Name", wantPos: pos(0.5)},
+		{raw: "Zero (Series Name, #0)", wantTitle: "Zero", wantSeries: "Series Name", wantPos: pos(0)},
+		{raw: "Compact (Series,#1)", wantTitle: "Compact", wantSeries: "Series", wantPos: pos(1)},
+		{raw: "Book: Subtitle (Series Name, #3)", wantTitle: "Book: Subtitle", wantSeries: "Series Name", wantPos: pos(3)},
+		{raw: "Book (2020) (Series Name, #3)", wantTitle: "Book (2020)", wantSeries: "Series Name", wantPos: pos(3)},
+		{raw: "  Trimmed Book (My Series, #4)  ", wantTitle: "Trimmed Book", wantSeries: "My Series", wantPos: pos(4)},
+		{raw: "Plain Title", wantTitle: "Plain Title"},
+		{raw: "Title: An Ordinary Subtitle", wantTitle: "Title: An Ordinary Subtitle"},
+		{raw: "Book Title (A Novel)", wantTitle: "Book Title (A Novel)"},
+		{raw: "Book Title (2020)", wantTitle: "Book Title (2020)"},
+		{raw: "Book Title (Volume 1)", wantTitle: "Book Title (Volume 1)"},
+		{raw: "Omnibus (Series Name, #1-3)", wantTitle: "Omnibus (Series Name, #1-3)"},
+		{raw: "Omnibus (Series Name, #1–3)", wantTitle: "Omnibus (Series Name, #1–3)"},
+		{raw: "Omnibus (Series Name, #1, #2)", wantTitle: "Omnibus (Series Name, #1, #2)"},
+		{raw: "Omnibus (Series Name, #1 & #2)", wantTitle: "Omnibus (Series Name, #1 & #2)"},
+		{raw: "Malformed (Series Name, #)", wantTitle: "Malformed (Series Name, #)"},
+		{raw: "Malformed (Series Name, #abc)", wantTitle: "Malformed (Series Name, #abc)"},
+		{raw: "Malformed (Series Name, #1a)", wantTitle: "Malformed (Series Name, #1a)"},
+		{raw: "Malformed (Series Name, #1.2.3)", wantTitle: "Malformed (Series Name, #1.2.3)"},
+		{raw: "Malformed (Series Name, #-1)", wantTitle: "Malformed (Series Name, #-1)"},
+		{raw: "Trailing (Series Name, #1) - Special Edition", wantTitle: "Trailing (Series Name, #1) - Special Edition"},
+		{raw: "Trailing (Series Name #1) (A Novel)", wantTitle: "Trailing (Series Name #1) (A Novel)"},
+		{raw: "No Space(Series Name, #1)", wantTitle: "No Space(Series Name, #1)"},
+		{raw: "Empty Series (, #1)", wantTitle: "Empty Series (, #1)"},
+		{raw: "Punct Series (!!!, #1)", wantTitle: "Punct Series (!!!, #1)"},
+		{raw: "Blank Series (  #1)", wantTitle: "Blank Series (  #1)"},
+		{raw: "No Series (#1)", wantTitle: "No Series (#1)"},
+		{raw: "(Series Name, #1)", wantTitle: "(Series Name, #1)"},
+		{raw: "   (Series Name, #1)", wantTitle: "   (Series Name, #1)"},
+		{raw: "Huge (Series Name, #" + strings.Repeat("9", 400) + ")", wantTitle: "Huge (Series Name, #" + strings.Repeat("9", 400) + ")"},
+	} {
+		title, series, gotPos := parseGoodreadsTitleSeries(tc.raw)
+		posMatch := (gotPos == nil && tc.wantPos == nil) || (gotPos != nil && tc.wantPos != nil && *gotPos == *tc.wantPos)
+		if title != tc.wantTitle || series != tc.wantSeries || !posMatch {
+			t.Errorf("parseGoodreadsTitleSeries(%q) = (%q, %q, %v), want (%q, %q, %v)",
+				tc.raw, title, series, gotPos, tc.wantTitle, tc.wantSeries, tc.wantPos)
+		}
+	}
+}
+
+func TestGoodreadsImportSeriesSuffix(t *testing.T) {
+	t.Parallel()
+	conn, store, userID := importFixture(t)
+	ctx := context.Background()
+
+	// Existing work (e.g. physical/Audiobookshelf) without ISBN or series matches by cleaned title+author.
+	existing, err := store.CreateWork(ctx, userID, library.CreateWorkInput{
+		Title: "Dungeon Crawler Carl", Authors: []string{"Matt Dinniman"}, Owned: true, Format: "audiobook",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	csvData := goodreadsCSV(t,
+		map[string]string{
+			"Title": "Dungeon Crawler Carl (Dungeon Crawler Carl, #1)", "Author": "Matt Dinniman",
+			"Exclusive Shelf": "read", "Date Read": "2024/01/10", "Read Count": "1",
+		},
+		map[string]string{
+			"Title": "Carl's Doomsday Scenario (Dungeon Crawler Carl, #2.5)", "Author": "Matt Dinniman",
+			"ISBN13": `="9780593820247"`, "Exclusive Shelf": "to-read", "Owned Copies": "1", "Binding": "Hardcover",
+		},
+		map[string]string{
+			"Title": "Book Three (Other Series #3)", "Author": "Jane Doe",
+			"ISBN13": `="9780441172719"`, "Exclusive Shelf": "read",
+		},
+		map[string]string{
+			"Title": "Standalone (A Novel)", "Author": "Jane Doe", "Exclusive Shelf": "to-read",
+		},
+		map[string]string{
+			"Title": "Omnibus (Saga, #1-3)", "Author": "Jane Doe", "Exclusive Shelf": "to-read",
+		},
+	)
+	sum, err := ImportGoodreadsCSV(ctx, store, userID, strings.NewReader(csvData))
+	if err != nil || sum.WorksCreated != 4 || sum.WorksUpdated != 1 || len(sum.Errors) != 0 {
+		t.Fatalf("first import = %+v, err=%v", sum, err)
+	}
+
+	dcc := findWork(t, store, userID, "Dungeon Crawler Carl")
+	if dcc.ID != existing.ID || len(dcc.Series) != 1 || dcc.Series[0].Name != "Dungeon Crawler Carl" ||
+		dcc.Series[0].Position == nil || *dcc.Series[0].Position != 1 {
+		t.Fatalf("matched existing work = %+v, want id=%s series #1", dcc.WorkSummary, existing.ID)
+	}
+	book2 := findWork(t, store, userID, "Carl's Doomsday Scenario")
+	if len(book2.Series) != 1 || book2.Series[0].Name != "Dungeon Crawler Carl" ||
+		book2.Series[0].Position == nil || *book2.Series[0].Position != 2.5 {
+		t.Fatalf("book2 series = %+v", book2.Series)
+	}
+	book3 := findWork(t, store, userID, "Book Three")
+	if len(book3.Series) != 1 || book3.Series[0].Name != "Other Series" ||
+		book3.Series[0].Position == nil || *book3.Series[0].Position != 3 {
+		t.Fatalf("book3 series = %+v", book3.Series)
+	}
+	for _, untouched := range []string{"Standalone (A Novel)", "Omnibus (Saga, #1-3)"} {
+		if w := findWork(t, store, userID, untouched); len(w.Series) != 0 {
+			t.Fatalf("%q unexpectedly got series %+v", untouched, w.Series)
+		}
+	}
+
+	// Strict idempotency on repeat import (works, editions, copies, read_runs, series, work_series).
+	tableCount := func(table string) int {
+		var n int
+		if err := conn.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := counts(t, conn)
+	beforeSeries, beforeWorkSeries := tableCount("series"), tableCount("work_series")
+	sum, err = ImportGoodreadsCSV(ctx, store, userID, strings.NewReader(csvData))
+	if err != nil || sum.WorksCreated != 0 || sum.WorksUpdated != 5 || sum.CopiesAdded != 0 || sum.ReadRunsAdded != 0 || len(sum.Errors) != 0 {
+		t.Fatalf("repeat import = %+v, err=%v", sum, err)
+	}
+	if after := counts(t, conn); after != before || tableCount("series") != beforeSeries || tableCount("work_series") != beforeWorkSeries {
+		t.Fatalf("repeat changed counts %v->%v series %d->%d work_series %d->%d",
+			before, after, beforeSeries, tableCount("series"), beforeWorkSeries, tableCount("work_series"))
+	}
+
+	// Manual title edit + series reposition/clear locks survive re-import matched by ISBN.
+	renamed := "Carl's Manual Title"
+	sameSeries := "Dungeon Crawler Carl"
+	newPos := 2.0
+	if _, err := store.UpdateWork(ctx, userID, book2.ID, library.UpdateWorkInput{
+		Title: &renamed, SeriesName: &sameSeries, SeriesPosition: &newPos,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpdateWork(ctx, userID, book3.ID, library.UpdateWorkInput{ClearSeries: true}); err != nil {
+		t.Fatal(err)
+	}
+	sum, err = ImportGoodreadsCSV(ctx, store, userID, strings.NewReader(csvData))
+	if err != nil || sum.WorksCreated != 0 || len(sum.Errors) != 0 {
+		t.Fatalf("locked re-import = %+v, err=%v", sum, err)
+	}
+	after2, err := store.GetWork(ctx, userID, book2.ID)
+	if err != nil || after2.Title != renamed || len(after2.Series) != 1 || *after2.Series[0].Position != 2.0 {
+		t.Fatalf("locked book2 overwritten: %+v err=%v", after2, err)
+	}
+	after3, err := store.GetWork(ctx, userID, book3.ID)
+	if err != nil || len(after3.Series) != 0 {
+		t.Fatalf("locked cleared book3 overwritten: %+v err=%v", after3, err)
+	}
+}

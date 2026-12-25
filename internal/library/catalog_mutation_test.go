@@ -724,3 +724,123 @@ func TestCommitWorkNewISBNEditionRequeuesEnrichment(t *testing.T) {
 		t.Fatalf("same isbn re-commit res=%+v err=%v", res, err)
 	}
 }
+
+func TestCatalogImportFillMissingSeriesGuards(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user := catalogFixture(t)
+	f := func(v float64) *float64 { return &v }
+	i := func(v int) *int { return &v }
+
+	// 1. Unlocked work with no series (and no edition) gets seeded and indexed in works_fts.
+	empty, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Seed Me", Authors: []string{"Writer"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := store.CommitWork(ctx, user, CreateWorkInput{
+		Title: "Seed Me", Authors: []string{"Writer"},
+		SeriesName: "!!!", SeriesPosition: f(1), FillMissing: true,
+	})
+	if err != nil || res.Created || res.WorkID != empty.ID {
+		t.Fatalf("punct-only series commit = %+v, err=%v", res, err)
+	}
+	if got, _ := store.GetWork(ctx, user, empty.ID); len(got.Series) != 0 {
+		t.Fatalf("punct-only series attached: %+v", got.Series)
+	}
+	res, err = store.CommitWork(ctx, user, CreateWorkInput{
+		Title: "Seed Me", Authors: []string{"Writer"},
+		SeriesName: "Crawler Saga", SeriesPosition: f(2.5), FillMissing: true,
+	})
+	if err != nil || res.Created || res.WorkID != empty.ID {
+		t.Fatalf("seed series commit = %+v, err=%v", res, err)
+	}
+	if got, _ := store.GetWork(ctx, user, empty.ID); len(got.Series) != 1 || got.Series[0].Name != "Crawler Saga" || got.Series[0].Position == nil || *got.Series[0].Position != 2.5 {
+		t.Fatalf("seeded series = %+v", got.Series)
+	}
+	if hits, _, err := store.ListWorks(ctx, user, ListFilter{Query: "Crawler Saga"}); err != nil || len(hits) != 1 || hits[0].ID != empty.ID {
+		t.Fatalf("FTS series search after FillMissing = %+v, err=%v", hits, err)
+	}
+
+	// 2. Existing unlocked series is never overwritten or augmented by FillMissing.
+	if res, err := store.CommitWork(ctx, user, CreateWorkInput{
+		Title: "Seed Me", Authors: []string{"Writer"},
+		SeriesName: "Other Saga", SeriesPosition: f(9), FillMissing: true,
+	}); err != nil || res.Created || res.WorkID != empty.ID {
+		t.Fatalf("existing series FillMissing = %+v, err=%v", res, err)
+	}
+	if got, _ := store.GetWork(ctx, user, empty.ID); len(got.Series) != 1 || got.Series[0].Name != "Crawler Saga" || *got.Series[0].Position != 2.5 {
+		t.Fatalf("existing unlocked series altered: %+v", got.Series)
+	}
+	if hits, _, err := store.ListWorks(ctx, user, ListFilter{Query: "Other Saga"}); err != nil || len(hits) != 0 {
+		t.Fatalf("FTS indexed skipped series: %+v, err=%v", hits, err)
+	}
+
+	// 3. Manually cleared (locked) series stays empty under FillMissing.
+	cleared, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Cleared", Authors: []string{"Writer"}, SeriesName: "Old Saga", SeriesPosition: f(1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpdateWork(ctx, user, cleared.ID, UpdateWorkInput{ClearSeries: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CommitWork(ctx, user, CreateWorkInput{
+		Title: "Cleared", Authors: []string{"Writer"},
+		SeriesName: "New Saga", SeriesPosition: f(1), FillMissing: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.GetWork(ctx, user, cleared.ID); len(got.Series) != 0 {
+		t.Fatalf("cleared locked series overwritten: %+v", got.Series)
+	}
+	if hits, _, err := store.ListWorks(ctx, user, ListFilter{Query: "New Saga"}); err != nil || len(hits) != 0 {
+		t.Fatalf("FTS indexed locked-cleared series: %+v, err=%v", hits, err)
+	}
+
+	// 4. Manually repositioned (locked) series stays as edited under FillMissing.
+	repositioned, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Repositioned", Authors: []string{"Writer"}, SeriesName: "Saga", SeriesPosition: f(1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameName := "Saga"
+	if _, err := store.UpdateWork(ctx, user, repositioned.ID, UpdateWorkInput{SeriesName: &sameName, SeriesPosition: f(3.5)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CommitWork(ctx, user, CreateWorkInput{
+		Title: "Repositioned", Authors: []string{"Writer"},
+		SeriesName: "Saga", SeriesPosition: f(1), FillMissing: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.GetWork(ctx, user, repositioned.ID); len(got.Series) != 1 || got.Series[0].Position == nil || *got.Series[0].Position != 3.5 {
+		t.Fatalf("locked repositioned series overwritten: %+v", got.Series)
+	}
+
+	// 5. Non-FillMissing callers still attach series on matched works.
+	if _, err := store.CommitWork(ctx, user, CreateWorkInput{
+		Title: "Cleared", Authors: []string{"Writer"}, SeriesName: "Direct Attach", SeriesPosition: f(4),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.GetWork(ctx, user, cleared.ID); len(got.Series) != 1 || got.Series[0].Name != "Direct Attach" || *got.Series[0].Position != 4 {
+		t.Fatalf("non-FillMissing attach failed: %+v", got.Series)
+	}
+
+	// 6. Failure during FillMissing series seeding rolls back concurrent year/edition updates.
+	atomic, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Atomic Seed", Authors: []string{"Writer"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `CREATE TRIGGER block_seed_series BEFORE INSERT ON work_series
+		BEGIN SELECT RAISE(ABORT, 'series blocked'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CommitWork(ctx, user, CreateWorkInput{
+		Title: "Atomic Seed", Authors: []string{"Writer"}, FirstPublishedYear: i(2020),
+		SeriesName: "Rollback Saga", SeriesPosition: f(1), Format: "hardcover", FillMissing: true,
+	}); err == nil {
+		t.Fatal("expected error from blocked work_series insert")
+	}
+	if got, _ := store.GetWork(ctx, user, atomic.ID); got.FirstPublishedYear != nil || len(got.Editions) != 0 || len(got.Series) != 0 {
+		t.Fatalf("partial FillMissing state persisted after rollback: %+v", got)
+	}
+}

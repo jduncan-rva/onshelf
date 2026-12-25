@@ -487,19 +487,17 @@ func (s *Store) matchOrCreateWorkTx(ctx context.Context, tx *sql.Tx, in CreateWo
 		}
 	}
 
-	if err := s.attachSeriesTx(ctx, tx, workID, in.SeriesName, in.SeriesPosition); err != nil {
-		return "", "", false, err
-	}
-
-	if strings.TrimSpace(in.SeriesName) != "" {
-		catalogChanged = true
-	}
-
-	editionID, editionAdded, err := s.resolveEditionTx(ctx, tx, workID, match, in, editionIdentity{i10, i13, asin}, title, now)
+	seriesChanged, err := s.attachCreateSeriesTx(ctx, tx, workID, match.workID != "", in.FillMissing, in.SeriesName, in.SeriesPosition)
 	if err != nil {
 		return "", "", false, err
 	}
-	catalogChanged = catalogChanged || editionAdded
+	catalogChanged = catalogChanged || seriesChanged
+
+	editionID, editionAdded, seriesAdded, err := s.resolveEditionTx(ctx, tx, workID, match, in, editionIdentity{i10, i13, asin}, title, now)
+	if err != nil {
+		return "", "", false, err
+	}
+	catalogChanged = catalogChanged || editionAdded || seriesAdded
 	if err := s.requeueForNewISBNTx(ctx, tx, match.workID, editionID, editionAdded, i10, i13); err != nil {
 		return "", "", false, err
 	}
@@ -510,6 +508,16 @@ func (s *Store) matchOrCreateWorkTx(ctx context.Context, tx *sql.Tx, in CreateWo
 		}
 	}
 	return workID, editionID, match.workID == "", nil
+}
+
+func (s *Store) attachCreateSeriesTx(ctx context.Context, tx *sql.Tx, workID string, matched, fillMissing bool, name string, pos *float64) (bool, error) {
+	if matched && fillMissing {
+		return false, nil
+	}
+	if err := s.attachSeriesTx(ctx, tx, workID, name, pos); err != nil {
+		return false, err
+	}
+	return NormalizeText(name) != "", nil
 }
 
 // requeueForNewISBNTx requeues enrichment when a new ISBN edition was attached
