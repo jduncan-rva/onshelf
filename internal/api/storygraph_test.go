@@ -549,27 +549,124 @@ func TestCSVImportRowLimit400(t *testing.T) {
 	}
 }
 
+func buildImportMultipartBody(t *testing.T, field, filename, content string) (*bytes.Buffer, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	if field != "" {
+		f, err := mw.CreateFormFile(field, filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(f, content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return &buf, mw.FormDataContentType()
+}
+
+func assertRedactedTempFileError(t *testing.T, label string, rec *httptest.ResponseRecorder, forbidden ...string) {
+	t.Helper()
+	body := rec.Body.String()
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(body, internalErrMsg) {
+		t.Fatalf("%s = %d %s, want 500 %q", label, rec.Code, body, internalErrMsg)
+	}
+	for _, leak := range forbidden {
+		if strings.Contains(body, leak) {
+			t.Fatalf("%s leaked %q: %s", label, leak, body)
+		}
+	}
+}
+
 func TestCSVImportTempFileSpoolErrorRedacted(t *testing.T) {
 	// Serial: mutates process-wide TMPDIR.
 	srv, _, dir, cookie := newImportTestServer(t, "spool@example.test")
 	missingTmp := filepath.Join(dir, "missing-spool-dir")
 	t.Setenv("TMPDIR", missingTmp)
 	payload := "Title,Authors\nBig,Writer\n" + strings.Repeat("\n", (1<<20)+64)
+	forbidden := []string{missingTmp, "missing-spool-dir", "multipart-", "onshelf-import", "no such file"}
 	for _, path := range []string{"/api/v1/import/storygraph", "/api/v1/import/goodreads"} {
 		req := httptest.NewRequest("POST", path, strings.NewReader(payload))
 		req.Header.Set("Content-Type", "text/csv")
 		req.AddCookie(cookie)
 		r := httptest.NewRecorder()
 		srv.ServeHTTP(r, req)
-		body := r.Body.String()
-		if r.Code != http.StatusInternalServerError || !strings.Contains(body, internalErrMsg) {
-			t.Fatalf("POST %s = %d %s, want 500 %q", path, r.Code, body, internalErrMsg)
-		}
-		for _, leak := range []string{missingTmp, "missing-spool-dir", "onshelf-import", "no such file"} {
-			if strings.Contains(body, leak) {
-				t.Fatalf("POST %s leaked %q: %s", path, leak, body)
+		assertRedactedTempFileError(t, "POST "+path+" (raw)", r, forbidden...)
+
+		mpBody, mpCT := buildImportMultipartBody(t, "file", "books.csv", payload)
+		mpReq := httptest.NewRequest("POST", path, mpBody)
+		mpReq.Header.Set("Content-Type", mpCT)
+		mpReq.AddCookie(cookie)
+		mpRec := httptest.NewRecorder()
+		srv.ServeHTTP(mpRec, mpReq)
+		assertRedactedTempFileError(t, "POST "+path+" (multipart)", mpRec, forbidden...)
+	}
+}
+
+func TestCSVImportMultipartSpilledOpenErrorRedacted(t *testing.T) {
+	t.Parallel()
+	payload := "Title,Authors\nSpilled,Writer\n" + strings.Repeat("\n", maxMultipartMemory+64)
+	mpBody, mpCT := buildImportMultipartBody(t, "file", "books.csv", payload)
+	req := httptest.NewRequest("POST", "/api/v1/import/storygraph", mpBody)
+	req.Header.Set("Content-Type", mpCT)
+	if err := req.ParseMultipartForm(maxMultipartMemory); err != nil {
+		t.Fatalf("ParseMultipartForm: %v", err)
+	}
+	// Remove the spilled temp file so FormFile("file") fails with os.PathError.
+	if err := req.MultipartForm.RemoveAll(); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	_, _, err := openImportBody(rec, req)
+	if !errors.Is(err, importer.ErrTempFile) {
+		t.Fatalf("openImportBody err = %v, want ErrTempFile", err)
+	}
+	writeCSVRequestError(rec, err)
+	assertRedactedTempFileError(t, "openImportBody missing temp file", rec, "multipart-", "no such file")
+
+	// Missing 'file' field on a valid multipart body still returns 400.
+	otherBody, otherCT := buildImportMultipartBody(t, "other", "books.csv", "Title,Authors\nA,B\n")
+	otherReq := httptest.NewRequest("POST", "/api/v1/import/storygraph", otherBody)
+	otherReq.Header.Set("Content-Type", otherCT)
+	otherRec := httptest.NewRecorder()
+	_, _, err = openImportBody(otherRec, otherReq)
+	if !errors.Is(err, errMissingFileField) {
+		t.Fatalf("missing file err = %v, want errMissingFileField", err)
+	}
+	writeCSVRequestError(otherRec, err)
+	if otherRec.Code != http.StatusBadRequest {
+		t.Fatalf("missing file status = %d %s, want 400", otherRec.Code, otherRec.Body.String())
+	}
+}
+
+func TestCSVImportRequestErrorClassification(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		err  error
+		want int
+		msg  string
+	}{
+		{"max_bytes", &http.MaxBytesError{Limit: importer.MaxCSVBytes}, http.StatusRequestEntityTooLarge, importer.ErrCSVTooLarge.Error()},
+		{"temp_file", fmt.Errorf("%w: parse multipart: open /secret/multipart-123: permission denied", importer.ErrTempFile), http.StatusInternalServerError, internalErrMsg},
+		{"missing_file", errMissingFileField, http.StatusBadRequest, errMissingFileField.Error()},
+		{"malformed", errors.New("multipart: NextPart: EOF"), http.StatusBadRequest, "multipart: NextPart: EOF"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rec := httptest.NewRecorder()
+			writeCSVRequestError(rec, tc.err)
+			if rec.Code != tc.want || !strings.Contains(rec.Body.String(), tc.msg) {
+				t.Fatalf("got %d %s, want %d containing %q", rec.Code, rec.Body.String(), tc.want, tc.msg)
 			}
-		}
+			if tc.want == http.StatusInternalServerError && strings.Contains(rec.Body.String(), "/secret") {
+				t.Fatalf("leaked path: %s", rec.Body.String())
+			}
+		})
 	}
 }
 

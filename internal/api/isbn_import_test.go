@@ -111,9 +111,10 @@ func TestImportISBNsEndpoint(t *testing.T) {
 		t.Fatalf("oversize wrote %d works: %v", works, err)
 	}
 
-	// Missing multipart file field returns 400.
+	// Missing multipart file field and malformed multipart body return 400.
 	mpWrong, mpWrongCT := multipartBody("other", "9780441172719\n")
 	send("/api/v1/import/isbns", mpWrong, mpWrongCT, adminCookie, http.StatusBadRequest)
+	send("/api/v1/import/isbns", strings.NewReader("broken"), "multipart/form-data; boundary=x", adminCookie, http.StatusBadRequest)
 
 	// Empty text/plain returns non-null empty invalid array.
 	emptyResp := send("/api/v1/import/isbns", strings.NewReader(""), "text/plain", adminCookie, http.StatusOK)
@@ -223,4 +224,28 @@ func TestImportISBNsTokenLimit400(t *testing.T) {
 	if err := conn.QueryRow(`SELECT COUNT(*) FROM works`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("works = %d err=%v, want 0", count, err)
 	}
+}
+
+func TestImportISBNsTempFileSpoolErrorRedacted(t *testing.T) {
+	// Serial: mutates process-wide TMPDIR.
+	srv, _, dir, cookie := newImportTestServer(t, "isbnspool@example.test")
+	missingTmp := filepath.Join(dir, "missing-spool-dir")
+	t.Setenv("TMPDIR", missingTmp)
+	payload := "9780441172719\n" + strings.Repeat("\n", maxMultipartMemory+64)
+	forbidden := []string{missingTmp, "missing-spool-dir", "multipart-", "onshelf-import", "no such file"}
+
+	rawReq := httptest.NewRequest("POST", "/api/v1/import/isbns", strings.NewReader(payload))
+	rawReq.Header.Set("Content-Type", "text/plain")
+	rawReq.AddCookie(cookie)
+	rawRec := httptest.NewRecorder()
+	srv.ServeHTTP(rawRec, rawReq)
+	assertRedactedTempFileError(t, "POST /api/v1/import/isbns (raw)", rawRec, forbidden...)
+
+	mpBody, mpCT := buildImportMultipartBody(t, "file", "isbns.csv", payload)
+	mpReq := httptest.NewRequest("POST", "/api/v1/import/isbns", mpBody)
+	mpReq.Header.Set("Content-Type", mpCT)
+	mpReq.AddCookie(cookie)
+	mpRec := httptest.NewRecorder()
+	srv.ServeHTTP(mpRec, mpReq)
+	assertRedactedTempFileError(t, "POST /api/v1/import/isbns (multipart)", mpRec, forbidden...)
 }

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/csv"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 
@@ -46,6 +48,29 @@ func writeImportBusy(w http.ResponseWriter) {
 	writeErr(w, http.StatusTooManyRequests, "too many concurrent imports; try again shortly")
 }
 
+type tempFileReadSeeker struct{ rs io.ReadSeeker }
+
+func (t tempFileReadSeeker) Read(p []byte) (int, error) {
+	n, err := t.rs.Read(p)
+	if err != nil && err != io.EOF {
+		return n, fmt.Errorf("%w: read: %w", importer.ErrTempFile, err)
+	}
+	return n, err
+}
+
+func (t tempFileReadSeeker) Seek(offset int64, whence int) (int64, error) {
+	n, err := t.rs.Seek(offset, whence)
+	if err != nil {
+		return n, fmt.Errorf("%w: seek: %w", importer.ErrTempFile, err)
+	}
+	return n, nil
+}
+
+func isMultipartTempFileErr(err error) bool {
+	var pathErr *os.PathError
+	return errors.As(err, &pathErr) || errors.Is(err, io.ErrShortWrite)
+}
+
 func openImportBody(w http.ResponseWriter, r *http.Request) (io.Reader, func(), error) {
 	r.Body = http.MaxBytesReader(w, r.Body, importer.MaxCSVBytes)
 	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
@@ -53,6 +78,9 @@ func openImportBody(w http.ResponseWriter, r *http.Request) (io.Reader, func(), 
 		return r.Body, func() {}, nil
 	}
 	if err := r.ParseMultipartForm(maxMultipartMemory); err != nil {
+		if isMultipartTempFileErr(err) {
+			return nil, nil, fmt.Errorf("%w: parse multipart: %w", importer.ErrTempFile, err)
+		}
 		return nil, nil, err
 	}
 	cleanup := func() { _ = r.MultipartForm.RemoveAll() }
@@ -65,9 +93,15 @@ func openImportBody(w http.ResponseWriter, r *http.Request) (io.Reader, func(), 
 	f, _, err := r.FormFile("file")
 	if err != nil {
 		cleanup()
-		return nil, nil, errMissingFileField
+		if errors.Is(err, http.ErrMissingFile) {
+			return nil, nil, errMissingFileField
+		}
+		if isMultipartTempFileErr(err) {
+			return nil, nil, fmt.Errorf("%w: open: %w", importer.ErrTempFile, err)
+		}
+		return nil, nil, err
 	}
-	return f, func() {
+	return tempFileReadSeeker{rs: f}, func() {
 		_ = f.Close()
 		cleanup()
 	}, nil
@@ -107,11 +141,17 @@ func (s *Server) handleCSVImport(w http.ResponseWriter, r *http.Request, importC
 	writeJSON(w, http.StatusOK, sum)
 }
 
-// writeCSVRequestError reports upload-parsing failures, which are client errors.
+// writeCSVRequestError reports upload-parsing failures: size and client errors
+// stay verbatim, while server-side temp-file failures are logged and redacted.
 func writeCSVRequestError(w http.ResponseWriter, err error) {
-	if !writeCSVTooLarge(w, err) {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	if writeCSVTooLarge(w, err) {
+		return
 	}
+	if errors.Is(err, importer.ErrTempFile) {
+		writeInternalErr(w, err)
+		return
+	}
+	writeErr(w, http.StatusBadRequest, err.Error())
 }
 
 func writeCSVTooLarge(w http.ResponseWriter, err error) bool {
