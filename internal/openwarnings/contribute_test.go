@@ -1,16 +1,20 @@
 package openwarnings
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jduncan-rva/onshelf/internal/version"
 )
@@ -21,7 +25,7 @@ func validContributionPayload() ContributionPayload {
 		Title:               "Example Novel",
 		Creators:            []ContributionCreator{{Name: "A. Author", Role: "author"}},
 		ReleaseYear:         2024,
-		Identifiers:         ContributionIdentifiers{ISBN13: "9780143127741", OpenLibraryWork: "OL123W"},
+		Identifiers:         ContributionIdentifiers{ISBN13: []string{"9780143127741"}, ISBN10: []string{"0143127748"}, OpenLibraryWork: []string{"OL123W"}},
 		Warnings:            []ContributionWarning{{ID: "violence.graphic", Severity: "moderate", Spoiler: true, Scope: "chapter 3", Note: "Brief fight scene"}},
 		CC0Confirmed:        true,
 		OriginalObservation: true,
@@ -97,12 +101,14 @@ func TestContributeEndpointPrecedenceAndTokenPinning(t *testing.T) {
 		seedManifestContributeURL(t, f, "https://manifest.example.org/intake/")
 
 		var gotPath, gotAuth, gotClient, gotUA string
+		var gotRawBody []byte
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			gotPath = r.URL.Path
 			gotAuth = r.Header.Get("Authorization")
 			gotUA = r.Header.Get("User-Agent")
+			gotRawBody, _ = io.ReadAll(r.Body)
 			var body ContributionPayload
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			if err := json.Unmarshal(gotRawBody, &body); err != nil {
 				t.Errorf("decode body: %v", err)
 			}
 			gotClient = body.Client
@@ -134,7 +140,13 @@ func TestContributeEndpointPrecedenceAndTokenPinning(t *testing.T) {
 			t.Fatal("token leaked into status or endpoint")
 		}
 
-		res, err := s.SubmitContribution(context.Background(), validContributionPayload())
+		payload := validContributionPayload()
+		payload.Identifiers = ContributionIdentifiers{
+			ISBN13:          []string{" 9780143127741 ", "9780143127741", "", "9780441172719"},
+			ISBN10:          []string{"0143127748", "0143127748"},
+			OpenLibraryWork: []string{" /works/OL123W ", "OL123W"},
+		}
+		res, err := s.SubmitContribution(context.Background(), payload)
 		if err != nil {
 			t.Fatalf("SubmitContribution: %v", err)
 		}
@@ -151,6 +163,22 @@ func TestContributeEndpointPrecedenceAndTokenPinning(t *testing.T) {
 		if res.PRNumber != 42 || res.PRURL != "https://github.com/jduncan-rva/openwarnings/pull/42" {
 			t.Fatalf("result = %+v", res)
 		}
+		var raw map[string]any
+		if err := json.Unmarshal(gotRawBody, &raw); err != nil {
+			t.Fatalf("unmarshal raw outgoing body: %v", err)
+		}
+		ids, ok := raw["identifiers"].(map[string]any)
+		if !ok {
+			t.Fatalf("outgoing identifiers missing or not object: %s", gotRawBody)
+		}
+		wantIDs := map[string]any{
+			"isbn13":           []any{"9780143127741", "9780441172719"},
+			"isbn10":           []any{"0143127748"},
+			"openlibrary_work": []any{"OL123W"},
+		}
+		if !reflect.DeepEqual(ids, wantIDs) {
+			t.Fatalf("outgoing identifiers = %#v, want %#v", ids, wantIDs)
+		}
 	})
 
 	t.Run("manifest URL sends no Authorization header", func(t *testing.T) {
@@ -159,9 +187,11 @@ func TestContributeEndpointPrecedenceAndTokenPinning(t *testing.T) {
 		seedManifestContributeURL(t, f, "https://intake.example.org/")
 
 		var gotURL, gotAuth string
+		var gotRawBody []byte
 		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			gotURL = r.URL.String()
 			gotAuth = r.Header.Get("Authorization")
+			gotRawBody, _ = io.ReadAll(r.Body)
 			body := `{"status":"issue_opened","issue_number":9,"issue_url":"https://github.com/jduncan-rva/openwarnings/issues/9","work_id":"w_unmapped"}`
 			return &http.Response{
 				StatusCode: http.StatusCreated,
@@ -181,6 +211,7 @@ func TestContributeEndpointPrecedenceAndTokenPinning(t *testing.T) {
 		}
 
 		payload := validContributionPayload()
+		payload.Identifiers = ContributionIdentifiers{ISBN13: []string{" ", ""}, ISBN10: []string{}}
 		payload.Warnings = nil
 		payload.UnmappedLabels = []string{"time loop anxiety"}
 		res, err := s.SubmitContribution(context.Background(), payload)
@@ -192,6 +223,9 @@ func TestContributeEndpointPrecedenceAndTokenPinning(t *testing.T) {
 		}
 		if gotAuth != "" {
 			t.Fatalf("manifest contribute_url unexpectedly received Authorization: %q", gotAuth)
+		}
+		if strings.Contains(string(gotRawBody), `"identifiers"`) {
+			t.Fatalf("expected empty identifiers to be omitted from outgoing body: %s", gotRawBody)
 		}
 		if res.IssueNumber != 9 || res.IssueURL != "https://github.com/jduncan-rva/openwarnings/issues/9" {
 			t.Fatalf("result = %+v", res)
@@ -311,7 +345,9 @@ func TestContributePayloadValidation(t *testing.T) {
 		"note > 240 ascii bytes":       func(p *ContributionPayload) { p.Warnings[0].Note = strings.Repeat("a", 241) },
 		"note > 240 utf8 bytes":        func(p *ContributionPayload) { p.Warnings[0].Note = strings.Repeat("é", 121) }, // 242 bytes, 121 runes
 		"note invalid utf8":            func(p *ContributionPayload) { p.Warnings[0].Note = string([]byte{0xff, 0xfe}) },
-		"scope > 120 bytes":            func(p *ContributionPayload) { p.Warnings[0].Scope = strings.Repeat("s", 121) },
+		"scope > 64 ascii units":       func(p *ContributionPayload) { p.Warnings[0].Scope = strings.Repeat("s", 65) },
+		"scope > 64 utf16 units emoji": func(p *ContributionPayload) { p.Warnings[0].Scope = strings.Repeat("📖", 33) }, // 33 runes, 66 UTF-16 units
+		"scope invalid utf8":           func(p *ContributionPayload) { p.Warnings[0].Scope = string([]byte{0xff, 0xfe}) },
 	}
 	for name, mutate := range cases {
 		p := validContributionPayload()
@@ -326,11 +362,19 @@ func TestContributePayloadValidation(t *testing.T) {
 		t.Fatalf("validation failures made %d outbound requests", hits.Load())
 	}
 
-	// Exactly 240 UTF-8 bytes (120 two-byte runes) must be accepted.
-	ok := validContributionPayload()
-	ok.Warnings[0].Note = strings.Repeat("é", 120)
-	if _, err := s.SubmitContribution(context.Background(), ok); err != nil {
-		t.Fatalf("240-byte UTF-8 note rejected: %v", err)
+	// Exactly 240 UTF-8 bytes (120 two-byte runes) note and 64 UTF-16 code unit scopes
+	// (including multi-byte BMP and surrogate-pair emoji) must be accepted.
+	for name, scope := range map[string]string{
+		"64 ascii":        strings.Repeat("s", 64),
+		"64 bmp 2-byte":   strings.Repeat("é", 64), // 128 UTF-8 bytes, 64 UTF-16 units
+		"32 emoji 4-byte": strings.Repeat("📖", 32), // 128 UTF-8 bytes, 64 UTF-16 units
+	} {
+		ok := validContributionPayload()
+		ok.Warnings[0].Note = strings.Repeat("é", 120)
+		ok.Warnings[0].Scope = scope
+		if _, err := s.SubmitContribution(context.Background(), ok); err != nil {
+			t.Fatalf("%s scope rejected: %v", name, err)
+		}
 	}
 }
 
@@ -379,7 +423,7 @@ func TestContributeNoRedirectAndErrorMapping(t *testing.T) {
 			wantRetry  int
 			minRetry   int
 		}{
-			{"400 validation", http.StatusBadRequest, "", `{"error":"raw secret ` + token + `"}`, ContributeErrValidation, 0, 0},
+			{"400 validation", http.StatusBadRequest, "", `{"error":"invalid scope ` + token + `"}`, ContributeErrValidation, 0, 0},
 			{"401 auth", http.StatusUnauthorized, "", `bad token ` + token, ContributeErrAuth, 0, 0},
 			{"403 forbidden", http.StatusForbidden, "", `forbidden ` + token, ContributeErrAuth, 0, 0},
 			{"413 too large", http.StatusRequestEntityTooLarge, "", `too big ` + token, ContributeErrValidation, 0, 0},
@@ -422,7 +466,7 @@ func TestContributeNoRedirectAndErrorMapping(t *testing.T) {
 				if tc.minRetry > 0 && ce.RetryAfterSeconds < tc.minRetry {
 					t.Fatalf("RetryAfterSeconds = %d, want >= %d", ce.RetryAfterSeconds, tc.minRetry)
 				}
-				if strings.Contains(ce.Message, token) || strings.Contains(ce.Message, "raw secret") || strings.Contains(ce.Message, "upstream trace") || strings.Contains(ce.Message, "queue full") {
+				if strings.Contains(ce.Message, token) || strings.Contains(ce.Message, "upstream trace") || strings.Contains(ce.Message, "queue full") {
 					t.Fatalf("error message leaked sensitive/raw body: %q", ce.Message)
 				}
 			})
@@ -461,4 +505,131 @@ func TestContributeNoRedirectAndErrorMapping(t *testing.T) {
 			t.Fatalf("custom contribute client allowed link-local: %v", err)
 		}
 	})
+}
+
+func TestContributeBadRequestDetailsAndLogging(t *testing.T) {
+	// Not parallel: swaps global standard log output.
+	const token = "super-secret-400-token"
+	origOut := log.Writer()
+	var logBuf bytes.Buffer
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(origOut) })
+
+	cases := []struct {
+		name        string
+		contentType string
+		body        string
+		wantExact   string
+		wantContain []string
+		wantAbsent  []string
+		wantLog     []string
+		maxDetail   int
+	}{
+		{
+			name:        "json error redacted",
+			contentType: "application/json",
+			body:        `{"error":"identifiers.isbn13 must be an array (tok ` + token + `)"}`,
+			wantContain: []string{contributionBadRequestMessage + ": ", "identifiers.isbn13 must be an array", "[redacted]"},
+			wantAbsent:  []string{token},
+			wantLog:     []string{"HTTP 400", "identifiers.isbn13", "[redacted]"},
+		},
+		{
+			name:        "json message and errors array deduplicated",
+			contentType: "application/json",
+			body:        `{"error":"bad payload","message":"bad payload","errors":["scope too long",{"message":"missing title"},"scope too long"]}`,
+			wantExact:   contributionBadRequestMessage + ": bad payload; scope too long; missing title",
+			wantLog:     []string{"HTTP 400", "scope too long", "missing title"},
+		},
+		{
+			name:        "json control characters stripped",
+			contentType: "application/json",
+			body:        `{"error":"line1\r\nforged\u0000\u001b[31m"}`,
+			wantExact:   contributionBadRequestMessage + ": line1 forged[31m",
+			wantAbsent:  []string{"\r", "\n", "\x00", "\x1b"},
+			wantLog:     []string{"HTTP 400", "line1"},
+		},
+		{
+			name:        "json error capped near 200 chars",
+			contentType: "application/json",
+			body:        `{"error":"` + strings.Repeat("x", 320) + `"}`,
+			wantContain: []string{contributionBadRequestMessage + ": ", "..."},
+			maxDetail:   maxBadRequestDetailRunes,
+			wantLog:     []string{"HTTP 400"},
+		},
+		{
+			name:        "html proxy body emits static message only",
+			contentType: "text/html",
+			body:        "<html><body><h1>400 Bad Request</h1><p>proxy detail " + token + "</p></body></html>",
+			wantExact:   contributionBadRequestMessage,
+			wantAbsent:  []string{"<html", "proxy detail", token},
+			wantLog:     []string{"HTTP 400", "proxy detail", "[redacted]"},
+		},
+		{
+			name:        "plain text body emits static message only",
+			contentType: "text/plain",
+			body:        "Bad Request\r\nforged\x00 from upstream " + token,
+			wantExact:   contributionBadRequestMessage,
+			wantAbsent:  []string{"from upstream", token},
+			wantLog:     []string{"HTTP 400", "Bad Request forged from upstream", "[redacted]"},
+		},
+		{
+			name:        "oversized body yields validation static message and truncated log",
+			contentType: "application/json",
+			body:        `{"error":"` + token + strings.Repeat("z", maxContributionResponseBytes+100) + `"}`,
+			wantExact:   contributionBadRequestMessage,
+			wantAbsent:  []string{token, "zzz"},
+			wantLog:     []string{"HTTP 400", "truncated", "[redacted]"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logBuf.Reset()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(srv.Close)
+
+			f := newFixture(t)
+			s := f.service(t, Config{ContributeURL: srv.URL, ContributeToken: token})
+			_, err := s.SubmitContribution(context.Background(), validContributionPayload())
+			var ce *ContributeError
+			if !errors.As(err, &ce) || ce.Kind != ContributeErrValidation || ce.StatusCode != http.StatusBadRequest {
+				t.Fatalf("err = %v, want ContributeErrValidation (400)", err)
+			}
+			if tc.wantExact != "" && ce.Message != tc.wantExact {
+				t.Fatalf("message = %q, want %q", ce.Message, tc.wantExact)
+			}
+			for _, sub := range tc.wantContain {
+				if !strings.Contains(ce.Message, sub) {
+					t.Errorf("message %q missing %q", ce.Message, sub)
+				}
+			}
+			for _, sub := range tc.wantAbsent {
+				if strings.Contains(ce.Message, sub) {
+					t.Errorf("message %q must not contain %q", ce.Message, sub)
+				}
+			}
+			if tc.maxDetail > 0 {
+				detail := strings.TrimPrefix(ce.Message, contributionBadRequestMessage+": ")
+				if n := utf8.RuneCountInString(detail); n > tc.maxDetail {
+					t.Errorf("detail rune count = %d, want <= %d (%q)", n, tc.maxDetail, detail)
+				}
+			}
+			logged := logBuf.String()
+			if strings.Contains(logged, token) {
+				t.Errorf("log leaked token: %q", logged)
+			}
+			if strings.ContainsAny(strings.TrimRight(logged, "\n"), "\r\n\x00\x1b") {
+				t.Errorf("log contained unstripped control chars: %q", logged)
+			}
+			for _, sub := range tc.wantLog {
+				if !strings.Contains(logged, sub) {
+					t.Errorf("log %q missing %q", logged, sub)
+				}
+			}
+		})
+	}
 }

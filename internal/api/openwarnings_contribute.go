@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/jduncan-rva/onshelf/internal/library"
 	"github.com/jduncan-rva/onshelf/internal/openwarnings"
@@ -150,6 +151,10 @@ func toContributionPayload(v *library.ValidatedOpenWarningsContribution) openwar
 	if v.Work.ReleaseYear != nil {
 		releaseYear = *v.Work.ReleaseYear
 	}
+	var olWork []string
+	if id := strings.TrimPrefix(strings.TrimSpace(v.Work.Identifiers.OpenLibraryWork), "/works/"); id != "" {
+		olWork = []string{id}
+	}
 	return openwarnings.ContributionPayload{
 		MediaType:   v.Work.MediaType,
 		Title:       v.Work.Title,
@@ -158,7 +163,7 @@ func toContributionPayload(v *library.ValidatedOpenWarningsContribution) openwar
 		Identifiers: openwarnings.ContributionIdentifiers{
 			ISBN13:          v.Work.Identifiers.ISBN13,
 			ISBN10:          v.Work.Identifiers.ISBN10,
-			OpenLibraryWork: v.Work.Identifiers.OpenLibraryWork,
+			OpenLibraryWork: olWork,
 		},
 		VerifiedNone:        false,
 		Warnings:            warnings,

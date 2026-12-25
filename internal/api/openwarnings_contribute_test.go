@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -20,33 +22,41 @@ import (
 )
 
 type mockIntakeRequest struct {
-	method string
-	path   string
-	auth   string
-	body   openwarnings.ContributionPayload
+	method  string
+	path    string
+	auth    string
+	rawBody []byte
+	body    openwarnings.ContributionPayload
 }
 
 type mockIntake struct {
-	mu      sync.Mutex
-	reqs    []mockIntakeRequest
-	status  int
-	headers map[string]string
-	resp    []byte
+	mu          sync.Mutex
+	reqs        []mockIntakeRequest
+	status      int
+	contentType string
+	headers     map[string]string
+	resp        []byte
 }
 
 func (m *mockIntake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	rawBody, _ := io.ReadAll(r.Body)
 	var payload openwarnings.ContributionPayload
-	_ = json.NewDecoder(r.Body).Decode(&payload)
+	_ = json.Unmarshal(rawBody, &payload)
 	m.mu.Lock()
 	m.reqs = append(m.reqs, mockIntakeRequest{
-		method: r.Method,
-		path:   r.URL.Path,
-		auth:   r.Header.Get("Authorization"),
-		body:   payload,
+		method:  r.Method,
+		path:    r.URL.Path,
+		auth:    r.Header.Get("Authorization"),
+		rawBody: rawBody,
+		body:    payload,
 	})
 	status := m.status
 	if status == 0 {
 		status = http.StatusCreated
+	}
+	ct := m.contentType
+	if ct == "" {
+		ct = "application/json"
 	}
 	headers := m.headers
 	resp := m.resp
@@ -54,15 +64,23 @@ func (m *mockIntake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for k, v := range headers {
 		w.Header().Set(k, v)
 	}
-	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Type", ct)
 	w.WriteHeader(status)
 	_, _ = w.Write(resp)
 }
 
 func (m *mockIntake) setResponse(status int, headers map[string]string, body any) {
-	raw, _ := json.Marshal(body)
+	var raw []byte
+	ct := "application/json"
+	if s, ok := body.(string); ok {
+		raw = []byte(s)
+		ct = "text/html"
+	} else {
+		raw, _ = json.Marshal(body)
+	}
 	m.mu.Lock()
 	m.status = status
+	m.contentType = ct
 	m.headers = headers
 	m.resp = raw
 	m.mu.Unlock()
@@ -281,6 +299,14 @@ func TestOpenWarningsContributionFirewallAndPayloadSplit(t *testing.T) {
 		contributeToken: token,
 	})
 
+	// Seed a second valid edition to verify array identifiers in preview and outbound payload.
+	if _, err := f.conn.Exec(`
+		INSERT INTO editions(id, work_id, isbn13, isbn10, format, published_year, created_at)
+		VALUES (?, ?, '9780441013593', '0441013597', 'paperback', 2005, 9999999999999)
+	`, db.NewID(), f.workID); err != nil {
+		t.Fatalf("seed second edition: %v", err)
+	}
+
 	// Seed closed-source (StoryGraph), dataset, identical manual, eligible canonical, and unmapped warnings.
 	sgID := f.seedRawCW(f.workID, "", "Graphic torture", "Violence", "graphic", "From StoryGraph", "storygraph")
 	f.seedRawCW(f.workID, "violence.gore", "Gore", "Violence", "graphic", "Heavy battle scenes", library.ContentWarningOriginOpenWarnings)
@@ -354,6 +380,11 @@ func TestOpenWarningsContributionFirewallAndPayloadSplit(t *testing.T) {
 	if rawDraft.Work.MediaType != "book" || rawDraft.Work.Title != "Dune" || rawDraft.Work.Identifiers.OpenLibraryWork != "OL893415W" {
 		t.Fatalf("draft work = %+v", rawDraft.Work)
 	}
+	wantPreviewISBN13 := []string{"9780441172719", "9780441013593"}
+	wantPreviewISBN10 := []string{"0441172717", "0441013597"}
+	if !reflect.DeepEqual(rawDraft.Work.Identifiers.ISBN13, wantPreviewISBN13) || !reflect.DeepEqual(rawDraft.Work.Identifiers.ISBN10, wantPreviewISBN10) {
+		t.Fatalf("draft identifiers = %+v, want isbn13=%v isbn10=%v", rawDraft.Work.Identifiers, wantPreviewISBN13, wantPreviewISBN10)
+	}
 	if !rawDraft.IntakeAvailable || rawDraft.EnrichmentDisabled || rawDraft.IntakeURL != f.intakeURL {
 		t.Fatalf("draft intake state = avail:%v disabled:%v url:%q want %q", rawDraft.IntakeAvailable, rawDraft.EnrichmentDisabled, rawDraft.IntakeURL, f.intakeURL)
 	}
@@ -391,6 +422,8 @@ func TestOpenWarningsContributionFirewallAndPayloadSplit(t *testing.T) {
 		"missing cc0":       map[string]any{"warnings": []map[string]any{{"local_id": canonID}}, "cc0_confirmed": false, "original_observation": true},
 		"missing original":  map[string]any{"warnings": []map[string]any{{"local_id": canonID}}, "cc0_confirmed": true, "original_observation": false},
 		"storygraph id":     map[string]any{"warnings": []map[string]any{{"local_id": sgID}}, "cc0_confirmed": true, "original_observation": true},
+		"scope over 64":     map[string]any{"warnings": []map[string]any{{"local_id": canonID, "scope": strings.Repeat("s", 65)}}, "cc0_confirmed": true, "original_observation": true},
+		"scope >64 utf16":   map[string]any{"warnings": []map[string]any{{"local_id": canonID, "scope": strings.Repeat("📖", 33)}}, "cc0_confirmed": true, "original_observation": true},
 		"note over 240B":    map[string]any{"warnings": []map[string]any{{"local_id": canonID, "note": note241}}, "cc0_confirmed": true, "original_observation": true},
 		"client work spoof": map[string]any{"work": map[string]any{"title": "Spoofed"}, "warnings": []map[string]any{{"local_id": canonID}}, "cc0_confirmed": true, "original_observation": true},
 		"unmapped field":    map[string]any{"unmapped_labels": []string{"Sneaky"}, "warnings": []map[string]any{{"local_id": canonID}}, "cc0_confirmed": true, "original_observation": true},
@@ -435,6 +468,18 @@ func TestOpenWarningsContributionFirewallAndPayloadSplit(t *testing.T) {
 	if got.body.Title != "Dune" || got.body.VerifiedNone || !got.body.CC0Confirmed || !got.body.OriginalObservation {
 		t.Fatalf("outbound payload = %+v", got.body)
 	}
+	var rawOutbound map[string]any
+	if err := json.Unmarshal(got.rawBody, &rawOutbound); err != nil {
+		t.Fatalf("decode raw outbound payload: %v", err)
+	}
+	wantOutboundIDs := map[string]any{
+		"isbn13":           []any{"9780441172719", "9780441013593"},
+		"isbn10":           []any{"0441172717", "0441013597"},
+		"openlibrary_work": []any{"OL893415W"},
+	}
+	if !reflect.DeepEqual(rawOutbound["identifiers"], wantOutboundIDs) {
+		t.Fatalf("raw outbound identifiers = %#v, want %#v (body: %s)", rawOutbound["identifiers"], wantOutboundIDs, got.rawBody)
+	}
 	if len(got.body.Warnings) != 1 || got.body.Warnings[0].ID != "death.parent" || got.body.Warnings[0].Severity != "moderate" || !got.body.Warnings[0].Spoiler || got.body.Warnings[0].Scope != "chapter 2" || got.body.Warnings[0].Note != note240 {
 		t.Fatalf("outbound canonical warnings = %+v", got.body.Warnings)
 	}
@@ -474,10 +519,20 @@ func TestOpenWarningsContributionIntakeStatusesAndRedaction(t *testing.T) {
 		t.Fatalf("issue result = %+v (err=%v)", issueRes, err)
 	}
 
-	// 400 -> 400.
-	f.intake.setResponse(http.StatusBadRequest, nil, map[string]string{"error": "bad payload"})
+	// 400 JSON -> 400 with sanitized redacted detail.
+	f.intake.setResponse(http.StatusBadRequest, nil, map[string]string{"error": "bad payload " + token})
 	if res, body := f.call("POST", path, f.adminKey, "", valid); res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("intake 400 = %d, want 400: %s", res.StatusCode, body)
+	} else if !strings.Contains(string(body), "bad payload") || strings.Contains(string(body), token) {
+		t.Fatalf("intake 400 body = %s, want redacted validation detail", body)
+	}
+
+	// 400 HTML -> 400 with static message only.
+	f.intake.setResponse(http.StatusBadRequest, nil, "<html><body>proxy reject "+token+"</body></html>")
+	if res, body := f.call("POST", path, f.adminKey, "", valid); res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("intake 400 HTML = %d, want 400: %s", res.StatusCode, body)
+	} else if strings.Contains(string(body), "proxy reject") || strings.Contains(string(body), token) || strings.Contains(string(body), "<html") {
+		t.Fatalf("intake 400 HTML leaked body: %s", body)
 	}
 
 	// 401 with echoed token -> 502 redacted.
@@ -671,6 +726,9 @@ func TestOpenWarningsContributionOIDCAndOpenAPIParity(t *testing.T) {
 		"  /works/{id}/content-warnings/contribution:",
 		"    OpenWarningsCreator:",
 		"    OpenWarningsIdentifiers:",
+		"        isbn13:\n          type: array\n          items: { type: string }",
+		"        isbn10:\n          type: array\n          items: { type: string }",
+		"        scope: { type: string, maxLength: 64 }",
 		"    OpenWarningsContributionWork:",
 		"    OpenWarningsContributionWarning:",
 		"    OpenWarningsContributionDraft:",

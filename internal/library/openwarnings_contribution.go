@@ -6,13 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/jduncan-rva/onshelf/internal/openwarnings/taxonomy"
 )
 
-// MaxOpenWarningsContributionNoteBytes is the maximum UTF-8 byte length allowed
-// for each warning note submitted to OpenWarnings.
-const MaxOpenWarningsContributionNoteBytes = 240
+const (
+	// MaxOpenWarningsContributionNoteBytes is the maximum UTF-8 byte length allowed
+	// for each warning note submitted to OpenWarnings.
+	MaxOpenWarningsContributionNoteBytes = 240
+	// MaxOpenWarningsContributionScopeChars is the maximum length in UTF-16 code units
+	// (matching JavaScript string.length) allowed for each warning scope submitted to OpenWarnings.
+	MaxOpenWarningsContributionScopeChars = 64
+)
 
 // OpenWarningsCreator is a public creator credit on an OpenWarnings contribution payload.
 type OpenWarningsCreator struct {
@@ -22,9 +29,9 @@ type OpenWarningsCreator struct {
 
 // OpenWarningsIdentifiers holds public bibliographic identifiers for a contributed work.
 type OpenWarningsIdentifiers struct {
-	ISBN13          string `json:"isbn13,omitempty"`
-	ISBN10          string `json:"isbn10,omitempty"`
-	OpenLibraryWork string `json:"openlibrary_work,omitempty"`
+	ISBN13          []string `json:"isbn13,omitempty"`
+	ISBN10          []string `json:"isbn10,omitempty"`
+	OpenLibraryWork string   `json:"openlibrary_work,omitempty"`
 }
 
 // OpenWarningsContributionWork holds public-metadata-only work fields for an OpenWarnings contribution.
@@ -190,6 +197,10 @@ func (v *contributionEntryValidator) validateAndAppend(item OpenWarningsContribu
 	if len(note) > MaxOpenWarningsContributionNoteBytes {
 		return fmt.Errorf("%w: contribution note must be at most %d UTF-8 bytes", ErrInvalidInput, MaxOpenWarningsContributionNoteBytes)
 	}
+	scope := strings.TrimSpace(item.Scope)
+	if !utf8.ValidString(scope) || len(utf16.Encode([]rune(scope))) > MaxOpenWarningsContributionScopeChars {
+		return fmt.Errorf("%w: contribution scope must be valid UTF-8 and at most %d characters", ErrInvalidInput, MaxOpenWarningsContributionScopeChars)
+	}
 	if elig.Unmapped {
 		out.UnmappedLabels = append(out.UnmappedLabels, elig.Label)
 		return nil
@@ -205,7 +216,7 @@ func (v *contributionEntryValidator) validateAndAppend(item OpenWarningsContribu
 		WarningID: elig.CanonicalID,
 		Severity:  severity,
 		Spoiler:   item.Spoiler,
-		Scope:     strings.TrimSpace(item.Scope),
+		Scope:     scope,
 		Note:      note,
 	})
 	return nil
@@ -266,12 +277,12 @@ func (s *Store) loadPublicContributionWork(ctx context.Context, workID string) (
 	}
 	work.Creators = creators
 
-	isbn13, isbn10, earliestEditionYear, err := s.loadPublicContributionEditionMeta(ctx, workID)
+	isbn13s, isbn10s, earliestEditionYear, err := s.loadPublicContributionEditionMeta(ctx, workID)
 	if err != nil {
 		return work, err
 	}
-	work.Identifiers.ISBN13 = isbn13
-	work.Identifiers.ISBN10 = isbn10
+	work.Identifiers.ISBN13 = isbn13s
+	work.Identifiers.ISBN10 = isbn10s
 	work.ReleaseYear = pickReleaseYear(firstYear, earliestEditionYear)
 	return work, nil
 }
@@ -307,7 +318,7 @@ func (s *Store) loadPublicContributionCreators(ctx context.Context, workID strin
 	return creators, rows.Err()
 }
 
-func (s *Store) loadPublicContributionEditionMeta(ctx context.Context, workID string) (isbn13, isbn10 string, earliestYear *int, err error) {
+func (s *Store) loadPublicContributionEditionMeta(ctx context.Context, workID string) (isbn13s, isbn10s []string, earliestYear *int, err error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT isbn13, isbn10, published_year
 		FROM editions
@@ -315,27 +326,42 @@ func (s *Store) loadPublicContributionEditionMeta(ctx context.Context, workID st
 		ORDER BY created_at ASC
 	`, workID)
 	if err != nil {
-		return "", "", nil, fmt.Errorf("load contribution editions: %w", err)
+		return nil, nil, nil, fmt.Errorf("load contribution editions: %w", err)
 	}
 	defer rows.Close()
+	seen13 := make(map[string]struct{})
+	seen10 := make(map[string]struct{})
 	for rows.Next() {
 		var e13, e10 string
 		var pubYear *int
 		if err := rows.Scan(&e13, &e10, &pubYear); err != nil {
-			return "", "", nil, err
+			return nil, nil, nil, err
 		}
-		if isbn13 == "" {
-			isbn13 = strings.TrimSpace(e13)
-		}
-		if isbn10 == "" {
-			isbn10 = strings.TrimSpace(e10)
+		for _, raw := range []string{e13, e10} {
+			i10, i13, ok := NormalizeISBN(raw)
+			if !ok {
+				continue
+			}
+			isbn13s = appendSeen(isbn13s, seen13, i13)
+			isbn10s = appendSeen(isbn10s, seen10, i10)
 		}
 		if pubYear != nil && *pubYear > 0 && (earliestYear == nil || *pubYear < *earliestYear) {
 			y := *pubYear
 			earliestYear = &y
 		}
 	}
-	return isbn13, isbn10, earliestYear, rows.Err()
+	return isbn13s, isbn10s, earliestYear, rows.Err()
+}
+
+func appendSeen(dst []string, seen map[string]struct{}, val string) []string {
+	if val == "" {
+		return dst
+	}
+	if _, dup := seen[val]; dup {
+		return dst
+	}
+	seen[val] = struct{}{}
+	return append(dst, val)
 }
 
 func pickReleaseYear(firstYear, earliestEditionYear *int) *int {
@@ -351,9 +377,16 @@ func openWarningsQueryForContribution(work OpenWarningsContributionWork) OpenWar
 	if len(work.Creators) > 0 {
 		author = work.Creators[0].Name
 	}
+	var isbn13, isbn10 string
+	if len(work.Identifiers.ISBN13) > 0 {
+		isbn13 = work.Identifiers.ISBN13[0]
+	}
+	if len(work.Identifiers.ISBN10) > 0 {
+		isbn10 = work.Identifiers.ISBN10[0]
+	}
 	return OpenWarningsQuery{
-		ISBN13:            work.Identifiers.ISBN13,
-		ISBN10:            work.Identifiers.ISBN10,
+		ISBN13:            isbn13,
+		ISBN10:            isbn10,
 		OpenLibraryWorkID: work.Identifiers.OpenLibraryWork,
 		Title:             work.Title,
 		Author:            author,

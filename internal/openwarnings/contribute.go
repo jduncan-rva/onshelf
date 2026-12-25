@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"net/netip"
@@ -14,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/jduncan-rva/onshelf/internal/library"
@@ -22,10 +25,13 @@ import (
 )
 
 const (
-	contributeTimeout            = 30 * time.Second
-	maxContributionResponseBytes = 256 << 10
-	maxContributionNoteBytes     = 240
-	maxContributionScopeBytes    = 120
+	contributeTimeout             = 30 * time.Second
+	maxContributionResponseBytes  = 256 << 10
+	maxContributionNoteBytes      = 240
+	maxContributionScopeUnits     = 64
+	maxBadRequestDetailRunes      = 200
+	maxBadRequestLogRunes         = 512
+	contributionBadRequestMessage = "OpenWarnings intake rejected the contribution payload"
 )
 
 // ErrContributeNotConfigured reports that neither an operator override nor the manifest supplies
@@ -64,9 +70,9 @@ type ContributionCreator struct {
 
 // ContributionIdentifiers carries optional public catalog identifiers for matching a work.
 type ContributionIdentifiers struct {
-	ISBN13          string `json:"isbn13,omitempty"`
-	ISBN10          string `json:"isbn10,omitempty"`
-	OpenLibraryWork string `json:"openlibrary_work,omitempty"`
+	ISBN13          []string `json:"isbn13,omitempty"`
+	ISBN10          []string `json:"isbn10,omitempty"`
+	OpenLibraryWork []string `json:"openlibrary_work,omitempty"`
 }
 
 // ContributionWarning is one canonical OpenWarnings taxonomy entry in a contribution payload.
@@ -277,6 +283,7 @@ func (s *Service) buildContributionRequest(ctx context.Context, endpoint *url.UR
 	if !custom && endpoint.Scheme != "https" {
 		return nil, &ContributeError{Kind: ContributeErrUpstream, Message: "manifest contribute_url must use https"}
 	}
+	payload.Identifiers = normalizeContributionIdentifiers(payload.Identifiers)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, &ContributeError{Kind: ContributeErrValidation, Message: "encode OpenWarnings contribution payload"}
@@ -293,6 +300,35 @@ func (s *Service) buildContributionRequest(ctx context.Context, endpoint *url.UR
 		req.Header.Set("Authorization", "Bearer "+s.contribute.token)
 	}
 	return req, nil
+}
+
+func normalizeContributionIdentifiers(in ContributionIdentifiers) ContributionIdentifiers {
+	ol := make([]string, 0, len(in.OpenLibraryWork))
+	for _, raw := range in.OpenLibraryWork {
+		ol = append(ol, strings.TrimPrefix(strings.TrimSpace(raw), "/works/"))
+	}
+	return ContributionIdentifiers{
+		ISBN13:          compactIdentifiers(in.ISBN13),
+		ISBN10:          compactIdentifiers(in.ISBN10),
+		OpenLibraryWork: compactIdentifiers(ol),
+	}
+}
+
+func compactIdentifiers(vals []string) []string {
+	var out []string
+	seen := make(map[string]struct{}, len(vals))
+	for _, raw := range vals {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			continue
+		}
+		if _, dup := seen[v]; dup {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out
 }
 
 func validateContributionPayload(p ContributionPayload) error {
@@ -336,8 +372,8 @@ func validateContributionWarning(w ContributionWarning) error {
 	if !utf8.ValidString(w.Note) || len(w.Note) > maxContributionNoteBytes {
 		return fmt.Errorf("warning note must be valid UTF-8 and at most %d bytes", maxContributionNoteBytes)
 	}
-	if !utf8.ValidString(w.Scope) || len(w.Scope) > maxContributionScopeBytes {
-		return fmt.Errorf("warning scope must be valid UTF-8 and at most %d bytes", maxContributionScopeBytes)
+	if !utf8.ValidString(w.Scope) || len(utf16.Encode([]rune(w.Scope))) > maxContributionScopeUnits {
+		return fmt.Errorf("warning scope must be valid UTF-8 and at most %d characters", maxContributionScopeUnits)
 	}
 	return nil
 }
@@ -358,7 +394,14 @@ func parseContributionResponse(resp *http.Response, token string) (ContributionR
 			Message:    fmt.Sprintf("read OpenWarnings intake response: %s", redactSecret(redactErr(err).Error(), token)),
 		}
 	}
-	if len(data) > maxContributionResponseBytes {
+	oversized := len(data) > maxContributionResponseBytes
+	if oversized {
+		data = data[:maxContributionResponseBytes]
+	}
+	if resp.StatusCode == http.StatusBadRequest {
+		return ContributionResult{}, handleContributionBadRequest(data, oversized, token)
+	}
+	if oversized {
 		return ContributionResult{}, &ContributeError{
 			Kind:       ContributeErrUpstream,
 			StatusCode: resp.StatusCode,
@@ -388,8 +431,6 @@ func parseContributionResponse(resp *http.Response, token string) (ContributionR
 func mapContributionHTTPStatus(resp *http.Response) *ContributeError {
 	code := resp.StatusCode
 	switch code {
-	case http.StatusBadRequest:
-		return &ContributeError{Kind: ContributeErrValidation, StatusCode: code, Message: "OpenWarnings intake rejected the contribution payload"}
 	case http.StatusRequestEntityTooLarge:
 		return &ContributeError{Kind: ContributeErrValidation, StatusCode: code, Message: "OpenWarnings contribution payload is too large"}
 	case http.StatusUnsupportedMediaType:
@@ -408,6 +449,116 @@ func mapContributionHTTPStatus(resp *http.Response) *ContributeError {
 	default:
 		return &ContributeError{Kind: ContributeErrUpstream, StatusCode: code, Message: fmt.Sprintf("OpenWarnings intake returned HTTP %d", code)}
 	}
+}
+
+func handleContributionBadRequest(data []byte, oversized bool, token string) *ContributeError {
+	logBody := sanitizeIntakeSnippet(string(data), token, maxBadRequestLogRunes)
+	if oversized {
+		log.Printf("openwarnings: contribution intake returned HTTP 400 (body exceeded %d bytes, truncated): %s", maxContributionResponseBytes, logBody)
+		return &ContributeError{Kind: ContributeErrValidation, StatusCode: http.StatusBadRequest, Message: contributionBadRequestMessage}
+	}
+	log.Printf("openwarnings: contribution intake returned HTTP 400: %s", logBody)
+	detail := sanitizeIntakeSnippet(extractContributionBadRequestDetail(data), token, maxBadRequestDetailRunes)
+	if detail == "" {
+		return &ContributeError{Kind: ContributeErrValidation, StatusCode: http.StatusBadRequest, Message: contributionBadRequestMessage}
+	}
+	return &ContributeError{
+		Kind:       ContributeErrValidation,
+		StatusCode: http.StatusBadRequest,
+		Message:    contributionBadRequestMessage + ": " + detail,
+	}
+}
+
+func extractContributionBadRequestDetail(data []byte) string {
+	var body struct {
+		Error   json.RawMessage `json:"error"`
+		Message json.RawMessage `json:"message"`
+		Errors  json.RawMessage `json:"errors"`
+	}
+	if err := json.Unmarshal(data, &body); err != nil {
+		return ""
+	}
+	parts := make([]string, 0, 4)
+	parts = appendJSONStringField(parts, body.Error)
+	parts = appendJSONStringField(parts, body.Message)
+	parts = appendJSONErrorsField(parts, body.Errors)
+	return strings.Join(parts, "; ")
+}
+
+func appendJSONStringField(parts []string, raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return parts
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return parts
+	}
+	return appendUniqueString(parts, s)
+}
+
+func appendJSONErrorsField(parts []string, raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return parts
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return appendJSONStringField(parts, raw)
+	}
+	for _, item := range items {
+		var s string
+		if err := json.Unmarshal(item, &s); err == nil {
+			parts = appendUniqueString(parts, s)
+			continue
+		}
+		var obj struct {
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(item, &obj); err == nil {
+			parts = appendUniqueString(parts, obj.Message)
+		}
+	}
+	return parts
+}
+
+func appendUniqueString(parts []string, val string) []string {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return parts
+	}
+	for _, existing := range parts {
+		if existing == val {
+			return parts
+		}
+	}
+	return append(parts, val)
+}
+
+func sanitizeIntakeSnippet(raw, token string, maxRunes int) string {
+	s := redactSecret(strings.ToValidUTF8(raw, ""), token)
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\r' || r == '\n' || r == '\t':
+			b.WriteByte(' ')
+		case unicode.IsControl(r):
+			continue
+		default:
+			b.WriteRune(r)
+		}
+	}
+	s = strings.Join(strings.Fields(b.String()), " ")
+	if maxRunes <= 0 {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return strings.TrimSpace(string(runes[:maxRunes-3])) + "..."
 }
 
 func validateResultURL(field, raw string) error {
