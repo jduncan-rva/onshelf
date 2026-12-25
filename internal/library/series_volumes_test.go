@@ -259,3 +259,38 @@ func TestWishlistSeriesVolume(t *testing.T) {
 		t.Fatalf("wishlisted unlocked vol 4 = %+v", w4)
 	}
 }
+
+func TestSeriesMissingVolumesBeyondGapCap(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, alice, _ := setupAuthorTestStore(t)
+
+	p1001 := float64(maxGapPosition + 1)
+	w := mustCreateWork(t, ctx, s, alice, CreateWorkInput{
+		Title: "Volume 1001", Authors: []string{"Long Author"}, SeriesName: "Long Run", SeriesPosition: &p1001, Owned: true,
+	})
+	seriesID := w.Series[0].ID
+
+	p := pendingSeriesByName(t, s, "Long Run")
+	if ok, err := s.ApplySeriesEnrichment(ctx, p, []SeriesVolume{
+		{Position: float64(maxGapPosition), Title: "Volume 1000", Source: "hardcover"},
+		{Position: float64(maxGapPosition + 1), Title: "Volume 1001", Source: "hardcover"},
+		{Position: float64(maxGapPosition + 2), Title: "Volume 1002", Source: "hardcover"},
+	}, nil); err != nil || !ok {
+		t.Fatalf("ApplySeriesEnrichment = %v, %v", ok, err)
+	}
+
+	got, err := s.GetSeries(ctx, alice, seriesID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.MissingPositions) != 0 {
+		t.Fatalf("MissingPositions = %v, want empty (legacy gap cap unchanged)", got.MissingPositions)
+	}
+	want := []MissingSeriesVolume{
+		{Position: maxGapPosition + 2, Title: "Volume 1002", Authors: []string{}, Trailing: true},
+	}
+	if !reflect.DeepEqual(got.MissingVolumes, want) {
+		t.Fatalf("MissingVolumes = %+v, want %+v", got.MissingVolumes, want)
+	}
+}

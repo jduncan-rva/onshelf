@@ -67,10 +67,13 @@ func missingSeriesVolumes(entries []SeriesEntry, missingPositions []int, volumes
 	for _, pos := range missingPositions {
 		missing[pos] = true
 	}
-	maxPosition := 0
+	var maxPosition int64
 	for _, entry := range entries {
-		if slot, ok := integerSlot(entry.Position); ok {
-			maxPosition = max(maxPosition, slot)
+		if entry.Position == nil {
+			continue
+		}
+		if pos, ok := wholePosition(*entry.Position); ok {
+			maxPosition = max(maxPosition, pos)
 		}
 	}
 	out := make([]MissingSeriesVolume, 0)
@@ -79,7 +82,7 @@ func missingSeriesVolumes(entries []SeriesEntry, missingPositions []int, volumes
 		if missing[vol.Position] {
 			vol.Trailing = false
 			out = append(out, vol)
-		} else if vol.Position > maxPosition && trailing < maxTrailingSeriesVolumes {
+		} else if int64(vol.Position) > maxPosition && trailing < maxTrailingSeriesVolumes {
 			vol.Trailing = true
 			out = append(out, vol)
 			trailing++
