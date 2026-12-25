@@ -6,6 +6,7 @@ import {
   PRIMARY_NAV_ITEMS,
   SHELF_FORMAT_FILTERS,
   SHELF_OWNERSHIP_FILTERS,
+  SHELF_PROVIDER_FILTERS,
   SHELF_READING_STATES,
   SHELF_SORTS,
   TBR_DEFAULT_SORT,
@@ -268,6 +269,8 @@ test('shelf two-axis filters parse, normalize, omit defaults, and round-trip', (
       assert.equal(r.filters.reading_state, reading_state);
     }
   }
+  assert.deepEqual(SHELF_FORMAT_FILTERS, ['all', 'physical', 'ebook', 'audiobook']);
+  assert.deepEqual(SHELF_PROVIDER_FILTERS, ['all', 'kindle']);
   for (const fmt of SHELF_FORMAT_FILTERS) {
     const formatted = formatRoute({ view: 'shelf', filters: { ...DEFAULT_SHELF_FILTERS, format: fmt }, book: null });
     assert.equal(formatted, fmt === 'all' ? '/shelf' : `/shelf?ownership=owned&format=${fmt}`);
@@ -275,6 +278,30 @@ test('shelf two-axis filters parse, normalize, omit defaults, and round-trip', (
     assert.equal(parsedFmt.filters.format, fmt);
     assert.equal(parsedFmt.filters.ownership, fmt === 'all' ? 'all' : 'owned');
   }
+  for (const prov of SHELF_PROVIDER_FILTERS) {
+    const formatted = formatRoute({ view: 'shelf', filters: { ...DEFAULT_SHELF_FILTERS, provider: prov }, book: null });
+    assert.equal(formatted, prov === 'all' ? '/shelf' : `/shelf?ownership=owned&provider=${prov}`);
+    const parsedProv = fromHref(formatted);
+    assert.equal(parsedProv.filters.provider, prov);
+    assert.equal(parsedProv.filters.ownership, prov === 'all' ? 'all' : 'owned');
+  }
+  const ebookKindle = parseRoute({ pathname: '/shelf', search: '?format=EBOOK&provider=KINDLE' });
+  assert.deepEqual(ebookKindle.filters, {
+    ...DEFAULT_SHELF_FILTERS,
+    ownership: 'owned',
+    format: 'ebook',
+    provider: 'kindle'
+  });
+  assert.equal(formatRoute(ebookKindle), '/shelf?ownership=owned&format=ebook&provider=kindle');
+  assert.deepEqual(fromHref(formatRoute(ebookKindle)), ebookKindle);
+  assert.deepEqual(parseRoute({ pathname: '/shelf', search: '?ownership=not_owned&provider=kindle' }).filters, {
+    ...DEFAULT_SHELF_FILTERS,
+    ownership: 'not_owned',
+    provider: 'all'
+  });
+  assert.equal(formatRoute(parseRoute({ pathname: '/shelf', search: '?ownership=not_owned&format=ebook&provider=kindle' })), '/shelf?ownership=not_owned');
+  assert.equal(parseRoute({ pathname: '/shelf', search: '?provider=kobo' }).filters.provider, 'all');
+  assert.equal(parseRoute({ pathname: '/stats', search: '?provider=kindle' }).filters.provider, 'all');
   for (const s of SHELF_SORTS) {
     const r = fromHref(formatRoute({ view: 'shelf', filters: { ...DEFAULT_SHELF_FILTERS, sort: s }, book: null }));
     assert.equal(r.filters.sort, s);
@@ -702,8 +729,18 @@ test('/tbr parses, formats, omits defaults, enforces TBR-only params, and preser
   assert.equal(isWishlistFilters(wishlist.filters), true);
   assert.equal(formatRoute(wishlist), '/tbr?ownership=not_owned');
 
-  // Format alone promotes ownership to owned, matching Shelf.
+  // Format and provider alone promote ownership to owned, matching Shelf.
   assert.equal(formatRoute(parseRoute({ pathname: '/tbr', search: '?format=physical' })), '/tbr?ownership=owned&format=physical');
+  assert.equal(formatRoute(parseRoute({ pathname: '/tbr', search: '?format=ebook' })), '/tbr?ownership=owned&format=ebook');
+  assert.equal(formatRoute(parseRoute({ pathname: '/tbr', search: '?provider=kindle' })), '/tbr?ownership=owned&provider=kindle');
+  const tbrEbookKindle = parseRoute({ pathname: '/tbr', search: '?format=ebook&provider=kindle' });
+  assert.equal(tbrEbookKindle.filters.ownership, 'owned');
+  assert.equal(tbrEbookKindle.filters.reading_state, 'tbr');
+  assert.equal(tbrEbookKindle.filters.format, 'ebook');
+  assert.equal(tbrEbookKindle.filters.provider, 'kindle');
+  assert.equal(formatRoute(tbrEbookKindle), '/tbr?ownership=owned&format=ebook&provider=kindle');
+  assert.deepEqual(fromHref(formatRoute(tbrEbookKindle)), tbrEbookKindle);
+  assert.equal(formatRoute(parseRoute({ pathname: '/tbr', search: '?ownership=not_owned&format=ebook&provider=kindle' })), '/tbr?ownership=not_owned');
 
   // Non-TBR params (reading_state, ratings, length, impressions, author, series, title, author_name) are ignored.
   const stripped = parseRoute({

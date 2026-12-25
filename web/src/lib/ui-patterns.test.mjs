@@ -424,7 +424,7 @@ test('ShelfView uses unified sticky Search+Filters bar, applied-filter chip stri
   const queueHintStart = shelf.indexOf('{#if queueFiltered}');
   assert.ok(panelStart !== -1 && queueHintStart !== -1 && panelStart < queueHintStart);
   const panelSrc = shelf.slice(panelStart, queueHintStart);
-  for (const id of ['shelf-reading-label', 'shelf-ownership-label', 'shelf-format-label', 'shelf-genre', 'shelf-tag', 'shelf-sort']) {
+  for (const id of ['shelf-reading-label', 'shelf-ownership-label', 'shelf-format-label', 'shelf-provider-label', 'shelf-genre', 'shelf-tag', 'shelf-sort']) {
     assert.ok(panelSrc.includes(id), `expected ${id} inside Filters disclosure panel`);
   }
   assert.match(panelSrc, /aria-label="Reading state"/);
@@ -438,7 +438,7 @@ test('ShelfView uses unified sticky Search+Filters bar, applied-filter chip stri
   assert.match(shelf, /cache:\s*'no-store'/);
 
   // Queue restriction mentions ownership, structured filters, and impressions alongside other filters.
-  assert.match(shelf, /Clear the search, ownership, format, author, series, genre, tag, title, length, rating, or impression filter to reorder your full queue\./);
+  assert.match(shelf, /Clear the search, ownership, format, provider, author, series, genre, tag, title, length, rating, or impression filter to reorder your full queue\./);
 
   // Scroll-triggered loading stays guarded against error loops and keeps fallback button.
   assert.match(shelf, /new IntersectionObserver\(/);
@@ -449,7 +449,7 @@ test('ShelfView uses unified sticky Search+Filters bar, applied-filter chip stri
   assert.match(shelf, /buildShelfFilterState\(/);
   assert.match(shelf, /class="filter-chip-strip/);
   assert.match(shelf, /class="filter-chip"/);
-  assert.match(shelf, /const routeKey = JSON\.stringify\(\[q, ownership, readingState, format, sort, genre, authorId, tag, seriesId, mood, pace, worked, dragged, dnfReason, keep, title, authorName, length, minPages, maxPages, minDurationMinutes, maxDurationMinutes, minRating, maxRating, rated\]\)/);
+  assert.match(shelf, /const routeKey = JSON\.stringify\(\[q, ownership, readingState, format, provider, sort, genre, authorId, tag, seriesId, mood, pace, worked, dragged, dnfReason, keep, title, authorName, length, minPages, maxPages, minDurationMinutes, maxDurationMinutes, minRating, maxRating, rated\]\)/);
   assert.match(shelf, /filterState\.resetPatch/);
 });
 

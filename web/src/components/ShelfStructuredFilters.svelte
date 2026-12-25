@@ -9,12 +9,18 @@
     lengthBucketHint
   } from '../lib/shelf.mjs';
   import { normalizeNonNegativeInt } from '../lib/route.mjs';
-  import type { ShelfFilters, ShelfFormatFilter, ShelfLengthBucket, ShelfRatedFilter } from '../lib/types';
+  import type { ShelfFilters, ShelfLengthBucket, ShelfRatedFilter } from '../lib/types';
+
+  type FormatFilterOption = 'all' | 'physical' | 'ebook' | 'audiobook';
+  type ShelfFilterPatch = Partial<Omit<ShelfFilters, 'format'>> & {
+    format?: FormatFilterOption;
+    provider?: 'all' | 'kindle';
+  };
 
   interface Props {
     title: string;
     authorName: string;
-    format: ShelfFormatFilter;
+    format: FormatFilterOption;
     length: ShelfLengthBucket;
     minPages: string;
     maxPages: string;
@@ -24,7 +30,7 @@
     maxRating: string;
     rated: ShelfRatedFilter;
     validationErrors: string[];
-    onPatch: (patch: Partial<ShelfFilters>, mode?: 'push' | 'replace') => void;
+    onPatch: (patch: ShelfFilterPatch, mode?: 'push' | 'replace') => void;
   }
 
   let {
