@@ -151,6 +151,10 @@ func (s *Store) getWork(ctx context.Context, userID, workID string, family bool)
 	if err != nil {
 		return nil, err
 	}
+	d.ContentWarnings, err = s.loadContentWarnings(ctx, workID)
+	if err != nil {
+		return nil, err
+	}
 	applySummaryState(&d.WorkSummary, d.Copies, d.UserBook)
 	for _, r := range d.ReadRuns {
 		if r.Status == "finished" {
