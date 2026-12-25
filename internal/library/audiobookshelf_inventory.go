@@ -19,13 +19,15 @@ type AudiobookInventoryItem struct {
 	ISBN    string
 	ASIN    string
 	ItemURL string
+	Series  []AudiobookSeriesInput
 }
 
 // ReconcileAudiobookInventory reconciles a complete validated snapshot of
 // userID's visible audio-bearing book items on canonicalServerURL into shared
 // household managed audiobook copies. It returns true when the committed
 // transaction created or pruned at least one managed copy (including any new
-// works or editions created for those copies).
+// works or editions created for those copies) or backfilled series metadata on
+// an observed work.
 func (s *Store) ReconcileAudiobookInventory(
 	ctx context.Context,
 	userID, canonicalServerURL string,
@@ -187,9 +189,14 @@ func verifyAudiobookshelfConnectionTx(ctx context.Context, tx *sql.Tx, userID, c
 	return nil
 }
 
-func loadUserAudiobookObservationsTx(ctx context.Context, tx *sql.Tx, userID string) (map[string]string, error) {
+type audiobookObservation struct {
+	copyID string
+	workID string
+}
+
+func loadUserAudiobookObservationsTx(ctx context.Context, tx *sql.Tx, userID string) (map[string]audiobookObservation, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT o.copy_id, c.audiobookshelf_url
+		SELECT o.copy_id, c.work_id, c.audiobookshelf_url
 		FROM audiobookshelf_copy_observations o
 		JOIN copies c ON c.id = o.copy_id
 		WHERE o.user_id = ?
@@ -197,14 +204,15 @@ func loadUserAudiobookObservationsTx(ctx context.Context, tx *sql.Tx, userID str
 	if err != nil {
 		return nil, fmt.Errorf("list audiobook copy observations: %w", err)
 	}
-	out := make(map[string]string)
+	out := make(map[string]audiobookObservation)
 	for rows.Next() {
-		var copyID, itemURL string
-		if err := rows.Scan(&copyID, &itemURL); err != nil {
+		var obs audiobookObservation
+		var itemURL string
+		if err := rows.Scan(&obs.copyID, &obs.workID, &itemURL); err != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("scan audiobook copy observation: %w", err)
 		}
-		out[itemURL] = copyID
+		out[itemURL] = obs
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -221,49 +229,54 @@ func (s *Store) reconcileObservedItemsTx(
 	tx *sql.Tx,
 	userID string,
 	items []AudiobookInventoryItem,
-	existingByURL map[string]string,
+	existingByURL map[string]audiobookObservation,
 	now int64,
 ) (map[string]struct{}, bool, error) {
 	keep := make(map[string]struct{}, len(items))
 	changed := false
 	for _, item := range items {
-		if copyID, ok := existingByURL[item.ItemURL]; ok {
-			keep[copyID] = struct{}{}
-			continue
+		obs, ok := existingByURL[item.ItemURL]
+		copyID, workID, created := obs.copyID, obs.workID, false
+		if !ok {
+			var err error
+			copyID, workID, created, err = s.ensureManagedAudiobookCopyTx(ctx, tx, item, now)
+			if err != nil {
+				return nil, false, err
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO audiobookshelf_copy_observations (user_id, copy_id)
+				VALUES (?, ?)
+				ON CONFLICT(user_id, copy_id) DO NOTHING
+			`, userID, copyID); err != nil {
+				return nil, false, fmt.Errorf("insert audiobook copy observation: %w", err)
+			}
 		}
-		copyID, created, err := s.ensureManagedAudiobookCopyTx(ctx, tx, item, now)
+		backfilled, err := s.backfillWorkSeriesTx(ctx, tx, workID, item.Series, now)
 		if err != nil {
 			return nil, false, err
 		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO audiobookshelf_copy_observations (user_id, copy_id)
-			VALUES (?, ?)
-			ON CONFLICT(user_id, copy_id) DO NOTHING
-		`, userID, copyID); err != nil {
-			return nil, false, fmt.Errorf("insert audiobook copy observation: %w", err)
-		}
 		keep[copyID] = struct{}{}
-		changed = changed || created
+		changed = changed || created || backfilled
 	}
 	return keep, changed, nil
 }
 
 // managedAudiobookCopyLookupSQL repeats the idx_copies_audiobookshelf_url predicate so SQLite can use the partial unique index.
-const managedAudiobookCopyLookupSQL = `SELECT id FROM copies WHERE audiobookshelf_url = ? AND audiobookshelf_url != ''`
+const managedAudiobookCopyLookupSQL = `SELECT id, work_id FROM copies WHERE audiobookshelf_url = ? AND audiobookshelf_url != ''`
 
 func (s *Store) ensureManagedAudiobookCopyTx(
 	ctx context.Context,
 	tx *sql.Tx,
 	item AudiobookInventoryItem,
 	now int64,
-) (string, bool, error) {
-	var copyID string
-	err := tx.QueryRowContext(ctx, managedAudiobookCopyLookupSQL, item.ItemURL).Scan(&copyID)
+) (string, string, bool, error) {
+	var copyID, workID string
+	err := tx.QueryRowContext(ctx, managedAudiobookCopyLookupSQL, item.ItemURL).Scan(&copyID, &workID)
 	if err == nil {
-		return copyID, false, nil
+		return copyID, workID, false, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return "", false, fmt.Errorf("lookup managed audiobook copy: %w", err)
+		return "", "", false, fmt.Errorf("lookup managed audiobook copy: %w", err)
 	}
 	var authors []string
 	if author := strings.TrimSpace(item.Author); author != "" {
@@ -277,7 +290,7 @@ func (s *Store) ensureManagedAudiobookCopyTx(
 		Format:  "audiobook",
 	}, "pending", now)
 	if err != nil {
-		return "", false, fmt.Errorf("match audiobook inventory work: %w", err)
+		return "", "", false, fmt.Errorf("match audiobook inventory work: %w", err)
 	}
 	var edNull sql.NullString
 	if editionID != "" {
@@ -289,20 +302,21 @@ func (s *Store) ensureManagedAudiobookCopyTx(
 		VALUES (?, ?, ?, 'audiobook', 1, NULL, '', '', '', 'audiobookshelf', ?, ?, ?)
 	`, copyID, workID, edNull, item.ItemURL, now, now)
 	if err != nil {
-		return "", false, fmt.Errorf("insert managed audiobook copy: %w", err)
+		return "", "", false, fmt.Errorf("insert managed audiobook copy: %w", err)
 	}
-	return copyID, true, nil
+	return copyID, workID, true, nil
 }
 
 func retireStaleObservationsTx(
 	ctx context.Context,
 	tx *sql.Tx,
 	userID string,
-	existingByURL map[string]string,
+	existingByURL map[string]audiobookObservation,
 	keepCopyIDs map[string]struct{},
 ) (bool, error) {
 	pruned := false
-	for _, copyID := range existingByURL {
+	for _, obs := range existingByURL {
+		copyID := obs.copyID
 		if _, keep := keepCopyIDs[copyID]; keep {
 			continue
 		}

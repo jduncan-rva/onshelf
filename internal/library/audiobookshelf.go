@@ -11,9 +11,17 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/db"
 )
 
+// AudiobookSeriesInput describes a single series membership reported by Audiobookshelf.
+type AudiobookSeriesInput struct {
+	Name          string
+	Position      *float64
+	PositionLabel string
+}
+
 type AudiobookRunInput struct {
 	Title, Author, ISBN, ASIN, SourceKey, StartedAt, FinishedAt, Status string
 	DurationSeconds                                                     *int
+	Series                                                              []AudiobookSeriesInput
 }
 
 type AudiobookRunSnapshot struct {
@@ -139,6 +147,9 @@ func (s *Store) UpsertAudiobookRun(ctx context.Context, userID string, in Audiob
 		return fmt.Errorf("upsert audiobook run: %w", err)
 	}
 	if err := syncAudiobookReaderStateTx(ctx, tx, userID, workID, previousStatus, in.Status, now); err != nil {
+		return err
+	}
+	if _, err := s.backfillWorkSeriesTx(ctx, tx, workID, in.Series, now.UnixMilli()); err != nil {
 		return err
 	}
 	return tx.Commit()

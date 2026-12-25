@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func linkABSConnection(t *testing.T, s *Store, userID, serverURL string, token []byte) {
@@ -457,5 +458,172 @@ func TestDeleteReaderWorkRetiresOnlyTheirAudiobookClaim(t *testing.T) {
 	works, total, err = s.ListWorks(ctx, alice, ListFilter{Ownership: "owned"})
 	if err != nil || total != 1 || len(works) != 1 || works[0].OwnedCopies != 1 {
 		t.Fatalf("resynced inventory %+v %d %v", works, total, err)
+	}
+}
+
+func TestAudiobookInventorySeriesBackfillIdempotencyAndOverrides(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, alice, bob := audiobookFixture(t)
+	const server = "https://abs.example"
+	now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	linkABSConnection(t, s, alice, server, []byte("tokA"))
+	linkABSConnection(t, s, bob, server, []byte("tokB"))
+
+	multiSeries := []AudiobookSeriesInput{
+		{Name: "Saga", Position: ptrFloat64(2.5)},
+		{Name: "Cycle", PositionLabel: "1-3"},
+		{Name: "Standalone"},
+	}
+	wantMulti := []struct {
+		name  string
+		pos   *float64
+		label string
+	}{
+		{"Cycle", nil, "1-3"},
+		{"Saga", ptrFloat64(2.5), "2.5"},
+		{"Standalone", nil, ""},
+	}
+	ignoredSeries := []AudiobookSeriesInput{{Name: "Ignored", Position: ptrFloat64(1)}}
+
+	// Pre-create works for matched-empty, existing-series, edited-override, and cleared-override.
+	matchedEmpty, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Matched Empty", ASIN: "B100"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasSeries, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Has Series", ASIN: "B101", SeriesName: "Keep", SeriesPosition: ptrFloat64(4)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Edited", ASIN: "B102"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	editName := "Manual"
+	if _, err := s.UpdateWork(ctx, alice, edited.ID, UpdateWorkInput{SeriesName: &editName}); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Cleared", ASIN: "B103"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateWork(ctx, alice, cleared.ID, UpdateWorkInput{ClearSeries: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Alice initially observes items without series (and one brand-new item with series).
+	items := []AudiobookInventoryItem{
+		{Title: "Already Observed", Author: "Obs", ItemURL: server + "/item/obs"},
+		{Title: "Shared Reuse", Author: "Reuse", ItemURL: server + "/item/reuse"},
+		{Title: "New With Series", Author: "New", ItemURL: server + "/item/new", Series: multiSeries},
+		{Title: "Matched Empty", ASIN: "B100", ItemURL: server + "/item/matched", Series: multiSeries},
+		{Title: "Has Series", ASIN: "B101", ItemURL: server + "/item/has", Series: ignoredSeries},
+		{Title: "Edited", ASIN: "B102", ItemURL: server + "/item/edited", Series: ignoredSeries},
+		{Title: "Cleared", ASIN: "B103", ItemURL: server + "/item/cleared", Series: ignoredSeries},
+	}
+	changed, err := s.ReconcileAudiobookInventory(ctx, alice, server, items)
+	if err != nil || !changed {
+		t.Fatalf("alice initial reconcile: changed=%v err=%v", changed, err)
+	}
+
+	findID := func(title string) string {
+		found, _, err := s.ListWorks(ctx, alice, ListFilter{Query: title})
+		if err != nil || len(found) != 1 {
+			t.Fatalf("find %q: %+v (%v)", title, found, err)
+		}
+		return found[0].ID
+	}
+	obsID, reuseID, newID := findID("Already Observed"), findID("Shared Reuse"), findID("New With Series")
+	checkSeries := func(id string, want []struct {
+		name  string
+		pos   *float64
+		label string
+	}) {
+		w, err := s.GetWork(ctx, alice, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertSeriesRefs(t, w.Series, want)
+	}
+	checkSeries(newID, wantMulti)
+	checkSeries(matchedEmpty.ID, wantMulti)
+	checkSeries(obsID, nil)
+	checkSeries(reuseID, nil)
+	checkSeries(hasSeries.ID, []struct {
+		name  string
+		pos   *float64
+		label string
+	}{{"Keep", ptrFloat64(4), "4"}})
+	checkSeries(edited.ID, []struct {
+		name  string
+		pos   *float64
+		label string
+	}{{"Manual", nil, ""}})
+	checkSeries(cleared.ID, nil)
+
+	tsObsBefore := workUpdatedAt(t, s, obsID)
+	tsHas, tsEdited, tsCleared := workUpdatedAt(t, s, hasSeries.ID), workUpdatedAt(t, s, edited.ID), workUpdatedAt(t, s, cleared.ID)
+
+	// Blank/punctuation-only series on already-observed item reports changed=false and leaves updated_at untouched.
+	now = now.Add(time.Minute)
+	blankItems := append([]AudiobookInventoryItem(nil), items...)
+	blankItems[0].Series = []AudiobookSeriesInput{{Name: "  "}, {Name: "!!!"}}
+	if changed, err := s.ReconcileAudiobookInventory(ctx, alice, server, blankItems); err != nil || changed {
+		t.Fatalf("blank series reconcile: changed=%v err=%v, want (false, nil)", changed, err)
+	}
+	if got := workUpdatedAt(t, s, obsID); got != tsObsBefore {
+		t.Fatalf("blank series updated_at = %d, want %d", got, tsObsBefore)
+	}
+
+	// Already-observed item receives series on subsequent sync -> changed=true, updated_at bumped, FTS updated.
+	now = now.Add(time.Minute)
+	backfillItems := append([]AudiobookInventoryItem(nil), items...)
+	backfillItems[0].Series = multiSeries
+	if changed, err := s.ReconcileAudiobookInventory(ctx, alice, server, backfillItems); err != nil || !changed {
+		t.Fatalf("already-observed backfill: changed=%v err=%v, want (true, nil)", changed, err)
+	}
+	checkSeries(obsID, wantMulti)
+	tsObsAfter := workUpdatedAt(t, s, obsID)
+	if tsObsAfter != now.UnixMilli() {
+		t.Fatalf("obs updated_at = %d, want %d", tsObsAfter, now.UnixMilli())
+	}
+	if found, _, err := s.ListWorks(ctx, alice, ListFilter{Query: "Already Observed Saga"}); err != nil || len(found) != 1 || found[0].ID != obsID {
+		t.Fatalf("FTS lookup for backfilled inventory series failed: %+v (%v)", found, err)
+	}
+
+	// Bob newly observes the existing managed copy for "Shared Reuse" with series -> backfills shared work and returns changed=true.
+	now = now.Add(time.Minute)
+	bobItems := []AudiobookInventoryItem{
+		{Title: "Shared Reuse", Author: "Reuse", ItemURL: server + "/item/reuse", Series: multiSeries},
+	}
+	if changed, err := s.ReconcileAudiobookInventory(ctx, bob, server, bobItems); err != nil || !changed {
+		t.Fatalf("bob reuse backfill: changed=%v err=%v, want (true, nil)", changed, err)
+	}
+	checkSeries(reuseID, wantMulti)
+	// Per-user observation boundary preserved: Bob only observes the reused copy.
+	if got := countQuery(t, s, `SELECT COUNT(*) FROM audiobookshelf_copy_observations WHERE user_id = ?`, bob); got != 1 {
+		t.Fatalf("bob observation count = %d, want 1", got)
+	}
+	tsReuseAfter := workUpdatedAt(t, s, reuseID)
+	if tsReuseAfter != now.UnixMilli() {
+		t.Fatalf("reuse updated_at = %d, want %d", tsReuseAfter, now.UnixMilli())
+	}
+	if found, _, err := s.ListWorks(ctx, bob, ListFilter{Query: "Shared Reuse Cycle"}); err != nil || len(found) != 1 || found[0].ID != reuseID {
+		t.Fatalf("FTS lookup for bob reused series failed: %+v (%v)", found, err)
+	}
+
+	// Repeat identical sync (including Alice seeing the already-backfilled Shared Reuse) is a no-op with no FTS rebuild.
+	if _, err := s.db.ExecContext(ctx, `DROP TABLE works_fts`); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	backfillItems[1].Series = multiSeries
+	if changed, err := s.ReconcileAudiobookInventory(ctx, alice, server, backfillItems); err != nil || changed {
+		t.Fatalf("repeat reconcile after backfill: changed=%v err=%v, want (false, nil)", changed, err)
+	}
+	if workUpdatedAt(t, s, obsID) != tsObsAfter || workUpdatedAt(t, s, reuseID) != tsReuseAfter ||
+		workUpdatedAt(t, s, hasSeries.ID) != tsHas || workUpdatedAt(t, s, edited.ID) != tsEdited || workUpdatedAt(t, s, cleared.ID) != tsCleared {
+		t.Fatalf("repeat sync mutated updated_at on unchanged/protected works")
 	}
 }
