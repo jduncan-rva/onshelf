@@ -5,7 +5,7 @@
 import { safeExternalUrl } from './format.mjs';
 
 export const CONTRIBUTION_NOTE_MAX_BYTES = 240;
-export const CONTRIBUTION_SCOPE_MAX_BYTES = 120;
+export const CONTRIBUTION_SCOPE_MAX_CHARS = 64;
 export const OPENWARNINGS_REPO_URL = 'https://github.com/jduncan-rva/openwarnings';
 export const OPENWARNINGS_SUBMIT_TEMPLATE = 'submit-warning.yml';
 export const CC0_LICENSE_URL = 'https://creativecommons.org/publicdomain/zero/1.0/';
@@ -38,21 +38,34 @@ export function validateContributionNote(note) {
 
 export function validateContributionScope(scope) {
   const trimmed = String(scope ?? '').trim();
-  const bytes = utf8ByteLength(trimmed);
-  if (bytes > CONTRIBUTION_SCOPE_MAX_BYTES) {
+  const length = trimmed.length;
+  if (length > CONTRIBUTION_SCOPE_MAX_CHARS) {
     return {
       valid: false,
-      bytes,
-      max: CONTRIBUTION_SCOPE_MAX_BYTES,
-      error: `Scope is ${bytes} UTF-8 bytes; maximum is ${CONTRIBUTION_SCOPE_MAX_BYTES}.`
+      length,
+      max: CONTRIBUTION_SCOPE_MAX_CHARS,
+      error: `Scope is ${length} characters; maximum is ${CONTRIBUTION_SCOPE_MAX_CHARS}.`
     };
   }
-  return { valid: true, bytes, max: CONTRIBUTION_SCOPE_MAX_BYTES, error: '' };
+  return { valid: true, length, max: CONTRIBUTION_SCOPE_MAX_CHARS, error: '' };
 }
 
 function stripOpenLibraryWorkPrefix(key) {
   const trimmed = String(key ?? '').trim();
   return trimmed.replace(/^\/works\//i, '').replace(/^works\//i, '');
+}
+
+function normalizeIdentifierList(value, transform = (s) => s) {
+  const rawList = Array.isArray(value) ? value : value == null ? [] : [value];
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    const normalized = transform(String(item ?? '').trim());
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+  }
+  return out;
 }
 
 /**
@@ -84,12 +97,12 @@ export function sanitizePublicWork(work = {}) {
 
   const rawIds = work?.identifiers && typeof work.identifiers === 'object' ? work.identifiers : {};
   const identifiers = {};
-  const isbn13 = String(rawIds.isbn13 ?? '').trim();
-  const isbn10 = String(rawIds.isbn10 ?? '').trim();
-  const olWork = stripOpenLibraryWorkPrefix(rawIds.openlibrary_work);
-  if (isbn13) identifiers.isbn13 = isbn13;
-  if (isbn10) identifiers.isbn10 = isbn10;
-  if (olWork) identifiers.openlibrary_work = olWork;
+  const isbn13 = normalizeIdentifierList(rawIds.isbn13);
+  const isbn10 = normalizeIdentifierList(rawIds.isbn10);
+  const olWork = normalizeIdentifierList(rawIds.openlibrary_work, stripOpenLibraryWorkPrefix);
+  if (isbn13.length > 0) identifiers.isbn13 = isbn13;
+  if (isbn10.length > 0) identifiers.isbn10 = isbn10;
+  if (olWork.length > 0) identifiers.openlibrary_work = olWork;
   if (Object.keys(identifiers).length > 0) {
     out.identifiers = identifiers;
   }
@@ -103,7 +116,7 @@ function selectedWarningsOf(items) {
 }
 
 /**
- * Validates user selections, UTF-8 note/scope caps, and both required CC0 confirmations,
+ * Validates user selections, note/scope caps, and both required CC0 confirmations,
  * then shapes the exact POST /api/v1/works/{id}/content-warnings/contribution body.
  * No public work metadata or separate unmapped_labels field is sent from the client;
  * the server rebuilds metadata and splits canonical vs unmapped entries by local_id.
@@ -321,11 +334,18 @@ export function formatContributionYaml(payload = {}) {
   }
 
   const ids = payload.identifiers && typeof payload.identifiers === 'object' ? payload.identifiers : {};
-  const idEntries = ['isbn13', 'isbn10', 'openlibrary_work'].filter((k) => String(ids[k] ?? '').trim() !== '');
-  if (idEntries.length > 0) {
+  const idNamespaces = [
+    ['isbn13', normalizeIdentifierList(ids.isbn13)],
+    ['isbn10', normalizeIdentifierList(ids.isbn10)],
+    ['openlibrary_work', normalizeIdentifierList(ids.openlibrary_work, stripOpenLibraryWorkPrefix)]
+  ].filter(([, list]) => list.length > 0);
+  if (idNamespaces.length > 0) {
     lines.push('identifiers:');
-    for (const key of idEntries) {
-      lines.push(`  ${key}: ${yamlScalar(String(ids[key]).trim())}`);
+    for (const [key, list] of idNamespaces) {
+      lines.push(`  ${key}:`);
+      for (const val of list) {
+        lines.push(`    - ${yamlScalar(val)}`);
+      }
     }
   }
 
@@ -402,9 +422,12 @@ export function buildGitHubIssueUrl(payload = {}) {
 
   const ids = payload.identifiers && typeof payload.identifiers === 'object' ? payload.identifiers : {};
   const idParts = [];
-  if (ids.isbn13) idParts.push(`ISBN-13: ${ids.isbn13}`);
-  if (ids.isbn10) idParts.push(`ISBN-10: ${ids.isbn10}`);
-  if (ids.openlibrary_work) idParts.push(`Open Library: ${ids.openlibrary_work}`);
+  const isbn13s = normalizeIdentifierList(ids.isbn13);
+  const isbn10s = normalizeIdentifierList(ids.isbn10);
+  const olWorks = normalizeIdentifierList(ids.openlibrary_work, stripOpenLibraryWorkPrefix);
+  if (isbn13s.length > 0) idParts.push(`ISBN-13: ${isbn13s.join(', ')}`);
+  if (isbn10s.length > 0) idParts.push(`ISBN-10: ${isbn10s.join(', ')}`);
+  if (olWorks.length > 0) idParts.push(`Open Library: ${olWorks.join(', ')}`);
   if (idParts.length > 0) {
     url.searchParams.set('identifiers', idParts.join('\n'));
   }
