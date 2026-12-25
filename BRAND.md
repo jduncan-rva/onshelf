@@ -133,7 +133,7 @@ Bundled directly into the Vite build as variable `.woff2` fonts via `@fontsource
 ## 6. Cover Presentation
 
 - **Art is unobstructed.** No text pills, badges, or stacked format chips are overlaid on the cover image.
-- **Sole permitted cover-corner mark (owned audiobooks):** A single restrained, **non-interactive** Heroicons-outline headphones icon (`24×24`, `1.5px` stroke) in the top corner of book tiles marks works with an owned audiobook copy (`pointer-events: none` so cover taps always open Book Detail without accidental external launches on touch devices). The interactive **Open in Audiobookshelf** link (`noopener noreferrer`) lives in **Book Detail** and **Scan Verdict**.
+- **Sole permitted cover-corner mark (owned audiobooks):** A single restrained, **non-interactive** Heroicons-outline headphones icon (`24×24`, `1.5px` stroke) in the top corner of book tiles marks works with an owned audiobook copy (`pointer-events: none` so cover taps always open Book Detail without accidental external launches on touch devices). The interactive **Open in Audiobookshelf** link (`noopener noreferrer`) lives in **Book Detail** and **Scan Verdict**. Ebook and Kindle copies never get a cover-corner mark, badge, or pill; their ownership appears only in the metadata below the cover.
 - **Metadata sits below the cover:** ownership verdict, reading status, and Gilded Brass quarter-star rating.
 - **Physical depth:** a soft shadow beneath the cover, plus a 1px inner edge highlight in dark mode so covers do not sink into the Midnight Cloth canvas.
 - **Fallback covers** are typeset in Literata on a solid cloth field. Subtle clothbound shading is their only gradient; they never use textures.
