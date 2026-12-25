@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CONTRIBUTION_NOTE_MAX_BYTES,
-  CONTRIBUTION_SCOPE_MAX_BYTES,
+  CONTRIBUTION_SCOPE_MAX_CHARS,
   buildContributionIntakePayload,
   buildContributionPostBody,
   buildGitHubIssueUrl,
@@ -51,20 +51,36 @@ test('UTF-8 byte validation enforces 240-byte note cap including multi-byte char
   assert.equal(validateContributionNote('é'.repeat(120)).valid, true);
   assert.equal(validateContributionNote('é'.repeat(121)).valid, false);
 
-  // Scope cap (120 UTF-8 bytes).
-  assert.equal(validateContributionScope('a'.repeat(CONTRIBUTION_SCOPE_MAX_BYTES)).valid, true);
-  assert.equal(validateContributionScope('é'.repeat(61)).valid, false);
+  // Scope cap (64 JS string characters, UTF-16 code units).
+  assert.equal(CONTRIBUTION_SCOPE_MAX_CHARS, 64);
+  const scopeExact = validateContributionScope('a'.repeat(CONTRIBUTION_SCOPE_MAX_CHARS));
+  assert.equal(scopeExact.valid, true);
+  assert.equal(scopeExact.length, 64);
+  assert.equal(scopeExact.max, 64);
+
+  const scopeOver = validateContributionScope('a'.repeat(CONTRIBUTION_SCOPE_MAX_CHARS + 1));
+  assert.equal(scopeOver.valid, false);
+  assert.equal(scopeOver.length, 65);
+  assert.match(scopeOver.error, /65 characters; maximum is 64/);
+
+  // Multi-byte BMP chars count as 1 char each (64 'é' = 128 UTF-8 bytes, still valid).
+  assert.equal(validateContributionScope('é'.repeat(64)).valid, true);
+  assert.equal(validateContributionScope('é'.repeat(65)).valid, false);
+
+  // Surrogate-pair emoji count as 2 UTF-16 code units (matches JS intake string length).
+  assert.equal(validateContributionScope('📚'.repeat(32)).valid, true);
+  assert.equal(validateContributionScope('📚'.repeat(33)).valid, false);
 });
 
-test('sanitizePublicWork strips private fields and normalizes openlibrary_work prefix', () => {
+test('sanitizePublicWork strips private fields, deduplicates identifier arrays, and normalizes openlibrary_work', () => {
   const pub = sanitizePublicWork({
     media_type: 'book',
     title: 'The Left Hand of Darkness',
     creators: [{ name: 'Ursula K. Le Guin', role: '' }, { name: '  ' }],
     release_year: 1969,
     identifiers: {
-      isbn13: '9780441478125',
-      isbn10: '0441478123',
+      isbn13: ['9780441478125', ' 9780441478125 ', '', '9780441478132'],
+      isbn10: ['0441478123', '  '],
       openlibrary_work: '/works/OL59863W',
       asin: 'B000000000'
     },
@@ -80,11 +96,19 @@ test('sanitizePublicWork strips private fields and normalizes openlibrary_work p
     creators: [{ name: 'Ursula K. Le Guin', role: 'author' }],
     release_year: 1969,
     identifiers: {
-      isbn13: '9780441478125',
-      isbn10: '0441478123',
-      openlibrary_work: 'OL59863W'
+      isbn13: ['9780441478125', '9780441478132'],
+      isbn10: ['0441478123'],
+      openlibrary_work: ['OL59863W']
     }
   });
+
+  // Empty identifier namespaces are omitted completely.
+  const emptyIds = sanitizePublicWork({
+    title: 'No IDs',
+    creators: [],
+    identifiers: { isbn13: ['  '], isbn10: [], openlibrary_work: '' }
+  });
+  assert.equal('identifiers' in emptyIds, false);
 });
 
 test('buildContributionPostBody refuses missing confirmations, empty selection, bad severity, and oversized notes', () => {
@@ -164,7 +188,7 @@ test('buildContributionIntakePayload splits canonical warnings from unmapped_lab
     title: 'Piranesi',
     creators: [{ name: 'Susanna Clarke', role: 'author' }],
     release_year: 2020,
-    identifiers: { isbn13: '9781635575637', openlibrary_work: '/works/OL20949326W' },
+    identifiers: { isbn13: ['9781635575637', '9781635575644', '9781635575637'], isbn10: ['1635575635'], openlibrary_work: '/works/OL20949326W' },
     reflection: 'Should never appear'
   };
   const items = [
@@ -208,7 +232,7 @@ test('buildContributionIntakePayload splits canonical warnings from unmapped_lab
     title: 'Piranesi',
     creators: [{ name: 'Susanna Clarke', role: 'author' }],
     release_year: 2020,
-    identifiers: { isbn13: '9781635575637', openlibrary_work: 'OL20949326W' },
+    identifiers: { isbn13: ['9781635575637', '9781635575644'], isbn10: ['1635575635'], openlibrary_work: ['OL20949326W'] },
     verified_none: false,
     warnings: [{ id: 'mental_health.isolation', severity: 'minor', note: 'Central theme.' }],
     unmapped_labels: ['Flooding'],
@@ -223,7 +247,7 @@ test('formatContributionYaml escapes special characters and slugifyContributionF
     title: 'Title: "Quoted"\nLine 2',
     creators: [{ name: 'A. Author', role: 'author' }],
     release_year: 2024,
-    identifiers: { isbn13: '9780000000001' },
+    identifiers: { isbn13: ['9780000000001', '9780000000002'], openlibrary_work: ['OL12345W'] },
     warnings: [
       { id: 'violence.gore', severity: 'graphic', spoiler: true, scope: 'act 2', note: 'Contains \\ backslash and "quotes"' }
     ],
@@ -233,6 +257,7 @@ test('formatContributionYaml escapes special characters and slugifyContributionF
   assert.match(yaml, /^media_type: book\n/);
   assert.match(yaml, /title: "Title: \\"Quoted\\"\\nLine 2"/);
   assert.match(yaml, /release_year: 2024/);
+  assert.match(yaml, /identifiers:\n  isbn13:\n    - "9780000000001"\n    - "9780000000002"\n  openlibrary_work:\n    - "OL12345W"/);
   assert.match(yaml, /verified_none: false/);
   assert.match(yaml, /id: "violence\.gore"/);
   assert.match(yaml, /spoiler: true/);
@@ -249,7 +274,7 @@ test('buildGitHubIssueUrl targets jduncan-rva/openwarnings submit-warning.yml te
     title: 'Dune',
     creators: [{ name: 'Frank Herbert', role: 'author' }],
     release_year: 1965,
-    identifiers: { isbn13: '9780441172719', openlibrary_work: 'OL893415W' },
+    identifiers: { isbn13: ['9780441172719', '9780441172726'], openlibrary_work: ['OL893415W'] },
     warnings: [{ id: 'death.murder', severity: 'moderate', spoiler: true, note: 'Political assassination' }],
     unmapped_labels: ['Sandworms'],
     cc0_confirmed: true,
@@ -260,6 +285,7 @@ test('buildGitHubIssueUrl targets jduncan-rva/openwarnings submit-warning.yml te
   assert.equal(bookUrl.pathname, '/jduncan-rva/openwarnings/issues/new');
   assert.equal(bookUrl.searchParams.get('template'), 'submit-warning.yml');
   assert.equal(bookUrl.searchParams.get('title'), '[Book] Dune');
+  assert.equal(bookUrl.searchParams.get('identifiers'), 'ISBN-13: 9780441172719, 9780441172726\nOpen Library: OL893415W');
   assert.match(bookUrl.searchParams.get('warnings'), /death\.murder \(moderate, spoiler\): Political assassination/);
   assert.equal(bookUrl.searchParams.get('unmapped_labels'), '- Sandworms');
   assert.match(bookUrl.searchParams.get('cc0_confirmation'), /CC0-1\.0/);

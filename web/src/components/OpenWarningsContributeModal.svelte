@@ -7,7 +7,7 @@
   import {
     CC0_LICENSE_URL,
     CONTRIBUTION_NOTE_MAX_BYTES,
-    CONTRIBUTION_SCOPE_MAX_BYTES,
+    CONTRIBUTION_SCOPE_MAX_CHARS,
     buildContributionIntakePayload,
     buildContributionPostBody,
     buildGitHubIssueUrl,
@@ -19,7 +19,7 @@
     validateContributionNote,
     validateContributionScope
   } from '../lib/openwarnings_contribution.mjs';
-  import type { ContentWarning } from '../lib/types';
+  import type { ContentWarning, OpenWarningsIdentifiers } from '../lib/types';
   import Skeleton from './Skeleton.svelte';
 
   interface OpenWarningsContributionDraft {
@@ -28,7 +28,7 @@
       title: string;
       creators: { name: string; role: string }[];
       release_year?: number;
-      identifiers: { isbn13?: string; isbn10?: string; openlibrary_work?: string };
+      identifiers: OpenWarningsIdentifiers;
     };
     eligible_warnings: {
       local_id: string;
@@ -370,12 +370,12 @@
                 <dd class="font-mono-meta mt-0.5 tabular-nums" style="color: var(--ink-body);">{draft.work.release_year}</dd>
               </div>
             {/if}
-            {#if draft.work.identifiers?.isbn13 || draft.work.identifiers?.isbn10 || draft.work.identifiers?.openlibrary_work}
+            {#if draft.work.identifiers?.isbn13?.length || draft.work.identifiers?.isbn10?.length || draft.work.identifiers?.openlibrary_work}
               <div>
                 <dt class="font-medium" style="color: var(--ink-muted);">Identifiers</dt>
                 <dd class="font-mono-meta mt-0.5 space-y-0.5 break-all tabular-nums" style="color: var(--ink-body);">
-                  {#if draft.work.identifiers.isbn13}<div>ISBN-13: {draft.work.identifiers.isbn13}</div>{/if}
-                  {#if draft.work.identifiers.isbn10}<div>ISBN-10: {draft.work.identifiers.isbn10}</div>{/if}
+                  {#if draft.work.identifiers.isbn13?.length}<div>ISBN-13: {draft.work.identifiers.isbn13.join(', ')}</div>{/if}
+                  {#if draft.work.identifiers.isbn10?.length}<div>ISBN-10: {draft.work.identifiers.isbn10.join(', ')}</div>{/if}
                   {#if draft.work.identifiers.openlibrary_work}<div>Open Library: {draft.work.identifiers.openlibrary_work}</div>{/if}
                 </dd>
               </div>
@@ -462,7 +462,7 @@
                                 class="font-mono-meta text-xs tabular-nums"
                                 style="color: {scopeCheck.valid ? 'var(--ink-muted)' : 'var(--danger)'};"
                               >
-                                {scopeCheck.bytes}/{CONTRIBUTION_SCOPE_MAX_BYTES} bytes
+                                {scopeCheck.length}/{CONTRIBUTION_SCOPE_MAX_CHARS}
                               </span>
                             </div>
                             <input
