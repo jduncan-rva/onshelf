@@ -71,6 +71,12 @@ func TestCheckCLIJSONOwnershipAndPrivacy(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	kindleWork, err := lib.CreateWork(ctx, alice.ID, library.CreateWorkInput{
+		Title: "Kindle Book", Authors: []string{"Writer K"}, Format: "ebook", Provider: library.ProviderKindle, ASIN: "B00B7NPRY8", Owned: true, Status: "tbr",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := lib.ReconcileAudiobookInventory(ctx, alice.ID, absServer, []library.AudiobookInventoryItem{
 		{Title: "Audio Linked", Author: "Writer B", ISBN: "9780807083697", ItemURL: absServer + "/item/li_audio"},
 		{Title: "Dual Book", Author: "Writer C", ISBN: "9780547773742", ItemURL: absServer + "/item/li_dual"},
@@ -139,4 +145,23 @@ func TestCheckCLIJSONOwnershipAndPrivacy(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("kindle_asin_url_and_short_link", func(t *testing.T) {
+		_, asinChk := runCheck(alice.Email, "b00b7npry8")
+		if asinChk.InputKind != library.LookupKindASIN || asinChk.ASIN != "B00B7NPRY8" || asinChk.MatchedBy != "asin" || asinChk.Work == nil || asinChk.Work.ID != kindleWork.ID {
+			t.Fatalf("CLI bare ASIN hit = %+v", asinChk)
+		}
+		_, urlChk := runCheck(alice.Email, "https://www.amazon.com/Kindle-Book/dp/B00B7NPRY8")
+		if urlChk.InputKind != library.LookupKindKindleLink || urlChk.ASIN != "B00B7NPRY8" || urlChk.MatchedBy != "asin" || urlChk.Work == nil || urlChk.Work.ID != kindleWork.ID {
+			t.Fatalf("CLI Amazon URL hit = %+v", urlChk)
+		}
+		_, missChk := runCheck(alice.Email, "B09MISS999")
+		if missChk.InputKind != library.LookupKindASIN || missChk.ASIN != "B09MISS999" || missChk.MatchedBy != "none" || missChk.Verdict != "not_in_library" {
+			t.Fatalf("CLI bare ASIN miss = %+v", missChk)
+		}
+		_, shortChk := runCheck(alice.Email, "https://a.co/d/abc123")
+		if shortChk.InputKind != library.LookupKindShortLink || shortChk.InputNotice != library.ShortLinkNotice || shortChk.Verdict != "not_in_library" {
+			t.Fatalf("CLI short link = %+v", shortChk)
+		}
+	})
 }
