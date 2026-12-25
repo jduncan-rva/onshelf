@@ -2,6 +2,7 @@
   import { tick, untrack } from 'svelte';
   import { api } from '../lib/api';
   import ContentWarningDetail from './ContentWarningDetail.svelte';
+  import OpenWarningsContributeModal from './OpenWarningsContributeModal.svelte';
   import {
     CONTENT_WARNING_SEVERITIES,
     VERIFIED_NONE_COPY,
@@ -19,6 +20,10 @@
     warningBadgeAriaLabel,
     warningToneStyle
   } from '../lib/content_warnings.mjs';
+  import {
+    formatCompactExclusionCaption,
+    summarizeNonManualWarnings
+  } from '../lib/openwarnings_contribution.mjs';
   import { confirmer, feedback } from '../lib/feedback.mjs';
   import type {
     ContentWarning,
@@ -48,20 +53,32 @@
 
   interface Props {
     workId: string;
+    bookTitle?: string;
     warnings?: ContentWarning[];
     status?: ContentWarningStatus;
     dismissedWarnings?: DismissedContentWarning[];
+    contributionEligible?: boolean;
     mutate: (workId: string, action: () => Promise<unknown>, success: string) => Promise<unknown>;
   }
 
   const WARNING_ICON =
     'M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z';
 
-  let { workId, warnings = [], status, dismissedWarnings = [], mutate }: Props = $props();
+  let {
+    workId,
+    bookTitle = '',
+    warnings = [],
+    status,
+    dismissedWarnings = [],
+    contributionEligible = false,
+    mutate
+  }: Props = $props();
 
   let sortedWarnings = $derived(sortContentWarnings(warnings));
   let sectionSeverity = $derived(highestSeverity(sortedWarnings));
   let verifiedNone = $derived(shouldShowVerifiedNone(status, sortedWarnings));
+  let nonManualSummary = $derived(summarizeNonManualWarnings(sortedWarnings));
+  let omissionCaption = $derived(formatCompactExclusionCaption(nonManualSummary));
 
   let headingEl = $state<HTMLElement | null>(null);
   let addTriggerEl = $state<HTMLButtonElement | null>(null);
@@ -85,6 +102,8 @@
 
   let dismissedOpen = $state(false);
   let restoringId = $state<string | null>(null);
+  let contributeOpen = $state(false);
+  let contributeTrigger = $state<HTMLElement | null>(null);
 
   let vocabulary = $state<ContentWarningsVocabulary>({ canonical: [], household: [] });
   let vocabError = $state('');
@@ -116,6 +135,8 @@
       activeSuggestionIdx = -1;
       dismissedOpen = false;
       restoringId = null;
+      contributeOpen = false;
+      contributeTrigger = null;
     });
   });
 
@@ -243,8 +264,22 @@
     }
   }
 
+  function openContributeModal(e: MouseEvent) {
+    closeDetail(false);
+    closeForm(false);
+    contributeTrigger = e.currentTarget as HTMLElement;
+    contributeOpen = true;
+  }
+
+  function closeContributeModal(restore = false) {
+    const prev = contributeTrigger;
+    contributeOpen = false;
+    contributeTrigger = null;
+    if (restore) restoreEl(prev);
+  }
+
   function onWindowKeydownCapture(e: KeyboardEvent) {
-    if (confirmer.current() || activeWarning) return;
+    if (confirmer.current() || activeWarning || contributeOpen) return;
     if (formOpen && e.key === 'Escape') handleFormEscape(e);
   }
 
@@ -533,6 +568,23 @@
     </form>
   {/if}
 
+  {#if contributionEligible && !formOpen}
+    <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+      <button
+        type="button"
+        onclick={openContributeModal}
+        aria-haspopup="dialog"
+        class="btn-quiet px-0 text-xs"
+        style="color: var(--pine-ink);"
+      >
+        Contribute to OpenWarnings
+      </button>
+      {#if omissionCaption}
+        <span class="text-xs" style="color: var(--ink-muted);">{omissionCaption}</span>
+      {/if}
+    </div>
+  {/if}
+
   {#if dismissedWarnings.length > 0}
     <div class="mt-3">
       <button
@@ -580,6 +632,14 @@
     onClose={closeDetail}
     onEdit={openEditForm}
     onRemove={requestDismissOrRemove}
+  />
+{/if}
+
+{#if contributeOpen}
+  <OpenWarningsContributeModal
+    workId={workId}
+    bookTitle={bookTitle}
+    onClose={closeContributeModal}
   />
 {/if}
 

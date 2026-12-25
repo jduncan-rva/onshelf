@@ -750,9 +750,11 @@
 
         <ContentWarnings
           workId={detail.id}
+          bookTitle={detail.title}
           warnings={detail.content_warnings ?? []}
           status={detail.content_warning_status}
           dismissedWarnings={detail.dismissed_content_warnings ?? []}
+          contributionEligible={Boolean(detail.openwarnings_contribution_eligible)}
           mutate={(id, action, success) => session.mutate(id, action, success, { report: false })}
         />
 

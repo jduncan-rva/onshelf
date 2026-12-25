@@ -153,6 +153,7 @@ export interface WorkDetail extends WorkSummary {
   content_warnings: ContentWarning[];
   content_warning_status?: ContentWarningStatus;
   dismissed_content_warnings?: DismissedContentWarning[];
+  openwarnings_contribution_eligible?: boolean;
   editions: Edition[];
   copies: Copy[];
   user_book: UserBook;
