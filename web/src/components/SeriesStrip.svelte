@@ -2,16 +2,16 @@
   import AudiobookIndicator from './AudiobookIndicator.svelte';
   import BookCover from './BookCover.svelte';
   import { statusLabel } from '../lib/format.mjs';
-  import { buildSeriesStrip, scrollFadeState, seriesGapPrefill } from '../lib/series.mjs';
-  import type { SeriesDetail } from '../lib/types';
+  import { buildSeriesStrip, missingVolumeContext, scrollFadeState } from '../lib/series.mjs';
+  import type { MissingVolumeSelection, SeriesDetail } from '../lib/types';
 
   interface Props {
     series: SeriesDetail;
     fallbackAuthor?: string;
     onSelectWork: (id: string) => void;
-    onAddMissing: (prefill: { seriesName: string; seriesPosition: number }) => void;
+    onSelectMissing: (selection: MissingVolumeSelection, trigger?: HTMLElement | null) => void;
   }
-  let { series, fallbackAuthor = '', onSelectWork, onAddMissing }: Props = $props();
+  let { series, fallbackAuthor = '', onSelectWork, onSelectMissing }: Props = $props();
 
   function fades(node: HTMLElement) {
     const update = () => {
@@ -48,8 +48,8 @@
           {#if slot.kind === 'gap'}
             <button
               type="button"
-              onclick={() => onAddMissing(seriesGapPrefill(series, slot.pos))}
-              aria-label={`Add missing #${slot.pos} of ${series.name}`}
+              onclick={(e) => onSelectMissing(missingVolumeContext(series, slot.pos), e.currentTarget)}
+              aria-label={`Missing #${slot.pos} of ${series.name}`}
               class="snap-start flex w-[6.5rem] shrink-0 flex-col rounded-md text-left sm:w-32"
             >
               <div

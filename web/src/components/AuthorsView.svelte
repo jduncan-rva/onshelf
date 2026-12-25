@@ -10,7 +10,7 @@
     nextAuthorSort,
     sortAuthors
   } from '../lib/authors.mjs';
-  import type { AuthorListItem } from '../lib/types';
+  import type { AuthorListItem, MissingVolumeSelection } from '../lib/types';
 
   type SortKey = 'name' | 'total_works' | 'owned_works' | 'read_works';
   type SortDir = 'asc' | 'desc';
@@ -39,7 +39,7 @@
     onBackToAuthors?: () => void;
     onOpenInShelf?: (authorId: string) => void;
     onSelectWork?: (workId: string) => void;
-    onAddMissing?: (prefill: { seriesName: string; seriesPosition: number }) => void;
+    onSelectMissing?: (selection: MissingVolumeSelection, trigger?: HTMLElement | null) => void;
   }
   let {
     refreshTick,
@@ -50,7 +50,7 @@
     onBackToAuthors = () => {},
     onOpenInShelf = () => {},
     onSelectWork = () => {},
-    onAddMissing = () => {}
+    onSelectMissing = () => {}
   }: Props = $props();
 
   let authors = $state<AuthorListItem[]>([]);
@@ -98,7 +98,7 @@
     onBack={onBackToAuthors}
     {onOpenInShelf}
     {onSelectWork}
-    {onAddMissing}
+    {onSelectMissing}
   />
 {:else}
   <div class="space-y-4 md:space-y-6">

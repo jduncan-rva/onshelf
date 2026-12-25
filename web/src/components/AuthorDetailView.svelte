@@ -7,7 +7,7 @@
   import { api } from '../lib/api';
   import { formatAuthorLifespan } from '../lib/authors.mjs';
   import { safeExternalUrl, statusLabel } from '../lib/format.mjs';
-  import type { AuthorDetail } from '../lib/types';
+  import type { AuthorDetail, MissingVolumeSelection } from '../lib/types';
 
   interface Props {
     authorId: string;
@@ -15,9 +15,9 @@
     onBack: () => void;
     onOpenInShelf: (authorId: string) => void;
     onSelectWork: (workId: string) => void;
-    onAddMissing: (prefill: { seriesName: string; seriesPosition: number }) => void;
+    onSelectMissing: (selection: MissingVolumeSelection, trigger?: HTMLElement | null) => void;
   }
-  let { authorId, refreshTick, onBack, onOpenInShelf, onSelectWork, onAddMissing }: Props = $props();
+  let { authorId, refreshTick, onBack, onOpenInShelf, onSelectWork, onSelectMissing }: Props = $props();
 
   let detail = $state<AuthorDetail | null>(null);
   let loading = $state(true);
@@ -239,7 +239,7 @@
     {#if detail.series.length > 0}
       <div class="space-y-5">
         {#each detail.series as s (s.id)}
-          <SeriesStrip series={s} fallbackAuthor={detail.name} {onSelectWork} {onAddMissing} />
+          <SeriesStrip series={s} fallbackAuthor={detail.name} {onSelectWork} {onSelectMissing} />
         {/each}
       </div>
     {/if}

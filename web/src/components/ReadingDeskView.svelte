@@ -8,21 +8,21 @@
   import UpNextToggle from './UpNextToggle.svelte';
   import { api } from '../lib/api';
   import { isEmptyLibrary, nextInSeries, tbrRediscovery, yearPulse } from '../lib/readingDesk.mjs';
-  import { seriesGapPrefill } from '../lib/series.mjs';
+  import { missingVolumeContext } from '../lib/series.mjs';
   import { compactAfterRemoval, formatUpNextBadge, removeWorkFromQueue } from '../lib/upNext.mjs';
-  import type { SeriesDetail, StatsResponse, UpNextResponse, WorkSummary, WorksResponse } from '../lib/types';
+  import type { MissingVolumeSelection, SeriesDetail, StatsResponse, UpNextResponse, WorkSummary, WorksResponse } from '../lib/types';
 
   interface Props {
     refreshTick: number;
     onSelectWork: (id: string) => void;
     onOpenAdd: () => void;
-    onAddMissing: (prefill: { seriesName: string; seriesPosition: number }) => void;
+    onSelectMissing: (selection: MissingVolumeSelection, trigger?: HTMLElement | null) => void;
     onOpenTbr: () => void;
     onOpenStats: () => void;
     onOpenScan: () => void;
     onOpenImport: () => void;
   }
-  let { refreshTick, onSelectWork, onOpenAdd, onAddMissing, onOpenTbr, onOpenStats, onOpenScan, onOpenImport }: Props = $props();
+  let { refreshTick, onSelectWork, onOpenAdd, onSelectMissing, onOpenTbr, onOpenStats, onOpenScan, onOpenImport }: Props = $props();
 
   const TBR_LIMIT = 12;
 
@@ -242,8 +242,8 @@
               <div class="w-[6.5rem] shrink-0 snap-start sm:w-32" role="listitem">
                 <button
                   type="button"
-                  onclick={() => onAddMissing(seriesGapPrefill(item.series, item.position))}
-                  aria-label={`Add missing #${item.position} of ${item.series.name}`}
+                  onclick={(e) => onSelectMissing(missingVolumeContext(item.series, item.position), e.currentTarget)}
+                  aria-label={`Missing #${item.position} of ${item.series.name}`}
                   class="flex w-full flex-col rounded-md text-left"
                 >
                   <div

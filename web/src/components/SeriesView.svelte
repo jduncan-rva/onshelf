@@ -4,16 +4,16 @@
   import CatalogSearchField from './CatalogSearchField.svelte';
   import { api } from '../lib/api';
   import { filterSeries } from '../lib/series.mjs';
-  import type { SeriesDetail } from '../lib/types';
+  import type { MissingVolumeSelection, SeriesDetail } from '../lib/types';
 
   interface Props {
     refreshTick: number;
     q: string;
     onQueryChange: (q: string) => void;
     onSelectWork: (id: string) => void;
-    onAddMissing: (prefill: { seriesName: string; seriesPosition: number }) => void;
+    onSelectMissing: (selection: MissingVolumeSelection, trigger?: HTMLElement | null) => void;
   }
-  let { refreshTick, q, onQueryChange, onSelectWork, onAddMissing }: Props = $props();
+  let { refreshTick, q, onQueryChange, onSelectWork, onSelectMissing }: Props = $props();
 
   let seriesList = $state<SeriesDetail[]>([]);
   let loading = $state(true);
@@ -93,7 +93,7 @@
   {:else}
     <div class="space-y-5 md:space-y-6">
       {#each filtered as s (s.id)}
-        <SeriesStrip series={s} {onSelectWork} {onAddMissing} />
+        <SeriesStrip series={s} {onSelectWork} {onSelectMissing} />
       {/each}
     </div>
   {/if}
