@@ -184,7 +184,7 @@ func (w *Worker) processUser(userID string, client *llm.Client, llmFailure strin
 		w.recordStatus(userID, library.DiscoverStatusUnavailable, resolverSearchError, profile.HistoryCount)
 		return
 	}
-	w.replaceCandidates(userID, verified, profile.HistoryCount)
+	w.replaceCandidates(userID, verified, profile.HistoryCount, err != nil)
 }
 
 func (w *Worker) client() (*llm.Client, string, error) {
@@ -273,14 +273,27 @@ func (w *Worker) recordStatus(userID, status, lastError string, historyCount int
 	}
 }
 
-func (w *Worker) replaceCandidates(userID string, candidates []library.DiscoverCandidate, historyCount int) {
+func (w *Worker) replaceCandidates(userID string, candidates []library.DiscoverCandidate, historyCount int, hadSearchErr bool) {
 	if w.ctx.Err() != nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(w.ctx, discoverDBTimeout)
 	defer cancel()
-	if err := w.lib.ReplaceDiscoverCandidates(ctx, userID, candidates, historyCount); err != nil && w.ctx.Err() == nil {
-		log.Printf("discover worker: replace candidates %s: %v", userID, err)
+	if !hadSearchErr {
+		if err := w.lib.ReplaceDiscoverCandidates(ctx, userID, candidates, historyCount); err != nil && w.ctx.Err() == nil {
+			log.Printf("discover worker: replace candidates %s: %v", userID, err)
+		}
+		return
+	}
+	replaced, err := w.lib.ReplaceDiscoverCandidatesIfAny(ctx, userID, candidates, historyCount)
+	if err != nil {
+		if w.ctx.Err() == nil {
+			log.Printf("discover worker: replace candidates %s: %v", userID, err)
+		}
+		return
+	}
+	if !replaced {
+		w.recordStatus(userID, library.DiscoverStatusUnavailable, resolverSearchError, historyCount)
 	}
 }
 
