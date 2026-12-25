@@ -517,7 +517,10 @@ test('manualPhysicalCopies and buildLeaveTBRConfirm list only caller manual prin
     title: 'Circe',
     user_book: { user_id: 'u1', status: 'tbr', reflection: '', tags: [] },
     read_runs: [],
-    copies: [{ id: 'c_eb', format: 'ebook', quantity: 1, owner_user_id: 'u1' }]
+    copies: [
+      { id: 'c_eb', format: 'ebook', quantity: 1, owner_user_id: 'u1' },
+      { id: 'c_kindle', format: 'ebook', provider: 'kindle', kindle_asin: 'B0747D8T4W', quantity: 1, owner_user_id: 'u1' }
+    ]
   });
   assert.deepEqual(digitalOnly.copies, []);
   assert.match(digitalOnly.message, /digital and managed audiobook copies are kept/i);

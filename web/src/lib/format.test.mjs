@@ -120,6 +120,7 @@ test('ownership format helpers classify, label, and gate Audiobookshelf links', 
   });
   assert.equal(hasOwnedAudiobook(['audiobook']), true);
   assert.equal(hasOwnedAudiobook(['hardcover', 'ebook']), false);
+  assert.equal(hasOwnedAudiobook(['ebook']), false);
   assert.equal(hasOwnedAudiobook(undefined), false);
 
   assert.equal(

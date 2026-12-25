@@ -914,3 +914,63 @@ test('selectCheckCandidate propagates content_warnings and content_warning_statu
   assert.equal(backTo0.content_warnings[0].label, 'Violence');
   assert.equal(backTo0.content_warning_status, 'has_warnings');
 });
+
+test('formatCopySummary renders Ebook · Kindle and selectCheckCandidate/refreshAfterWrite propagate kindle_url cleanly', async () => {
+  assert.deepEqual(
+    formatCopySummary({ format: 'ebook', provider: 'kindle', quantity: 1, lent_to: '', notes: 'Kindle edition' }),
+    { label: 'Ebook · Kindle', lentTo: '', notes: 'Kindle edition' }
+  );
+  assert.deepEqual(
+    formatCopySummary({ format: 'ebook', provider: 'kindle', quantity: 2 }),
+    { label: 'Ebook · Kindle ×2', lentTo: '', notes: '' }
+  );
+  assert.deepEqual(
+    formatCopySummary({ format: 'ebook' }),
+    { label: 'Ebook', lentTo: '', notes: '' }
+  );
+
+  const cand0 = {
+    candidate: { title: 'Kindle Book', authors: ['A. Author'] },
+    matched_by: 'isbn',
+    verdict: 'owned_unread',
+    headline: 'Owned (ebook) · Unread',
+    kindle_url: 'https://read.amazon.com/?asin=B08N5WRWNW'
+  };
+  const cand1 = {
+    candidate: { title: 'Print Book', authors: ['B. Author'] },
+    matched_by: 'none',
+    verdict: 'not_in_library',
+    headline: 'Not in your library'
+  };
+  const result = {
+    query: 'book',
+    matched_by: cand0.matched_by,
+    verdict: cand0.verdict,
+    headline: cand0.headline,
+    kindle_url: cand0.kindle_url,
+    candidate: cand0.candidate,
+    candidates: [cand0, cand1]
+  };
+  assert.equal(selectCheckCandidate(result, 1).kindle_url, undefined);
+  assert.equal(selectCheckCandidate(result, 0).kindle_url, 'https://read.amazon.com/?asin=B08N5WRWNW');
+
+  const outcome = {
+    ok: true,
+    targetWorkId: 'w_kindle',
+    copySaved: true,
+    result: { query: 'Dune', work: { id: 'w_kindle', owned: true, owned_formats: ['ebook'] } }
+  };
+  const fallback = await refreshAfterWrite(outcome, {
+    query: 'Dune',
+    fetchCheck: async () => { throw new Error('offline'); },
+    fetchWork: async (id) => ({
+      id,
+      title: 'Dune',
+      owned: true,
+      owned_formats: ['ebook'],
+      kindle_url: 'https://read.amazon.com/?asin=B08N5WRWNW',
+      user_status: 'tbr'
+    })
+  });
+  assert.equal(fallback.result.kindle_url, 'https://read.amazon.com/?asin=B08N5WRWNW');
+});

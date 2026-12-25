@@ -8,6 +8,7 @@
   import { restoreFocus, trapTabKey } from '../lib/dialog.mjs';
   import { confirmer } from '../lib/feedback.mjs';
   import { formatSeriesContext, isDigitalOnlyOwned, ownedFormatsLabel, safeExternalUrl, verdictActionHint, verdictTone } from '../lib/format.mjs';
+  import { kindleLinkUrl } from '../lib/kindle.mjs';
   import {
     VERIFIED_NONE_COPY,
     formatWarningSummary,
@@ -81,6 +82,7 @@
   let familyOwners = $derived(buildFamilyOwnershipItems(result?.household_activity));
   let seriesCue = $derived(formatSeriesContext(result?.series_context));
   let linkInput = $derived(scanSearchLinkInput(result));
+  let topKindleUrl = $derived(kindleLinkUrl(result));
   let actionsDisabled = $derived(busy || loading);
   let canAddToLibrary = $derived(canAddToLibraryForResult(result, { cachedOnly }));
   let canAddToTBR = $derived(canAddToTBRForResult(result, { cachedOnly }));
@@ -364,8 +366,18 @@
               </div>
             </div>
 
-            {#if showScanSearchLinks({ cachedOnly, view, result })}
-              <ExternalSearchLinks title={linkInput.title} author={linkInput.author} isbn={linkInput.isbn} query={linkInput.query} />
+            {#if showScanSearchLinks({ cachedOnly, view, result }) || topKindleUrl}
+              <div class="flex flex-wrap items-center gap-2">
+                {#if showScanSearchLinks({ cachedOnly, view, result })}
+                  <ExternalSearchLinks title={linkInput.title} author={linkInput.author} isbn={linkInput.isbn} query={linkInput.query} />
+                {/if}
+                {#if topKindleUrl}
+                  <a href={topKindleUrl} target="_blank" rel="noopener noreferrer" class="link-chip">
+                    <span class="link-chip-label">Open in Kindle</span>
+                    <svg class="link-chip-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" /></svg><span class="sr-only">(opens in new tab)</span>
+                  </a>
+                {/if}
+              </div>
             {/if}
 
             <!-- Metadata from lookup -->

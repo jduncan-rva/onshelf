@@ -4,6 +4,7 @@
  */
 import { buildCreateWorkPayload, computeWorkVerdict, isPhysicalFormat } from './book_workflows.mjs';
 import { formatISBN, formatOwnedFormats, formatRating, isDigitalOnlyOwned, ownedFormatsLabel, statusLabel } from './format.mjs';
+import { copyFormatLabel } from './kindle.mjs';
 
 export const DEFAULT_LOCK_COOLDOWN_MS = 2000;
 
@@ -287,6 +288,7 @@ export function selectCheckCandidate(result, index) {
     verdict: entry.verdict,
     headline: entry.headline,
     work: entry.work,
+    kindle_url: entry.kindle_url,
     household_activity: entry.household_activity,
     series_context: entry.series_context,
     content_warnings: entry.content_warnings,
@@ -367,6 +369,7 @@ export function reconcileCandidateList(targetResult, candidates, candidateIndex,
           verdict: targetResult.verdict,
           headline: targetResult.headline,
           work: targetResult.work,
+          kindle_url: targetResult.kindle_url,
           household_activity: targetResult.household_activity,
           series_context: targetResult.series_context,
           content_warnings: targetResult.content_warnings ?? current.content_warnings,
@@ -562,7 +565,7 @@ export function buildResultMetadata(result) {
 }
 
 export function formatCopySummary(copy) {
-  const label = formatLabel(copy?.format) || 'Copy';
+  const label = copyFormatLabel(copy) || 'Copy';
   const qty = Number(copy?.quantity ?? 1);
   return {
     label: qty > 1 ? `${label} ×${qty}` : label,
@@ -630,6 +633,7 @@ export function applyCommittedMutation(result, { method, path, response, candida
       ...result,
       matched_by: 'selection',
       work,
+      kindle_url: work.kindle_url,
       series_context: undefined,
       ...computeWorkVerdict(work)
     });
@@ -803,6 +807,7 @@ export async function refreshAfterWrite(
       query,
       matched_by: 'selection',
       work,
+      kindle_url: work?.kindle_url,
       household_activity: outcome.result.household_activity,
       series_context: outcome.result.series_context,
       content_warnings: work?.content_warnings ?? outcome.result.content_warnings,

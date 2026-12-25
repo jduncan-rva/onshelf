@@ -2,6 +2,7 @@
  * Shared pure helpers for BookDetailDrawer, QuarterStarPicker, ScanView, and AddBookModal.
  */
 import { changedGenres, ownedFormatsLabel, parseCommaList } from './format.mjs';
+import { isKindleProvider, normalizeKindleASIN, validateKindleASIN } from './kindle.mjs';
 
 const ALLOWED_RUN_STATUSES = new Set(['reading', 'finished', 'dnf']);
 
@@ -129,6 +130,29 @@ export function parseDurationParts(hoursRaw, minutesRaw) {
   return { seconds: totalSeconds };
 }
 
+function applyKindleCopyFields(payload, draft, existingCopy) {
+  const format = payload.format.toLowerCase();
+  const wantsKindle = format === 'ebook' && isKindleProvider(draft?.provider);
+  if (!wantsKindle) {
+    if (isKindleProvider(existingCopy?.provider)) {
+      payload.provider = '';
+    }
+    return '';
+  }
+
+  const asinError = validateKindleASIN(draft?.kindle_asin);
+  if (asinError) return asinError;
+
+  const asin = normalizeKindleASIN(draft?.kindle_asin);
+  payload.provider = 'kindle';
+  if (asin) {
+    payload.kindle_asin = asin;
+  } else if (existingCopy?.kindle_asin) {
+    payload.kindle_asin = '';
+  }
+  return '';
+}
+
 /**
  * Validates and builds a copy create/update payload, preserving existingCopy.acquired_at on PATCH.
  */
@@ -137,15 +161,18 @@ export function buildCopyPayload(draft, existingCopy = null) {
   if (!/^\d+$/.test(qtyRaw) || Number(qtyRaw) < 1) {
     return { error: 'Quantity must be a whole number of at least 1.' };
   }
-  return {
-    payload: {
-      format: String(draft?.format ?? 'paperback').trim() || 'paperback',
-      quantity: Number(qtyRaw),
-      lent_to: String(draft?.lent_to ?? '').trim(),
-      notes: String(draft?.notes ?? '').trim(),
-      acquired_at: existingCopy?.acquired_at ?? String(draft?.acquired_at ?? '')
-    }
+  const payload = {
+    format: String(draft?.format ?? 'paperback').trim() || 'paperback',
+    quantity: Number(qtyRaw),
+    lent_to: String(draft?.lent_to ?? '').trim(),
+    notes: String(draft?.notes ?? '').trim(),
+    acquired_at: existingCopy?.acquired_at ?? String(draft?.acquired_at ?? '')
   };
+  const asinError = applyKindleCopyFields(payload, draft, existingCopy);
+  if (asinError) {
+    return { error: asinError, field: 'kindle_asin' };
+  }
+  return { payload };
 }
 
 /**
@@ -439,6 +466,12 @@ export function buildCreateWorkPayload(form, candidate = null) {
   if (hardcoverBookID !== undefined) payload.hardcover_book_id = hardcoverBookID;
   if (seriesPosition !== undefined) payload.series_position = seriesPosition;
   if (pageCount !== undefined) payload.page_count = pageCount;
+
+  if (payload.owned && format.toLowerCase() === 'ebook' && isKindleProvider(f.provider)) {
+    payload.provider = 'kindle';
+    const asin = normalizeKindleASIN(f.asin);
+    if (asin) payload.asin = asin;
+  }
 
   return payload;
 }

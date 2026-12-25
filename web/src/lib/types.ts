@@ -35,6 +35,7 @@ export interface WorkSummary {
   owned: boolean;
   owned_formats: string[];
   audiobookshelf_url?: string;
+  kindle_url?: string;
   user_status: 'none' | 'tbr' | 'reading' | 'read' | 'dnf';
   user_rating?: number;
   tags: string[];
@@ -86,6 +87,8 @@ export interface Copy {
   notes: string;
   acquired_at: string;
   source: string;
+  provider?: 'kindle' | '';
+  kindle_asin?: string;
   // Server-generated, read-only link for your copies managed by Audiobookshelf.
   audiobookshelf_url?: string;
 }
@@ -204,6 +207,7 @@ export interface CheckCandidate {
   verdict: CheckResult['verdict'];
   headline: string;
   work?: WorkDetail;
+  kindle_url?: string;
   household_activity?: MemberSummary[];
   series_context?: SeriesContext;
   content_warnings?: ContentWarning[];
@@ -215,6 +219,7 @@ export interface CheckResult {
   matched_by: string;
   verdict: 'owned_unread' | 'owned_reading' | 'owned_read' | 'not_owned_tbr' | 'not_owned_read' | 'not_in_library';
   headline: string;
+  kindle_url?: string;
   household_activity?: MemberSummary[];
   series_context?: SeriesContext;
   content_warnings?: ContentWarning[];
