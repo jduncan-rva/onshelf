@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/jduncan-rva/onshelf/internal/library"
@@ -46,7 +47,23 @@ func (r *Resolver) Search(ctx context.Context, query string) ([]library.Candidat
 	if r.cfg.Disabled || strings.TrimSpace(query) == "" {
 		return []library.CandidateBook{}, nil
 	}
-	target := strings.TrimRight(r.cfg.OpenLibraryBase, "/") + "/search.json?q=" + url.QueryEscape(strings.TrimSpace(query)) + "&limit=8"
+	out, err := r.searchOpenLibrary(ctx, query, 8)
+	if err != nil {
+		return nil, r.redact(fmt.Errorf("open library search: %w", err))
+	}
+	return out, nil
+}
+
+func (r *Resolver) lookupOpenLibraryASIN(ctx context.Context, asin string) (*library.CandidateBook, error) {
+	docs, err := r.searchOpenLibrary(ctx, "id_amazon:"+asin, 1)
+	if err != nil || len(docs) == 0 {
+		return nil, err
+	}
+	return &docs[0], nil
+}
+
+func (r *Resolver) searchOpenLibrary(ctx context.Context, query string, limit int) ([]library.CandidateBook, error) {
+	target := strings.TrimRight(r.cfg.OpenLibraryBase, "/") + "/search.json?q=" + url.QueryEscape(strings.TrimSpace(query)) + "&limit=" + strconv.Itoa(limit)
 	var payload struct {
 		Docs []struct {
 			Key              string   `json:"key"`
@@ -59,7 +76,7 @@ func (r *Resolver) Search(ctx context.Context, query string) ([]library.Candidat
 		} `json:"docs"`
 	}
 	if err := r.fetchJSON(ctx, http.MethodGet, target, nil, nil, &payload); err != nil {
-		return nil, r.redact(fmt.Errorf("open library search: %w", err))
+		return nil, err
 	}
 	out := make([]library.CandidateBook, 0, len(payload.Docs))
 	for _, d := range payload.Docs {

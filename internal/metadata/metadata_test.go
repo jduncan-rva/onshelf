@@ -3,6 +3,7 @@ package metadata
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net"
@@ -387,5 +388,156 @@ func TestLookupISBNLogsOptionalOpenLibraryFailures(t *testing.T) {
 		if !strings.Contains(logs.String(), want) {
 			t.Fatalf("logs %q missing %q", logs.String(), want)
 		}
+	}
+}
+
+func TestLookupASINProvidersAndMerge(t *testing.T) {
+	t.Parallel()
+	const (
+		rawASIN = " b00b7npry8 "
+		asin    = "B00B7NPRY8"
+		hcToken = "hc-asin-secret"
+	)
+	olHit := `{"docs":[{"key":"/works/OL893415W","title":"Dune","author_name":["Frank Herbert"],"first_publish_year":1965,"isbn":["9780441172719"],"number_of_pages_median":658,"cover_i":12345}]}`
+	olSparse := `{"docs":[{"key":"/works/OL893415W","title":"Dune"}]}`
+	olEmpty := `{"docs":[]}`
+	hcHit := `{"data":{"editions":[{"isbn_10":"0441172717","isbn_13":"9780441172719","book":{"id":42,"title":"Dune HC","description":"Desert planet.","pages":658,"release_year":1965,"cached_tags":{"Genre":[{"tag":"Science Fiction"}]},"image":{"url":"https://hc.example/dune.jpg"},"book_series":[{"position":1,"series":{"name":"Dune"}}],"contributions":[{"author":{"name":" Frank Herbert "}},{"author":null},{"author":{"name":"   "}},{"author":{"name":"Frank Herbert"}},{"author":{"name":"Brian Herbert"}}]}}]}}`
+	hcEmpty := `{"data":{"editions":[]}}`
+
+	cases := []struct {
+		name        string
+		ol          http.HandlerFunc
+		hc          http.HandlerFunc
+		useHC       bool
+		wantNil     bool
+		wantSource  string
+		wantTitle   string
+		wantAuthors []string
+		wantISBN13  string
+		wantISBN10  string
+		wantSeries  string
+		wantDesc    string
+		wantWorkKey string
+		wantHCID    int
+		wantErr     string
+	}{
+		{name: "open library id_amazon hit", ol: body(200, olHit), wantSource: "openlibrary", wantTitle: "Dune", wantAuthors: []string{"Frank Herbert"}, wantISBN13: "9780441172719", wantISBN10: "0441172717", wantWorkKey: "/works/OL893415W"},
+		{name: "hardcover hit with authors and isbns", ol: body(200, olEmpty), hc: body(200, hcHit), useHC: true, wantSource: "hardcover", wantTitle: "Dune HC", wantAuthors: []string{"Frank Herbert", "Brian Herbert"}, wantISBN13: "9780441172719", wantISBN10: "0441172717", wantSeries: "Dune", wantDesc: "Desert planet.", wantHCID: 42},
+		{name: "merged open library and hardcover hit", ol: body(200, olSparse), hc: body(200, hcHit), useHC: true, wantSource: "openlibrary", wantTitle: "Dune", wantAuthors: []string{"Frank Herbert", "Brian Herbert"}, wantISBN13: "9780441172719", wantISBN10: "0441172717", wantSeries: "Dune", wantDesc: "Desert planet.", wantWorkKey: "/works/OL893415W", wantHCID: 42},
+		{name: "no match empty docs and editions", ol: body(200, olEmpty), hc: body(200, hcEmpty), useHC: true, wantNil: true},
+		{name: "no match ol 404 and empty editions", ol: body(404, ""), hc: body(200, hcEmpty), useHC: true, wantNil: true},
+		{name: "hardcover fallback after ol outage", ol: body(503, ""), hc: body(200, hcHit), useHC: true, wantSource: "hardcover", wantTitle: "Dune HC", wantAuthors: []string{"Frank Herbert", "Brian Herbert"}, wantISBN13: "9780441172719", wantISBN10: "0441172717", wantSeries: "Dune", wantDesc: "Desert planet.", wantHCID: 42},
+		{name: "hardcover outage with ol candidate", ol: body(200, olHit), hc: body(500, ""), useHC: true, wantSource: "openlibrary", wantTitle: "Dune", wantAuthors: []string{"Frank Herbert"}, wantISBN13: "9780441172719", wantISBN10: "0441172717", wantWorkKey: "/works/OL893415W"},
+		{name: "ol outage unresolved", ol: body(503, ""), wantErr: "open library: upstream 503"},
+		{name: "hardcover graphql error redacted", ol: body(200, olEmpty), hc: body(200, `{"errors":[{"message":"bad `+hcToken+`"}]}`), useHC: true, wantErr: "hardcover graphql errors: bad [REDACTED]"},
+		{name: "hardcover missing editions", ol: body(200, olEmpty), hc: body(200, `{"data":null}`), useHC: true, wantErr: "missing editions"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var googleHits, olHits, hcHits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/search.json":
+					olHits.Add(1)
+					if q, lim := r.URL.Query().Get("q"), r.URL.Query().Get("limit"); q != "id_amazon:"+asin || lim != "1" {
+						t.Errorf("search query = (%q, limit=%q), want (id_amazon:%s, limit=1)", q, lim, asin)
+					}
+					tc.ol(w, r)
+				case "/graphql":
+					hcHits.Add(1)
+					if got := r.Header.Get("Authorization"); got != "Bearer "+hcToken {
+						t.Errorf("Authorization = %q", got)
+					}
+					var req struct {
+						Query     string         `json:"query"`
+						Variables map[string]any `json:"variables"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						t.Errorf("decode graphql request: %v", err)
+					} else {
+						for _, part := range []string{"editions(where: {asin: {_eq: $asin}}, limit: 1)", "isbn_10", "isbn_13", "contributions { author { name } }"} {
+							if !strings.Contains(req.Query, part) {
+								t.Errorf("graphql query %q missing %q", req.Query, part)
+							}
+						}
+						if req.Variables["asin"] != asin {
+							t.Errorf("graphql asin = %v, want %q", req.Variables["asin"], asin)
+						}
+					}
+					tc.hc(w, r)
+				case "/books/v1/volumes":
+					googleHits.Add(1)
+					http.Error(w, "google must not be called", http.StatusInternalServerError)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			cfg := Config{OpenLibraryBase: srv.URL, GoogleBooksBase: srv.URL, GoogleBooksKey: "gb-never", HTTPClient: &http.Client{}}
+			if tc.useHC {
+				cfg.HardcoverURL, cfg.HardcoverToken = srv.URL+"/graphql", hcToken
+			}
+			cand, err := NewResolver(cfg).LookupASIN(context.Background(), rawASIN)
+			if hits := googleHits.Load(); hits != 0 {
+				t.Fatalf("Google Books called %d times", hits)
+			}
+			if olHits.Load() != 1 || (tc.useHC && hcHits.Load() != 1) || (!tc.useHC && hcHits.Load() != 0) {
+				t.Fatalf("unexpected hit counts: ol=%d hc=%d useHC=%v", olHits.Load(), hcHits.Load(), tc.useHC)
+			}
+			if tc.wantErr != "" {
+				if err == nil || cand != nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("cand=%+v err=%v, want error containing %q", cand, err, tc.wantErr)
+				}
+				assertNoSecrets(t, err.Error(), hcToken, "gb-never")
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tc.wantNil {
+				if cand != nil {
+					t.Fatalf("got cand=%+v, want nil", cand)
+				}
+				return
+			}
+			if cand == nil || cand.ASIN != asin || cand.Format != "ebook" || cand.Source != tc.wantSource || cand.Title != tc.wantTitle {
+				t.Fatalf("cand = %+v", cand)
+			}
+			if !slices.Equal(cand.Authors, tc.wantAuthors) || cand.ISBN13 != tc.wantISBN13 || cand.ISBN10 != tc.wantISBN10 {
+				t.Fatalf("authors/isbns mismatch: %+v", cand)
+			}
+			if cand.SeriesName != tc.wantSeries || cand.Description != tc.wantDesc || cand.OpenLibraryWorkKey != tc.wantWorkKey {
+				t.Fatalf("metadata mismatch: %+v", cand)
+			}
+			if tc.wantHCID > 0 && (cand.HardcoverBookID == nil || *cand.HardcoverBookID != tc.wantHCID) {
+				t.Fatalf("HardcoverBookID = %v, want %d", cand.HardcoverBookID, tc.wantHCID)
+			}
+		})
+	}
+}
+
+func TestLookupASINDisabledAndInvalid(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	base := providerServer(t, map[string]http.HandlerFunc{
+		"/search.json":      func(w http.ResponseWriter, _ *http.Request) { hits.Add(1) },
+		"/graphql":          func(w http.ResponseWriter, _ *http.Request) { hits.Add(1) },
+		"/books/v1/volumes": func(w http.ResponseWriter, _ *http.Request) { hits.Add(1) },
+	})
+	disabled := NewResolver(Config{OpenLibraryBase: base, GoogleBooksBase: base, HardcoverURL: base + "/graphql", HardcoverToken: "tok", Disabled: true, HTTPClient: &http.Client{}})
+	if cand, err := disabled.LookupASIN(context.Background(), "B00B7NPRY8"); cand != nil || err != nil {
+		t.Fatalf("disabled LookupASIN = (%+v, %v), want (nil, nil)", cand, err)
+	}
+	enabled := NewResolver(Config{OpenLibraryBase: base, GoogleBooksBase: base, HardcoverURL: base + "/graphql", HardcoverToken: "tok", HTTPClient: &http.Client{}})
+	for _, bad := range []string{"", "not-an-asin", "0441172717", "https://www.amazon.com/dp/B00B7NPRY8"} {
+		if cand, err := enabled.LookupASIN(context.Background(), bad); cand != nil || err == nil {
+			t.Fatalf("LookupASIN(%q) = (%+v, %v), want error", bad, cand, err)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("unexpected outbound hits: %d", hits.Load())
 	}
 }
