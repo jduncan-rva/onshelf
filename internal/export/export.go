@@ -127,7 +127,17 @@ func formatContentWarnings(warnings []library.ContentWarning) (labels, descripti
 			groups = append(groups, g.prefix+strings.Join(g.labels, ", "))
 		}
 	}
-	return strings.Join(groups, "; "), strings.Join(notes, " ")
+	return strings.Join(groups, "; "), capNote(strings.Join(notes, " "))
+}
+
+// capNote truncates a joined description to the work_content_warnings note
+// limit by runes, so the re-import of a multi-warning work never exceeds it.
+func capNote(s string) string {
+	runes := []rune(s)
+	if len(runes) <= library.MaxContentWarningNoteRunes {
+		return s
+	}
+	return strings.TrimSpace(string(runes[:library.MaxContentWarningNoteRunes]))
 }
 
 func splitAuthors(refs []library.AuthorRef) (authors, contributors []string) {
