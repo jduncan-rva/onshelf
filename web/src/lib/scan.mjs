@@ -3,8 +3,8 @@
  * formatting for the camera-first Scan & Check workflow.
  */
 import { buildCreateWorkPayload, computeWorkVerdict, isPhysicalFormat } from './book_workflows.mjs';
-import { formatISBN, formatOwnedFormats, formatRating, isDigitalOnlyOwned, ownedFormatsLabel, statusLabel } from './format.mjs';
-import { copyFormatLabel } from './kindle.mjs';
+import { classifyOwnedFormats, formatISBN, formatOwnedFormats, formatRating, isDigitalOnlyOwned, ownedFormatsLabel, statusLabel } from './format.mjs';
+import { SHORT_LINK_NOTICE, copyFormatLabel, isKindleCopy, isKindleProvider, isValidKindleASIN, kindleLinkUrl, normalizeKindleASIN, parseLookupInput } from './kindle.mjs';
 
 export const DEFAULT_LOCK_COOLDOWN_MS = 2000;
 
@@ -151,7 +151,105 @@ function physicalFormatOrNull(raw) {
 }
 
 export function normalizeCopyFormat(raw) {
-  return String(raw ?? '').trim().toLowerCase() === 'hardcover' ? 'hardcover' : 'paperback';
+  const f = String(raw ?? '').trim().toLowerCase();
+  if (f === 'hardcover') return 'hardcover';
+  if (f === 'kindle') return 'kindle';
+  return 'paperback';
+}
+
+export function hasKindleCopy(work) {
+  if (!work || typeof work !== 'object') return false;
+  if (Array.isArray(work.copies) && work.copies.some((c) => isKindleCopy(c))) return true;
+  return Boolean(kindleLinkUrl(work));
+}
+
+function ownedFormatList(work) {
+  if (Array.isArray(work?.owned_formats)) return work.owned_formats;
+  if (Array.isArray(work?.copies)) {
+    return work.copies.map((c) => c?.format).filter((f) => typeof f === 'string' && f !== '');
+  }
+  return [];
+}
+
+/**
+ * Copy formats offered by Scan & Check quick-add for a CheckResult.
+ * Prevents duplicate-copy traps:
+ * - Unowned / tracked / family-only / new -> paperback, hardcover, kindle
+ * - Print-owned without Kindle -> kindle only
+ * - Print + Kindle owned -> none
+ * - Digital-only with Kindle -> paperback, hardcover
+ * - Digital-only without Kindle (audio / non-Kindle ebook) -> paperback, hardcover, kindle
+ * - Owned with unknown formats and no Kindle copy -> none
+ */
+export function availableCopyFormats(result) {
+  if (!result) return [];
+  const w = result.work;
+  if (!w || !w.owned) return ['paperback', 'hardcover', 'kindle'];
+
+  const { physical, audio, ebook, other } = classifyOwnedFormats(ownedFormatList(w));
+  const kindle = hasKindleCopy(w);
+
+  if (physical) return kindle ? [] : ['kindle'];
+  if (other) return [];
+  if (!audio && !ebook && !kindle) return [];
+  return kindle ? ['paperback', 'hardcover'] : ['paperback', 'hardcover', 'kindle'];
+}
+
+export function isKindleLookup(result, pendingAsin = '') {
+  if (isValidKindleASIN(pendingAsin)) return true;
+  if (!result) return false;
+  if (result.input_kind === 'asin' || result.input_kind === 'kindle_link' || result.input_kind === 'kindle_share') {
+    return true;
+  }
+  if (isValidKindleASIN(result.asin)) return true;
+  const parsed = parseLookupInput(result.query);
+  return parsed.kind === 'asin' || parsed.kind === 'kindle_link' || parsed.kind === 'kindle_share';
+}
+
+/**
+ * Resolves the Kindle ASIN to attach when saving a Kindle copy (never print).
+ * Precedence: explicitly retained pendingAsin -> server-extracted result.asin
+ * -> selected candidate.asin -> ASIN parsed from result.query.
+ */
+export function resolveKindleAsin(result, pendingAsin = '') {
+  for (const raw of [pendingAsin, result?.asin, result?.candidate?.asin, parseLookupInput(result?.query).asin]) {
+    const clean = normalizeKindleASIN(raw);
+    if (isValidKindleASIN(clean)) return clean;
+  }
+  return '';
+}
+
+/**
+ * True when a CheckResult represents an unmatched bare ASIN or Kindle link
+ * lookup with no library or catalog candidates yet.
+ */
+export function isBareAsinMiss(result, pendingAsin = '') {
+  if (!result || result.work || result.candidate) return false;
+  if (Array.isArray(result.candidates) && result.candidates.length > 0) return false;
+  if (Array.isArray(result.matches) && result.matches.length > 0) return false;
+  const parsed = parseLookupInput(result.query);
+  const asin = normalizeKindleASIN(pendingAsin || result.asin || parsed.asin);
+  if (!isValidKindleASIN(asin)) return false;
+  const kind = result.input_kind || parsed.kind;
+  return kind === 'asin' || kind === 'kindle_link';
+}
+
+/**
+ * Local-only parsing and prefill instructions for AddBookModal's single lookup
+ * input (ISBN, ASIN, Amazon/Kindle link, share snippet, or bare short link).
+ */
+export function planAddBookLookup(raw) {
+  const parsed = parseLookupInput(raw);
+  if (parsed.kind === 'short_link') {
+    return { action: 'short_link', query: parsed.raw, isbn: '', asin: '', kindle: false, notice: parsed.notice || SHORT_LINK_NOTICE };
+  }
+  if (parsed.kind === 'asin' || parsed.kind === 'kindle_link' || parsed.kind === 'kindle_share') {
+    return { action: 'lookup', query: parsed.raw, isbn: '', asin: parsed.asin, kindle: true, notice: '' };
+  }
+  if (parsed.kind === 'isbn') {
+    return { action: 'lookup', query: parsed.isbn || parsed.raw, isbn: parsed.isbn, asin: '', kindle: false, notice: '' };
+  }
+  return { action: 'lookup', query: parsed.raw, isbn: '', asin: '', kindle: false, notice: '' };
 }
 
 export function matchingEdition(result) {
@@ -178,32 +276,37 @@ export function matchingEdition(result) {
 }
 
 /**
- * Defaults the copy format selector to the candidate or matching edition format
- * when it is paperback or hardcover; otherwise paperback.
+ * Defaults the copy format selector among allowed formats: Kindle for
+ * ASIN/Amazon/Kindle link/share lookups or retained pendingAsin; otherwise the
+ * candidate or matching edition paperback/hardcover format, else paperback.
  */
-export function defaultCopyFormat(result) {
+export function defaultCopyFormat(result, pendingAsin = '') {
+  const allowed = result ? availableCopyFormats(result) : ['paperback', 'hardcover', 'kindle'];
+  if (allowed.length === 1) return allowed[0];
+  if (allowed.includes('kindle') && isKindleLookup(result, pendingAsin)) return 'kindle';
+
   const fromCandidate = physicalFormatOrNull(result?.candidate?.format);
-  if (fromCandidate) return fromCandidate;
+  if (fromCandidate && allowed.includes(fromCandidate)) return fromCandidate;
   const fromEdition = physicalFormatOrNull(matchingEdition(result)?.format);
-  if (fromEdition) return fromEdition;
-  return 'paperback';
+  if (fromEdition && allowed.includes(fromEdition)) return fromEdition;
+  if (allowed.includes('paperback')) return 'paperback';
+  return allowed[0] ?? 'paperback';
 }
 
 function candidateOrQueryISBN(result) {
   const c = result?.candidate;
   if (c?.isbn13) return String(c.isbn13).trim();
   if (c?.isbn10) return String(c.isbn10).trim();
-  return isISBNLike(result?.query) ? normalizeISBN(result.query) : '';
+  if (isISBNLike(result?.query)) return normalizeISBN(result.query);
+  return parseLookupInput(result?.query).isbn;
 }
 
 /**
- * True when the sheet should offer adding a physical copy (unowned work,
- * new catalog candidate/miss, or a work owned exclusively in audio/ebook formats).
+ * True when the sheet offers at least one quick-add copy format.
  */
 export function canAddToLibraryForResult(result, { cachedOnly = false } = {}) {
   if (cachedOnly || !result) return false;
-  if (!result.work || !result.work.owned) return true;
-  return isDigitalOnlyOwned(result.work);
+  return availableCopyFormats(result).length > 0;
 }
 
 /**
@@ -282,7 +385,7 @@ export function selectCheckCandidate(result, index) {
   if (!Number.isInteger(idx) || idx < 0 || idx >= result.candidates.length) return result;
   const entry = result.candidates[idx];
   if (!entry || !entry.candidate) return result;
-  return {
+  const next = {
     query: result.query,
     matched_by: entry.matched_by,
     verdict: entry.verdict,
@@ -296,6 +399,10 @@ export function selectCheckCandidate(result, index) {
     candidates: result.candidates,
     lookup_error: result.lookup_error
   };
+  if (result.asin !== undefined) next.asin = result.asin;
+  if (result.input_kind !== undefined) next.input_kind = result.input_kind;
+  if (result.input_notice !== undefined) next.input_notice = result.input_notice;
+  return next;
 }
 
 /**
@@ -320,6 +427,7 @@ export function buildCandidateSummary(entry) {
     ? c.authors.map((a) => String(a ?? '').trim()).filter(Boolean)
     : [];
   const rawISBN = String(c.isbn13 || c.isbn10 || '').trim();
+  const rawASIN = normalizeKindleASIN(c.asin);
   const yearNum = Number(c.first_published_year);
   const year = Number.isFinite(yearNum) && yearNum > 0 ? Math.trunc(yearNum) : null;
   let ownershipLabel = 'Not in library';
@@ -343,6 +451,7 @@ export function buildCandidateSummary(entry) {
     coverUrl: String(c.cover_url ?? '').trim(),
     year,
     isbn: rawISBN ? formatISBN(rawISBN) : '',
+    asin: isValidKindleASIN(rawASIN) ? rawASIN : '',
     ownershipLabel,
     familyLabel
   };
@@ -391,23 +500,32 @@ function resolveCandidateIndex(result, candidateIndex) {
 }
 
 /**
- * Plans the REST writes for "Add to library" / "Add physical copy" given a
- * CheckResult, chosen format, and optional Read checkbox state. Returns null
- * when the work is already owned in a physical or non-digital-only format.
+ * Plans the REST writes for "Add to library" / "Add physical copy" /
+ * "Add Kindle copy" given a CheckResult, chosen format, optional Read checkbox,
+ * and optional retained pendingAsin. Returns null when the chosen format is
+ * disallowed by duplicate-copy rules.
  */
-export function planAddToLibrary(result, { format, markRead = false } = {}) {
-  if (!canAddToLibraryForResult(result)) return null;
+export function planAddToLibrary(result, { format, markRead = false, pendingAsin = '' } = {}) {
+  const allowed = availableCopyFormats(result);
+  if (allowed.length === 0) return null;
 
-  const copyFormat = normalizeCopyFormat(format ?? defaultCopyFormat(result));
+  const copyFormat = normalizeCopyFormat(format ?? defaultCopyFormat(result, pendingAsin));
+  if (!allowed.includes(copyFormat)) return null;
+
+  const isKindle = copyFormat === 'kindle';
+  const kindleAsin = isKindle ? resolveKindleAsin(result, pendingAsin) : '';
   const read = Boolean(markRead);
-  const addingPhysicalToDigital = Boolean(result.work && isDigitalOnlyOwned(result.work));
+  const addingPhysicalToDigital = Boolean(!isKindle && result.work && isDigitalOnlyOwned(result.work));
 
   if (result.work) {
+    const copyBody = isKindle
+      ? { format: 'ebook', quantity: 1, provider: 'kindle', ...(kindleAsin ? { kindle_asin: kindleAsin } : {}) }
+      : { format: copyFormat, quantity: 1 };
     const requests = [
       {
         method: 'POST',
         path: `/api/v1/works/${encodeURIComponent(result.work.id)}/copies`,
-        body: { format: copyFormat, quantity: 1 }
+        body: copyBody
       }
     ];
     if (read && result.work.user_status !== 'read') {
@@ -417,9 +535,11 @@ export function planAddToLibrary(result, { format, markRead = false } = {}) {
         body: { status: 'read' }
       });
     }
-    const toast = addingPhysicalToDigital
-      ? (read ? 'Physical copy added and marked read' : 'Physical copy added')
-      : (read ? 'Added to library and marked read' : 'Added to library');
+    const toast = isKindle
+      ? (read ? 'Kindle copy added and marked read' : 'Kindle copy added')
+      : addingPhysicalToDigital
+        ? (read ? 'Physical copy added and marked read' : 'Physical copy added')
+        : (read ? 'Added to library and marked read' : 'Added to library');
     return {
       kind: 'add_copy',
       requests,
@@ -433,7 +553,9 @@ export function planAddToLibrary(result, { format, markRead = false } = {}) {
       title: c?.title || result.query,
       authors: c?.authors || [],
       isbn: candidateOrQueryISBN(result),
-      format: copyFormat,
+      format: isKindle ? 'ebook' : copyFormat,
+      provider: isKindle ? 'kindle' : '',
+      asin: kindleAsin,
       owned: true,
       status: read ? 'read' : 'none'
     },
@@ -442,14 +564,16 @@ export function planAddToLibrary(result, { format, markRead = false } = {}) {
   return {
     kind: 'create_work',
     requests: [{ method: 'POST', path: '/api/v1/works', body: payload }],
-    toast: read ? 'Added to library and marked read' : 'Added to library'
+    toast: isKindle
+      ? (read ? 'Kindle copy added and marked read' : 'Kindle copy added')
+      : (read ? 'Added to library and marked read' : 'Added to library')
   };
 }
 
 /**
  * Plans the REST write for the secondary "Add to TBR" action. Only the caller's
- * user-state changes; copies are never touched. Returns null when the caller
- * is already on TBR.
+ * user-state changes; copies are never touched and ASINs are never attached.
+ * Returns null when the caller is already on TBR.
  */
 export function planAddToTBR(result, { format } = {}) {
   if (!result || result.work?.user_status === 'tbr') return null;
@@ -469,13 +593,14 @@ export function planAddToTBR(result, { format } = {}) {
   }
 
   const copyFormat = normalizeCopyFormat(format ?? defaultCopyFormat(result));
+  const apiFormat = copyFormat === 'kindle' ? 'ebook' : copyFormat;
   const c = result.candidate ?? null;
   const payload = buildCreateWorkPayload(
     {
       title: c?.title || result.query,
       authors: c?.authors || [],
       isbn: candidateOrQueryISBN(result),
-      format: copyFormat,
+      format: apiFormat,
       owned: false,
       status: 'tbr'
     },
@@ -505,13 +630,14 @@ function formatLabel(raw) {
  * Builds structured metadata for the verdict sheet strictly from returned fields.
  * Never fabricates default values.
  */
-export function buildResultMetadata(result) {
+export function buildResultMetadata(result, pendingAsin = '') {
   if (!result) {
     return {
       title: '',
       authors: [],
       coverUrl: '',
       isbn: '',
+      asin: '',
       year: null,
       pageCount: null,
       publisher: '',
@@ -524,6 +650,7 @@ export function buildResultMetadata(result) {
   const w = result.work ?? null;
   const c = result.candidate ?? null;
   const ed = matchingEdition(result);
+  const parsed = parseLookupInput(result.query);
 
   const title = String(w?.title || c?.title || result.query || '').trim();
   const authors = w?.authors?.length
@@ -533,8 +660,9 @@ export function buildResultMetadata(result) {
       : [];
   const coverUrl = String(w?.cover_url || c?.cover_url || '').trim();
 
-  const rawISBN = w?.primary_isbn || ed?.isbn13 || ed?.isbn10 || c?.isbn13 || c?.isbn10 || (isISBNLike(result.query) ? result.query : '');
+  const rawISBN = w?.primary_isbn || ed?.isbn13 || ed?.isbn10 || c?.isbn13 || c?.isbn10 || (isISBNLike(result.query) ? result.query : '') || parsed.isbn;
   const isbn = rawISBN ? formatISBN(rawISBN) : '';
+  const asin = resolveKindleAsin(result, pendingAsin) || (isValidKindleASIN(ed?.asin) ? normalizeKindleASIN(ed.asin) : '');
 
   const yearRaw = w?.first_published_year || ed?.published_year || c?.first_published_year;
   const year = Number.isFinite(Number(yearRaw)) && Number(yearRaw) > 0 ? Math.trunc(Number(yearRaw)) : null;
@@ -558,8 +686,9 @@ export function buildResultMetadata(result) {
   if (publisher) details.push({ label: 'Publisher', value: publisher, mono: false });
   if (editionFormat) details.push({ label: 'Format', value: editionFormat, mono: false });
   if (isbn) details.push({ label: 'ISBN', value: isbn, mono: true });
+  if (asin) details.push({ label: 'ASIN', value: asin, mono: true });
 
-  return { title, authors, coverUrl, isbn, year, pageCount, publisher, editionFormat, series, details };
+  return { title, authors, coverUrl, isbn, asin, year, pageCount, publisher, editionFormat, series, details };
 }
 
 export function formatCopySummary(copy) {
@@ -740,16 +869,16 @@ export async function executeWriteRequests(plan, { result, candidateIndex, callA
 
 function resolveOutcomeToast(plan, latestResult) {
   const base = plan?.toast ?? '';
-  const createdPrint = plan?.requests?.some(
+  const createdTbrEligible = plan?.requests?.some(
     (req) =>
       req.method === 'POST' &&
       req.path === '/api/v1/works' &&
       req.body?.owned &&
-      isPhysicalFormat(req.body?.format) &&
+      (isPhysicalFormat(req.body?.format) || (req.body?.format === 'ebook' && isKindleProvider(req.body?.provider))) &&
       req.body?.status === 'none'
   );
   const committedStatus = latestResult?.work?.user_book?.status ?? latestResult?.work?.user_status;
-  return createdPrint && committedStatus === 'tbr' ? `${base} and added to TBR` : base;
+  return createdTbrEligible && committedStatus === 'tbr' ? `${base} and added to TBR` : base;
 }
 
 function mergeRefreshedResult(refreshed, { matches, candidates, candidateIndex, selectedCandidate }) {
@@ -814,6 +943,9 @@ export async function refreshAfterWrite(
       lookup_error: outcome.result.lookup_error,
       ...computeWorkVerdict(work)
     };
+    if (outcome.result.asin !== undefined) fallbackResult.asin = outcome.result.asin;
+    if (outcome.result.input_kind !== undefined) fallbackResult.input_kind = outcome.result.input_kind;
+    if (outcome.result.input_notice !== undefined) fallbackResult.input_notice = outcome.result.input_notice;
     return { ok: true, result: mergeRefreshedResult(fallbackResult, mergeOpts), error: '' };
   } catch (err) {
     return { ok: false, result: outcome.result, error: refreshFailureMessage(outcome, err ?? refreshErr) };

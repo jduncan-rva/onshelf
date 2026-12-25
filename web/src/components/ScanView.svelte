@@ -4,6 +4,7 @@
   import { api } from '../lib/api';
   import { computeWorkVerdict } from '../lib/book_workflows.mjs';
   import { feedback } from '../lib/feedback.mjs';
+  import { SHORT_LINK_NOTICE, isKindleProvider, isValidKindleASIN, normalizeKindleASIN, parseLookupInput } from '../lib/kindle.mjs';
   import { CHECK_TIMEOUT_MS, isConnectivityFailure, searchSnapshot } from '../lib/offline.mjs';
   import {
     canDetect,
@@ -56,6 +57,8 @@
   let checking = $state(false);
   let busy = $state(false);
   let sheetError = $state('');
+  let shortLinkNotice = $state('');
+  let pendingAsin = $state('');
   let result = $state<CheckResult | null>(null);
   let selectedCandidateIdx = $state(0);
   let local = $state.raw<{ match: OfflineMatch; syncedAt: number; reason: string } | null>(null);
@@ -376,9 +379,33 @@
     stopCamera();
   });
 
-  async function runCheck(qOverride?: string) {
+  async function runCheck(qOverride?: string, opts?: { pendingAsin?: string }) {
     const q = (qOverride ?? query).trim();
     if (!q) return;
+
+    const parsed = parseLookupInput(q);
+    if (parsed.kind === 'short_link') {
+      requestSeq++;
+      checking = false;
+      busy = false;
+      sheetOpen = false;
+      result = null;
+      local = null;
+      sheetError = '';
+      pendingAsin = '';
+      shortLinkNotice = parsed.notice || SHORT_LINK_NOTICE;
+      return;
+    }
+    shortLinkNotice = '';
+
+    const requestedPending = opts?.pendingAsin ? normalizeKindleASIN(opts.pendingAsin) : '';
+    if (parsed.asin) {
+      pendingAsin = '';
+    } else if (requestedPending && isValidKindleASIN(requestedPending) && (parsed.kind === 'text' || parsed.kind === 'kindle_share')) {
+      pendingAsin = requestedPending;
+    } else {
+      pendingAsin = '';
+    }
 
     const seq = ++requestSeq;
     query = q;
@@ -494,6 +521,8 @@
 
       if (outcome.committedCount > 0) {
         onLibraryChanged();
+        const savedKindle = plan.requests.some((req) => isKindleProvider((req.body as { provider?: string })?.provider));
+        if (savedKindle) pendingAsin = '';
       }
 
       if (seq !== requestSeq) return;
@@ -531,12 +560,16 @@
     }
   }
 
-  function handleAddToLibrary(opts: { format: 'paperback' | 'hardcover'; markRead: boolean }) {
-    void executeWritePlan(planAddToLibrary(result, opts));
+  function handleAddToLibrary(opts: { format: 'paperback' | 'hardcover' | 'kindle'; markRead: boolean }) {
+    void executeWritePlan(planAddToLibrary(result, { ...opts, pendingAsin }));
   }
 
-  function handleAddToTBR(opts: { format: 'paperback' | 'hardcover' }) {
+  function handleAddToTBR(opts: { format: 'paperback' | 'hardcover' | 'kindle' }) {
     void executeWritePlan(planAddToTBR(result, opts));
+  }
+
+  function handleSearchTitleWithAsin(titleQuery: string, asin: string) {
+    void runCheck(titleQuery, { pendingAsin: asin });
   }
 
   function dismissSheet(allowResume = true) {
@@ -545,6 +578,7 @@
     checking = false;
     busy = false;
     sheetError = '';
+    pendingAsin = '';
     if (allowResume && !paused && scanState.streamActive) {
       resumeStreamDetection();
     } else if (scanState.streamActive) {
@@ -569,12 +603,12 @@
       <p class="page-subtitle md:mt-1">
         {cachedOnly
           ? 'Offline — checks the library saved on this device. Read-only.'
-          : 'Look up an ISBN or title, or scan a barcode below.'}
+          : 'Look up an ISBN, ASIN, link, or title, or scan a barcode below.'}
       </p>
     </div>
   </header>
 
-  <!-- Manual ISBN / title entry bar (always above the fold) -->
+  <!-- Manual ISBN / ASIN / link / title entry bar (always above the fold; textarea preserves pasted newlines) -->
   <form
     onsubmit={(e) => {
       e.preventDefault();
@@ -584,16 +618,24 @@
   >
     <div class="min-w-[200px] flex-1">
       <label for="scan-manual-input" class="field-label mb-1">
-        ISBN or title
+        ISBN, ASIN, link, or title
       </label>
-      <input
+      <textarea
         id="scan-manual-input"
         name="q"
-        type="text"
+        rows="1"
         bind:value={query}
-        placeholder="e.g. 9780441172719 or Dune"
-        class="input-field font-mono-meta mt-1 w-full"
-      />
+        enterkeyhint="search"
+        oninput={() => { if (shortLinkNotice) shortLinkNotice = ''; }}
+        onkeydown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            void runCheck();
+          }
+        }}
+        placeholder="e.g. 9780441172719, B08N5WRWNW, link, or Dune"
+        class="input-field font-mono-meta mt-1 max-h-36 min-h-11 w-full resize-none leading-snug md:min-h-9"
+      ></textarea>
     </div>
     <button
       type="submit"
@@ -603,6 +645,12 @@
       Check
     </button>
   </form>
+
+  {#if shortLinkNotice}
+    <p role="status" class="alert alert-info">
+      {shortLinkNotice}
+    </p>
+  {/if}
 
   <!-- Camera viewfinder (compact inline notice when no camera exists on device) -->
   {#if !scanState.streamActive && scanState.camera === 'no-camera'}
@@ -766,6 +814,7 @@
   error={sheetError}
   {result}
   selectedCandidateIndex={selectedCandidateIdx}
+  {pendingAsin}
   {local}
   {cachedOnly}
   cameraActive={scanState.streamActive}
@@ -773,6 +822,8 @@
   onSelectWork={handleOpenRecord}
   onSelectMatch={(m) => void selectMatch(m)}
   onSelectCandidate={selectCandidate}
+  onSearchTitleWithAsin={handleSearchTitleWithAsin}
+  onClearPendingAsin={() => { pendingAsin = ''; }}
   onAddToLibrary={handleAddToLibrary}
   onAddToTBR={handleAddToTBR}
 />

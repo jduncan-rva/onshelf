@@ -8,7 +8,7 @@
   import { restoreFocus, trapTabKey } from '../lib/dialog.mjs';
   import { confirmer } from '../lib/feedback.mjs';
   import { formatSeriesContext, isDigitalOnlyOwned, ownedFormatsLabel, safeExternalUrl, verdictActionHint, verdictTone } from '../lib/format.mjs';
-  import { kindleLinkUrl } from '../lib/kindle.mjs';
+  import { isValidKindleASIN, kindleLinkUrl, normalizeKindleASIN } from '../lib/kindle.mjs';
   import {
     VERIFIED_NONE_COPY,
     formatWarningSummary,
@@ -18,6 +18,7 @@
     warningToneStyle
   } from '../lib/content_warnings.mjs';
   import {
+    availableCopyFormats,
     buildCallerReadSummary,
     buildCandidateSummary,
     buildFamilyOwnershipItems,
@@ -27,71 +28,67 @@
     canOpenRecordForResult,
     defaultCopyFormat,
     formatCopySummary,
+    isBareAsinMiss,
+    resolveKindleAsin,
     resolveSheetView,
     resultSelectionKey
   } from '../lib/scan.mjs';
   import type { CheckResult, OfflineMatch, WorkSummary } from '../lib/types';
 
+  type CopyFormatOption = 'paperback' | 'hardcover' | 'kindle';
+  const FORMAT_LABELS: Record<CopyFormatOption, string> = { paperback: 'Paperback', hardcover: 'Hardcover', kindle: 'Kindle' };
+
   interface Props {
-    open: boolean;
-    query: string;
-    loading: boolean;
-    busy: boolean;
-    error: string;
-    result: CheckResult | null;
-    selectedCandidateIndex?: number;
+    open: boolean; query: string; loading: boolean; busy: boolean; error: string;
+    result: CheckResult | null; selectedCandidateIndex?: number; pendingAsin?: string;
     local: { match: OfflineMatch; syncedAt: number; reason: string } | null;
-    cachedOnly: boolean;
-    cameraActive: boolean;
+    cachedOnly: boolean; cameraActive: boolean;
     onClose: () => void;
     onSelectWork: (id: string) => void;
     onSelectMatch: (match: WorkSummary) => void;
     onSelectCandidate: (index: number) => void;
-    onAddToLibrary: (opts: { format: 'paperback' | 'hardcover'; markRead: boolean }) => void;
-    onAddToTBR: (opts: { format: 'paperback' | 'hardcover' }) => void;
+    onSearchTitleWithAsin?: (titleQuery: string, asin: string) => void;
+    onClearPendingAsin?: () => void;
+    onAddToLibrary: (opts: { format: CopyFormatOption; markRead: boolean }) => void;
+    onAddToTBR: (opts: { format: CopyFormatOption }) => void;
   }
 
   let {
-    open,
-    query,
-    loading,
-    busy,
-    error,
-    result,
-    selectedCandidateIndex = 0,
-    local,
-    cachedOnly,
-    cameraActive,
-    onClose,
-    onSelectWork,
-    onSelectMatch,
-    onSelectCandidate,
-    onAddToLibrary,
-    onAddToTBR
+    open, query, loading, busy, error, result, selectedCandidateIndex = 0, pendingAsin = '',
+    local, cachedOnly, cameraActive, onClose, onSelectWork, onSelectMatch, onSelectCandidate,
+    onSearchTitleWithAsin, onClearPendingAsin, onAddToLibrary, onAddToTBR
   }: Props = $props();
 
   let dialog = $state<HTMLElement | null>(null);
-  let selectedFormat = $state<'paperback' | 'hardcover'>('paperback');
+  let selectedFormat = $state<CopyFormatOption>('paperback');
   let markRead = $state(false);
+  let asinTitleQuery = $state('');
   let trigger: Element | null = null;
   let lastResultKey = '';
 
   let view = $derived(resolveSheetView({ cachedOnly, loading, result, local }));
-  let meta = $derived(buildResultMetadata(result));
+  let meta = $derived(buildResultMetadata(result, pendingAsin));
   let callerSummary = $derived(result?.work ? buildCallerReadSummary(result.work) : []);
   let familyOwners = $derived(buildFamilyOwnershipItems(result?.household_activity));
   let seriesCue = $derived(formatSeriesContext(result?.series_context));
   let linkInput = $derived(scanSearchLinkInput(result));
   let topKindleUrl = $derived(kindleLinkUrl(result?.work));
   let actionsDisabled = $derived(busy || loading);
-  let canAddToLibrary = $derived(canAddToLibraryForResult(result, { cachedOnly }));
-  let canAddToTBR = $derived(canAddToTBRForResult(result, { cachedOnly }));
+  let availableFormats = $derived(availableCopyFormats(result) as CopyFormatOption[]);
+  let bareAsinMiss = $derived(!cachedOnly && isBareAsinMiss(result, pendingAsin));
+  let retainedAsin = $derived(isValidKindleASIN(pendingAsin) ? normalizeKindleASIN(pendingAsin) : '');
+  let missAsin = $derived(resolveKindleAsin(result, pendingAsin));
+  let canAddToLibrary = $derived(canAddToLibraryForResult(result, { cachedOnly }) && !bareAsinMiss);
+  let canAddToTBR = $derived(canAddToTBRForResult(result, { cachedOnly }) && !bareAsinMiss);
   let canOpenRecord = $derived(canOpenRecordForResult(result, { cachedOnly }));
   let warningInfo = $derived(resolveCheckContentWarnings(result));
   let warningSummary = $derived(formatWarningSummary(warningInfo.warnings));
   let warningBannerStyle = $derived(warningSummary ? warningToneStyle(highestSeverity(warningInfo.warnings)) : '');
   let verifiedNone = $derived(shouldShowVerifiedNone(warningInfo.status, warningInfo.warnings));
   let addingPhysicalCopy = $derived(Boolean(result?.work && isDigitalOnlyOwned(result.work)));
+  let addButtonLabel = $derived(
+    busy ? 'Saving…' : selectedFormat === 'kindle' && result?.work?.owned ? 'Add Kindle copy' : addingPhysicalCopy ? 'Add physical copy' : 'Add to library'
+  );
 
   $effect(() => {
     if (!open) {
@@ -119,11 +116,19 @@
     if (key && key !== lastResultKey) {
       lastResultKey = key;
       untrack(() => {
-        selectedFormat = defaultCopyFormat(result) as 'paperback' | 'hardcover';
+        selectedFormat = defaultCopyFormat(result, pendingAsin) as CopyFormatOption;
         markRead = false;
+        asinTitleQuery = '';
       });
     } else if (!key) {
       lastResultKey = '';
+      asinTitleQuery = '';
+    }
+  });
+
+  $effect(() => {
+    if (availableFormats.length > 0 && !availableFormats.includes(selectedFormat)) {
+      selectedFormat = defaultCopyFormat(result, pendingAsin) as CopyFormatOption;
     }
   });
 
@@ -288,12 +293,30 @@
               </p>
             {/if}
 
+            {#if result.input_notice}
+              <p role="status" class="alert alert-info">{result.input_notice}</p>
+            {/if}
+
             {#if result.lookup_error}
               <p role="alert" class="alert alert-error">
                 Catalog lookup warning: {result.lookup_error}
               </p>
             {/if}
 
+            {#if bareAsinMiss}
+              <div class="space-y-3">
+                <p class="text-sm" style="color: var(--ink-body);">
+                  No library or catalog match was found for Kindle ASIN <span class="font-mono-meta tabular-nums">{missAsin}</span>. Search by title below to attach this ASIN when saving a Kindle copy.
+                </p>
+                <form onsubmit={(e) => { e.preventDefault(); const q = asinTitleQuery.trim(); if (q && !actionsDisabled) onSearchTitleWithAsin?.(q, missAsin); }} class="flex flex-wrap items-end gap-2">
+                  <div class="min-w-[180px] flex-1">
+                    <label for="scan-asin-title-search" class="field-label">Search by title</label>
+                    <input id="scan-asin-title-search" type="text" bind:value={asinTitleQuery} disabled={actionsDisabled} placeholder="Book title or author" class="input-field mt-1 w-full" />
+                  </div>
+                  <button type="submit" disabled={actionsDisabled || !asinTitleQuery.trim()} class="btn-primary min-h-11 shrink-0">Search title</button>
+                </form>
+              </div>
+            {:else}
             <!-- Cover + Title / Authors / Caller reading state (horizontal on mobile so primary CTA stays reachable) -->
             <div class="flex flex-row items-start gap-4 sm:gap-5">
               <div class="w-20 shrink-0 sm:w-28">
@@ -365,6 +388,7 @@
                 {/if}
               </div>
             </div>
+            {/if}
 
             {#if showScanSearchLinks({ cachedOnly, view, result }) || topKindleUrl}
               <div class="flex flex-wrap items-center gap-2">
@@ -465,9 +489,9 @@
                               {row.authorText}
                             </span>
                           {/if}
-                          {#if row.year || row.isbn}
+                          {#if row.year || row.isbn || row.asin}
                             <span class="font-mono-meta block truncate text-xs tabular-nums" style="color: {active ? 'var(--pine-ink)' : 'var(--ink-faint)'};">
-                              {#if row.year}{row.year}{/if}{#if row.year && row.isbn} · {/if}{#if row.isbn}{row.isbn}{/if}
+                              {[row.year, row.isbn || row.asin].filter(Boolean).join(' · ')}
                             </span>
                           {/if}
                         </span>
@@ -497,45 +521,30 @@
             <!-- Add to library + format + optional Read checkbox -->
             {#if canAddToLibrary}
               <div class="space-y-3 border-t pt-4" style="border-color: var(--border);">
+                {#if retainedAsin && availableFormats.includes('kindle')}
+                  <div class="alert alert-info py-2 text-xs">
+                    <span>Kindle ASIN <span class="font-mono-meta tabular-nums">{retainedAsin}</span> will attach only when saving a Kindle copy.</span>
+                    {#if onClearPendingAsin}
+                      <button type="button" onclick={onClearPendingAsin} class="btn-quiet text-xs underline" style="color: var(--pine-ink);">Clear</button>
+                    {/if}
+                  </div>
+                {/if}
                 <div class="flex flex-wrap items-end gap-3">
                   <div class="min-w-[140px] flex-1 sm:flex-none">
                     <label for="scan-copy-format" class="field-label mb-1">Copy format</label>
-                    <select
-                      id="scan-copy-format"
-                      bind:value={selectedFormat}
-                      disabled={actionsDisabled}
-                      class="input-field mt-1 min-h-11 w-full disabled:opacity-55"
-                    >
-                      <option value="paperback">Paperback</option>
-                      <option value="hardcover">Hardcover</option>
+                    <select id="scan-copy-format" bind:value={selectedFormat} disabled={actionsDisabled} class="input-field mt-1 min-h-11 w-full disabled:opacity-55">
+                      {#each availableFormats as fmt (fmt)}
+                        <option value={fmt}>{FORMAT_LABELS[fmt]}</option>
+                      {/each}
                     </select>
                   </div>
-
-                  <label
-                    for="scan-mark-read"
-                    class="flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors {actionsDisabled ? 'cursor-not-allowed opacity-55' : 'cursor-pointer hover:bg-[var(--panel-hover)]'}"
-                    style="color: var(--ink);"
-                  >
-                    <input
-                      id="scan-mark-read"
-                      type="checkbox"
-                      bind:checked={markRead}
-                      disabled={actionsDisabled}
-                      class="h-4 w-4 accent-[var(--pine)]"
-                    />
+                  <label for="scan-mark-read" class="flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors {actionsDisabled ? 'cursor-not-allowed opacity-55' : 'cursor-pointer hover:bg-[var(--panel-hover)]'}" style="color: var(--ink);">
+                    <input id="scan-mark-read" type="checkbox" bind:checked={markRead} disabled={actionsDisabled} class="h-4 w-4 accent-[var(--pine)]" />
                     <span>Read</span>
                   </label>
                 </div>
-
-                <button
-                  type="button"
-                  disabled={actionsDisabled}
-                  onclick={() => {
-                    if (!actionsDisabled) onAddToLibrary({ format: selectedFormat, markRead });
-                  }}
-                  class="btn-primary min-h-11 w-full sm:w-auto"
-                >
-                  {busy ? 'Saving…' : addingPhysicalCopy ? 'Add physical copy' : 'Add to library'}
+                <button type="button" disabled={actionsDisabled} onclick={() => { if (!actionsDisabled) onAddToLibrary({ format: selectedFormat, markRead }); }} class="btn-primary min-h-11 w-full sm:w-auto">
+                  {addButtonLabel}
                 </button>
               </div>
             {/if}
