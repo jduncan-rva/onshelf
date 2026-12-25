@@ -28,9 +28,23 @@ func (s *Store) loadEditions(ctx context.Context, workID string) ([]Edition, err
 	return out, rows.Err()
 }
 
+// copyKindleASINColumn is a Kindle copy's linked ebook edition ASIN (alias c), or ”.
+const copyKindleASINColumn = `COALESCE(CASE WHEN c.provider = 'kindle' THEN
+		(SELECT e.asin FROM editions e WHERE e.id = c.edition_id AND e.format = 'ebook') END, '')`
+
+// copyColumns selects the columns read by scanCopy (alias c); keep them in sync.
+const copyColumns = `c.id, c.work_id, COALESCE(c.edition_id, ''), c.format, c.quantity, COALESCE(c.owner_user_id, ''),
+		c.lent_to, c.notes, c.acquired_at, c.source, c.audiobookshelf_url, c.provider, ` + copyKindleASINColumn + `,
+		c.created_at, c.updated_at`
+
+func scanCopy(row rowScanner, c *Copy) error {
+	return row.Scan(&c.ID, &c.WorkID, &c.EditionID, &c.Format, &c.Quantity, &c.OwnerUserID, &c.LentTo, &c.Notes,
+		&c.AcquiredAt, &c.Source, &c.AudiobookshelfURL, &c.Provider, &c.KindleASIN, &c.CreatedAt, &c.UpdatedAt)
+}
+
 func (s *Store) loadCopies(ctx context.Context, userID, workID string) ([]Copy, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, work_id, COALESCE(edition_id, ''), format, quantity, COALESCE(owner_user_id, ''), lent_to, notes, acquired_at, source, audiobookshelf_url, created_at, updated_at
+		SELECT `+copyColumns+`
 		FROM copies c WHERE work_id = ? AND `+ownedCopy+` ORDER BY created_at ASC
 	`, workID, userID)
 	if err != nil {
@@ -40,7 +54,7 @@ func (s *Store) loadCopies(ctx context.Context, userID, workID string) ([]Copy, 
 	out := make([]Copy, 0)
 	for rows.Next() {
 		var c Copy
-		if err := rows.Scan(&c.ID, &c.WorkID, &c.EditionID, &c.Format, &c.Quantity, &c.OwnerUserID, &c.LentTo, &c.Notes, &c.AcquiredAt, &c.Source, &c.AudiobookshelfURL, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		if err := scanCopy(rows, &c); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -98,6 +112,7 @@ func (s *Store) loadReadRuns(ctx context.Context, userID, workID string) ([]Read
 
 func applySummaryState(ws *WorkSummary, copies []Copy, book UserBook) {
 	ws.OwnedCopies, ws.OwnedFormats, ws.AudiobookshelfURL = deriveOwnership(copies)
+	ws.KindleURL = kindleURLFor(copies)
 	ws.Owned = ws.OwnedCopies > 0
 	ws.UserStatus, ws.UserRating, ws.Tags = book.Status, book.Rating, book.Tags
 }
@@ -465,9 +480,7 @@ func (s *Store) CheckBook(ctx context.Context, userID, query string, resolver Re
 	}
 	if len(res.Candidates) > 0 {
 		res.CheckVerdict = res.Candidates[0].CheckVerdict
-		return res, nil
-	}
-	if err := s.fillVerdict(ctx, userID, detail, by, res.Candidate, fallback, &res.CheckVerdict); err != nil {
+	} else if err := s.fillVerdict(ctx, userID, detail, by, res.Candidate, fallback, &res.CheckVerdict); err != nil {
 		return nil, err
 	}
 	return res, nil
