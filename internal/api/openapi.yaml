@@ -351,6 +351,7 @@ components:
         - taxonomy_version
         - taxonomy_source
         - generated_at
+        - custom_contribute_url
         - counts
         - last_checked_at
         - last_synced_at
@@ -368,6 +369,7 @@ components:
         taxonomy_source: { type: string, enum: [embedded, dataset] }
         generated_at: { type: string }
         contribute_url: { type: string, format: uri }
+        custom_contribute_url: { type: boolean }
         counts: { $ref: "#/components/schemas/OpenWarningsCounts" }
         last_checked_at: { type: string }
         last_synced_at: { type: string }
@@ -926,6 +928,111 @@ components:
             properties:
               label: { type: string }
               count: { type: integer }
+    OpenWarningsCreator:
+      type: object
+      additionalProperties: false
+      required: [name, role]
+      properties:
+        name: { type: string }
+        role: { type: string }
+    OpenWarningsIdentifiers:
+      type: object
+      additionalProperties: false
+      properties:
+        isbn13: { type: string }
+        isbn10: { type: string }
+        openlibrary_work: { type: string }
+    OpenWarningsContributionWork:
+      type: object
+      additionalProperties: false
+      required: [media_type, title, creators, identifiers]
+      description: Public-metadata-only work fields prepared for an explicit CC0 OpenWarnings contribution.
+      properties:
+        media_type: { type: string, enum: [book] }
+        title: { type: string }
+        creators:
+          type: array
+          items: { $ref: "#/components/schemas/OpenWarningsCreator" }
+        release_year: { type: integer }
+        identifiers: { $ref: "#/components/schemas/OpenWarningsIdentifiers" }
+    OpenWarningsContributionWarning:
+      type: object
+      additionalProperties: false
+      required: [local_id, label, canonical_id, canonical_label, domain, severity, spoiler, scope, note, unmapped]
+      properties:
+        local_id: { type: string }
+        label: { type: string }
+        canonical_id: { type: string, description: Canonical OpenWarnings warning ID, or empty string when unmapped is true. }
+        canonical_label: { type: string, description: Canonical OpenWarnings label, or empty string when unmapped is true. }
+        domain: { type: string, description: Canonical OpenWarnings domain label, or empty string when unmapped is true. }
+        severity: { type: string, enum: ["", minor, moderate, graphic] }
+        spoiler: { type: boolean }
+        scope: { type: string }
+        note: { type: string, maxLength: 240 }
+        unmapped: { type: boolean }
+    OpenWarningsContributionDraft:
+      type: object
+      additionalProperties: false
+      required:
+        - work
+        - eligible_warnings
+        - excluded_closed_source_count
+        - excluded_dataset_count
+        - excluded_identical_count
+        - intake_available
+        - enrichment_disabled
+      properties:
+        work: { $ref: "#/components/schemas/OpenWarningsContributionWork" }
+        eligible_warnings:
+          type: array
+          items: { $ref: "#/components/schemas/OpenWarningsContributionWarning" }
+        excluded_closed_source_count: { type: integer }
+        excluded_dataset_count: { type: integer }
+        excluded_identical_count: { type: integer }
+        intake_available: { type: boolean }
+        enrichment_disabled: { type: boolean }
+        intake_url: { type: string, format: uri, description: Redacted active intake base URL; omitted when unconfigured. }
+    OpenWarningsContributionWarningInput:
+      type: object
+      additionalProperties: false
+      required: [local_id]
+      properties:
+        local_id: { type: string }
+        severity: { type: string, enum: ["", minor, moderate, graphic] }
+        spoiler: { type: boolean }
+        scope: { type: string, maxLength: 120 }
+        note: { type: string, maxLength: 240 }
+    OpenWarningsContributionInput:
+      type: object
+      additionalProperties: false
+      required: [warnings, cc0_confirmed, original_observation]
+      description: Explicit CC0 contribution request. Client supplies only eligible local_id selections and confirmations; server rebuilds public work metadata and splits canonical vs unmapped labels.
+      properties:
+        warnings:
+          type: array
+          minItems: 1
+          items: { $ref: "#/components/schemas/OpenWarningsContributionWarningInput" }
+        cc0_confirmed: { type: boolean }
+        original_observation: { type: boolean }
+    OpenWarningsContributionResult:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string }
+        pr_number: { type: integer }
+        pr_url: { type: string, format: uri }
+        issue_number: { type: integer }
+        issue_url: { type: string, format: uri }
+        work_id: { type: string }
+        file_path: { type: string }
+    OpenWarningsRateLimitError:
+      type: object
+      additionalProperties: false
+      required: [error, retry_after_seconds]
+      properties:
+        error: { type: string }
+        retry_after_seconds: { type: integer, minimum: 0 }
     WorkDetail:
       allOf:
         - $ref: "#/components/schemas/WorkSummary"
@@ -960,6 +1067,9 @@ components:
               type: array
               description: Local suppressions of OpenWarnings warning IDs on this work, ordered newest first.
               items: { $ref: "#/components/schemas/DismissedContentWarning" }
+            openwarnings_contribution_eligible:
+              type: boolean
+              description: True when at least one manual content warning on this work passes the OpenWarnings closed-ToS firewall and differs from the local dataset; omitted when false.
     CheckResult:
       type: object
       required: [query, matched_by, verdict, headline, content_warnings, content_warning_status]
@@ -2219,6 +2329,78 @@ paths:
         "403": { $ref: "#/components/responses/InsufficientScope" }
         "404":
           description: Work or dismissal not found or work not visible to caller
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+  /works/{id}/content-warnings/contribution:
+    get:
+      summary: Prepare an explicit CC0 OpenWarnings contribution draft for a visible work
+      description: Returns public-metadata-only work fields, manual warnings passing the closed-ToS firewall (excluding StoryGraph, unmodified OpenWarnings dataset entries, and identical dataset matches), exclusion counts, and intake availability. Works even when OpenWarnings sync is unconfigured or unavailable so manual YAML/GitHub fallbacks remain usable.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Contribution draft prepared
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OpenWarningsContributionDraft" }
+        "401": { $ref: "#/components/responses/InvalidToken" }
+        "403": { $ref: "#/components/responses/InsufficientScope" }
+        "404":
+          description: Work not found or not visible to caller
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+    post:
+      summary: Submit an explicit CC0 content warning contribution to OpenWarnings
+      description: Validates explicit CC0 and original-observation confirmations and the closed-ToS firewall, rebuilds public work metadata strictly from the catalog, splits canonical warnings from unmapped custom labels, and proxies the payload to the configured intake endpoint. Not exposed via MCP.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OpenWarningsContributionInput" }
+      responses:
+        "201":
+          description: Contribution accepted by OpenWarnings intake (PR or issue created)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OpenWarningsContributionResult" }
+        "400":
+          description: Invalid JSON, unknown field, firewall/eligibility failure, missing CC0/original-observation confirmation, invalid severity, note over 240 UTF-8 bytes, or intake validation rejection
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401": { $ref: "#/components/responses/InvalidToken" }
+        "403": { $ref: "#/components/responses/InsufficientScope" }
+        "404":
+          description: Work not found or not visible to caller
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "409":
+          description: Enrichment disabled (ONSHELF_DISABLE_ENRICHMENT=1) or no OpenWarnings intake URL configured
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "429":
+          description: OpenWarnings intake rate limit exceeded
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OpenWarningsRateLimitError" }
+        "502":
+          description: Redacted upstream intake error, authentication failure, or network failure
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "503":
+          description: OpenWarnings intake is temporarily unavailable or queue-full
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }

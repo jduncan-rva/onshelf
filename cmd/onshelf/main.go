@@ -108,10 +108,12 @@ func runServe() {
 	defer closeDB()
 
 	owSvc, err := openwarnings.NewService(context.Background(), openwarnings.Config{
-		DB:       conn,
-		DataDir:  dataDir,
-		BaseURL:  os.Getenv("ONSHELF_OPENWARNINGS_BASE_URL"),
-		Disabled: os.Getenv("ONSHELF_DISABLE_ENRICHMENT") == "1",
+		DB:              conn,
+		DataDir:         dataDir,
+		BaseURL:         os.Getenv("ONSHELF_OPENWARNINGS_BASE_URL"),
+		ContributeURL:   os.Getenv("ONSHELF_OPENWARNINGS_CONTRIBUTE_URL"),
+		ContributeToken: os.Getenv("ONSHELF_OPENWARNINGS_CONTRIBUTE_TOKEN"),
+		Disabled:        os.Getenv("ONSHELF_DISABLE_ENRICHMENT") == "1",
 	})
 	if err != nil {
 		closeDB()
