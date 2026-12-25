@@ -8,7 +8,10 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/jduncan-rva/onshelf/internal/openwarnings/taxonomy"
 )
 
 var (
@@ -18,9 +21,11 @@ var (
 )
 
 type Store struct {
-	db        *sql.DB
-	coversDir string
-	now       func() time.Time
+	db               *sql.DB
+	coversDir        string
+	now              func() time.Time
+	taxonomyMu       sync.RWMutex
+	taxonomyProvider func() *taxonomy.Taxonomy
 }
 
 func NewStore(conn *sql.DB, coversDir string) *Store {
@@ -29,6 +34,27 @@ func NewStore(conn *sql.DB, coversDir string) *Store {
 		coversDir: coversDir,
 		now:       time.Now,
 	}
+}
+
+// SetTaxonomyProvider configures an optional dynamic taxonomy supplier used for
+// vocabulary listing, searching, and domain resolution. When unset or returning
+// nil, Store falls back to the embedded OpenWarnings taxonomy.
+func (s *Store) SetTaxonomyProvider(fn func() *taxonomy.Taxonomy) {
+	s.taxonomyMu.Lock()
+	s.taxonomyProvider = fn
+	s.taxonomyMu.Unlock()
+}
+
+func (s *Store) activeTaxonomy() *taxonomy.Taxonomy {
+	s.taxonomyMu.RLock()
+	fn := s.taxonomyProvider
+	s.taxonomyMu.RUnlock()
+	if fn != nil {
+		if tax := fn(); tax != nil {
+			return tax
+		}
+	}
+	return taxonomy.Embedded()
 }
 
 // Resolver is satisfied by metadata.Resolver so CheckBook can resolve unknown
