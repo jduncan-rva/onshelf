@@ -46,7 +46,8 @@ type Taxonomy struct {
 	Domains  []Domain  `json:"domains"`
 	Warnings []Warning `json:"warnings"`
 
-	domainByLabelOrAlias map[string]string
+	byID           map[string]int
+	byLabelOrAlias map[string]int
 }
 
 // Embedded returns the compiled-in OpenWarnings taxonomy snapshot.
@@ -87,22 +88,52 @@ func Parse(data []byte) (*Taxonomy, error) {
 	if err := resolveParents(tax.Warnings, warningLabels); err != nil {
 		return nil, err
 	}
-	tax.domainByLabelOrAlias = buildDomainIndex(tax.Warnings)
+	tax.byID, tax.byLabelOrAlias = buildWarningIndexes(tax.Warnings)
 	return &tax, nil
+}
+
+// LookupWarning resolves a canonical warning entry for an exact label or alias
+// after collapsing whitespace and lowercasing, preferring non-deprecated entries.
+func (t *Taxonomy) LookupWarning(labelOrAlias string) (Warning, bool) {
+	if t == nil {
+		return Warning{}, false
+	}
+	key := normalize(labelOrAlias)
+	if key == "" {
+		return Warning{}, false
+	}
+	idx, ok := t.byLabelOrAlias[key]
+	if !ok {
+		return Warning{}, false
+	}
+	return t.Warnings[idx], true
+}
+
+// ByID returns the canonical warning entry with the given ID.
+func (t *Taxonomy) ByID(id string) (Warning, bool) {
+	if t == nil {
+		return Warning{}, false
+	}
+	key := strings.TrimSpace(id)
+	if key == "" {
+		return Warning{}, false
+	}
+	idx, ok := t.byID[key]
+	if !ok {
+		return Warning{}, false
+	}
+	return t.Warnings[idx], true
 }
 
 // LookupDomain resolves the canonical domain label for an exact warning label
 // or alias after collapsing whitespace and lowercasing. It returns "" if no
 // matching warning exists.
 func (t *Taxonomy) LookupDomain(labelOrAlias string) string {
-	if t == nil {
+	w, ok := t.LookupWarning(labelOrAlias)
+	if !ok {
 		return ""
 	}
-	key := normalize(labelOrAlias)
-	if key == "" {
-		return ""
-	}
-	return t.domainByLabelOrAlias[key]
+	return w.DomainLabel
 }
 
 // Search returns all canonical warnings when query is blank, or warnings whose
@@ -194,20 +225,45 @@ func resolveParents(warnings []Warning, warningLabels map[string]string) error {
 	return nil
 }
 
-func buildDomainIndex(warnings []Warning) map[string]string {
-	idx := make(map[string]string, len(warnings))
-	for _, w := range warnings {
-		idx[normalize(w.Label)] = w.DomainLabel
+func buildWarningIndexes(warnings []Warning) (map[string]int, map[string]int) {
+	byID := make(map[string]int, len(warnings))
+	byLabelOrAlias := make(map[string]int, len(warnings))
+	for i, w := range warnings {
+		byID[w.ID] = i
 	}
-	for _, w := range warnings {
-		for _, alias := range w.Aliases {
-			key := normalize(alias)
-			if _, exists := idx[key]; !exists {
-				idx[key] = w.DomainLabel
-			}
+	indexLabelTier(byLabelOrAlias, warnings, false)
+	indexAliasTier(byLabelOrAlias, warnings, false)
+	indexLabelTier(byLabelOrAlias, warnings, true)
+	indexAliasTier(byLabelOrAlias, warnings, true)
+	return byID, byLabelOrAlias
+}
+
+func indexLabelTier(idx map[string]int, warnings []Warning, deprecated bool) {
+	for i, w := range warnings {
+		if w.Deprecated == deprecated {
+			setIfMissing(idx, normalize(w.Label), i)
 		}
 	}
-	return idx
+}
+
+func indexAliasTier(idx map[string]int, warnings []Warning, deprecated bool) {
+	for i, w := range warnings {
+		if w.Deprecated != deprecated {
+			continue
+		}
+		for _, alias := range w.Aliases {
+			setIfMissing(idx, normalize(alias), i)
+		}
+	}
+}
+
+func setIfMissing(idx map[string]int, key string, i int) {
+	if key == "" {
+		return
+	}
+	if _, exists := idx[key]; !exists {
+		idx[key] = i
+	}
 }
 
 func warningMatches(w Warning, query string) bool {
