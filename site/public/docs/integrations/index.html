@@ -198,6 +198,7 @@
             <h2 class="section-heading" id="kindle-asin-lookup">Kindle ASIN and link lookup</h2>
             <p>Kindle ASINs are looked up in two places only: your own library first, then Open Library's <code>id_amazon</code> search and, if <code>ONSHELF_HARDCOVER_TOKEN</code> is set, Hardcover's editions by ASIN. OnShelf does not query Amazon or Google Books for ASINs, and it never fetches Amazon or Kindle pages. Pasted links are read locally for their ASIN and title. Short links such as <code>a.co</code> and <code>amzn.to</code> are not expanded; they get an inline note asking for the title, the full link, or the ASIN instead.</p>
             <p>When a lookup falls back to a title search, the ASIN from the link is still attached to each result, so the Kindle copy you save keeps it. <code>ONSHELF_DISABLE_ENRICHMENT=1</code> turns off all upstream lookups; ASIN checks then use only your local catalog.</p>
+            <p>When <code>ONSHELF_HARDCOVER_TOKEN</code> is set, Hardcover is also checked first for series bibliographies (missing and upcoming main-line volumes shown on Series strips). See <a class="inline-link" href="https://github.com/jduncan-rva/onshelf/blob/main/DESIGN.md" rel="noopener"><code>DESIGN.md</code></a> for source order and storage rules.</p>
 
             <h2 class="section-heading" id="mcp">MCP Server</h2>
             <p>OnShelf includes a built-in <a href="https://modelcontextprotocol.io" rel="noopener">Model Context Protocol</a> server for AI agents. It runs on the same listener as the REST API:</p>
