@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -30,29 +31,82 @@ func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "query parameter q is required")
 		return
 	}
+	parsed := library.ParseLookupInput(q)
+	if parsed.Kind == library.LookupKindShortLink {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"candidates": []any{},
+			"input_kind": parsed.Kind,
+			"notice":     parsed.Notice,
+		})
+		return
+	}
+	resp := map[string]any{
+		"candidates": []any{},
+		"input_kind": parsed.Kind,
+	}
+	if parsed.ASIN != "" {
+		resp["asin"] = parsed.ASIN
+	}
 	if s.cfg.Resolver == nil || !s.cfg.Resolver.Enabled() {
-		writeJSON(w, http.StatusOK, map[string]any{"candidates": []any{}, "enrichment_enabled": false})
+		resp["enrichment_enabled"] = false
+		writeJSON(w, http.StatusOK, resp)
 		return
 	}
-	if _, _, ok := library.ParseISBNInput(q); ok {
-		cand, err := s.cfg.Resolver.LookupISBN(r.Context(), q)
-		if err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"candidates": []any{}, "error": err.Error()})
-			return
-		}
-		if cand == nil {
-			writeJSON(w, http.StatusOK, map[string]any{"candidates": []any{}})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"candidates": []any{cand}})
-		return
-	}
-	cands, err := s.cfg.Resolver.Search(r.Context(), q)
+	cands, err := s.lookupCandidates(r.Context(), parsed)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"candidates": []any{}, "error": err.Error()})
+		resp["error"] = err.Error()
+		writeJSON(w, http.StatusOK, resp)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"candidates": cands})
+	if len(cands) > 0 {
+		resp["candidates"] = cands
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) lookupCandidates(ctx context.Context, parsed library.LookupInput) ([]library.CandidateBook, error) {
+	switch parsed.Kind {
+	case library.LookupKindISBN:
+		isbn := parsed.ISBN13
+		if isbn == "" {
+			isbn = parsed.ISBN10
+		}
+		cand, err := s.cfg.Resolver.LookupISBN(ctx, isbn)
+		if err != nil || cand == nil {
+			return nil, err
+		}
+		return []library.CandidateBook{*cand}, nil
+	case library.LookupKindASIN, library.LookupKindKindleLink:
+		return s.lookupASIN(ctx, parsed.ASIN, parsed.Text)
+	default:
+		q := parsed.Text
+		if q == "" {
+			q = parsed.Raw
+		}
+		return s.cfg.Resolver.Search(ctx, q)
+	}
+}
+
+func (s *Server) lookupASIN(ctx context.Context, asin, fallbackText string) ([]library.CandidateBook, error) {
+	cand, err := s.cfg.Resolver.LookupASIN(ctx, asin)
+	if err != nil {
+		return nil, err
+	}
+	if cand != nil {
+		cand.ASIN = asin
+		return []library.CandidateBook{*cand}, nil
+	}
+	if fallbackText == "" {
+		return nil, nil
+	}
+	cands, err := s.cfg.Resolver.Search(ctx, fallbackText)
+	if err != nil {
+		return nil, err
+	}
+	for i := range cands {
+		cands[i].ASIN = asin
+	}
+	return cands, nil
 }
 
 func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {

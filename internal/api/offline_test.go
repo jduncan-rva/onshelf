@@ -89,8 +89,8 @@ func TestOfflineSnapshotCookieSession(t *testing.T) {
 	if snapshot.Works[0].OwnedFormats == nil || len(snapshot.Works[0].OwnedFormats) != 0 || snapshot.Works[0].AudiobookshelfURL != "" {
 		t.Fatalf("unowned offline work ownership fields: %+v", snapshot.Works[0])
 	}
-	if strings.Contains(rec.Body.String(), `"audiobookshelf_url"`) || !strings.Contains(rec.Body.String(), `"owned_formats":[]`) {
-		t.Fatalf("raw unowned snapshot JSON must have empty owned_formats array and omit audiobookshelf_url: %s", rec.Body.String())
+	if strings.Contains(rec.Body.String(), `"audiobookshelf_url"`) || !strings.Contains(rec.Body.String(), `"owned_formats":[]`) || !strings.Contains(rec.Body.String(), `"asins":[]`) {
+		t.Fatalf("raw unowned snapshot JSON must have empty owned_formats/asins arrays and omit audiobookshelf_url: %s", rec.Body.String())
 	}
 
 	// Add physical, audiobook-only (managed link), dual (print + managed link), and manual audiobook (no link) works.
@@ -121,6 +121,12 @@ func TestOfflineSnapshotCookieSession(t *testing.T) {
 	}
 	audioNoLink, err := lib.CreateWork(ctx, u.ID, library.CreateWorkInput{
 		Title: "Audio Manual", Authors: []string{"Auth D"}, ISBN: "9780316769488", Format: "audiobook", Owned: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kindleWork, err := lib.CreateWork(ctx, u.ID, library.CreateWorkInput{
+		Title: "Kindle Book", Authors: []string{"Auth K"}, Format: "ebook", Provider: library.ProviderKindle, ASIN: "b00b7npry8", Owned: true, Status: "tbr",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -172,6 +178,7 @@ func TestOfflineSnapshotCookieSession(t *testing.T) {
 		{audioLinked.ID, "owned_reading", "Owned (audiobook only) · Currently reading", absServer + "/item/li_a", `["audiobook"]`, true},
 		{dual.ID, "owned_read", "Owned (print + audiobook) · Already read", absServer + "/item/li_b", `["audiobook","hardcover"]`, true},
 		{audioNoLink.ID, "owned_unread", "Owned (audiobook only) · Unread", "", `["audiobook"]`, false},
+		{kindleWork.ID, "owned_unread", "Owned (ebook) · Unread (on your TBR)", "", `["ebook"]`, false},
 	} {
 		w, ok := byID[tc.id]
 		if !ok {
@@ -182,6 +189,13 @@ func TestOfflineSnapshotCookieSession(t *testing.T) {
 		}
 		if string(rawByID[tc.id]["owned_formats"]) != tc.formats {
 			t.Fatalf("work %s owned_formats = %s, want %s", tc.id, rawByID[tc.id]["owned_formats"], tc.formats)
+		}
+		wantASINs := `[]`
+		if tc.id == kindleWork.ID {
+			wantASINs = `["B00B7NPRY8"]`
+		}
+		if string(rawByID[tc.id]["asins"]) != wantASINs {
+			t.Fatalf("work %s asins = %s, want %s", tc.id, rawByID[tc.id]["asins"], wantASINs)
 		}
 		_, hasURL := rawByID[tc.id]["audiobookshelf_url"]
 		if hasURL != tc.wantURLKey {

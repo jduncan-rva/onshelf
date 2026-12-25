@@ -1080,3 +1080,57 @@ func TestMCPStructuredFilters(t *testing.T) {
 		f.fails(f.adminKey, "search_library", tc.args, tc.want)
 	}
 }
+
+func TestMCPCheckBookKindleASINLinkAndShortLink(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	const asin = "B00B7NPRY8"
+	kindleID := f.createWork(map[string]any{
+		"title": "Kindle Dune", "authors": []string{"Frank Herbert"},
+		"format": "ebook", "provider": library.ProviderKindle, "asin": asin, "owned": true, "status": "tbr",
+	})
+
+	var shortRes library.CheckResult
+	f.ok(f.memberKey, "check_book", map[string]any{"q": "https://a.co/d/abc123"}, &shortRes)
+	if shortRes.InputKind != library.LookupKindShortLink || shortRes.InputNotice != library.ShortLinkNotice || shortRes.Verdict != "not_in_library" || shortRes.Work != nil {
+		t.Fatalf("short link check_book = %+v", shortRes)
+	}
+
+	var urlRes library.CheckResult
+	f.ok(f.adminKey, "check_book", map[string]any{"q": "https://www.amazon.com/Dune-Frank-Herbert/dp/" + asin}, &urlRes)
+	if urlRes.InputKind != library.LookupKindKindleLink || urlRes.ASIN != asin || urlRes.MatchedBy != "asin" || urlRes.Work == nil || urlRes.Work.ID != kindleID {
+		t.Fatalf("kindle url check_book = %+v", urlRes)
+	}
+
+	var asinRes library.CheckResult
+	f.ok(f.adminKey, "check_book", map[string]any{"q": strings.ToLower(asin)}, &asinRes)
+	if asinRes.InputKind != library.LookupKindASIN || asinRes.ASIN != asin || asinRes.MatchedBy != "asin" || asinRes.Work == nil || asinRes.Work.ID != kindleID {
+		t.Fatalf("bare asin check_book = %+v", asinRes)
+	}
+
+	r := f.rpc(f.adminKey, "tools/list", map[string]any{})
+	if r.Error != nil {
+		t.Fatalf("tools/list: %+v", r.Error)
+	}
+	var list struct {
+		Tools []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(r.Result, &list); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, tl := range list.Tools {
+		if tl.Name == "check_book" {
+			found = true
+			if !strings.Contains(tl.Description, "ASIN") || !strings.Contains(tl.Description, "short_link") {
+				t.Fatalf("check_book description missing ASIN/short_link guidance: %s", tl.Description)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("check_book tool not listed")
+	}
+}

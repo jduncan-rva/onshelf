@@ -225,7 +225,7 @@ func runCheck(args []string) {
 	userEmail := fs.String("user", "", "user email for personal reading status")
 	_ = fs.Parse(args)
 	if fs.NArg() == 0 {
-		log.Fatal("usage: onshelf check [--user email] <isbn-or-title>")
+		log.Fatal("usage: onshelf check [--user email] <isbn-asin-url-or-title>")
 	}
 	userFlagSet := false
 	fs.Visit(func(f *flag.Flag) {

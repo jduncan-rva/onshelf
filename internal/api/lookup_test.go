@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -326,5 +327,171 @@ func TestLookupTextSearchSuccessAndOutage(t *testing.T) {
 	raw, _ := json.Marshal(out)
 	if strings.Contains(string(raw), gbKey) || strings.Contains(string(raw), hcToken) {
 		t.Fatalf("outage response leaks credentials: %s", raw)
+	}
+}
+
+func TestLookupKindleASINLinksAndShortLinks(t *testing.T) {
+	t.Parallel()
+	const hcToken = "hc-secret-token"
+	var upstreamHits atomic.Int32
+	var olMode atomic.Int32 // 0=miss, 1=hit, 2=outage
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/search.json":
+			q := r.URL.Query().Get("q")
+			if q == "id_amazon:B00B7NPRY8" {
+				switch olMode.Load() {
+				case 1:
+					_, _ = w.Write([]byte(`{"docs":[{"key":"/works/OL1W","title":"Dune","author_name":["Frank Herbert"],"first_publish_year":1965}]}`))
+				case 2:
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"error":"down ` + hcToken + `"}`))
+				default:
+					_, _ = w.Write([]byte(`{"docs":[]}`))
+				}
+				return
+			}
+			if q == "Dune Frank Herbert" || q == "Dune" {
+				_, _ = w.Write([]byte(`{"docs":[
+					{"key":"/works/OL1W","title":"Dune","author_name":["Frank Herbert"],"first_publish_year":1965},
+					{"key":"/works/OL2W","title":"Dune Messiah","author_name":["Frank Herbert"],"first_publish_year":1969}
+				]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"docs":[]}`))
+		case "/isbn/9780441172719.json":
+			_, _ = w.Write([]byte(`{"title":"Dune"}`))
+		case "/books/v1/volumes":
+			t.Errorf("unexpected Google Books request: %s", r.URL.String())
+			http.Error(w, "unexpected google books call", http.StatusInternalServerError)
+		case "/graphql":
+			_, _ = w.Write([]byte(`{"data":{"editions":[]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	get := lookupFixture(t, metadata.Config{
+		OpenLibraryBase: upstream.URL,
+		GoogleBooksBase: upstream.URL,
+		HardcoverURL:    upstream.URL + "/graphql",
+		HardcoverToken:  hcToken,
+	})
+
+	// Bare short link returns HTTP 200, empty candidates, input_kind short_link, notice, zero upstream calls.
+	out := get("/api/v1/lookup?q=" + url.QueryEscape("https://a.co/d/abc123"))
+	if out["input_kind"] != library.LookupKindShortLink || out["notice"] != library.ShortLinkNotice {
+		t.Fatalf("short link lookup = %v", out)
+	}
+	if cands, ok := out["candidates"].([]any); !ok || len(cands) != 0 {
+		t.Fatalf("short link candidates = %#v, want empty array", out["candidates"])
+	}
+	if hits := upstreamHits.Load(); hits != 0 {
+		t.Fatalf("short link hit upstream %d times, want 0", hits)
+	}
+
+	// Disabled enrichment also returns zero outbound calls, short link keeps its notice,
+	// and ASIN/link preserves input_kind + asin alongside enrichment_enabled: false.
+	disabled := lookupRequest(t, metadata.NewResolver(metadata.Config{
+		OpenLibraryBase: upstream.URL,
+		GoogleBooksBase: upstream.URL,
+		Disabled:        true,
+		HTTPClient:      &http.Client{},
+	}))
+	if code, body := disabled("/api/v1/lookup?q=" + url.QueryEscape("https://a.co/d/abc123")); code != http.StatusOK || body["input_kind"] != library.LookupKindShortLink || body["notice"] != library.ShortLinkNotice {
+		t.Fatalf("disabled short link = %d %v", code, body)
+	}
+	if code, body := disabled("/api/v1/lookup?q=" + url.QueryEscape("https://www.amazon.com/Dune-Frank-Herbert/dp/B00B7NPRY8")); code != http.StatusOK ||
+		body["enrichment_enabled"] != false || body["input_kind"] != library.LookupKindKindleLink || body["asin"] != "B00B7NPRY8" {
+		t.Fatalf("disabled kindle link = %d %v", code, body)
+	}
+	if hits := upstreamHits.Load(); hits != 0 {
+		t.Fatalf("disabled lookup hit upstream %d times, want 0", hits)
+	}
+
+	// Direct ASIN hit via LookupASIN carries asin onto candidate and top-level fields.
+	olMode.Store(1)
+	out = get("/api/v1/lookup?q=b00b7npry8")
+	if out["input_kind"] != library.LookupKindASIN || out["asin"] != "B00B7NPRY8" || out["error"] != nil {
+		t.Fatalf("asin hit lookup = %v", out)
+	}
+	cands := out["candidates"].([]any)
+	if len(cands) != 1 || cands[0].(map[string]any)["asin"] != "B00B7NPRY8" {
+		t.Fatalf("asin hit candidates = %#v", cands)
+	}
+
+	// Upstream ASIN miss on Amazon product URL falls back to cleaned title slug and carries ASIN onto every candidate.
+	olMode.Store(0)
+	out = get("/api/v1/lookup?q=" + url.QueryEscape("https://www.amazon.com/Dune-Frank-Herbert/dp/B00B7NPRY8"))
+	if out["input_kind"] != library.LookupKindKindleLink || out["asin"] != "B00B7NPRY8" || out["error"] != nil {
+		t.Fatalf("asin slug fallback lookup = %v", out)
+	}
+	cands = out["candidates"].([]any)
+	if len(cands) != 2 {
+		t.Fatalf("asin slug fallback candidates = %#v, want 2", cands)
+	}
+	for i, c := range cands {
+		if c.(map[string]any)["asin"] != "B00B7NPRY8" {
+			t.Fatalf("candidate[%d] missing extracted ASIN: %#v", i, c)
+		}
+	}
+
+	// Bare ASIN miss returns empty candidates, input_kind asin, and preserves asin.
+	out = get("/api/v1/lookup?q=B00B7NPRY8")
+	if out["input_kind"] != library.LookupKindASIN || out["asin"] != "B00B7NPRY8" || out["error"] != nil {
+		t.Fatalf("bare asin miss = %v", out)
+	}
+	if cands, ok := out["candidates"].([]any); !ok || len(cands) != 0 {
+		t.Fatalf("bare asin miss candidates = %#v, want empty array", out["candidates"])
+	}
+
+	// Upstream ASIN outage surfaces redacted error with empty candidates and preserved asin/input_kind.
+	olMode.Store(2)
+	out = get("/api/v1/lookup?q=B00B7NPRY8")
+	if msg, _ := out["error"].(string); !strings.Contains(msg, "upstream 503") || strings.Contains(msg, hcToken) {
+		t.Fatalf("asin outage error = %v", out)
+	}
+	if out["input_kind"] != library.LookupKindASIN || out["asin"] != "B00B7NPRY8" {
+		t.Fatalf("asin outage metadata = %v", out)
+	}
+
+	// Kindle share snippet with short link strips wrapper + URL and searches cleaned title.
+	out = get("/api/v1/lookup?q=" + url.QueryEscape("Check out this book on Kindle: Dune https://a.co/d/abc123"))
+	if out["input_kind"] != library.LookupKindKindleShare || out["error"] != nil {
+		t.Fatalf("kindle share lookup = %v", out)
+	}
+	if cands, ok := out["candidates"].([]any); !ok || len(cands) != 2 {
+		t.Fatalf("kindle share candidates = %#v, want 2", cands)
+	}
+
+	// Amazon URL with ISBN-10 routes to LookupISBN using normalized ISBN-13.
+	out = get("/api/v1/lookup?q=" + url.QueryEscape("https://www.amazon.com/Dune/dp/0441172717"))
+	if out["input_kind"] != library.LookupKindISBN || out["error"] != nil {
+		t.Fatalf("amazon isbn url lookup = %v", out)
+	}
+	if cands, ok := out["candidates"].([]any); !ok || len(cands) != 1 {
+		t.Fatalf("amazon isbn url candidates = %#v, want 1", cands)
+	}
+
+	// OpenAPI contract parity checks for /check, /lookup, CheckResult, CheckCandidate, OfflineWork.asins.
+	specBytes, err := os.ReadFile("openapi.yaml")
+	if err != nil {
+		t.Fatalf("read openapi.yaml: %v", err)
+	}
+	spec := string(specBytes)
+	for _, want := range []string{
+		"required: [id, title, authors, series, owned_copies, owned_formats, user_status, isbn10s, isbn13s, asins, verdict, headline, content_warnings, content_warning_status]",
+		"enum: [isbn, asin, kindle_link, kindle_share, short_link, text]",
+		"input_notice:",
+		"enrichment_enabled:",
+		"notice:",
+		"asin:",
+	} {
+		if !strings.Contains(spec, want) {
+			t.Errorf("openapi.yaml missing %q", want)
+		}
 	}
 }

@@ -538,7 +538,7 @@ components:
           description: Audiobookshelf personal API token (encrypted at rest, never echoed)
     OfflineWork:
       type: object
-      required: [id, title, authors, series, owned_copies, owned_formats, user_status, isbn10s, isbn13s, verdict, headline, content_warnings, content_warning_status]
+      required: [id, title, authors, series, owned_copies, owned_formats, user_status, isbn10s, isbn13s, asins, verdict, headline, content_warnings, content_warning_status]
       additionalProperties: false
       properties:
         id: { type: string }
@@ -568,6 +568,10 @@ components:
         isbn13s:
           type: array
           items: { type: string }
+        asins:
+          type: array
+          items: { type: string }
+          description: Sorted distinct normalized edition ASINs associated with this work; empty array when none.
         verdict:
           type: string
           enum: [owned_unread, owned_reading, owned_read, not_owned_tbr, not_owned_read, not_in_library]
@@ -1098,6 +1102,16 @@ components:
       required: [query, matched_by, verdict, headline, content_warnings, content_warning_status]
       properties:
         query: { type: string }
+        asin:
+          type: string
+          description: Normalized Kindle ASIN extracted locally from the query (bare ASIN or Amazon/Kindle URL), omitted when absent.
+        input_kind:
+          type: string
+          enum: [isbn, asin, kindle_link, kindle_share, short_link, text]
+          description: Local-only classification of the query input.
+        input_notice:
+          type: string
+          description: Human-readable notice when input requires guidance (for example, bare short links like a.co are not expanded).
         matched_by: { type: string }
         verdict:
           type: string
@@ -1113,15 +1127,16 @@ components:
           items: { $ref: "#/components/schemas/WorkSummary" }
         candidate:
           type: object
-          description: Upstream catalog metadata for the initial choice (an ISBN lookup result, or the first of candidates).
+          description: Upstream catalog metadata for the initial choice (an ISBN or ASIN lookup result, or the first of candidates); carries `asin` when extracted from the input.
         candidates:
           type: array
           description: >-
-            Present only when a text query had no local match, metadata lookup is
-            enabled, and the bounded Open Library search returned results. Ordered
-            as upstream returned them; each carries its own Work-level verdict
-            against the caller's visible library, and the first one is also the
-            top-level verdict.
+            Present when a text query, Kindle share text, or ASIN title-slug/share-text
+            fallback had no local match, metadata lookup is enabled, and the bounded
+            Open Library search returned results. Ordered as upstream returned them;
+            each carries its own Work-level verdict against the caller's visible library,
+            any extracted `asin` is attached to each candidate, and the first one is also
+            the top-level verdict.
           items: { $ref: "#/components/schemas/CheckCandidate" }
         lookup_error:
           type: string
@@ -1142,7 +1157,7 @@ components:
       properties:
         candidate:
           type: object
-          description: Upstream metadata (title, authors, first_published_year, isbn10/isbn13, cover_url, openlibrary_work_key, source) when available.
+          description: Upstream metadata (title, authors, first_published_year, isbn10/isbn13, asin, cover_url, openlibrary_work_key, source) when available.
         matched_by: { type: string, description: "`none` unless the candidate resolves to a work visible to the caller." }
         verdict:
           type: string
@@ -1785,11 +1800,13 @@ paths:
           description: Snapshot unavailable; no partial result
   /check:
     get:
-      summary: Bookstore verdict by ISBN or title/author
+      summary: Bookstore verdict by ISBN, Kindle ASIN/link/share snippet, or title/author
       description: >-
-        Matches caller-owned or personally tracked works and works owned by other household members. Private catalog matches are misses. ISBNs match local editions first and only
-        then ask upstream for a Work-level cross-match. Text queries use the same
-        relevance ranking and typo fallback as `GET /works`; only when nothing
+        Matches caller-owned or personally tracked works and works owned by other household members. Private catalog matches are misses.
+        Amazon/Kindle URLs and share snippets are parsed locally and never fetched; bare short links (like a.co) return `input_kind: "short_link"` with `input_notice` and zero DB or upstream calls.
+        ISBNs and ASINs match local editions first (`matched_by: "isbn10"`, `"isbn13"`, or `"asin"`) and only then ask upstream for a Work-level cross-match.
+        When an ASIN misses upstream and the input included a URL title slug or share text, OnShelf falls back to title search while attaching the extracted `asin` onto returned candidates.
+        Text queries use the same relevance ranking and typo fallback as `GET /works`; only when nothing
         local matches and metadata lookup is enabled does the server run one
         bounded upstream catalog search and return ordered `candidates`, each
         with its own verdict. The primary verdict and work detail are caller-scoped. The response may include household_activity summaries of other actual owners. Read-only.
@@ -1806,14 +1823,44 @@ paths:
               schema: { $ref: "#/components/schemas/CheckResult" }
   /lookup:
     get:
-      summary: Search upstream catalog metadata by ISBN or text
+      summary: Search upstream catalog metadata by ISBN, Kindle ASIN/link/share snippet, or text
+      description: >-
+        Classifies `q` locally using the same parser as `GET /check` without fetching Amazon pages or expanding short links.
+        Bare short links (like `a.co`) return HTTP 200 with empty `candidates`, `input_kind: "short_link"`, and `notice` with zero outbound calls.
+        When metadata enrichment is disabled (`ONSHELF_DISABLE_ENRICHMENT=1`), returns HTTP 200 with empty `candidates`, `enrichment_enabled: false`, `input_kind`, and any extracted `asin` with zero outbound calls.
+        ASIN and Kindle link inputs call ASIN-capable upstream providers (Open Library `id_amazon` and configured Hardcover), falling back to Open Library title search on any extracted URL title slug or share text while attaching `asin` onto returned candidates.
       parameters:
         - name: q
           in: query
           required: true
           schema: { type: string }
       responses:
-        "200": { description: Candidate books }
+        "200":
+          description: Candidate books and local input classification
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [candidates]
+                properties:
+                  candidates:
+                    type: array
+                    items: { type: object }
+                  input_kind:
+                    type: string
+                    enum: [isbn, asin, kindle_link, kindle_share, short_link, text]
+                  asin:
+                    type: string
+                    description: Normalized Kindle ASIN extracted locally from the query, omitted when absent.
+                  notice:
+                    type: string
+                    description: Guidance notice for non-expanded inputs such as bare short links.
+                  enrichment_enabled:
+                    type: boolean
+                    description: Present as `false` when metadata enrichment is disabled.
+                  error:
+                    type: string
+                    description: Redacted upstream failure when an enabled lookup failed.
   /discover:
     get:
       summary: Caller's cached Discover rail (SQLite only; no LLM or Open Library calls)

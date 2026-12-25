@@ -16,7 +16,7 @@ import (
 )
 
 type checkBookArgs struct {
-	Q string `json:"q" jsonschema:"ISBN-10/ISBN-13 (hyphens allowed) or free-text title/author"`
+	Q string `json:"q" jsonschema:"ISBN-10/ISBN-13 (hyphens allowed), Kindle ASIN, Amazon/Kindle URL, Kindle share snippet, or free-text title/author"`
 }
 
 type searchLibraryArgs struct {
@@ -173,7 +173,7 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	srv.AddReceivingMiddleware(requireMCPToolScope)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "check_book",
-		Description: "Bookstore verdict for an ISBN or title/author: whether you own it (with owned_formats, optional read-only audiobookshelf_url and kindle_url, and format-aware headline) and whether you have read it. Also matches family-owned works, returning only other actual owners’ names, formats and read/unread status; links do not grant Audiobookshelf or Amazon access. Text queries rank local matches by relevance with a typo fallback; on a local miss with metadata enabled, returns ordered upstream candidates each with its own verdict (the first is the top-level verdict). Top-level verdicts and every candidate include merged content_warnings (local + read-time OpenWarnings dataset overlay) and content_warning_status (has_warnings, verified_none, or unreviewed; unreviewed never means safe). series_context reports other caller-owned volumes and whether this book fills a gap.",
+		Description: "Bookstore verdict for an ISBN, Kindle ASIN, Amazon/Kindle URL, Kindle share snippet, or title/author: whether you own it (with owned_formats, optional read-only audiobookshelf_url and kindle_url, and format-aware headline) and whether you have read it. Also matches family-owned works, returning only other actual owners’ names, formats and read/unread status; links do not grant Audiobookshelf or Amazon access. Amazon/Kindle URLs and share snippets are parsed locally and never fetched; bare short links (like a.co) return input_kind short_link with input_notice and zero outbound calls. ASIN inputs check the local catalog first (matched_by asin); on a local miss with metadata enabled, resolves via ASIN-capable providers and falls back to any extracted URL title slug or share text while preserving asin on the result and candidates. Text queries rank local matches by relevance with a typo fallback; on a local miss with metadata enabled, returns ordered upstream candidates each with its own verdict (the first is the top-level verdict). Top-level verdicts and every candidate include merged content_warnings (local + read-time OpenWarnings dataset overlay) and content_warning_status (has_warnings, verified_none, or unreviewed; unreviewed never means safe). series_context reports other caller-owned volumes and whether this book fills a gap.",
 		InputSchema: mcpSchema[checkBookArgs](nil),
 	}, s.mcpCheckBook)
 	mcp.AddTool(srv, &mcp.Tool{
