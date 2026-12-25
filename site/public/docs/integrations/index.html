@@ -154,6 +154,24 @@
             </ul>
             <p>Any signed-in member can read the list. Only admins can change it, through the <strong>Admin / Household</strong> section of Settings or <code>PUT /api/v1/household/search-links</code> with <code>{"links": [{"label": "...", "url_template": "..."}]}</code>. An empty array clears the list.</p>
 
+            <h2 class="section-heading" id="openwarnings">OpenWarnings Dataset</h2>
+            <p>OnShelf can keep a local copy of the <a class="inline-link" href="https://github.com/jduncan-rva/openwarnings">OpenWarnings</a> dataset. It supplies the canonical content warning vocabulary and per-title warning data, all stored on your own server. Book Detail's content warning search suggests canonical labels and their aliases from it, and the sync never adds warnings to your library on its own.</p>
+            <ul>
+              <li><strong>Verified downloads.</strong> Each release is checked against its published SHA-256 checksums and opened read-only before it becomes active. A failed download or check leaves the current dataset in place and shows a redacted error in Settings.</li>
+              <li><strong>Embedded fallback.</strong> OnShelf ships a canonical taxonomy with the binary, so the vocabulary works before any sync and when the dataset is unavailable. Settings shows whether the <code>dataset</code> or <code>embedded</code> taxonomy is active.</li>
+              <li><strong>Weekly checks.</strong> OnShelf checks for a new release about once a week in the background, and retries a failed check within a day. An admin can pause periodic checks or run <strong>Refresh now</strong>.</li>
+              <li><strong>Privacy.</strong> Requests fetch release files only. They send no library, account, or reading data, and they carry no credentials unless you configure a mirror that needs them.</li>
+            </ul>
+            <h3 class="subsection-heading" id="openwarnings-settings">Settings → Data</h3>
+            <p>Every member can open the <strong>OpenWarnings</strong> section under <strong>Settings → Data / Import-Export</strong> to see the installed version, when it was generated, the active taxonomy version and source, work and warning counts, the last check time, and any redacted error. The section also shows attribution from the dataset's <code>NOTICE.md</code>, with links that open in a new tab.</p>
+            <p>Admins also see the sync toggle and <strong>Refresh now</strong>. Turning sync off stops periodic checks, but a manual refresh still works. Refresh is unavailable when the server disables enrichment (see below).</p>
+            <h3 class="subsection-heading" id="openwarnings-mirror">Self-hosted mirror: ONSHELF_OPENWARNINGS_BASE_URL</h3>
+            <p>To pull releases from a mirror on your network instead of GitHub, set <code>ONSHELF_OPENWARNINGS_BASE_URL</code> to the mirror's base URL. The mirror must serve <code>manifest.json</code>, <code>taxonomy.json</code>, <code>NOTICE.md</code>, and <code>openwarnings.sqlite.gz</code> from that directory. Example:</p>
+            <pre><code>ONSHELF_OPENWARNINGS_BASE_URL=http://192.168.1.20:8080/openwarnings/</code></pre>
+            <p>LAN hosts and <code>http://</code> are allowed for a mirror. OnShelf refuses link-local and metadata addresses such as <code>169.254.169.254</code>, refuses redirects from HTTPS to HTTP, and does not send your mirror's credentials to any other host. An invalid value stops <code>serve</code> at startup. Only the default GitHub source is restricted to public addresses; a configured mirror may be on your private network.</p>
+            <h3 class="subsection-heading" id="openwarnings-disable">Turning it off: ONSHELF_DISABLE_ENRICHMENT</h3>
+            <p>Setting <code>ONSHELF_DISABLE_ENRICHMENT=1</code> disables all outbound OpenWarnings requests, including scheduled checks. Refresh returns <code>409</code>, and Settings shows sync as disabled. A dataset that is already installed keeps working offline.</p>
+
             <h2 class="section-heading" id="mcp">MCP Server</h2>
             <p>OnShelf includes a built-in <a href="https://modelcontextprotocol.io" rel="noopener">Model Context Protocol</a> server for AI agents. It runs on the same listener as the REST API:</p>
             <pre><code>POST https://&lt;your-host&gt;/api/v1/mcp</code></pre>
