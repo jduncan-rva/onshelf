@@ -298,6 +298,10 @@ func listWorksWhere(userID string, f ListFilter, m searchMatch) (string, []any) 
 		where = append(where, clause)
 		args = append(args, userID)
 	}
+	if clause := providerFilterClause(f.Provider); clause != "" {
+		where = append(where, clause)
+		args = append(args, userID)
+	}
 
 	if f.AuthorID != "" {
 		where = append(where, `EXISTS (SELECT 1 FROM work_authors wa WHERE wa.work_id = w.id AND wa.author_id = ?)`)
@@ -370,6 +374,10 @@ func normalizeListFilter(f ListFilter) (ListFilter, error) {
 	if err != nil {
 		return f, err
 	}
+	provider, err := normalizeProviderFilter(f.Provider)
+	if err != nil {
+		return f, err
+	}
 	ownership, err := normalizeOwnershipFilter(f.Ownership)
 	if err != nil {
 		return f, err
@@ -392,6 +400,7 @@ func normalizeListFilter(f ListFilter) (ListFilter, error) {
 	f.Ownership = ownership
 	f.ReadingState = readingState
 	f.Format = format
+	f.Provider = provider
 	if err := validateImpressionFilters(f); err != nil {
 		return f, err
 	}

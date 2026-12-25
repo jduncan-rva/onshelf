@@ -44,10 +44,12 @@ func normalizeFormatFilter(raw string) (string, error) {
 		return "all", nil
 	case "physical":
 		return "physical", nil
+	case "ebook":
+		return "ebook", nil
 	case "audiobook":
 		return "audiobook", nil
 	default:
-		return "", fmt.Errorf("%w: invalid format filter %q (expected all, physical, or audiobook)", ErrInvalidInput, raw)
+		return "", fmt.Errorf("%w: invalid format filter %q (expected all, physical, ebook, or audiobook)", ErrInvalidInput, raw)
 	}
 }
 
@@ -55,11 +57,34 @@ func formatFilterClause(format string) string {
 	switch format {
 	case "physical":
 		return `EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id AND ` + ownedCopy + ` AND c.format IN ('hardcover', 'paperback'))`
+	case "ebook":
+		return `EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id AND ` + ownedCopy + ` AND c.format = 'ebook')`
 	case "audiobook":
 		return `EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id AND ` + ownedCopy + ` AND c.format = 'audiobook')`
 	default:
 		return ""
 	}
+}
+
+func normalizeProviderFilter(raw string) (string, error) {
+	if raw == "" {
+		return "all", nil
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "all":
+		return "all", nil
+	case ProviderKindle:
+		return ProviderKindle, nil
+	default:
+		return "", fmt.Errorf("%w: invalid provider filter %q (expected all or kindle)", ErrInvalidInput, raw)
+	}
+}
+
+func providerFilterClause(provider string) string {
+	if provider == ProviderKindle {
+		return `EXISTS (SELECT 1 FROM copies c WHERE c.work_id = w.id AND ` + ownedCopy + ` AND c.provider = 'kindle')`
+	}
+	return ""
 }
 
 func classifyOwnedFormats(formats []string) (physical, audio, ebook, other bool) {

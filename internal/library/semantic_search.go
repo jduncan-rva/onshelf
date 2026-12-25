@@ -13,7 +13,7 @@ import (
 
 // Search modes reported with every SearchWorks result.
 const (
-	SearchModeLexical  = "lexical"  // FTS5 only: empty/ISBN query or embeddings off
+	SearchModeLexical  = "lexical"  // FTS5 only: empty/ISBN/ASIN query or embeddings off
 	SearchModeHybrid   = "hybrid"   // FTS5 fused with semantic similarity
 	SearchModeDegraded = "degraded" // the embedding or rerank provider failed; see SearchWarning
 )
@@ -56,8 +56,8 @@ func (r *SearchResult) degrade(warning string) {
 // configured fuses FTS5 matches with cosine similarity over the eligible
 // works' vectors, after visibility and every structured filter are applied, so
 // total and pagination cover the fused set. A relevance-sorted free-text query
-// with a reranker configured then rescores the top of that order. Empty and
-// ISBN queries never call either provider.
+// with a reranker configured then rescores the top of that order. Empty, ISBN,
+// and ASIN queries never call either provider.
 func (s *Store) SearchWorks(ctx context.Context, userID string, f ListFilter, p SearchProviders) (SearchResult, error) {
 	if f.Limit <= 0 {
 		f.Limit = 200

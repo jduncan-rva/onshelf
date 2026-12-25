@@ -268,6 +268,7 @@ func TestListWorksFormatFilterCompositionAndValidation(t *testing.T) {
 		{"all", ListFilter{Format: "all"}, []string{"Audio", "Ebook", "Hardcover", "Mixed", "Paperback", "UnknownFmt", "Unowned", "Vinyl"}},
 		{"ALL trimmed", ListFilter{Format: " ALL "}, []string{"Audio", "Ebook", "Hardcover", "Mixed", "Paperback", "UnknownFmt", "Unowned", "Vinyl"}},
 		{"physical", ListFilter{Format: "physical"}, []string{"Hardcover", "Mixed", "Paperback"}},
+		{"ebook", ListFilter{Format: "ebook"}, []string{"Ebook"}},
 		{"audiobook", ListFilter{Format: "audiobook"}, []string{"Audio", "Mixed"}},
 		{"physical+status+genre+tag", ListFilter{Format: "physical", Filter: "tbr", Genres: []string{"Sci-Fi"}, Tags: []string{"shelf"}}, []string{"Hardcover", "Mixed"}},
 		{"audiobook+search+genre+tag", ListFilter{Format: "audiobook", Query: "Writer", Genres: []string{"Sci-Fi"}, Tags: []string{"shelf"}}, []string{"Audio", "Mixed"}},
@@ -291,7 +292,7 @@ func TestListWorksFormatFilterCompositionAndValidation(t *testing.T) {
 	}
 
 	// Invalid nonempty format values fail with ErrInvalidInput.
-	for _, bad := range []string{"ebook", "hardcover", "paperback", "print", "audio", "   ", "bogus"} {
+	for _, bad := range []string{"hardcover", "paperback", "print", "audio", "   ", "bogus"} {
 		if rows, total, err := s.ListWorks(ctx, alice, ListFilter{Format: bad}); !errors.Is(err, ErrInvalidInput) || rows != nil || total != 0 {
 			t.Fatalf("Format=%q: got rows=%v total=%d err=%v, want ErrInvalidInput", bad, rows, total, err)
 		}
