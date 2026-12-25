@@ -177,7 +177,7 @@ components:
               items: { $ref: "#/components/schemas/WorkSummary" }
             series:
               type: array
-              items: { type: object }
+              items: { $ref: "#/components/schemas/SeriesDetail" }
     SeriesRef:
       type: object
       required: [id, name]

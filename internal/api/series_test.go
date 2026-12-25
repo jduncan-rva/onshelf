@@ -316,9 +316,11 @@ func TestSeriesEnrichEnabledQueuesAndNotifies(t *testing.T) {
 	if body.Status != "pending" {
 		t.Fatalf("status = %q, want pending", body.Status)
 	}
+	// A live enricher may immediately transition status out of pending once woken,
+	// so assert the reset retry fields and bumped generation rather than pending.
 	st := f.bibState(aliceSeries)
-	if st.status != "pending" || st.attempts != 0 || st.errMsg != "" || st.generation != 5 {
-		t.Fatalf("after enrich state = %+v, want pending/0/\"\"/5", st)
+	if st.attempts != 0 || st.errMsg != "" || st.generation != 5 {
+		t.Fatalf("after enrich state = %+v, want attempts=0 error=\"\" generation=5", st)
 	}
 
 	select {
@@ -436,6 +438,7 @@ func TestSeriesOpenAPIRoutesAndSchemas(t *testing.T) {
 		"  /series/{id}/enrich:",
 		"  /series/{id}/volumes/{position}/wishlist:",
 		`schema: { $ref: "#/components/schemas/SeriesDetail" }`,
+		"            series:\n              type: array\n              items: { $ref: \"#/components/schemas/SeriesDetail\" }",
 		`items: { $ref: "#/components/schemas/SeriesVolume" }`,
 		`schema: { $ref: "#/components/schemas/WorkDetail" }`,
 	} {
