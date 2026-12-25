@@ -459,6 +459,8 @@ func TestOIDCBearerMCPWriteScopeExhaustive(t *testing.T) {
 	}
 	var cw library.ContentWarning
 	f.ok(f.adminKey, "add_content_warning", map[string]any{"work_id": f.workA, "label": "Fire"}, &cw)
+	var dismissed library.DismissedContentWarning
+	f.ok(f.adminKey, "dismiss_content_warning", map[string]any{"work_id": f.workA, "warning_id": "violence.gore", "label": "Gore"}, &dismissed)
 	copyA := f.restWork(f.adminKey, f.workA).Copies[0]
 
 	snapshot := func(path string) string {
@@ -500,16 +502,18 @@ func TestOIDCBearerMCPWriteScopeExhaustive(t *testing.T) {
 	}
 
 	writeCalls := map[string]map[string]any{
-		"set_reading_status":     {"work_id": f.workA, "status": "read"},
-		"mark_copy_owned":        {"work_id": f.workB, "format": "hardcover", "quantity": 1},
-		"leave_tbr":              {"work_id": f.workA, "copies": []library.ConfirmedCopy{{ID: copyA.ID, Format: copyA.Format, Quantity: copyA.Quantity}}},
-		"log_read_run":           {"work_id": f.workA, "status": "finished"},
-		"add_to_up_next":         {"work_id": f.workB, "position": 1},
-		"remove_from_up_next":    {"work_id": f.workA},
-		"reorder_up_next":        {"work_ids": []string{f.workB, f.workA}},
-		"add_content_warning":    {"work_id": f.workA, "label": "Storms"},
-		"update_content_warning": {"id": cw.ID, "label": "Wildfire", "severity": "moderate"},
-		"remove_content_warning": {"id": cw.ID},
+		"set_reading_status":      {"work_id": f.workA, "status": "read"},
+		"mark_copy_owned":         {"work_id": f.workB, "format": "hardcover", "quantity": 1},
+		"leave_tbr":               {"work_id": f.workA, "copies": []library.ConfirmedCopy{{ID: copyA.ID, Format: copyA.Format, Quantity: copyA.Quantity}}},
+		"log_read_run":            {"work_id": f.workA, "status": "finished"},
+		"add_to_up_next":          {"work_id": f.workB, "position": 1},
+		"remove_from_up_next":     {"work_id": f.workA},
+		"reorder_up_next":         {"work_ids": []string{f.workB, f.workA}},
+		"add_content_warning":     {"work_id": f.workA, "label": "Storms"},
+		"update_content_warning":  {"id": cw.ID, "label": "Wildfire", "severity": "moderate"},
+		"remove_content_warning":  {"id": cw.ID},
+		"dismiss_content_warning": {"work_id": f.workA, "warning_id": "violence.arson-fire", "label": "Arson / fire"},
+		"restore_content_warning": {"work_id": f.workA, "warning_id": dismissed.WarningID},
 	}
 	for tool, scope := range mcpToolScopes {
 		if !registered[tool] {
@@ -529,6 +533,17 @@ func TestOIDCBearerMCPWriteScopeExhaustive(t *testing.T) {
 	}
 	res, body := f.mcpCall(read, "unclassified_future_tool", map[string]any{})
 	wantChallenge(t, "unclassified_future_tool", res, body, http.StatusForbidden, needWrite, read)
+
+	for _, tc := range []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodPost, "/api/v1/works/" + f.workA + "/content-warnings/dismissals", map[string]any{"warning_id": "violence.arson-fire", "label": "Arson / fire"}},
+		{http.MethodDelete, "/api/v1/works/" + f.workA + "/content-warnings/dismissals/" + dismissed.WarningID, nil},
+	} {
+		res, body := f.bearer(tc.method, tc.path, read, tc.body)
+		wantChallenge(t, tc.method+" "+tc.path, res, body, http.StatusForbidden, needWrite, read)
+	}
 
 	if got := snapshot("/api/v1/works/" + f.workA); got != beforeA {
 		t.Fatalf("workA mutated after denied write calls:\n got: %s\nwant: %s", got, beforeA)

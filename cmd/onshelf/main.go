@@ -118,6 +118,7 @@ func runServe() {
 		log.Fatalf("init openwarnings: %v", err)
 	}
 	libStore.SetTaxonomyProvider(owSvc.Taxonomy)
+	libStore.SetOpenWarningsLookup(openWarningsLookupAdapter{svc: owSvc})
 	owSvc.Start()
 	defer func() { _ = owSvc.Close() }()
 
@@ -230,10 +231,23 @@ func runCheck(args []string) {
 			userFlagSet = true
 		}
 	})
-	_, _, authStore, libStore, resolver, closeDB := openStores()
+	dataDir, conn, authStore, libStore, resolver, closeDB := openStores()
 	defer closeDB()
 
 	ctx := context.Background()
+	owSvc, err := openwarnings.NewService(ctx, openwarnings.Config{
+		DB:       conn,
+		DataDir:  dataDir,
+		Disabled: true,
+	})
+	if err != nil {
+		closeDB()
+		log.Fatalf("init openwarnings: %v", err)
+	}
+	defer func() { _ = owSvc.Close() }()
+	libStore.SetTaxonomyProvider(owSvc.Taxonomy)
+	libStore.SetOpenWarningsLookup(openWarningsLookupAdapter{svc: owSvc})
+
 	userID := ""
 	if userFlagSet {
 		u, err := resolveUser(ctx, authStore, *userEmail)
@@ -303,4 +317,84 @@ func runUserCreate(args []string) {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(u)
+}
+
+type openWarningsLookupAdapter struct {
+	svc *openwarnings.Service
+}
+
+func (a openWarningsLookupAdapter) LookupBook(ctx context.Context, q library.OpenWarningsQuery) (*library.OpenWarningsResult, error) {
+	res, err := a.svc.LookupBook(ctx, openwarnings.LookupQuery{
+		ISBN13:            q.ISBN13,
+		ISBN10:            q.ISBN10,
+		OpenLibraryWorkID: q.OpenLibraryWorkID,
+		Title:             q.Title,
+		Author:            q.Author,
+	})
+	return convertOpenWarningsResult(res), err
+}
+
+func (a openWarningsLookupAdapter) LookupBooksBatch(ctx context.Context, queries []library.OpenWarningsQuery) ([]*library.OpenWarningsResult, error) {
+	in := make([]openwarnings.LookupQuery, len(queries))
+	for i, q := range queries {
+		in[i] = openwarnings.LookupQuery{
+			ISBN13:            q.ISBN13,
+			ISBN10:            q.ISBN10,
+			OpenLibraryWorkID: q.OpenLibraryWorkID,
+			Title:             q.Title,
+			Author:            q.Author,
+		}
+	}
+	res, err := a.svc.LookupBooksBatch(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*library.OpenWarningsResult, len(res))
+	for i, r := range res {
+		out[i] = convertOpenWarningsResult(r)
+	}
+	return out, nil
+}
+
+func convertOpenWarningsResult(res *openwarnings.LookupResult) *library.OpenWarningsResult {
+	if res == nil {
+		return nil
+	}
+	warnings := make([]library.OpenWarningsRolledUpWarning, len(res.Warnings))
+	for i, w := range res.Warnings {
+		assertions := make([]library.ContentWarningAssertion, len(w.Assertions))
+		for j, as := range w.Assertions {
+			assertions[j] = library.ContentWarningAssertion{
+				SourceID:        as.SourceID,
+				SourceLabel:     as.SourceLabel,
+				Severity:        as.Severity,
+				Spoiler:         as.Spoiler,
+				Scope:           as.Scope,
+				SourceURL:       as.SourceURL,
+				SourceRev:       as.SourceRev,
+				SourceUpdatedAt: as.SourceUpdatedAt,
+				IngestedAt:      as.IngestedAt,
+				Note:            as.Note,
+			}
+		}
+		warnings[i] = library.OpenWarningsRolledUpWarning{
+			WarningID:     w.WarningID,
+			Label:         w.Label,
+			Domain:        w.Domain,
+			Severity:      w.Severity,
+			Spoiler:       w.Spoiler,
+			Sources:       w.Sources,
+			SourceLabel:   w.SourceLabel,
+			SourceURL:     w.SourceURL,
+			Note:          w.Note,
+			LastUpdatedAt: w.LastUpdatedAt,
+			Assertions:    assertions,
+		}
+	}
+	return &library.OpenWarningsResult{
+		WorkID:        res.WorkID,
+		MatchedBy:     res.MatchedBy,
+		WarningStatus: res.WarningStatus,
+		Warnings:      warnings,
+	}
 }
