@@ -668,3 +668,82 @@ func TestDiscoverProfileCapPrioritizesSignalAndKeepsExclusions(t *testing.T) {
 		t.Fatalf("omitted library book must stay excluded, got %+v", rail.Candidates)
 	}
 }
+
+func TestDiscoverReplaceIfAnyPreservesStateWhenAllExcluded(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, _, aliceID, _, now := newDiscoverTestEnv(t)
+
+	if _, err := store.CreateWork(ctx, aliceID, CreateWorkInput{
+		Title: "Owned Book", Authors: []string{"Owner Author"}, OpenLibraryWorkKey: "/works/OLOWN1W", Owned: true, Status: "read",
+	}); err != nil {
+		t.Fatalf("create owned work: %v", err)
+	}
+	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
+		{Title: "Dismissed Book", Authors: []string{"Skip Author"}, OpenLibraryWorkKey: "/works/OLDISM1W", Reason: "skip"},
+	}, 1); err != nil {
+		t.Fatalf("seed dismiss candidate: %v", err)
+	}
+	seeded, err := store.GetDiscoverRail(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("get seeded rail: %v", err)
+	}
+	if err := store.DismissDiscoverCandidate(ctx, aliceID, seeded.Candidates[0].ID); err != nil {
+		t.Fatalf("dismiss candidate: %v", err)
+	}
+
+	origGen := now.UnixMilli()
+	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
+		{Title: "Cached Pick", Authors: []string{"Cached Author"}, OpenLibraryWorkKey: "/works/OLCACHE1W", Reason: "keep"},
+	}, 1); err != nil {
+		t.Fatalf("seed cached candidate: %v", err)
+	}
+	*now = now.Add(time.Hour)
+
+	for _, tc := range []struct {
+		name       string
+		candidates []DiscoverCandidate
+	}{
+		{"nil slice", nil},
+		{"only owned and dismissed", []DiscoverCandidate{
+			{Title: "Owned Book", Authors: []string{"Owner Author"}, OpenLibraryWorkKey: "/works/OLOWN1W"},
+			{Title: "Dismissed Book", Authors: []string{"Skip Author"}, OpenLibraryWorkKey: "/works/OLDISM1W"},
+		}},
+	} {
+		replaced, err := store.ReplaceDiscoverCandidatesIfAny(ctx, aliceID, tc.candidates, 2)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", tc.name, err)
+		}
+		if replaced {
+			t.Fatalf("%s: expected replaced=false", tc.name)
+		}
+		rail, err := store.GetDiscoverRail(ctx, aliceID)
+		if err != nil {
+			t.Fatalf("%s: get rail: %v", tc.name, err)
+		}
+		if rail.Status != DiscoverStatusReady || rail.GeneratedAt == nil || *rail.GeneratedAt != origGen ||
+			len(rail.Candidates) != 1 || rail.Candidates[0].Title != "Cached Pick" {
+			t.Fatalf("%s: cached rail altered: %+v", tc.name, rail)
+		}
+	}
+
+	newGen := now.UnixMilli()
+	replaced, err := store.ReplaceDiscoverCandidatesIfAny(ctx, aliceID, []DiscoverCandidate{
+		{Title: "Owned Book", Authors: []string{"Owner Author"}, OpenLibraryWorkKey: "/works/OLOWN1W"},
+		{Title: "Fresh Pick", Authors: []string{"Fresh Author"}, OpenLibraryWorkKey: "/works/OLFRESH1W", Reason: "new"},
+	}, 1)
+	if err != nil {
+		t.Fatalf("replace with survivor: %v", err)
+	}
+	if !replaced {
+		t.Fatal("expected replaced=true when a candidate survives")
+	}
+	rail, err := store.GetDiscoverRail(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("get rail after survivor replace: %v", err)
+	}
+	if rail.Status != DiscoverStatusReady || rail.GeneratedAt == nil || *rail.GeneratedAt != newGen ||
+		len(rail.Candidates) != 1 || rail.Candidates[0].Title != "Fresh Pick" {
+		t.Fatalf("unexpected rail after survivor replace: %+v", rail)
+	}
+}

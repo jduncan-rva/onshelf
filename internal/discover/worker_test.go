@@ -734,3 +734,144 @@ func TestWorkerUserTimeoutKeepsCandidates(t *testing.T) {
 		t.Fatalf("last_error = %q", lastErr)
 	}
 }
+
+func TestDiscoverPreservesCacheOnSearchErrorWithOnlyExcludedMatches(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := newTestEnv(t)
+	env.seedHistory(t, env.aliceID, 6)
+	if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 0); err != nil {
+		t.Fatalf("set bob status: %v", err)
+	}
+
+	// Dismiss one valid book for Alice before caching her current rail.
+	if err := env.lib.ReplaceDiscoverCandidates(ctx, env.aliceID, []library.DiscoverCandidate{
+		{Title: "Dismissed Pick", Authors: []string{"Skip Author"}, OpenLibraryWorkKey: "/works/OL999W", Reason: "old"},
+	}, 6); err != nil {
+		t.Fatalf("seed dismissed candidate: %v", err)
+	}
+	seeded, err := env.lib.GetDiscoverRail(ctx, env.aliceID)
+	if err != nil {
+		t.Fatalf("get seeded rail: %v", err)
+	}
+	if err := env.lib.DismissDiscoverCandidate(ctx, env.aliceID, seeded.Candidates[0].ID); err != nil {
+		t.Fatalf("dismiss candidate: %v", err)
+	}
+
+	// Seed the cached rail and backdate generated_at so any overwrite is unambiguous.
+	if err := env.lib.ReplaceDiscoverCandidates(ctx, env.aliceID, []library.DiscoverCandidate{
+		{Title: "Cached Keep", Authors: []string{"Keep Author"}, OpenLibraryWorkKey: "/works/OLKEEPW", Reason: "Keep me"},
+	}, 6); err != nil {
+		t.Fatalf("seed cached candidate: %v", err)
+	}
+	origGenAt := time.Now().Add(-time.Hour).UnixMilli()
+	if _, err := env.conn.ExecContext(ctx, `UPDATE discover_state SET generated_at = ? WHERE user_id = ?`, origGenAt, env.aliceID); err != nil {
+		t.Fatalf("backdate generated_at: %v", err)
+	}
+
+	var llmBody string
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeLLMJSON(w, llmBody)
+	}))
+	t.Cleanup(llmSrv.Close)
+	var failEligible atomic.Bool
+	failEligible.Store(true)
+	olSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		switch q {
+		case "Broken Eligible Some Author":
+			if failEligible.Load() {
+				http.Error(w, "boom", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"docs": []map[string]any{}})
+		case "Read Book 1 Author 1":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"docs": []map[string]any{{"key": "/works/OL100W", "title": "Read Book 1", "author_name": []string{"Author 1"}}},
+			})
+		case "Dismissed Pick Skip Author":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"docs": []map[string]any{{"key": "/works/OL999W", "title": "Dismissed Pick", "author_name": []string{"Skip Author"}}},
+			})
+		case "Surviving Pick Fresh Author":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"docs": []map[string]any{{"key": "/works/OL500W", "title": "Surviving Pick", "author_name": []string{"Fresh Author"}}},
+			})
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"docs": []map[string]any{}})
+		}
+	}))
+	t.Cleanup(olSrv.Close)
+	if _, err := env.settings.Save(ctx, llm.Update{Enabled: true, BaseURL: llmSrv.URL + "/v1", ModelID: "m"}); err != nil {
+		t.Fatalf("save llm settings: %v", err)
+	}
+	worker := NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}}))
+
+	// 1. Failing OL search + OL matches only for owned/dismissed works -> unavailable, cache and generated_at untouched.
+	llmBody = `{"suggestions":[
+		{"title":"Broken Eligible","author":"Some Author","reason":"Fails OL"},
+		{"title":"Read Book 1","author":"Author 1","reason":"Owned"},
+		{"title":"Dismissed Pick","author":"Skip Author","reason":"Dismissed"}
+	]}`
+	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
+		t.Fatalf("request refresh 1: %v", err)
+	}
+	worker.ProcessPending()
+	rail, err := env.lib.GetDiscoverRail(ctx, env.aliceID)
+	if err != nil {
+		t.Fatalf("get rail 1: %v", err)
+	}
+	if rail.Status != library.DiscoverStatusUnavailable || rail.GeneratedAt == nil || *rail.GeneratedAt != origGenAt ||
+		len(rail.Candidates) != 1 || rail.Candidates[0].Title != "Cached Keep" {
+		t.Fatalf("search error with only excluded matches: want unavailable preserving Cached Keep and generated_at=%d, got %+v", origGenAt, rail)
+	}
+	if status, lastErr := env.discoverState(t, env.aliceID); status != library.DiscoverStatusUnavailable || lastErr != resolverSearchError {
+		t.Fatalf("discover_state = (%q, %q), want (%q, %q)", status, lastErr, library.DiscoverStatusUnavailable, resolverSearchError)
+	}
+
+	// 2. Failing OL search + excluded matches + one surviving match -> ready with survivor, generated_at updated.
+	llmBody = `{"suggestions":[
+		{"title":"Broken Eligible","author":"Some Author","reason":"Fails OL"},
+		{"title":"Read Book 1","author":"Author 1","reason":"Owned"},
+		{"title":"Surviving Pick","author":"Fresh Author","reason":"Eligible"}
+	]}`
+	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
+		t.Fatalf("request refresh 2: %v", err)
+	}
+	worker.ProcessPending()
+	rail, err = env.lib.GetDiscoverRail(ctx, env.aliceID)
+	if err != nil {
+		t.Fatalf("get rail 2: %v", err)
+	}
+	if rail.Status != library.DiscoverStatusReady || rail.GeneratedAt == nil || *rail.GeneratedAt == origGenAt ||
+		len(rail.Candidates) != 1 || rail.Candidates[0].Title != "Surviving Pick" {
+		t.Fatalf("search error with survivor: want ready with Surviving Pick and updated generated_at, got %+v", rail)
+	}
+
+	// 3. No OL search errors + only excluded matches -> ready empty (existing behavior unchanged).
+	failEligible.Store(false)
+	llmBody = `{"suggestions":[
+		{"title":"Broken Eligible","author":"Some Author","reason":"No match"},
+		{"title":"Read Book 1","author":"Author 1","reason":"Owned"},
+		{"title":"Dismissed Pick","author":"Skip Author","reason":"Dismissed"}
+	]}`
+	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
+		t.Fatalf("request refresh 3: %v", err)
+	}
+	worker.ProcessPending()
+	rail, err = env.lib.GetDiscoverRail(ctx, env.aliceID)
+	if err != nil {
+		t.Fatalf("get rail 3: %v", err)
+	}
+	if rail.Status != library.DiscoverStatusReady || len(rail.Candidates) != 0 {
+		t.Fatalf("no search error with only excluded matches: want ready empty, got %+v", rail)
+	}
+	if status, lastErr := env.discoverState(t, env.aliceID); status != library.DiscoverStatusReady || lastErr != "" {
+		t.Fatalf("discover_state 3 = (%q, %q), want (ready, \"\")", status, lastErr)
+	}
+}
