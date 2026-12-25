@@ -360,7 +360,10 @@ func (s *Server) mcpGetUpNext(ctx context.Context, _ *mcp.CallToolRequest, _ str
 		return nil, nil, err
 	}
 	out, err := s.getUpNext(ctx, uid)
-	return nil, out, err
+	if err != nil {
+		return nil, nil, toolErr("get_up_next", err)
+	}
+	return nil, out, nil
 }
 func (s *Server) mcpAddUpNext(ctx context.Context, _ *mcp.CallToolRequest, in addUpNextArgs) (*mcp.CallToolResult, any, error) {
 	uid, err := mcpUserID(ctx)

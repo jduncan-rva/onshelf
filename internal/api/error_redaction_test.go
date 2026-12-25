@@ -53,6 +53,12 @@ func TestInternalErrorsAreRedacted(t *testing.T) {
 	}
 	assertRedacted(t, "MCP", tr.Content[0].Text)
 
+	tr = f.call(f.adminKey, "get_up_next", map[string]any{})
+	if !tr.IsError || len(tr.Content) == 0 {
+		t.Fatalf("get_up_next: want tool error, got %+v", tr)
+	}
+	assertRedacted(t, "MCP get_up_next", tr.Content[0].Text)
+
 	// Validation errors stay specific.
 	f.fails(f.adminKey, "get_work", map[string]any{}, "work_id")
 }
