@@ -21,7 +21,7 @@ const maxCoverRedirects = 5
 func newCoverClient(allowed func(netip.Addr) bool) *http.Client {
 	return &http.Client{
 		Timeout:   15 * time.Second,
-		Transport: newGuardedTransport(allowed),
+		Transport: NewGuardedTransport(allowed),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxCoverRedirects {
 				return errors.New("too many cover redirects")
@@ -32,17 +32,17 @@ func newCoverClient(allowed func(netip.Addr) bool) *http.Client {
 	}
 }
 
-// newGuardedTransport dials only addresses accepted by allowed (checked after DNS resolution) and uses no proxy.
-func newGuardedTransport(allowed func(netip.Addr) bool) *http.Transport {
+// NewGuardedTransport dials only addresses accepted by allowed (checked after DNS resolution) and uses no proxy.
+func NewGuardedTransport(allowed func(netip.Addr) bool) *http.Transport {
 	dialer := &net.Dialer{
 		Timeout: 5 * time.Second,
 		Control: func(_, address string, _ syscall.RawConn) error {
 			ap, err := netip.ParseAddrPort(address)
 			if err != nil {
-				return fmt.Errorf("cover dial address %q: %w", address, err)
+				return fmt.Errorf("dial address %q: %w", address, err)
 			}
 			if !allowed(ap.Addr()) {
-				return fmt.Errorf("cover destination %s not allowed", ap.Addr())
+				return fmt.Errorf("destination %s not allowed", ap.Addr())
 			}
 			return nil
 		},
