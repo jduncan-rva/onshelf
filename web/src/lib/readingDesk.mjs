@@ -23,9 +23,20 @@ function highestReadPosition(entries) {
   return highest === -Infinity ? null : highest;
 }
 
+function slotPosition(slot) {
+  return slot.kind === 'gap' ? slot.pos : slot.entry?.position;
+}
+
+function isNonImmediateVolumeGap(slot, highestRead) {
+  return slot.kind === 'gap' && Boolean(slot.volume) && slot.pos !== Math.floor(highestRead) + 1;
+}
+
 function nextSlotItem(series, slot, highestRead) {
   if (slot.kind === 'gap') {
-    return slot.pos > highestRead ? { kind: 'gap', series, position: slot.pos } : null;
+    if (slot.pos <= highestRead || isNonImmediateVolumeGap(slot, highestRead)) return null;
+    return slot.volume
+      ? { kind: 'gap', series, position: slot.pos, volume: slot.volume }
+      : { kind: 'gap', series, position: slot.pos };
   }
   const pos = slot.entry?.position;
   if (Number.isFinite(pos) && pos <= highestRead) return null;
@@ -44,7 +55,12 @@ function nextItemForSeries(series) {
   if (highestRead === null) return null;
 
   const missing_positions = Array.isArray(series.missing_positions) ? series.missing_positions : [];
-  for (const slot of buildSeriesStrip({ entries, missing_positions })) {
+  const missing_volumes = Array.isArray(series.missing_volumes) ? series.missing_volumes : [];
+  const slots = buildSeriesStrip({ entries, missing_positions, missing_volumes });
+  // Check numbered slots before unpositioned entries so strip ordering of trailing volumes cannot be shadowed.
+  const numbered = slots.filter((slot) => Number.isFinite(slotPosition(slot))).sort((a, b) => slotPosition(a) - slotPosition(b));
+  const unpositioned = slots.filter((slot) => !Number.isFinite(slotPosition(slot)));
+  for (const slot of [...numbered, ...unpositioned]) {
     const item = nextSlotItem(series, slot, highestRead);
     if (item === 'reading') return null;
     if (item) return item;

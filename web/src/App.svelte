@@ -757,6 +757,7 @@
       triggerEl={missingVolumeTrigger}
       onClose={closeMissingVolume}
       onAdd={addFromMissingVolume}
+      onWishlisted={() => bump()}
     />
     <AddBookModal
       open={addOpen}

@@ -239,7 +239,7 @@
     {#if detail.series.length > 0}
       <div class="space-y-5">
         {#each detail.series as s (s.id)}
-          <SeriesStrip series={s} fallbackAuthor={detail.name} {onSelectWork} {onSelectMissing} />
+          <SeriesStrip series={s} fallbackAuthor={detail.name} {onSelectWork} {onSelectMissing} onRefreshed={() => load(true)} />
         {/each}
       </div>
     {/if}

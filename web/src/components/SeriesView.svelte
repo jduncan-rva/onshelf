@@ -21,16 +21,20 @@
   let missingOnly = $state(false);
   let filtered = $derived(filterSeries(seriesList, { q, missingOnly }));
 
-  async function load() {
-    loading = true;
-    loadError = '';
+  async function load(silent = false) {
+    if (!silent) {
+      loading = true;
+      loadError = '';
+    }
     try {
       const res = await api<{ series: SeriesDetail[] }>('/api/v1/series');
       seriesList = res.series;
     } catch (err) {
-      loadError = err instanceof Error ? err.message : 'Could not load series';
+      if (!silent) {
+        loadError = err instanceof Error ? err.message : 'Could not load series';
+      }
     } finally {
-      loading = false;
+      if (!silent) loading = false;
     }
   }
 
@@ -68,7 +72,7 @@
   {/if}
 
   {#if loadError}
-    <div role="alert" class="alert alert-error">{loadError} <button type="button" onclick={load} class="btn-quiet">Retry</button></div>
+    <div role="alert" class="alert alert-error">{loadError} <button type="button" onclick={() => load()} class="btn-quiet">Retry</button></div>
   {:else if loading && seriesList.length === 0}
     <div class="space-y-5" aria-busy="true">
       <span class="sr-only" role="status">Loading series…</span>
@@ -93,7 +97,7 @@
   {:else}
     <div class="space-y-5 md:space-y-6">
       {#each filtered as s (s.id)}
-        <SeriesStrip series={s} {onSelectWork} {onSelectMissing} />
+        <SeriesStrip series={s} {onSelectWork} {onSelectMissing} onRefreshed={() => load(true)} />
       {/each}
     </div>
   {/if}

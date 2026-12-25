@@ -1,24 +1,36 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import BookCover from './BookCover.svelte';
   import ExternalSearchLinks from './ExternalSearchLinks.svelte';
+  import { api } from '../lib/api';
+  import { isSafeCoverUrl } from '../lib/cover.mjs';
   import { lockBodyScroll, restoreFocus, trapTabKey } from '../lib/dialog.mjs';
-  import { confirmer } from '../lib/feedback.mjs';
-  import type { MissingVolumeSelection } from '../lib/types';
+  import { confirmer, feedback } from '../lib/feedback.mjs';
+  import type { MissingVolumeSelection, WorkDetail } from '../lib/types';
 
   interface Props {
     selection: MissingVolumeSelection | null;
     triggerEl?: HTMLElement | null;
     onClose: () => void;
     onAdd: (selection: MissingVolumeSelection) => void;
+    onWishlisted?: (work: WorkDetail) => void;
   }
-  let { selection, triggerEl = null, onClose, onAdd }: Props = $props();
+  let { selection, triggerEl = null, onClose, onAdd, onWishlisted }: Props = $props();
 
   let dialogEl = $state<HTMLDivElement | null>(null);
+  let wishlisting = $state(false);
+  let wishlistError = $state('');
   let handingOff = false;
+
+  let canWishlist = $derived(
+    Boolean(selection?.seriesId && (selection.title || selection.trailing !== undefined))
+  );
 
   $effect(() => {
     if (!selection) return;
     handingOff = false;
+    wishlisting = false;
+    wishlistError = '';
     return lockBodyScroll();
   });
 
@@ -32,13 +44,35 @@
   });
 
   function close() {
+    if (wishlisting) return;
     onClose();
   }
 
   function handleAdd() {
-    if (!selection) return;
+    if (!selection || wishlisting) return;
     handingOff = true;
     onAdd(selection);
+  }
+
+  async function handleWishlist() {
+    if (!selection?.seriesId || wishlisting) return;
+    wishlisting = true;
+    wishlistError = '';
+    try {
+      const work = await api<WorkDetail>(
+        `/api/v1/series/${encodeURIComponent(selection.seriesId)}/volumes/${encodeURIComponent(String(selection.position))}/wishlist`,
+        { method: 'POST' }
+      );
+      feedback.success('Added to TBR');
+      onWishlisted?.(work);
+      onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not add to wishlist';
+      wishlistError = msg;
+      feedback.error(err, msg);
+    } finally {
+      wishlisting = false;
+    }
   }
 
   function onWindowKeydownCapture(e: KeyboardEvent) {
@@ -73,8 +107,8 @@
     >
       <header class="flex shrink-0 items-start justify-between gap-3 border-b px-5 py-3.5 sm:px-6" style="border-color: var(--border);">
         <div class="min-w-0">
-          <p class="font-mono-meta text-xs font-semibold tabular-nums" style="color: var(--brass-ink);">
-            Missing · #{selection.position}
+          <p class="font-mono-meta text-xs font-semibold tabular-nums" style="color: {selection.trailing ? 'var(--ink-muted)' : 'var(--brass-ink)'};">
+            {selection.trailing ? `Not in library · #${selection.position}` : `Missing · #${selection.position}`}
           </p>
           <h2 id="missing-volume-heading" class="font-serif-editorial mt-0.5 text-lg font-semibold leading-snug" style="color: var(--ink);">
             {selection.seriesName}
@@ -83,6 +117,7 @@
         <button
           type="button"
           onclick={close}
+          disabled={wishlisting}
           class="btn-quiet -mr-1.5 -mt-1 min-h-11 min-w-11 shrink-0 px-0"
           aria-label="Close"
         >
@@ -93,23 +128,48 @@
       </header>
 
       <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:px-6 sm:pb-5">
-        {#if selection.title || selection.author || selection.isbn}
-          <div class="space-y-0.5">
-            {#if selection.title}
-              <p class="font-serif-editorial text-base font-semibold leading-snug" style="color: var(--ink);">{selection.title}</p>
+        {#if selection.title || selection.author || selection.isbn || selection.firstPublishedYear}
+          <div class="flex items-start gap-3">
+            {#if isSafeCoverUrl(selection.coverUrl)}
+              <div class="w-14 shrink-0">
+                <BookCover title={selection.title} author={selection.author} coverUrl={selection.coverUrl} size="sm" />
+              </div>
             {/if}
-            {#if selection.author}
-              <p class="font-serif-editorial text-sm leading-snug" style="color: var(--ink-muted);">{selection.author}</p>
-            {/if}
-            {#if selection.isbn}
-              <p class="font-mono-meta text-xs tabular-nums" style="color: var(--ink-muted);">ISBN {selection.isbn}</p>
-            {/if}
+            <div class="min-w-0 flex-1 space-y-0.5">
+              {#if selection.title}
+                <p class="font-serif-editorial text-base font-semibold leading-snug" style="color: var(--ink);">{selection.title}</p>
+              {/if}
+              {#if selection.author}
+                <p class="font-serif-editorial text-sm leading-snug" style="color: var(--ink-muted);">{selection.author}</p>
+              {/if}
+              {#if selection.firstPublishedYear}
+                <p class="font-mono-meta text-xs tabular-nums" style="color: var(--ink-muted);">{selection.firstPublishedYear}</p>
+              {/if}
+              {#if selection.isbn}
+                <p class="font-mono-meta text-xs tabular-nums" style="color: var(--ink-muted);">ISBN {selection.isbn}</p>
+              {/if}
+            </div>
           </div>
         {/if}
 
-        <button type="button" onclick={handleAdd} class="btn-primary min-h-11 w-full">
-          Add to library
-        </button>
+        {#if wishlistError}
+          <div role="alert" class="alert alert-error text-xs">{wishlistError}</div>
+        {/if}
+
+        {#if canWishlist}
+          <div class="space-y-2">
+            <button type="button" onclick={handleWishlist} disabled={wishlisting} class="btn-primary min-h-11 w-full">
+              {wishlisting ? 'Adding to TBR…' : '+ Wishlist'}
+            </button>
+            <button type="button" onclick={handleAdd} disabled={wishlisting} class="btn-secondary min-h-11 w-full">
+              + Add to library
+            </button>
+          </div>
+        {:else}
+          <button type="button" onclick={handleAdd} class="btn-primary min-h-11 w-full">
+            + Add to library
+          </button>
+        {/if}
 
         <ExternalSearchLinks
           heading="Find this volume"
