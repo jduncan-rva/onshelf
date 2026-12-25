@@ -31,10 +31,11 @@ const contentWarningOrderSQL = `CASE severity
 
 // ContentWarningInput holds the editable fields for creating, updating, or importing a content warning.
 type ContentWarningInput struct {
-	Label     string `json:"label"`
-	Severity  string `json:"severity"`
-	Note      string `json:"note"`
-	SourceURL string `json:"source_url"`
+	Label          string `json:"label"`
+	Severity       string `json:"severity"`
+	Note           string `json:"note"`
+	SourceURL      string `json:"source_url"`
+	OpenWarningsID string `json:"openwarnings_id,omitempty"`
 }
 
 // CanonicalContentWarning is one canonical OpenWarnings vocabulary entry.
@@ -81,6 +82,7 @@ type normalizedContentWarning struct {
 	severity        string
 	note            string
 	sourceURL       string
+	openWarningsID  string
 }
 
 func normalizeContentWarningLabel(raw string) string {
@@ -111,14 +113,22 @@ func normalizeContentWarningInput(in ContentWarningInput, tax *taxonomy.Taxonomy
 			return normalizedContentWarning{}, err
 		}
 	}
+	openWarningsID := strings.TrimSpace(in.OpenWarningsID)
+	domain := tax.LookupDomain(label)
+	if domain == "" && openWarningsID != "" {
+		if tw, ok := tax.ByID(openWarningsID); ok {
+			domain = tw.DomainLabel
+		}
+	}
 	norm := strings.ToLower(label)
 	return normalizedContentWarning{
 		label:           label,
 		normalizedLabel: norm,
-		domain:          tax.LookupDomain(label),
+		domain:          domain,
 		severity:        severity,
 		note:            note,
 		sourceURL:       sourceURL,
+		openWarningsID:  openWarningsID,
 	}, nil
 }
 
@@ -145,9 +155,16 @@ func isUniqueConstraintErr(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint")
 }
 
+func contentWarningUniqueErr(err error, label, openWarningsID string) error {
+	if openWarningsID != "" && strings.Contains(err.Error(), "openwarnings_id") {
+		return fmt.Errorf("%w: an override for OpenWarnings warning %q already exists on this work", ErrInvalidInput, openWarningsID)
+	}
+	return fmt.Errorf("%w: content warning %q already exists on this work", ErrInvalidInput, label)
+}
+
 func (s *Store) loadContentWarnings(ctx context.Context, workID string) ([]ContentWarning, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, work_id, label, domain, severity, note, source, source_url, created_at, updated_at
+		SELECT id, work_id, openwarnings_id, label, domain, severity, note, source, source_url, created_at, updated_at
 		FROM work_content_warnings
 		WHERE work_id = ?
 		ORDER BY `+contentWarningOrderSQL, workID)
@@ -158,15 +175,38 @@ func (s *Store) loadContentWarnings(ctx context.Context, workID string) ([]Conte
 	out := make([]ContentWarning, 0)
 	for rows.Next() {
 		var cw ContentWarning
-		if err := rows.Scan(&cw.ID, &cw.WorkID, &cw.Label, &cw.Domain, &cw.Severity, &cw.Note, &cw.Source, &cw.SourceURL, &cw.CreatedAt, &cw.UpdatedAt); err != nil {
+		if err := rows.Scan(&cw.ID, &cw.WorkID, &cw.WarningID, &cw.Label, &cw.Domain, &cw.Severity, &cw.Note, &cw.Source, &cw.SourceURL, &cw.CreatedAt, &cw.UpdatedAt); err != nil {
 			return nil, err
 		}
+		cw.Origin = ContentWarningOriginLocal
 		out = append(out, cw)
 	}
 	return out, rows.Err()
 }
 
+func (s *Store) loadContentWarningDismissals(ctx context.Context, workID string) ([]DismissedContentWarning, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT warning_id, label, created_at
+		FROM work_content_warning_dismissals
+		WHERE work_id = ?
+		ORDER BY created_at DESC, warning_id ASC`, workID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]DismissedContentWarning, 0)
+	for rows.Next() {
+		var d DismissedContentWarning
+		if err := rows.Scan(&d.WarningID, &d.Label, &d.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
 // AddContentWarning attaches a manual content warning to a work visible to userID.
+// When OpenWarningsID is set, any matching dismissal on the work is cleared atomically.
 func (s *Store) AddContentWarning(ctx context.Context, userID, workID string, in ContentWarningInput) (*ContentWarning, error) {
 	if err := requireVisibleWork(ctx, s.db, userID, workID); err != nil {
 		return nil, err
@@ -179,65 +219,86 @@ func (s *Store) AddContentWarning(ctx context.Context, userID, workID string, in
 	cw := ContentWarning{
 		ID:        db.NewID(),
 		WorkID:    workID,
+		WarningID: norm.openWarningsID,
 		Label:     norm.label,
 		Domain:    norm.domain,
 		Severity:  norm.severity,
 		Note:      norm.note,
 		Source:    contentWarningSourceManual,
 		SourceURL: norm.sourceURL,
+		Origin:    ContentWarningOriginLocal,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO work_content_warnings (id, work_id, label, normalized_label, domain, severity, note, source, source_url, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, cw.ID, cw.WorkID, cw.Label, norm.normalizedLabel, cw.Domain, cw.Severity, cw.Note, cw.Source, cw.SourceURL, cw.CreatedAt, cw.UpdatedAt)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin add content warning: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO work_content_warnings (id, work_id, openwarnings_id, label, normalized_label, domain, severity, note, source, source_url, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, cw.ID, cw.WorkID, cw.WarningID, cw.Label, norm.normalizedLabel, cw.Domain, cw.Severity, cw.Note, cw.Source, cw.SourceURL, cw.CreatedAt, cw.UpdatedAt)
 	if isUniqueConstraintErr(err) {
-		return nil, fmt.Errorf("%w: content warning %q already exists on this work", ErrInvalidInput, cw.Label)
+		return nil, contentWarningUniqueErr(err, cw.Label, cw.WarningID)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("insert content warning: %w", err)
+	}
+	if cw.WarningID != "" {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM work_content_warning_dismissals WHERE work_id = ? AND warning_id = ?`, cw.WorkID, cw.WarningID); err != nil {
+			return nil, fmt.Errorf("clear dismissed content warning: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit add content warning: %w", err)
 	}
 	return &cw, nil
 }
 
 // UpdateContentWarning replaces the editable fields of a warning on a work visible to userID
-// and marks the warning source as manual.
+// and marks the warning source as manual. An empty OpenWarningsID preserves the existing link.
 func (s *Store) UpdateContentWarning(ctx context.Context, userID, warningID string, in ContentWarningInput) (*ContentWarning, error) {
 	var cw ContentWarning
 	err := s.db.QueryRowContext(ctx, `
-		SELECT cw.id, cw.work_id, cw.created_at
+		SELECT cw.id, cw.work_id, cw.openwarnings_id, cw.created_at
 		FROM work_content_warnings cw
 		JOIN works w ON w.id = cw.work_id
 		WHERE cw.id = ? AND `+visibleWork,
 		warningID, userID, userID, userID, userID,
-	).Scan(&cw.ID, &cw.WorkID, &cw.CreatedAt)
+	).Scan(&cw.ID, &cw.WorkID, &cw.WarningID, &cw.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("lookup content warning: %w", err)
 	}
-	norm, err := normalizeContentWarningInput(in, s.activeTaxonomy())
+	effectiveIn := in
+	if strings.TrimSpace(effectiveIn.OpenWarningsID) == "" {
+		effectiveIn.OpenWarningsID = cw.WarningID
+	}
+	norm, err := normalizeContentWarningInput(effectiveIn, s.activeTaxonomy())
 	if err != nil {
 		return nil, err
 	}
 	now := s.now().UnixMilli()
+	cw.WarningID = norm.openWarningsID
 	cw.Label = norm.label
 	cw.Domain = norm.domain
 	cw.Severity = norm.severity
 	cw.Note = norm.note
 	cw.Source = contentWarningSourceManual
 	cw.SourceURL = norm.sourceURL
+	cw.Origin = ContentWarningOriginLocal
 	cw.UpdatedAt = now
 
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE work_content_warnings
-		SET label = ?, normalized_label = ?, domain = ?, severity = ?, note = ?, source = ?, source_url = ?, updated_at = ?
+		SET openwarnings_id = ?, label = ?, normalized_label = ?, domain = ?, severity = ?, note = ?, source = ?, source_url = ?, updated_at = ?
 		WHERE id = ?
-	`, cw.Label, norm.normalizedLabel, cw.Domain, cw.Severity, cw.Note, cw.Source, cw.SourceURL, cw.UpdatedAt, cw.ID)
+	`, cw.WarningID, cw.Label, norm.normalizedLabel, cw.Domain, cw.Severity, cw.Note, cw.Source, cw.SourceURL, cw.UpdatedAt, cw.ID)
 	if isUniqueConstraintErr(err) {
-		return nil, fmt.Errorf("%w: content warning %q already exists on this work", ErrInvalidInput, cw.Label)
+		return nil, contentWarningUniqueErr(err, cw.Label, cw.WarningID)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("update content warning: %w", err)
@@ -246,14 +307,109 @@ func (s *Store) UpdateContentWarning(ctx context.Context, userID, warningID stri
 }
 
 // DeleteContentWarning removes a content warning on a work visible to userID.
+// If the row carries a non-empty openwarnings_id, a dismissal is recorded in the same transaction.
 func (s *Store) DeleteContentWarning(ctx context.Context, userID, warningID string) error {
-	res, err := s.db.ExecContext(ctx, `
-		DELETE FROM work_content_warnings
-		WHERE id = ?
-		  AND EXISTS (SELECT 1 FROM works w WHERE w.id = work_content_warnings.work_id AND `+visibleWork+`)
-	`, warningID, userID, userID, userID, userID)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		return fmt.Errorf("begin delete content warning: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var workID, label, openWarningsID string
+	err = tx.QueryRowContext(ctx, `
+		SELECT cw.work_id, cw.label, cw.openwarnings_id
+		FROM work_content_warnings cw
+		JOIN works w ON w.id = cw.work_id
+		WHERE cw.id = ? AND `+visibleWork,
+		warningID, userID, userID, userID, userID,
+	).Scan(&workID, &label, &openWarningsID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("lookup content warning: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM work_content_warnings WHERE id = ?`, warningID); err != nil {
 		return fmt.Errorf("delete content warning: %w", err)
+	}
+	if wid := strings.TrimSpace(openWarningsID); wid != "" {
+		now := s.now().UnixMilli()
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO work_content_warning_dismissals (work_id, warning_id, label, created_at)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT(work_id, warning_id) DO UPDATE SET
+				label = CASE WHEN excluded.label != '' THEN excluded.label ELSE work_content_warning_dismissals.label END,
+				created_at = excluded.created_at
+		`, workID, wid, strings.TrimSpace(label), now); err != nil {
+			return fmt.Errorf("record content warning dismissal: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit delete content warning: %w", err)
+	}
+	return nil
+}
+
+// DismissContentWarning idempotently suppresses an OpenWarnings warning ID on a work visible to userID.
+func (s *Store) DismissContentWarning(ctx context.Context, userID, workID, warningID, label string) (*DismissedContentWarning, error) {
+	if err := requireVisibleWork(ctx, s.db, userID, workID); err != nil {
+		return nil, err
+	}
+	wid := strings.TrimSpace(warningID)
+	if wid == "" {
+		return nil, fmt.Errorf("%w: warning_id is required", ErrInvalidInput)
+	}
+	cleanLabel := strings.Join(strings.Fields(label), " ")
+	if utf8.RuneCountInString(cleanLabel) > maxContentWarningLabelRunes {
+		return nil, fmt.Errorf("%w: content warning label must be at most %d characters", ErrInvalidInput, maxContentWarningLabelRunes)
+	}
+	if cleanLabel == "" {
+		if tw, ok := s.activeTaxonomy().ByID(wid); ok {
+			cleanLabel = tw.Label
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin dismiss content warning: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := s.now().UnixMilli()
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO work_content_warning_dismissals (work_id, warning_id, label, created_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(work_id, warning_id) DO NOTHING
+	`, workID, wid, cleanLabel, now); err != nil {
+		return nil, fmt.Errorf("dismiss content warning: %w", err)
+	}
+	var out DismissedContentWarning
+	if err := tx.QueryRowContext(ctx, `
+		SELECT warning_id, label, created_at
+		FROM work_content_warning_dismissals
+		WHERE work_id = ? AND warning_id = ?
+	`, workID, wid).Scan(&out.WarningID, &out.Label, &out.CreatedAt); err != nil {
+		return nil, fmt.Errorf("load dismissed content warning: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit dismiss content warning: %w", err)
+	}
+	return &out, nil
+}
+
+// RestoreContentWarning removes a local dismissal for an OpenWarnings warning ID on a work visible to userID.
+func (s *Store) RestoreContentWarning(ctx context.Context, userID, workID, warningID string) error {
+	if err := requireVisibleWork(ctx, s.db, userID, workID); err != nil {
+		return err
+	}
+	wid := strings.TrimSpace(warningID)
+	if wid == "" {
+		return fmt.Errorf("%w: warning_id is required", ErrInvalidInput)
+	}
+	res, err := s.db.ExecContext(ctx, `
+		DELETE FROM work_content_warning_dismissals
+		WHERE work_id = ? AND warning_id = ?
+	`, workID, wid)
+	if err != nil {
+		return fmt.Errorf("restore content warning: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {

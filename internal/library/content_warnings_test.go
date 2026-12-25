@@ -669,3 +669,138 @@ func TestContentWarningsDynamicTaxonomyProvider(t *testing.T) {
 		t.Fatalf("fallback vocab = version %q count %d, want 0.1.0 / 193", fallbackVocab.TaxonomyVersion, len(fallbackVocab.Canonical))
 	}
 }
+
+func TestContentWarningsOverridesAndDismissalsLifecycle(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _, alice, bob := openCWTestStore(t)
+	now := time.UnixMilli(1700000100000)
+	s.now = func() time.Time { return now }
+
+	work, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Override Lifecycle", Owned: true})
+	if err != nil {
+		t.Fatalf("create work: %v", err)
+	}
+	spiders, ok := taxonomy.Embedded().LookupWarning("Spiders")
+	if !ok {
+		t.Fatal("missing canonical Spiders warning in embedded taxonomy")
+	}
+
+	// Dismissing is idempotent and preserves original created_at.
+	d1, err := s.DismissContentWarning(ctx, alice, work.ID, spiders.ID, "")
+	if err != nil {
+		t.Fatalf("dismiss spiders: %v", err)
+	}
+	if d1.WarningID != spiders.ID || d1.Label != spiders.Label || d1.CreatedAt != now.UnixMilli() {
+		t.Fatalf("unexpected dismissal: %+v", d1)
+	}
+	later := now.Add(time.Minute)
+	s.now = func() time.Time { return later }
+	d2, err := s.DismissContentWarning(ctx, alice, work.ID, spiders.ID, "Renamed")
+	if err != nil {
+		t.Fatalf("repeat dismiss spiders: %v", err)
+	}
+	if !reflect.DeepEqual(d1, d2) {
+		t.Fatalf("repeat dismissal changed: got %+v want %+v", d2, d1)
+	}
+
+	// Visibility and validation checks for dismiss/restore.
+	if _, err := s.DismissContentWarning(ctx, bob, work.ID, spiders.ID, "Spiders"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bob dismiss err = %v, want ErrNotFound", err)
+	}
+	if err := s.RestoreContentWarning(ctx, bob, work.ID, spiders.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bob restore err = %v, want ErrNotFound", err)
+	}
+	if _, err := s.DismissContentWarning(ctx, alice, work.ID, "   ", "Blank"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("blank warning_id dismiss err = %v, want ErrInvalidInput", err)
+	}
+
+	// Adding an override with OpenWarningsID clears the matching dismissal.
+	added, err := s.AddContentWarning(ctx, alice, work.ID, ContentWarningInput{
+		Label:          "Custom Arachnid Note",
+		Severity:       "minor",
+		Note:           "Brief scene",
+		OpenWarningsID: spiders.ID,
+	})
+	if err != nil {
+		t.Fatalf("add override: %v", err)
+	}
+	if added.WarningID != spiders.ID || added.Origin != ContentWarningOriginLocal || added.Domain != spiders.DomainLabel {
+		t.Fatalf("unexpected override row: %+v", added)
+	}
+	detail, err := s.GetWork(ctx, alice, work.ID)
+	if err != nil {
+		t.Fatalf("get work after override: %v", err)
+	}
+	if len(detail.DismissedContentWarnings) != 0 {
+		t.Fatalf("expected dismissal cleared on override add, got %+v", detail.DismissedContentWarnings)
+	}
+
+	// Duplicate openwarnings_id override is rejected with ErrInvalidInput.
+	if _, err := s.AddContentWarning(ctx, alice, work.ID, ContentWarningInput{
+		Label:          "Different label",
+		OpenWarningsID: spiders.ID,
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("duplicate openwarnings_id err = %v, want ErrInvalidInput", err)
+	}
+
+	// Repeated UpdateContentWarning without OpenWarningsID preserves the override link.
+	edit1, err := s.UpdateContentWarning(ctx, alice, added.ID, ContentWarningInput{
+		Label:    "Custom Arachnid Note",
+		Severity: "moderate",
+		Note:     "First edit",
+	})
+	if err != nil {
+		t.Fatalf("first update: %v", err)
+	}
+	edit2, err := s.UpdateContentWarning(ctx, alice, added.ID, ContentWarningInput{
+		Label:    "Even More Custom Label",
+		Severity: "graphic",
+		Note:     "Second edit",
+	})
+	if err != nil {
+		t.Fatalf("second update: %v", err)
+	}
+	if edit1.WarningID != spiders.ID || edit2.WarningID != spiders.ID || edit2.Origin != ContentWarningOriginLocal || edit2.Domain != spiders.DomainLabel {
+		t.Fatalf("openwarnings_id not preserved across repeated edits: edit1=%+v edit2=%+v", edit1, edit2)
+	}
+
+	// Deleting a plain manual row does NOT record a dismissal.
+	plain, err := s.AddContentWarning(ctx, alice, work.ID, ContentWarningInput{Label: "Fire"})
+	if err != nil {
+		t.Fatalf("add plain warning: %v", err)
+	}
+	if err := s.DeleteContentWarning(ctx, alice, plain.ID); err != nil {
+		t.Fatalf("delete plain warning: %v", err)
+	}
+	detail, err = s.GetWork(ctx, alice, work.ID)
+	if err != nil {
+		t.Fatalf("get work after plain delete: %v", err)
+	}
+	if len(detail.DismissedContentWarnings) != 0 {
+		t.Fatalf("deleting plain manual row recorded unexpected dismissal: %+v", detail.DismissedContentWarnings)
+	}
+
+	// Deleting an override row atomically records a dismissal.
+	if err := s.DeleteContentWarning(ctx, alice, added.ID); err != nil {
+		t.Fatalf("delete override warning: %v", err)
+	}
+	detail, err = s.GetWork(ctx, alice, work.ID)
+	if err != nil {
+		t.Fatalf("get work after override delete: %v", err)
+	}
+	if len(detail.ContentWarnings) != 0 || len(detail.DismissedContentWarnings) != 1 {
+		t.Fatalf("after override delete: warnings=%+v dismissals=%+v", detail.ContentWarnings, detail.DismissedContentWarnings)
+	}
+	if got := detail.DismissedContentWarnings[0]; got.WarningID != spiders.ID || got.Label != "Even More Custom Label" {
+		t.Fatalf("unexpected dismissal after override delete: %+v", got)
+	}
+
+	// Restore removes the dismissal; second restore returns ErrNotFound.
+	if err := s.RestoreContentWarning(ctx, alice, work.ID, spiders.ID); err != nil {
+		t.Fatalf("restore dismissal: %v", err)
+	}
+	if err := s.RestoreContentWarning(ctx, alice, work.ID, spiders.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second restore err = %v, want ErrNotFound", err)
+	}
+}

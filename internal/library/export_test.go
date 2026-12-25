@@ -367,8 +367,8 @@ func TestExportWorksConstantQueryCount(t *testing.T) {
 	}
 	q150 := cc.queries.Load()
 
-	if q1 != 8 || q10 != q1 || q150 != q1 {
-		t.Fatalf("query counts not constant: 1=%d, 10=%d, 150=%d (want 8 each)", q1, q10, q150)
+	if q1 != 9 || q10 != q1 || q150 != q1 {
+		t.Fatalf("query counts not constant: 1=%d, 10=%d, 150=%d (want 9 each)", q1, q10, q150)
 	}
 }
 

@@ -437,3 +437,88 @@ func TestStoryGraphCSVCapsContentWarningDescriptionRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+type exportOWStub struct {
+	result *library.OpenWarningsResult
+}
+
+func (s exportOWStub) LookupBook(context.Context, library.OpenWarningsQuery) (*library.OpenWarningsResult, error) {
+	return s.result, nil
+}
+
+func (s exportOWStub) LookupBooksBatch(_ context.Context, qs []library.OpenWarningsQuery) ([]*library.OpenWarningsResult, error) {
+	out := make([]*library.OpenWarningsResult, len(qs))
+	for i := range qs {
+		out[i] = s.result
+	}
+	return out, nil
+}
+
+func TestExportsExcludeUnmodifiedOpenWarningsDatasetRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, as, _ := newStore(t)
+	a := must(as.CreateUser(ctx, "a@example.test", "Alice", "password123", "admin"))
+	w := must(store.CreateWork(ctx, a.ID, library.CreateWorkInput{
+		Title: "Boundary Book", Authors: []string{"Author"}, ISBN: "9780441172719", Owned: true, Status: "read",
+	}))
+	must(store.AddContentWarning(ctx, a.ID, w.ID, library.ContentWarningInput{
+		Label:          "Local Override",
+		Severity:       "minor",
+		Note:           "My note",
+		OpenWarningsID: "ow.gore",
+	}))
+	must(store.DismissContentWarning(ctx, a.ID, w.ID, "ow.dismissed", "Dismissed Warning"))
+
+	store.SetOpenWarningsLookup(exportOWStub{
+		result: &library.OpenWarningsResult{
+			WorkID:        "ow-work",
+			MatchedBy:     "isbn13",
+			WarningStatus: "has_warnings",
+			Warnings: []library.OpenWarningsRolledUpWarning{
+				{WarningID: "ow.gore", Label: "Dataset Gore", Domain: "Violence", Severity: "graphic", Sources: []string{"btw"}},
+				{WarningID: "ow.dismissed", Label: "Dismissed Warning", Domain: "Violence", Severity: "moderate", Sources: []string{"btw"}},
+				{WarningID: "ow.unmodified", Label: "Unmodified Dataset Warning", Domain: "Death & Grief", Severity: "graphic", Sources: []string{"btw"}},
+			},
+		},
+	})
+
+	// GetWork sees both the local override and the unmodified dataset row.
+	detail := must(store.GetWork(ctx, a.ID, w.ID))
+	if len(detail.ContentWarnings) != 2 {
+		t.Fatalf("GetWork warnings = %+v, want 2 (override + unmodified dataset row)", detail.ContentWarnings)
+	}
+
+	// JSON backup includes only household local rows (with override link) and dismissals.
+	var jsonBuf bytes.Buffer
+	if err := JSONBackup(ctx, store, *a, &jsonBuf); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(jsonBuf.String(), "Unmodified Dataset Warning") {
+		t.Fatalf("JSON backup leaked unmodified dataset warning: %s", jsonBuf.String())
+	}
+	var doc BackupDocument
+	if err := json.Unmarshal(jsonBuf.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Works) != 1 {
+		t.Fatalf("doc.Works len = %d, want 1", len(doc.Works))
+	}
+	gotWork := doc.Works[0]
+	if len(gotWork.ContentWarnings) != 1 || gotWork.ContentWarnings[0].WarningID != "ow.gore" || gotWork.ContentWarnings[0].Origin != library.ContentWarningOriginLocal {
+		t.Fatalf("JSON content_warnings = %+v", gotWork.ContentWarnings)
+	}
+	if len(gotWork.DismissedContentWarnings) != 1 || gotWork.DismissedContentWarnings[0].WarningID != "ow.dismissed" {
+		t.Fatalf("JSON dismissed_content_warnings = %+v", gotWork.DismissedContentWarnings)
+	}
+
+	// StoryGraph CSV excludes unmodified dataset rows too.
+	var csvBuf bytes.Buffer
+	if err := StoryGraphCSV(ctx, store, a.ID, &csvBuf); err != nil {
+		t.Fatal(err)
+	}
+	csvOut := csvBuf.String()
+	if !strings.Contains(csvOut, "Local Override") || strings.Contains(csvOut, "Unmodified Dataset Warning") {
+		t.Fatalf("unexpected StoryGraph CSV content warnings: %s", csvOut)
+	}
+}

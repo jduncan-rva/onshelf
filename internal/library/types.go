@@ -34,29 +34,76 @@ type WorkSummary struct {
 
 type WorkDetail struct {
 	WorkSummary
-	MetadataOverrides []string         `json:"metadata_overrides"`
-	IndexTagsStatus   string           `json:"index_tags_status,omitempty"`
-	IndexTagsError    string           `json:"index_tags_error,omitempty"`
-	EnrichmentError   string           `json:"enrichment_error,omitempty"`
-	Editions          []Edition        `json:"editions"`
-	Copies            []Copy           `json:"copies"`
-	UserBook          UserBook         `json:"user_book"`
-	ReadRuns          []ReadRun        `json:"read_runs"`
-	ContentWarnings   []ContentWarning `json:"content_warnings"`
+	MetadataOverrides        []string                  `json:"metadata_overrides"`
+	IndexTagsStatus          string                    `json:"index_tags_status,omitempty"`
+	IndexTagsError           string                    `json:"index_tags_error,omitempty"`
+	EnrichmentError          string                    `json:"enrichment_error,omitempty"`
+	Editions                 []Edition                 `json:"editions"`
+	Copies                   []Copy                    `json:"copies"`
+	UserBook                 UserBook                  `json:"user_book"`
+	ReadRuns                 []ReadRun                 `json:"read_runs"`
+	ContentWarnings          []ContentWarning          `json:"content_warnings"`
+	ContentWarningStatus     string                    `json:"content_warning_status"`
+	DismissedContentWarnings []DismissedContentWarning `json:"dismissed_content_warnings"`
 }
 
-// ContentWarning is a shared catalog warning attached to a work.
-type ContentWarning struct {
-	ID        string `json:"id"`
-	WorkID    string `json:"work_id"`
+const (
+	ContentWarningOriginLocal        = "local"
+	ContentWarningOriginOpenWarnings = "openwarnings"
+
+	ContentWarningStatusHasWarnings  = "has_warnings"
+	ContentWarningStatusVerifiedNone = "verified_none"
+	ContentWarningStatusUnreviewed   = "unreviewed"
+)
+
+// ContentWarningAssertion is one source-attributed assertion backing an OpenWarnings warning.
+type ContentWarningAssertion struct {
+	SourceID        string `json:"source_id"`
+	SourceLabel     string `json:"source_label"`
+	Severity        string `json:"severity,omitempty"`
+	Spoiler         bool   `json:"spoiler,omitempty"`
+	Scope           string `json:"scope,omitempty"`
+	SourceURL       string `json:"source_url,omitempty"`
+	SourceRev       string `json:"source_rev,omitempty"`
+	SourceUpdatedAt string `json:"source_updated_at,omitempty"`
+	IngestedAt      string `json:"ingested_at,omitempty"`
+	Note            string `json:"note,omitempty"`
+}
+
+// DismissedContentWarning records a local suppression of an OpenWarnings warning ID on a work.
+type DismissedContentWarning struct {
+	WarningID string `json:"warning_id"`
+	Label     string `json:"label"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+// OfflineContentWarning is the compact warning projection included in offline snapshots.
+type OfflineContentWarning struct {
+	WarningID string `json:"warning_id,omitempty"`
 	Label     string `json:"label"`
 	Domain    string `json:"domain"`
 	Severity  string `json:"severity"`
-	Note      string `json:"note"`
-	Source    string `json:"source"`
-	SourceURL string `json:"source_url"`
-	CreatedAt int64  `json:"created_at"`
-	UpdatedAt int64  `json:"updated_at"`
+	Spoiler   bool   `json:"spoiler,omitempty"`
+	Origin    string `json:"origin"`
+}
+
+// ContentWarning is a local or read-time OpenWarnings warning attached to a work.
+type ContentWarning struct {
+	ID         string                    `json:"id"`
+	WorkID     string                    `json:"work_id"`
+	WarningID  string                    `json:"warning_id,omitempty"`
+	Label      string                    `json:"label"`
+	Domain     string                    `json:"domain"`
+	Severity   string                    `json:"severity"`
+	Note       string                    `json:"note"`
+	Source     string                    `json:"source"`
+	SourceURL  string                    `json:"source_url"`
+	Origin     string                    `json:"origin"`
+	Spoiler    bool                      `json:"spoiler,omitempty"`
+	Sources    []string                  `json:"sources,omitempty"`
+	Assertions []ContentWarningAssertion `json:"assertions,omitempty"`
+	CreatedAt  int64                     `json:"created_at"`
+	UpdatedAt  int64                     `json:"updated_at"`
 }
 
 type AuthorRef struct {
@@ -165,12 +212,14 @@ type CandidateBook struct {
 // CheckVerdict is the Work-level bookstore verdict for one resolved book. Work
 // is set only when the book matches a work visible to the caller.
 type CheckVerdict struct {
-	MatchedBy         string          `json:"matched_by"`
-	Verdict           string          `json:"verdict"`
-	Headline          string          `json:"headline"`
-	Work              *WorkDetail     `json:"work,omitempty"`
-	HouseholdActivity []MemberSummary `json:"household_activity,omitempty"`
-	SeriesContext     *SeriesContext  `json:"series_context,omitempty"`
+	MatchedBy            string           `json:"matched_by"`
+	Verdict              string           `json:"verdict"`
+	Headline             string           `json:"headline"`
+	Work                 *WorkDetail      `json:"work,omitempty"`
+	HouseholdActivity    []MemberSummary  `json:"household_activity,omitempty"`
+	SeriesContext        *SeriesContext   `json:"series_context,omitempty"`
+	ContentWarnings      []ContentWarning `json:"content_warnings"`
+	ContentWarningStatus string           `json:"content_warning_status"`
 }
 
 // CheckCandidate is one selectable upstream catalog result with its own verdict.
