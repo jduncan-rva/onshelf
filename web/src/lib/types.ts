@@ -144,11 +144,14 @@ export interface ReadRun {
   source: string;
 }
 
+export interface ContentWarning { id: string; work_id: string; label: string; domain: string; severity: '' | 'minor' | 'moderate' | 'graphic'; note: string; source: string; source_url: string; created_at: number; updated_at: number; }
+
 export interface WorkDetail extends WorkSummary {
   metadata_overrides: string[];
   index_tags_status?: string;
   index_tags_error?: string;
   enrichment_error?: string;
+  content_warnings: ContentWarning[];
   editions: Edition[];
   copies: Copy[];
   user_book: UserBook;
