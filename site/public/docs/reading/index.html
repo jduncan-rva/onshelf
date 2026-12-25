@@ -132,7 +132,7 @@
 
             <h3 class="subsection-heading" id="kindle-links">Kindle links and share text</h3>
             <ul>
-              <li>A Kindle ASIN is 10 characters, usually starting with B. OnShelf matches it exactly to a book you own or track, and otherwise looks it up when online metadata lookup is on.</li>
+              <li>A Kindle ASIN is 10 letters and digits that start with B and contain at least one digit. OnShelf matches it exactly to a book you own or track, and otherwise looks it up when online metadata lookup is on.</li>
               <li>OnShelf reads the ASIN and title from an Amazon or Kindle link. It never opens the page.</li>
               <li>You can paste a whole Kindle share message. OnShelf keeps the text as you pasted it and finds the book in it.</li>
               <li>Short links such as <code>a.co</code> or <code>amzn.to</code> are not expanded. OnShelf shows a note asking you to enter the title, a full product link, or the ASIN instead, and sends no request.</li>
@@ -146,7 +146,7 @@
             <h3 class="subsection-heading" id="adding-from-a-scan">Adding from a scan</h3>
             <ul>
               <li><em>Add to library</em> adds a paperback or hardcover copy. The format is detected for you, and you can change it.</li>
-              <li><em>Kindle</em> appears beside paperback and hardcover when your lookup was a Kindle ASIN, link, or share text, and it is selected by default for those. It adds one Kindle copy with that ASIN. Paperback and hardcover copies never get a Kindle ASIN.</li>
+              <li><em>Kindle</em> appears beside paperback and hardcover on scan results, unless you already own a Kindle copy. It is selected by default when your lookup was a Kindle ASIN, an Amazon or Kindle link, share text, or a kept ASIN; ISBN and title lookups keep paperback or hardcover selected. A Kindle copy records an ASIN only when one was found or kept from your lookup. Paperback and hardcover copies never get a Kindle ASIN.</li>
               <li>If you already own the book as a Kindle copy, Kindle is not offered again. If you own only the print edition, Kindle is offered alone so you do not add a duplicate print copy.</li>
               <li>If you have not set a status for the book yet, adding it puts it on your TBR. A book that already has a status keeps it. This applies to Kindle copies too.</li>
               <li>Tick <em>Read</em> before adding if you have already read the book. This sets the status to Read but does not record a date, because OnShelf does not invent reading history.</li>
