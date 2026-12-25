@@ -207,7 +207,6 @@ export interface CheckCandidate {
   verdict: CheckResult['verdict'];
   headline: string;
   work?: WorkDetail;
-  kindle_url?: string;
   household_activity?: MemberSummary[];
   series_context?: SeriesContext;
   content_warnings?: ContentWarning[];
@@ -219,7 +218,6 @@ export interface CheckResult {
   matched_by: string;
   verdict: 'owned_unread' | 'owned_reading' | 'owned_read' | 'not_owned_tbr' | 'not_owned_read' | 'not_in_library';
   headline: string;
-  kindle_url?: string;
   household_activity?: MemberSummary[];
   series_context?: SeriesContext;
   content_warnings?: ContentWarning[];

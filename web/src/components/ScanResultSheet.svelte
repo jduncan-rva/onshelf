@@ -82,7 +82,7 @@
   let familyOwners = $derived(buildFamilyOwnershipItems(result?.household_activity));
   let seriesCue = $derived(formatSeriesContext(result?.series_context));
   let linkInput = $derived(scanSearchLinkInput(result));
-  let topKindleUrl = $derived(kindleLinkUrl(result));
+  let topKindleUrl = $derived(kindleLinkUrl(result?.work));
   let actionsDisabled = $derived(busy || loading);
   let canAddToLibrary = $derived(canAddToLibraryForResult(result, { cachedOnly }));
   let canAddToTBR = $derived(canAddToTBRForResult(result, { cachedOnly }));
