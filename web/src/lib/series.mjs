@@ -1,14 +1,35 @@
+function collectMissingVolumes(series) {
+  const volumeByPos = new Map();
+  const trailing = [];
+  const gapSet = new Set(Array.isArray(series.missing_positions) ? series.missing_positions : []);
+  for (const vol of Array.isArray(series.missing_volumes) ? series.missing_volumes : []) {
+    if (!Number.isFinite(vol?.position)) continue;
+    volumeByPos.set(vol.position, vol);
+    if (vol.trailing) trailing.push(vol);
+    else gapSet.add(vol.position);
+  }
+  trailing.sort((a, b) => a.position - b.position);
+  return { volumeByPos, trailing, gapSet, gaps: [...gapSet].sort((a, b) => a - b) };
+}
+
 export function buildSeriesStrip(series) {
   const slots = [];
-  const gaps = [...series.missing_positions].sort((a, b) => a - b);
+  const { volumeByPos, trailing, gapSet, gaps } = collectMissingVolumes(series);
+  const makeGap = (pos) => {
+    const volume = volumeByPos.get(pos);
+    return volume ? { kind: 'gap', pos, volume } : { kind: 'gap', pos };
+  };
   let i = 0;
   for (const entry of series.entries) {
     while (i < gaps.length && (entry.position == null || gaps[i] < entry.position)) {
-      slots.push({ kind: 'gap', pos: gaps[i++] });
+      slots.push(makeGap(gaps[i++]));
     }
     slots.push({ kind: 'book', label: entry.position_label || (entry.position != null ? String(entry.position) : '—'), entry });
   }
-  while (i < gaps.length) slots.push({ kind: 'gap', pos: gaps[i++] });
+  while (i < gaps.length) slots.push(makeGap(gaps[i++]));
+  for (const vol of trailing) {
+    if (!gapSet.has(vol.position)) slots.push({ kind: 'gap', pos: vol.position, volume: vol });
+  }
   return slots;
 }
 
@@ -37,15 +58,28 @@ export function seriesPrimaryAuthor(series) {
  */
 export function missingVolumeContext(series, pos, metadata = {}) {
   const seriesName = String(series.name ?? '').trim();
-  const parts = [`${seriesName} book ${pos}`, seriesPrimaryAuthor(series)];
-  return {
+  const title = String(metadata?.title ?? '').trim();
+  const authorFromList = Array.isArray(metadata?.authors)
+    ? metadata.authors.map((a) => String(a ?? '').trim()).filter(Boolean).join(', ')
+    : '';
+  const author = String(metadata?.author ?? '').trim() || authorFromList;
+  const isbn = String(metadata?.isbn ?? '').trim();
+  const parts = [`${seriesName} book ${pos}`, seriesPrimaryAuthor(series) || author];
+  const ctx = {
     seriesName,
     position: pos,
-    title: String(metadata.title ?? '').trim(),
-    author: String(metadata.author ?? '').trim(),
-    isbn: String(metadata.isbn ?? '').trim(),
+    title,
+    author,
+    isbn,
     query: parts.filter(Boolean).join(' ')
   };
+  const seriesId = String(series.id ?? '').trim();
+  if (seriesId) ctx.seriesId = seriesId;
+  const coverUrl = String(metadata?.cover_url ?? '').trim();
+  if (coverUrl) ctx.coverUrl = coverUrl;
+  if (Number.isFinite(metadata?.first_published_year)) ctx.firstPublishedYear = metadata.first_published_year;
+  if (typeof metadata?.trailing === 'boolean') ctx.trailing = metadata.trailing;
+  return ctx;
 }
 
 export function missingVolumeAddPrefill(selection) {

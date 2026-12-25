@@ -271,6 +271,8 @@ export interface SeriesEntry {
   position_label?: string;
 }
 
+export interface SeriesVolume { position: number; title: string; authors: string[]; isbn: string; cover_url?: string; first_published_year?: number; trailing: boolean; }
+
 export interface SeriesDetail {
   id: string;
   name: string;
@@ -278,6 +280,7 @@ export interface SeriesDetail {
   owned_books: number;
   read_books: number;
   missing_positions: number[];
+  missing_volumes?: SeriesVolume[];
   entries: SeriesEntry[];
 }
 
@@ -468,7 +471,7 @@ export interface SearchLink {
   owned_only?: boolean;
 }
 
-export interface MissingVolumeSelection { seriesName: string; position: number; title: string; author: string; isbn: string; query: string; }
+export interface MissingVolumeSelection { seriesId?: string; seriesName: string; position: number; title: string; author: string; isbn: string; query: string; coverUrl?: string; firstPublishedYear?: number; trailing?: boolean; }
 export interface AddBookPrefill { seriesName: string; seriesPosition: number; title?: string; author?: string; isbn?: string; }
 
 export interface IsbnImportSummary {

@@ -25,7 +25,10 @@ function highestReadPosition(entries) {
 
 function nextSlotItem(series, slot, highestRead) {
   if (slot.kind === 'gap') {
-    return slot.pos > highestRead ? { kind: 'gap', series, position: slot.pos } : null;
+    if (slot.pos <= highestRead) return null;
+    return slot.volume
+      ? { kind: 'gap', series, position: slot.pos, volume: slot.volume }
+      : { kind: 'gap', series, position: slot.pos };
   }
   const pos = slot.entry?.position;
   if (Number.isFinite(pos) && pos <= highestRead) return null;
@@ -44,7 +47,8 @@ function nextItemForSeries(series) {
   if (highestRead === null) return null;
 
   const missing_positions = Array.isArray(series.missing_positions) ? series.missing_positions : [];
-  for (const slot of buildSeriesStrip({ entries, missing_positions })) {
+  const missing_volumes = Array.isArray(series.missing_volumes) ? series.missing_volumes : [];
+  for (const slot of buildSeriesStrip({ entries, missing_positions, missing_volumes })) {
     const item = nextSlotItem(series, slot, highestRead);
     if (item === 'reading') return null;
     if (item) return item;

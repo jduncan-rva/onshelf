@@ -58,3 +58,76 @@ test('missing-volume selection drives search-link expansion with resolved and un
     'https://example.com/9780441172719'
   ]);
 });
+
+test('strip interleaves enriched interior gaps and appends trailing volumes at the right end', () => {
+  const interior = { position: 2, title: 'The Second', authors: ['Ann'], isbn: '9780441172719', cover_url: 'https://covers.example/2.jpg', trailing: false };
+  const trailing4 = { position: 4, title: 'The Fourth', authors: ['Ann'], isbn: '9780441172726', trailing: true };
+  const trailing5 = { position: 5, title: 'The Fifth', authors: ['Ann'], isbn: '', trailing: true };
+  const entries = [1, 3, undefined].map((position) => ({ position }));
+  const slots = buildSeriesStrip({
+    entries,
+    missing_positions: [2],
+    missing_volumes: [trailing5, interior, trailing4]
+  });
+  assert.deepEqual(
+    slots.map((s) => (s.kind === 'gap' ? `gap ${s.pos}${s.volume ? (s.volume.trailing ? ' trailing' : ' enriched') : ''}` : s.label)),
+    ['1', 'gap 2 enriched', '3', '—', 'gap 4 trailing', 'gap 5 trailing']
+  );
+  assert.equal(slots[1].volume, interior);
+  assert.equal(slots[4].volume, trailing4);
+  assert.equal(slots[5].volume, trailing5);
+});
+
+test('strip deduplicates a trailing volume if its position is already in missing_positions and keeps Gaps only on missing_positions', () => {
+  const dup = { position: 4, title: 'Four', authors: ['Ann'], isbn: '', trailing: true };
+  const slots = buildSeriesStrip({
+    entries: [{ position: 1 }, { position: 2 }],
+    missing_positions: [4],
+    missing_volumes: [dup]
+  });
+  assert.deepEqual(slots.map((s) => (s.kind === 'gap' ? `gap ${s.pos}` : s.label)), ['1', '2', 'gap 4']);
+  assert.equal(slots[2].volume, dup);
+
+  const list = [
+    { name: 'Trailing only', missing_positions: [], missing_volumes: [dup] },
+    { name: 'Interior gap', missing_positions: [2], missing_volumes: [] }
+  ];
+  assert.deepEqual(filterSeries(list, { q: '', missingOnly: true }).map((s) => s.name), ['Interior gap']);
+});
+
+test('missingVolumeContext maps SeriesVolume metadata for search links, wishlist id, and add prefill', () => {
+  const series = { id: 'ser_1', name: 'Earthsea', entries: [entry(1, 'Ursula'), entry(2, 'Other')], missing_positions: [] };
+  const volume = {
+    position: 3,
+    title: 'The Farthest Shore',
+    authors: ['Ursula K. Le Guin', 'Editor Name'],
+    isbn: '9780689845345',
+    cover_url: 'https://covers.example/3.jpg',
+    first_published_year: 1972,
+    trailing: true
+  };
+  const ctx = missingVolumeContext(series, 3, volume);
+  assert.deepEqual(ctx, {
+    seriesId: 'ser_1',
+    seriesName: 'Earthsea',
+    position: 3,
+    title: 'The Farthest Shore',
+    author: 'Ursula K. Le Guin, Editor Name',
+    isbn: '9780689845345',
+    query: 'Earthsea book 3 Ursula K. Le Guin, Editor Name',
+    coverUrl: 'https://covers.example/3.jpg',
+    firstPublishedYear: 1972,
+    trailing: true
+  });
+  assert.deepEqual(missingVolumeAddPrefill(ctx), {
+    seriesName: 'Earthsea',
+    seriesPosition: 3,
+    title: 'The Farthest Shore',
+    author: 'Ursula K. Le Guin, Editor Name',
+    isbn: '9780689845345'
+  });
+  const links = [{ label: 'Lib', url_template: 'https://lib.example/?q={title}&i={isbn}', copy_isbn: true }];
+  assert.deepEqual(expandSearchLinks(links, ctx).map((l) => l.url), [
+    'https://lib.example/?q=The%20Farthest%20Shore&i=9780689845345'
+  ]);
+});

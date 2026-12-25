@@ -67,6 +67,38 @@ test('nextInSeries surfaces a missing gap after the highest finished position an
   ]);
 });
 
+test('nextInSeries surfaces the immediate next enriched trailing or interior volume after highest read', () => {
+  const vol3 = { position: 3, title: 'Book Three', authors: ['Ann'], isbn: '9780441172719', trailing: true };
+  const vol4 = { position: 4, title: 'Book Four', authors: ['Ann'], isbn: '', trailing: true };
+  const withTrailing = {
+    id: 's-trail',
+    name: 'Trilogy Plus',
+    missing_positions: [],
+    missing_volumes: [vol4, vol3],
+    entries: [entry(1, 't1', 'read'), entry(2, 't2', 'read')]
+  };
+  const vol2 = { position: 2, title: 'Missing Two', authors: ['Ann'], isbn: '9780441172726', trailing: false };
+  const withInterior = {
+    id: 's-int',
+    name: 'Gapped',
+    missing_positions: [2],
+    missing_volumes: [vol2],
+    entries: [entry(1, 'g1', 'read'), entry(3, 'g3', 'tbr')]
+  };
+  const blockedByReading = {
+    id: 's-busy',
+    name: 'Busy',
+    missing_positions: [],
+    missing_volumes: [vol3],
+    entries: [entry(1, 'r1', 'read'), entry(2, 'r2', 'reading')]
+  };
+
+  assert.deepEqual(nextInSeries([withTrailing, withInterior, blockedByReading]), [
+    { kind: 'gap', series: withTrailing, position: 3, volume: vol3 },
+    { kind: 'gap', series: withInterior, position: 2, volume: vol2 }
+  ]);
+});
+
 test('nextInSeries omits series with no finished volume, nothing next, or a reading next volume', () => {
   const unread = {
     id: 's-unread',
