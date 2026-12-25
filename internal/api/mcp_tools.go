@@ -26,18 +26,19 @@ type searchLibraryArgs struct {
 	Dragged      string     `json:"dragged,omitempty" jsonschema:"your current dragged facet (same values as worked)"`
 	DNFReason    string     `json:"dnf_reason,omitempty" jsonschema:"your current DNF reason: wrong_time, pacing, writing, characters, narration, lost_interest, content"`
 	Keep         string     `json:"keep,omitempty" jsonschema:"your current keep disposition: reread, one_and_done, unhaul"`
-	Q            string     `json:"q,omitempty" jsonschema:"full-text title/author/series/genres/index_tags/description/personal-tag query or an exact ISBN"`
+	Q            string     `json:"q,omitempty" jsonschema:"full-text title/author/series/genres/index_tags/description/personal-tag query, an exact ISBN, or an exact Kindle/Audible ASIN"`
 	Ownership    string     `json:"ownership,omitempty" jsonschema:"restrict by caller ownership: all, owned, or not_owned (default all)"`
 	ReadingState string     `json:"reading_state,omitempty" jsonschema:"restrict by your reading state: all, unread (none/missing or tbr), tbr, up_next (your queue), reading, read, or dnf (default all)"`
 	Filter       string     `json:"filter,omitempty" jsonschema:"legacy filter alias; non-default values cannot be combined with non-default ownership or reading_state"`
-	Format       string     `json:"format,omitempty" jsonschema:"restrict by caller copy format: all, physical (hardcover or paperback), or audiobook (default all); intersects ownership"`
+	Format       string     `json:"format,omitempty" jsonschema:"restrict by caller copy format: all, physical (hardcover or paperback), ebook, or audiobook (default all); intersects ownership"`
+	Provider     string     `json:"provider,omitempty" jsonschema:"restrict by caller copy provider: all or kindle (default all); intersects ownership"`
 	AuthorID     string     `json:"author_id,omitempty" jsonschema:"only works by this author ID"`
 	SeriesID     string     `json:"series_id,omitempty" jsonschema:"only works in this series ID"`
 	Title        string     `json:"title,omitempty" jsonschema:"case-insensitive substring of the work title"`
 	Author       string     `json:"author,omitempty" jsonschema:"case-insensitive substring of any credited author name"`
 	Tag          stringList `json:"tag,omitempty" jsonschema:"tag or tags (AND): each must be a catalog index tag or a personal tag of yours, ignoring case and surrounding spaces"`
 	Genre        stringList `json:"genre,omitempty" jsonschema:"genre or genres (OR) from the shared catalog, ignoring case and surrounding spaces"`
-	Length       string     `json:"length,omitempty" jsonschema:"length bucket: short (<300 pages or <8h), medium (300-499 pages or 8h to <15h), long (500+ pages or 15h+); matches pages or duration unless format physical (pages) or audiobook (duration) selects the unit; unknown lengths never match"`
+	Length       string     `json:"length,omitempty" jsonschema:"length bucket: short (<300 pages or <8h), medium (300-499 pages or 8h to <15h), long (500+ pages or 15h+); matches pages or duration unless format physical or ebook (pages) or audiobook (duration) selects the unit; unknown lengths never match"`
 	MinPages     *int       `json:"min_pages,omitempty" jsonschema:"inclusive minimum canonical page count (non-negative)"`
 	MaxPages     *int       `json:"max_pages,omitempty" jsonschema:"inclusive maximum canonical page count (non-negative)"`
 	MinDuration  *int       `json:"min_duration_minutes,omitempty" jsonschema:"inclusive minimum canonical audio duration in minutes (non-negative)"`
@@ -65,8 +66,10 @@ type readingStatusArgs struct {
 
 type copyArgs struct {
 	WorkID     string `json:"work_id" jsonschema:"existing OnShelf work ID"`
-	EditionID  string `json:"edition_id,omitempty" jsonschema:"edition ID from get_work editions"`
-	Format     string `json:"format,omitempty" jsonschema:"hardcover, paperback, ebook, audiobook, ... (default paperback)"`
+	EditionID  string `json:"edition_id,omitempty" jsonschema:"edition ID from get_work editions (must be an ebook edition of the work when provider is kindle)"`
+	Format     string `json:"format,omitempty" jsonschema:"hardcover, paperback, ebook, audiobook, ... (default paperback; defaults to ebook when provider is kindle)"`
+	Provider   string `json:"provider,omitempty" jsonschema:"optional copy provider: empty or kindle (valid only on ebook copies)"`
+	KindleASIN string `json:"kindle_asin,omitempty" jsonschema:"optional Kindle ASIN (10 chars [0-9A-Z], leading B, at least one digit); valid only when provider is kindle; binds the copy to an ebook edition of the work"`
 	Quantity   int    `json:"quantity,omitempty" jsonschema:"number of copies (default 1)"`
 	LentTo     string `json:"lent_to,omitempty" jsonschema:"who currently borrows it"`
 	Notes      string `json:"notes,omitempty" jsonschema:"private copy notes"`
@@ -170,19 +173,19 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	srv.AddReceivingMiddleware(requireMCPToolScope)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "check_book",
-		Description: "Bookstore verdict for an ISBN or title/author: whether you own it (with owned_formats, optional read-only audiobookshelf_url, and format-aware headline) and whether you have read it. Also matches family-owned works, returning only other actual owners’ names, formats and read/unread status; links do not grant Audiobookshelf access. Text queries rank local matches by relevance with a typo fallback; on a local miss with metadata enabled, returns ordered upstream candidates each with its own verdict (the first is the top-level verdict). Top-level verdicts and every candidate include merged content_warnings (local + read-time OpenWarnings dataset overlay) and content_warning_status (has_warnings, verified_none, or unreviewed; unreviewed never means safe). series_context reports other caller-owned volumes and whether this book fills a gap.",
+		Description: "Bookstore verdict for an ISBN or title/author: whether you own it (with owned_formats, optional read-only audiobookshelf_url and kindle_url, and format-aware headline) and whether you have read it. Also matches family-owned works, returning only other actual owners’ names, formats and read/unread status; links do not grant Audiobookshelf or Amazon access. Text queries rank local matches by relevance with a typo fallback; on a local miss with metadata enabled, returns ordered upstream candidates each with its own verdict (the first is the top-level verdict). Top-level verdicts and every candidate include merged content_warnings (local + read-time OpenWarnings dataset overlay) and content_warning_status (has_warnings, verified_none, or unreviewed; unreviewed never means safe). series_context reports other caller-owned volumes and whether this book fills a gap.",
 		InputSchema: mcpSchema[checkBookArgs](nil),
 	}, s.mcpCheckBook)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "search_library",
-		Description: "Search caller-owned works and works you personally track with independent ownership (all, owned, not_owned) and reading_state (all, unread, tbr, up_next, reading, read, dnf) filters; Wishlist is ownership=not_owned with reading_state=tbr (matching Stats summary.unowned_tbr) and Owned & Unread is ownership=owned with reading_state=unread (matching summary.owned_unread). Legacy filter values remain supported as aliases, but non-default filter values cannot be combined with non-default ownership or reading_state. Owned copy format (all, physical, or audiobook) intersects ownership. Text queries search title, authors, series, ISBNs, genres, LLM-indexed subject tags, synopsis/description, and your personal tags, ranking by relevance (with a conservative typo fallback) unless sort is given; when the household enables embeddings, free-text queries (never empty or ISBN queries) also fuse semantic similarity over catalog text within the same filtered set, so related works match without shared keywords; when the household enables the reranker, relevance-ranked free-text queries (no explicit sort, never empty, ISBN, or up_next queue order) also rescore the top 40 results by cross-encoder relevance over shared catalog text, keeping exact titles first and the same set and total; omitted sort with reading_state/filter up_next keeps queue order. Returns {works, total, search_mode, search_warning?, reranked}: search_mode is lexical, hybrid, or degraded (embedding provider failed, so keyword results only, and/or reranker failed, so pre-rerank order; with a human-readable search_warning); reranked reports whether the reranker reordered the results. Works carry owned_formats, index_tags, and optional read-only audiobookshelf_url; links do not grant Audiobookshelf access, and status and rating fields are yours only. Optional mood, pace, worked, dragged, dnf_reason and keep filter only your current canonical impression. Structured filters: title and author (case-insensitive substrings), genre (string or array, OR), tag (string or array, AND; catalog index tags or your personal tags), length (short/medium/long on canonical pages or audio duration; format physical or audiobook selects the unit; unknown lengths never match), inclusive min/max_pages and min/max_duration_minutes, and your own min/max_rating (quarter steps) and rated. Every supplied filter intersects all others; invalid or contradictory values fail. Summaries expose canonical page_count and duration_seconds. Omit or leave empty to disable.",
+		Description: "Search caller-owned works and works you personally track with independent ownership (all, owned, not_owned) and reading_state (all, unread, tbr, up_next, reading, read, dnf) filters; Wishlist is ownership=not_owned with reading_state=tbr (matching Stats summary.unowned_tbr) and Owned & Unread is ownership=owned with reading_state=unread (matching summary.owned_unread). Legacy filter values remain supported as aliases, but non-default filter values cannot be combined with non-default ownership or reading_state. Owned copy format (all, physical, ebook, or audiobook) and provider (all or kindle) intersect ownership. Text queries search title, authors, series, ISBNs, genres, LLM-indexed subject tags, synopsis/description, and your personal tags, ranking by relevance (with a conservative typo fallback) unless sort is given; exact ISBN and ASIN queries match editions directly without calling embeddings or the reranker. When the household enables embeddings, free-text queries (never empty, ISBN, or ASIN queries) also fuse semantic similarity over catalog text within the same filtered set, so related works match without shared keywords; when the household enables the reranker, relevance-ranked free-text queries (no explicit sort, never empty, ISBN, ASIN, or up_next queue order) also rescore the top 40 results by cross-encoder relevance over shared catalog text, keeping exact titles first and the same set and total; omitted sort with reading_state/filter up_next keeps queue order. Returns {works, total, search_mode, search_warning?, reranked}: search_mode is lexical, hybrid, or degraded (embedding provider failed, so keyword results only, and/or reranker failed, so pre-rerank order; with a human-readable search_warning); reranked reports whether the reranker reordered the results. Works carry owned_formats, index_tags, and optional read-only audiobookshelf_url and kindle_url; links do not grant Audiobookshelf or Amazon access, and status and rating fields are yours only. Optional mood, pace, worked, dragged, dnf_reason and keep filter only your current canonical impression. Structured filters: title and author (case-insensitive substrings), genre (string or array, OR), tag (string or array, AND; catalog index tags or your personal tags), length (short/medium/long on canonical pages or audio duration; format physical or ebook selects pages and audiobook selects duration; unknown lengths never match), inclusive min/max_pages and min/max_duration_minutes, and your own min/max_rating (quarter steps) and rated. Every supplied filter intersects all others; invalid or contradictory values fail. Summaries expose canonical page_count and duration_seconds. Omit or leave empty to disable.",
 		InputSchema: mcpSearchLibrarySchema(),
 	}, s.mcpSearchLibrary)
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "get_impression_stats", Description: "Your current impression labels attributed to your finished runs, selected year and all time, with mean current rating over distinct rated works; DNF reason counts distinguish logged attempts from currently DNF works.", InputSchema: mcpSchema[impressionStatsArgs](nil)}, s.mcpImpressionStats)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_work",
-		Description: "Full details for a caller-owned or personally tracked work: editions, your copies, owned_formats, catalog genres and LLM-indexed subject tags (index_tags), optional read-only audiobookshelf_url (links do not grant Audiobookshelf access), merged content_warnings (local + read-time OpenWarnings dataset overlay), content_warning_status (has_warnings, verified_none, or unreviewed), dismissed_content_warnings, and your own reading state, reflection, impression (including read-only legacy overflow), and read runs.",
+		Description: "Full details for a caller-owned or personally tracked work: editions, your copies, owned_formats, catalog genres and LLM-indexed subject tags (index_tags), optional read-only audiobookshelf_url and kindle_url (links do not grant Audiobookshelf or Amazon access), merged content_warnings (local + read-time OpenWarnings dataset overlay), content_warning_status (has_warnings, verified_none, or unreviewed), dismissed_content_warnings, and your own reading state, reflection, impression (including read-only legacy overflow), and read runs.",
 		InputSchema: mcpSchema[workIDArgs](nil),
 	}, s.mcpGetWork)
 	srv.AddReceivingMiddleware(rejectLegacyReadingFields)
@@ -193,12 +196,12 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	}, s.mcpSetReadingStatus)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "mark_copy_owned",
-		Description: "Add a caller-owned copy of an existing work, owned by you. Additive: each call adds another copy record. A hardcover or paperback copy also puts your unset (missing or none) status on TBR; tbr, reading, read, and dnf are kept, and ebook or audiobook copies never change status. Returns the copy.",
-		InputSchema: mcpSchema[copyArgs](nil),
+		Description: "Add a caller-owned copy of an existing work, owned by you. Additive: each call adds another copy record. Pass provider=\"kindle\" (ebook only, defaults format to ebook) and optional kindle_asin (10 chars [0-9A-Z], leading B, at least one digit) to bind a Kindle copy to an ebook edition of the work. A hardcover, paperback, or Kindle ebook copy also puts your unset (missing or none) status on TBR; tbr, reading, read, and dnf are kept, and non-Kindle ebook or audiobook copies never change status. Returns the copy.",
+		InputSchema: mcpSchema[copyArgs](map[string][]any{"provider": {"", "kindle"}}),
 	}, s.mcpMarkCopyOwned)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "leave_tbr",
-		Description: "Take a work off your TBR (for a print book you gave away, sold or donated). Atomically deletes exactly the confirmed caller-owned manual hardcover/paperback copies and clears your status; ebooks, Audiobookshelf-managed audiobooks, ownerless and other members' copies are kept. If you then own no copies and have no runs, rating, reflection, impression or tags, your empty entry and Up Next membership are removed so the work leaves your Shelf and Wishlist. Fails with a conflict and changes nothing when the work is no longer on your TBR or copies does not match your current print copies. Returns {visible} telling whether the work remains in your Shelf. Use set_reading_status for ordinary transitions; they never remove copies.",
+		Description: "Take a work off your TBR (for a print book you gave away, sold or donated). Atomically deletes exactly the confirmed caller-owned manual hardcover/paperback copies and clears your status; Kindle copies, other ebooks, Audiobookshelf-managed audiobooks, ownerless and other members' copies are kept. If you then own no copies and have no runs, rating, reflection, impression or tags, your empty entry and Up Next membership are removed so the work leaves your Shelf and Wishlist. Fails with a conflict and changes nothing when the work is no longer on your TBR or copies does not match your current print copies. Returns {visible} telling whether the work remains in your Shelf. Use set_reading_status for ordinary transitions; they never remove copies.",
 		InputSchema: mcpSchema[leaveTBRArgs](nil),
 	}, s.mcpLeaveTBR)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -326,7 +329,7 @@ func (s *Server) mcpSearchLibrary(ctx context.Context, _ *mcp.CallToolRequest, i
 	}
 	res, err := s.cfg.Library.SearchWorks(ctx, uid, library.ListFilter{
 		Mood: in.Mood, Pace: in.Pace, Worked: in.Worked, Dragged: in.Dragged, DNFReason: in.DNFReason, Keep: in.Keep,
-		Query: in.Q, Filter: in.Filter, Ownership: in.Ownership, ReadingState: in.ReadingState, Format: in.Format,
+		Query: in.Q, Filter: in.Filter, Ownership: in.Ownership, ReadingState: in.ReadingState, Format: in.Format, Provider: in.Provider,
 		AuthorID: in.AuthorID, SeriesID: in.SeriesID, Sort: in.Sort, Limit: in.Limit, Offset: in.Offset,
 		Title: in.Title, Author: in.Author, Genres: in.Genre, Tags: in.Tag, Length: in.Length,
 		MinPages: in.MinPages, MaxPages: in.MaxPages, MinDurationMinutes: in.MinDuration, MaxDurationMinutes: in.MaxDuration,
@@ -386,6 +389,7 @@ func (s *Server) mcpMarkCopyOwned(ctx context.Context, _ *mcp.CallToolRequest, i
 	c, err := s.cfg.Library.AddCopy(ctx, uid, id, library.CopyInput{
 		EditionID: in.EditionID, Format: in.Format, Quantity: in.Quantity,
 		LentTo: in.LentTo, Notes: in.Notes, AcquiredAt: in.AcquiredAt,
+		Provider: in.Provider, KindleASIN: in.KindleASIN,
 	})
 	if err != nil {
 		return nil, nil, toolErr("mark_copy_owned", err)
@@ -596,7 +600,8 @@ func mcpSearchLibrarySchema() *jsonschema.Schema {
 		"ownership":     {"all", "owned", "not_owned"},
 		"reading_state": {"all", "unread", "tbr", "up_next", "reading", "read", "dnf"},
 		"filter":        {"all", "owned", "owned_unread", "unowned_tbr", "tbr", "reading", "read", "dnf", "up_next"},
-		"format":        {"all", "physical", "audiobook"},
+		"format":        {"all", "physical", "ebook", "audiobook"},
+		"provider":      {"all", "kindle"},
 		"sort":          {"updated", "title", "year", "author", "rating", "finished", "added", "up_next"},
 		"length":        {"", "short", "medium", "long"},
 	}
