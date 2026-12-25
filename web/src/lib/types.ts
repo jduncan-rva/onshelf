@@ -288,7 +288,8 @@ export type ImpressionFilterKey = 'mood' | 'pace' | 'worked' | 'dragged' | 'dnf_
 
 export type ShelfOwnership = 'all' | 'owned' | 'not_owned';
 export type ShelfReadingState = 'all' | 'unread' | 'tbr' | 'up_next' | 'reading' | 'read' | 'dnf';
-export type ShelfFormatFilter = 'all' | 'physical' | 'audiobook';
+export type ShelfFormatFilter = 'all' | 'physical' | 'ebook' | 'audiobook';
+export type ShelfProviderFilter = 'all' | 'kindle';
 export type ShelfSort = '' | 'updated' | 'added' | 'title' | 'author' | 'rating' | 'finished' | 'year';
 export type ShelfLengthBucket = '' | 'short' | 'medium' | 'long';
 export type ShelfRatedFilter = '' | 'true' | 'false';
@@ -300,6 +301,7 @@ export interface ShelfFilters extends ImpressionFilters {
   ownership: ShelfOwnership;
   reading_state: ShelfReadingState;
   format: ShelfFormatFilter;
+  provider: ShelfProviderFilter;
   sort: ShelfSort;
   genre: string[];
   author: string;
