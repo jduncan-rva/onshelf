@@ -502,9 +502,6 @@ export interface DiscoverRailResponse {
   candidates: DiscoverCandidate[];
 }
 
-export interface HouseholdVersion {
-  version: string;
-  commit: string;
-  build_time: string;
-  update: { tag: string; url: string } | null;
-}
+export interface HouseholdVersion { version: string; commit: string; build_time: string; }
+
+export interface HouseholdVersionCheck { tag: string; url: string; update_available: boolean; }
