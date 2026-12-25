@@ -34,17 +34,18 @@ type WorkSummary struct {
 
 type WorkDetail struct {
 	WorkSummary
-	MetadataOverrides        []string                  `json:"metadata_overrides"`
-	IndexTagsStatus          string                    `json:"index_tags_status,omitempty"`
-	IndexTagsError           string                    `json:"index_tags_error,omitempty"`
-	EnrichmentError          string                    `json:"enrichment_error,omitempty"`
-	Editions                 []Edition                 `json:"editions"`
-	Copies                   []Copy                    `json:"copies"`
-	UserBook                 UserBook                  `json:"user_book"`
-	ReadRuns                 []ReadRun                 `json:"read_runs"`
-	ContentWarnings          []ContentWarning          `json:"content_warnings"`
-	ContentWarningStatus     string                    `json:"content_warning_status"`
-	DismissedContentWarnings []DismissedContentWarning `json:"dismissed_content_warnings"`
+	MetadataOverrides                []string                  `json:"metadata_overrides"`
+	IndexTagsStatus                  string                    `json:"index_tags_status,omitempty"`
+	IndexTagsError                   string                    `json:"index_tags_error,omitempty"`
+	EnrichmentError                  string                    `json:"enrichment_error,omitempty"`
+	Editions                         []Edition                 `json:"editions"`
+	Copies                           []Copy                    `json:"copies"`
+	UserBook                         UserBook                  `json:"user_book"`
+	ReadRuns                         []ReadRun                 `json:"read_runs"`
+	ContentWarnings                  []ContentWarning          `json:"content_warnings"`
+	ContentWarningStatus             string                    `json:"content_warning_status"`
+	DismissedContentWarnings         []DismissedContentWarning `json:"dismissed_content_warnings"`
+	OpenWarningsContributionEligible bool                      `json:"openwarnings_contribution_eligible,omitempty"`
 }
 
 const (
