@@ -447,3 +447,96 @@ func TestOIDCBearerMCPNonPOSTScope(t *testing.T) {
 		}
 	}
 }
+
+func TestOIDCBearerMCPWriteScopeExhaustive(t *testing.T) {
+	t.Parallel()
+	f := newBearerFixture(t)
+	if tr := f.call(f.adminKey, "add_to_up_next", map[string]any{"work_id": f.workA}); tr.IsError {
+		t.Fatalf("seed up_next workA: %+v", tr.Content)
+	}
+	if tr := f.call(f.adminKey, "add_to_up_next", map[string]any{"work_id": f.workB}); tr.IsError {
+		t.Fatalf("seed up_next workB: %+v", tr.Content)
+	}
+	var cw library.ContentWarning
+	f.ok(f.adminKey, "add_content_warning", map[string]any{"work_id": f.workA, "label": "Fire"}, &cw)
+	copyA := f.restWork(f.adminKey, f.workA).Copies[0]
+
+	snapshot := func(path string) string {
+		t.Helper()
+		res, body := f.bearer(http.MethodGet, path, f.adminKey, nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d: %s", path, res.StatusCode, body)
+		}
+		return string(body)
+	}
+	beforeA := snapshot("/api/v1/works/" + f.workA)
+	beforeB := snapshot("/api/v1/works/" + f.workB)
+	beforeUpNext := snapshot("/api/v1/up-next")
+
+	read := f.idp.mint(t, "alex-sub", "openid onshelf:read", nil)
+	listRes, listBody := f.post(map[string]string{"Authorization": "Bearer " + read}, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": map[string]any{},
+	})
+	if listRes.StatusCode != http.StatusOK {
+		t.Fatalf("tools/list = %d: %s", listRes.StatusCode, listBody)
+	}
+	var listed struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(listBody, &listed); err != nil || len(listed.Result.Tools) == 0 {
+		t.Fatalf("decode tools/list: %v: %s", err, listBody)
+	}
+	registered := make(map[string]bool, len(listed.Result.Tools))
+	for _, tool := range listed.Result.Tools {
+		registered[tool.Name] = true
+		scope, ok := mcpToolScopes[tool.Name]
+		if !ok || (scope != auth.ScopeRead && scope != auth.ScopeWrite) {
+			t.Fatalf("tool %q has invalid or missing scope classification %q", tool.Name, scope)
+		}
+	}
+
+	writeCalls := map[string]map[string]any{
+		"set_reading_status":     {"work_id": f.workA, "status": "read"},
+		"mark_copy_owned":        {"work_id": f.workB, "format": "hardcover", "quantity": 1},
+		"leave_tbr":              {"work_id": f.workA, "copies": []library.ConfirmedCopy{{ID: copyA.ID, Format: copyA.Format, Quantity: copyA.Quantity}}},
+		"log_read_run":           {"work_id": f.workA, "status": "finished"},
+		"add_to_up_next":         {"work_id": f.workB, "position": 1},
+		"remove_from_up_next":    {"work_id": f.workA},
+		"reorder_up_next":        {"work_ids": []string{f.workB, f.workA}},
+		"add_content_warning":    {"work_id": f.workA, "label": "Storms"},
+		"update_content_warning": {"id": cw.ID, "label": "Wildfire", "severity": "moderate"},
+		"remove_content_warning": {"id": cw.ID},
+	}
+	for tool, scope := range mcpToolScopes {
+		if !registered[tool] {
+			t.Fatalf("mcpToolScopes lists unregistered tool %q", tool)
+		}
+		if scope == auth.ScopeWrite {
+			if _, ok := writeCalls[tool]; !ok {
+				t.Fatalf("write tool %q missing from read-only denial test cases", tool)
+			}
+		}
+	}
+
+	const needWrite = `error="insufficient_scope", scope="onshelf:write"`
+	for tool, args := range writeCalls {
+		res, body := f.mcpCall(read, tool, args)
+		wantChallenge(t, tool, res, body, http.StatusForbidden, needWrite, read)
+	}
+	res, body := f.mcpCall(read, "unclassified_future_tool", map[string]any{})
+	wantChallenge(t, "unclassified_future_tool", res, body, http.StatusForbidden, needWrite, read)
+
+	if got := snapshot("/api/v1/works/" + f.workA); got != beforeA {
+		t.Fatalf("workA mutated after denied write calls:\n got: %s\nwant: %s", got, beforeA)
+	}
+	if got := snapshot("/api/v1/works/" + f.workB); got != beforeB {
+		t.Fatalf("workB mutated after denied write calls:\n got: %s\nwant: %s", got, beforeB)
+	}
+	if got := snapshot("/api/v1/up-next"); got != beforeUpNext {
+		t.Fatalf("up-next mutated after denied write calls:\n got: %s\nwant: %s", got, beforeUpNext)
+	}
+}

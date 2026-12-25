@@ -109,27 +109,34 @@ type updateContentWarningArgs struct {
 	SourceURL string `json:"source_url,omitempty" jsonschema:"optional http or https reference URL"`
 }
 
-// mcpWriteTools are the mutating tools; OIDC callers need onshelf:write for
-// them and onshelf:read for every other tool.
-var mcpWriteTools = map[string]bool{
-	"set_reading_status":     true,
-	"mark_copy_owned":        true,
-	"leave_tbr":              true,
-	"log_read_run":           true,
-	"add_to_up_next":         true,
-	"remove_from_up_next":    true,
-	"reorder_up_next":        true,
-	"add_content_warning":    true,
-	"update_content_warning": true,
-	"remove_content_warning": true,
+// mcpToolScopes explicitly classifies every registered MCP tool as read or
+// write. Unknown tools fail closed to auth.ScopeWrite so a newly registered
+// tool cannot silently default to onshelf:read.
+var mcpToolScopes = map[string]string{
+	"check_book":                       auth.ScopeRead,
+	"search_library":                   auth.ScopeRead,
+	"get_impression_stats":             auth.ScopeRead,
+	"get_work":                         auth.ScopeRead,
+	"get_up_next":                      auth.ScopeRead,
+	"list_content_warnings_vocabulary": auth.ScopeRead,
+	"set_reading_status":               auth.ScopeWrite,
+	"mark_copy_owned":                  auth.ScopeWrite,
+	"leave_tbr":                        auth.ScopeWrite,
+	"log_read_run":                     auth.ScopeWrite,
+	"add_to_up_next":                   auth.ScopeWrite,
+	"remove_from_up_next":              auth.ScopeWrite,
+	"reorder_up_next":                  auth.ScopeWrite,
+	"add_content_warning":              auth.ScopeWrite,
+	"update_content_warning":           auth.ScopeWrite,
+	"remove_content_warning":           auth.ScopeWrite,
 }
 
 // mcpToolScope is the OIDC scope a tools/call needs.
 func mcpToolScope(tool string) string {
-	if mcpWriteTools[tool] {
-		return auth.ScopeWrite
+	if mcpToolScopes[tool] == auth.ScopeRead {
+		return auth.ScopeRead
 	}
-	return auth.ScopeRead
+	return auth.ScopeWrite
 }
 
 // requireMCPToolScope backs the HTTP-level insufficient_scope check with the
