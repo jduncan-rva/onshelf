@@ -91,14 +91,23 @@ export function validateSearchLink(link) {
 }
 
 export function expandSearchLinks(links, { title = '', author = '', isbn = '', query = '', owned = false } = {}) {
-  const values = { title, author, isbn, query: title ? [title, author].filter(Boolean).join(' ') : query };
+  const cleanTitle = String(title ?? '').trim();
+  const cleanAuthor = String(author ?? '').trim();
+  const cleanISBN = String(isbn ?? '').trim();
+  const values = {
+    title: cleanTitle,
+    author: cleanAuthor,
+    isbn: cleanISBN,
+    query: cleanTitle ? [cleanTitle, cleanAuthor].filter(Boolean).join(' ') : String(query ?? '').trim()
+  };
   return links.flatMap((link) => {
     const placeholders = [...link.url_template.matchAll(/\{(query|title|author|isbn)\}/g)].map((match) => match[1]);
     if (link.owned_only && !owned) return [];
-    if (link.copy_isbn && !normalizeISBN(isbn)) return [];
-    if (!isbn && placeholders.length && placeholders.every((name) => name === 'isbn')) return [];
+    if (link.copy_isbn && !normalizeISBN(cleanISBN)) return [];
+    if (!cleanISBN && placeholders.length && placeholders.every((name) => name === 'isbn')) return [];
+    if (!cleanTitle && placeholders.includes('title')) return [];
     if (validateSearchLink(link).url_template) return [];
-    return [{ label: link.label, copyIsbn: Boolean(link.copy_isbn), isbn: normalizeISBN(isbn), url: link.url_template.replace(/\{(query|title|author|isbn)\}/g, (_, name) => encodeURIComponent(values[name])) }];
+    return [{ label: link.label, copyIsbn: Boolean(link.copy_isbn), isbn: normalizeISBN(cleanISBN), url: link.url_template.replace(/\{(query|title|author|isbn)\}/g, (_, name) => encodeURIComponent(values[name])) }];
   });
 }
 
