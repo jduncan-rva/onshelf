@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -494,5 +496,121 @@ func TestImportConcurrentLimit429(t *testing.T) {
 	srv.ServeHTTP(r, req)
 	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"works_created":1`) {
 		t.Fatalf("import after release = %d %s, want 200 with works_created:1", r.Code, r.Body.String())
+	}
+}
+
+func newImportTestServer(t *testing.T, email string) (*Server, *sql.DB, string, *http.Cookie) {
+	t.Helper()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	srv := NewServer(Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, dir)})
+	body := fmt.Sprintf(`{"email":%q,"display_name":"Test","password":"password123"}`, email)
+	setup := httptest.NewRequest("POST", "/api/v1/auth/setup", strings.NewReader(body))
+	setup.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, setup)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
+	}
+	return srv, conn, dir, rec.Result().Cookies()[0]
+}
+
+func TestCSVImportRowLimit400(t *testing.T) {
+	t.Parallel()
+	srv, conn, _, cookie := newImportTestServer(t, "lim@example.test")
+	for _, tc := range []struct {
+		path, header, row string
+	}{
+		{"/api/v1/import/storygraph", "Title,Authors\n", ",Writer\n"},
+		{"/api/v1/import/goodreads", "Title,Author,Exclusive Shelf\n", ",Writer,read\n"},
+	} {
+		var b strings.Builder
+		b.WriteString(tc.header)
+		for range importer.MaxCSVRows + 1 {
+			b.WriteString(tc.row)
+		}
+		req := httptest.NewRequest("POST", tc.path, strings.NewReader(b.String()))
+		req.Header.Set("Content-Type", "text/csv")
+		req.AddCookie(cookie)
+		r := httptest.NewRecorder()
+		srv.ServeHTTP(r, req)
+		want := fmt.Sprintf("%s (%d)", importer.ErrTooManyRows.Error(), importer.MaxCSVRows)
+		if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), want) {
+			t.Fatalf("POST %s = %d %s, want 400 with %q", tc.path, r.Code, r.Body.String(), want)
+		}
+	}
+	var count int
+	if err := conn.QueryRow(`SELECT COUNT(*) FROM works`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("works = %d err=%v, want 0", count, err)
+	}
+}
+
+func TestCSVImportTempFileSpoolErrorRedacted(t *testing.T) {
+	// Serial: mutates process-wide TMPDIR.
+	srv, _, dir, cookie := newImportTestServer(t, "spool@example.test")
+	missingTmp := filepath.Join(dir, "missing-spool-dir")
+	t.Setenv("TMPDIR", missingTmp)
+	payload := "Title,Authors\nBig,Writer\n" + strings.Repeat("\n", (1<<20)+64)
+	for _, path := range []string{"/api/v1/import/storygraph", "/api/v1/import/goodreads"} {
+		req := httptest.NewRequest("POST", path, strings.NewReader(payload))
+		req.Header.Set("Content-Type", "text/csv")
+		req.AddCookie(cookie)
+		r := httptest.NewRecorder()
+		srv.ServeHTTP(r, req)
+		body := r.Body.String()
+		if r.Code != http.StatusInternalServerError || !strings.Contains(body, internalErrMsg) {
+			t.Fatalf("POST %s = %d %s, want 500 %q", path, r.Code, body, internalErrMsg)
+		}
+		for _, leak := range []string{missingTmp, "missing-spool-dir", "onshelf-import", "no such file"} {
+			if strings.Contains(body, leak) {
+				t.Fatalf("POST %s leaked %q: %s", path, leak, body)
+			}
+		}
+	}
+}
+
+func TestCSVImportErrorClassification(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		err  error
+		want int
+		msg  string
+	}{
+		{"max_bytes", &http.MaxBytesError{Limit: importer.MaxCSVBytes}, http.StatusRequestEntityTooLarge, importer.ErrCSVTooLarge.Error()},
+		{"csv_too_large", importer.ErrCSVTooLarge, http.StatusRequestEntityTooLarge, importer.ErrCSVTooLarge.Error()},
+		{"temp_file", fmt.Errorf("%w: create: open /secret/path: permission denied", importer.ErrTempFile), http.StatusInternalServerError, internalErrMsg},
+		{"wrapped_temp_file", fmt.Errorf("read csv: %w: seek: bad fd", importer.ErrTempFile), http.StatusInternalServerError, internalErrMsg},
+		{"too_many_rows", fmt.Errorf("%w (%d)", importer.ErrTooManyRows, importer.MaxCSVRows), http.StatusBadRequest, importer.ErrTooManyRows.Error()},
+		{"too_many_isbns", fmt.Errorf("%w (%d)", importer.ErrTooManyISBNs, importer.MaxISBNTokens), http.StatusBadRequest, importer.ErrTooManyISBNs.Error()},
+		{"invalid_input", library.ErrInvalidInput, http.StatusBadRequest, library.ErrInvalidInput.Error()},
+		{"canceled", context.Canceled, http.StatusBadRequest, context.Canceled.Error()},
+		{"deadline", context.DeadlineExceeded, http.StatusBadRequest, context.DeadlineExceeded.Error()},
+		{"parse_err", &csv.ParseError{Line: 2, Err: csv.ErrQuote}, http.StatusBadRequest, csv.ErrQuote.Error()},
+		{"missing_col", errors.New("missing required 'Title' column in StoryGraph CSV"), http.StatusBadRequest, "missing required 'Title'"},
+		{"read_header", errors.New("read csv header: EOF"), http.StatusBadRequest, "read csv header: EOF"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rec := httptest.NewRecorder()
+			writeCSVImportError(rec, tc.err)
+			var payload struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+				t.Fatalf("decode %q: %v", rec.Body.String(), err)
+			}
+			if rec.Code != tc.want || !strings.Contains(payload.Error, tc.msg) {
+				t.Fatalf("got %d %q, want %d containing %q", rec.Code, payload.Error, tc.want, tc.msg)
+			}
+			if tc.want == http.StatusInternalServerError && strings.Contains(payload.Error, "/secret/path") {
+				t.Fatalf("leaked path: %s", payload.Error)
+			}
+		})
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -223,5 +224,52 @@ func TestSpoolBoundedReaderNonSeekable(t *testing.T) {
 	}
 	if _, total, err := store.ListWorks(ctx, userID, library.ListFilter{}); err != nil || total != 1 {
 		t.Fatalf("total works = %d err=%v, want 1", total, err)
+	}
+}
+
+type failingReader struct {
+	prefix io.Reader
+	err    error
+}
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	n, err := f.prefix.Read(p)
+	if errors.Is(err, io.EOF) {
+		return n, f.err
+	}
+	return n, err
+}
+
+type failingWriter struct{ err error }
+
+func (f failingWriter) Write([]byte) (int, error) { return 0, f.err }
+
+func TestSpoolBoundedReaderTempFileError(t *testing.T) {
+	// Serial: mutates process-wide TMPDIR.
+	_, store, userID := importFixture(t)
+	missingTmp := filepath.Join(t.TempDir(), "missing-spool-dir")
+	t.Setenv("TMPDIR", missingTmp)
+	data := "Title,Authors\nSpilledBook,Writer\n" + strings.Repeat("\n", maxInMemoryImportBytes+64)
+	_, err := ImportStoryGraphCSV(context.Background(), store, userID, nonSeekReader{strings.NewReader(data)})
+	if !errors.Is(err, ErrTempFile) {
+		t.Fatalf("err = %v, want errors.Is ErrTempFile", err)
+	}
+	if strings.HasPrefix(err.Error(), "read csv") {
+		t.Fatalf("temp file error must not be wrapped with 'read csv' prefix: %v", err)
+	}
+}
+
+func TestSpoolBoundedReaderWriteVsReadError(t *testing.T) {
+	t.Parallel()
+	_, store, userID := importFixture(t)
+	writeBoom := errors.New("disk full")
+	if _, err := (spoolWriter{w: failingWriter{err: writeBoom}}).Write([]byte("x")); !errors.Is(err, ErrTempFile) || !errors.Is(err, writeBoom) {
+		t.Fatalf("spoolWriter err = %v, want ErrTempFile wrapping writeBoom", err)
+	}
+	clientBoom := errors.New("client reset")
+	data := "Title,Authors\nPartial,Writer\n" + strings.Repeat("\n", maxInMemoryImportBytes+64)
+	_, err := ImportStoryGraphCSV(context.Background(), store, userID, &failingReader{prefix: strings.NewReader(data), err: clientBoom})
+	if !errors.Is(err, clientBoom) || errors.Is(err, ErrTempFile) {
+		t.Fatalf("client read err = %v, want unwrapped clientBoom (not ErrTempFile)", err)
 	}
 }

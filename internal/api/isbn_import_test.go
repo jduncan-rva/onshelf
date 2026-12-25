@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -188,5 +189,38 @@ func TestImportISBNsCanceledNotifiesEnricher(t *testing.T) {
 	var total int
 	if err := conn.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM works`).Scan(&total); err != nil || total < 1 || total >= totalISBNs {
 		t.Fatalf("works total = %d err=%v, want 1 <= total < %d", total, err, totalISBNs)
+	}
+}
+
+func TestImportISBNsTokenLimit400(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	srv := NewServer(Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, dir)})
+	setup := httptest.NewRequest("POST", "/api/v1/auth/setup", strings.NewReader(`{"email":"isbnlim@example.test","display_name":"ISBN","password":"password123"}`))
+	setup.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, setup)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
+	}
+	cookie := rec.Result().Cookies()[0]
+	over := strings.Repeat("9780441172719\n", importer.MaxISBNTokens+1)
+	req := httptest.NewRequest("POST", "/api/v1/import/isbns", strings.NewReader(over))
+	req.Header.Set("Content-Type", "text/plain")
+	req.AddCookie(cookie)
+	r := httptest.NewRecorder()
+	srv.ServeHTTP(r, req)
+	want := fmt.Sprintf("%s (%d)", importer.ErrTooManyISBNs.Error(), importer.MaxISBNTokens)
+	if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), want) {
+		t.Fatalf("POST /api/v1/import/isbns = %d %s, want 400 with %q", r.Code, r.Body.String(), want)
+	}
+	var count int
+	if err := conn.QueryRow(`SELECT COUNT(*) FROM works`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("works = %d err=%v, want 0", count, err)
 	}
 }
