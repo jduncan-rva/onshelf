@@ -73,24 +73,16 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	account, client := "login:"+strings.TrimSpace(strings.ToLower(body.Email)), clientAddr(r)
-	if !s.authLimits.allow(w, account, client) {
-		return
-	}
-	release, ok := s.authLimits.acquire(r.Context())
+	finish, ok := s.authLimits.begin(w, r, "login:"+strings.TrimSpace(strings.ToLower(body.Email)))
 	if !ok {
 		return
 	}
 	u, tok, exp, err := s.cfg.Auth.LoginPassword(r.Context(), body.Email, body.Password)
-	release()
-	if errors.Is(err, auth.ErrInvalidCreds) {
-		s.authLimits.fail(account, client)
-	}
+	finish(err, errors.Is(err, auth.ErrInvalidCreds))
 	if err != nil {
 		mapErr(w, err)
 		return
 	}
-	s.authLimits.succeed(account)
 	if err := s.revokePresentedSession(r); err != nil {
 		mapErr(w, err)
 		return
@@ -143,24 +135,16 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	userID := currentUser(r).ID
-	account, client := "password:"+userID, clientAddr(r)
-	if !s.authLimits.allow(w, account, client) {
-		return
-	}
-	release, ok := s.authLimits.acquire(r.Context())
+	finish, ok := s.authLimits.begin(w, r, "password:"+userID)
 	if !ok {
 		return
 	}
 	err := s.cfg.Auth.ChangePassword(r.Context(), userID, body.CurrentPassword, body.NewPassword, keepSessionToken)
-	release()
-	if errors.Is(err, auth.ErrWrongPassword) {
-		s.authLimits.fail(account, client)
-	}
+	finish(err, errors.Is(err, auth.ErrWrongPassword))
 	if err != nil {
 		mapErr(w, err)
 		return
 	}
-	s.authLimits.succeed(account)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

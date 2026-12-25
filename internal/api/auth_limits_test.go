@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,6 +84,9 @@ func TestLoginThrottlesFailuresNotSuccesses(t *testing.T) {
 	for range authAccountFailures + 2 {
 		e.login("admin@example.test", "admin password", peer, http.StatusOK)
 	}
+	if n := e.srv.authLimits.client.windows["203.0.113.7"].count; n != 0 {
+		t.Fatalf("client budget after successes = %d, want 0", n)
+	}
 	// A success resets the account counter.
 	for range authAccountFailures - 1 {
 		e.login("admin@example.test", "wrong password", peer, http.StatusUnauthorized)
@@ -96,15 +100,66 @@ func TestLoginThrottlesFailuresNotSuccesses(t *testing.T) {
 	// Other accounts from the same client are unaffected.
 	e.login("nobody@example.test", "wrong password", peer, http.StatusUnauthorized)
 
+	// The success reset the account but kept the client's failures.
+	if n := e.srv.authLimits.client.windows["203.0.113.7"].count; n != 2*authAccountFailures {
+		t.Fatalf("client budget = %d, want %d", n, 2*authAccountFailures)
+	}
+
 	e.now = e.now.Add(authFailureWindow)
 	e.login("admin@example.test", "admin password", peer, http.StatusOK)
+}
+
+// concurrentCodes fires n requests at once and tallies their status codes.
+func concurrentCodes(n int, do func() *httptest.ResponseRecorder) map[int]int {
+	var (
+		mu    sync.Mutex
+		wg    sync.WaitGroup
+		codes = map[int]int{}
+	)
+	start := make(chan struct{})
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			rec := do()
+			mu.Lock()
+			codes[rec.Code]++
+			mu.Unlock()
+		}()
+	}
+	close(start)
+	wg.Wait()
+	return codes
+}
+
+func TestAuthConcurrentFailuresStayWithinAccountBudget(t *testing.T) {
+	t.Parallel()
+	e := newLimitsEnv(t)
+	const n = 4 * authAccountFailures
+	login := concurrentCodes(n, func() *httptest.ResponseRecorder {
+		return e.do("POST", "auth/login", `{"email":"admin@example.test","password":"wrong password"}`, "203.0.113.7:1", nil)
+	})
+	if login[http.StatusUnauthorized] != authAccountFailures || login[http.StatusTooManyRequests] != n-authAccountFailures {
+		t.Fatalf("concurrent wrong logins = %v, want %d verified and the rest 429", login, authAccountFailures)
+	}
+
+	e.now = e.now.Add(authFailureWindow)
+	session := findCookie(e.login("admin@example.test", "admin password", "198.51.100.9:1", http.StatusOK), auth.SessionCookieName)
+	change := concurrentCodes(n, func() *httptest.ResponseRecorder {
+		return e.do("PUT", "auth/password", `{"current_password":"wrong password","new_password":"new password"}`, "198.51.100.9:1", session)
+	})
+	if change[http.StatusForbidden] != authAccountFailures || change[http.StatusTooManyRequests] != n-authAccountFailures {
+		t.Fatalf("concurrent wrong password changes = %v, want %d verified and the rest 429", change, authAccountFailures)
+	}
 }
 
 func TestLoginThrottlesPerClient(t *testing.T) {
 	t.Parallel()
 	e := newLimitsEnv(t)
 	for i := range authClientFailures {
-		e.srv.authLimits.fail(fmt.Sprintf("login:user%d@example.test", i), "203.0.113.7")
+		e.srv.authLimits.client.reserve("203.0.113.7", e.now)
+		e.srv.authLimits.account.reserve(fmt.Sprintf("login:user%d@example.test", i), e.now)
 	}
 	expectThrottled(t, e.do("POST", "auth/login", `{"email":"admin@example.test","password":"admin password"}`, "203.0.113.7:4000", nil))
 	// Behind the loopback proxy, the forwarded client is throttled, not the proxy.
@@ -198,26 +253,29 @@ func TestAuthLimiterIsBounded(t *testing.T) {
 	t.Parallel()
 	l := newAuthLimiter()
 	for i := range authMaxTracked + 50 {
-		l.fail(fmt.Sprintf("login:%d", i), fmt.Sprintf("client-%d", i))
+		l.account.reserve(fmt.Sprintf("login:%d", i), time.Now())
+		l.client.reserve(fmt.Sprintf("client-%d", i), time.Now())
 	}
 	if len(l.account.windows) > authMaxTracked || len(l.client.windows) > authMaxTracked {
 		t.Fatalf("tracked accounts=%d clients=%d exceed %d", len(l.account.windows), len(l.client.windows), authMaxTracked)
 	}
 
-	var releases []func()
-	for range authMaxConcurrent {
-		release, ok := l.acquire(context.Background())
+	var finishes []func(error, bool)
+	for i := range authMaxConcurrent {
+		req := httptest.NewRequest("POST", "/", nil)
+		finish, ok := l.begin(httptest.NewRecorder(), req, fmt.Sprintf("slot:%d", i))
 		if !ok {
-			t.Fatal("acquire below the concurrency cap failed")
+			t.Fatal("begin below the concurrency cap failed")
 		}
-		releases = append(releases, release)
+		finishes = append(finishes, finish)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
-	if _, ok := l.acquire(ctx); ok {
-		t.Fatal("acquire beyond the concurrency cap succeeded")
+	rec := httptest.NewRecorder()
+	if _, ok := l.begin(rec, httptest.NewRequestWithContext(ctx, "POST", "/", nil), "slot:extra"); ok || rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+		t.Fatalf("begin beyond the concurrency cap: ok=%v code=%d body=%q", ok, rec.Code, rec.Body.String())
 	}
-	for _, release := range releases {
-		release()
+	for _, finish := range finishes {
+		finish(nil, false)
 	}
 }
