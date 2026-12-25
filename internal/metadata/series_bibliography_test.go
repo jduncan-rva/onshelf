@@ -20,7 +20,7 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/llm"
 )
 
-func seriesFixture(t *testing.T, resolver *Resolver) (*Enricher, *sql.DB, string, string) {
+func seriesFixture(t *testing.T, resolver *Resolver) (*Enricher, *sql.DB, string, string, string) {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -36,34 +36,41 @@ func seriesFixture(t *testing.T, resolver *Resolver) (*Enricher, *sql.DB, string
 	store := library.NewStore(conn, filepath.Join(dir, "covers"))
 	pos := 1.0
 	work, err := store.CreateWork(ctx, user.ID, library.CreateWorkInput{
-		Title: "The Beginning", Authors: []string{"A. Writer"}, SeriesName: "Example Saga", SeriesPosition: &pos,
+		Title: "The Beginning", Authors: []string{"A. Writer"}, SeriesName: "Example Saga", SeriesPosition: &pos, Status: "tbr",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := NewEnricher(store, resolver)
 	t.Cleanup(e.Stop)
-	return e, conn, work.Series[0].ID, dir
+	return e, conn, work.Series[0].ID, dir, user.ID
 }
 
-func assertSeriesVolume(t *testing.T, conn *sql.DB, id, title, source, isbn string) {
+type storedSeriesVolume struct {
+	position            int
+	title, source, isbn string
+}
+
+func assertSeriesVolumes(t *testing.T, conn *sql.DB, id string, want ...storedSeriesVolume) {
 	t.Helper()
-	rows, err := conn.Query(`SELECT position, title, source, isbn13 FROM series_volumes WHERE series_id = ?`, id)
+	rows, err := conn.Query(`SELECT position, title, source, isbn13 FROM series_volumes WHERE series_id = ? ORDER BY position`, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	if !rows.Next() {
-		t.Fatalf("no volume stored: %v", rows.Err())
+	var got []storedSeriesVolume
+	for rows.Next() {
+		var v storedSeriesVolume
+		if err := rows.Scan(&v.position, &v.title, &v.source, &v.isbn); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, v)
 	}
-	var pos int
-	var gotTitle, gotSource, gotISBN string
-	if err := rows.Scan(&pos, &gotTitle, &gotSource, &gotISBN); err != nil {
+	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if pos != 2 || gotTitle != title || gotSource != source || gotISBN != isbn || rows.Next() || rows.Err() != nil {
-		t.Fatalf("expected only volume 2 (%q, %s, %s); first row was (%d, %q, %s, %s), rows err=%v",
-			title, source, isbn, pos, gotTitle, gotSource, gotISBN, rows.Err())
+	if !slices.Equal(got, want) {
+		t.Fatalf("stored bibliography = %+v, want %+v", got, want)
 	}
 }
 
@@ -71,7 +78,9 @@ func TestHardcoverSeriesPersistsOnlyReleasedMainLineVolumes(t *testing.T) {
 	t.Parallel()
 	const token = "test-hardcover-secret"
 	var fail atomic.Bool
+	var lookups atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lookups.Add(1)
 		if r.Header.Get("Authorization") != "Bearer "+token {
 			t.Error("missing Hardcover authorization")
 		}
@@ -89,11 +98,47 @@ func TestHardcoverSeriesPersistsOnlyReleasedMainLineVolumes(t *testing.T) {
 		]}]}}`)
 	}))
 	t.Cleanup(srv.Close)
-	e, conn, id, _ := seriesFixture(t, NewResolver(Config{HardcoverURL: srv.URL, HardcoverToken: token, HTTPClient: srv.Client()}))
-	e.processSeries()
-	assertSeriesVolume(t, conn, id, "The Sequel", "hardcover", "9780316229265")
+	e, conn, id, _, aliceID := seriesFixture(t, NewResolver(Config{HardcoverURL: srv.URL, HardcoverToken: token, HTTPClient: srv.Client()}))
+	want := []storedSeriesVolume{
+		{1, "The Beginning", "hardcover", ""},
+		{2, "The Sequel", "hardcover", "9780316229265"},
+	}
 
 	ctx := context.Background()
+	third := 3.0
+	if _, err := e.store.CreateWork(ctx, aliceID, library.CreateWorkInput{
+		Title: "The Third", Authors: []string{"A. Writer"}, SeriesName: "Example Saga", SeriesPosition: &third, Status: "tbr",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.processSeries()
+	assertSeriesVolumes(t, conn, id, want...)
+
+	bob, err := auth.NewStore(conn).CreateUser(ctx, "bob@example.test", "Bob", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := 2.0
+	if _, err := e.store.CreateWork(ctx, bob.ID, library.CreateWorkInput{
+		Title: "Bob's private title", Authors: []string{"A. Writer"}, SeriesName: "Example Saga", SeriesPosition: &second, Status: "tbr",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.processSeries()
+	if lookups.Load() != 2 {
+		t.Fatalf("Hardcover lookups = %d, want 2 (including after private membership)", lookups.Load())
+	}
+	view, err := e.store.GetSeries(ctx, aliceID, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(view.MissingPositions, []int{2}) {
+		t.Fatalf("Alice's missing slots = %v, want [2]", view.MissingPositions)
+	}
+	// The reader's missing slot still has the same verified public metadata,
+	// not the other account's title.
+	assertSeriesVolumes(t, conn, id, want...)
+
 	if err := e.store.QueueSeriesEnrichment(ctx, id); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +154,7 @@ func TestHardcoverSeriesPersistsOnlyReleasedMainLineVolumes(t *testing.T) {
 	if status != "failed" || attempts != 1 || next <= time.Now().UnixMilli() || message == "" || strings.Contains(message, token) {
 		t.Fatalf("unexpected retry state (%q, %d, %d, %q)", status, attempts, next, message)
 	}
-	assertSeriesVolume(t, conn, id, "The Sequel", "hardcover", "9780316229265")
+	assertSeriesVolumes(t, conn, id, want...)
 
 	if _, err := conn.Exec(`UPDATE series SET bibliography_next_at = 1 WHERE id = ?`, id); err != nil {
 		t.Fatal(err)
@@ -141,7 +186,8 @@ func TestSeriesLLMProposalsRequireOpenLibraryVerification(t *testing.T) {
 				}
 			}
 			content := `{"volumes":[
-				{"position":2,"title":"The Sequel","author":"A. Writer"},
+				{"position":1,"title":"The Beginning","author":"A. Writer"},
+                {"position":2,"title":"The Sequel","author":"A. Writer"},
 				{"position":2.5,"title":"Side Story","author":"A. Writer"},
 				{"position":3,"title":"Imagined Book","author":"A. Writer"},
 				{"position":4,"title":"Example Saga Omnibus","author":"A. Writer"},
@@ -156,6 +202,8 @@ func TestSeriesLLMProposalsRequireOpenLibraryVerification(t *testing.T) {
 				}
 			}
 			switch r.URL.Query().Get("q") {
+			case "The Beginning A. Writer":
+				fmt.Fprint(w, `{"docs":[{"key":"/works/OL1W","title":"The Beginning","author_name":["A Writer"],"first_publish_year":2015}]}`)
 			case "The Sequel A. Writer":
 				fmt.Fprint(w, `{"docs":[{"key":"/works/OL2W","title":"The Sequel: An Adventure","author_name":["A Writer"],"first_publish_year":2016,"isbn":["9780316229265"],"cover_i":7}]}`)
 			case "Imagined Book A. Writer":
@@ -173,7 +221,7 @@ func TestSeriesLLMProposalsRequireOpenLibraryVerification(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	e, conn, id, dir := seriesFixture(t, NewResolver(Config{
+	e, conn, id, dir, _ := seriesFixture(t, NewResolver(Config{
 		HardcoverURL: srv.URL + "/graphql", HardcoverToken: "test-token", OpenLibraryBase: srv.URL, HTTPClient: srv.Client(),
 	}))
 	ctx := context.Background()
@@ -186,7 +234,10 @@ func TestSeriesLLMProposalsRequireOpenLibraryVerification(t *testing.T) {
 	}
 	e.SeriesSettings = settings
 	e.processSeries()
-	assertSeriesVolume(t, conn, id, "The Sequel: An Adventure", "openlibrary", "9780316229265")
+	assertSeriesVolumes(t, conn, id,
+		storedSeriesVolume{1, "The Beginning", "openlibrary", ""},
+		storedSeriesVolume{2, "The Sequel: An Adventure", "openlibrary", "9780316229265"},
+	)
 }
 
 func TestOpenLibrarySearchDistinguishesMissingDocsFromEmpty(t *testing.T) {
@@ -220,7 +271,7 @@ func TestDisabledEnricherLeavesSeriesPending(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(srv.Close)
-	e, conn, id, _ := seriesFixture(t, NewResolver(Config{
+	e, conn, id, _, _ := seriesFixture(t, NewResolver(Config{
 		Disabled: true, HardcoverToken: "test-token", HardcoverURL: srv.URL, HTTPClient: srv.Client(),
 	}))
 	// Start must not run the loop even with a pending series and valid provider.
