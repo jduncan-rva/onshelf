@@ -217,6 +217,11 @@ components:
           format: uri
           readOnly: true
           description: Lexicographically first validated managed Audiobookshelf audiobook copy URL, omitted when absent. Does not grant Audiobookshelf access.
+        kindle_url:
+          type: string
+          format: uri
+          readOnly: true
+          description: Kindle Cloud Reader link (`https://read.amazon.com/?asin=<ASIN>`) derived from the lexicographically first valid ASIN among the caller's Kindle ebook copies, omitted when absent. Never built from an Audible/audiobook ASIN. Does not grant Amazon access.
         user_status: { type: string }
         user_rating: { type: number }
         tags: { type: array, items: { type: string } }
@@ -255,7 +260,7 @@ components:
         search_mode:
           type: string
           enum: [lexical, hybrid, degraded]
-          description: lexical (empty/ISBN query or embeddings off), hybrid (full-text fused with semantic similarity), or degraded (embedding provider failed so results are lexical only, and/or reranker failed so results keep their pre-rerank order).
+          description: lexical (empty/ISBN/ASIN query or embeddings off), hybrid (full-text fused with semantic similarity), or degraded (embedding provider failed so results are lexical only, and/or reranker failed so results keep their pre-rerank order).
         search_warning:
           type: string
           description: Present only when search_mode is degraded; redacted human-readable reason(s), naming the embedding provider and/or the reranker.
@@ -786,6 +791,13 @@ components:
           format: uri
           readOnly: true
           description: Optional server-generated deep link on a managed Audiobookshelf audiobook copy; omitted on manual copies. Does not grant Audiobookshelf access.
+        provider:
+          type: string
+          enum: [kindle]
+          description: Optional copy provider (`kindle`, valid only on ebook copies); omitted when unset.
+        kindle_asin:
+          type: string
+          description: ASIN of the linked ebook edition for a Kindle copy; omitted when absent.
         created_at: { type: integer, format: int64 }
         updated_at: { type: integer, format: int64 }
     CopyInput:
@@ -794,11 +806,20 @@ components:
       description: >-
         Request body for creating or updating a manual caller-owned copy. Unknown
         fields (including server-managed `audiobookshelf_url`) are rejected with
-        400. On create, blank or unknown `format` defaults to `paperback` and
-        non-positive `quantity` defaults to 1. On update, `edition_id` and
-        `source` are ignored and non-positive `quantity` keeps the existing
-        quantity. On update, omitted `lent_to`, `notes`, and `acquired_at` are
-        preserved; explicitly empty strings clear them. Omitted or whitespace-only
+        400. On create, blank or unknown `format` defaults to `paperback` (or
+        `ebook` when `provider` is `kindle`), and non-positive `quantity`
+        defaults to 1. `provider` accepts `""` or `kindle` (case-insensitive);
+        `kindle` requires final format `ebook`. `kindle_asin` (trimmed,
+        uppercased, 10 chars `[0-9A-Z]`, leading `B`, at least one digit) is
+        valid only when `provider` is `kindle` and binds the copy to an ebook
+        edition of the same work (rejecting ASINs held by another work or
+        non-ebook edition with 400). On update, `edition_id` and `source` are
+        ignored and non-positive `quantity` keeps the existing quantity. On
+        update, omitted `lent_to`, `notes`, and `acquired_at` are preserved;
+        explicitly empty strings clear them. Omitted `provider` and
+        `kindle_asin` preserve existing values; empty string clears `provider`
+        or unbinds `kindle_asin`. Changing format off `ebook` on a Kindle copy
+        returns 400. Omitted or whitespace-only
         `format` preserves the existing format; `unknown` is rejected with 400.
       properties:
         edition_id: { type: string }
@@ -808,6 +829,8 @@ components:
         notes: { type: string }
         acquired_at: { type: string }
         source: { type: string }
+        provider: { type: string, enum: ["", kindle], description: "Optional copy provider (`kindle`, valid only on ebook copies; empty clears on update)." }
+        kindle_asin: { type: string, description: "Optional Kindle ASIN (10 chars [0-9A-Z], leading B, at least one digit); valid only with provider `kindle` (empty unbinds on update)." }
     ContentWarningAssertion:
       type: object
       additionalProperties: false
@@ -1938,8 +1961,8 @@ paths:
         canonical summary lengths with half-open ranges: short is 1-299 pages
         or under 8h, medium 300-499 pages or 8h to under 15h, long 500+ pages
         or 15h+ (exactly 8h is medium, exactly 15h is long). A bucket matches
-        pages OR duration unless `format=physical` (pages only) or
-        `format=audiobook` (duration only) selects the unit. `min_pages`,
+        pages OR duration unless `format=physical` or `format=ebook` (pages
+        only) or `format=audiobook` (duration only) selects the unit. `min_pages`,
         `max_pages`, `min_duration_minutes`, and `max_duration_minutes` are
         inclusive (durations compare in seconds: min*60 <= duration_seconds
         <= max*60). Unknown (missing or non-positive)
@@ -1964,16 +1987,16 @@ paths:
         `up_next` -> `reading_state=<value>`); non-default legacy `filter`
         values cannot be combined with non-default `ownership` or
         `reading_state` (returns 400). Invalid nonempty `ownership`,
-        `reading_state`, `filter`, or `format` values return 400.
+        `reading_state`, `filter`, `format`, or `provider` values return 400.
         When sort is omitted, `reading_state=up_next` (or legacy
-        `filter=up_next`) uses queue order, a text query (not an ISBN) ranks by
+        `filter=up_next`) uses queue order, a text query (not an ISBN or ASIN) ranks by
         relevance (exact title, then title prefix, then weighted title/author/series
         full-text score, ties by sort title and ID), and anything else uses
         updated order. If strict prefix matching finds no eligible work, a
         conservative typo fallback matches each term within one edit (4-7
         letters) or two edits (8+) of a title or author word; it never consults
         tags. When an admin enables household embeddings, a free-text `q`
-        (never an empty or ISBN query) is also embedded once (recent query
+        (never an empty, ISBN, or ASIN query) is also embedded once (recent query
         vectors are cached per model, so paging and filter changes do not
         re-embed) and fused by reciprocal rank with exact cosine similarity
         over the catalog-text vectors of works that already pass visibility
@@ -1995,11 +2018,17 @@ paths:
         with `search_mode: degraded` and a redacted `search_warning`.
         Explicit sorts always win. The added sort uses the caller’s date_added newest first; blank or missing dates come last, with sort title and work ID breaking ties.
         The format filter narrows by caller-owned copy format (physical matches
-        hardcover or paperback; audiobook matches any audiobook copy;
-        mixed-format works match both; ebook-only and unknown formats appear
-        only under all) and intersects caller copy ownership (so
-        `ownership=not_owned` with `format=physical|audiobook` returns empty),
-        composing with visibility, search, reading state, genre, tag, and pagination.
+        hardcover or paperback; ebook matches any ebook copy; audiobook matches
+        any audiobook copy; mixed-format works match each applicable filter;
+        unknown formats appear only under all) and intersects caller copy
+        ownership (so `ownership=not_owned` with
+        `format=physical|ebook|audiobook` returns empty), composing with
+        visibility, search, reading state, genre, tag, and pagination. The
+        provider filter (`all` or `kindle`) matches works where the caller owns
+        a copy with `provider=kindle` and intersects ownership, never exposing
+        other members' Kindle copies. `provider` is never indexed in full-text
+        search. Exact Kindle/Audible ASIN queries match `editions.asin` directly
+        and skip embeddings and reranking.
         Impression filters match the caller’s current canonical impression only;
         all six dimensions intersect each other and every existing filter. Empty
         or omitted values disable the filter; invalid nonempty values return 400.
@@ -2008,14 +2037,15 @@ paths:
         - { name: ownership, in: query, schema: { type: string, enum: [all, owned, not_owned], default: all }, description: Caller ownership filter (omitted or empty means all; invalid nonempty values return 400) }
         - { name: reading_state, in: query, schema: { type: string, enum: [all, unread, tbr, up_next, reading, read, dnf], default: all }, description: Caller reading-state filter where unread means none/missing or tbr and up_next means queue membership (omitted or empty means all; invalid nonempty values return 400) }
         - { name: filter, in: query, schema: { type: string, enum: [all, owned, owned_unread, unowned_tbr, tbr, reading, read, dnf, up_next] }, description: Legacy filter alias normalized to ownership/reading_state; non-default values cannot be combined with non-default ownership or reading_state (returns 400) }
-        - { name: format, in: query, schema: { type: string, enum: [all, physical, audiobook], default: all }, description: Caller copy format filter intersecting ownership (omitted or empty means all; unsupported nonempty values return 400) }
+        - { name: format, in: query, schema: { type: string, enum: [all, physical, ebook, audiobook], default: all }, description: Caller copy format filter intersecting ownership (omitted or empty means all; unsupported nonempty values return 400) }
+        - { name: provider, in: query, schema: { type: string, enum: [all, kindle], default: all }, description: Caller copy provider filter intersecting ownership (omitted or empty means all; unsupported nonempty values return 400) }
         - { name: author_id, in: query, schema: { type: string } }
         - { name: series_id, in: query, schema: { type: string } }
         - { name: title, in: query, schema: { type: string }, description: Case-insensitive work title substring }
         - { name: author, in: query, schema: { type: string }, description: Case-insensitive substring of any credited author name }
         - { name: tag, in: query, style: form, explode: true, schema: { type: array, maxItems: 20, items: { type: string } }, description: "Repeatable (`tag=a&tag=b`), ANDed; at most 20 parameters (more returns 400); each matches a shared index tag or the caller's personal tag" }
         - { name: genre, in: query, style: form, explode: true, schema: { type: array, maxItems: 20, items: { type: string } }, description: "Repeatable (`genre=a&genre=b`), ORed over shared catalog genres (distinct from private tags); at most 20 parameters (more returns 400)" }
-        - { name: length, in: query, schema: { type: string, enum: ["", short, medium, long] }, description: Length bucket on canonical pages or duration; format physical/audiobook selects the unit }
+        - { name: length, in: query, schema: { type: string, enum: ["", short, medium, long] }, description: Length bucket on canonical pages or duration; format physical/ebook selects pages and audiobook selects duration }
         - { name: min_pages, in: query, schema: { type: integer, minimum: 0 }, description: Inclusive minimum canonical page count }
         - { name: max_pages, in: query, schema: { type: integer, minimum: 0 }, description: Inclusive maximum canonical page count }
         - { name: min_duration_minutes, in: query, schema: { type: integer, minimum: 0 }, description: Inclusive minimum canonical audio duration in minutes }
@@ -2039,13 +2069,13 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/WorkSearchResult" }
         "400":
-          description: Invalid ownership, reading_state, legacy filter, format, impression, length, page/duration bound, rating, or rated parameter, more than 20 `genre` or 20 `tag` parameters, or disallowed combination of non-default legacy filter with ownership/reading_state
+          description: Invalid ownership, reading_state, legacy filter, format, provider, impression, length, page/duration bound, rating, or rated parameter, more than 20 `genre` or 20 `tag` parameters, or disallowed combination of non-default legacy filter with ownership/reading_state
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
     post:
       summary: Create or reuse a shared catalog work and attach caller state (with optional edition and copy)
-      description: With `status_if_unset: true` and `status: tbr`, set the caller's status to TBR only if missing or none, including on matched works. Other statuses and queue state are preserved. The flag defaults to false and is invalid with any other or omitted status. With `owned: true`, the copy is added after any explicit status applies, so a hardcover or paperback (the default copy format) puts a missing or `none` caller status on `tbr` while an explicit `reading`, `read`, or `dnf` wins; ebook and audiobook copies never change status. No read history is created. The response includes the committed caller state.
+      description: With `status_if_unset: true` and `status: tbr`, set the caller's status to TBR only if missing or none, including on matched works. Other statuses and queue state are preserved. The flag defaults to false and is invalid with any other or omitted status. With `owned: true`, the copy is added after any explicit status applies, so a hardcover, paperback (the default copy format), or Kindle ebook (`provider: "kindle"`, reusing `asin` to bind an ebook edition) puts a missing or `none` caller status on `tbr` while an explicit `reading`, `read`, or `dnf` wins; non-Kindle ebook and audiobook copies never change status. No read history is created. The response includes the committed caller state.
       requestBody:
         required: true
         content:
@@ -2054,6 +2084,10 @@ paths:
               type: object
               properties:
                 title: { type: string }
+                format: { type: string }
+                asin: { type: string, description: "Optional edition ASIN; when `provider` is `kindle`, must be a valid Kindle ASIN and binds the copy to an ebook edition." }
+                owned: { type: boolean }
+                provider: { type: string, enum: ["", kindle], description: "Optional copy provider (`kindle`, requires `owned: true` and empty or `ebook` format)." }
                 status: { type: string, enum: [none, tbr, reading, read, dnf] }
                 status_if_unset: { type: boolean, default: false }
       responses:
@@ -2061,7 +2095,7 @@ paths:
   /works/{id}:
     get:
       summary: Get visible work detail with editions, copies, caller state, and caller read runs
-      description: Household activity is never included. REST and MCP work detail return owned_formats, optional read-only audiobookshelf_url on the summary, and read-only audiobookshelf_url on managed audiobook copies; links do not grant Audiobookshelf access.
+      description: Household activity is never included. REST and MCP work detail return owned_formats, optional read-only audiobookshelf_url and kindle_url on the summary, read-only audiobookshelf_url on managed audiobook copies, and provider/kindle_asin on Kindle ebook copies; links do not grant Audiobookshelf or Amazon access.
       responses:
         "200":
           description: Work detail
@@ -2451,7 +2485,7 @@ paths:
   /works/{id}/copies:
     post:
       summary: Add a caller-owned copy
-      description: "A hardcover or paperback acquisition also sets the caller's missing or `none` status to `tbr` in the same transaction; active statuses (`tbr`, `reading`, `read`, `dnf`), other personal fields, Up Next, and read history are preserved. Ebook and audiobook copies never change status. The response is the created copy only."
+      description: "A hardcover, paperback, or Kindle ebook acquisition (`provider: \"kindle\"`, optional `kindle_asin`) also sets the caller's missing or `none` status to `tbr` in the same transaction; active statuses (`tbr`, `reading`, `read`, `dnf`), other personal fields, Up Next, and read history are preserved. Non-Kindle ebook and audiobook copies never change status. The response is the created copy only."
       requestBody:
         required: true
         content:
@@ -2538,7 +2572,7 @@ paths:
   /works/{id}/leave-tbr:
     post:
       summary: Take a work off the caller's TBR, removing confirmed print copies
-      description: "Distinct from `PUT /works/{id}/user-state`, which never removes copies. In one transaction, requires the caller's status to be `tbr`, requires `copies` to list exactly the caller's current manual `hardcover`/`paperback` copies of the work with unchanged `format` and `quantity` (empty array when there are none), deletes those copies, and sets the caller's status to internal `none`. Ebook, Audiobookshelf-managed, ownerless, and other members' copies, other members' state, and the shared catalog are never touched. If the caller then owns no copies and has no read runs, rating, reflection, impression (including legacy overflow), or personal tags, the empty personal entry (with any impression extraction job) and the caller's Up Next membership are removed and remaining queue positions are compacted to 1..N, so the work leaves Shelf and Wishlist; otherwise personal data is kept."
+      description: "Distinct from `PUT /works/{id}/user-state`, which never removes copies. In one transaction, requires the caller's status to be `tbr`, requires `copies` to list exactly the caller's current manual `hardcover`/`paperback` copies of the work with unchanged `format` and `quantity` (empty array when there are none), deletes those copies, and sets the caller's status to internal `none`. Kindle copies, other ebooks, Audiobookshelf-managed, ownerless, and other members' copies, other members' state, and the shared catalog are never touched. If the caller then owns no copies and has no read runs, rating, reflection, impression (including legacy overflow), or personal tags, the empty personal entry (with any impression extraction job) and the caller's Up Next membership are removed and remaining queue positions are compacted to 1..N, so the work leaves Shelf and Wishlist; otherwise personal data is kept."
       requestBody:
         required: true
         content:

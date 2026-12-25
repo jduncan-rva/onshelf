@@ -217,7 +217,7 @@ func TestOwnedFormatsRESTAndMCPParity(t *testing.T) {
 	}
 
 	// Unsupported nonempty format filters fail on both REST (400) and MCP (tool error).
-	for _, bad := range []string{"ebook", "hardcover", "paperback", "bogus", "   "} {
+	for _, bad := range []string{"hardcover", "paperback", "bogus", "   "} {
 		res, body := f.restAs(f.adminKey, "GET", "/api/v1/works?format="+url.QueryEscape(bad), nil)
 		if res.StatusCode != http.StatusBadRequest {
 			t.Fatalf("REST format=%q = %d %s, want 400", bad, res.StatusCode, body)
@@ -424,7 +424,8 @@ func TestOwnedFormatsOpenAPISpecParity(t *testing.T) {
 	for _, want := range []string{
 		"name: ownership", "enum: [all, owned, not_owned]",
 		"name: reading_state", "enum: [all, unread, tbr, up_next, reading, read, dnf]",
-		"name: format", "enum: [all, physical, audiobook]",
+		"name: format", "enum: [all, physical, ebook, audiobook]",
+		"name: provider", "enum: [all, kindle]",
 		`"400":`,
 	} {
 		if !strings.Contains(worksPath, want) {
@@ -459,16 +460,17 @@ func TestOwnedFormatsOpenAPISpecParity(t *testing.T) {
 	if r.Error != nil || json.Unmarshal(r.Result, &list) != nil {
 		t.Fatalf("tools/list: %+v", r.Error)
 	}
-	foundFormat, foundOwnership, foundReadingState := false, false, false
+	foundFormat, foundProvider, foundOwnership, foundReadingState := false, false, false, false
 	for _, tl := range list.Tools {
 		if tl.Name == "search_library" {
-			foundFormat = slices.Equal(tl.InputSchema.Properties["format"].Enum, []string{"all", "physical", "audiobook"})
+			foundFormat = slices.Equal(tl.InputSchema.Properties["format"].Enum, []string{"all", "physical", "ebook", "audiobook"})
+			foundProvider = slices.Equal(tl.InputSchema.Properties["provider"].Enum, []string{"all", "kindle"})
 			foundOwnership = slices.Equal(tl.InputSchema.Properties["ownership"].Enum, []string{"all", "owned", "not_owned"})
 			foundReadingState = slices.Equal(tl.InputSchema.Properties["reading_state"].Enum, []string{"all", "unread", "tbr", "up_next", "reading", "read", "dnf"})
 		}
 	}
-	if !foundFormat || !foundOwnership || !foundReadingState {
-		t.Fatalf("MCP search_library enums mismatch: format=%v ownership=%v reading_state=%v", foundFormat, foundOwnership, foundReadingState)
+	if !foundFormat || !foundProvider || !foundOwnership || !foundReadingState {
+		t.Fatalf("MCP search_library enums mismatch: format=%v provider=%v ownership=%v reading_state=%v", foundFormat, foundProvider, foundOwnership, foundReadingState)
 	}
 
 	// Verify live runtime payload keys for /works, /works/{id}, /check, and /offline-snapshot.

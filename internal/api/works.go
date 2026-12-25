@@ -66,6 +66,7 @@ func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {
 		Ownership:    q.Get("ownership"),
 		ReadingState: q.Get("reading_state"),
 		Format:       q.Get("format"),
+		Provider:     q.Get("provider"),
 		AuthorID:     q.Get("author_id"),
 		SeriesID:     q.Get("series_id"),
 		Title:        q.Get("title"),

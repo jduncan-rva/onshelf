@@ -263,13 +263,17 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 			}
 		}
 		if tl.Name == "search_library" {
-			var fmtProp struct {
+			var fmtProp, provProp struct {
 				Type string   `json:"type"`
 				Enum []string `json:"enum"`
 			}
 			raw, ok := tl.InputSchema.Properties["format"]
-			if !ok || json.Unmarshal(raw, &fmtProp) != nil || fmtProp.Type != "string" || !slices.Equal(fmtProp.Enum, []string{"all", "physical", "audiobook"}) {
-				t.Fatalf("search_library format schema = %s (ok=%v), want string enum [all physical audiobook]", raw, ok)
+			if !ok || json.Unmarshal(raw, &fmtProp) != nil || fmtProp.Type != "string" || !slices.Equal(fmtProp.Enum, []string{"all", "physical", "ebook", "audiobook"}) {
+				t.Fatalf("search_library format schema = %s (ok=%v), want string enum [all physical ebook audiobook]", raw, ok)
+			}
+			raw, ok = tl.InputSchema.Properties["provider"]
+			if !ok || json.Unmarshal(raw, &provProp) != nil || provProp.Type != "string" || !slices.Equal(provProp.Enum, []string{"all", "kindle"}) {
+				t.Fatalf("search_library provider schema = %s (ok=%v), want string enum [all kindle]", raw, ok)
 			}
 		}
 		names = append(names, tl.Name)
