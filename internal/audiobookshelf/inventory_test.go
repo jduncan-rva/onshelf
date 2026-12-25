@@ -1250,3 +1250,170 @@ func TestCombineSyncErrorsDeadlineAndCancellation(t *testing.T) {
 		t.Fatalf("classifySyncErr(canceled) = %v, want context.Canceled", got)
 	}
 }
+
+type wantSeriesRef struct {
+	name  string
+	pos   *float64
+	label string
+}
+
+func assertWorkSeries(t *testing.T, lib *library.Store, userID, workID string, want []wantSeriesRef) {
+	t.Helper()
+	w, err := lib.GetWork(context.Background(), userID, workID)
+	if err != nil {
+		t.Fatalf("get work %s: %v", workID, err)
+	}
+	if len(w.Series) != len(want) {
+		t.Fatalf("work %s series = %+v, want %+v", workID, w.Series, want)
+	}
+	for i, exp := range want {
+		got := w.Series[i]
+		if got.Name != exp.name || got.PositionLabel != exp.label {
+			t.Fatalf("work %s series[%d] = %+v, want %+v", workID, i, got, exp)
+		}
+		if (got.Position == nil) != (exp.pos == nil) || (exp.pos != nil && *got.Position != *exp.pos) {
+			t.Fatalf("work %s series[%d].Position = %v, want %v", workID, i, got.Position, exp.pos)
+		}
+	}
+}
+
+func TestServiceInventorySeriesIngestionBackfillAndOverrides(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fx := newServiceFixture(t)
+
+	var (
+		mu       sync.Mutex
+		invItems []map[string]any
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/abs/api/me":
+			_, _ = w.Write([]byte(`{"id":"alice","mediaProgress":[]}`))
+		case "/abs/api/libraries":
+			_, _ = w.Write([]byte(`{"libraries":[{"id":"books","mediaType":"book"}]}`))
+		case "/abs/api/libraries/books/items":
+			mu.Lock()
+			items := append([]map[string]any(nil), invItems...)
+			mu.Unlock()
+			writeInventoryPage(w, 0, len(items), items)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	base := upstream.URL + "/abs"
+
+	edited, err := fx.lib.CreateWork(ctx, fx.alice.ID, library.CreateWorkInput{Title: "Edited", ASIN: "B201"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manualName := "Manual Series"
+	if _, err := fx.lib.UpdateWork(ctx, fx.alice.ID, edited.ID, library.UpdateWorkInput{SeriesName: &manualName, SeriesPosition: testFloatPtr(9)}); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := fx.lib.CreateWork(ctx, fx.alice.ID, library.CreateWorkInput{Title: "Cleared", ASIN: "B202"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.lib.UpdateWork(ctx, fx.alice.ID, cleared.ID, library.UpdateWorkInput{ClearSeries: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	var notifies atomic.Int32
+	svc, err := NewService(Config{
+		DB: fx.conn, Library: fx.lib, DataDir: fx.dir, AllowedURLsEnv: base, Now: fx.now,
+		OnWorksSynced: func() { notifies.Add(1) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(svc.Stop)
+	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, base, "alice_series_tok"); err != nil {
+		t.Fatal(err)
+	}
+
+	makeItem := func(id, title, asin string, extra map[string]any) map[string]any {
+		meta := map[string]any{"title": title, "authorName": "Author", "asin": asin}
+		for k, v := range extra {
+			meta[k] = v
+		}
+		return inventoryBookWithMedia(id, map[string]any{"metadata": meta, "numAudioFiles": 1})
+	}
+
+	// Pass 1: minified seriesName on new item, no series on backfill item, overrides respected.
+	mu.Lock()
+	invItems = []map[string]any{
+		makeItem("li_min", "Minified Book", "B200", map[string]any{"seriesName": "Saga #2.5, Cycle #1-3, Standalone"}),
+		makeItem("li_backfill", "Backfill Book", "B203", nil),
+		makeItem("li_edited", "Edited", "B201", map[string]any{"seriesName": "Ignored #1"}),
+		makeItem("li_cleared", "Cleared", "B202", map[string]any{"seriesName": "Ignored #1"}),
+	}
+	mu.Unlock()
+	syncInventoryUser(t, svc, fx.alice.ID)
+	if got := notifies.Load(); got != 1 {
+		t.Fatalf("pass 1 notifies = %d, want 1", got)
+	}
+
+	findID := func(title string) string {
+		found, _, err := fx.lib.ListWorks(ctx, fx.alice.ID, library.ListFilter{Query: title})
+		if err != nil || len(found) != 1 {
+			t.Fatalf("find %q: %+v (%v)", title, found, err)
+		}
+		return found[0].ID
+	}
+	minID, backfillID := findID("Minified Book"), findID("Backfill Book")
+	assertWorkSeries(t, fx.lib, fx.alice.ID, minID, []wantSeriesRef{
+		{name: "Cycle", label: "1-3"},
+		{name: "Saga", pos: testFloatPtr(2.5), label: "2.5"},
+		{name: "Standalone"},
+	})
+	assertWorkSeries(t, fx.lib, fx.alice.ID, backfillID, nil)
+	assertWorkSeries(t, fx.lib, fx.alice.ID, edited.ID, []wantSeriesRef{{name: "Manual Series", pos: testFloatPtr(9), label: "9"}})
+	assertWorkSeries(t, fx.lib, fx.alice.ID, cleared.ID, nil)
+
+	// Malformed series shape fails cleanly with sanitized *UpstreamError and preserves state.
+	mu.Lock()
+	invItems = []map[string]any{
+		makeItem("li_bad", "Bad Book", "B204", map[string]any{"series": "SECRET_MALFORMED_SERIES"}),
+	}
+	mu.Unlock()
+	fx.advance(5 * time.Minute)
+	_, err = svc.SyncUser(ctx, fx.alice.ID)
+	var upErr *UpstreamError
+	if !errors.As(err, &upErr) || strings.Contains(err.Error(), "SECRET_MALFORMED_SERIES") || strings.Contains(err.Error(), "alice_series_tok") {
+		t.Fatalf("expected sanitized *UpstreamError for malformed inventory series, got %T %v", err, err)
+	}
+	assertWorkSeries(t, fx.lib, fx.alice.ID, backfillID, nil)
+	if got := notifies.Load(); got != 1 {
+		t.Fatalf("malformed pass notifies = %d, want 1", got)
+	}
+
+	// Pass 2: already-observed item gains seriesName -> backfilled and wakes OnWorksSynced once.
+	mu.Lock()
+	invItems = []map[string]any{
+		makeItem("li_min", "Minified Book", "B200", map[string]any{"seriesName": "Saga #2.5, Cycle #1-3, Standalone"}),
+		makeItem("li_backfill", "Backfill Book", "B203", map[string]any{"seriesName": "Cosmere #4, Archive #Book 1"}),
+		makeItem("li_edited", "Edited", "B201", map[string]any{"seriesName": "Ignored #1"}),
+		makeItem("li_cleared", "Cleared", "B202", map[string]any{"seriesName": "Ignored #1"}),
+	}
+	mu.Unlock()
+	fx.advance(5 * time.Minute)
+	syncInventoryUser(t, svc, fx.alice.ID)
+	if got := notifies.Load(); got != 2 {
+		t.Fatalf("backfill pass notifies = %d, want 2", got)
+	}
+	assertWorkSeries(t, fx.lib, fx.alice.ID, backfillID, []wantSeriesRef{
+		{name: "Archive", label: "Book 1"},
+		{name: "Cosmere", pos: testFloatPtr(4), label: "4"},
+	})
+
+	// Pass 3: repeated unchanged sync is idempotent with zero spurious OnWorksSynced wakes.
+	fx.advance(5 * time.Minute)
+	syncInventoryUser(t, svc, fx.alice.ID)
+	if got := notifies.Load(); got != 2 {
+		t.Fatalf("repeat pass notifies = %d, want 2", got)
+	}
+	assertWorkSeries(t, fx.lib, fx.alice.ID, edited.ID, []wantSeriesRef{{name: "Manual Series", pos: testFloatPtr(9), label: "9"}})
+	assertWorkSeries(t, fx.lib, fx.alice.ID, cleared.ID, nil)
+}

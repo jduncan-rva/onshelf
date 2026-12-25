@@ -123,6 +123,7 @@ func buildAudiobookRunInput(canonicalURL, upstreamUserID string, p ProgressEntry
 		FinishedAt:      finishedAt,
 		Status:          status,
 		DurationSeconds: roundDurationSeconds(item.Media.Duration, p.Duration),
+		Series:          item.Series(),
 	}, true, nil
 }
 
