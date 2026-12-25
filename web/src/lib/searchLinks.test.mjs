@@ -3,10 +3,16 @@ import { deepEqual, equal } from 'node:assert/strict';
 import assert from 'node:assert/strict';
 import { copyISBN, expandSearchLinks, normalizeISBN, pickPreferredISBN, scanSearchLinkInput, showScanSearchLinks, validateSearchLink } from './searchLinks.mjs';
 
-test('expands and encodes all placeholders, with raw query fallback', () => {
+test('expands and encodes all placeholders', () => {
   const links = [{ label: 'Find', url_template: 'https://example.com/?q={query}&t={title}&a={author}&i={isbn}&again={title}' }];
   equal(expandSearchLinks(links, { title: 'A & B', author: 'C/D', isbn: '1 2', query: 'ignored' })[0].url, 'https://example.com/?q=A%20%26%20B%20C%2FD&t=A%20%26%20B&a=C%2FD&i=1%202&again=A%20%26%20B');
-  equal(expandSearchLinks(links, { query: 'raw & scan' })[0].url, 'https://example.com/?q=raw%20%26%20scan&t=&a=&i=&again=');
+});
+test('withholds {title} templates without a title and keeps raw trimmed query for the rest', () => {
+  equal(expandSearchLinks([{ label: 'Title', url_template: 'https://example.com/?t={title}' }], { query: 'raw' }).length, 0);
+  equal(expandSearchLinks([{ label: 'Title', url_template: 'https://example.com/?t={title}' }], { title: '  ', query: 'raw' }).length, 0);
+  deepEqual(expandSearchLinks([{ label: 'Q', url_template: 'https://example.com/?q={query}&a={author}' }], { query: '  raw & scan  ', author: '  ' }), [
+    { label: 'Q', copyIsbn: false, isbn: '', url: 'https://example.com/?q=raw%20%26%20scan&a=' }
+  ]);
 });
 test('omits isbn-only templates without an ISBN', () => {
   deepEqual(expandSearchLinks([{ label: 'ISBN', url_template: 'https://example.com/{isbn}' }]), []);
