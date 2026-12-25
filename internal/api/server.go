@@ -176,6 +176,8 @@ func (s *Server) routes() {
 	})
 	m.HandleFunc("GET /api/v1/series", s.requireAuth(s.handleListSeries))
 	m.HandleFunc("GET /api/v1/series/{id}", s.requireAuth(s.handleGetSeries))
+	m.HandleFunc("POST /api/v1/series/{id}/enrich", s.requireAuth(s.handleEnrichSeries))
+	m.HandleFunc("POST /api/v1/series/{id}/volumes/{position}/wishlist", s.requireAuth(s.handleWishlistSeriesVolume))
 	m.HandleFunc("GET /api/v1/discover", s.requireAuth(s.handleGetDiscover))
 	m.HandleFunc("POST /api/v1/discover/refresh", s.requireAuth(s.handleRefreshDiscover))
 	m.HandleFunc("POST /api/v1/discover/{id}/dismiss", s.requireAuth(s.handleDismissDiscover))

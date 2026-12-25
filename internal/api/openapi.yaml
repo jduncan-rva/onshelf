@@ -186,6 +186,47 @@ components:
         name: { type: string }
         position: { type: number }
         position_label: { type: string }
+    SeriesVolume:
+      type: object
+      required: [position, title, authors, isbn, trailing]
+      properties:
+        position: { type: integer, minimum: 1 }
+        title: { type: string }
+        authors:
+          type: array
+          items: { type: string }
+        isbn: { type: string }
+        cover_url: { type: string, format: uri }
+        first_published_year: { type: integer }
+        trailing:
+          type: boolean
+          description: True for enriched volumes after the caller's highest visible integer position (capped at 3 per series); false for interior gaps in missing_positions.
+    SeriesEntry:
+      type: object
+      required: [work]
+      properties:
+        work: { $ref: "#/components/schemas/WorkSummary" }
+        position: { type: number }
+        position_label: { type: string }
+    SeriesDetail:
+      type: object
+      required: [id, name, total_books, owned_books, read_books, missing_positions, missing_volumes, entries]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        total_books: { type: integer }
+        owned_books: { type: integer }
+        read_books: { type: integer }
+        missing_positions:
+          type: array
+          items: { type: integer, minimum: 1 }
+        missing_volumes:
+          type: array
+          items: { $ref: "#/components/schemas/SeriesVolume" }
+          description: Enriched interior gap volumes (trailing false) plus up to 3 trailing volumes above the caller's highest visible integer position (trailing true).
+        entries:
+          type: array
+          items: { $ref: "#/components/schemas/SeriesEntry" }
     WorkSummary:
       type: object
       required: [id, title, sort_title, description, has_cover, enrichment_status, authors, series, owned_copies, owned, owned_formats, user_status, tags, genres, read_count, updated_at]
@@ -2927,13 +2968,85 @@ paths:
     get:
       summary: List series with caller-visible works and gap positions
       responses:
-        "200": { description: Series list }
+        "200":
+          description: Series list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [series]
+                properties:
+                  series:
+                    type: array
+                    items: { $ref: "#/components/schemas/SeriesDetail" }
+        "401": { description: Authentication required }
   /series/{id}:
     get:
       summary: Get single series detail with caller-visible works and gaps
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
       responses:
-        "200": { description: Series detail }
+        "200":
+          description: Series detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SeriesDetail" }
+        "401": { description: Authentication required }
         "404": { description: Series missing or has no caller-visible works }
+  /series/{id}/enrich:
+    post:
+      summary: Queue background series bibliography refresh
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Metadata enrichment is disabled; nothing was queued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [disabled] }
+        "202":
+          description: Queued for background bibliography enrichment
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [pending] }
+        "401": { description: Authentication required }
+        "404":
+          description: Series missing or has no caller-visible works
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+  /series/{id}/volumes/{position}/wishlist:
+    post:
+      summary: Add an enriched missing series volume as a not-owned TBR work
+      description: Commits the series volume with its series name, position, ISBN, and cover source. Preserves any existing reading, read, or dnf status and locked series memberships on matched works.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: position, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: Created or matched work
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkDetail" }
+        "400":
+          description: Position is not a positive integer
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401": { description: Authentication required }
+        "404":
+          description: Series missing, has no caller-visible works, or volume position not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /stats:
     get:
       summary: Time-series reading statistics and visible catalog totals for the caller
