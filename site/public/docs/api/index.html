@@ -157,14 +157,18 @@ curl -fsS -H "Authorization: Bearer ${ONSHELF_KEY}" \
 curl -fsS -H "Authorization: Bearer ${ONSHELF_KEY}" \
   "${ONSHELF_URL}/api/v1/works?reading_state=tbr&amp;q=austen"
 
-# 3. Update reading status and quarter-star rating
+# 3. Find a Kindle ebook you own by exact ASIN
+curl -fsS -H "Authorization: Bearer ${ONSHELF_KEY}" \
+  "${ONSHELF_URL}/api/v1/works?format=ebook&amp;provider=kindle&amp;q=B00EXAMPLE"
+
+# 4. Update reading status and quarter-star rating
 curl -fsS -X PUT \
   -H "Authorization: Bearer ${ONSHELF_KEY}" \
   -H "Content-Type: application/json" \
   -d '{"status":"read","rating":4.5}' \
   "${ONSHELF_URL}/api/v1/works/&lt;WORK_ID&gt;/user-state"
 
-# 4. Export a lossless JSON v1 backup
+# 5. Export a lossless JSON v1 backup
 curl -fsS -H "Authorization: Bearer ${ONSHELF_KEY}" \
   -o onshelf-backup.json \
   "${ONSHELF_URL}/api/v1/export/json"</code></pre>
