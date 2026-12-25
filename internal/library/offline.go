@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // OfflineWork is the minimal projection needed for a previously synced bookstore check.
@@ -18,6 +19,7 @@ type OfflineWork struct {
 	UserStatus           string                  `json:"user_status"`
 	ISBN10s              []string                `json:"isbn10s"`
 	ISBN13s              []string                `json:"isbn13s"`
+	ASINs                []string                `json:"asins"`
 	Verdict              string                  `json:"verdict"`
 	Headline             string                  `json:"headline"`
 	ContentWarnings      []OfflineContentWarning `json:"content_warnings"`
@@ -62,6 +64,7 @@ func (s *Store) OfflineWorks(ctx context.Context, userID string) ([]OfflineWork,
 		}
 		out[i].ISBN10s = sortAndCompact(out[i].ISBN10s)
 		out[i].ISBN13s = sortAndCompact(out[i].ISBN13s)
+		out[i].ASINs = sortAndCompact(out[i].ASINs)
 		out[i].Verdict, out[i].Headline = verdictForOwnership(out[i].OwnedCopies > 0, out[i].OwnedFormats, out[i].UserStatus)
 	}
 	if err := s.applyOfflineOpenWarnings(ctx, out, olKeys, localWarningsByIdx, dismissalsByIdx); err != nil {
@@ -125,6 +128,7 @@ func (s *Store) loadOfflineWorks(ctx context.Context, userID string) ([]OfflineW
 			OwnedFormats:    []string{},
 			ISBN10s:         []string{},
 			ISBN13s:         []string{},
+			ASINs:           []string{},
 			ContentWarnings: []OfflineContentWarning{},
 		}
 		var olKey string
@@ -206,11 +210,11 @@ func (s *Store) loadOfflineSeries(ctx context.Context, userID string, out []Offl
 
 func (s *Store) loadOfflineISBNs(ctx context.Context, userID string, out []OfflineWork, index map[string]int) error {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT e.work_id, e.isbn10, e.isbn13
+		SELECT e.work_id, e.isbn10, e.isbn13, e.asin
 		FROM editions e
 		JOIN works w ON w.id = e.work_id
 		WHERE `+visibleWork+`
-		  AND (e.isbn10 != '' OR e.isbn13 != '')
+		  AND (e.isbn10 != '' OR e.isbn13 != '' OR e.asin != '')
 	`, userID, userID, userID, userID)
 	if err != nil {
 		return fmt.Errorf("load offline editions: %w", err)
@@ -218,12 +222,13 @@ func (s *Store) loadOfflineISBNs(ctx context.Context, userID string, out []Offli
 	defer rows.Close()
 
 	for rows.Next() {
-		var workID, isbn10, isbn13 string
-		if err := rows.Scan(&workID, &isbn10, &isbn13); err != nil {
+		var workID, isbn10, isbn13, asin string
+		if err := rows.Scan(&workID, &isbn10, &isbn13, &asin); err != nil {
 			return fmt.Errorf("scan offline edition: %w", err)
 		}
 		if idx, ok := index[workID]; ok {
 			appendOfflineISBN(&out[idx], isbn10, isbn13)
+			appendOfflineASIN(&out[idx], asin)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -342,4 +347,10 @@ func sortAndCompact(vals []string) []string {
 	}
 	slices.Sort(vals)
 	return slices.Compact(vals)
+}
+
+func appendOfflineASIN(w *OfflineWork, asin string) {
+	if norm := strings.ToUpper(strings.TrimSpace(asin)); norm != "" {
+		w.ASINs = append(w.ASINs, norm)
+	}
 }
