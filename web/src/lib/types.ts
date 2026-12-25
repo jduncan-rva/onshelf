@@ -468,24 +468,8 @@ export interface SearchLink {
   owned_only?: boolean;
 }
 
-/** Search/add context for a series volume; empty title/author/isbn mean unresolved. */
-export interface MissingVolumeSelection {
-  seriesName: string;
-  position: number;
-  title: string;
-  author: string;
-  isbn: string;
-  query: string;
-}
-
-/** Prefill passed to AddBookModal for a series volume. */
-export interface AddBookPrefill {
-  seriesName: string;
-  seriesPosition: number;
-  title?: string;
-  author?: string;
-  isbn?: string;
-}
+export interface MissingVolumeSelection { seriesName: string; position: number; title: string; author: string; isbn: string; query: string; }
+export interface AddBookPrefill { seriesName: string; seriesPosition: number; title?: string; author?: string; isbn?: string; }
 
 export interface IsbnImportSummary {
   added: number;
