@@ -31,7 +31,7 @@ func TestKindleCopyCreateBindsEbookEditionAndDefaultsTBR(t *testing.T) {
 		t.Fatalf("ListWorks = %#v, %v; want summary kindle_url", list, err)
 	}
 	check, err := s.CheckBook(ctx, alice, "Kindle Book", nil)
-	if err != nil || check.KindleURL != w.KindleURL {
+	if err != nil || check.Work == nil || check.Work.KindleURL != w.KindleURL {
 		t.Fatalf("CheckBook kindle_url = %#v, %v", check, err)
 	}
 
@@ -199,5 +199,38 @@ func TestLeaveTBRRetainsKindleCopies(t *testing.T) {
 	}
 	if len(d.Copies) != 1 || d.Copies[0].ID != k.ID || d.UserStatus != "none" || d.KindleURL != KindleURL(kindleASIN) {
 		t.Fatalf("after leave-tbr copies=%#v status=%q, want only the kindle copy", d.Copies, d.UserStatus)
+	}
+}
+
+func TestKindleUpdateUnbindsPrintEditionAndAddDefaultsTBR(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, s, _, alice, _ := openExportTestDB(t)
+
+	w, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Print First", ISBN: "9780441172719", Format: "paperback", Owned: true, Status: "reading"})
+	if err != nil {
+		t.Fatalf("create print work: %v", err)
+	}
+	print := w.Copies[0]
+	if print.EditionID == "" {
+		t.Fatal("expected print copy bound to its ISBN edition")
+	}
+	got, err := s.UpdateCopy(ctx, alice, print.ID, CopyUpdate{Format: "ebook", Provider: valPtr("kindle")})
+	if err != nil || got.Provider != ProviderKindle || got.Format != "ebook" || got.EditionID != "" || got.KindleASIN != "" {
+		t.Fatalf("print copy to kindle = %#v, %v; want unbound kindle ebook", got, err)
+	}
+	if _, err := s.AddCopy(ctx, alice, w.ID, CopyInput{Provider: "kindle", EditionID: w.Editions[0].ID}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("AddCopy with print edition err = %v, want ErrInvalidInput", err)
+	}
+
+	fresh, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Unset Status"})
+	if err != nil || fresh.UserStatus != "none" {
+		t.Fatalf("create unowned work = %#v, %v", fresh, err)
+	}
+	if _, err := s.AddCopy(ctx, alice, fresh.ID, CopyInput{Provider: "kindle", KindleASIN: kindleASIN}); err != nil {
+		t.Fatalf("add kindle copy: %v", err)
+	}
+	if d, _ := s.GetWork(ctx, alice, fresh.ID); d.UserStatus != "tbr" || d.KindleURL != KindleURL(kindleASIN) {
+		t.Fatalf("after kindle add status=%q kindle_url=%q, want tbr with link", d.UserStatus, d.KindleURL)
 	}
 }

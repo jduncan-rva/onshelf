@@ -340,7 +340,8 @@ func loadCopyTx(ctx context.Context, tx *sql.Tx, copyID string) (*Copy, error) {
 
 // copyUpdateEditionTx resolves the edition binding after an update: a given
 // kindle_asin rebinds (or "" unbinds) a Kindle copy, and a copy that stays or
-// becomes Kindle keeps only an ebook edition of its work.
+// becomes Kindle keeps its edition only when it is an ebook edition of its
+// work; a stale non-ebook edition is unbound.
 func (s *Store) copyUpdateEditionTx(ctx context.Context, tx *sql.Tx, cur *Copy, provider string, kindleASIN *string, now int64) (sql.NullString, error) {
 	editionID := cur.EditionID
 	switch {
@@ -351,9 +352,15 @@ func (s *Store) copyUpdateEditionTx(ctx context.Context, tx *sql.Tx, cur *Copy, 
 		if editionID, err = s.kindleEditionTx(ctx, tx, cur.WorkID, "", *kindleASIN, now); err != nil {
 			return sql.NullString{}, err
 		}
-	case provider == ProviderKindle:
-		if _, err := s.kindleEditionTx(ctx, tx, cur.WorkID, editionID, "", now); err != nil {
-			return sql.NullString{}, err
+	case provider == ProviderKindle && editionID != "":
+		var ebook bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM editions WHERE id = ? AND work_id = ? AND format = 'ebook')`,
+			editionID, cur.WorkID).Scan(&ebook)
+		if err != nil {
+			return sql.NullString{}, fmt.Errorf("lookup copy edition: %w", err)
+		}
+		if !ebook {
+			editionID = ""
 		}
 	}
 	return sql.NullString{String: editionID, Valid: editionID != ""}, nil

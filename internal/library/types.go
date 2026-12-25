@@ -254,7 +254,6 @@ type CheckResult struct {
 	Candidate   *CandidateBook   `json:"candidate,omitempty"`
 	Candidates  []CheckCandidate `json:"candidates,omitempty"`
 	LookupError string           `json:"lookup_error,omitempty"`
-	KindleURL   string           `json:"kindle_url,omitempty"` // the initial work's caller-scoped Kindle link
 }
 
 type AuthorListItem struct {

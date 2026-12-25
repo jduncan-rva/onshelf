@@ -483,9 +483,6 @@ func (s *Store) CheckBook(ctx context.Context, userID, query string, resolver Re
 	} else if err := s.fillVerdict(ctx, userID, detail, by, res.Candidate, fallback, &res.CheckVerdict); err != nil {
 		return nil, err
 	}
-	if res.Work != nil {
-		res.KindleURL = res.Work.KindleURL
-	}
 	return res, nil
 }
 
