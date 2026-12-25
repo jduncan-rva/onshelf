@@ -151,19 +151,23 @@ func splitAuthors(refs []library.AuthorRef) (authors, contributors []string) {
 	return authors, contributors
 }
 
-// exportFormat is the caller's latest run format, else the first edition's.
+// exportFormat is the first known format across the caller's runs (newest
+// first), then the editions; "" when nothing known exists.
 func exportFormat(d library.WorkDetail) string {
-	format := ""
-	if len(d.ReadRuns) > 0 { // newest first
-		format = d.ReadRuns[0].Format
-	} else if len(d.Editions) > 0 {
-		format = d.Editions[0].Format
+	for _, r := range d.ReadRuns {
+		if isKnownFormat(r.Format) {
+			return r.Format
+		}
 	}
-	if format == "unknown" {
-		return ""
+	for _, e := range d.Editions {
+		if isKnownFormat(e.Format) {
+			return e.Format
+		}
 	}
-	return format
+	return ""
 }
+
+func isKnownFormat(f string) bool { return f != "" && f != "unknown" }
 
 // summarizeRuns returns Dates Read entries (oldest first), the latest
 // finished date, and the finished-run count. Runs arrive newest first.
