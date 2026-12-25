@@ -56,7 +56,6 @@
     ImpressionFilters,
     LabelCount,
     ShelfFilters,
-    ShelfFormatFilter,
     ShelfLengthBucket,
     ShelfOwnership,
     ShelfRatedFilter,
@@ -67,13 +66,21 @@
     WorkSummary
   } from '../lib/types';
 
+  type FormatFilterOption = 'all' | 'physical' | 'ebook' | 'audiobook';
+  type ProviderFilterOption = 'all' | 'kindle';
+  type ShelfFilterPatch = Partial<Omit<ShelfFilters, 'format'>> & {
+    format?: FormatFilterOption;
+    provider?: ProviderFilterOption;
+  };
+
   interface Props {
     q: string;
     title: string;
     authorName: string;
     ownership: ShelfOwnership;
     readingState: ShelfReadingState;
-    format: ShelfFormatFilter;
+    format: FormatFilterOption;
+    provider?: ProviderFilterOption;
     sort: ShelfSort;
     genre: string[];
     authorId: string;
@@ -109,6 +116,7 @@
     ownership,
     readingState,
     format,
+    provider = 'all',
     sort,
     genre,
     authorId,
@@ -188,7 +196,7 @@
   }, SEARCH_DEBOUNCE_MS);
 
   let isTbr = $derived(variant === 'tbr');
-  let tbrEmpty = $derived(tbrEmptyState({ q, ownership, format, genre, tag }));
+  let tbrEmpty = $derived(tbrEmptyState({ q, ownership, format, provider, genre, tag }));
   let isWishlist = $derived(isWishlistFilters({ ownership, reading_state: readingState }));
   let impressionFilters = $derived({ mood, pace, worked, dragged, dnf_reason: dnfReason, keep });
   let structuredFilters = $derived({
@@ -225,6 +233,7 @@
       ownership,
       reading_state: readingState,
       format,
+      provider,
       genre,
       author: authorId,
       tag,
@@ -253,6 +262,7 @@
       ownership: isTbr ? 'all' : ownership,
       reading_state: isTbr ? 'all' : readingState,
       format,
+      provider,
       sort,
       genre,
       genreLabels: genreView.labelByKey,
@@ -273,13 +283,14 @@
   let canLoadMore = $derived(!queueMode && !loading && !loadError && hasMoreWorks(works.length, total));
   let remainingCount = $derived(Math.max(0, total - works.length));
 
-  function commitFilters(patch: Partial<ShelfFilters>, mode: 'push' | 'replace' = 'push') {
+  function commitFilters(patch: ShelfFilterPatch, mode: 'push' | 'replace' = 'push') {
     const next = applyShelfFilterPatch(
       {
         q: searchDraft.trim(),
         ownership,
         reading_state: readingState,
         format,
+        provider,
         sort,
         genre,
         author: authorId,
@@ -293,7 +304,7 @@
     onFiltersChange(next as ShelfFilters, mode);
   }
 
-  function updateFilters(patch: Partial<ShelfFilters>, mode: 'push' | 'replace' = 'push') {
+  function updateFilters(patch: ShelfFilterPatch, mode: 'push' | 'replace' = 'push') {
     searchDebouncer.cancel();
     commitFilters(patch, mode);
   }
@@ -358,6 +369,7 @@
         ownership: 'all',
         reading_state: 'all',
         format: 'all',
+        provider: 'all',
         genre: [],
         tag: [],
         sort: '',
@@ -471,6 +483,7 @@
       ownership,
       reading_state: isTbr ? 'tbr' : readingState,
       format,
+      provider,
       sort: isTbr ? effectiveTbrSort(sort, q) : sort,
       genre,
       authorId,
@@ -638,7 +651,7 @@
 
   // Cancel pending live search drafts and sync inputs whenever the route changes (including back/forward).
   $effect(() => {
-    const routeKey = JSON.stringify([q, ownership, readingState, format, sort, genre, authorId, tag, seriesId, mood, pace, worked, dragged, dnfReason, keep, title, authorName, length, minPages, maxPages, minDurationMinutes, maxDurationMinutes, minRating, maxRating, rated]);
+    const routeKey = JSON.stringify([q, ownership, readingState, format, provider, sort, genre, authorId, tag, seriesId, mood, pace, worked, dragged, dnfReason, keep, title, authorName, length, minPages, maxPages, minDurationMinutes, maxDurationMinutes, minRating, maxRating, rated]);
     if (routeKey !== prevRouteKey) {
       const isFirst = prevRouteKey === '';
       prevRouteKey = routeKey;
@@ -682,7 +695,7 @@
   let prevRefreshTick = untrack(() => refreshTick);
 
   $effect(() => {
-    const queryKey = JSON.stringify([q, ownership, readingState, format, sort, genre, authorId, tag, seriesId, mood, pace, worked, dragged, dnfReason, keep, title, authorName, length, minPages, maxPages, minDurationMinutes, maxDurationMinutes, minRating, maxRating, rated, queueMode]);
+    const queryKey = JSON.stringify([q, ownership, readingState, format, provider, sort, genre, authorId, tag, seriesId, mood, pace, worked, dragged, dnfReason, keep, title, authorName, length, minPages, maxPages, minDurationMinutes, maxDurationMinutes, minRating, maxRating, rated, queueMode]);
     const tickChanged = refreshTick !== prevRefreshTick;
     const queryChanged = queryKey !== prevQueryKey;
     prevQueryKey = queryKey;
@@ -736,10 +749,16 @@
     { value: 'not_owned', label: 'Wishlist' }
   ];
 
-  const formatOptions: { value: ShelfFormatFilter; label: string }[] = [
+  const formatOptions: { value: FormatFilterOption; label: string }[] = [
     { value: 'all', label: 'All' },
     { value: 'physical', label: 'Physical' },
+    { value: 'ebook', label: 'Ebook' },
     { value: 'audiobook', label: 'Audio' }
+  ];
+
+  const providerOptions: { value: ProviderFilterOption; label: string }[] = [
+    { value: 'all', label: 'All' },
+    { value: 'kindle', label: 'Kindle' }
   ];
 </script>
 
@@ -980,6 +999,30 @@
                   data-filters-first={isTbr && opt.value === 'all' ? '' : undefined}
                   onclick={() => updateFilters({ format: opt.value }, 'push')}
                   aria-pressed={format === opt.value}
+                  class="segment-btn flex-1 px-2"
+                >
+                  {opt.label}
+                </button>
+              {/each}
+            </div>
+          </div>
+
+          <!-- 3b. Provider (scoped to Owned ebooks) -->
+          <div>
+            <div class="mb-1.5 flex items-baseline justify-between gap-2">
+              <span id="shelf-provider-label" class="field-label">Provider</span>
+              <span class="text-xs" style="color: var(--ink-muted);">Owned ebooks</span>
+            </div>
+            <div
+              role="group"
+              aria-labelledby="shelf-provider-label"
+              class="segmented flex w-full"
+            >
+              {#each providerOptions as opt (opt.value)}
+                <button
+                  type="button"
+                  onclick={() => updateFilters({ provider: opt.value }, 'push')}
+                  aria-pressed={provider === opt.value}
                   class="segment-btn flex-1"
                 >
                   {opt.label}
@@ -988,7 +1031,7 @@
             </div>
             {#if ownership === 'not_owned'}
               <p class="mt-1 text-xs" style="color: var(--ink-muted);">
-                Choosing Physical or Audio switches Ownership to Owned.
+                Choosing Physical, Ebook, Audio, or Kindle switches Ownership to Owned.
               </p>
             {/if}
           </div>
@@ -1284,7 +1327,7 @@
 
   {#if queueFiltered}
     <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-3 text-xs" style="border-color: var(--border); color: var(--ink-muted);">
-      <p>Showing a read-only filtered Up Next view. Clear the search, ownership, format, author, series, genre, tag, title, length, rating, or impression filter to reorder your full queue.</p>
+      <p>Showing a read-only filtered Up Next view. Clear the search, ownership, format, provider, author, series, genre, tag, title, length, rating, or impression filter to reorder your full queue.</p>
       <button type="button" onclick={clearQueueFilters} class="btn-quiet">
         Clear filters to reorder
       </button>
@@ -1366,7 +1409,7 @@
   {:else if works.length === 0 && hasActiveFilters}
     <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong);">
       <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">No books match these filters</p>
-      <p class="mt-1 text-sm" style="color: var(--ink-muted);">Try adjusting or clearing your search, status, format, genre, author, series, tag, title, length, rating, or impression filters.</p>
+      <p class="mt-1 text-sm" style="color: var(--ink-muted);">Try adjusting or clearing your search, status, format, provider, genre, author, series, tag, title, length, rating, or impression filters.</p>
       <button type="button" onclick={clearAllFilters} class="btn-secondary touch-target mt-4 min-h-11">
         Clear all filters
       </button>

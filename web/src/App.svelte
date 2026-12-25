@@ -630,6 +630,7 @@
             ownership={route.filters.ownership}
             readingState={route.filters.reading_state}
             format={route.filters.format}
+            provider={route.filters.provider}
             sort={route.filters.sort}
             genre={route.filters.genre}
             authorId={route.filters.author}

@@ -107,14 +107,28 @@ test('buildWorksUrl encodes two-axis filters, format scoping, tag, author_id, ge
 
   assert.equal(new URL(buildWorksUrl({ format: 'all' }), 'https://onshelf.local').searchParams.has('format'), false);
   assert.equal(new URL(buildWorksUrl({ format: 'invalid' }), 'https://onshelf.local').searchParams.has('format'), false);
+  assert.equal(new URL(buildWorksUrl({ provider: 'all' }), 'https://onshelf.local').searchParams.has('provider'), false);
+  assert.equal(new URL(buildWorksUrl({ provider: 'kobo' }), 'https://onshelf.local').searchParams.has('provider'), false);
   const physUrl = new URL(buildWorksUrl({ format: 'physical' }), 'https://onshelf.local');
   assert.equal(physUrl.searchParams.get('ownership'), 'owned');
   assert.equal(physUrl.searchParams.get('format'), 'physical');
 
-  // Stranded format is dropped when ownership is not_owned.
-  const notOwnedFmt = new URL(buildWorksUrl({ ownership: 'not_owned', format: 'physical' }), 'https://onshelf.local');
+  const ebookKindleUrl = new URL(buildWorksUrl({ format: 'ebook', provider: 'kindle' }), 'https://onshelf.local');
+  assert.equal(ebookKindleUrl.searchParams.get('ownership'), 'owned');
+  assert.equal(ebookKindleUrl.searchParams.get('format'), 'ebook');
+  assert.equal(ebookKindleUrl.searchParams.get('provider'), 'kindle');
+
+  const kindleOnlyUrl = new URL(buildWorksUrl({ reading_state: 'tbr', provider: 'kindle' }), 'https://onshelf.local');
+  assert.equal(kindleOnlyUrl.searchParams.get('ownership'), 'owned');
+  assert.equal(kindleOnlyUrl.searchParams.get('reading_state'), 'tbr');
+  assert.equal(kindleOnlyUrl.searchParams.has('format'), false);
+  assert.equal(kindleOnlyUrl.searchParams.get('provider'), 'kindle');
+
+  // Stranded format/provider is dropped when ownership is not_owned.
+  const notOwnedFmt = new URL(buildWorksUrl({ ownership: 'not_owned', format: 'physical', provider: 'kindle' }), 'https://onshelf.local');
   assert.equal(notOwnedFmt.searchParams.get('ownership'), 'not_owned');
   assert.equal(notOwnedFmt.searchParams.has('format'), false);
+  assert.equal(notOwnedFmt.searchParams.has('provider'), false);
 
   // Wishlist maps strictly to ownership=not_owned & reading_state=tbr.
   const wishlist = new URL(buildWorksUrl({ ownership: 'not_owned', reading_state: 'tbr' }), 'https://onshelf.local');
@@ -131,6 +145,7 @@ test('applyShelfFilterPatch scopes format to Owned without stranded filters', ()
     ownership: 'owned',
     reading_state: 'read',
     format: 'physical',
+    provider: 'all',
     sort: '',
     genre: [],
     author: '',
@@ -185,6 +200,25 @@ test('applyShelfFilterPatch scopes format to Owned without stranded filters', ()
   const clearedFmt = applyShelfFilterPatch(ownedPhysical, { format: 'all' });
   assert.equal(clearedFmt.ownership, 'owned');
   assert.equal(clearedFmt.format, 'all');
+
+  // Selecting Kindle promotes Ownership to owned and clears incompatible Physical/Audio format.
+  const kindleFromPhysical = applyShelfFilterPatch(ownedPhysical, { provider: 'kindle' });
+  assert.equal(kindleFromPhysical.ownership, 'owned');
+  assert.equal(kindleFromPhysical.format, 'all');
+  assert.equal(kindleFromPhysical.provider, 'kindle');
+
+  const kindleFromWishlist = applyShelfFilterPatch(wishlist, { provider: 'kindle' });
+  assert.equal(kindleFromWishlist.ownership, 'owned');
+  assert.equal(kindleFromWishlist.provider, 'kindle');
+
+  // Switching to Ebook preserves Kindle; switching to Physical/Audio clears Kindle; leaving Owned clears both.
+  const ebookKindle = applyShelfFilterPatch(kindleFromPhysical, { format: 'ebook' });
+  assert.equal(ebookKindle.format, 'ebook');
+  assert.equal(ebookKindle.provider, 'kindle');
+  assert.equal(applyShelfFilterPatch(ebookKindle, { format: 'audiobook' }).provider, 'all');
+  const clearedOwned = applyShelfFilterPatch(ebookKindle, { ownership: 'all' });
+  assert.equal(clearedOwned.format, 'all');
+  assert.equal(clearedOwned.provider, 'all');
 });
 
 test('buildWorksUrl forces sort=up_next for filtered Up Next and clamps limit/offset', () => {
@@ -261,7 +295,10 @@ test('hasActiveShelfFilters detects any active constraint', () => {
   assert.equal(hasActiveShelfFilters({ reading_state: 'tbr' }), true);
   assert.equal(hasActiveShelfFilters({ ownership: 'not_owned', reading_state: 'tbr' }), true);
   assert.equal(hasActiveShelfFilters({ format: 'physical' }), true);
+  assert.equal(hasActiveShelfFilters({ format: 'ebook' }), true);
   assert.equal(hasActiveShelfFilters({ format: 'audiobook' }), true);
+  assert.equal(hasActiveShelfFilters({ provider: 'kindle' }), true);
+  assert.equal(hasActiveShelfFilters({ provider: 'all' }), false);
   assert.equal(hasActiveShelfFilters({ q: 'dune' }), true);
   assert.equal(hasActiveShelfFilters({ genre: 'Fantasy' }), true);
   assert.equal(hasActiveShelfFilters({ author: 'auth_1' }), true);
@@ -285,6 +322,7 @@ test('buildShelfFilterState tracks unified panel counts, chips, axes, Wishlist, 
     ownership: 'all',
     reading_state: 'all',
     format: 'all',
+    provider: 'all',
     sort: '',
     genre: [],
     author: '',
@@ -337,8 +375,22 @@ test('buildShelfFilterState tracks unified panel counts, chips, axes, Wishlist, 
     ['format', 'Physical']
   ]);
 
-  // Invalid format is ignored.
-  const badFormat = buildShelfFilterState({ format: 'ebook' });
+  // Ebook and Kindle emit removable chips, count inside the sheet, and appear in summaries.
+  const ebookKindle = buildShelfFilterState({ format: 'ebook', provider: 'kindle' });
+  assert.equal(ebookKindle.panelActiveCount, 3);
+  assert.equal(ebookKindle.activeCount, 3);
+  assert.equal(ebookKindle.showClearAll, true);
+  assert.deepEqual(
+    ebookKindle.chips.map((c) => [c.key, c.label, c.value, c.clearPatch]),
+    [
+      ['ownership', 'Ownership', 'Owned', { ownership: 'all' }],
+      ['format', 'Format', 'Ebook', { format: 'all' }],
+      ['provider', 'Provider', 'Kindle', { provider: 'all' }]
+    ]
+  );
+
+  // Invalid format and provider are ignored.
+  const badFormat = buildShelfFilterState({ format: 'vinyl', provider: 'kobo' });
   assert.equal(badFormat.panelActiveCount, 0);
   assert.equal(badFormat.activeCount, 0);
   assert.equal(badFormat.hasChips, false);
@@ -523,6 +575,7 @@ test('snapshotShelfFilters freezes committed filters and forces up_next sort', (
     ownership: 'owned',
     reading_state: 'up_next',
     format: 'audiobook',
+    provider: 'all',
     sort: 'up_next',
     genre: ['Sci-Fi'],
     authorId: 'a1',
@@ -544,7 +597,17 @@ test('snapshotShelfFilters freezes committed filters and forces up_next sort', (
     keep: ''
   });
   assert.equal(Object.isFrozen(snap), true);
-  assert.equal(snapshotShelfFilters({ format: 'ebook' }).format, 'all');
+  assert.equal(snapshotShelfFilters({ format: 'vinyl' }).format, 'all');
+  assert.equal(snapshotShelfFilters({ format: 'ebook', provider: 'kindle' }).format, 'ebook');
+  assert.equal(snapshotShelfFilters({ format: 'ebook', provider: 'kindle' }).provider, 'kindle');
+  assert.equal(
+    describeShelfFilters({ format: 'ebook', provider: 'kindle' }),
+    'Owned · Ebook · Kindle'
+  );
+  assert.equal(
+    describeShelfFilters({ reading_state: 'tbr', provider: 'kindle' }),
+    'Owned · TBR · Kindle'
+  );
   assert.equal(
     describeShelfFilters(snap, { authorName: 'Frank Herbert', seriesName: 'Dune' }),
     'Owned · Up Next · Audio · Search: “dune” · Author: Frank Herbert · Series: Dune · Genre: Sci-Fi · Tag: to-sell'
@@ -1261,6 +1324,7 @@ test('structured filters build API queries, chips, counts, clear patches, and ha
   assert.equal(tagView.selectedItems[0].text, 'COMFORT READ (unverified)');
 
   assert.match(lengthBucketHint('physical'), /300–499 pp/);
+  assert.match(lengthBucketHint('ebook'), /300–499 pp/);
   assert.match(lengthBucketHint('audiobook'), /8–<15h/);
   assert.match(lengthBucketHint('all'), /pp or/);
   assert.equal(
@@ -1320,6 +1384,7 @@ test('tbrEmptyState distinguishes empty TBR, empty Wishlist, and filtered no-mat
   assert.equal(emptyWishlist.title, 'No wishlist books');
   assert.equal(emptyWishlist.ctaLabel, '');
   assert.equal(tbrEmptyState({ ownership: 'not_owned', format: 'physical' }).kind, 'empty_wishlist');
+  assert.equal(tbrEmptyState({ ownership: 'not_owned', provider: 'kindle' }).kind, 'empty_wishlist');
 
   const noMatches = tbrEmptyState({ q: 'Dune' });
   assert.equal(noMatches.kind, 'no_matches');
@@ -1330,4 +1395,6 @@ test('tbrEmptyState distinguishes empty TBR, empty Wishlist, and filtered no-mat
   assert.equal(tbrEmptyState({ ownership: 'not_owned', genre: ['Fantasy'] }).kind, 'no_matches');
   assert.equal(tbrEmptyState({ ownership: 'not_owned', tag: ['summer'] }).kind, 'no_matches');
   assert.equal(tbrEmptyState({ format: 'audiobook' }).kind, 'no_matches');
+  assert.equal(tbrEmptyState({ format: 'ebook' }).kind, 'no_matches');
+  assert.equal(tbrEmptyState({ provider: 'kindle' }).kind, 'no_matches');
 });

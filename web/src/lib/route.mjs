@@ -67,7 +67,8 @@ export function catalogModeRoute(route, view) {
 
 export const SHELF_OWNERSHIP_FILTERS = Object.freeze(['all', 'owned', 'not_owned']);
 export const SHELF_READING_STATES = Object.freeze(['all', 'unread', 'tbr', 'up_next', 'reading', 'read', 'dnf']);
-export const SHELF_FORMAT_FILTERS = Object.freeze(['all', 'physical', 'audiobook']);
+export const SHELF_FORMAT_FILTERS = Object.freeze(['all', 'physical', 'ebook', 'audiobook']);
+export const SHELF_PROVIDER_FILTERS = Object.freeze(['all', 'kindle']);
 export const SHELF_SORTS = Object.freeze(['updated', 'added', 'title', 'author', 'rating', 'finished', 'year']);
 export const TBR_SORTS = Object.freeze(['added', 'title', 'author', 'updated', 'year']);
 export const TBR_DEFAULT_SORT = 'added';
@@ -79,6 +80,7 @@ export const SETTINGS_SECTIONS = Object.freeze(['personal', 'data', 'household']
 const SHELF_OWNERSHIP_SET = new Set(SHELF_OWNERSHIP_FILTERS);
 const SHELF_READING_STATE_SET = new Set(SHELF_READING_STATES);
 const SHELF_FORMAT_FILTER_SET = new Set(SHELF_FORMAT_FILTERS);
+const SHELF_PROVIDER_FILTER_SET = new Set(SHELF_PROVIDER_FILTERS);
 const SHELF_SORT_SET = new Set(SHELF_SORTS);
 const TBR_SORT_SET = new Set(TBR_SORTS);
 const SHELF_LENGTH_SET = new Set(SHELF_LENGTH_BUCKETS);
@@ -113,6 +115,7 @@ export const DEFAULT_SHELF_FILTERS = Object.freeze({
   ownership: 'all',
   reading_state: 'all',
   format: 'all',
+  provider: 'all',
   sort: '',
   genre: EMPTY_LIST,
   author: '',
@@ -246,10 +249,17 @@ export function normalizeShelfFilters(raw) {
   const rawFormat = cleanString(raw?.format).toLowerCase();
   let format = SHELF_FORMAT_FILTER_SET.has(rawFormat) ? rawFormat : DEFAULT_SHELF_FILTERS.format;
 
-  // Copy format (Physical/Audio) is strictly scoped to Owned books.
+  const rawProvider = cleanString(raw?.provider).toLowerCase();
+  let provider = SHELF_PROVIDER_FILTER_SET.has(rawProvider) ? rawProvider : DEFAULT_SHELF_FILTERS.provider;
+
+  // Copy format and provider are strictly scoped to Owned books.
   if (ownership === 'not_owned') {
     format = DEFAULT_SHELF_FILTERS.format;
-  } else if (format !== DEFAULT_SHELF_FILTERS.format && ownership === DEFAULT_SHELF_FILTERS.ownership) {
+    provider = DEFAULT_SHELF_FILTERS.provider;
+  } else if (
+    (format !== DEFAULT_SHELF_FILTERS.format || provider !== DEFAULT_SHELF_FILTERS.provider) &&
+    ownership === DEFAULT_SHELF_FILTERS.ownership
+  ) {
     ownership = 'owned';
   }
 
@@ -264,6 +274,7 @@ export function normalizeShelfFilters(raw) {
     ownership,
     reading_state,
     format,
+    provider,
     sort,
     author: cleanString(raw?.author),
     series: cleanString(raw?.series),
@@ -294,6 +305,7 @@ export function normalizeTbrFilters(raw) {
     ownership: raw?.ownership,
     reading_state: 'tbr',
     format: raw?.format,
+    provider: raw?.provider,
     sort: raw?.sort,
     genre: raw?.genre,
     tag: raw?.tag
@@ -309,6 +321,7 @@ export function normalizeTbrFilters(raw) {
     ownership: base.ownership,
     reading_state: 'tbr',
     format: base.format,
+    provider: base.provider,
     sort,
     genre: base.genre,
     tag: base.tag
@@ -320,6 +333,7 @@ function tbrFiltersFromParams(params) {
     q: params.get('q') ?? '',
     ownership: params.get('ownership') ?? '',
     format: params.get('format') ?? '',
+    provider: params.get('provider') ?? '',
     sort: params.get('sort') ?? '',
     genre: params.getAll('genre'),
     tag: params.getAll('tag')
@@ -331,6 +345,7 @@ function appendTbrFilterParams(params, rawFilters) {
   if (f.q) params.set('q', f.q);
   if (f.ownership !== DEFAULT_SHELF_FILTERS.ownership) params.set('ownership', f.ownership);
   if (f.format !== DEFAULT_SHELF_FILTERS.format) params.set('format', f.format);
+  if (f.provider !== DEFAULT_SHELF_FILTERS.provider) params.set('provider', f.provider);
   if (f.sort) params.set('sort', f.sort);
   for (const g of f.genre) params.append('genre', g);
   for (const t of f.tag) params.append('tag', t);
@@ -349,6 +364,7 @@ function shelfFiltersFromParams(params) {
     reading_state: params.get('reading_state') ?? '',
     filter: params.get('filter') ?? '',
     format: params.get('format') ?? '',
+    provider: params.get('provider') ?? '',
     sort: params.get('sort') ?? '',
     genre: params.getAll('genre'),
     author: params.get('author') ?? '',
@@ -374,6 +390,7 @@ function appendShelfFilterParams(params, rawFilters) {
   if (f.ownership !== DEFAULT_SHELF_FILTERS.ownership) params.set('ownership', f.ownership);
   if (f.reading_state !== DEFAULT_SHELF_FILTERS.reading_state) params.set('reading_state', f.reading_state);
   if (f.format !== DEFAULT_SHELF_FILTERS.format) params.set('format', f.format);
+  if (f.provider !== DEFAULT_SHELF_FILTERS.provider) params.set('provider', f.provider);
   if (f.sort !== DEFAULT_SHELF_FILTERS.sort) params.set('sort', f.sort);
   for (const g of f.genre) params.append('genre', g);
   if (f.author) params.set('author', f.author);

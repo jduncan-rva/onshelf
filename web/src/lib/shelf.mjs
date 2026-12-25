@@ -48,7 +48,7 @@ export const QUARTER_RATING_OPTIONS = Object.freeze(
 /** Human-readable explanation of StoryGraph length buckets for the active copy format. */
 export function lengthBucketHint(format = 'all') {
   const f = String(format ?? '').trim().toLowerCase();
-  if (f === 'physical') {
+  if (f === 'physical' || f === 'ebook') {
     return 'Short: <300 pp · Medium: 300–499 pp · Long: 500+ pp';
   }
   if (f === 'audiobook') {
@@ -176,8 +176,9 @@ function parseLabelCounts(list, errorMessage) {
 
 /**
  * Apply a partial filter patch to the current Shelf filters.
- * Changing Ownership away from 'owned' clears any format filter so it is never stranded;
- * selecting Physical/Audio promotes Ownership to 'owned' via normalizeShelfFilters.
+ * Changing Ownership away from 'owned' clears format and provider filters so they are never stranded;
+ * selecting Physical/Ebook/Audio or Kindle promotes Ownership to 'owned' via normalizeShelfFilters.
+ * Switching Format to Physical/Audio clears Kindle provider, and selecting Kindle clears Physical/Audio format.
  * Switching Rated to 'false' clears rating bounds; setting a rating bound clears 'false'.
  */
 export function applyShelfFilterPatch(current, patch = {}) {
@@ -188,6 +189,7 @@ export function applyShelfFilterPatch(current, patch = {}) {
     ownership: current?.ownership ?? 'all',
     reading_state: current?.reading_state ?? 'all',
     format: current?.format ?? 'all',
+    provider: current?.provider ?? 'all',
     sort: current?.sort ?? '',
     genre: current?.genre ?? [],
     author: current?.author ?? '',
@@ -204,13 +206,26 @@ export function applyShelfFilterPatch(current, patch = {}) {
     ...pickImpressionFilters(current),
     ...patch
   };
-  if ('ownership' in patch && patch.ownership !== 'owned' && !('format' in patch)) {
-    next.format = 'all';
+  if ('ownership' in patch && patch.ownership !== 'owned') {
+    if (!('format' in patch)) next.format = 'all';
+    if (!('provider' in patch)) next.provider = 'all';
   }
-  if ('format' in patch && !('ownership' in patch)) {
+  if ('format' in patch) {
     const rawFormat = String(patch.format ?? '').trim().toLowerCase();
-    if (rawFormat === 'physical' || rawFormat === 'audiobook') {
+    if ((rawFormat === 'physical' || rawFormat === 'ebook' || rawFormat === 'audiobook') && !('ownership' in patch)) {
       next.ownership = 'owned';
+    }
+    if ((rawFormat === 'physical' || rawFormat === 'audiobook') && !('provider' in patch)) {
+      next.provider = 'all';
+    }
+  }
+  if ('provider' in patch) {
+    const rawProvider = String(patch.provider ?? '').trim().toLowerCase();
+    if (rawProvider === 'kindle') {
+      if (!('ownership' in patch)) next.ownership = 'owned';
+      if (!('format' in patch) && (next.format === 'physical' || next.format === 'audiobook')) {
+        next.format = 'all';
+      }
     }
   }
   if ('rated' in patch && patch.rated === 'false') {
@@ -256,6 +271,7 @@ export function tbrEmptyState(filters = {}) {
   const hasSecondaryFilters = Boolean(
     f.q ||
     f.format !== 'all' ||
+    f.provider !== 'all' ||
     f.genre.length > 0 ||
     f.tag.length > 0
   );
@@ -278,7 +294,7 @@ export function tbrEmptyState(filters = {}) {
   return {
     kind: 'no_matches',
     title: 'No TBR books match these filters',
-    description: 'Try adjusting or clearing your search, ownership, format, genre, or tag filters.',
+    description: 'Try adjusting or clearing your search, ownership, format, provider, genre, or tag filters.',
     ctaLabel: 'Clear filters'
   };
 }
@@ -295,6 +311,7 @@ export function buildWorksUrl({
   ownership = 'all',
   reading_state = 'all',
   format = 'all',
+  provider = 'all',
   sort = '',
   genre = [],
   authorId = '',
@@ -324,6 +341,7 @@ export function buildWorksUrl({
     ownership,
     reading_state,
     format,
+    provider,
     sort,
     genre,
     author: authorId,
@@ -352,6 +370,7 @@ export function buildWorksUrl({
   if (f.ownership !== 'all') p.set('ownership', f.ownership);
   if (f.reading_state !== 'all') p.set('reading_state', f.reading_state);
   if (f.format !== 'all') p.set('format', f.format);
+  if (f.provider !== 'all') p.set('provider', f.provider);
   if (f.author) p.set('author_id', f.author);
   if (f.series) p.set('series_id', f.series);
   for (const g of f.genre) p.append('genre', g);
@@ -812,6 +831,7 @@ export function hasActiveShelfFilters({
   ownership = 'all',
   reading_state = 'all',
   format = 'all',
+  provider = 'all',
   genre = [],
   author = '',
   tag = [],
@@ -838,6 +858,7 @@ export function hasActiveShelfFilters({
     ownership,
     reading_state,
     format,
+    provider,
     genre,
     author,
     tag,
@@ -862,6 +883,7 @@ export function hasActiveShelfFilters({
     f.ownership !== 'all' ||
     f.reading_state !== 'all' ||
     f.format !== 'all' ||
+    f.provider !== 'all' ||
     f.genre.length > 0 ||
     f.author ||
     f.series ||
@@ -883,6 +905,7 @@ export function snapshotShelfFilters({
   ownership = 'all',
   reading_state = 'all',
   format = 'all',
+  provider = 'all',
   sort = '',
   genre = [],
   authorId = '',
@@ -910,6 +933,7 @@ export function snapshotShelfFilters({
     ownership,
     reading_state,
     format,
+    provider,
     sort,
     genre,
     author: authorId,
@@ -937,6 +961,7 @@ export function snapshotShelfFilters({
     ownership: f.ownership,
     reading_state: f.reading_state,
     format: f.format,
+    provider: f.provider,
     sort: f.reading_state === 'up_next' ? 'up_next' : f.sort,
     genre: Object.freeze(f.genre),
     authorId: f.author,
@@ -988,7 +1013,12 @@ export function shelfReadingStateLabel(readingState) {
 
 const FORMAT_LABELS = {
   physical: 'Physical',
+  ebook: 'Ebook',
   audiobook: 'Audio'
+};
+
+const PROVIDER_LABELS = {
+  kindle: 'Kindle'
 };
 
 const SORT_LABELS = {
@@ -1121,6 +1151,7 @@ export function buildShelfFilterState({
   ownership = 'all',
   reading_state = 'all',
   format = 'all',
+  provider = 'all',
   sort = '',
   genre = [],
   genreLabels = {},
@@ -1156,6 +1187,7 @@ export function buildShelfFilterState({
     ownership,
     reading_state,
     format,
+    provider,
     sort,
     genre,
     author: authorId,
@@ -1194,6 +1226,9 @@ export function buildShelfFilterState({
   }
   if (f.format !== 'all') {
     chips.push(makeChip('format', 'Format', FORMAT_LABELS[f.format] ?? f.format, { format: 'all' }));
+  }
+  if (f.provider !== 'all') {
+    chips.push(makeChip('provider', 'Provider', PROVIDER_LABELS[f.provider] ?? f.provider, { provider: 'all' }));
   }
   const genreCount = appendMultiChips(chips, f.genre, {
     prefix: 'genre',
@@ -1240,6 +1275,7 @@ export function buildShelfFilterState({
     axisPanelCount +
     structuredCount +
     (f.format !== 'all' ? 1 : 0) +
+    (f.provider !== 'all' ? 1 : 0) +
     genreCount +
     tagCount +
     lengthCount +
@@ -1276,6 +1312,7 @@ export function describeShelfFilters(snapshot, { authorName = '', seriesName = '
     if (s.reading_state !== 'all') parts.push(READING_STATE_LABELS[s.reading_state] ?? s.reading_state);
   }
   if (s.format !== 'all') parts.push(FORMAT_LABELS[s.format] ?? s.format);
+  if (s.provider !== 'all') parts.push(PROVIDER_LABELS[s.provider] ?? s.provider);
   if (s.q) parts.push(`Search: “${s.q}”`);
   if (s.title) parts.push(`Title: “${s.title}”`);
   if (s.author_name) parts.push(`Author: ${s.author_name}`);
