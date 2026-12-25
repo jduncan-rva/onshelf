@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -85,8 +86,10 @@ func TestOpenWarningsContributionFirewallAndDeduplication(t *testing.T) {
 	seedWorkAuthorWithRole(t, env.conn, w.ID, "Bruce Pennington", "illustrator", 1)
 	seedWorkAuthorWithRole(t, env.conn, w.ID, "Empty Role Writer", "", 2)
 	seedEditionYear(t, env.conn, w.ID, "", "", 0)
-	seedEditionYear(t, env.conn, w.ID, "", "", 1987)
-	seedEditionYear(t, env.conn, w.ID, "", "", 1965)
+	seedEditionYear(t, env.conn, w.ID, "978-0-441-17271-9", "", 1987) // duplicate with hyphens
+	seedEditionYear(t, env.conn, w.ID, "9780441013593", "0441013597", 1965)
+	seedEditionYear(t, env.conn, w.ID, "9798212345675", "", 2020) // valid 979 ISBN-13 (no ISBN-10)
+	seedEditionYear(t, env.conn, w.ID, "not-an-isbn", "bad10", 2021)
 
 	// Private state that MUST never leak into contribution payloads.
 	rating := 4.75
@@ -130,7 +133,11 @@ func TestOpenWarningsContributionFirewallAndDeduplication(t *testing.T) {
 	if draft.Work.ReleaseYear == nil || *draft.Work.ReleaseYear != 1965 {
 		t.Fatalf("expected earliest positive edition release_year 1965, got %v", draft.Work.ReleaseYear)
 	}
-	if draft.Work.Identifiers.ISBN13 != "9780441172719" || draft.Work.Identifiers.ISBN10 != "0441172717" || draft.Work.Identifiers.OpenLibraryWork != "OL893415W" {
+	wantISBN13 := []string{"9780441172719", "9780441013593", "9798212345675"}
+	wantISBN10 := []string{"0441172717", "0441013597"}
+	if !reflect.DeepEqual(draft.Work.Identifiers.ISBN13, wantISBN13) ||
+		!reflect.DeepEqual(draft.Work.Identifiers.ISBN10, wantISBN10) ||
+		draft.Work.Identifiers.OpenLibraryWork != "OL893415W" {
 		t.Fatalf("unexpected identifiers: %+v", draft.Work.Identifiers)
 	}
 	if len(draft.Work.Creators) != 3 ||
@@ -168,10 +175,27 @@ func TestOpenWarningsContributionFirewallAndDeduplication(t *testing.T) {
 		t.Fatalf("expected unmapped custom warning, got %+v", byID[customID])
 	}
 
-	// Ensure private data never appears anywhere in serialized draft JSON.
+	// Ensure private data never appears anywhere in serialized draft JSON,
+	// and identifiers serialize with arrays for ISBNs and scalar openlibrary_work.
 	draftJSON, err := json.Marshal(draft)
 	if err != nil {
 		t.Fatal(err)
+	}
+	var rawDraft struct {
+		Work struct {
+			Identifiers map[string]any `json:"identifiers"`
+		} `json:"work"`
+	}
+	if err := json.Unmarshal(draftJSON, &rawDraft); err != nil {
+		t.Fatalf("decode draft JSON: %v", err)
+	}
+	wantRawIDs := map[string]any{
+		"isbn13":           []any{"9780441172719", "9780441013593", "9798212345675"},
+		"isbn10":           []any{"0441172717", "0441013597"},
+		"openlibrary_work": "OL893415W",
+	}
+	if !reflect.DeepEqual(rawDraft.Work.Identifiers, wantRawIDs) {
+		t.Fatalf("serialized identifiers = %#v, want %#v", rawDraft.Work.Identifiers, wantRawIDs)
 	}
 	for _, secret := range []string{
 		"SECRET_REFLECTION_TOKEN",
@@ -358,6 +382,40 @@ func TestOpenWarningsContributionTaxonomyReplacementAndNoteBytes(t *testing.T) {
 		})
 		if !errors.Is(err, library.ErrInvalidInput) {
 			t.Fatalf("expected note >240 UTF-8 bytes (%d bytes) to fail with ErrInvalidInput, got %v", len(tooLong), err)
+		}
+	}
+
+	// Empty ISBNs are omitted from draft JSON.
+	emptyDraftJSON, err := json.Marshal(draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(emptyDraftJSON), `"isbn13"`) || strings.Contains(string(emptyDraftJSON), `"isbn10"`) {
+		t.Fatalf("expected empty isbn13/isbn10 to be omitted: %s", emptyDraftJSON)
+	}
+
+	// Scope limit is 64 UTF-16 code units (BMP 2-byte chars and surrogate-pair emoji).
+	for _, scope := range []string{strings.Repeat("é", 64), strings.Repeat("📖", 32)} {
+		res, err := store.ValidateOpenWarningsContribution(ctx, alice.ID, w.ID, library.OpenWarningsContributionInput{
+			CC0Confirmed:        true,
+			OriginalObservation: true,
+			Warnings:            []library.OpenWarningsContributionWarningInput{{LocalID: idByDeprecatedID, Severity: "moderate", Scope: scope}},
+		})
+		if err != nil {
+			t.Fatalf("64 UTF-16 unit scope rejected: %v", err)
+		}
+		if res.Warnings[0].Scope != scope {
+			t.Fatalf("scope corrupted: got %q", res.Warnings[0].Scope)
+		}
+	}
+	for _, tooLong := range []string{strings.Repeat("s", 65), strings.Repeat("📖", 33)} {
+		_, err := store.ValidateOpenWarningsContribution(ctx, alice.ID, w.ID, library.OpenWarningsContributionInput{
+			CC0Confirmed:        true,
+			OriginalObservation: true,
+			Warnings:            []library.OpenWarningsContributionWarningInput{{LocalID: idByDeprecatedID, Severity: "moderate", Scope: tooLong}},
+		})
+		if !errors.Is(err, library.ErrInvalidInput) {
+			t.Fatalf("expected scope >64 UTF-16 units to fail with ErrInvalidInput, got %v", err)
 		}
 	}
 }

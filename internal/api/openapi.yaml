@@ -966,8 +966,14 @@ components:
       type: object
       additionalProperties: false
       properties:
-        isbn13: { type: string }
-        isbn10: { type: string }
+        isbn13:
+          type: array
+          items: { type: string }
+          uniqueItems: true
+        isbn10:
+          type: array
+          items: { type: string }
+          uniqueItems: true
         openlibrary_work: { type: string }
     OpenWarningsContributionWork:
       type: object
@@ -1027,7 +1033,7 @@ components:
         local_id: { type: string }
         severity: { type: string, enum: ["", minor, moderate, graphic] }
         spoiler: { type: boolean }
-        scope: { type: string, maxLength: 120 }
+        scope: { type: string, maxLength: 64 }
         note: { type: string, maxLength: 240 }
     OpenWarningsContributionInput:
       type: object
@@ -2449,7 +2455,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/OpenWarningsContributionResult" }
         "400":
-          description: Invalid JSON, unknown field, firewall/eligibility failure, missing CC0/original-observation confirmation, invalid severity, note over 240 UTF-8 bytes, or intake validation rejection
+          description: Invalid JSON, unknown field, firewall/eligibility failure, missing CC0/original-observation confirmation, invalid severity, scope over 64 UTF-16 code units, note over 240 UTF-8 bytes, or intake validation rejection (with redacted bounded detail when JSON error/message/errors fields are present)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
