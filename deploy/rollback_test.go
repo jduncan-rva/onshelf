@@ -15,19 +15,19 @@ import (
 
 const (
 	testRegistry       = "registry.example.test:5000"
-	testImageRepo      = "onshelf/onshelf"
+	testImageRepo      = "onshelf/onshelf-dev"
 	testLatestImage    = testRegistry + "/" + testImageRepo + ":latest"
 	testImageRef       = testRegistry + "/" + testImageRepo + "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	testContainerName  = "onshelf"
-	testServiceName    = "onshelf.service"
-	testDataDir        = "/home/jduncan/onshelf-data"
-	testServicePort    = "8089"
+	testContainerName  = "onshelf-dev"
+	testServiceName    = "onshelf-dev.service"
+	testDataDir        = "/home/jduncan/onshelf-dev-data"
+	testServicePort    = "8090"
 	testShortSHA       = "abc1234"
 	testExpectedCommit = "abc1234000000000000000000000000000000000"
 	testPrevCommit     = "1111111000000000000000000000000000000000"
 	testPrevRunningImg = "sha256:prev-running-image"
 	testPrevLatestImg  = "sha256:prev-latest-image"
-	testPinnedQuadImg  = testRegistry + "/onshelf/onshelf:pinned99"
+	testPinnedQuadImg  = testRegistry + "/onshelf/onshelf-dev:pinned99"
 )
 
 type rolloutFixture struct {
@@ -70,7 +70,7 @@ type rolloutResult struct {
 	quadletBody    string
 }
 
-func extractRemoteProdScript(t *testing.T) string {
+func extractRemoteRolloutScript(t *testing.T) string {
 	t.Helper()
 	raw, err := os.ReadFile("deploy.sh")
 	if err != nil {
@@ -101,7 +101,7 @@ func extractRemoteProdScript(t *testing.T) string {
 	}
 	body := strings.Join(lines[startIdx+1:endIdx], "\n")
 	if strings.TrimSpace(body) == "" {
-		t.Fatal("extracted REMOTE_PROD heredoc is empty")
+		t.Fatal("extracted REMOTE_ROLLOUT heredoc is empty")
 	}
 	return body
 }
@@ -116,9 +116,9 @@ func newRolloutFixture(t *testing.T) *rolloutFixture {
 		stateDir:        filepath.Join(root, "state"),
 		homeDir:         filepath.Join(root, "home"),
 		tmpDir:          filepath.Join(root, "tmp"),
-		quadletPath:     filepath.Join(root, "etc", "onshelf.container"),
-		operatorEnvPath: filepath.Join(root, "etc", "onshelf", "onshelf.env"),
-		script:          extractRemoteProdScript(t),
+		quadletPath:     filepath.Join(root, "etc", "onshelf-dev.container"),
+		operatorEnvPath: filepath.Join(root, "etc", "onshelf", "onshelf-dev.env"),
+		script:          extractRemoteRolloutScript(t),
 		prevImg:         testPrevRunningImg,
 		prevLatestImg:   testPrevLatestImg,
 		hasQuadlet:      true,
@@ -168,7 +168,7 @@ cmd="${1:-}"
 shift || true
 case "$cmd" in
   mkdir)
-    if [ "$#" -ne 2 ] || [ "$1" != "-p" ] || [ "$2" != "/home/jduncan/onshelf-data" ]; then
+    if [ "$#" -ne 2 ] || [ "$1" != "-p" ] || [ "$2" != "/home/jduncan/onshelf-dev-data" ]; then
       echo "sudo shim: disallowed mkdir args: $*" >&2
       exit 99
     fi
@@ -255,7 +255,7 @@ case "$sub" in
     exit 0
     ;;
   inspect)
-    if [ "$#" -eq 3 ] && [ "$1" = "--format" ] && [ "$3" = "onshelf" ]; then
+    if [ "$#" -eq 3 ] && [ "$1" = "--format" ] && [ "$3" = "onshelf-dev" ]; then
       if [ -s "$STATE_DIR/prev_img" ]; then
         cat "$STATE_DIR/prev_img"
         exit 0
@@ -266,7 +266,7 @@ case "$sub" in
     exit 99
     ;;
   image)
-    if [ "$#" -eq 4 ] && [ "$1" = "inspect" ] && [ "$2" = "--format" ] && [ "$4" = "$REG/onshelf/onshelf:latest" ]; then
+    if [ "$#" -eq 4 ] && [ "$1" = "inspect" ] && [ "$2" = "--format" ] && [ "$4" = "$REG/onshelf/onshelf-dev:latest" ]; then
       if [ -s "$STATE_DIR/latest_img" ]; then
         cat "$STATE_DIR/latest_img"
         exit 0
@@ -290,7 +290,7 @@ case "$sub" in
       echo "simulated podman tag failure on rollback" >&2
       exit 1
     fi
-    if [ "$2" = "$REG/onshelf/onshelf:latest" ]; then
+    if [ "$2" = "$REG/onshelf/onshelf-dev:latest" ]; then
       printf '%s' "$1" > "$STATE_DIR/latest_img"
     fi
     ;;
@@ -329,7 +329,7 @@ case "$sub" in
     fi
     ;;
   restart)
-    if [ "$#" -ne 1 ] || [ "$1" != "onshelf.service" ]; then
+    if [ "$#" -ne 1 ] || [ "$1" != "onshelf-dev.service" ]; then
       echo "systemctl shim: unexpected restart args: $*" >&2
       exit 99
     fi
@@ -479,7 +479,7 @@ func (f *rolloutFixture) run() rolloutResult {
 	if runErr != nil {
 		ee, ok := runErr.(*exec.ExitError)
 		if !ok {
-			f.t.Fatalf("run REMOTE_PROD: %v", runErr)
+			f.t.Fatalf("run REMOTE_ROLLOUT: %v", runErr)
 		}
 		exitCode = ee.ExitCode()
 	}
@@ -552,7 +552,7 @@ func TestRemoteRolloutSuccess(t *testing.T) {
 	if got := countOpsContaining(res.ops, "sudo systemctl daemon-reload"); got != 1 {
 		t.Fatalf("expected 1 daemon-reload, got %d\nops: %v", got, res.ops)
 	}
-	if got := countOpsContaining(res.ops, "sudo systemctl restart onshelf.service"); got != 1 {
+	if got := countOpsContaining(res.ops, "sudo systemctl restart onshelf-dev.service"); got != 1 {
 		t.Fatalf("expected 1 restart, got %d\nops: %v", got, res.ops)
 	}
 	if strings.Contains(res.stderr, "rolling back") {
@@ -632,7 +632,7 @@ func TestRemoteRolloutFailurePoints(t *testing.T) {
 			if !strings.Contains(res.stderr, tc.wantReason) {
 				t.Fatalf("stderr missing reason %q:\n%s", tc.wantReason, res.stderr)
 			}
-			if !strings.Contains(res.stderr, "Rolled back onshelf to "+testPrevRunningImg) {
+			if !strings.Contains(res.stderr, "Rolled back onshelf-dev to "+testPrevRunningImg) {
 				t.Fatalf("stderr missing rollback confirmation:\n%s", res.stderr)
 			}
 			if !res.quadletExists || res.quadletBody != f.prevQuadlet {
@@ -651,7 +651,7 @@ func TestRemoteRolloutFailurePoints(t *testing.T) {
 			if got := countOpsContaining(res.ops, "sudo systemctl daemon-reload"); got != tc.wantReloadCalls {
 				t.Fatalf("expected %d daemon-reload calls, got %d\nops: %v", tc.wantReloadCalls, got, res.ops)
 			}
-			if got := countOpsContaining(res.ops, "sudo systemctl restart onshelf.service"); got != tc.wantRestartCalls {
+			if got := countOpsContaining(res.ops, "sudo systemctl restart onshelf-dev.service"); got != tc.wantRestartCalls {
 				t.Fatalf("expected %d restart calls, got %d\nops: %v", tc.wantRestartCalls, got, res.ops)
 			}
 			if got := countOpsContaining(res.ops, "curl phase=2 "); got != tc.wantRollbackProbe {
@@ -676,7 +676,7 @@ func TestRemoteRollbackSkipsCommitCheckWhenPrevMatchesExpected(t *testing.T) {
 	if res.exitCode != 1 {
 		t.Fatalf("expected exit 1, got %d\nstderr: %s", res.exitCode, res.stderr)
 	}
-	if !strings.Contains(res.stderr, "Rolled back onshelf to "+testPrevRunningImg) {
+	if !strings.Contains(res.stderr, "Rolled back onshelf-dev to "+testPrevRunningImg) {
 		t.Fatalf("expected successful rollback, stderr:\n%s", res.stderr)
 	}
 	if got := countOpsContaining(res.ops, "curl phase=2 "); got != 1 {
@@ -709,7 +709,7 @@ func TestRemoteRollbackTagSelectionAndPredecessor(t *testing.T) {
 			wantTagCalls:    2,
 			wantQuadletKeep: true,
 			wantRestart:     2,
-			wantStderr:      "Rolled back onshelf to " + testPrevRunningImg,
+			wantStderr:      "Rolled back onshelf-dev to " + testPrevRunningImg,
 		},
 		{
 			name:            "no_image_line_retags_prev_running_img",
@@ -721,7 +721,7 @@ func TestRemoteRollbackTagSelectionAndPredecessor(t *testing.T) {
 			wantTagCalls:    2,
 			wantQuadletKeep: true,
 			wantRestart:     2,
-			wantStderr:      "Rolled back onshelf to " + testPrevRunningImg,
+			wantStderr:      "Rolled back onshelf-dev to " + testPrevRunningImg,
 		},
 		{
 			name:            "pinned_quadlet_retags_prev_latest_img",
@@ -733,7 +733,7 @@ func TestRemoteRollbackTagSelectionAndPredecessor(t *testing.T) {
 			wantTagCalls:    2,
 			wantQuadletKeep: true,
 			wantRestart:     2,
-			wantStderr:      "Rolled back onshelf to " + testPrevRunningImg,
+			wantStderr:      "Rolled back onshelf-dev to " + testPrevRunningImg,
 		},
 		{
 			name:            "no_quadlet_removes_new_file_and_retags_prev_running_img",
@@ -744,7 +744,7 @@ func TestRemoteRollbackTagSelectionAndPredecessor(t *testing.T) {
 			wantTagCalls:    2,
 			wantQuadletKeep: false,
 			wantRestart:     2,
-			wantStderr:      "Rolled back onshelf to " + testPrevRunningImg,
+			wantStderr:      "Rolled back onshelf-dev to " + testPrevRunningImg,
 		},
 		{
 			name:            "no_predecessor_latest_quadlet_restores_prev_latest_and_skips_restart",
@@ -823,14 +823,14 @@ func TestRemoteRollbackTagSelectionAndPredecessor(t *testing.T) {
 			if got := countOpsContaining(res.ops, "sudo podman tag "); got != tc.wantTagCalls {
 				t.Fatalf("expected %d tag calls, got %d\nops: %v", tc.wantTagCalls, got, res.ops)
 			}
-			if got := countOpsContaining(res.ops, "sudo systemctl restart onshelf.service"); got != tc.wantRestart {
+			if got := countOpsContaining(res.ops, "sudo systemctl restart onshelf-dev.service"); got != tc.wantRestart {
 				t.Fatalf("expected %d restart calls, got %d\nops: %v", tc.wantRestart, got, res.ops)
 			}
 			if tc.prevImg == "" {
 				if got := countOpsContaining(res.ops, "curl phase=2 "); got != 0 {
 					t.Fatalf("must not probe health after skipping rollback restart, got %d probes", got)
 				}
-				if strings.Contains(res.stderr, "Rolled back onshelf to") {
+				if strings.Contains(res.stderr, "Rolled back onshelf-dev to") {
 					t.Fatalf("must not report successful rollback without predecessor:\n%s", res.stderr)
 				}
 			}
@@ -901,13 +901,13 @@ func TestRemoteRollbackFailureAggregation(t *testing.T) {
 			if !strings.Contains(res.stderr, wantMsg) {
 				t.Fatalf("stderr missing %q:\n%s", wantMsg, res.stderr)
 			}
-			if strings.Contains(res.stderr, "Rolled back onshelf to") {
+			if strings.Contains(res.stderr, "Rolled back onshelf-dev to") {
 				t.Fatalf("must not report successful rollback when restore failed:\n%s", res.stderr)
 			}
 			if strings.Contains(res.stdout, "OnShelf healthy at") {
 				t.Fatalf("must not report healthy rollout:\n%s", res.stdout)
 			}
-			if got := countOpsContaining(res.ops, "sudo systemctl restart onshelf.service"); got != tc.wantRestartCalls {
+			if got := countOpsContaining(res.ops, "sudo systemctl restart onshelf-dev.service"); got != tc.wantRestartCalls {
 				t.Fatalf("expected %d restart calls, got %d\nops: %v", tc.wantRestartCalls, got, res.ops)
 			}
 			if got := countOpsContaining(res.ops, "curl phase=2 "); got != tc.wantRollbackProbes {
@@ -936,7 +936,7 @@ func TestRemoteRolloutHealthDeadlineRollback(t *testing.T) {
 	if !strings.Contains(res.stderr, "health check did not report status=ok version.commit="+testExpectedCommit+" within 30s") {
 		t.Fatalf("stderr missing health timeout reason:\n%s", res.stderr)
 	}
-	if !strings.Contains(res.stderr, "Rolled back onshelf to "+testPrevRunningImg) {
+	if !strings.Contains(res.stderr, "Rolled back onshelf-dev to "+testPrevRunningImg) {
 		t.Fatalf("stderr missing rollback confirmation:\n%s", res.stderr)
 	}
 	if strings.Contains(res.stdout, "OnShelf healthy at") {
@@ -948,7 +948,7 @@ func TestRemoteRolloutHealthDeadlineRollback(t *testing.T) {
 	if !res.quadletExists || res.quadletBody != f.prevQuadlet {
 		t.Fatalf("quadlet not restored: exists=%v body=%q", res.quadletExists, res.quadletBody)
 	}
-	if got := countOpsContaining(res.ops, "sudo systemctl restart onshelf.service"); got != 2 {
+	if got := countOpsContaining(res.ops, "sudo systemctl restart onshelf-dev.service"); got != 2 {
 		t.Fatalf("expected 2 restarts (rollout + rollback), got %d\nops: %v", got, res.ops)
 	}
 	if got := countOpsContaining(res.ops, "curl phase=2 "); got != 1 {
@@ -964,11 +964,11 @@ func TestRemoteRolloutHealthDeadlineRollback(t *testing.T) {
 	}
 }
 
-func loadProductionQuadlet(t *testing.T, image string) string {
+func loadDevQuadlet(t *testing.T, image string) string {
 	t.Helper()
-	raw, err := os.ReadFile("onshelf.container")
+	raw, err := os.ReadFile("onshelf-dev.container")
 	if err != nil {
-		t.Fatalf("read onshelf.container: %v", err)
+		t.Fatalf("read onshelf-dev.container: %v", err)
 	}
 	lines := strings.Split(string(raw), "\n")
 	count := 0
@@ -979,7 +979,7 @@ func loadProductionQuadlet(t *testing.T, image string) string {
 		}
 	}
 	if count != 1 {
-		t.Fatalf("onshelf.container must contain exactly one Image= line, got %d", count)
+		t.Fatalf("onshelf-dev.container must contain exactly one Image= line, got %d", count)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1034,12 +1034,12 @@ func assertNoSecretLeak(t *testing.T, res rolloutResult, newQuadlet string, secr
 			t.Fatalf("secret leaked into rollout ops log")
 		}
 	}
-	if strings.Contains(joinedOps, "onshelf.env") {
-		t.Fatalf("rollout unexpectedly touched or logged onshelf.env:\n%s", joinedOps)
+	if strings.Contains(joinedOps, "onshelf-dev.env") {
+		t.Fatalf("rollout unexpectedly touched or logged onshelf-dev.env:\n%s", joinedOps)
 	}
 }
 
-func TestRemoteRolloutProductionQuadletOperatorEnv(t *testing.T) {
+func TestRemoteRolloutDevQuadletOperatorEnv(t *testing.T) {
 	t.Parallel()
 
 	const (
@@ -1055,16 +1055,16 @@ func TestRemoteRolloutProductionQuadletOperatorEnv(t *testing.T) {
 		t.Parallel()
 		f := newRolloutFixture(t)
 		f.prevQuadlet = preFeatureQuadlet
-		f.newQuadlet = loadProductionQuadlet(t, testLatestImage)
+		f.newQuadlet = loadDevQuadlet(t, testLatestImage)
 
 		res := f.run()
 		if res.exitCode != 0 {
 			t.Fatalf("expected exit 0, got %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
 		}
 		if !res.quadletExists || res.quadletBody != f.newQuadlet {
-			t.Fatalf("expected production Quadlet installed, exists=%v", res.quadletExists)
+			t.Fatalf("expected dev Quadlet installed, exists=%v", res.quadletExists)
 		}
-		if !strings.Contains(res.quadletBody, "EnvironmentFile=-"+operatorEnvFile) ||
+		if !strings.Contains(res.quadletBody, "EnvironmentFile=-"+devOperatorEnvFile) ||
 			!strings.Contains(res.quadletBody, "PodmanArgs=--env=ONSHELF_SSO_*") {
 			t.Fatalf("installed Quadlet missing optional operator env directives:\n%s", res.quadletBody)
 		}
@@ -1079,14 +1079,14 @@ func TestRemoteRolloutProductionQuadletOperatorEnv(t *testing.T) {
 		f := newRolloutFixture(t)
 		writeOperatorEnvFile(t, f.operatorEnvPath, fakeEnvContents, 0o600)
 		f.prevQuadlet = preFeatureQuadlet
-		f.newQuadlet = loadProductionQuadlet(t, testLatestImage)
+		f.newQuadlet = loadDevQuadlet(t, testLatestImage)
 
 		res := f.run()
 		if res.exitCode != 0 {
 			t.Fatalf("expected exit 0, got %d\nstdout: %s\nstderr: %s", res.exitCode, res.stdout, res.stderr)
 		}
 		if !res.quadletExists || res.quadletBody != f.newQuadlet {
-			t.Fatalf("expected production Quadlet installed, exists=%v", res.quadletExists)
+			t.Fatalf("expected dev Quadlet installed, exists=%v", res.quadletExists)
 		}
 		assertOperatorEnvFile(t, f.operatorEnvPath, fakeEnvContents, 0o600)
 		assertNoSecretLeak(t, res, f.newQuadlet, fakeSSOSecret, fakeGoogleKey)
@@ -1096,16 +1096,16 @@ func TestRemoteRolloutProductionQuadletOperatorEnv(t *testing.T) {
 		t.Parallel()
 		f := newRolloutFixture(t)
 		writeOperatorEnvFile(t, f.operatorEnvPath, fakeEnvContents, 0o600)
-		prodQuadlet := loadProductionQuadlet(t, testLatestImage)
-		f.prevQuadlet = prodQuadlet + "\n# prev-supporting\n"
-		f.newQuadlet = prodQuadlet + "\n# new-supporting\n"
+		devQuadlet := loadDevQuadlet(t, testLatestImage)
+		f.prevQuadlet = devQuadlet + "\n# prev-supporting\n"
+		f.newQuadlet = devQuadlet + "\n# new-supporting\n"
 		f.failRolloutOnStep = "restart"
 
 		res := f.run()
 		if res.exitCode != 1 {
 			t.Fatalf("expected exit 1, got %d\nstderr: %s", res.exitCode, res.stderr)
 		}
-		if !strings.Contains(res.stderr, "Rolled back onshelf to "+testPrevRunningImg) {
+		if !strings.Contains(res.stderr, "Rolled back onshelf-dev to "+testPrevRunningImg) {
 			t.Fatalf("stderr missing rollback confirmation:\n%s", res.stderr)
 		}
 		if res.latestImage != testPrevRunningImg {
@@ -1114,7 +1114,7 @@ func TestRemoteRolloutProductionQuadletOperatorEnv(t *testing.T) {
 		if !res.quadletExists || res.quadletBody != f.prevQuadlet {
 			t.Fatalf("supporting predecessor Quadlet not restored verbatim: exists=%v", res.quadletExists)
 		}
-		if !strings.Contains(res.quadletBody, "EnvironmentFile=-"+operatorEnvFile) ||
+		if !strings.Contains(res.quadletBody, "EnvironmentFile=-"+devOperatorEnvFile) ||
 			!strings.Contains(res.quadletBody, "PodmanArgs=--env=ONSHELF_SSO_*") {
 			t.Fatalf("restored supporting Quadlet missing operator env directives:\n%s", res.quadletBody)
 		}
@@ -1127,14 +1127,14 @@ func TestRemoteRolloutProductionQuadletOperatorEnv(t *testing.T) {
 		f := newRolloutFixture(t)
 		writeOperatorEnvFile(t, f.operatorEnvPath, fakeEnvContents, 0o600)
 		f.prevQuadlet = preFeatureQuadlet
-		f.newQuadlet = loadProductionQuadlet(t, testLatestImage)
+		f.newQuadlet = loadDevQuadlet(t, testLatestImage)
 		f.failRolloutOnStep = "restart"
 
 		res := f.run()
 		if res.exitCode != 1 {
 			t.Fatalf("expected exit 1, got %d\nstderr: %s", res.exitCode, res.stderr)
 		}
-		if !strings.Contains(res.stderr, "Rolled back onshelf to "+testPrevRunningImg) {
+		if !strings.Contains(res.stderr, "Rolled back onshelf-dev to "+testPrevRunningImg) {
 			t.Fatalf("stderr missing rollback confirmation:\n%s", res.stderr)
 		}
 		if !res.quadletExists || res.quadletBody != preFeatureQuadlet {

@@ -9,10 +9,9 @@ import (
 )
 
 const (
-	operatorEnvFile       = "/etc/onshelf/onshelf.env"
-	devOperatorEnvFile    = "/etc/onshelf/onshelf-dev.env"
-	expectedProdImageLine = "Image=apps.tail73a9d1.ts.net:5000/onshelf/onshelf:latest"
-	expectedDevImageLine  = "Image=apps.tail73a9d1.ts.net:5000/onshelf/onshelf-dev:latest"
+	operatorEnvFile      = "/etc/onshelf/onshelf.env"
+	devOperatorEnvFile   = "/etc/onshelf/onshelf-dev.env"
+	expectedDevImageLine = "Image=apps.tail73a9d1.ts.net:5000/onshelf/onshelf-dev:latest"
 )
 
 func parseQuadletSections(raw string) map[string][]string {
@@ -44,20 +43,18 @@ func containsLine(lines []string, want string) bool {
 func TestDeployScriptsSyntax(t *testing.T) {
 	t.Parallel()
 
-	for _, unit := range []string{"onshelf.container", "onshelf-dev.container"} {
-		quadlet, err := os.ReadFile(unit)
-		if err != nil {
-			t.Fatalf("read %s: %v", unit, err)
+	quadlet, err := os.ReadFile("onshelf-dev.container")
+	if err != nil {
+		t.Fatalf("read onshelf-dev.container: %v", err)
+	}
+	imageLines := 0
+	for _, line := range strings.Split(string(quadlet), "\n") {
+		if strings.HasPrefix(line, "Image=") {
+			imageLines++
 		}
-		imageLines := 0
-		for _, line := range strings.Split(string(quadlet), "\n") {
-			if strings.HasPrefix(line, "Image=") {
-				imageLines++
-			}
-		}
-		if imageLines != 1 {
-			t.Fatalf("%s must contain exactly one Image= line, got %d", unit, imageLines)
-		}
+	}
+	if imageLines != 1 {
+		t.Fatalf("onshelf-dev.container must contain exactly one Image= line, got %d", imageLines)
 	}
 
 	knownHosts, err := os.ReadFile("known_hosts")
@@ -167,10 +164,9 @@ func assertQuadletContract(t *testing.T, path, envFile, dataDir, port, imageLine
 	}
 }
 
-func TestProductionAndDevQuadletOperatorEnvContract(t *testing.T) {
+func TestDevQuadletOperatorEnvContract(t *testing.T) {
 	t.Parallel()
 
-	assertQuadletContract(t, "onshelf.container", operatorEnvFile, "/home/jduncan/onshelf-data", "8089", expectedProdImageLine)
 	assertQuadletContract(t, "onshelf-dev.container", devOperatorEnvFile, "/home/jduncan/onshelf-dev-data", "8090", expectedDevImageLine)
 
 	example, err := os.ReadFile("examples/onshelf.container")

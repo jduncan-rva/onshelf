@@ -137,11 +137,11 @@ func importCSV(ctx context.Context, store *library.Store, userID string, r io.Re
 		if err == io.EOF {
 			break
 		}
-		if rowNum-1 > MaxCSVRows {
-			return sum, fmt.Errorf("%w (%d)", ErrTooManyRows, MaxCSVRows)
-		}
 		if errors.Is(err, ErrTempFile) {
 			return sum, err
+		}
+		if rowNum-1 > MaxCSVRows {
+			return sum, fmt.Errorf("%w (%d)", ErrTooManyRows, MaxCSVRows)
 		}
 		if err != nil {
 			sum.addError(fmt.Sprintf("row %d: %v", rowNum, err))

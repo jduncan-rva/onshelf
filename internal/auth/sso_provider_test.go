@@ -357,6 +357,92 @@ func TestSSOProviderDiscoveryRecoveryCachesOnlySuccess(t *testing.T) {
 	}
 }
 
+func TestSSOProviderDiscoveryValidatesJWKSURI(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		jwksURI func(host string) (string, bool)
+	}{
+		{
+			name:    "missing",
+			jwksURI: func(string) (string, bool) { return "", false },
+		},
+		{
+			name:    "http",
+			jwksURI: func(host string) (string, bool) { return "http://" + host + "/jwks", true },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var valid atomic.Bool
+			var discoveryHits atomic.Int32
+			idp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/.well-known/openid-configuration" {
+					http.NotFound(w, r)
+					return
+				}
+				discoveryHits.Add(1)
+				issuer := "https://" + r.Host
+				doc := map[string]any{
+					"issuer":                 issuer,
+					"authorization_endpoint": issuer + "/authorize",
+					"token_endpoint":         issuer + "/token",
+					"userinfo_endpoint":      issuer + "/userinfo",
+				}
+				if valid.Load() {
+					doc["jwks_uri"] = issuer + "/jwks"
+				} else if raw, ok := tc.jwksURI(r.Host); ok {
+					doc["jwks_uri"] = raw
+				}
+				_ = json.NewEncoder(w).Encode(doc)
+			}))
+			t.Cleanup(idp.Close)
+
+			cfg := validDiscoveryConfig()
+			cfg.IssuerURL = idp.URL
+			cfg.Transport = idp.Client().Transport
+			p, err := NewSSOProvider(cfg)
+			if err != nil {
+				t.Fatalf("new provider: %v", err)
+			}
+			if p.AccessTokensEnabled() {
+				t.Fatal("expected access tokens to be disabled")
+			}
+
+			if _, err := p.AuthCodeURL("state-1", "verifier-1", "nonce-1"); !errors.Is(err, ErrSSOUpstream) {
+				t.Fatalf("AuthCodeURL() with %s jwks_uri: got %v, want ErrSSOUpstream", tc.name, err)
+			}
+			if _, err := p.Exchange(context.Background(), "code", "verifier-1", "nonce-1"); !errors.Is(err, ErrSSOUpstream) {
+				t.Fatalf("Exchange() with %s jwks_uri: got %v, want ErrSSOUpstream", tc.name, err)
+			}
+			if got := discoveryHits.Load(); got != 2 {
+				t.Fatalf("discovery hits after failures = %d, want 2", got)
+			}
+
+			valid.Store(true)
+			raw, err := p.AuthCodeURL("state-2", "verifier-2", "nonce-2")
+			if err != nil {
+				t.Fatalf("AuthCodeURL() after valid jwks_uri: %v", err)
+			}
+			if !strings.HasPrefix(raw, idp.URL+"/authorize?") {
+				t.Fatalf("AuthCodeURL() = %q, want prefix %q", raw, idp.URL+"/authorize?")
+			}
+			if got := discoveryHits.Load(); got != 3 {
+				t.Fatalf("discovery hits after recovery = %d, want 3", got)
+			}
+
+			if _, err := p.AuthCodeURL("state-3", "verifier-3", "nonce-3"); err != nil {
+				t.Fatalf("AuthCodeURL() with cached endpoints: %v", err)
+			}
+			if got := discoveryHits.Load(); got != 3 {
+				t.Fatalf("discovery hits after cached success = %d, want 3", got)
+			}
+		})
+	}
+}
+
 type countingReadCloser struct {
 	io.ReadCloser
 	read atomic.Int64

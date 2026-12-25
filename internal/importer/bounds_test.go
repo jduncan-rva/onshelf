@@ -36,6 +36,73 @@ func TestCSVImportRowLimit(t *testing.T) {
 	}
 }
 
+type secondPassErrReader struct {
+	data   []byte
+	offset int64
+	seeks  int
+	err    error
+}
+
+func (r *secondPassErrReader) Seek(offset int64, whence int) (int64, error) {
+	var next int64
+	switch whence {
+	case io.SeekStart:
+		next = offset
+	case io.SeekCurrent:
+		next = r.offset + offset
+	case io.SeekEnd:
+		next = int64(len(r.data)) + offset
+	default:
+		return 0, errors.New("invalid whence")
+	}
+	if next < 0 {
+		return 0, errors.New("negative position")
+	}
+	r.offset = next
+	if whence == io.SeekStart && offset == 0 {
+		r.seeks++
+	}
+	return r.offset, nil
+}
+
+func (r *secondPassErrReader) Read(p []byte) (int, error) {
+	if r.offset >= int64(len(r.data)) {
+		if r.seeks > 0 {
+			return 0, r.err
+		}
+		return 0, io.EOF
+	}
+	n := copy(p, r.data[r.offset:])
+	r.offset += int64(n)
+	return n, nil
+}
+
+func TestCSVImportTempFileErrorAfterMaxRows(t *testing.T) {
+	t.Parallel()
+	_, store, userID := importFixture(t)
+	var b strings.Builder
+	b.WriteString("Title,Authors\n")
+	// Empty titles skip DB writes so reaching the MaxCSVRows boundary stays fast.
+	for range MaxCSVRows {
+		b.WriteString(",Writer\n")
+	}
+	ioBoom := errors.New("i/o error after max rows")
+	r := &secondPassErrReader{
+		data: []byte(b.String()),
+		err:  wrapTempFileErr("read", ioBoom),
+	}
+	sum, err := ImportStoryGraphCSV(context.Background(), store, userID, r)
+	if !errors.Is(err, ErrTempFile) || !errors.Is(err, ioBoom) {
+		t.Fatalf("err = %v, want errors.Is ErrTempFile wrapping ioBoom", err)
+	}
+	if errors.Is(err, ErrTooManyRows) {
+		t.Fatalf("err = %v, must not be ErrTooManyRows", err)
+	}
+	if sum == nil || sum.Skipped != MaxCSVRows {
+		t.Fatalf("summary = %+v, want Skipped=%d", sum, MaxCSVRows)
+	}
+}
+
 func TestStoryGraphDatesReadCap(t *testing.T) {
 	t.Parallel()
 	_, store, userID := importFixture(t)
