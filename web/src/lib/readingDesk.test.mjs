@@ -99,6 +99,56 @@ test('nextInSeries surfaces the immediate next enriched trailing or interior vol
   ]);
 });
 
+test('nextInSeries skips sparse enriched volumes and prefers immediate trailing #4 over unpositioned entries', () => {
+  const vol4 = { position: 4, title: 'Book Four', authors: ['Ann'], isbn: '', trailing: true };
+  const vol5 = { position: 5, title: 'Book Five', authors: ['Ann'], isbn: '', trailing: true };
+  const sparseTrailing = {
+    id: 's-sparse',
+    name: 'Sparse',
+    missing_positions: [],
+    missing_volumes: [vol5],
+    entries: [entry(1, 'sp1', 'read'), entry(2, 'sp2', 'read'), entry(3, 'sp3', 'read')]
+  };
+  const sparseInterior = {
+    id: 's-sparse-int',
+    name: 'Sparse Interior',
+    missing_positions: [5],
+    missing_volumes: [{ position: 5, title: 'Book Five', authors: ['Ann'], isbn: '', trailing: false }],
+    entries: [entry(1, 'si1', 'read'), entry(3, 'si3', 'read'), entry(6, 'si6', 'tbr')]
+  };
+  const withUnpositionedTbr = {
+    id: 's-unpos-tbr',
+    name: 'With Unpos TBR',
+    missing_positions: [],
+    missing_volumes: [vol4],
+    entries: [entry(1, 'ut1', 'read'), entry(2, 'ut2', 'read'), entry(3, 'ut3', 'read'), { work: work('ut-x', 'tbr') }]
+  };
+  const withUnpositionedReading = {
+    id: 's-unpos-read',
+    name: 'With Unpos Reading',
+    missing_positions: [],
+    missing_volumes: [vol4],
+    entries: [entry(1, 'ur1', 'read'), entry(2, 'ur2', 'read'), entry(3, 'ur3', 'read'), { work: work('ur-x', 'reading') }]
+  };
+  const unpositionedFallback = {
+    id: 's-unpos-fallback',
+    name: 'Fallback Unpos',
+    missing_positions: [],
+    missing_volumes: [vol5],
+    entries: [entry(1, 'uf1', 'read'), entry(2, 'uf2', 'read'), entry(3, 'uf3', 'read'), { work: work('uf-x', 'tbr') }]
+  };
+
+  assert.deepEqual(
+    nextInSeries([sparseTrailing, sparseInterior, withUnpositionedTbr, withUnpositionedReading, unpositionedFallback]),
+    [
+      { kind: 'book', series: sparseInterior, work: sparseInterior.entries[2].work, label: '6' },
+      { kind: 'gap', series: withUnpositionedTbr, position: 4, volume: vol4 },
+      { kind: 'gap', series: withUnpositionedReading, position: 4, volume: vol4 },
+      { kind: 'book', series: unpositionedFallback, work: unpositionedFallback.entries[3].work, label: '—' }
+    ]
+  );
+});
+
 test('nextInSeries omits series with no finished volume, nothing next, or a reading next volume', () => {
   const unread = {
     id: 's-unread',
