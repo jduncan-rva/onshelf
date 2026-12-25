@@ -202,6 +202,7 @@ type CandidateBook struct {
 	HardcoverBookID    *int     `json:"hardcover_book_id,omitempty"`
 	ISBN10             string   `json:"isbn10,omitempty"`
 	ISBN13             string   `json:"isbn13,omitempty"`
+	ASIN               string   `json:"asin,omitempty"`
 	Format             string   `json:"format,omitempty"`
 	Publisher          string   `json:"publisher,omitempty"`
 	PageCount          *int     `json:"page_count,omitempty"`
@@ -248,7 +249,10 @@ type SeriesContext struct {
 // CheckResult's top-level verdict describes the initial choice: the local
 // match, or the first upstream candidate when Candidates is set.
 type CheckResult struct {
-	Query string `json:"query"`
+	Query       string `json:"query"`
+	ASIN        string `json:"asin,omitempty"`
+	InputKind   string `json:"input_kind,omitempty"`
+	InputNotice string `json:"input_notice,omitempty"`
 	CheckVerdict
 	Matches     []WorkSummary    `json:"matches,omitempty"`
 	Candidate   *CandidateBook   `json:"candidate,omitempty"`

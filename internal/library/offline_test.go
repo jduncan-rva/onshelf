@@ -53,7 +53,7 @@ func TestOfflineWorksVisibilityAndVerdict(t *testing.T) {
 	byID := map[string]OfflineWork{}
 	for _, w := range works {
 		byID[w.ID] = w
-		if w.Authors == nil || w.Series == nil || w.ISBN10s == nil || w.ISBN13s == nil || w.OwnedFormats == nil {
+		if w.Authors == nil || w.Series == nil || w.ISBN10s == nil || w.ISBN13s == nil || w.ASINs == nil || w.OwnedFormats == nil {
 			t.Fatalf("null lists: %+v", w)
 		}
 	}
@@ -174,14 +174,15 @@ func TestOfflineWorksProjectionAndParity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Multiple editions: overlapping ISBN-10/13, empty ISBN edition, equivalent normalization.
-	for _, ed := range []struct{ id, i10, i13 string }{
-		{"ed-1", "", "9780441172719"},
-		{"ed-2", "0441478123", ""},
-		{"ed-3", "", ""},
-		{"ed-4", "0441172717", "9780140449136"},
+	// Multiple editions: overlapping ISBN-10/13, empty ISBN edition, ASIN-only editions, equivalent normalization.
+	for _, ed := range []struct{ id, i10, i13, asin string }{
+		{"ed-1", "", "9780441172719", " b08gb58kd5 "},
+		{"ed-2", "0441478123", "", ""},
+		{"ed-3", "", "", ""},
+		{"ed-4", "0441172717", "9780140449136", "B08GB58KD5"},
+		{"ed-5", "", "", "b00b7npry8"},
 	} {
-		if _, err := s.db.ExecContext(ctx, `INSERT INTO editions(id,work_id,isbn10,isbn13,created_at) VALUES(?,?,?,?,0)`, ed.id, rich.ID, ed.i10, ed.i13); err != nil {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO editions(id,work_id,isbn10,isbn13,asin,created_at) VALUES(?,?,?,?,?,0)`, ed.id, rich.ID, ed.i10, ed.i13, ed.asin); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -240,8 +241,8 @@ func TestOfflineWorksProjectionAndParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(rawUpNext), "null") {
-		t.Fatalf("up-next-only contained null array: %s", rawUpNext)
+	if strings.Contains(string(rawUpNext), "null") || !strings.Contains(string(rawUpNext), `"asins":[]`) {
+		t.Fatalf("up-next-only unexpected array JSON: %s", rawUpNext)
 	}
 
 	// Rich work matches GetWork and CheckBook exactly without fan-out.
@@ -276,8 +277,9 @@ func TestOfflineWorksProjectionAndParity(t *testing.T) {
 	}
 	wantISBN10 := []string{"0140449132", "0441172717", "0441478123"}
 	wantISBN13 := []string{"9780140449136", "9780441172719", "9780441478125"}
-	if !reflect.DeepEqual(gotRich.ISBN10s, wantISBN10) || !reflect.DeepEqual(gotRich.ISBN13s, wantISBN13) {
-		t.Fatalf("rich ISBNs got10=%v got13=%v", gotRich.ISBN10s, gotRich.ISBN13s)
+	wantASINs := []string{"B00B7NPRY8", "B08GB58KD5"}
+	if !reflect.DeepEqual(gotRich.ISBN10s, wantISBN10) || !reflect.DeepEqual(gotRich.ISBN13s, wantISBN13) || !reflect.DeepEqual(gotRich.ASINs, wantASINs) {
+		t.Fatalf("rich identifiers got10=%v got13=%v gotASINs=%v", gotRich.ISBN10s, gotRich.ISBN13s, gotRich.ASINs)
 	}
 }
 
