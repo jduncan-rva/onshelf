@@ -15,7 +15,7 @@ import (
 // relevance ranking used when no explicit sort is requested. Ranking joins a
 // derived table aliased rel whose score sorts ascending (best first).
 type searchMatch struct {
-	text      string // non-empty only for a non-ISBN text query
+	text      string // non-empty only for a non-ISBN, non-ASIN text query
 	where     []string
 	args      []any
 	join      string
@@ -38,6 +38,12 @@ func newSearchMatch(userID, raw string) searchMatch {
 		return searchMatch{
 			where: []string{`EXISTS (SELECT 1 FROM editions e WHERE e.work_id = w.id AND (e.isbn13 = ? OR (? != '' AND e.isbn10 = ?)))`},
 			args:  []any{i13, i10, i10},
+		}
+	}
+	if asin, ok := NormalizeASIN(q); ok {
+		return searchMatch{
+			where: []string{`EXISTS (SELECT 1 FROM editions e WHERE e.work_id = w.id AND e.asin = ?)`},
+			args:  []any{asin},
 		}
 	}
 	terms := firstN(strings.Fields(db.FTSQuery(q)), maxQueryTerms)

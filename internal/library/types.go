@@ -333,7 +333,8 @@ type ListFilter struct {
 	Filter             string // legacy: all, owned, owned_unread, unowned_tbr, tbr, reading, read, dnf, up_next
 	Ownership          string // all, owned, not_owned
 	ReadingState       string // all, unread, tbr, up_next, reading, read, dnf
-	Format             string // all, physical, audiobook
+	Format             string // all, physical, ebook, audiobook
+	Provider           string // all, kindle
 	AuthorID           string
 	SeriesID           string
 	Title              string   // case-insensitive substring of the work title

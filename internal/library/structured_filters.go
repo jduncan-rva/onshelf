@@ -171,7 +171,7 @@ func lengthFilterClauses(f ListFilter) ([]string, []any) {
 		pages, pageArgs := b.pages.clause(canonicalPagesSQL)
 		seconds, secondArgs := b.seconds.clause(canonicalDurationSQL)
 		switch f.Format {
-		case "physical":
+		case "physical", "ebook":
 			clauses, args = append(clauses, pages), append(args, pageArgs...)
 		case "audiobook":
 			clauses, args = append(clauses, seconds), append(args, secondArgs...)
