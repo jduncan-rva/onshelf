@@ -328,6 +328,59 @@ components:
           type: string
           format: uri
           description: Server-constructed GitHub release page URL for the tag.
+    OpenWarningsCounts:
+      type: object
+      additionalProperties: false
+      required: [domains, taxonomy_warnings, works, warnings, assertions, verified_none]
+      properties:
+        domains: { type: integer, format: int64 }
+        taxonomy_warnings: { type: integer, format: int64 }
+        works: { type: integer, format: int64 }
+        warnings: { type: integer, format: int64 }
+        assertions: { type: integer, format: int64 }
+        verified_none: { type: integer, format: int64 }
+    OpenWarningsStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - enabled
+        - enrichment_disabled
+        - installed
+        - version
+        - schema_version
+        - taxonomy_version
+        - taxonomy_source
+        - generated_at
+        - counts
+        - last_checked_at
+        - last_synced_at
+        - last_error
+        - syncing
+        - notice
+        - custom_base_url
+      properties:
+        enabled: { type: boolean }
+        enrichment_disabled: { type: boolean }
+        installed: { type: boolean }
+        version: { type: string }
+        schema_version: { type: string }
+        taxonomy_version: { type: string }
+        taxonomy_source: { type: string, enum: [embedded, dataset] }
+        generated_at: { type: string }
+        contribute_url: { type: string, format: uri }
+        counts: { $ref: "#/components/schemas/OpenWarningsCounts" }
+        last_checked_at: { type: string }
+        last_synced_at: { type: string }
+        last_error: { type: string }
+        syncing: { type: boolean }
+        notice: { type: string }
+        custom_base_url: { type: boolean }
+    OpenWarningsSettingsInput:
+      type: object
+      additionalProperties: false
+      required: [enabled]
+      properties:
+        enabled: { type: boolean }
     HouseholdVersion:
       type: object
       additionalProperties: false
@@ -754,7 +807,7 @@ components:
         id: { type: string }
         work_id: { type: string }
         label: { type: string, maxLength: 80 }
-        domain: { type: string, description: Curated starter domain for canonical labels, or empty string for custom labels. }
+        domain: { type: string, description: OpenWarnings canonical domain for canonical labels (including alias matches), or empty string for custom labels. }
         severity: { type: string, enum: ["", minor, moderate, graphic] }
         note: { type: string, maxLength: 500 }
         source: { type: string, description: Origin of the row (manual writes set manual). }
@@ -776,15 +829,28 @@ components:
       additionalProperties: false
       required: [canonical, household]
       properties:
+        taxonomy_version: { type: string, description: Version of the active canonical OpenWarnings taxonomy. }
         canonical:
           type: array
           items:
             type: object
             additionalProperties: false
-            required: [label, domain]
+            required: [id, label, domain, domain_id]
             properties:
+              id: { type: string }
               label: { type: string }
               domain: { type: string }
+              domain_id: { type: string }
+              parent: { type: string }
+              parent_label: { type: string }
+              aliases:
+                type: array
+                items: { type: string }
+              media_types:
+                type: array
+                items: { type: string }
+              deprecated: { type: boolean }
+              replaced_by: { type: string }
         household:
           type: array
           description: Warning labels used on works visible to the caller, ordered by descending count then label.
@@ -1188,6 +1254,74 @@ paths:
               schema: { $ref: "#/components/schemas/HouseholdVersion" }
         "401": { description: Authentication required }
         "403": { description: Admin access required }
+  /household/openwarnings:
+    get:
+      summary: Get local OpenWarnings dataset status and attribution notice
+      description: Returns the household OpenWarnings sync configuration, active dataset metadata, taxonomy source, counts, last check/sync timestamps, redacted last error, and NOTICE.md text. Readable by any authenticated household user.
+      responses:
+        "200":
+          description: Current OpenWarnings dataset status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OpenWarningsStatus" }
+        "401": { $ref: "#/components/responses/InvalidToken" }
+        "403": { $ref: "#/components/responses/InsufficientScope" }
+        "503":
+          description: OpenWarnings service is unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+    put:
+      summary: Enable or pause weekly OpenWarnings dataset sync (admin only)
+      description: Toggles periodic background checks for newer OpenWarnings releases. Rejects OIDC access tokens.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OpenWarningsSettingsInput" }
+      responses:
+        "200":
+          description: Updated OpenWarnings dataset status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OpenWarningsStatus" }
+        "400": { description: Invalid JSON or missing enabled boolean }
+        "401": { description: Authentication required }
+        "403": { description: Admin access required, or the caller is an OIDC access token }
+        "415": { description: Content-Type must be application/json }
+        "503":
+          description: OpenWarnings service is unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+  /household/openwarnings/refresh:
+    post:
+      summary: Manually check for and install a newer OpenWarnings dataset (admin only)
+      description: Runs a deduplicated check/download/verify/swap cycle immediately (even when weekly background sync is paused). Rejects non-empty request bodies and returns 409 when ONSHELF_DISABLE_ENRICHMENT=1.
+      responses:
+        "200":
+          description: Updated OpenWarnings dataset status after check/sync
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OpenWarningsStatus" }
+        "400": { description: Request body is not accepted }
+        "401": { description: Authentication required }
+        "403": { description: Admin access required }
+        "409":
+          description: Outbound sync is disabled by ONSHELF_DISABLE_ENRICHMENT=1
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "502":
+          description: Sync failed (redacted error; any prior valid dataset remains active)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "503":
+          description: OpenWarnings service is unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /household/llm:
     get:
       summary: Get LLM provider settings (admin only)
@@ -1908,10 +2042,17 @@ paths:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
   /content-warnings:
     get:
-      summary: List curated starter content warning vocabulary and caller-visible label counts
+      summary: List OpenWarnings canonical vocabulary and caller-visible label counts
+      description: Returns the active canonical OpenWarnings taxonomy (synced dataset when installed, embedded snapshot otherwise) and counts of warning labels present on works visible to the caller. Optional `q` filters canonical entries by label, aliases, domain, domain_id, or id, and household labels by label.
+      parameters:
+        - name: q
+          in: query
+          required: false
+          description: Optional case-insensitive filter query.
+          schema: { type: string }
       responses:
         "200":
-          description: Curated canonical entries and household label counts for works visible to the caller
+          description: Canonical OpenWarnings entries and household label counts for works visible to the caller
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ContentWarningVocabulary" }

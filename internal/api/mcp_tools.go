@@ -198,7 +198,7 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{Name: "reorder_up_next", Description: "Replace your queue order with every currently queued work ID exactly once.", InputSchema: mcpSchema[reorderUpNextArgs](nil)}, s.mcpReorderUpNext)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_content_warnings_vocabulary",
-		Description: "Return the curated starter content warning vocabulary and counts of warning labels present on works visible to you.",
+		Description: "Return the active canonical OpenWarnings content warning vocabulary and counts of warning labels present on works visible to you.",
 		InputSchema: mcpSchema[struct{}](nil),
 	}, s.mcpListContentWarningsVocabulary)
 	mcp.AddTool(srv, &mcp.Tool{

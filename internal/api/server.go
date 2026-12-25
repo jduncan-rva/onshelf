@@ -18,6 +18,7 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/library"
 	"github.com/jduncan-rva/onshelf/internal/llm"
 	"github.com/jduncan-rva/onshelf/internal/metadata"
+	"github.com/jduncan-rva/onshelf/internal/openwarnings"
 	"github.com/jduncan-rva/onshelf/internal/version"
 	"github.com/jduncan-rva/onshelf/web"
 )
@@ -31,6 +32,7 @@ type Config struct {
 	Resolver       *metadata.Resolver
 	Enricher       *metadata.Enricher
 	Audiobookshelf *audiobookshelf.Service
+	OpenWarnings   *openwarnings.Service
 	LLM            *llm.Store
 	// Extractor is the impression-extraction worker; nil only skips the immediate wake.
 	Extractor *llm.Extractor
@@ -86,6 +88,7 @@ func hasLongDeadline(r *http.Request) bool {
 	case r.Method == http.MethodPost && strings.HasPrefix(p, "/api/v1/import/"),
 		r.Method == http.MethodGet && strings.HasPrefix(p, "/api/v1/export/"),
 		r.Method == http.MethodPost && (p == "/api/v1/audiobookshelf/sync" ||
+			p == "/api/v1/household/openwarnings/refresh" ||
 			p == "/api/v1/impression-extractions/backfill" ||
 			p == "/api/v1/works/tags/backfill"),
 		p == "/api/v1/mcp":
@@ -190,6 +193,7 @@ func (s *Server) routes() {
 	s.registerImpressionExtractionRoutes(m)
 	s.registerUpNextRoutes(m)
 	s.registerContentWarningRoutes(m)
+	s.registerOpenWarningsRoutes(m)
 
 	// MCP Streamable HTTP (Bearer API key or OIDC access token, all methods)
 	m.Handle("/api/v1/mcp", s.mcpHandler())

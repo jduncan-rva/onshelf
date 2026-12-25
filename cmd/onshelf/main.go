@@ -24,6 +24,7 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/library"
 	"github.com/jduncan-rva/onshelf/internal/llm"
 	"github.com/jduncan-rva/onshelf/internal/metadata"
+	"github.com/jduncan-rva/onshelf/internal/openwarnings"
 	"github.com/jduncan-rva/onshelf/internal/version"
 )
 
@@ -106,6 +107,20 @@ func runServe() {
 	dataDir, conn, authStore, libStore, resolver, closeDB := openStores()
 	defer closeDB()
 
+	owSvc, err := openwarnings.NewService(context.Background(), openwarnings.Config{
+		DB:       conn,
+		DataDir:  dataDir,
+		BaseURL:  os.Getenv("ONSHELF_OPENWARNINGS_BASE_URL"),
+		Disabled: os.Getenv("ONSHELF_DISABLE_ENRICHMENT") == "1",
+	})
+	if err != nil {
+		closeDB()
+		log.Fatalf("init openwarnings: %v", err)
+	}
+	libStore.SetTaxonomyProvider(owSvc.Taxonomy)
+	owSvc.Start()
+	defer func() { _ = owSvc.Close() }()
+
 	enricher := metadata.NewEnricher(libStore, resolver)
 	absSvc, err := audiobookshelf.NewService(audiobookshelf.Config{
 		DB:             conn,
@@ -165,6 +180,7 @@ func runServe() {
 		Resolver:         resolver,
 		Enricher:         enricher,
 		Audiobookshelf:   absSvc,
+		OpenWarnings:     owSvc,
 		LLM:              llmStore,
 		Extractor:        extractor,
 		Embeddings:       embeddingStore,
