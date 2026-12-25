@@ -129,9 +129,19 @@ func writeCSVImportError(w http.ResponseWriter, err error) {
 	if writeCSVTooLarge(w, err) {
 		return
 	}
+	if errors.Is(err, importer.ErrTempFile) {
+		writeInternalErr(w, err)
+		return
+	}
 	var parseErr *csv.ParseError
-	if errors.Is(err, library.ErrInvalidInput) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &parseErr) ||
-		strings.HasPrefix(err.Error(), "missing required ") || strings.HasPrefix(err.Error(), "read csv") {
+	if errors.Is(err, library.ErrInvalidInput) ||
+		errors.Is(err, importer.ErrTooManyRows) ||
+		errors.Is(err, importer.ErrTooManyISBNs) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.As(err, &parseErr) ||
+		strings.HasPrefix(err.Error(), "missing required ") ||
+		strings.HasPrefix(err.Error(), "read csv") {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}

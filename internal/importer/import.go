@@ -57,6 +57,7 @@ const (
 var (
 	ErrCSVTooLarge = errors.New("CSV exceeds 25 MiB limit")
 	ErrTooManyRows = errors.New("CSV exceeds row limit")
+	ErrTempFile    = errors.New("import temp file")
 )
 
 func parseReadCount(raw string) (int, error) {
@@ -238,6 +239,16 @@ func openBoundedReader(r io.Reader) (io.Reader, func(), error) {
 	return spoolBoundedReader(r)
 }
 
+type spoolWriter struct{ w io.Writer }
+
+func (s spoolWriter) Write(p []byte) (int, error) {
+	n, err := s.w.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("%w: write: %w", ErrTempFile, err)
+	}
+	return n, nil
+}
+
 func spoolBoundedReader(r io.Reader) (io.Reader, func(), error) {
 	limited := io.LimitReader(r, MaxCSVBytes+1)
 	var mem bytes.Buffer
@@ -250,18 +261,19 @@ func spoolBoundedReader(r io.Reader) (io.Reader, func(), error) {
 	}
 	tmp, err := os.CreateTemp("", "onshelf-import-*")
 	if err != nil {
-		return nil, nil, fmt.Errorf("create import temp file: %w", err)
+		return nil, nil, fmt.Errorf("%w: create: %w", ErrTempFile, err)
 	}
 	cleanup := func() {
 		name := tmp.Name()
 		_ = tmp.Close()
 		_ = os.Remove(name)
 	}
-	if _, err := io.Copy(tmp, &mem); err != nil {
+	sw := spoolWriter{w: tmp}
+	if _, err := io.Copy(sw, &mem); err != nil {
 		cleanup()
 		return nil, nil, err
 	}
-	rest, err := io.Copy(tmp, io.LimitReader(limited, MaxCSVBytes+1-n))
+	rest, err := io.Copy(sw, io.LimitReader(limited, MaxCSVBytes+1-n))
 	if err != nil {
 		cleanup()
 		return nil, nil, err
@@ -272,7 +284,7 @@ func spoolBoundedReader(r io.Reader) (io.Reader, func(), error) {
 	}
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		cleanup()
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%w: seek: %w", ErrTempFile, err)
 	}
 	return tmp, cleanup, nil
 }
@@ -288,6 +300,9 @@ func skipUTF8BOM(r io.Reader) *bufio.Reader {
 func readCSV(r io.Reader, src csvSource) (*csv.Reader, map[string]int, func(), error) {
 	stream, cleanup, err := openBoundedReader(r)
 	if err != nil {
+		if errors.Is(err, ErrTempFile) {
+			return nil, nil, nil, err
+		}
 		return nil, nil, nil, fmt.Errorf("read csv: %w", err)
 	}
 	cr := csv.NewReader(skipUTF8BOM(stream))
