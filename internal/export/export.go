@@ -78,13 +78,56 @@ func csvRow(d library.WorkDetail) []string {
 		owned = "Yes"
 	}
 	moods, pace := d.UserBook.LegacyMoodPace()
+	contentWarnings, contentWarningDesc := formatContentWarnings(d.ContentWarnings)
 	return []string{
 		d.Title, strings.Join(authors, ", "), strings.Join(contributors, ", "), d.PrimaryISBN,
 		exportFormat(d), statusNames[d.UserBook.Status], csvDate(d.UserBook.DateAdded),
 		csvDate(lastRead), strings.Join(dates, ", "), strconv.Itoa(finished),
 		strings.Join(moods, ", "), pace, "", "", "", "", "",
-		rating, d.UserBook.Reflection, "", "", strings.Join(d.UserBook.Tags, ", "), owned,
+		rating, d.UserBook.Reflection, contentWarnings, contentWarningDesc, strings.Join(d.UserBook.Tags, ", "), owned,
 	}
+}
+
+func formatContentWarnings(warnings []library.ContentWarning) (labels, description string) {
+	if len(warnings) == 0 {
+		return "", ""
+	}
+	var graphic, moderate, minor, unset []string
+	seenNotes := make(map[string]bool)
+	var notes []string
+	for _, cw := range warnings {
+		if label := strings.TrimSpace(cw.Label); label != "" {
+			switch cw.Severity {
+			case "graphic":
+				graphic = append(graphic, label)
+			case "moderate":
+				moderate = append(moderate, label)
+			case "minor":
+				minor = append(minor, label)
+			default:
+				unset = append(unset, label)
+			}
+		}
+		if note := strings.TrimSpace(cw.Note); note != "" && !seenNotes[note] {
+			seenNotes[note] = true
+			notes = append(notes, note)
+		}
+	}
+	var groups []string
+	for _, g := range []struct {
+		prefix string
+		labels []string
+	}{
+		{"Graphic: ", graphic},
+		{"Moderate: ", moderate},
+		{"Minor: ", minor},
+		{"", unset},
+	} {
+		if len(g.labels) > 0 {
+			groups = append(groups, g.prefix+strings.Join(g.labels, ", "))
+		}
+	}
+	return strings.Join(groups, "; "), strings.Join(notes, " ")
 }
 
 func splitAuthors(refs []library.AuthorRef) (authors, contributors []string) {

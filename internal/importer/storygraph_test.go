@@ -640,3 +640,101 @@ func TestStoryGraphImportPrintTBRLifecycle(t *testing.T) {
 		}
 	}
 }
+
+func TestStoryGraphImportContentWarnings(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, store, userID := importFixture(t)
+
+	// Pre-seed a manual warning on the same work; import must leave it untouched.
+	existing, err := store.CreateWork(ctx, userID, library.CreateWorkInput{Title: "Grouped", Authors: []string{"Writer"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manual, err := store.AddContentWarning(ctx, userID, existing.ID, library.ContentWarningInput{
+		Label: "Violence", Severity: "minor", Note: "Manual note",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	longLabel := strings.Repeat("a", 81)
+	csvData := "Title,Authors,Read Status,Content Warnings,Content Warning Description\n" +
+		"Grouped,Writer,to-read,\"graphic: Violence, Gore; MODERATE: Grief; Minor: Alcohol; Spiders, Note: ending; ;\",\"Heavy scenes\"\n" +
+		"DescOnly,Writer,to-read,,\"Flashing lights\"\n" +
+		"FormulaCW,Writer,to-read,\"'=Formula, +Plus\",\"'=Formula note\"\n" +
+		"TooLong,Writer,to-read,\"Graphic: " + longLabel + "\",\"Bad row\"\n" +
+		"AfterErr,Writer,to-read,\"Minor: Fire\",\"Still imported\"\n"
+
+	first, err := ImportStoryGraphCSV(ctx, store, userID, strings.NewReader(csvData))
+	if err != nil {
+		t.Fatalf("first import: %v", err)
+	}
+	if first.RowsProcessed != 5 || len(first.Errors) != 1 || !strings.HasPrefix(first.Errors[0], "row 5 (TooLong) content warnings: ") {
+		t.Fatalf("first import summary = %+v", first)
+	}
+
+	assertWarnings := func() {
+		t.Helper()
+		grouped := findWork(t, store, userID, "Grouped")
+		wantGrouped := []struct {
+			label, severity, note, source string
+		}{
+			{"Gore", "graphic", "Heavy scenes", "StoryGraph"},
+			{"Grief", "moderate", "Heavy scenes", "StoryGraph"},
+			{"Alcohol", "minor", "Heavy scenes", "StoryGraph"},
+			{"Violence", "minor", "Manual note", "manual"},
+			{"Note: ending", "", "Heavy scenes", "StoryGraph"},
+			{"Spiders", "", "Heavy scenes", "StoryGraph"},
+		}
+		if len(grouped.ContentWarnings) != len(wantGrouped) {
+			t.Fatalf("Grouped warnings = %+v, want %d", grouped.ContentWarnings, len(wantGrouped))
+		}
+		for i, w := range wantGrouped {
+			got := grouped.ContentWarnings[i]
+			if got.Label != w.label || got.Severity != w.severity || got.Note != w.note || got.Source != w.source {
+				t.Errorf("Grouped[%d] = %+v, want %+v", i, got, w)
+			}
+			if got.Label == "Violence" && (got.ID != manual.ID || got.UpdatedAt != manual.UpdatedAt) {
+				t.Errorf("manual warning modified: got %+v, want id=%s updated_at=%d", got, manual.ID, manual.UpdatedAt)
+			}
+		}
+
+		descOnly := findWork(t, store, userID, "DescOnly")
+		if len(descOnly.ContentWarnings) != 1 ||
+			descOnly.ContentWarnings[0].Label != "Content warning" ||
+			descOnly.ContentWarnings[0].Severity != "" ||
+			descOnly.ContentWarnings[0].Note != "Flashing lights" ||
+			descOnly.ContentWarnings[0].Source != "StoryGraph" {
+			t.Fatalf("DescOnly warnings = %+v", descOnly.ContentWarnings)
+		}
+
+		formulaCW := findWork(t, store, userID, "FormulaCW")
+		if len(formulaCW.ContentWarnings) != 2 ||
+			formulaCW.ContentWarnings[0].Label != "+Plus" ||
+			formulaCW.ContentWarnings[1].Label != "=Formula" ||
+			formulaCW.ContentWarnings[0].Note != "=Formula note" {
+			t.Fatalf("FormulaCW warnings = %+v", formulaCW.ContentWarnings)
+		}
+
+		if tooLong := findWork(t, store, userID, "TooLong"); len(tooLong.ContentWarnings) != 0 {
+			t.Fatalf("TooLong should have no warnings, got %+v", tooLong.ContentWarnings)
+		}
+		if after := findWork(t, store, userID, "AfterErr"); len(after.ContentWarnings) != 1 || after.ContentWarnings[0].Label != "Fire" {
+			t.Fatalf("AfterErr warnings = %+v", after.ContentWarnings)
+		}
+	}
+	assertWarnings()
+
+	// Re-import exact same CSV: nothing duplicated and manual/existing rows untouched.
+	before := findWork(t, store, userID, "Grouped").ContentWarnings
+	second, err := ImportStoryGraphCSV(ctx, store, userID, strings.NewReader(csvData))
+	if err != nil || len(second.Errors) != 1 || !strings.HasPrefix(second.Errors[0], "row 5 (TooLong) content warnings: ") {
+		t.Fatalf("second import = %+v, err=%v", second, err)
+	}
+	assertWarnings()
+	after := findWork(t, store, userID, "Grouped").ContentWarnings
+	if !reflect.DeepEqual(after, before) {
+		t.Fatalf("re-import mutated content warnings:\ngot  %+v\nwant %+v", after, before)
+	}
+}
