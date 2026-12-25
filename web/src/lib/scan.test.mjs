@@ -12,7 +12,12 @@ import {
   stopStreamState,
   classifyCameraError,
   isISBNLike,
+  normalizeISBN,
   defaultCopyFormat,
+  availableCopyFormats,
+  isBareAsinMiss,
+  resolveKindleAsin,
+  planAddBookLookup,
   canAddToLibraryForResult,
   canAddToTBRForResult,
   selectCheckCandidate,
@@ -568,7 +573,9 @@ test('selecting a non-first candidate drives payloads, clears stale fields, and 
   // Candidate 2 remains unowned when switching away; candidate 1 stays owned when switching back
   assert.equal(selectCheckCandidate(outcome.result, 2).work, undefined);
   assert.equal(selectCheckCandidate(outcome.result, 1).work.owned, true);
-  assert.equal(canAddToLibraryForResult(selectCheckCandidate(outcome.result, 1)), false);
+  assert.deepEqual(availableCopyFormats(selectCheckCandidate(outcome.result, 1)), ['kindle']);
+  assert.equal(canAddToLibraryForResult(selectCheckCandidate(outcome.result, 1)), true);
+  assert.equal(planAddToLibrary(selectCheckCandidate(outcome.result, 1), { format: 'hardcover' }), null);
   assert.equal(selectCheckCandidate(outcome.result, 1).work.user_status, 'tbr');
   assert.equal(canAddToTBRForResult(selectCheckCandidate(outcome.result, 1)), false);
 
@@ -724,8 +731,12 @@ test('audio/ebook-only action gating, manual copy writes, partial failure, and c
   assert.equal(canAddToLibraryForResult(audioWork), true);
   assert.equal(canAddToLibraryForResult(ebookWork), true);
   assert.equal(canAddToLibraryForResult(bothDigital), true);
-  assert.equal(canAddToLibraryForResult(mixedWork), false);
-  assert.equal(canAddToLibraryForResult(printWork), false);
+  assert.deepEqual(availableCopyFormats(mixedWork), ['kindle']);
+  assert.deepEqual(availableCopyFormats(printWork), ['kindle']);
+  assert.equal(canAddToLibraryForResult(mixedWork), true);
+  assert.equal(canAddToLibraryForResult(printWork), true);
+  assert.equal(planAddToLibrary(printWork, { format: 'hardcover' }), null);
+  assert.equal(planAddToLibrary(mixedWork, { format: 'paperback' }), null);
   assert.equal(canAddToLibraryForResult(unknownWork), false);
 
   // TBR is offered for owned digital-only works (user state only), and cachedOnly disables all writes
@@ -764,7 +775,8 @@ test('audio/ebook-only action gating, manual copy writes, partial failure, and c
   assert.equal(partial.result.work.copies[0].source, 'audiobookshelf');
   assert.equal(partial.result.work.audiobookshelf_url, 'https://abs.example/item/1');
   assert.equal(partial.result.work.user_status, 'none');
-  assert.equal(canAddToLibraryForResult(partial.result), false);
+  assert.deepEqual(availableCopyFormats(partial.result), ['kindle']);
+  assert.equal(canAddToLibraryForResult(partial.result), true);
   assert.equal(planAddToLibrary(partial.result, { format: 'paperback', markRead: false }), null);
 });
 
@@ -784,7 +796,8 @@ test('acquisition delegates print TBR to domain, does not guess status from copy
     assert.equal(outcome.copySaved, true);
     assert.equal(outcome.result.work.owned, true);
     assert.equal(outcome.result.work.user_status, status);
-    assert.equal(canAddToLibraryForResult(outcome.result), false);
+    assert.deepEqual(availableCopyFormats(outcome.result), ['kindle']);
+    assert.equal(planAddToLibrary(outcome.result, { format: 'paperback' }), null);
     assert.doesNotMatch(outcome.toast, /TBR/);
 
     // Successful check refresh surfaces the committed caller status.
@@ -845,8 +858,9 @@ test('acquisition delegates print TBR to domain, does not guess status from copy
   assert.match(failed.error, /network down/);
   assert.equal(failed.result.work.owned, true);
   assert.equal(failed.result.work.user_status, 'none');
-  assert.equal(canAddToLibraryForResult(failed.result), false);
-  assert.equal(planAddToLibrary(failed.result), null);
+  assert.deepEqual(availableCopyFormats(failed.result), ['kindle']);
+  assert.equal(planAddToLibrary(failed.result, { format: 'paperback' }), null);
+  assert.equal(planAddToLibrary(failed.result, { format: 'hardcover' }), null);
 
   // Matched create_work preserving an active status does not claim TBR in the toast.
   const createCandidate = { query: 'Dune', candidate: { title: 'Dune', authors: ['Frank Herbert'] } };
@@ -979,4 +993,178 @@ test('formatCopySummary renders Ebook · Kindle and selectCheckCandidate/refresh
   assert.equal(fallback.result.work.kindle_url, 'https://read.amazon.com/?asin=B08N5WRWNW');
   assert.equal(kindleLinkUrl(fallback.result.work), 'https://read.amazon.com/?asin=B08N5WRWNW');
   assert.equal('kindle_url' in fallback.result, false);
+});
+
+test('Kindle vs print defaults, duplicate-copy exclusion matrix, and ASIN-only-on-Kindle-save invariance', async () => {
+  // Defaults: ASIN/link/share/pendingAsin -> kindle; ISBN/print -> physical; owned rules constrain defaults.
+  assert.equal(defaultCopyFormat({ query: 'B08N5WRWNW' }), 'kindle');
+  assert.equal(defaultCopyFormat({ query: 'https://www.amazon.com/Dune/dp/B08N5WRWNW' }), 'kindle');
+  assert.equal(defaultCopyFormat({ query: 'Read "Dune" on Kindle\nhttps://a.co/d/abc123' }), 'kindle');
+  assert.equal(defaultCopyFormat({ query: 'Dune', input_kind: 'kindle_share' }), 'kindle');
+  assert.equal(defaultCopyFormat({ query: 'Dune', candidate: { format: 'hardcover' } }, 'B08N5WRWNW'), 'kindle');
+  assert.equal(defaultCopyFormat({ query: '9780441172719', input_kind: 'isbn', candidate: { format: 'hardcover' } }), 'hardcover');
+  assert.equal(defaultCopyFormat({ query: '9780441172719', work: { owned: true, owned_formats: ['paperback'], copies: [{ format: 'paperback' }] } }), 'kindle');
+
+  const kindleOnly = {
+    query: 'B08N5WRWNW',
+    input_kind: 'asin',
+    asin: 'B08N5WRWNW',
+    work: { id: 'wk', owned: true, owned_formats: ['ebook'], copies: [{ id: 'ck', format: 'ebook', provider: 'kindle' }] }
+  };
+  const kindleByUrl = {
+    query: 'B08N5WRWNW',
+    work: { id: 'wk2', owned: true, owned_formats: ['ebook'], kindle_url: 'https://read.amazon.com/?asin=B08N5WRWNW' }
+  };
+  const nonKindleEbook = {
+    query: 'B08N5WRWNW',
+    work: { id: 'we', owned: true, owned_formats: ['ebook'], copies: [{ id: 'ce', format: 'ebook', provider: '' }] }
+  };
+  const kindleAndAudio = {
+    query: 'B08N5WRWNW',
+    work: {
+      id: 'wka',
+      owned: true,
+      owned_formats: ['audiobook', 'ebook'],
+      copies: [{ id: 'ca', format: 'audiobook' }, { id: 'ck', format: 'ebook', provider: 'kindle' }]
+    }
+  };
+  const printAndKindle = {
+    query: 'B08N5WRWNW',
+    work: {
+      id: 'wpk',
+      owned: true,
+      owned_formats: ['hardcover', 'ebook'],
+      copies: [{ id: 'cp', format: 'hardcover' }, { id: 'ck', format: 'ebook', provider: 'kindle' }]
+    }
+  };
+  const printAndNonKindle = {
+    query: 'B08N5WRWNW',
+    work: {
+      id: 'wpn',
+      owned: true,
+      owned_formats: ['paperback', 'ebook'],
+      copies: [{ id: 'cp', format: 'paperback' }, { id: 'ce', format: 'ebook' }]
+    }
+  };
+
+  assert.deepEqual(availableCopyFormats(kindleOnly), ['paperback', 'hardcover']);
+  assert.equal(defaultCopyFormat(kindleOnly, 'B08N5WRWNW'), 'paperback');
+  assert.equal(planAddToLibrary(kindleOnly, { format: 'kindle' }), null);
+  assert.deepEqual(availableCopyFormats(kindleByUrl), ['paperback', 'hardcover']);
+  assert.deepEqual(availableCopyFormats(nonKindleEbook), ['paperback', 'hardcover', 'kindle']);
+  assert.deepEqual(availableCopyFormats(kindleAndAudio), ['paperback', 'hardcover']);
+  assert.deepEqual(availableCopyFormats(printAndKindle), []);
+  assert.equal(canAddToLibraryForResult(printAndKindle), false);
+  assert.equal(planAddToLibrary(printAndKindle, { format: 'kindle' }), null);
+  assert.deepEqual(availableCopyFormats(printAndNonKindle), ['kindle']);
+
+  // 1-step Kindle capture on existing print-owned work without and with Read.
+  const addKindle = planAddToLibrary(printAndNonKindle, { format: 'kindle', markRead: false, pendingAsin: 'B08N5WRWNW' });
+  assert.deepEqual(addKindle.requests, [
+    { method: 'POST', path: '/api/v1/works/wpn/copies', body: { format: 'ebook', quantity: 1, provider: 'kindle', kindle_asin: 'B08N5WRWNW' } }
+  ]);
+  const addKindleRead = planAddToLibrary(printAndNonKindle, { format: 'kindle', markRead: true, pendingAsin: 'B08N5WRWNW' });
+  assert.deepEqual(addKindleRead.requests, [
+    { method: 'POST', path: '/api/v1/works/wpn/copies', body: { format: 'ebook', quantity: 1, provider: 'kindle', kindle_asin: 'B08N5WRWNW' } },
+    { method: 'PUT', path: '/api/v1/works/wpn/user-state', body: { status: 'read' } }
+  ]);
+  const afterKindleCommit = await executeWriteRequests(addKindle, {
+    result: printAndNonKindle,
+    callApi: async () => ({ id: 'c_new_k', format: 'ebook', quantity: 1, provider: 'kindle', kindle_asin: 'B08N5WRWNW' })
+  });
+  assert.deepEqual(availableCopyFormats(afterKindleCommit.result), []);
+  assert.equal(canAddToLibraryForResult(afterKindleCommit.result), false);
+
+  // 1-step new Kindle create sends status 'none' (no status_if_unset) and toast reflects TBR commit.
+  const newKindle = {
+    query: 'https://www.amazon.com/Dune/dp/B08N5WRWNW',
+    input_kind: 'kindle_link',
+    asin: 'B08N5WRWNW',
+    candidate: { title: 'Dune', authors: ['Frank Herbert'], asin: 'B08N5WRWNW' }
+  };
+  const createKindlePlan = planAddToLibrary(newKindle, { format: 'kindle', markRead: false });
+  assert.equal(createKindlePlan.requests[0].body.format, 'ebook');
+  assert.equal(createKindlePlan.requests[0].body.provider, 'kindle');
+  assert.equal(createKindlePlan.requests[0].body.asin, 'B08N5WRWNW');
+  assert.equal(createKindlePlan.requests[0].body.owned, true);
+  assert.equal(createKindlePlan.requests[0].body.status, 'none');
+  assert.equal('status_if_unset' in createKindlePlan.requests[0].body, false);
+  const createdKindleOutcome = await executeWriteRequests(createKindlePlan, {
+    result: newKindle,
+    callApi: async () => ({ id: 'w_knew', title: 'Dune', owned: true, owned_copies: 1, owned_formats: ['ebook'], copies: [{ id: 'ck1', format: 'ebook', provider: 'kindle' }], user_status: 'tbr', user_book: { status: 'tbr' } })
+  });
+  assert.equal(createdKindleOutcome.toast, 'Kindle copy added and added to TBR');
+
+  // Kindle create without ASIN omits asin key.
+  const createNoAsin = planAddToLibrary({ query: 'Read Dune on Kindle https://a.co/d/abc', input_kind: 'kindle_share', candidate: { title: 'Dune' } }, { format: 'kindle', markRead: true });
+  assert.equal(createNoAsin.requests[0].body.status, 'read');
+  assert.equal(createNoAsin.requests[0].body.provider, 'kindle');
+  assert.equal('asin' in createNoAsin.requests[0].body, false);
+
+  // ASIN-only-on-Kindle-save invariance: print saves and TBR creates never carry provider or ASIN.
+  const printSave = planAddToLibrary(newKindle, { format: 'paperback', markRead: false, pendingAsin: 'B08RETAIN1' });
+  assert.equal(printSave.requests[0].body.format, 'paperback');
+  assert.equal('provider' in printSave.requests[0].body, false);
+  assert.equal('asin' in printSave.requests[0].body, false);
+  const printCopySave = planAddToLibrary(nonKindleEbook, { format: 'hardcover', markRead: false, pendingAsin: 'B08RETAIN1' });
+  assert.equal('provider' in printCopySave.requests[0].body, false);
+  assert.equal('kindle_asin' in printCopySave.requests[0].body, false);
+  const tbrKindleFormat = planAddToTBR(newKindle, { format: 'kindle' });
+  assert.equal(tbrKindleFormat.requests[0].body.format, 'ebook');
+  assert.equal(tbrKindleFormat.requests[0].body.owned, false);
+  assert.equal('provider' in tbrKindleFormat.requests[0].body, false);
+  assert.equal('asin' in tbrKindleFormat.requests[0].body, false);
+});
+
+test('bare-ASIN miss detection, title-slug candidate ASIN preservation, and AddBookModal lookup planning', () => {
+  const miss = { query: 'B08MISS001', input_kind: 'asin', asin: 'B08MISS001', matched_by: 'none', verdict: 'not_in_library', headline: 'Not in library' };
+  assert.equal(isBareAsinMiss(miss), true);
+  assert.equal(isBareAsinMiss({ ...miss, candidate: { title: 'Found' } }), false);
+  assert.equal(isBareAsinMiss({ ...miss, matches: [{ id: 'w1' }] }), false);
+  assert.equal(isBareAsinMiss({ query: 'Dune', input_kind: 'text', matched_by: 'none' }), false);
+
+  // Title-slug fallback preserves candidate.asin, result.asin, input_kind, and input_notice across selection.
+  const cand0 = { candidate: { title: 'Book A', authors: ['A'], asin: 'B00CAND001' }, matched_by: 'none', verdict: 'not_in_library', headline: 'Not in library' };
+  const cand1 = { candidate: { title: 'Book B', authors: ['B'] }, matched_by: 'none', verdict: 'not_in_library', headline: 'Not in library' };
+  const fallback = {
+    query: 'https://www.amazon.com/Book-A/dp/B08USER999',
+    input_kind: 'kindle_link',
+    asin: 'B08USER999',
+    input_notice: 'Fell back to title slug.',
+    matched_by: 'none',
+    verdict: 'not_in_library',
+    headline: 'Not in library',
+    candidate: cand0.candidate,
+    candidates: [cand0, cand1]
+  };
+  const sel1 = selectCheckCandidate(fallback, 1);
+  assert.equal(sel1.asin, 'B08USER999');
+  assert.equal(sel1.input_kind, 'kindle_link');
+  assert.equal(sel1.input_notice, 'Fell back to title slug.');
+  const sel0 = selectCheckCandidate(sel1, 0);
+  assert.equal(sel0.candidate.asin, 'B00CAND001');
+  assert.equal(buildCandidateSummary(cand0).asin, 'B00CAND001');
+  assert.equal(buildCandidateSummary(cand1).asin, '');
+  assert.equal(resolveKindleAsin(sel0, 'B08PEND111'), 'B08PEND111');
+  assert.equal(resolveKindleAsin(sel0), 'B08USER999');
+  assert.equal(resolveKindleAsin({ query: 'Book A', candidate: { title: 'Book A', asin: 'B00CAND001' } }), 'B00CAND001');
+
+  // buildResultMetadata extracts ASIN and Amazon ISBN without leaking URL into isbn.
+  assert.equal(buildResultMetadata({ query: 'https://www.amazon.com/dp/0441172717' }).isbn, '0-4411-7271-7');
+  assert.equal(buildResultMetadata(fallback).isbn, '');
+  assert.equal(buildResultMetadata(fallback).asin, 'B08USER999');
+
+  // AddBookModal lookup planning: zero-network short link, Kindle prefill without leaking URL/ASIN into ISBN.
+  const shortPlan = planAddBookLookup('https://a.co/d/xyz123');
+  assert.equal(shortPlan.action, 'short_link');
+  assert.equal(shortPlan.isbn, '');
+  assert.ok(shortPlan.notice.includes('a.co'));
+  const urlPlan = planAddBookLookup('https://www.amazon.com/Dune/dp/b08n5wrwnw');
+  assert.deepEqual(urlPlan, { action: 'lookup', query: 'https://www.amazon.com/Dune/dp/b08n5wrwnw', isbn: '', asin: 'B08N5WRWNW', kindle: true, notice: '' });
+  const isbnUrlPlan = planAddBookLookup('https://www.amazon.com/dp/0441172717');
+  assert.deepEqual(isbnUrlPlan, { action: 'lookup', query: '0441172717', isbn: '0441172717', asin: '', kindle: false, notice: '' });
+  assert.equal(planAddBookLookup('B08N5WRWNW').isbn, '');
+  assert.equal(planAddBookLookup('B08N5WRWNW').kindle, true);
+  assert.equal(planAddBookLookup('978-0-441-17271-9').isbn, '9780441172719');
+  assert.equal(normalizeISBN('978-0-441-17271-9'), '9780441172719');
 });

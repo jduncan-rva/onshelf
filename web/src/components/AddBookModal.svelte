@@ -3,7 +3,8 @@
   import BookCover from './BookCover.svelte';
   import { trapTabKey, restoreFocus } from '../lib/dialog.mjs';
   import { buildCreateWorkPayload, defaultManualStatus, defaultOwnedForStatus, resolveManualCreateStatus } from '../lib/book_workflows.mjs';
-  import { normalizeKindleASIN, validateKindleASIN } from '../lib/kindle.mjs';
+  import { isValidKindleASIN, normalizeKindleASIN, validateKindleASIN } from '../lib/kindle.mjs';
+  import { planAddBookLookup } from '../lib/scan.mjs';
   import { tick, untrack } from 'svelte';
   import { confirmer, feedback } from '../lib/feedback.mjs';
   import type { CandidateBook, WorkDetail } from '../lib/types';
@@ -31,6 +32,8 @@
   let busy = $state(false);
   let looking = $state(false);
   let error = $state('');
+  let shortLinkNotice = $state('');
+  let pendingLookupKindle = $state(false);
 
   let candidates = $state<CandidateBook[]>([]);
   let selected = $state<CandidateBook | null>(null);
@@ -52,7 +55,7 @@
   function reset() {
     lookupVersion++; looking = false;
     title = ''; authors = ''; isbn = ''; format = 'hardcover'; isKindle = false; kindleAsin = ''; kindleAsinError = ''; seriesName = ''; seriesPos = '';
-    status = 'tbr'; ownedTouched = false; statusTouched = false; owned = defaultOwnedForStatus(status, false, false); pageCount = ''; error = ''; candidates = []; selected = null;
+    status = 'tbr'; ownedTouched = false; statusTouched = false; owned = defaultOwnedForStatus(status, false, false); pageCount = ''; error = ''; shortLinkNotice = ''; pendingLookupKindle = false; candidates = []; selected = null;
   }
   function close() { if (!busy) onClose(); }
   function selectCandidate(c: CandidateBook) {
@@ -60,7 +63,17 @@
     isbn = c.isbn13 || c.isbn10 || ''; pageCount = c.page_count ? String(c.page_count) : '';
     seriesName = c.series_name || prefill?.seriesName || '';
     seriesPos = c.series_position !== undefined ? String(c.series_position) : prefill ? String(prefill.seriesPosition) : '';
-    if (c.format && ['hardcover', 'paperback', 'ebook', 'audiobook'].includes(c.format)) {
+    const candAsin = isValidKindleASIN(c.asin) ? normalizeKindleASIN(c.asin) : '';
+    if (pendingLookupKindle) {
+      format = 'ebook';
+      owned = true;
+      ownedTouched = true;
+      isKindle = true;
+      if (!kindleAsin && candAsin) {
+        kindleAsin = candAsin;
+        kindleAsinError = '';
+      }
+    } else if (c.format && ['hardcover', 'paperback', 'ebook', 'audiobook'].includes(c.format)) {
       format = c.format;
       if (format !== 'ebook') { isKindle = false; kindleAsinError = ''; }
       if (!statusTouched) status = defaultManualStatus();
@@ -73,11 +86,35 @@
   async function lookup() {
     const q = isbn.trim() || title.trim();
     if (!q) return;
+    const plan = planAddBookLookup(q);
+    if (plan.action === 'short_link') {
+      lookupVersion++;
+      looking = false;
+      error = '';
+      shortLinkNotice = plan.notice;
+      return;
+    }
+    shortLinkNotice = '';
+    if (plan.kindle) {
+      pendingLookupKindle = true;
+      format = 'ebook';
+      owned = true;
+      ownedTouched = true;
+      isKindle = true;
+      if (plan.asin) {
+        kindleAsin = plan.asin;
+        kindleAsinError = '';
+      }
+      isbn = '';
+    } else {
+      pendingLookupKindle = false;
+      if (plan.isbn) isbn = plan.isbn;
+    }
     const version = ++lookupVersion;
     looking = true;
     error = '';
     try {
-      const res = await api<{ candidates: CandidateBook[]; enrichment_enabled?: boolean; error?: string }>(`/api/v1/lookup?q=${encodeURIComponent(q)}`);
+      const res = await api<{ candidates: CandidateBook[]; enrichment_enabled?: boolean; error?: string }>(`/api/v1/lookup?q=${encodeURIComponent(plan.query)}`);
       if (version !== lookupVersion) return;
       candidates = res.candidates || []; selected = null;
       if (res.error) error = res.error;
@@ -96,6 +133,27 @@
     if (!title.trim()) return;
     lookupVersion++; looking = false;
     kindleAsinError = '';
+    let submitIsbn = isbn.trim();
+    if (submitIsbn) {
+      const plan = planAddBookLookup(submitIsbn);
+      if (plan.action === 'short_link') {
+        shortLinkNotice = plan.notice;
+        error = '';
+        return;
+      }
+      if (plan.kindle) {
+        format = 'ebook';
+        owned = true;
+        ownedTouched = true;
+        isKindle = true;
+        if (!kindleAsin && plan.asin) kindleAsin = plan.asin;
+        submitIsbn = '';
+        isbn = '';
+      } else if (plan.isbn) {
+        submitIsbn = plan.isbn;
+      }
+    }
+    shortLinkNotice = '';
     const kindleActive = owned && format === 'ebook' && isKindle;
     if (kindleActive) {
       kindleAsin = normalizeKindleASIN(kindleAsin);
@@ -106,7 +164,7 @@
     error = '';
     try {
       const resolvedStatus = resolveManualCreateStatus({ owned, status, statusTouched });
-      const payload = buildCreateWorkPayload({ title, authors, isbn, format, provider: kindleActive ? 'kindle' : '', asin: kindleActive ? kindleAsin : '', series_name: seriesName, series_position: seriesPos, owned, status: resolvedStatus.status, status_if_unset: resolvedStatus.status_if_unset, page_count: pageCount }, selected);
+      const payload = buildCreateWorkPayload({ title, authors, isbn: submitIsbn, format, provider: kindleActive ? 'kindle' : '', asin: kindleActive ? kindleAsin : '', series_name: seriesName, series_position: seriesPos, owned, status: resolvedStatus.status, status_if_unset: resolvedStatus.status_if_unset, page_count: pageCount }, selected);
       const created = await api<WorkDetail>('/api/v1/works', {
         method: 'POST',
         body: JSON.stringify(payload)
@@ -117,6 +175,7 @@
       isKindle = false;
       kindleAsin = '';
       kindleAsinError = '';
+      pendingLookupKindle = false;
       seriesName = '';
       seriesPos = '';
       pageCount = '';
@@ -153,13 +212,25 @@
         {/if}
 
         <div>
-          <label for="add-isbn" class="field-label">ISBN</label>
+          <label for="add-isbn" class="field-label">ISBN, ASIN, or link</label>
           <div class="mt-1.5 flex gap-2">
-            <input id="add-isbn" type="text" bind:value={isbn} placeholder="ISBN-10 or ISBN-13 (optional)" class="input-field font-mono-meta min-w-0 flex-1" />
+            <input
+              id="add-isbn"
+              type="text"
+              bind:value={isbn}
+              oninput={() => { if (shortLinkNotice) shortLinkNotice = ''; }}
+              placeholder="ISBN, ASIN, or Amazon/Kindle link"
+              class="input-field font-mono-meta min-w-0 flex-1"
+            />
             <button type="button" onclick={lookup} disabled={looking} class="btn-secondary shrink-0">
               {looking ? 'Looking up…' : 'Lookup'}
             </button>
           </div>
+          {#if shortLinkNotice}
+            <p role="status" class="alert alert-info mt-2">
+              {shortLinkNotice}
+            </p>
+          {/if}
         </div>
 
         {#if candidates.length > 1}
@@ -175,7 +246,7 @@
                 <div class="w-12 shrink-0"><BookCover title={c.title} author={c.authors?.[0] || ''} coverUrl={c.cover_url || ''} size="sm" /></div>
                 <span class="min-w-0">
                   <span class="font-serif-editorial block truncate" style="color: var(--ink);">{c.title} · {c.authors?.join(', ')}</span>
-                  <span class="font-mono-meta block truncate text-xs" style="color: var(--ink-muted);">{[c.first_published_year, c.isbn13 || c.isbn10, c.publisher, c.source].filter(Boolean).join(' · ')}</span>
+                  <span class="font-mono-meta block truncate text-xs" style="color: var(--ink-muted);">{[c.first_published_year, c.isbn13 || c.isbn10 || c.asin, c.publisher, c.source].filter(Boolean).join(' · ')}</span>
                 </span>
               </button>
             {/each}
