@@ -13,28 +13,28 @@ import (
 type editionIdentity struct{ isbn10, isbn13, asin string }
 
 // resolveEditionTx returns the edition for a matched or created work, inserting
-// one when the input carries edition data; added reports a new edition row.
-func (s *Store) resolveEditionTx(ctx context.Context, tx *sql.Tx, workID string, match workMatch, in CreateWorkInput, id editionIdentity, title string, now int64) (string, bool, error) {
+// one when the input carries edition data. editionAdded reports a new edition
+// row; seriesAdded reports a series seeded onto a matched work via FillMissing.
+func (s *Store) resolveEditionTx(ctx context.Context, tx *sql.Tx, workID string, match workMatch, in CreateWorkInput, id editionIdentity, title string, now int64) (editionID string, editionAdded, seriesAdded bool, err error) {
 	identified := id.isbn10 != "" || id.isbn13 != "" || id.asin != ""
-	editionID := match.editionID
+	editionID = match.editionID
 	if match.workID != "" && in.FillMissing {
-		var err error
-		if editionID, err = s.seedMatchedCatalogTx(ctx, tx, match, in, identified); err != nil {
-			return "", false, err
+		if editionID, seriesAdded, err = s.seedMatchedCatalogTx(ctx, tx, match, in, identified); err != nil {
+			return "", false, false, err
 		}
 	}
 	if editionID != "" || !wantsNewEdition(in, identified) {
-		return editionID, false, nil
+		return editionID, false, seriesAdded, nil
 	}
 	editionID = db.NewID()
-	_, err := tx.ExecContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO editions (id, work_id, isbn10, isbn13, asin, format, title, publisher, published_year, page_count, language, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, editionID, workID, id.isbn10, id.isbn13, id.asin, NormalizeFormat(in.Format), title, strings.TrimSpace(in.Publisher), editionYear(in), in.PageCount, strings.TrimSpace(in.Language), now)
 	if err != nil {
-		return "", false, fmt.Errorf("insert edition: %w", err)
+		return "", false, false, fmt.Errorf("insert edition: %w", err)
 	}
-	return editionID, true, nil
+	return editionID, true, seriesAdded, nil
 }
 
 // wantsNewEdition reports whether creation input carries edition data. Importers
@@ -53,33 +53,38 @@ func editionYear(in CreateWorkInput) *int {
 	return in.FirstPublishedYear
 }
 
-// seedMatchedCatalogTx fills empty, unlocked catalog fields on an existing work
-// and returns the edition to attach to: the identifier-matched edition, or the
-// oldest edition when the input has no identifier (so retries reuse it rather
-// than adding identifierless editions). Empty means a new edition may be needed.
-func (s *Store) seedMatchedCatalogTx(ctx context.Context, tx *sql.Tx, match workMatch, in CreateWorkInput, identified bool) (string, error) {
+// seedMatchedCatalogTx fills empty, unlocked catalog fields (including series
+// when none exist and `series` is unlocked) on an existing work and returns the
+// edition to attach to plus whether a series row was seeded. An empty edition
+// ID means a new edition may be needed; identifierless matches reuse the oldest
+// edition so retries do not add duplicates.
+func (s *Store) seedMatchedCatalogTx(ctx context.Context, tx *sql.Tx, match workMatch, in CreateWorkInput, identified bool) (string, bool, error) {
 	work, err := loadCatalogTx(ctx, tx, match.workID)
 	if err != nil {
-		return "", fmt.Errorf("load matched work: %w", err)
+		return "", false, fmt.Errorf("load matched work: %w", err)
+	}
+	seriesAdded, err := s.seedMatchedSeriesTx(ctx, tx, match.workID, work.overrides, in.SeriesName, in.SeriesPosition)
+	if err != nil {
+		return "", false, err
 	}
 	if !work.overrides["first_published_year"] && !work.year.Valid && in.FirstPublishedYear != nil {
 		if _, err := tx.ExecContext(ctx, `UPDATE works SET first_published_year = ?, updated_at = ? WHERE id = ?`,
 			*in.FirstPublishedYear, s.now().UnixMilli(), match.workID); err != nil {
-			return "", fmt.Errorf("seed work year: %w", err)
+			return "", false, fmt.Errorf("seed work year: %w", err)
 		}
 	}
 	editionID := match.editionID
 	if editionID == "" && !identified {
 		err := tx.QueryRowContext(ctx, `SELECT id FROM editions WHERE work_id = ? ORDER BY created_at ASC, id ASC LIMIT 1`, match.workID).Scan(&editionID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return "", nil
+			return "", seriesAdded, nil
 		}
 		if err != nil {
-			return "", fmt.Errorf("load matched edition: %w", err)
+			return "", false, fmt.Errorf("load matched edition: %w", err)
 		}
 	}
 	if editionID == "" {
-		return "", nil
+		return "", seriesAdded, nil
 	}
 	var pages *int
 	if !work.overrides["page_count"] {
@@ -93,7 +98,24 @@ func (s *Store) seedMatchedCatalogTx(ctx context.Context, tx *sql.Tx, match work
 		WHERE id = ?`,
 		NormalizeFormat(in.Format), pages, strings.TrimSpace(in.Publisher), editionYear(in), editionID)
 	if err != nil {
-		return "", fmt.Errorf("seed edition: %w", err)
+		return "", false, fmt.Errorf("seed edition: %w", err)
 	}
-	return editionID, nil
+	return editionID, seriesAdded, nil
+}
+
+func (s *Store) seedMatchedSeriesTx(ctx context.Context, tx *sql.Tx, workID string, overrides map[string]bool, name string, pos *float64) (bool, error) {
+	if overrides["series"] || NormalizeText(name) == "" {
+		return false, nil
+	}
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM work_series WHERE work_id = ?`, workID).Scan(&count); err != nil {
+		return false, fmt.Errorf("count work series: %w", err)
+	}
+	if count != 0 {
+		return false, nil
+	}
+	if err := s.attachSeriesTx(ctx, tx, workID, name, pos); err != nil {
+		return false, fmt.Errorf("seed work series: %w", err)
+	}
+	return true, nil
 }
