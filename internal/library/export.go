@@ -227,13 +227,13 @@ func loadExportState(ctx context.Context, tx *sql.Tx, userID string, byID map[st
 func loadExportCopies(ctx context.Context, tx *sql.Tx, userID string, byID map[string]*WorkDetail) error {
 	args := append(visibleArgs(userID), userID)
 	return eachTxRow(ctx, tx, `
-		SELECT id, work_id, COALESCE(edition_id, ''), format, quantity, COALESCE(owner_user_id, ''), lent_to, notes, acquired_at, source, audiobookshelf_url, created_at, updated_at
+		SELECT `+copyColumns+`
 		FROM copies c
 		WHERE c.work_id IN (`+visibleWorkIDs+`) AND `+ownedCopy+`
 		ORDER BY c.work_id, c.created_at ASC
 	`, args, func(rows *sql.Rows) error {
 		var c Copy
-		if err := rows.Scan(&c.ID, &c.WorkID, &c.EditionID, &c.Format, &c.Quantity, &c.OwnerUserID, &c.LentTo, &c.Notes, &c.AcquiredAt, &c.Source, &c.AudiobookshelfURL, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		if err := scanCopy(rows, &c); err != nil {
 			return err
 		}
 		byID[c.WorkID].Copies = append(byID[c.WorkID].Copies, c)

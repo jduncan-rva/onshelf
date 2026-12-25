@@ -31,6 +31,7 @@ type CreateWorkInput struct {
 	Language           string   `json:"language"`
 	CoverSourceURL     string   `json:"cover_source_url"`
 	Owned              bool     `json:"owned"`
+	Provider           string   `json:"provider"` // "" or "kindle": the owned copy is a Kindle ebook bound to ASIN
 	Status             string   `json:"status"`
 	StatusIfUnset      bool     `json:"status_if_unset"`
 	Rating             *float64 `json:"rating"`
@@ -164,6 +165,9 @@ func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInpu
 	if err != nil {
 		return CommitResult{}, err
 	}
+	if err := normalizeCreateProvider(userID, &in); err != nil {
+		return CommitResult{}, err
+	}
 
 	now := s.now().UnixMilli()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -188,9 +192,7 @@ func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInpu
 	}
 	// Acquire after the explicit state lands so print defaults only an unset status.
 	if in.Owned {
-		if _, err := s.insertCopyTx(ctx, tx, userID, workID, CopyInput{
-			EditionID: editionID, Format: in.Format, Quantity: 1, Source: "manual",
-		}, now); err != nil {
+		if _, err := s.insertCopyTx(ctx, tx, userID, workID, createCopyInput(in, editionID), now); err != nil {
 			return CommitResult{}, err
 		}
 	}
@@ -207,6 +209,43 @@ func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInpu
 		return CommitResult{}, err
 	}
 	return CommitResult{WorkID: workID, EditionID: editionID, Created: created, EnrichmentPending: pending}, nil
+}
+
+// createCopyInput is the owned copy CommitWork adds. A Kindle copy binds by
+// ASIN alone because the matched edition may be another format.
+func createCopyInput(in CreateWorkInput, editionID string) CopyInput {
+	if in.Provider == ProviderKindle {
+		return CopyInput{Format: in.Format, Quantity: 1, Source: "manual", Provider: in.Provider, KindleASIN: in.ASIN}
+	}
+	return CopyInput{EditionID: editionID, Format: in.Format, Quantity: 1, Source: "manual"}
+}
+
+// normalizeCreateProvider validates a Kindle create: it must add a caller-owned
+// ebook copy (format defaults to ebook) and any ASIN must be a Kindle ASIN.
+func normalizeCreateProvider(userID string, in *CreateWorkInput) error {
+	provider, err := normalizeCopyProvider(in.Provider)
+	if err != nil || provider == "" {
+		in.Provider = provider
+		return err
+	}
+	if !in.Owned {
+		return fmt.Errorf("%w: provider kindle requires owned", ErrInvalidInput)
+	}
+	if NormalizeFormat(in.Format) == "unknown" {
+		in.Format = "ebook"
+	}
+	if err := validateCopyProvider(userID, provider, NormalizeFormat(in.Format), ""); err != nil {
+		return err
+	}
+	if strings.TrimSpace(in.ASIN) != "" {
+		asin, ok := NormalizeASIN(in.ASIN)
+		if !ok {
+			return fmt.Errorf("%w: invalid kindle ASIN %q", ErrInvalidInput, in.ASIN)
+		}
+		in.ASIN = asin
+	}
+	in.Provider = provider
+	return nil
 }
 
 func conditionalCreateStatus(ctx context.Context, tx *sql.Tx, userID, workID string, status *string, conditional bool) (*string, error) {

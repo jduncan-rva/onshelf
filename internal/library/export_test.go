@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"reflect"
@@ -473,5 +474,40 @@ func TestExportWorksSnapshotIsolationUnderConcurrentDeletes(t *testing.T) {
 	}
 	if len(after) != 1 || after[0].ID != twoCopyWork.ID || after[0].OwnedCopies != 1 {
 		t.Fatalf("post-mutation ExportWorks = %#v, want only twoCopyWork with 1 copy", after)
+	}
+}
+
+func TestExportWorksIncludesKindleCopies(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, s, _, alice, _ := openExportTestDB(t)
+	w, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Kindle Export", Owned: true, Provider: "kindle", ASIN: "B00EXPORT1"})
+	if err != nil {
+		t.Fatalf("create kindle work: %v", err)
+	}
+	got, err := s.ExportWorks(ctx, alice)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("ExportWorks = %#v, %v", got, err)
+	}
+	if !reflect.DeepEqual(got[0], *w) {
+		t.Fatalf("export mismatch:\n got: %#v\nwant: %#v", got[0], *w)
+	}
+	raw, err := json.Marshal(got[0])
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var decoded struct {
+		KindleURL string `json:"kindle_url"`
+		Copies    []struct {
+			Provider   string `json:"provider"`
+			KindleASIN string `json:"kindle_asin"`
+		} `json:"copies"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if decoded.KindleURL != "https://read.amazon.com/?asin=B00EXPORT1" || len(decoded.Copies) != 1 ||
+		decoded.Copies[0].Provider != "kindle" || decoded.Copies[0].KindleASIN != "B00EXPORT1" {
+		t.Fatalf("exported JSON = %s", raw)
 	}
 }

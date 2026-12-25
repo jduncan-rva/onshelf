@@ -131,9 +131,9 @@ func (s *Store) hydrateGenresAndEditions(ctx context.Context, in string, args []
 func (s *Store) hydrateStateBatch(ctx context.Context, userID string, ids []string, byID map[string]*WorkSummary) error {
 	in, args := idList(ids)
 	copies := make(map[string][]Copy, len(ids))
-	err := s.eachRow(ctx, `SELECT work_id, format, quantity, audiobookshelf_url FROM copies c WHERE work_id IN (`+in+`) AND `+ownedCopy, append(append([]any{}, args...), userID), func(rows *sql.Rows) error {
+	err := s.eachRow(ctx, `SELECT c.work_id, c.format, c.quantity, c.audiobookshelf_url, c.provider, `+copyKindleASINColumn+` FROM copies c WHERE work_id IN (`+in+`) AND `+ownedCopy, append(append([]any{}, args...), userID), func(rows *sql.Rows) error {
 		var c Copy
-		if err := rows.Scan(&c.WorkID, &c.Format, &c.Quantity, &c.AudiobookshelfURL); err != nil {
+		if err := rows.Scan(&c.WorkID, &c.Format, &c.Quantity, &c.AudiobookshelfURL, &c.Provider, &c.KindleASIN); err != nil {
 			return err
 		}
 		copies[c.WorkID] = append(copies[c.WorkID], c)

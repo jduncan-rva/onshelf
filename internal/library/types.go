@@ -18,6 +18,7 @@ type WorkSummary struct {
 	Owned              bool        `json:"owned"`
 	OwnedFormats       []string    `json:"owned_formats"`
 	AudiobookshelfURL  string      `json:"audiobookshelf_url,omitempty"`
+	KindleURL          string      `json:"kindle_url,omitempty"`
 	UserStatus         string      `json:"user_status"`
 	UserRating         *float64    `json:"user_rating,omitempty"`
 	Tags               []string    `json:"tags"`
@@ -147,6 +148,8 @@ type Copy struct {
 	AcquiredAt        string `json:"acquired_at"`
 	Source            string `json:"source"`
 	AudiobookshelfURL string `json:"audiobookshelf_url,omitempty"`
+	Provider          string `json:"provider,omitempty"`    // "" or "kindle" (ebook copies only)
+	KindleASIN        string `json:"kindle_asin,omitempty"` // ASIN of the linked ebook edition of a Kindle copy
 	CreatedAt         int64  `json:"created_at"`
 	UpdatedAt         int64  `json:"updated_at"`
 }
@@ -251,6 +254,7 @@ type CheckResult struct {
 	Candidate   *CandidateBook   `json:"candidate,omitempty"`
 	Candidates  []CheckCandidate `json:"candidates,omitempty"`
 	LookupError string           `json:"lookup_error,omitempty"`
+	KindleURL   string           `json:"kindle_url,omitempty"` // the initial work's caller-scoped Kindle link
 }
 
 type AuthorListItem struct {
