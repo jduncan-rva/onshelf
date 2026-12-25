@@ -198,3 +198,97 @@ func TestOfflineSnapshotCookieSession(t *testing.T) {
 	}
 	request(token, "", http.StatusInternalServerError)
 }
+
+func TestOfflineSnapshotContentWarnings(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	users := auth.NewStore(conn)
+	ctx := t.Context()
+	u, err := users.SetupAdmin(ctx, "admin@example.test", "Admin", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := users.CreateSession(ctx, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
+	lib.SetOpenWarningsLookup(newStubOWLookup(map[string]*library.OpenWarningsResult{
+		"9780441478125": {
+			WorkID:        "ow-warned",
+			MatchedBy:     "isbn13",
+			WarningStatus: library.ContentWarningStatusHasWarnings,
+			Warnings: []library.OpenWarningsRolledUpWarning{
+				{WarningID: "violence.gore", Label: "Gore", Domain: "Violence & Crime", Severity: "graphic", Spoiler: true},
+				{WarningID: "violence.arson-fire", Label: "Arson / fire", Domain: "Violence & Crime", Severity: "moderate"},
+			},
+		},
+		"9780547773742": {
+			WorkID:        "ow-clean",
+			MatchedBy:     "isbn13",
+			WarningStatus: library.ContentWarningStatusVerifiedNone,
+		},
+	}))
+	warned, err := lib.CreateWork(ctx, u.ID, library.CreateWorkInput{
+		Title: "Warned", Authors: []string{"A"}, ISBN: "9780441478125", Owned: true, Status: "tbr",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.DismissContentWarning(ctx, u.ID, warned.ID, "violence.arson-fire", "Arson / fire"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.AddContentWarning(ctx, u.ID, warned.ID, library.ContentWarningInput{Label: "Custom local", Severity: "minor"}); err != nil {
+		t.Fatal(err)
+	}
+	clean, err := lib.CreateWork(ctx, u.ID, library.CreateWorkInput{
+		Title: "Clean", Authors: []string{"B"}, ISBN: "9780547773742", Owned: true, Status: "tbr",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unmatched, err := lib.CreateWork(ctx, u.ID, library.CreateWorkInput{
+		Title: "Unmatched", Authors: []string{"C"}, ISBN: "9780316769488", Owned: true, Status: "tbr",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServer(Config{Auth: users, Library: lib})
+	req := httptest.NewRequest("GET", "/api/v1/offline-snapshot", nil)
+	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: token})
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("offline-snapshot = %d: %s", rec.Code, rec.Body.String())
+	}
+	var snapshot offlineSnapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]library.OfflineWork{}
+	for _, w := range snapshot.Works {
+		byID[w.ID] = w
+	}
+	gotWarned := byID[warned.ID]
+	if gotWarned.ContentWarningStatus != library.ContentWarningStatusHasWarnings || len(gotWarned.ContentWarnings) != 2 {
+		t.Fatalf("warned = %+v", gotWarned)
+	}
+	if gotWarned.ContentWarnings[0].Origin != library.ContentWarningOriginOpenWarnings || !gotWarned.ContentWarnings[0].Spoiler || gotWarned.ContentWarnings[0].WarningID != "violence.gore" {
+		t.Fatalf("warned[0] = %+v", gotWarned.ContentWarnings[0])
+	}
+	if gotWarned.ContentWarnings[1].Origin != library.ContentWarningOriginLocal || gotWarned.ContentWarnings[1].Label != "Custom local" {
+		t.Fatalf("warned[1] = %+v", gotWarned.ContentWarnings[1])
+	}
+	if gotClean := byID[clean.ID]; gotClean.ContentWarningStatus != library.ContentWarningStatusVerifiedNone || len(gotClean.ContentWarnings) != 0 {
+		t.Fatalf("clean = %+v", gotClean)
+	}
+	if gotUnmatched := byID[unmatched.ID]; gotUnmatched.ContentWarningStatus != library.ContentWarningStatusUnreviewed || len(gotUnmatched.ContentWarnings) != 0 {
+		t.Fatalf("unmatched = %+v", gotUnmatched)
+	}
+}

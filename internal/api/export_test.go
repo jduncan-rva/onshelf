@@ -228,3 +228,85 @@ func TestExportFailureAfterAuthReturnsJSONError(t *testing.T) {
 		}
 	}
 }
+
+func TestExportOpenWarningsBoundaries(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	authStore := auth.NewStore(conn)
+	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
+	lib.SetOpenWarningsLookup(newStubOWLookup(map[string]*library.OpenWarningsResult{
+		"9780441478125": {
+			WorkID:        "ow-export",
+			MatchedBy:     "isbn13",
+			WarningStatus: library.ContentWarningStatusHasWarnings,
+			Warnings: []library.OpenWarningsRolledUpWarning{
+				{WarningID: "violence.gore", Label: "Dataset Only Gore", Domain: "Violence & Crime", Severity: "graphic"},
+				{WarningID: "violence.arson-fire", Label: "Dataset Arson", Domain: "Violence & Crime", Severity: "moderate"},
+				{WarningID: "grief.death", Label: "Dataset Dismissed Death", Domain: "Death & Grief", Severity: "minor"},
+			},
+		},
+	}))
+	srv := NewServer(Config{
+		Auth:     authStore,
+		Library:  lib,
+		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
+	})
+	ctx := t.Context()
+	alice, err := authStore.SetupAdmin(ctx, "alice@example.test", "Alice", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, key, err := authStore.CreateAPIKey(ctx, alice.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, err := lib.CreateWork(ctx, alice.ID, library.CreateWorkInput{
+		Title: "Boundary Book", Authors: []string{"B. Author"}, ISBN: "9780441478125", Owned: true, Status: "tbr",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.AddContentWarning(ctx, alice.ID, work.ID, library.ContentWarningInput{
+		OpenWarningsID: "violence.arson-fire", Label: "Local Override Arson", Severity: "minor",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.DismissContentWarning(ctx, alice.ID, work.ID, "grief.death", "Dataset Dismissed Death"); err != nil {
+		t.Fatal(err)
+	}
+
+	get := func(path string) string {
+		t.Helper()
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Authorization", "Bearer "+key)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s = %d: %s", path, rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+
+	jsonBody := get("/api/v1/export/json")
+	if strings.Contains(jsonBody, "Dataset Only Gore") {
+		t.Fatalf("json export leaked unmodified dataset warning: %s", jsonBody)
+	}
+	for _, want := range []string{"Local Override Arson", "violence.arson-fire", "dismissed_content_warnings", "grief.death"} {
+		if !strings.Contains(jsonBody, want) {
+			t.Fatalf("json export missing %q: %s", want, jsonBody)
+		}
+	}
+
+	csvBody := get("/api/v1/export/storygraph")
+	if strings.Contains(csvBody, "Dataset Only Gore") || strings.Contains(csvBody, "Dataset Dismissed Death") {
+		t.Fatalf("storygraph export leaked dataset or dismissed warning: %s", csvBody)
+	}
+	if !strings.Contains(csvBody, "Local Override Arson") {
+		t.Fatalf("storygraph export missing local override warning: %s", csvBody)
+	}
+}

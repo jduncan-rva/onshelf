@@ -94,11 +94,23 @@ type contentWarningIDArgs struct {
 }
 
 type addContentWarningArgs struct {
+	WorkID         string `json:"work_id" jsonschema:"existing OnShelf work ID"`
+	Label          string `json:"label" jsonschema:"warning label (required, max 80 characters)"`
+	Severity       string `json:"severity,omitempty" jsonschema:"optional severity: minor, moderate, or graphic (empty for unset)"`
+	Note           string `json:"note,omitempty" jsonschema:"optional brief context note (max 500 characters)"`
+	SourceURL      string `json:"source_url,omitempty" jsonschema:"optional http or https reference URL"`
+	OpenWarningsID string `json:"openwarnings_id,omitempty" jsonschema:"optional OpenWarnings warning ID to override (clears any matching dismissal)"`
+}
+
+type dismissContentWarningArgs struct {
 	WorkID    string `json:"work_id" jsonschema:"existing OnShelf work ID"`
-	Label     string `json:"label" jsonschema:"warning label (required, max 80 characters)"`
-	Severity  string `json:"severity,omitempty" jsonschema:"optional severity: minor, moderate, or graphic (empty for unset)"`
-	Note      string `json:"note,omitempty" jsonschema:"optional brief context note (max 500 characters)"`
-	SourceURL string `json:"source_url,omitempty" jsonschema:"optional http or https reference URL"`
+	WarningID string `json:"warning_id" jsonschema:"OpenWarnings warning ID to dismiss"`
+	Label     string `json:"label,omitempty" jsonschema:"optional warning label stored for display under Dismissed"`
+}
+
+type restoreContentWarningArgs struct {
+	WorkID    string `json:"work_id" jsonschema:"existing OnShelf work ID"`
+	WarningID string `json:"warning_id" jsonschema:"dismissed OpenWarnings warning ID to restore"`
 }
 
 type updateContentWarningArgs struct {
@@ -129,6 +141,8 @@ var mcpToolScopes = map[string]string{
 	"add_content_warning":              auth.ScopeWrite,
 	"update_content_warning":           auth.ScopeWrite,
 	"remove_content_warning":           auth.ScopeWrite,
+	"dismiss_content_warning":          auth.ScopeWrite,
+	"restore_content_warning":          auth.ScopeWrite,
 }
 
 // mcpToolScope is the OIDC scope a tools/call needs.
@@ -156,7 +170,7 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	srv.AddReceivingMiddleware(requireMCPToolScope)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "check_book",
-		Description: "Bookstore verdict for an ISBN or title/author: whether you own it (with owned_formats, optional read-only audiobookshelf_url, and format-aware headline) and whether you have read it. Also matches family-owned works, returning only other actual owners’ names, formats and read/unread status; links do not grant Audiobookshelf access. Text queries rank local matches by relevance with a typo fallback; on a local miss with metadata enabled, returns ordered upstream candidates each with its own verdict (the first is the top-level verdict). series_context reports other caller-owned volumes and whether this book fills a gap.",
+		Description: "Bookstore verdict for an ISBN or title/author: whether you own it (with owned_formats, optional read-only audiobookshelf_url, and format-aware headline) and whether you have read it. Also matches family-owned works, returning only other actual owners’ names, formats and read/unread status; links do not grant Audiobookshelf access. Text queries rank local matches by relevance with a typo fallback; on a local miss with metadata enabled, returns ordered upstream candidates each with its own verdict (the first is the top-level verdict). Top-level verdicts and every candidate include merged content_warnings (local + read-time OpenWarnings dataset overlay) and content_warning_status (has_warnings, verified_none, or unreviewed; unreviewed never means safe). series_context reports other caller-owned volumes and whether this book fills a gap.",
 		InputSchema: mcpSchema[checkBookArgs](nil),
 	}, s.mcpCheckBook)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -168,7 +182,7 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{Name: "get_impression_stats", Description: "Your current impression labels attributed to your finished runs, selected year and all time, with mean current rating over distinct rated works; DNF reason counts distinguish logged attempts from currently DNF works.", InputSchema: mcpSchema[impressionStatsArgs](nil)}, s.mcpImpressionStats)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_work",
-		Description: "Full details for a caller-owned or personally tracked work: editions, your copies, owned_formats, catalog genres and LLM-indexed subject tags (index_tags), optional read-only audiobookshelf_url (links do not grant Audiobookshelf access), and your own reading state, reflection, impression (including read-only legacy overflow), and read runs.",
+		Description: "Full details for a caller-owned or personally tracked work: editions, your copies, owned_formats, catalog genres and LLM-indexed subject tags (index_tags), optional read-only audiobookshelf_url (links do not grant Audiobookshelf access), merged content_warnings (local + read-time OpenWarnings dataset overlay), content_warning_status (has_warnings, verified_none, or unreviewed), dismissed_content_warnings, and your own reading state, reflection, impression (including read-only legacy overflow), and read runs.",
 		InputSchema: mcpSchema[workIDArgs](nil),
 	}, s.mcpGetWork)
 	srv.AddReceivingMiddleware(rejectLegacyReadingFields)
@@ -203,19 +217,29 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	}, s.mcpListContentWarningsVocabulary)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "add_content_warning",
-		Description: "Attach a manual shared content warning to a work visible to you. Rejects duplicate labels on the same work (ignoring case and extra whitespace). An empty warnings list never means verified safe.",
+		Description: "Attach a manual shared content warning to a work visible to you. Pass openwarnings_id to override a dataset warning (clears any matching dismissal). Rejects duplicate labels or duplicate openwarnings_id on the same work. An empty warnings list means verified_none only when content_warning_status is verified_none; otherwise it is unreviewed and never means safe.",
 		InputSchema: mcpSchema[addContentWarningArgs](map[string][]any{"severity": {"", "minor", "moderate", "graphic"}}),
 	}, s.mcpAddContentWarning)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "update_content_warning",
-		Description: "Replace all editable fields (label, severity, note, source_url) of a content warning on a work visible to you and mark its source as manual.",
+		Description: "Replace all editable fields (label, severity, note, source_url) of a content warning on a work visible to you, mark its source as manual, and preserve any existing openwarnings_id override link.",
 		InputSchema: mcpSchema[updateContentWarningArgs](map[string][]any{"severity": {"", "minor", "moderate", "graphic"}}),
 	}, s.mcpUpdateContentWarning)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "remove_content_warning",
-		Description: "Remove a content warning from a work visible to you.",
+		Description: "Remove a content warning from a work visible to you. If it overrides an OpenWarnings warning ID, a dismissal is recorded atomically so the dataset warning does not reappear.",
 		InputSchema: mcpSchema[contentWarningIDArgs](nil),
 	}, s.mcpRemoveContentWarning)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "dismiss_content_warning",
+		Description: "Idempotently suppress an OpenWarnings dataset warning ID on a work visible to you. Dismissals persist across dataset refreshes.",
+		InputSchema: mcpSchema[dismissContentWarningArgs](nil),
+	}, s.mcpDismissContentWarning)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "restore_content_warning",
+		Description: "Remove a local dismissal for an OpenWarnings warning ID on a work visible to you.",
+		InputSchema: mcpSchema[restoreContentWarningArgs](nil),
+	}, s.mcpRestoreContentWarning)
 
 }
 
@@ -468,7 +492,7 @@ func (s *Server) mcpAddContentWarning(ctx context.Context, _ *mcp.CallToolReques
 		return nil, nil, err
 	}
 	cw, err := s.cfg.Library.AddContentWarning(ctx, uid, workID, library.ContentWarningInput{
-		Label: in.Label, Severity: in.Severity, Note: in.Note, SourceURL: in.SourceURL,
+		Label: in.Label, Severity: in.Severity, Note: in.Note, SourceURL: in.SourceURL, OpenWarningsID: in.OpenWarningsID,
 	})
 	if err != nil {
 		return nil, nil, toolErr("add_content_warning", err)
@@ -514,6 +538,41 @@ func (s *Server) mcpRemoveContentWarning(ctx context.Context, _ *mcp.CallToolReq
 		return nil, nil, toolErr("remove_content_warning", err)
 	}
 	return nil, map[string]bool{"deleted": true}, nil
+}
+
+func (s *Server) mcpDismissContentWarning(ctx context.Context, _ *mcp.CallToolRequest, in dismissContentWarningArgs) (*mcp.CallToolResult, any, error) {
+	uid, err := mcpUserID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	workID, err := requireWorkID(in.WorkID)
+	if err != nil {
+		return nil, nil, err
+	}
+	d, err := s.cfg.Library.DismissContentWarning(ctx, uid, workID, in.WarningID, in.Label)
+	if err != nil {
+		return nil, nil, toolErr("dismiss_content_warning", err)
+	}
+	return nil, d, nil
+}
+
+func (s *Server) mcpRestoreContentWarning(ctx context.Context, _ *mcp.CallToolRequest, in restoreContentWarningArgs) (*mcp.CallToolResult, any, error) {
+	uid, err := mcpUserID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	workID, err := requireWorkID(in.WorkID)
+	if err != nil {
+		return nil, nil, err
+	}
+	err = s.cfg.Library.RestoreContentWarning(ctx, uid, workID, in.WarningID)
+	if errors.Is(err, library.ErrNotFound) {
+		return nil, nil, errors.New("restore_content_warning: dismissal or work not found")
+	}
+	if err != nil {
+		return nil, nil, toolErr("restore_content_warning", err)
+	}
+	return nil, map[string]bool{"restored": true}, nil
 }
 
 type impressionStatsArgs struct {

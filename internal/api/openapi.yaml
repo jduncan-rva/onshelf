@@ -531,7 +531,7 @@ components:
           description: Audiobookshelf personal API token (encrypted at rest, never echoed)
     OfflineWork:
       type: object
-      required: [id, title, authors, series, owned_copies, owned_formats, user_status, isbn10s, isbn13s, verdict, headline]
+      required: [id, title, authors, series, owned_copies, owned_formats, user_status, isbn10s, isbn13s, verdict, headline, content_warnings, content_warning_status]
       additionalProperties: false
       properties:
         id: { type: string }
@@ -567,6 +567,14 @@ components:
         headline:
           type: string
           description: Format-aware verdict headline matching online CheckBook (distinguishes print, audiobook-only, print + audiobook, and ebook without claiming unknown formats are physical).
+        content_warnings:
+          type: array
+          description: Merged local and read-time OpenWarnings warnings projected compactly for offline checks.
+          items: { $ref: "#/components/schemas/OfflineContentWarning" }
+        content_warning_status:
+          type: string
+          enum: [has_warnings, verified_none, unreviewed]
+          description: "has_warnings if any active warning exists; verified_none only when zero active warnings exist and OpenWarnings explicitly verified none; unreviewed otherwise."
     Edition:
       type: object
       required: [id, work_id, format]
@@ -798,32 +806,89 @@ components:
         notes: { type: string }
         acquired_at: { type: string }
         source: { type: string }
+    ContentWarningAssertion:
+      type: object
+      additionalProperties: false
+      required: [source_id, source_label]
+      description: One source-attributed assertion backing a read-time OpenWarnings warning.
+      properties:
+        source_id: { type: string }
+        source_label: { type: string }
+        severity: { type: string, enum: ["", minor, moderate, graphic] }
+        spoiler: { type: boolean }
+        scope: { type: string }
+        source_url: { type: string }
+        source_rev: { type: string }
+        source_updated_at: { type: string }
+        ingested_at: { type: string }
+        note: { type: string }
+    DismissedContentWarning:
+      type: object
+      additionalProperties: false
+      required: [warning_id, label, created_at]
+      description: Local suppression of an OpenWarnings warning ID on a work. Persists across dataset refreshes.
+      properties:
+        warning_id: { type: string }
+        label: { type: string, maxLength: 80 }
+        created_at: { type: integer, format: int64 }
+    DismissContentWarningInput:
+      type: object
+      additionalProperties: false
+      required: [warning_id]
+      description: Payload to idempotently suppress an OpenWarnings warning ID on a work.
+      properties:
+        warning_id: { type: string, minLength: 1 }
+        label: { type: string, maxLength: 80 }
+    OfflineContentWarning:
+      type: object
+      additionalProperties: false
+      required: [label, domain, severity, origin]
+      description: Compact content warning projection included in offline snapshots.
+      properties:
+        warning_id: { type: string }
+        label: { type: string }
+        domain: { type: string }
+        severity: { type: string, enum: ["", minor, moderate, graphic] }
+        spoiler: { type: boolean }
+        origin: { type: string, enum: [local, openwarnings] }
     ContentWarning:
       type: object
       additionalProperties: false
-      required: [id, work_id, label, domain, severity, note, source, source_url, created_at, updated_at]
-      description: Shared catalog content warning attached to a work.
+      required: [id, work_id, label, domain, severity, note, source, source_url, origin, created_at, updated_at]
+      description: Local content warning or read-time OpenWarnings overlay entry attached to a work.
       properties:
-        id: { type: string }
+        id: { type: string, description: Local row ID, or synthetic "ow:<warning_id>" for read-time OpenWarnings entries. }
         work_id: { type: string }
+        warning_id: { type: string, description: OpenWarnings warning ID for dataset entries and local overrides. }
         label: { type: string, maxLength: 80 }
         domain: { type: string, description: OpenWarnings canonical domain for canonical labels (including alias matches), or empty string for custom labels. }
         severity: { type: string, enum: ["", minor, moderate, graphic] }
         note: { type: string, maxLength: 500 }
-        source: { type: string, description: Origin of the row (manual writes set manual). }
+        source: { type: string, description: Origin label (manual writes set manual; dataset entries use the primary source label). }
         source_url: { type: string, maxLength: 2000, description: Optional http or https reference URL, or empty string. }
+        origin: { type: string, enum: [local, openwarnings], description: Whether the entry comes from household local storage or the read-time OpenWarnings dataset overlay. }
+        spoiler: { type: boolean }
+        sources:
+          type: array
+          items: { type: string }
+          description: Contributing OpenWarnings source IDs for dataset entries.
+        assertions:
+          type: array
+          items: { $ref: "#/components/schemas/ContentWarningAssertion" }
+          description: Per-source assertions backing a read-time OpenWarnings warning.
         created_at: { type: integer, format: int64 }
         updated_at: { type: integer, format: int64 }
     ContentWarningInput:
       type: object
       additionalProperties: false
       required: [label]
-      description: Editable fields for creating or replacing a content warning. Omitted optional strings clear the field to empty string.
+      description: Editable fields for creating or replacing a content warning. Omitted optional strings clear the field to empty string, except openwarnings_id which is preserved on update when omitted or empty.
       properties:
         label: { type: string, minLength: 1, maxLength: 80 }
         severity: { type: string, enum: ["", minor, moderate, graphic] }
         note: { type: string, maxLength: 500 }
         source_url: { type: string, maxLength: 2000, description: Empty or absolute http/https URL with a host. }
+        openwarnings_id: { type: string, description: Optional OpenWarnings warning ID to override (clears any matching dismissal on create; preserved on update when omitted). }
     ContentWarningVocabulary:
       type: object
       additionalProperties: false
@@ -865,7 +930,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/WorkSummary"
         - type: object
-          required: [metadata_overrides, editions, copies, user_book, read_runs, content_warnings]
+          required: [metadata_overrides, editions, copies, user_book, read_runs, content_warnings, content_warning_status, dismissed_content_warnings]
           properties:
             metadata_overrides:
               type: array
@@ -885,11 +950,19 @@ components:
               items: { $ref: "#/components/schemas/ReadRun" }
             content_warnings:
               type: array
-              description: Shared work-level content warnings ordered graphic, moderate, minor, unset then label. Always present; an empty list never means verified safe.
+              description: Merged local and read-time OpenWarnings warnings ordered graphic, moderate, minor, unset then label. Always present; empty means verified safe only when content_warning_status is verified_none.
               items: { $ref: "#/components/schemas/ContentWarning" }
+            content_warning_status:
+              type: string
+              enum: [has_warnings, verified_none, unreviewed]
+              description: "has_warnings if any active merged warning exists; verified_none only when zero active warnings exist and OpenWarnings explicitly reported verified_none; unreviewed otherwise."
+            dismissed_content_warnings:
+              type: array
+              description: Local suppressions of OpenWarnings warning IDs on this work, ordered newest first.
+              items: { $ref: "#/components/schemas/DismissedContentWarning" }
     CheckResult:
       type: object
-      required: [query, matched_by, verdict, headline]
+      required: [query, matched_by, verdict, headline, content_warnings, content_warning_status]
       properties:
         query: { type: string }
         matched_by: { type: string }
@@ -922,9 +995,17 @@ components:
           description: Redacted upstream failure (an outage, not a genuine no-match).
         household_activity: { $ref: "#/components/schemas/HouseholdActivity" }
         series_context: { $ref: "#/components/schemas/SeriesContext" }
+        content_warnings:
+          type: array
+          description: Merged local and read-time OpenWarnings warnings for the top-level verdict (including unowned candidates and ISBN misses). Always present as a non-nil array.
+          items: { $ref: "#/components/schemas/ContentWarning" }
+        content_warning_status:
+          type: string
+          enum: [has_warnings, verified_none, unreviewed]
+          description: "has_warnings if any active warning exists; verified_none only when zero active warnings exist and OpenWarnings explicitly reported verified_none; unreviewed otherwise."
     CheckCandidate:
       type: object
-      required: [candidate, matched_by, verdict, headline]
+      required: [candidate, matched_by, verdict, headline, content_warnings, content_warning_status]
       properties:
         candidate:
           type: object
@@ -939,6 +1020,14 @@ components:
           description: Caller-projected matching work, including family-owned matches; omitted for unmatched or private catalog works.
         household_activity: { $ref: "#/components/schemas/HouseholdActivity" }
         series_context: { $ref: "#/components/schemas/SeriesContext" }
+        content_warnings:
+          type: array
+          description: Merged local and read-time OpenWarnings warnings for this candidate (dataset-only for unowned candidates). Always present as a non-nil array.
+          items: { $ref: "#/components/schemas/ContentWarning" }
+        content_warning_status:
+          type: string
+          enum: [has_warnings, verified_none, unreviewed]
+          description: "has_warnings if any active warning exists; verified_none only when zero active warnings exist and OpenWarnings explicitly reported verified_none; unreviewed otherwise."
     HouseholdActivity:
       type: array
       description: Other actual owners of the matched work, with no private reading details.
@@ -2061,6 +2150,7 @@ paths:
   /works/{id}/content-warnings:
     post:
       summary: Add a manual shared content warning to a visible work
+      description: Attach a manual warning; passing openwarnings_id overrides the dataset warning and clears any matching dismissal on the work.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -2087,10 +2177,55 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+  /works/{id}/content-warnings/dismissals:
+    post:
+      summary: Dismiss an OpenWarnings content warning ID on a visible work
+      description: Idempotently suppresses an OpenWarnings dataset warning ID on the work; dismissals survive dataset refreshes.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DismissContentWarningInput" }
+      responses:
+        "201":
+          description: Dismissal recorded (or existing dismissal returned idempotently)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DismissedContentWarning" }
+        "400":
+          description: Invalid JSON, unknown field, missing warning_id, or label too long
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401": { $ref: "#/components/responses/InvalidToken" }
+        "403": { $ref: "#/components/responses/InsufficientScope" }
+        "404":
+          description: Work not found or not visible to caller
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+  /works/{id}/content-warnings/dismissals/{warning_id}:
+    delete:
+      summary: Restore a dismissed OpenWarnings content warning ID on a visible work
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: warning_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Dismissal removed }
+        "401": { $ref: "#/components/responses/InvalidToken" }
+        "403": { $ref: "#/components/responses/InsufficientScope" }
+        "404":
+          description: Work or dismissal not found or work not visible to caller
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /content-warnings/{id}:
     patch:
       summary: Replace all editable fields of a content warning on a visible work
-      description: Full replacement of label, severity, note, and source_url; sets source to manual.
+      description: Full replacement of label, severity, note, and source_url; sets source to manual and preserves any existing openwarnings_id override link when omitted.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -2119,6 +2254,7 @@ paths:
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
     delete:
       summary: Remove a content warning from a visible work
+      description: Deletes the warning; if it carries an openwarnings_id override link, records a dismissal atomically so the dataset warning stays suppressed.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
