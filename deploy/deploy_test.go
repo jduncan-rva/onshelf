@@ -122,6 +122,7 @@ func assertQuadletContract(t *testing.T, path, envFile, dataDir, port, imageLine
 				key == "ONSHELF_GOOGLE_BOOKS_KEY" ||
 				key == "ONSHELF_HARDCOVER_TOKEN" ||
 				key == "ONSHELF_AUDIOBOOKSHELF_URLS" ||
+				key == "ONSHELF_OPENWARNINGS_BASE_URL" ||
 				key == "ONSHELF_DISABLE_ENRICHMENT" {
 				t.Fatalf("%s operator setting %q must not be hardcoded in Quadlet", path, line)
 			}
@@ -133,6 +134,7 @@ func assertQuadletContract(t *testing.T, path, envFile, dataDir, port, imageLine
 		"--env=ONSHELF_GOOGLE_BOOKS_KEY",
 		"--env=ONSHELF_HARDCOVER_TOKEN",
 		"--env=ONSHELF_AUDIOBOOKSHELF_URLS",
+		"--env=ONSHELF_OPENWARNINGS_BASE_URL",
 		"--env=ONSHELF_DISABLE_ENRICHMENT",
 	}
 	if !reflect.DeepEqual(podmanArgs, wantPodmanArgs) {
@@ -170,6 +172,15 @@ func TestProductionAndDevQuadletOperatorEnvContract(t *testing.T) {
 
 	assertQuadletContract(t, "onshelf.container", operatorEnvFile, "/home/jduncan/onshelf-data", "8089", expectedProdImageLine)
 	assertQuadletContract(t, "onshelf-dev.container", devOperatorEnvFile, "/home/jduncan/onshelf-dev-data", "8090", expectedDevImageLine)
+
+	example, err := os.ReadFile("examples/onshelf.container")
+	if err != nil {
+		t.Fatalf("read examples/onshelf.container: %v", err)
+	}
+	exampleSections := parseQuadletSections(string(example))
+	if !containsLine(exampleSections["Container"], "PodmanArgs=--env=ONSHELF_OPENWARNINGS_BASE_URL") {
+		t.Fatalf("examples/onshelf.container missing PodmanArgs=--env=ONSHELF_OPENWARNINGS_BASE_URL: %v", exampleSections["Container"])
+	}
 
 	readme, err := os.ReadFile("../README.md")
 	if err != nil {

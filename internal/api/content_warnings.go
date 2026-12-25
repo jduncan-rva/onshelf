@@ -14,7 +14,7 @@ func (s *Server) registerContentWarningRoutes(m *http.ServeMux) {
 }
 
 func (s *Server) handleContentWarningVocabulary(w http.ResponseWriter, r *http.Request) {
-	vocab, err := s.cfg.Library.ContentWarningVocabulary(r.Context(), currentUser(r).ID)
+	vocab, err := s.cfg.Library.SearchContentWarningVocabulary(r.Context(), currentUser(r).ID, r.URL.Query().Get("q"))
 	if err != nil {
 		mapErr(w, err)
 		return

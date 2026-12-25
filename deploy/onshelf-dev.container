@@ -5,8 +5,8 @@
 # across deploys and rollbacks):
 #   /etc/onshelf/onshelf-dev.env  (root:root, mode 0600, systemd EnvironmentFile syntax)
 # Forwarded settings: ONSHELF_SSO_*, ONSHELF_GOOGLE_BOOKS_KEY,
-# ONSHELF_HARDCOVER_TOKEN, ONSHELF_AUDIOBOOKSHELF_URLS, and
-# ONSHELF_DISABLE_ENRICHMENT.
+# ONSHELF_HARDCOVER_TOKEN, ONSHELF_AUDIOBOOKSHELF_URLS,
+# ONSHELF_OPENWARNINGS_BASE_URL, and ONSHELF_DISABLE_ENRICHMENT.
 
 [Unit]
 Description=OnShelf Home Library (dev)
@@ -33,6 +33,7 @@ PodmanArgs=--env=ONSHELF_SSO_*
 PodmanArgs=--env=ONSHELF_GOOGLE_BOOKS_KEY
 PodmanArgs=--env=ONSHELF_HARDCOVER_TOKEN
 PodmanArgs=--env=ONSHELF_AUDIOBOOKSHELF_URLS
+PodmanArgs=--env=ONSHELF_OPENWARNINGS_BASE_URL
 PodmanArgs=--env=ONSHELF_DISABLE_ENRICHMENT
 
 HealthCmd=/usr/local/bin/onshelf healthcheck

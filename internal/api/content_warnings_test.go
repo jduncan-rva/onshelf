@@ -109,8 +109,8 @@ func TestContentWarningsRESTLifecycleAndValidation(t *testing.T) {
 	if res.StatusCode != http.StatusOK || json.Unmarshal(body, &adminVocab) != nil {
 		t.Fatalf("admin GET vocab = %d: %s", res.StatusCode, body)
 	}
-	if len(adminVocab.Canonical) == 0 || len(adminVocab.Household) != 2 {
-		t.Fatalf("admin vocab = canonical:%d household:%+v", len(adminVocab.Canonical), adminVocab.Household)
+	if len(adminVocab.Canonical) == 0 || adminVocab.TaxonomyVersion == "" || len(adminVocab.Household) != 2 {
+		t.Fatalf("admin vocab = version:%q canonical:%d household:%+v", adminVocab.TaxonomyVersion, len(adminVocab.Canonical), adminVocab.Household)
 	}
 	res, body = f.restAs(f.memberKey, "GET", "/api/v1/content-warnings", nil)
 	if res.StatusCode != http.StatusOK || json.Unmarshal(body, &memberVocab) != nil {
@@ -118,6 +118,33 @@ func TestContentWarningsRESTLifecycleAndValidation(t *testing.T) {
 	}
 	if len(memberVocab.Canonical) != len(adminVocab.Canonical) || len(memberVocab.Household) != 0 {
 		t.Fatalf("member vocab leaked household labels: %+v", memberVocab.Household)
+	}
+
+	// Optional ?q= matches canonical aliases and filters household labels to visible works.
+	var filteredVocab library.ContentWarningVocabulary
+	res, body = f.restAs(f.adminKey, "GET", "/api/v1/content-warnings?q=arson", nil)
+	if res.StatusCode != http.StatusOK || json.Unmarshal(body, &filteredVocab) != nil {
+		t.Fatalf("GET vocab?q=arson = %d: %s", res.StatusCode, body)
+	}
+	if len(filteredVocab.Canonical) != 1 || filteredVocab.Canonical[0].ID != "violence.arson-fire" || filteredVocab.Canonical[0].Domain != "Violence & Crime" {
+		t.Fatalf("vocab?q=arson canonical = %+v", filteredVocab.Canonical)
+	}
+	if len(filteredVocab.Household) != 0 {
+		t.Fatalf("vocab?q=arson household = %+v, want empty", filteredVocab.Household)
+	}
+	res, body = f.restAs(f.adminKey, "GET", "/api/v1/content-warnings?q=custom", nil)
+	if res.StatusCode != http.StatusOK || json.Unmarshal(body, &filteredVocab) != nil {
+		t.Fatalf("GET vocab?q=custom = %d: %s", res.StatusCode, body)
+	}
+	if !slices.Equal(filteredVocab.Household, []library.LabelCount{{Label: "Admin Only Custom", Count: 1}}) {
+		t.Fatalf("vocab?q=custom household = %+v", filteredVocab.Household)
+	}
+	res, body = f.restAs(f.memberKey, "GET", "/api/v1/content-warnings?q=custom", nil)
+	if res.StatusCode != http.StatusOK || json.Unmarshal(body, &filteredVocab) != nil {
+		t.Fatalf("member GET vocab?q=custom = %d: %s", res.StatusCode, body)
+	}
+	if len(filteredVocab.Household) != 0 {
+		t.Fatalf("member vocab?q=custom leaked household labels: %+v", filteredVocab.Household)
 	}
 
 	// PATCH is a full replace of editable fields (omitted note/source_url/severity clear).
@@ -129,7 +156,7 @@ func TestContentWarningsRESTLifecycleAndValidation(t *testing.T) {
 	if err := json.Unmarshal(body, &updated); err != nil {
 		t.Fatalf("decode updated cw1: %v", err)
 	}
-	if updated.Label != "Fire" || updated.Domain != "Disasters & Phobias" || updated.Severity != "" || updated.Note != "" || updated.SourceURL != "" {
+	if updated.Label != "Fire" || updated.Domain != "Violence & Crime" || updated.Severity != "" || updated.Note != "" || updated.SourceURL != "" {
 		t.Fatalf("updated cw1 = %+v", updated)
 	}
 
@@ -158,7 +185,7 @@ func TestContentWarningsMCPTools(t *testing.T) {
 	f.ok(f.adminKey, "add_content_warning", map[string]any{
 		"work_id": f.workA, "label": "Gore", "severity": "graphic", "note": "Chapter 4", "source_url": "https://example.test/gore",
 	}, &cw)
-	if cw.Domain != "Violence & Gore" || cw.Severity != "graphic" || cw.Source != "manual" {
+	if cw.Domain != "Violence & Crime" || cw.Severity != "graphic" || cw.Source != "manual" {
 		t.Fatalf("add_content_warning = %+v", cw)
 	}
 
@@ -254,6 +281,8 @@ func TestContentWarningsOpenAPIDocumented(t *testing.T) {
 		"    ContentWarningInput:",
 		"    ContentWarningVocabulary:",
 		"  /content-warnings:",
+		"      parameters:",
+		"        - name: q",
 		"  /works/{id}/content-warnings:",
 		"  /content-warnings/{id}:",
 		"content_warnings:",
