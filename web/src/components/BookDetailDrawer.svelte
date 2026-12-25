@@ -6,6 +6,7 @@
   import QuarterStarPicker from './QuarterStarPicker.svelte';
   import WrapUpSheet, { type WrapUpDraft } from './WrapUpSheet.svelte';
   import ImpressionDisplay from './ImpressionDisplay.svelte';
+  import ContentWarnings from './ContentWarnings.svelte';
   import { pickPreferredISBN } from '../lib/searchLinks.mjs';
   import {
     captureFocusNeighbors,
@@ -746,6 +747,12 @@
             </div>
           {/if}
         </section>
+
+        <ContentWarnings
+          workId={detail.id}
+          warnings={detail.content_warnings ?? []}
+          mutate={(id, action, success) => session.mutate(id, action, success, { report: false })}
+        />
 
         {#if !editingMeta && detail.description}
           <section class="mt-6 border-t pt-5" style="border-color: var(--border);">
