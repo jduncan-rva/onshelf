@@ -107,7 +107,7 @@
                 <tr><td><code>ONSHELF_ADDR</code></td><td><code>:8085</code></td><td>Listen address for <code>onshelf serve</code>, in Go <code>host:port</code> form. Overrides <code>PORT</code> when both are set.</td></tr>
                 <tr><td><code>PORT</code></td><td>unset (<code>8089</code> in container)</td><td>Fallback listen port (bound as <code>:&lt;PORT&gt;</code>) when <code>ONSHELF_ADDR</code> is unset or blank.</td></tr>
                 <tr><td><code>ONSHELF_COOKIE_SECURE</code></td><td>off</td><td>Set to <code>1</code> to mark the session cookie <code>Secure</code>. Enable it whenever OnShelf is served over HTTPS.</td></tr>
-                <tr><td><code>ONSHELF_DISABLE_ENRICHMENT</code></td><td>off</td><td>Set to <code>1</code> to turn off all outbound metadata lookups, cover downloads and OpenWarnings dataset checks. Books then keep only what you enter or import.</td></tr>
+                <tr><td><code>ONSHELF_DISABLE_ENRICHMENT</code></td><td>off</td><td>Set to <code>1</code> to turn off all outbound metadata lookups, cover downloads and OpenWarnings dataset checks. Books then keep only what you enter or import. An OpenWarnings dataset that is already installed still works offline.</td></tr>
                 <tr><td><code>ONSHELF_OPENWARNINGS_BASE_URL</code></td><td>GitHub Releases (<code>openwarnings/releases/latest/download/</code>)</td><td>Base URL for the OpenWarnings dataset release files, such as a self-hosted or LAN mirror. Accepts <code>http</code> or <code>https</code>, and refuses link-local and metadata addresses. An invalid value stops <code>serve</code> at startup. See <a href="/docs/integrations/#openwarnings-mirror">OpenWarnings Dataset</a>.</td></tr>
                 <tr><td><code>ONSHELF_GOOGLE_BOOKS_KEY</code></td><td>unset</td><td>Optional Google Books API key for metadata lookups.</td></tr>
                 <tr><td><code>ONSHELF_HARDCOVER_TOKEN</code></td><td>unset</td><td>Optional Hardcover API token (<code>read:catalog</code>) that adds Hardcover as a metadata source.</td></tr>
@@ -151,7 +151,7 @@
 
             <h3 id="cmd-check">check</h3>
             <pre><code>onshelf check [--user email] &lt;isbn-or-title&gt;</code></pre>
-            <p>Runs the bookstore check from the terminal and prints the verdict as JSON.</p>
+            <p>Runs the bookstore check from the terminal and prints the verdict as JSON. If an OpenWarnings dataset is installed, the check opens it read-only to add content warnings. It never downloads or syncs anything.</p>
             <ul>
               <li><code>--user email</code>: the account whose reading status and copies are used. If omitted, the first user in the database is used.</li>
               <li>The positional argument is required: an ISBN or a title.</li>
@@ -171,7 +171,7 @@ onshelf import isbns --user email [--format paperback|hardcover] file.txt</code>
             <h3 id="cmd-export">export</h3>
             <pre><code>onshelf export storygraph --user email [--output path]
 onshelf export json --user email [--output path]</code></pre>
-            <p>Exports one user's library: <code>storygraph</code> writes a StoryGraph-compatible CSV and <code>json</code> writes a full JSON backup.</p>
+            <p>Exports one user's library: <code>storygraph</code> writes a StoryGraph-compatible CSV and <code>json</code> writes a full JSON backup. Both include only your household's own content warnings, and the JSON backup also includes dismissals. OpenWarnings dataset entries are never exported.</p>
             <ul>
               <li><code>--user email</code> (required): the account to export.</li>
               <li><code>--output path</code>: write to this file instead of standard output. The file is written to a temporary sibling and renamed into place only after a complete write, so a failed export never damages an existing file.</li>

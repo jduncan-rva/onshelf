@@ -172,6 +172,16 @@
             <h3 class="subsection-heading" id="openwarnings-disable">Turning it off: ONSHELF_DISABLE_ENRICHMENT</h3>
             <p>Setting <code>ONSHELF_DISABLE_ENRICHMENT=1</code> disables all outbound OpenWarnings requests, including scheduled checks. Refresh returns <code>409</code>, and Settings shows sync as disabled. A dataset that is already installed keeps working offline.</p>
 
+            <h3 class="subsection-heading" id="content-warnings">Content warnings from the dataset</h3>
+            <p>Book Detail, Scan &amp; Check (including unowned candidates), MCP <code>check_book</code> and <code>get_work</code>, and the offline snapshot show dataset warnings merged with your household's own. Dataset entries are looked up when a book is read and are not copied into your library. Each one is marked as OpenWarnings and shows its sources.</p>
+            <ul>
+              <li><strong>Overrides.</strong> Editing a dataset entry saves a household version linked to that warning. Later dataset refreshes do not bring the original back.</li>
+              <li><strong>Dismissals.</strong> Dismissing a dataset entry hides it for the whole household, on that title only. The dismissal is kept through dataset refreshes. <strong>Restore</strong> brings it back.</li>
+              <li><strong>Absence is not safety.</strong> A title with no warnings shows <em>No content warnings reported (reviewed).</em> only when the dataset has reviewed it and found none. Any other title, including one that is not in the dataset, shows no reviewed claim.</li>
+              <li><strong>Exports.</strong> The JSON backup and StoryGraph CSV include only your household's own warnings, plus the dismissals in the JSON backup. Dataset entries are never exported.</li>
+              <li><strong>Command line.</strong> <code>onshelf check</code> reads an installed dataset in read-only mode and makes no network requests.</li>
+            </ul>
+
             <h2 class="section-heading" id="mcp">MCP Server</h2>
             <p>OnShelf includes a built-in <a href="https://modelcontextprotocol.io" rel="noopener">Model Context Protocol</a> server for AI agents. It runs on the same listener as the REST API:</p>
             <pre><code>POST https://&lt;your-host&gt;/api/v1/mcp</code></pre>
@@ -225,7 +235,7 @@
             <p>Only <code>POST</code> is served. Other methods return <code>405</code> after authentication. Request bodies are capped at 2 MiB. Browser requests with a cross-origin <code>Origin</code> or <code>Sec-Fetch-Site</code> header are rejected with <code>403</code>; native clients are not affected.</p>
 
             <h3 class="subsection-heading" id="tools">Tools</h3>
-            <p>The server exposes twelve tools. Work IDs come from <code>check_book</code> or <code>search_library</code>; status, copy, and run tools only act on works already in the library and never import new catalog entries.</p>
+            <p>The server exposes eighteen tools. Work IDs come from <code>check_book</code> or <code>search_library</code>; status, copy, and run tools only act on works already in the library and never import new catalog entries.</p>
 
             <h4 id="read-tools">Read tools</h4>
             <table>
@@ -233,11 +243,12 @@
                 <tr><th scope="col">Tool</th><th scope="col">What it does</th></tr>
               </thead>
               <tbody>
-                <tr><td><code>check_book</code></td><td>Bookstore verdict for an ISBN or a title/author query: owned, read, or TBR, with format-aware wording, <code>owned_formats</code>, your reading state, and minimal details of other members' copies. Text misses return upstream candidates, each with its own verdict, when metadata lookup is enabled. Takes <code>q</code> (required).</td></tr>
+                <tr><td><code>check_book</code></td><td>Bookstore verdict for an ISBN or a title/author query: owned, read, or TBR, with format-aware wording, <code>owned_formats</code>, your reading state, and minimal details of other members' copies. Text misses return upstream candidates, each with its own verdict, when metadata lookup is enabled. Each verdict includes <code>content_warnings</code> and <code>content_warning_status</code>. Takes <code>q</code> (required).</td></tr>
                 <tr><td><code>search_library</code></td><td>Searches the works you own or track. Filters include <code>q</code>, <code>ownership</code>, <code>reading_state</code>, <code>format</code>, <code>author_id</code>, <code>series_id</code>, <code>title</code>, <code>author</code>, <code>tag</code>, <code>genre</code>, <code>length</code>, page and duration bounds, your rating bounds, and <code>sort</code>. Returns <code>works</code>, <code>total</code>, and <code>search_mode</code> (<code>lexical</code>, <code>hybrid</code>, or <code>degraded</code>). Paged with <code>limit</code> (default 200, max 500) and <code>offset</code>.</td></tr>
-                <tr><td><code>get_work</code></td><td>Full details for one work: editions, your copies, <code>owned_formats</code>, your reading state, reflection, impression, and read runs. Takes <code>work_id</code> (required).</td></tr>
+                <tr><td><code>get_work</code></td><td>Full details for one work: editions, your copies, <code>owned_formats</code>, your reading state, reflection, impression, read runs, and content warnings (your household's and any OpenWarnings entries, with <code>content_warning_status</code>). Takes <code>work_id</code> (required).</td></tr>
                 <tr><td><code>get_impression_stats</code></td><td>Your impression labels across finished runs for a year (default: current year) and all time, with the mean rating of rated works. Takes optional <code>year</code>.</td></tr>
                 <tr><td><code>get_up_next</code></td><td>Your ordered reading queue. No arguments.</td></tr>
+                <tr><td><code>list_content_warnings_vocabulary</code></td><td>The canonical OpenWarnings content warning list, and counts of warning labels used on works you can see. No arguments.</td></tr>
               </tbody>
             </table>
 
@@ -254,11 +265,16 @@
                 <tr><td><code>add_to_up_next</code></td><td>Adds a work to your queue, or moves it to a one-based <code>position</code>.</td></tr>
                 <tr><td><code>remove_from_up_next</code></td><td>Removes a work from your queue. Takes <code>work_id</code>.</td></tr>
                 <tr><td><code>reorder_up_next</code></td><td>Replaces the queue order. Takes <code>work_ids</code>, which must list every queued work exactly once.</td></tr>
+                <tr><td><code>add_content_warning</code></td><td>Adds a household content warning to a work you can see. Takes <code>work_id</code> and <code>label</code> (required), and optionally <code>severity</code>, <code>note</code>, <code>source_url</code>, and <code>openwarnings_id</code>. Passing <code>openwarnings_id</code> overrides that OpenWarnings entry and clears any dismissal of it.</td></tr>
+                <tr><td><code>update_content_warning</code></td><td>Replaces the label, severity, note, and source URL of a household warning and marks it manual. Keeps any OpenWarnings link. Takes <code>id</code> (the warning's ID) and <code>label</code> (required), with optional <code>severity</code>, <code>note</code>, and <code>source_url</code>.</td></tr>
+                <tr><td><code>remove_content_warning</code></td><td>Removes a household warning. If it overrides an OpenWarnings entry, the entry is dismissed in the same step so it does not return. Takes <code>id</code>.</td></tr>
+                <tr><td><code>dismiss_content_warning</code></td><td>Hides one OpenWarnings entry on a work for the household, and it stays hidden through dataset refreshes. Takes <code>work_id</code> and <code>warning_id</code>, and optionally <code>label</code>. Repeating it is harmless.</td></tr>
+                <tr><td><code>restore_content_warning</code></td><td>Removes a dismissal so the OpenWarnings entry shows again. Takes <code>work_id</code> and <code>warning_id</code>.</td></tr>
               </tbody>
             </table>
 
             <h3 class="subsection-heading" id="read-write-access">Read and write access</h3>
-            <p>Tools that change your data are write tools: <code>set_reading_status</code>, <code>mark_copy_owned</code>, <code>leave_tbr</code>, <code>log_read_run</code>, <code>add_to_up_next</code>, <code>remove_from_up_next</code>, and <code>reorder_up_next</code>. Everything else is a read tool.</p>
+            <p>Tools that change your data are write tools: <code>set_reading_status</code>, <code>mark_copy_owned</code>, <code>leave_tbr</code>, <code>log_read_run</code>, <code>add_to_up_next</code>, <code>remove_from_up_next</code>, <code>reorder_up_next</code>, <code>add_content_warning</code>, <code>update_content_warning</code>, <code>remove_content_warning</code>, <code>dismiss_content_warning</code>, and <code>restore_content_warning</code>. Everything else is a read tool.</p>
             <p>An API key has full access to your account, including every write tool. Scope limits apply only to OIDC access tokens from your identity provider. When <code>ONSHELF_SSO_RESOURCE_URI</code> is configured, an access token with <code>onshelf:read</code> can call read tools only. A write tool needs <code>onshelf:write</code>. Otherwise the request fails with <code>403</code> and <code>error="insufficient_scope"</code>. Scopes never grant admin actions.</p>
             <p>Tool errors, such as an unknown work ID or invalid arguments, come back as MCP tool results with <code>isError: true</code>. Unknown tool names are JSON-RPC errors.</p>
           </article>

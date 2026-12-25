@@ -118,6 +118,30 @@
               <li><strong>Health endpoint:</strong> <code>GET /api/v1/health</code> returns <code>{"status":"ok","version":{...}}</code> for container health checks and uptime monitors.</li>
             </ul>
 
+            <h2 id="content-warnings">Content warnings and dismissals</h2>
+            <p>Work responses, bookstore checks (<code>GET /api/v1/check</code>), and the offline snapshot include <code>content_warnings</code> and <code>content_warning_status</code>. The list merges your household's warnings with read-time OpenWarnings dataset entries (<code>origin: "openwarnings"</code>, with a synthetic <code>ow:&lt;warning_id&gt;</code> ID). Dataset entries are never stored as household rows.</p>
+            <ul>
+              <li><code>has_warnings</code>: at least one warning is shown.</li>
+              <li><code>verified_none</code>: the dataset reviewed the title and found no warnings. This is the only status that supports a reviewed "none" message.</li>
+              <li><code>unreviewed</code>: anything else, including titles not in the dataset and titles whose dataset warnings you have all dismissed. An empty list never means safe.</li>
+            </ul>
+            <table>
+              <thead>
+                <tr><th scope="col">Route</th><th scope="col">Purpose</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>POST /api/v1/works/{id}/content-warnings</code></td><td>Add a household warning (<code>201</code>). Pass <code>openwarnings_id</code> to override a dataset entry, which also clears any dismissal of it.</td></tr>
+                <tr><td><code>PATCH /api/v1/content-warnings/{id}</code></td><td>Replace the editable fields and mark the warning manual. An existing override link is kept.</td></tr>
+                <tr><td><code>DELETE /api/v1/content-warnings/{id}</code></td><td>Remove a warning (<code>204</code>). If it overrides a dataset entry, that entry is dismissed in the same step.</td></tr>
+                <tr><td><code>POST /api/v1/works/{id}/content-warnings/dismissals</code></td><td>Hide one dataset entry on a work for the household. Body <code>{"warning_id": "...", "label": "..."}</code>. Idempotent (<code>201</code>).</td></tr>
+                <tr><td><code>DELETE /api/v1/works/{id}/content-warnings/dismissals/{warning_id}</code></td><td>Restore a dismissed entry (<code>204</code>, or <code>404</code> if it is not dismissed).</td></tr>
+              </tbody>
+            </table>
+            <p>Dismissals and overrides are household-shared, like the work's other warnings, and survive dataset refreshes. Every route follows the same visibility rules as the work itself. The embedded OpenAPI document has the full schemas.</p>
+
+            <h2 id="exports-and-offline">Exports and offline snapshot</h2>
+            <p><code>GET /api/v1/export/json</code> and <code>GET /api/v1/export/storygraph</code> include only household-stored content warnings (the JSON backup also includes each work's <code>dismissed_content_warnings</code>). OpenWarnings dataset entries are never exported. <code>GET /api/v1/offline-snapshot</code> includes the merged warnings and their status as of the last sync, but no dismissal list.</p>
+
             <h2 id="quick-example">Common examples</h2>
             <p>Set your host and API key once in your shell to run the snippets below:</p>
             <pre class="code-block"><code>ONSHELF_URL="https://onshelf.example.com"
