@@ -90,6 +90,7 @@ func initExportWork(d *WorkDetail, userID, coverPath, overridesJSON, genresJSON,
 	d.Copies = []Copy{}
 	d.ReadRuns = []ReadRun{}
 	d.ContentWarnings = []ContentWarning{}
+	d.DismissedContentWarnings = []DismissedContentWarning{}
 	d.UserBook = UserBook{UserID: userID, WorkID: d.ID, Status: "none", Tags: []string{}}
 }
 
@@ -103,21 +104,42 @@ func loadExportCatalog(ctx context.Context, tx *sql.Tx, userID string, byID map[
 	if err := loadExportContentWarnings(ctx, tx, userID, byID); err != nil {
 		return err
 	}
+	if err := loadExportDismissedContentWarnings(ctx, tx, userID, byID); err != nil {
+		return err
+	}
 	return loadExportEditions(ctx, tx, userID, byID)
 }
 
 func loadExportContentWarnings(ctx context.Context, tx *sql.Tx, userID string, byID map[string]*WorkDetail) error {
 	return eachTxRow(ctx, tx, `
-		SELECT id, work_id, label, domain, severity, note, source, source_url, created_at, updated_at
+		SELECT id, work_id, openwarnings_id, label, domain, severity, note, source, source_url, created_at, updated_at
 		FROM work_content_warnings
 		WHERE work_id IN (`+visibleWorkIDs+`)
 		ORDER BY work_id, `+contentWarningOrderSQL,
 		visibleArgs(userID), func(rows *sql.Rows) error {
 			var cw ContentWarning
-			if err := rows.Scan(&cw.ID, &cw.WorkID, &cw.Label, &cw.Domain, &cw.Severity, &cw.Note, &cw.Source, &cw.SourceURL, &cw.CreatedAt, &cw.UpdatedAt); err != nil {
+			if err := rows.Scan(&cw.ID, &cw.WorkID, &cw.WarningID, &cw.Label, &cw.Domain, &cw.Severity, &cw.Note, &cw.Source, &cw.SourceURL, &cw.CreatedAt, &cw.UpdatedAt); err != nil {
 				return err
 			}
+			cw.Origin = ContentWarningOriginLocal
 			byID[cw.WorkID].ContentWarnings = append(byID[cw.WorkID].ContentWarnings, cw)
+			return nil
+		})
+}
+
+func loadExportDismissedContentWarnings(ctx context.Context, tx *sql.Tx, userID string, byID map[string]*WorkDetail) error {
+	return eachTxRow(ctx, tx, `
+		SELECT work_id, warning_id, label, created_at
+		FROM work_content_warning_dismissals
+		WHERE work_id IN (`+visibleWorkIDs+`)
+		ORDER BY work_id, created_at DESC, warning_id ASC`,
+		visibleArgs(userID), func(rows *sql.Rows) error {
+			var workID string
+			var d DismissedContentWarning
+			if err := rows.Scan(&workID, &d.WarningID, &d.Label, &d.CreatedAt); err != nil {
+				return err
+			}
+			byID[workID].DismissedContentWarnings = append(byID[workID].DismissedContentWarnings, d)
 			return nil
 		})
 }
@@ -279,6 +301,7 @@ func loadExportReadRuns(ctx context.Context, tx *sql.Tx, userID string, byID map
 
 func finalizeExportWork(d *WorkDetail) {
 	applySummaryState(&d.WorkSummary, d.Copies, d.UserBook)
+	d.ContentWarningStatus = deriveContentWarningStatus(d.ContentWarnings, nil)
 	for _, r := range d.ReadRuns {
 		if r.Status == "finished" {
 			d.ReadCount++

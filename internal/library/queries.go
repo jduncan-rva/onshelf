@@ -155,6 +155,13 @@ func (s *Store) getWork(ctx context.Context, userID, workID string, family bool)
 	if err != nil {
 		return nil, err
 	}
+	d.DismissedContentWarnings, err = s.loadContentWarningDismissals(ctx, workID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.overlayWorkOpenWarnings(ctx, &d); err != nil {
+		return nil, err
+	}
 	applySummaryState(&d.WorkSummary, d.Copies, d.UserBook)
 	for _, r := range d.ReadRuns {
 		if r.Status == "finished" {
@@ -442,11 +449,13 @@ func (s *Store) CheckBook(ctx context.Context, userID, query string, resolver Re
 	}
 	res := &CheckResult{Query: q}
 	var (
-		detail *WorkDetail
-		by     string
-		err    error
+		detail   *WorkDetail
+		by       string
+		fallback OpenWarningsQuery
+		err      error
 	)
 	if i10, i13, ok := ParseISBNInput(q); ok {
+		fallback = OpenWarningsQuery{ISBN10: i10, ISBN13: i13}
 		detail, by, err = s.resolveISBNCheck(ctx, userID, i10, i13, resolver, res)
 	} else {
 		detail, by, err = s.resolveTextCheck(ctx, userID, q, resolver, res)
@@ -454,7 +463,11 @@ func (s *Store) CheckBook(ctx context.Context, userID, query string, resolver Re
 	if err != nil {
 		return nil, err
 	}
-	if err := s.fillVerdict(ctx, userID, detail, by, res.Candidate, &res.CheckVerdict); err != nil {
+	if len(res.Candidates) > 0 {
+		res.CheckVerdict = res.Candidates[0].CheckVerdict
+		return res, nil
+	}
+	if err := s.fillVerdict(ctx, userID, detail, by, res.Candidate, fallback, &res.CheckVerdict); err != nil {
 		return nil, err
 	}
 	return res, nil
@@ -530,7 +543,7 @@ func (s *Store) resolveTextCheck(ctx context.Context, userID, q string, resolver
 			return nil, "", err
 		}
 		cc := CheckCandidate{Candidate: cand}
-		if err := s.fillVerdict(ctx, userID, detail, by, &cand, &cc.CheckVerdict); err != nil {
+		if err := s.fillVerdict(ctx, userID, detail, by, &cand, OpenWarningsQuery{}, &cc.CheckVerdict); err != nil {
 			return nil, "", err
 		}
 		res.Candidates = append(res.Candidates, cc)

@@ -53,19 +53,44 @@ func (s *Store) visibleCheckWork(ctx context.Context, userID, workID string) (*W
 
 // fillVerdict sets v from the visible match detail (nil for no or an
 // invisible match). No personal information about other members is attached
-// except the actual other owners’ minimal summaries.
-func (s *Store) fillVerdict(ctx context.Context, userID string, detail *WorkDetail, by string, cand *CandidateBook, v *CheckVerdict) error {
-	*v = CheckVerdict{MatchedBy: "none", Verdict: "not_in_library", Headline: "Not in your library"}
+// except the actual other owners’ minimal summaries. For unowned misses,
+// OpenWarnings dataset rows are overlaid using cand and fallback without
+// exposing any hidden work's local rows.
+func (s *Store) fillVerdict(ctx context.Context, userID string, detail *WorkDetail, by string, cand *CandidateBook, fallback OpenWarningsQuery, v *CheckVerdict) error {
+	*v = CheckVerdict{
+		MatchedBy:            "none",
+		Verdict:              "not_in_library",
+		Headline:             "Not in your library",
+		ContentWarnings:      []ContentWarning{},
+		ContentWarningStatus: ContentWarningStatusUnreviewed,
+	}
 	var err error
 	if v.SeriesContext, err = s.checkSeriesContext(ctx, userID, detail, cand); err != nil {
 		return err
 	}
 	if detail == nil {
+		q := openWarningsQueryForCandidate(cand, fallback)
+		if q.ISBN13 == "" && q.ISBN10 == "" && q.OpenLibraryWorkID == "" && q.Title == "" {
+			return nil
+		}
+		ow, err := s.lookupOpenWarnings(ctx, q)
+		if err != nil {
+			return err
+		}
+		v.ContentWarnings, v.ContentWarningStatus = mergeContentWarnings("", nil, nil, ow, s.activeTaxonomy())
 		return nil
 	}
 	v.Work = detail
 	v.MatchedBy = by
 	v.Verdict, v.Headline = verdictForOwnership(detail.Owned, detail.OwnedFormats, detail.UserStatus)
+	v.ContentWarnings = detail.ContentWarnings
+	if v.ContentWarnings == nil {
+		v.ContentWarnings = []ContentWarning{}
+	}
+	v.ContentWarningStatus = detail.ContentWarningStatus
+	if v.ContentWarningStatus == "" {
+		v.ContentWarningStatus = deriveContentWarningStatus(v.ContentWarnings, nil)
+	}
 	v.HouseholdActivity, err = s.householdReadSummaries(ctx, userID, detail.ID)
 	return err
 }

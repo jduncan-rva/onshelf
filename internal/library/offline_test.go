@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -287,7 +288,7 @@ func TestOfflineWorksQueryError(t *testing.T) {
 	if _, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Error Test", Owned: true}); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"user_books", "work_authors", "work_series", "editions", "copies"} {
+	for _, table := range []string{"user_books", "work_authors", "work_series", "editions", "copies", "work_content_warnings", "work_content_warning_dismissals"} {
 		if _, err := s.db.ExecContext(ctx, "ALTER TABLE "+table+" RENAME TO broken_"+table); err != nil {
 			t.Fatal(err)
 		}
@@ -298,5 +299,109 @@ func TestOfflineWorksQueryError(t *testing.T) {
 		if _, err := s.db.ExecContext(ctx, "ALTER TABLE broken_"+table+" RENAME TO "+table); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+type stubOfflineOWLookup struct {
+	batchCalls int
+	lastQuery  []OpenWarningsQuery
+	results    []*OpenWarningsResult
+}
+
+func (l *stubOfflineOWLookup) LookupBook(context.Context, OpenWarningsQuery) (*OpenWarningsResult, error) {
+	return nil, fmt.Errorf("unexpected single LookupBook call in OfflineWorks")
+}
+
+func (l *stubOfflineOWLookup) LookupBooksBatch(_ context.Context, queries []OpenWarningsQuery) ([]*OpenWarningsResult, error) {
+	l.batchCalls++
+	l.lastQuery = append([]OpenWarningsQuery(nil), queries...)
+	return l.results, nil
+}
+
+func TestOfflineWorksOpenWarningsBatchOverlay(t *testing.T) {
+	t.Parallel()
+	s, alice, _ := audiobookFixture(t)
+	ctx := t.Context()
+
+	wHas, err := s.CreateWork(ctx, alice, CreateWorkInput{
+		Title:              "Alpha Book",
+		Authors:            []string{"Ada Writer"},
+		OpenLibraryWorkKey: "/works/OLALPHA1W",
+		ISBN:               "9780441172719",
+		Owned:              true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wClean, err := s.CreateWork(ctx, alice, CreateWorkInput{
+		Title:   "Beta Clean",
+		Authors: []string{"Ben Writer"},
+		Owned:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Override gore locally and dismiss violence; leave grief overlaid from dataset.
+	if _, err := s.AddContentWarning(ctx, alice, wHas.ID, ContentWarningInput{
+		Label:          "Custom Gore",
+		Severity:       "minor",
+		OpenWarningsID: "ow.gore",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DismissContentWarning(ctx, alice, wHas.ID, "ow.violence", "Violence"); err != nil {
+		t.Fatal(err)
+	}
+
+	stub := &stubOfflineOWLookup{
+		results: []*OpenWarningsResult{
+			{
+				WorkID:        "ds-alpha",
+				MatchedBy:     "isbn13",
+				WarningStatus: "has_warnings",
+				Warnings: []OpenWarningsRolledUpWarning{
+					{WarningID: "ow.gore", Label: "Gore", Domain: "Violence", Severity: "graphic", Sources: []string{"btw"}},
+					{WarningID: "ow.violence", Label: "Violence", Domain: "Violence", Severity: "moderate", Sources: []string{"btw"}},
+					{WarningID: "ow.grief", Label: "Grief", Domain: "Death & Grief", Severity: "moderate", Spoiler: true, Sources: []string{"community"}},
+				},
+			},
+			{
+				WorkID:        "ds-beta",
+				MatchedBy:     "match_key",
+				WarningStatus: "verified_none",
+			},
+		},
+	}
+	s.SetOpenWarningsLookup(stub)
+
+	works, err := s.OfflineWorks(ctx, alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stub.batchCalls != 1 || len(stub.lastQuery) != 2 {
+		t.Fatalf("expected 1 batch lookup of 2 works, got calls=%d len=%d", stub.batchCalls, len(stub.lastQuery))
+	}
+	if stub.lastQuery[0].OpenLibraryWorkID != "/works/OLALPHA1W" || stub.lastQuery[0].Author != "Ada Writer" {
+		t.Fatalf("unexpected batch query[0]: %+v", stub.lastQuery[0])
+	}
+
+	byID := map[string]OfflineWork{}
+	for _, w := range works {
+		byID[w.ID] = w
+	}
+	alpha := byID[wHas.ID]
+	if alpha.ContentWarningStatus != ContentWarningStatusHasWarnings || len(alpha.ContentWarnings) != 2 {
+		t.Fatalf("alpha warnings=%+v status=%q", alpha.ContentWarnings, alpha.ContentWarningStatus)
+	}
+	if alpha.ContentWarnings[0].Label != "Grief" || alpha.ContentWarnings[0].Origin != ContentWarningOriginOpenWarnings || !alpha.ContentWarnings[0].Spoiler {
+		t.Fatalf("unexpected overlaid warning: %+v", alpha.ContentWarnings[0])
+	}
+	if alpha.ContentWarnings[1].Label != "Custom Gore" || alpha.ContentWarnings[1].Origin != ContentWarningOriginLocal || alpha.ContentWarnings[1].WarningID != "ow.gore" {
+		t.Fatalf("unexpected local override warning: %+v", alpha.ContentWarnings[1])
+	}
+
+	beta := byID[wClean.ID]
+	if beta.ContentWarningStatus != ContentWarningStatusVerifiedNone || beta.ContentWarnings == nil || len(beta.ContentWarnings) != 0 {
+		t.Fatalf("beta warnings=%#v status=%q", beta.ContentWarnings, beta.ContentWarningStatus)
 	}
 }

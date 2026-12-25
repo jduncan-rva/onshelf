@@ -21,11 +21,13 @@ var (
 )
 
 type Store struct {
-	db               *sql.DB
-	coversDir        string
-	now              func() time.Time
-	taxonomyMu       sync.RWMutex
-	taxonomyProvider func() *taxonomy.Taxonomy
+	db                 *sql.DB
+	coversDir          string
+	now                func() time.Time
+	taxonomyMu         sync.RWMutex
+	taxonomyProvider   func() *taxonomy.Taxonomy
+	openWarningsMu     sync.RWMutex
+	openWarningsLookup OpenWarningsLookup
 }
 
 func NewStore(conn *sql.DB, coversDir string) *Store {
@@ -55,6 +57,22 @@ func (s *Store) activeTaxonomy() *taxonomy.Taxonomy {
 		}
 	}
 	return taxonomy.Embedded()
+}
+
+// SetOpenWarningsLookup configures an optional read-only OpenWarnings dataset
+// lookup provider used to overlay warnings at read time without importing
+// internal/openwarnings.
+func (s *Store) SetOpenWarningsLookup(lookup OpenWarningsLookup) {
+	s.openWarningsMu.Lock()
+	s.openWarningsLookup = lookup
+	s.openWarningsMu.Unlock()
+}
+
+func (s *Store) activeOpenWarningsLookup() OpenWarningsLookup {
+	s.openWarningsMu.RLock()
+	lookup := s.openWarningsLookup
+	s.openWarningsMu.RUnlock()
+	return lookup
 }
 
 // Resolver is satisfied by metadata.Resolver so CheckBook can resolve unknown
