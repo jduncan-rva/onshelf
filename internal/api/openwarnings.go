@@ -11,6 +11,8 @@ func (s *Server) registerOpenWarningsRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/v1/household/openwarnings", s.requireAuth(s.handleGetOpenWarnings))
 	m.HandleFunc("PUT /api/v1/household/openwarnings", s.requireAdmin(denyAccessTokens(requireJSON(s.handlePutOpenWarnings))))
 	m.HandleFunc("POST /api/v1/household/openwarnings/refresh", s.requireAdmin(s.handleRefreshOpenWarnings))
+	m.HandleFunc("GET /api/v1/works/{id}/content-warnings/contribution", s.requireAuth(s.handleGetOpenWarningsContribution))
+	m.HandleFunc("POST /api/v1/works/{id}/content-warnings/contribution", s.requireAuth(requireJSON(s.handleSubmitOpenWarningsContribution)))
 }
 
 func (s *Server) requireOpenWarnings(w http.ResponseWriter) bool {
