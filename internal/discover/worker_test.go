@@ -324,14 +324,14 @@ func TestWorkerVerifiesAndFiltersCandidates(t *testing.T) {
 
 func TestWorkerRejectsNonOpenLibraryResults(t *testing.T) {
 	t.Parallel()
-	_, ok := matchOpenLibrary("Dune", "Frank Herbert", []library.CandidateBook{
+	_, ok := metadata.MatchOpenLibrary("Dune", "Frank Herbert", []library.CandidateBook{
 		{Title: "Dune", Authors: []string{"Frank Herbert"}, OpenLibraryWorkKey: "/works/OL1W", Source: "googlebooks"},
 		{Title: "Dune", Authors: []string{"Frank Herbert"}, OpenLibraryWorkKey: "/works/OL1W", Source: "hardcover"},
 	})
 	if ok {
 		t.Fatal("expected non-openlibrary candidates to be rejected")
 	}
-	got, ok := matchOpenLibrary("The Dune", "Frank Herbert", []library.CandidateBook{
+	got, ok := metadata.MatchOpenLibrary("The Dune", "Frank Herbert", []library.CandidateBook{
 		{Title: "Dune", Authors: []string{"Frank Herbert"}, OpenLibraryWorkKey: "/works/OL1W", Source: "openlibrary"},
 	})
 	if !ok || got.OpenLibraryWorkKey != "/works/OL1W" {
@@ -525,7 +525,7 @@ func TestMatchOpenLibraryVariants(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := matchOpenLibrary(tc.wantTitle, tc.wantAuthor, []library.CandidateBook{
+			got, ok := metadata.MatchOpenLibrary(tc.wantTitle, tc.wantAuthor, []library.CandidateBook{
 				{Title: tc.gotTitle, Authors: tc.gotAuthors, OpenLibraryWorkKey: "/works/OL1W", Source: "openlibrary"},
 			})
 			if ok != tc.wantMatch {

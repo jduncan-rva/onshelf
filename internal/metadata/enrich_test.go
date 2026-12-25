@@ -891,9 +891,16 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 			"/authors/OL1A.json":       `{"name":"Frank Herbert"}`,
 		})
 		var sawTitleQuery atomic.Bool
+		var seriesHits atomic.Int32
 		srv, hits := newHardcoverTestServer(t, token, func(t *testing.T, w http.ResponseWriter, _ *http.Request, req hcGraphQLReq) {
 			w.Header().Set("Content-Type", "application/json")
 			switch {
+			case strings.HasPrefix(req.Query, "query SeriesBibliography"):
+				seriesHits.Add(1)
+				if req.Variables["name"] != "Dune" {
+					t.Errorf("series name = %v, want Dune", req.Variables["name"])
+				}
+				_, _ = w.Write([]byte(`{"data":{"series":[]}}`))
 			case strings.Contains(req.Query, "isbn_13"):
 				_, _ = w.Write([]byte(`{"data":{"editions":[]}}`))
 			case strings.Contains(req.Query, "books(where: {title:"):
@@ -915,8 +922,11 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 		}
 		e.processOnce()
 
-		if !sawTitleQuery.Load() || hits.Load() != 2 {
-			t.Fatalf("sawTitleQuery=%v hits=%d, want true and 2 (ISBN miss + title fallback)", sawTitleQuery.Load(), hits.Load())
+		if !sawTitleQuery.Load() || hits.Load()-seriesHits.Load() != 2 {
+			t.Fatalf("sawTitleQuery=%v work hits=%d, want true and 2 (ISBN miss + title fallback)", sawTitleQuery.Load(), hits.Load()-seriesHits.Load())
+		}
+		if seriesHits.Load() != 1 {
+			t.Fatalf("series hits = %d, want 1", seriesHits.Load())
 		}
 		got, err := store.GetWork(ctx, user, w.ID)
 		if err != nil {
@@ -938,7 +948,16 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 		e, store, user, _ := enricherFixture(t, map[string]string{
 			"/search.json": `{"docs":[]}`,
 		})
+		var seriesHits atomic.Int32
 		srv, hits := newHardcoverTestServer(t, token, func(t *testing.T, w http.ResponseWriter, _ *http.Request, req hcGraphQLReq) {
+			if strings.HasPrefix(req.Query, "query SeriesBibliography") {
+				seriesHits.Add(1)
+				if req.Variables["name"] != "Foundation" {
+					t.Errorf("series name = %v, want Foundation", req.Variables["name"])
+				}
+				_, _ = w.Write([]byte(`{"data":{"series":[]}}`))
+				return
+			}
 			if !strings.Contains(req.Query, "editions(where: {asin:") || req.Variables["asin"] != "B00123456X" {
 				t.Errorf("unexpected query=%s vars=%v", req.Query, req.Variables)
 			}
@@ -960,8 +979,11 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 		}
 		e.processOnce()
 
-		if hits.Load() != 1 {
-			t.Fatalf("hardcover hits = %d, want 1", hits.Load())
+		if workHits := hits.Load() - seriesHits.Load(); workHits != 1 {
+			t.Fatalf("hardcover work hits = %d, want 1", workHits)
+		}
+		if seriesHits.Load() != 1 {
+			t.Fatalf("series hits = %d, want 1", seriesHits.Load())
 		}
 		got, err := store.GetWork(ctx, user, w.ID)
 		if err != nil {

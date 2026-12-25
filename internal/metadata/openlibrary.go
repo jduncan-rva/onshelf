@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -63,7 +64,12 @@ func (r *Resolver) lookupOpenLibraryASIN(ctx context.Context, asin string) (*lib
 }
 
 func (r *Resolver) searchOpenLibrary(ctx context.Context, query string, limit int) ([]library.CandidateBook, error) {
-	target := strings.TrimRight(r.cfg.OpenLibraryBase, "/") + "/search.json?q=" + url.QueryEscape(strings.TrimSpace(query)) + "&limit=" + strconv.Itoa(limit)
+	params := url.Values{
+		"q":      {strings.TrimSpace(query)},
+		"limit":  {strconv.Itoa(limit)},
+		"fields": {"key,title,author_name,first_publish_year,isbn,number_of_pages_median,cover_i"},
+	}
+	target := strings.TrimRight(r.cfg.OpenLibraryBase, "/") + "/search.json?" + params.Encode()
 	var payload struct {
 		Docs []struct {
 			Key              string   `json:"key"`
@@ -77,6 +83,9 @@ func (r *Resolver) searchOpenLibrary(ctx context.Context, query string, limit in
 	}
 	if err := r.fetchJSON(ctx, http.MethodGet, target, nil, nil, &payload); err != nil {
 		return nil, err
+	}
+	if payload.Docs == nil {
+		return nil, errors.New("open library search response missing docs")
 	}
 	out := make([]library.CandidateBook, 0, len(payload.Docs))
 	for _, d := range payload.Docs {
