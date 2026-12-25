@@ -12,7 +12,22 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/library"
 )
 
-const maxHardcoverGenres = 5
+const (
+	maxHardcoverGenres = 5
+	hcBookFields       = `id title description pages release_year cached_tags image { url } book_series(limit: 1) { position series { name } }`
+)
+
+type hcContribution struct {
+	Author *struct {
+		Name string `json:"name"`
+	} `json:"author"`
+}
+
+type hcEdition struct {
+	ISBN10 string `json:"isbn_10"`
+	ISBN13 string `json:"isbn_13"`
+	Book   hcBook `json:"book"`
+}
 
 type hcBook struct {
 	ID          int             `json:"id"`
@@ -30,13 +45,42 @@ type hcBook struct {
 			Name string `json:"name"`
 		} `json:"series"`
 	} `json:"book_series"`
+	Contributions []hcContribution `json:"contributions"`
 }
 
 func (r *Resolver) lookupHardcoverISBN(ctx context.Context, isbn string) (*library.CandidateBook, error) {
-	query := `query($isbn: String!) { editions(where: {isbn_13: {_eq: $isbn}}, limit: 1) { book { id title description pages release_year cached_tags image { url } book_series(limit: 1) { position series { name } } } } }`
+	query := `query($isbn: String!) { editions(where: {isbn_13: {_eq: $isbn}}, limit: 1) { book { ` + hcBookFields + ` } } }`
+	ed, err := r.lookupHardcoverEdition(ctx, query, map[string]any{"isbn": isbn})
+	if err != nil || ed == nil {
+		return nil, err
+	}
+	return candidateFromHardcover(&ed.Book), nil
+}
+
+func (r *Resolver) lookupHardcoverASIN(ctx context.Context, asin string) (*library.CandidateBook, error) {
+	query := `query($asin: String!) { editions(where: {asin: {_eq: $asin}}, limit: 1) { isbn_10 isbn_13 book { ` + hcBookFields + ` contributions { author { name } } } } }`
+	ed, err := r.lookupHardcoverEdition(ctx, query, map[string]any{"asin": asin})
+	if err != nil || ed == nil {
+		return nil, err
+	}
+	cand := candidateFromHardcover(&ed.Book)
+	for _, raw := range []string{ed.ISBN13, ed.ISBN10} {
+		if a, b, ok := library.NormalizeISBN(raw); ok {
+			if cand.ISBN10 == "" {
+				cand.ISBN10 = a
+			}
+			if cand.ISBN13 == "" {
+				cand.ISBN13 = b
+			}
+		}
+	}
+	return cand, nil
+}
+
+func (r *Resolver) lookupHardcoverEdition(ctx context.Context, query string, variables map[string]any) (*hcEdition, error) {
 	body, err := json.Marshal(map[string]any{
 		"query":     query,
-		"variables": map[string]any{"isbn": isbn},
+		"variables": variables,
 	})
 	if err != nil {
 		return nil, err
@@ -50,9 +94,7 @@ func (r *Resolver) lookupHardcoverISBN(ctx context.Context, isbn string) (*libra
 			Message string `json:"message"`
 		} `json:"errors"`
 		Data struct {
-			Editions *[]struct {
-				Book hcBook `json:"book"`
-			} `json:"editions"`
+			Editions *[]hcEdition `json:"editions"`
 		} `json:"data"`
 	}
 	if err := r.fetchJSON(ctx, http.MethodPost, r.cfg.HardcoverURL, bytes.NewReader(body), headers, &payload); err != nil {
@@ -71,12 +113,13 @@ func (r *Resolver) lookupHardcoverISBN(ctx context.Context, isbn string) (*libra
 	if len(*payload.Data.Editions) == 0 {
 		return nil, nil
 	}
-	return candidateFromHardcover(&(*payload.Data.Editions)[0].Book), nil
+	return &(*payload.Data.Editions)[0], nil
 }
 
 func candidateFromHardcover(b *hcBook) *library.CandidateBook {
 	cand := &library.CandidateBook{
 		Title:           b.Title,
+		Authors:         extractHardcoverAuthors(b.Contributions),
 		Description:     b.Description,
 		HardcoverBookID: &b.ID,
 		Genres:          extractHardcoverGenres(b.CachedTags),
@@ -98,6 +141,26 @@ func candidateFromHardcover(b *hcBook) *library.CandidateBook {
 		cand.SeriesPosition = b.BookSeries[0].Position
 	}
 	return cand
+}
+
+func extractHardcoverAuthors(contributions []hcContribution) []string {
+	if len(contributions) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(contributions))
+	var authors []string
+	for _, c := range contributions {
+		if c.Author == nil {
+			continue
+		}
+		name := strings.TrimSpace(c.Author.Name)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		authors = append(authors, name)
+	}
+	return authors
 }
 
 func extractHardcoverGenres(raw json.RawMessage) []string {
@@ -139,14 +202,22 @@ func mergeHardcover(cand, hc *library.CandidateBook) *library.CandidateBook {
 	if cand.HardcoverBookID == nil && hc.HardcoverBookID != nil {
 		cand.HardcoverBookID = hc.HardcoverBookID
 	}
-	if cand.CoverURL == "" && hc.CoverURL != "" {
-		cand.CoverURL = hc.CoverURL
-	}
-	if cand.Description == "" && hc.Description != "" {
-		cand.Description = hc.Description
-	}
+	cand.CoverURL = firstNonEmpty(cand.CoverURL, hc.CoverURL)
+	cand.Description = firstNonEmpty(cand.Description, hc.Description)
 	if len(hc.Genres) > 0 {
 		cand.Genres = hc.Genres
 	}
+	if len(cand.Authors) == 0 && len(hc.Authors) > 0 {
+		cand.Authors = hc.Authors
+	}
+	cand.ISBN10 = firstNonEmpty(cand.ISBN10, hc.ISBN10)
+	cand.ISBN13 = firstNonEmpty(cand.ISBN13, hc.ISBN13)
 	return cand
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }

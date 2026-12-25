@@ -153,6 +153,51 @@ func (r *Resolver) LookupISBN(ctx context.Context, rawISBN string) (*library.Can
 	return cand, nil
 }
 
+// LookupASIN resolves a Kindle ASIN through Open Library search (id_amazon) and optional Hardcover catalog.
+// It never calls Google Books or Amazon.
+func (r *Resolver) LookupASIN(ctx context.Context, rawASIN string) (*library.CandidateBook, error) {
+	if r.cfg.Disabled {
+		return nil, nil
+	}
+	asin, ok := library.NormalizeASIN(rawASIN)
+	if !ok {
+		return nil, fmt.Errorf("invalid ASIN %q", rawASIN)
+	}
+
+	// Provider failures only matter when no provider produced a candidate; a genuine no-match
+	// (empty Open Library docs / 404, empty Hardcover editions) is not an error.
+	var failures []error
+	cand, err := r.lookupOpenLibraryASIN(ctx, asin)
+	if err != nil {
+		if !errors.Is(err, errNotFound) {
+			failures = append(failures, fmt.Errorf("open library: %w", err))
+		}
+		cand = nil
+	}
+	if r.cfg.HardcoverToken != "" {
+		hc, err := r.lookupHardcoverASIN(ctx, asin)
+		switch {
+		case err != nil && cand != nil:
+			log.Printf("metadata: hardcover lookup failed for %s: %v", asin, r.redact(err))
+		case err != nil:
+			failures = append(failures, fmt.Errorf("hardcover: %w", err))
+		case hc != nil:
+			cand = mergeHardcover(cand, hc)
+		}
+	}
+	if cand == nil {
+		if len(failures) > 0 {
+			return nil, r.redact(fmt.Errorf("asin lookup %s: %w", asin, errors.Join(failures...)))
+		}
+		return nil, nil
+	}
+	cand.ASIN = asin
+	if cand.Format == "" {
+		cand.Format = "ebook"
+	}
+	return cand, nil
+}
+
 // errNotFound marks an upstream 404 (a genuine no-match for Open Library ISBN lookups).
 var errNotFound = errors.New("not found")
 

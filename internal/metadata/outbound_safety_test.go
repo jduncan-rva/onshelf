@@ -185,3 +185,56 @@ func TestErrorsNeverLeakCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestLookupASINRedirectAndCredentialSafety(t *testing.T) {
+	t.Parallel()
+	const gbKey, hcToken = "gb+asin/key&1", "hc-asin/tok+2"
+	var leaked sync.Map
+	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked.Store("hit", r.URL.String()+"|"+r.Header.Get("Authorization"))
+		fmt.Fprint(w, `{}`)
+	}))
+	defer evil.Close()
+
+	var googleHits sync.Map
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/search.json":
+			http.Redirect(w, r, evil.URL+"/x", http.StatusFound)
+		case "/graphql":
+			http.Redirect(w, r, evil.URL+"/hc", http.StatusFound)
+		case "/books/v1/volumes":
+			googleHits.Store("hit", true)
+			http.Error(w, "unexpected", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	res := NewResolver(Config{
+		OpenLibraryBase: srv.URL,
+		GoogleBooksBase: srv.URL,
+		GoogleBooksKey:  gbKey,
+		HardcoverURL:    srv.URL + "/graphql",
+		HardcoverToken:  hcToken,
+		HTTPClient:      &http.Client{},
+	})
+	cand, err := res.LookupASIN(context.Background(), "B00B7NPRY8")
+	if err == nil || cand != nil {
+		t.Fatalf("LookupASIN = (%+v, %v), want error", cand, err)
+	}
+	if _, ok := leaked.Load("hit"); ok {
+		t.Fatal("redirect target contacted")
+	}
+	if _, ok := googleHits.Load("hit"); ok {
+		t.Fatal("Google Books contacted")
+	}
+	for e := error(err); e != nil; e = errors.Unwrap(e) {
+		for _, s := range []string{gbKey, hcToken, "gb%2Basin", "hc-asin%2Ftok"} {
+			if strings.Contains(e.Error(), s) {
+				t.Fatalf("credential %q leaked in %q", s, e.Error())
+			}
+		}
+	}
+}
