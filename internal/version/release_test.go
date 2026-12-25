@@ -2,22 +2,21 @@ package version
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
-func TestReleaseCheckerUpdateAndHeaders(t *testing.T) {
+func TestReleaseCheckerLiveHeadersAndNoCache(t *testing.T) {
 	t.Parallel()
 
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		if r.URL.Path != "/repos/jduncan-rva/onshelf/releases/latest" {
+		if r.URL.Path != latestReleasePath {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
 		if r.Header.Get("Authorization") != "" {
@@ -26,53 +25,36 @@ func TestReleaseCheckerUpdateAndHeaders(t *testing.T) {
 		if got := r.Header.Get("User-Agent"); got == "" {
 			t.Errorf("expected non-empty User-Agent header")
 		}
+		if got := r.Header.Get("Accept"); got != "application/vnd.github+json" {
+			t.Errorf("Accept = %q, want application/vnd.github+json", got)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"tag_name":"v2026.12.24-newsha","html_url":"https://evil.example/phish"}`))
 	}))
 	t.Cleanup(srv.Close)
 
-	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
-	checker := newReleaseChecker(
-		srv.URL,
-		srv.Client(),
-		time.Hour,
-		5*time.Minute,
-		func() time.Time { return now },
-		func() Info {
-			return Info{Version: "v2026.12.01-oldsha", Commit: "oldsha", BuildTime: "2026-12-01T00:00:00Z"}
-		},
-	)
+	checker := NewReleaseCheckerForTest(srv.URL, srv.Client(), func() Info {
+		return Info{Version: "v2026.12.01-oldsha", Commit: "oldsha", BuildTime: "2026-12-01T00:00:00Z"}
+	})
 
-	got := checker.Check(context.Background())
-	if got.Version != "v2026.12.01-oldsha" || got.Commit != "oldsha" || got.BuildTime != "2026-12-01T00:00:00Z" {
-		t.Fatalf("unexpected info: %+v", got.Info)
-	}
-	if got.Update == nil {
-		t.Fatalf("expected update, got nil")
-	}
-	if got.Update.Tag != "v2026.12.24-newsha" {
-		t.Fatalf("update.tag = %q, want %q", got.Update.Tag, "v2026.12.24-newsha")
+	got, err := checker.Check(context.Background())
+	if err != nil {
+		t.Fatalf("first Check error: %v", err)
 	}
 	wantURL := "https://github.com/jduncan-rva/onshelf/releases/tag/v2026.12.24-newsha"
-	if got.Update.URL != wantURL {
-		t.Fatalf("update.url = %q, want %q", got.Update.URL, wantURL)
+	if got.Tag != "v2026.12.24-newsha" || got.URL != wantURL || !got.UpdateAvailable {
+		t.Fatalf("unexpected result: %+v", got)
 	}
 
-	// Second call within TTL hits cache.
-	now = now.Add(59 * time.Minute)
-	got2 := checker.Check(context.Background())
-	if got2.Update == nil || got2.Update.Tag != "v2026.12.24-newsha" {
-		t.Fatalf("cached check mismatch: %+v", got2)
+	got2, err := checker.Check(context.Background())
+	if err != nil {
+		t.Fatalf("second Check error: %v", err)
 	}
-	if hits.Load() != 1 {
-		t.Fatalf("upstream hits within TTL = %d, want 1", hits.Load())
+	if got2 != got {
+		t.Fatalf("second result = %+v, want %+v", got2, got)
 	}
-
-	// Call at TTL expiry refetches.
-	now = now.Add(time.Minute)
-	_ = checker.Check(context.Background())
 	if hits.Load() != 2 {
-		t.Fatalf("upstream hits after TTL = %d, want 2", hits.Load())
+		t.Fatalf("upstream hits = %d, want 2", hits.Load())
 	}
 }
 
@@ -87,31 +69,39 @@ func TestReleaseCheckerMatchingAndDevVersion(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	// Dev build skips GitHub entirely.
-	devChecker := NewReleaseCheckerForTest(srv.URL, srv.Client(), func() Info {
-		return Info{Version: "dev", Commit: "unknown", BuildTime: "unknown"}
-	})
-	if st := devChecker.Check(context.Background()); st.Update != nil || st.Version != "dev" {
-		t.Fatalf("dev check = %+v, want version dev and nil update", st)
+	for _, ver := range []string{"dev", ""} {
+		checker := NewReleaseCheckerForTest(srv.URL, srv.Client(), func() Info {
+			return Info{Version: ver, Commit: "unknown", BuildTime: "unknown"}
+		})
+		if _, err := checker.Check(context.Background()); !errors.Is(err, ErrDevBuild) {
+			t.Fatalf("version %q error = %v, want ErrDevBuild", ver, err)
+		}
 	}
 	if hits.Load() != 0 {
-		t.Fatalf("dev build made %d upstream requests, want 0", hits.Load())
+		t.Fatalf("dev/empty builds made %d upstream requests, want 0", hits.Load())
 	}
 
-	// Exact matching tag yields nil update.
 	matchChecker := NewReleaseCheckerForTest(srv.URL, srv.Client(), func() Info {
 		return Info{Version: "v2026.12.24-abc1234", Commit: "abc1234", BuildTime: "2026-12-24T00:00:00Z"}
 	})
-	if st := matchChecker.Check(context.Background()); st.Update != nil {
-		t.Fatalf("matching tag update = %+v, want nil", st.Update)
+	matchRes, err := matchChecker.Check(context.Background())
+	if err != nil {
+		t.Fatalf("matching Check error: %v", err)
+	}
+	if matchRes.UpdateAvailable || matchRes.Tag != "v2026.12.24-abc1234" {
+		t.Fatalf("matching result = %+v, want up to date", matchRes)
 	}
 
-	// No normalization: missing leading "v" counts as differing.
+	// Exact equality: missing leading "v" counts as differing.
 	noVChecker := NewReleaseCheckerForTest(srv.URL, srv.Client(), func() Info {
 		return Info{Version: "2026.12.24-abc1234", Commit: "abc1234", BuildTime: "2026-12-24T00:00:00Z"}
 	})
-	if st := noVChecker.Check(context.Background()); st.Update == nil || st.Update.Tag != "v2026.12.24-abc1234" {
-		t.Fatalf("exact equality check update = %+v, want v2026.12.24-abc1234", st.Update)
+	noVRes, err := noVChecker.Check(context.Background())
+	if err != nil {
+		t.Fatalf("exact equality Check error: %v", err)
+	}
+	if !noVRes.UpdateAvailable || noVRes.Tag != "v2026.12.24-abc1234" {
+		t.Fatalf("exact equality result = %+v, want update_available=true", noVRes)
 	}
 }
 
@@ -127,27 +117,44 @@ func TestReleaseCheckerEscapesTagInURL(t *testing.T) {
 	checker := NewReleaseCheckerForTest(srv.URL, srv.Client(), func() Info {
 		return Info{Version: "v2026.12.01-old", Commit: "old", BuildTime: "2026-12-01T00:00:00Z"}
 	})
-	got := checker.Check(context.Background())
+	got, err := checker.Check(context.Background())
+	if err != nil {
+		t.Fatalf("Check error: %v", err)
+	}
 	wantURL := "https://github.com/jduncan-rva/onshelf/releases/tag/v2026.12.24%2Frc%201%3Fx%23y"
-	if got.Update == nil || got.Update.URL != wantURL {
-		t.Fatalf("update = %+v, want URL %q", got.Update, wantURL)
+	if got.URL != wantURL {
+		t.Fatalf("url = %q, want %q", got.URL, wantURL)
 	}
 }
 
-func TestReleaseCheckerFailuresAreCachedAndBounded(t *testing.T) {
+func TestReleaseCheckerErrorsAreRedactedAndUncached(t *testing.T) {
 	t.Parallel()
 
+	const leaked = "upstream-secret-body-token"
 	tests := []struct {
 		name    string
 		handler http.HandlerFunc
 	}{
-		{"rate limit 403", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }},
-		{"server error 500", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }},
+		{"rate limit 403", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(leaked))
+		}},
+		{"server error 500", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(leaked))
+		}},
 		{"redirect refused", func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/other", http.StatusFound)
 		}},
-		{"invalid json", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{not json`)) }},
-		{"blank tag", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"tag_name":"   "}`)) }},
+		{"invalid json", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{not json ` + leaked))
+		}},
+		{"blank tag", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"tag_name":"   "}`))
+		}},
+		{"missing tag", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"name":"v1"}`))
+		}},
 		{"oversized body", func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"tag_name":"v1","pad":"` + strings.Repeat("a", int(maxReleaseBodyBytes)+16) + `"}`))
 		}},
@@ -163,80 +170,48 @@ func TestReleaseCheckerFailuresAreCachedAndBounded(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 
-			now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
-			checker := newReleaseChecker(
-				srv.URL,
-				defaultReleaseHTTPClient(),
-				time.Hour,
-				10*time.Minute,
-				func() time.Time { return now },
-				func() Info { return Info{Version: "v2026.12.01-old", Commit: "old", BuildTime: "2026-12-01T00:00:00Z"} },
-			)
-			if st := checker.Check(context.Background()); st.Update != nil {
-				t.Fatalf("expected nil update, got %+v", st.Update)
-			}
-			now = now.Add(9 * time.Minute)
-			if st := checker.Check(context.Background()); st.Update != nil {
-				t.Fatalf("expected cached nil update, got %+v", st.Update)
-			}
-			if hits.Load() != 1 {
-				t.Fatalf("upstream hits within failure TTL = %d, want 1", hits.Load())
-			}
-			now = now.Add(time.Minute)
-			_ = checker.Check(context.Background())
-			if hits.Load() != 2 {
-				t.Fatalf("upstream hits after failure TTL = %d, want 2", hits.Load())
+			checker := NewReleaseCheckerForTest(srv.URL, defaultReleaseHTTPClient(), func() Info {
+				return Info{Version: "v2026.12.01-old", Commit: "old", BuildTime: "2026-12-01T00:00:00Z"}
+			})
+
+			for i := 1; i <= 2; i++ {
+				_, err := checker.Check(context.Background())
+				if err == nil {
+					t.Fatalf("call %d: expected error, got nil", i)
+				}
+				var upErr *UpstreamError
+				if !errors.As(err, &upErr) {
+					t.Fatalf("call %d: expected *UpstreamError, got %T: %v", i, err, err)
+				}
+				if strings.Contains(upErr.Message, leaked) || strings.Contains(err.Error(), leaked) {
+					t.Fatalf("call %d: error leaked upstream body: %v", i, err)
+				}
+				if hits.Load() != int32(i) {
+					t.Fatalf("call %d: upstream hits = %d, want %d", i, hits.Load(), i)
+				}
 			}
 		})
 	}
 }
 
-func TestReleaseCheckerCoalescesConcurrentRequests(t *testing.T) {
+func TestReleaseCheckerUnreachable(t *testing.T) {
 	t.Parallel()
 
-	var hits atomic.Int32
-	started := make(chan struct{})
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if hits.Add(1) == 1 {
-			close(started)
-			<-release
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"tag_name":"v2026.12.24-newsha"}`))
-	}))
-	t.Cleanup(srv.Close)
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	srv.Close()
 
-	checker := NewReleaseCheckerForTest(srv.URL, srv.Client(), func() Info {
-		return Info{Version: "v2026.12.01-oldsha", Commit: "oldsha", BuildTime: "2026-12-01T00:00:00Z"}
+	checker := NewReleaseCheckerForTest(srv.URL, defaultReleaseHTTPClient(), func() Info {
+		return Info{Version: "v2026.12.01-old", Commit: "old", BuildTime: "2026-12-01T00:00:00Z"}
 	})
-
-	const callers = 8
-	results := make([]Status, callers)
-	var wg sync.WaitGroup
-	wg.Add(callers)
-
-	go func() {
-		defer wg.Done()
-		results[0] = checker.Check(context.Background())
-	}()
-	<-started
-	for i := 1; i < callers; i++ {
-		go func(idx int) {
-			defer wg.Done()
-			results[idx] = checker.Check(context.Background())
-		}(i)
+	_, err := checker.Check(context.Background())
+	if err == nil {
+		t.Fatal("expected error for unreachable upstream, got nil")
 	}
-	time.Sleep(25 * time.Millisecond)
-	close(release)
-	wg.Wait()
-
-	if hits.Load() != 1 {
-		t.Fatalf("concurrent callers triggered %d upstream requests, want 1", hits.Load())
+	var upErr *UpstreamError
+	if !errors.As(err, &upErr) {
+		t.Fatalf("expected *UpstreamError, got %T: %v", err, err)
 	}
-	for i, res := range results {
-		if res.Update == nil || res.Update.Tag != "v2026.12.24-newsha" {
-			t.Fatalf("caller %d got %+v, want update v2026.12.24-newsha", i, res.Update)
-		}
+	if strings.Contains(upErr.Message, srv.URL) {
+		t.Fatalf("client message leaked upstream URL: %q", upErr.Message)
 	}
 }

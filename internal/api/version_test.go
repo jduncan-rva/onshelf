@@ -56,8 +56,8 @@ func newVersionTestServer(t *testing.T, checker *version.ReleaseChecker) (*Serve
 	return srv, adminCookie, memberCookie
 }
 
-func getHouseholdVersion(srv *Server, cookie *http.Cookie) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/household/version", nil)
+func doVersionReq(srv *Server, method, path string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, nil)
 	if cookie != nil {
 		req.AddCookie(cookie)
 	}
@@ -69,10 +69,10 @@ func getHouseholdVersion(srv *Server, cookie *http.Cookie) *httptest.ResponseRec
 func TestHouseholdVersionAPI(t *testing.T) {
 	t.Parallel()
 
-	t.Run("auth and update available with caching", func(t *testing.T) {
+	t.Run("auth, GET has zero upstream hits, consecutive POSTs hit upstream each time", func(t *testing.T) {
 		t.Parallel()
 		var hits atomic.Int32
-		gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			hits.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"tag_name":"v2026.12.24-newsha","html_url":"https://evil.example/bad"}`))
@@ -84,45 +84,111 @@ func TestHouseholdVersionAPI(t *testing.T) {
 		})
 		srv, adminCookie, memberCookie := newVersionTestServer(t, checker)
 
-		if rec := getHouseholdVersion(srv, nil); rec.Code != http.StatusUnauthorized {
-			t.Fatalf("unauth GET: %d %s", rec.Code, rec.Body.String())
-		}
-		if rec := getHouseholdVersion(srv, memberCookie); rec.Code != http.StatusForbidden {
-			t.Fatalf("member GET: %d %s", rec.Code, rec.Body.String())
+		for _, tc := range []struct {
+			method string
+			path   string
+		}{
+			{http.MethodGet, "/api/v1/household/version"},
+			{http.MethodPost, "/api/v1/household/version/check"},
+		} {
+			if rec := doVersionReq(srv, tc.method, tc.path, nil); rec.Code != http.StatusUnauthorized {
+				t.Fatalf("unauth %s %s: %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
+			}
+			if rec := doVersionReq(srv, tc.method, tc.path, memberCookie); rec.Code != http.StatusForbidden {
+				t.Fatalf("member %s %s: %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
+			}
 		}
 
-		rec := getHouseholdVersion(srv, adminCookie)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("admin GET: %d %s", rec.Code, rec.Body.String())
+		getRec := doVersionReq(srv, http.MethodGet, "/api/v1/household/version", adminCookie)
+		if getRec.Code != http.StatusOK {
+			t.Fatalf("admin GET: %d %s", getRec.Code, getRec.Body.String())
 		}
-		var got version.Status
-		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
-			t.Fatalf("decode response: %v", err)
+		var rawInfo map[string]any
+		if err := json.Unmarshal(getRec.Body.Bytes(), &rawInfo); err != nil {
+			t.Fatalf("decode GET response: %v", err)
 		}
-		if got.Version != "v2026.12.01-oldsha" || got.Commit != "oldsha" || got.BuildTime != "2026-12-01T00:00:00Z" {
-			t.Fatalf("unexpected info: %+v", got.Info)
+		if len(rawInfo) != 3 || rawInfo["version"] != "v2026.12.01-oldsha" || rawInfo["commit"] != "oldsha" || rawInfo["build_time"] != "2026-12-01T00:00:00Z" {
+			t.Fatalf("unexpected GET payload: %v", rawInfo)
 		}
+		if hits.Load() != 0 {
+			t.Fatalf("GET triggered %d upstream hits, want 0", hits.Load())
+		}
+
 		wantURL := "https://github.com/jduncan-rva/onshelf/releases/tag/v2026.12.24-newsha"
-		if got.Update == nil || got.Update.Tag != "v2026.12.24-newsha" || got.Update.URL != wantURL {
-			t.Fatalf("unexpected update: %+v", got.Update)
-		}
-
-		// Second call within TTL makes no upstream request.
-		rec2 := getHouseholdVersion(srv, adminCookie)
-		if rec2.Code != http.StatusOK {
-			t.Fatalf("second admin GET: %d %s", rec2.Code, rec2.Body.String())
-		}
-		if hits.Load() != 1 {
-			t.Fatalf("upstream hits = %d, want 1", hits.Load())
+		for i := 1; i <= 2; i++ {
+			rec := doVersionReq(srv, http.MethodPost, "/api/v1/household/version/check", adminCookie)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST check #%d: %d %s", i, rec.Code, rec.Body.String())
+			}
+			var got version.ReleaseCheckResult
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decode POST check #%d: %v", i, err)
+			}
+			if got.Tag != "v2026.12.24-newsha" || got.URL != wantURL || !got.UpdateAvailable {
+				t.Fatalf("POST check #%d payload = %+v", i, got)
+			}
+			if hits.Load() != int32(i) {
+				t.Fatalf("after POST #%d upstream hits = %d, want %d", i, hits.Load(), i)
+			}
 		}
 	})
 
-	t.Run("github error still returns 200 with null update", func(t *testing.T) {
+	t.Run("matching tag returns up to date", func(t *testing.T) {
+		t.Parallel()
+		gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"tag_name":"v2026.12.24-abc1234"}`))
+		}))
+		t.Cleanup(gh.Close)
+
+		checker := version.NewReleaseCheckerForTest(gh.URL, gh.Client(), func() version.Info {
+			return version.Info{Version: "v2026.12.24-abc1234", Commit: "abc1234", BuildTime: "2026-12-24T00:00:00Z"}
+		})
+		srv, adminCookie, _ := newVersionTestServer(t, checker)
+
+		rec := doVersionReq(srv, http.MethodPost, "/api/v1/household/version/check", adminCookie)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST check up-to-date: %d %s", rec.Code, rec.Body.String())
+		}
+		var got version.ReleaseCheckResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if got.Tag != "v2026.12.24-abc1234" || got.UpdateAvailable {
+			t.Fatalf("unexpected up-to-date payload: %+v", got)
+		}
+	})
+
+	t.Run("dev and empty version builds return 409 without upstream hit", func(t *testing.T) {
 		t.Parallel()
 		var hits atomic.Int32
 		gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			hits.Add(1)
+			_, _ = w.Write([]byte(`{"tag_name":"v2026.12.24-abc1234"}`))
+		}))
+		t.Cleanup(gh.Close)
+
+		for _, ver := range []string{"dev", ""} {
+			checker := version.NewReleaseCheckerForTest(gh.URL, gh.Client(), func() version.Info {
+				return version.Info{Version: ver, Commit: "unknown", BuildTime: "unknown"}
+			})
+			srv, adminCookie, _ := newVersionTestServer(t, checker)
+			rec := doVersionReq(srv, http.MethodPost, "/api/v1/household/version/check", adminCookie)
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"error"`) {
+				t.Fatalf("version %q POST check = %d %s, want 409 error JSON", ver, rec.Code, rec.Body.String())
+			}
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("dev/empty version triggered %d upstream hits, want 0", hits.Load())
+		}
+	})
+
+	t.Run("upstream failures return 502 with concise redacted error", func(t *testing.T) {
+		t.Parallel()
+		const secret = "super-secret-upstream-body"
+		gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(secret))
 		}))
 		t.Cleanup(gh.Close)
 
@@ -131,63 +197,40 @@ func TestHouseholdVersionAPI(t *testing.T) {
 		})
 		srv, adminCookie, _ := newVersionTestServer(t, checker)
 
-		rec := getHouseholdVersion(srv, adminCookie)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("admin GET on github error: %d %s", rec.Code, rec.Body.String())
+		rec := doVersionReq(srv, http.MethodPost, "/api/v1/household/version/check", adminCookie)
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("upstream failure = %d %s, want 502", rec.Code, rec.Body.String())
 		}
-		if !strings.Contains(rec.Body.String(), `"update":null`) {
-			t.Fatalf("expected explicit null update, got %s", rec.Body.String())
+		var errBody map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil || errBody["error"] == "" {
+			t.Fatalf("expected error JSON, got %s", rec.Body.String())
 		}
-		var got version.Status
-		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
-			t.Fatalf("decode response: %v", err)
+		if strings.Contains(errBody["error"], secret) {
+			t.Fatalf("502 leaked upstream body: %q", errBody["error"])
 		}
-		if got.Version != "v2026.12.01-oldsha" || got.Update != nil {
-			t.Fatalf("unexpected payload: %+v", got)
+
+		// Closed upstream must also return 502 without leaking internal URL.
+		gh.Close()
+		rec2 := doVersionReq(srv, http.MethodPost, "/api/v1/household/version/check", adminCookie)
+		if rec2.Code != http.StatusBadGateway {
+			t.Fatalf("unreachable upstream = %d %s, want 502", rec2.Code, rec2.Body.String())
 		}
-		if rec2 := getHouseholdVersion(srv, adminCookie); rec2.Code != http.StatusOK || hits.Load() != 1 {
-			t.Fatalf("expected cached failure with 1 hit, code=%d hits=%d", rec2.Code, hits.Load())
+		if strings.Contains(rec2.Body.String(), gh.URL) {
+			t.Fatalf("502 leaked upstream URL: %s", rec2.Body.String())
 		}
 	})
 
-	t.Run("matching tag and dev version return null update", func(t *testing.T) {
-		t.Parallel()
-		var hits atomic.Int32
-		gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			hits.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"tag_name":"v2026.12.24-abc1234"}`))
-		}))
-		t.Cleanup(gh.Close)
-
-		devChecker := version.NewReleaseCheckerForTest(gh.URL, gh.Client(), func() version.Info {
-			return version.Info{Version: "dev", Commit: "unknown", BuildTime: "unknown"}
-		})
-		devSrv, devAdmin, _ := newVersionTestServer(t, devChecker)
-		devRec := getHouseholdVersion(devSrv, devAdmin)
-		if devRec.Code != http.StatusOK || !strings.Contains(devRec.Body.String(), `"update":null`) {
-			t.Fatalf("dev GET: %d %s", devRec.Code, devRec.Body.String())
-		}
-		if hits.Load() != 0 {
-			t.Fatalf("dev version triggered %d upstream requests, want 0", hits.Load())
-		}
-
-		matchChecker := version.NewReleaseCheckerForTest(gh.URL, gh.Client(), func() version.Info {
-			return version.Info{Version: "v2026.12.24-abc1234", Commit: "abc1234", BuildTime: "2026-12-24T00:00:00Z"}
-		})
-		matchSrv, matchAdmin, _ := newVersionTestServer(t, matchChecker)
-		matchRec := getHouseholdVersion(matchSrv, matchAdmin)
-		if matchRec.Code != http.StatusOK || !strings.Contains(matchRec.Body.String(), `"update":null`) {
-			t.Fatalf("match GET: %d %s", matchRec.Code, matchRec.Body.String())
-		}
-	})
-
-	t.Run("nil checker returns running version with null update", func(t *testing.T) {
+	t.Run("nil checker returns running version on GET and 503 on POST", func(t *testing.T) {
 		t.Parallel()
 		srv, adminCookie, _ := newVersionTestServer(t, nil)
-		rec := getHouseholdVersion(srv, adminCookie)
-		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"update":null`) {
-			t.Fatalf("nil checker GET: %d %s", rec.Code, rec.Body.String())
+
+		getRec := doVersionReq(srv, http.MethodGet, "/api/v1/household/version", adminCookie)
+		if getRec.Code != http.StatusOK || strings.Contains(getRec.Body.String(), `"update"`) {
+			t.Fatalf("nil checker GET: %d %s", getRec.Code, getRec.Body.String())
+		}
+		postRec := doVersionReq(srv, http.MethodPost, "/api/v1/household/version/check", adminCookie)
+		if postRec.Code != http.StatusServiceUnavailable || !strings.Contains(postRec.Body.String(), `"error"`) {
+			t.Fatalf("nil checker POST: %d %s", postRec.Code, postRec.Body.String())
 		}
 	})
 }

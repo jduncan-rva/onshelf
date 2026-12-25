@@ -321,10 +321,10 @@ components:
           type: array
           maxItems: 5
           items: { $ref: "#/components/schemas/HouseholdSearchLink" }
-    ReleaseUpdate:
+    ReleaseCheckResult:
       type: object
       additionalProperties: false
-      required: [tag, url]
+      required: [tag, url, update_available]
       properties:
         tag:
           type: string
@@ -333,6 +333,9 @@ components:
           type: string
           format: uri
           description: Server-constructed GitHub release page URL for the tag.
+        update_available:
+          type: boolean
+          description: True when the latest tag differs from the running version by exact string equality.
     OpenWarningsCounts:
       type: object
       additionalProperties: false
@@ -391,18 +394,11 @@ components:
     HouseholdVersion:
       type: object
       additionalProperties: false
-      required: [version, commit, build_time, update]
+      required: [version, commit, build_time]
       properties:
         version: { type: string }
         commit: { type: string }
         build_time: { type: string }
-        update:
-          oneOf:
-            - $ref: "#/components/schemas/ReleaseUpdate"
-            - type: "null"
-          description: >-
-            Non-null only when the running version is not `dev` and a cached
-            latest public GitHub release tag differs by exact string equality.
     LLMSettings:
       type: object
       additionalProperties: false
@@ -1480,23 +1476,51 @@ paths:
         "403": { description: Admin access required }
   /household/version:
     get:
-      summary: Get running version and cached latest GitHub release (admin only)
+      summary: Get running build version (admin only)
       description: >-
-        Returns the running build version, commit, and build time alongside an
-        optional `update` object (`{tag, url}`) from a cached, unauthenticated
-        check of the latest public GitHub release for `jduncan-rva/onshelf`.
-        `dev` builds skip GitHub and return `update: null`. Non-matching tags
-        are compared by exact string equality, the release URL is constructed
-        server-side from the tag, and upstream failures still return 200 with
-        `update: null`.
+        Returns the running build version, commit, and build time without
+        making any outbound request.
       responses:
         "200":
-          description: Running build info and optional update metadata
+          description: Running build info
           content:
             application/json:
               schema: { $ref: "#/components/schemas/HouseholdVersion" }
         "401": { description: Authentication required }
         "403": { description: Admin access required }
+  /household/version/check:
+    post:
+      summary: Check GitHub for a newer public release (admin only)
+      description: >-
+        Performs a single live, unauthenticated check against the latest public
+        GitHub release for `jduncan-rva/onshelf` with no caching or coalescing.
+        `update_available` is true when the latest tag differs from the running
+        version by exact string equality, and the release URL is constructed
+        server-side from the tag. Development (`dev`) and empty-version builds
+        return 409 without contacting GitHub.
+      responses:
+        "200":
+          description: Live release check result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReleaseCheckResult" }
+        "401": { description: Authentication required }
+        "403": { description: Admin access required }
+        "409":
+          description: Update checks are disabled on development builds
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "502":
+          description: GitHub release check failed (redacted error)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "503":
+          description: Release checker is unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /household/openwarnings:
     get:
       summary: Get local OpenWarnings dataset status and attribution notice
