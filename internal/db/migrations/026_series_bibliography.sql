@@ -15,7 +15,7 @@ CREATE INDEX idx_series_bibliography_pending ON series(created_at, id)
 
 CREATE TABLE series_volumes (
     series_id TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
-    position INTEGER NOT NULL CHECK (position > 0),
+    position INTEGER NOT NULL CHECK (typeof(position) = 'integer' AND position > 0),
     title TEXT NOT NULL CHECK (title != ''),
     authors_json TEXT NOT NULL DEFAULT '[]',
     isbn10 TEXT NOT NULL DEFAULT '',
