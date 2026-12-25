@@ -1,0 +1,59 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/jduncan-rva/onshelf/internal/library"
+)
+
+func (s *Server) registerContentWarningRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/v1/content-warnings", s.requireAuth(s.handleContentWarningVocabulary))
+	m.HandleFunc("POST /api/v1/works/{id}/content-warnings", s.requireAuth(requireJSON(s.handleAddContentWarning)))
+	m.HandleFunc("PATCH /api/v1/content-warnings/{id}", s.requireAuth(requireJSON(s.handleUpdateContentWarning)))
+	m.HandleFunc("DELETE /api/v1/content-warnings/{id}", s.requireAuth(s.handleDeleteContentWarning))
+}
+
+func (s *Server) handleContentWarningVocabulary(w http.ResponseWriter, r *http.Request) {
+	vocab, err := s.cfg.Library.ContentWarningVocabulary(r.Context(), currentUser(r).ID)
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, vocab)
+}
+
+func (s *Server) handleAddContentWarning(w http.ResponseWriter, r *http.Request) {
+	var in library.ContentWarningInput
+	if err := decodeStrictJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	cw, err := s.cfg.Library.AddContentWarning(r.Context(), currentUser(r).ID, r.PathValue("id"), in)
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, cw)
+}
+
+func (s *Server) handleUpdateContentWarning(w http.ResponseWriter, r *http.Request) {
+	var in library.ContentWarningInput
+	if err := decodeStrictJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	cw, err := s.cfg.Library.UpdateContentWarning(r.Context(), currentUser(r).ID, r.PathValue("id"), in)
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cw)
+}
+
+func (s *Server) handleDeleteContentWarning(w http.ResponseWriter, r *http.Request) {
+	if err := s.cfg.Library.DeleteContentWarning(r.Context(), currentUser(r).ID, r.PathValue("id")); err != nil {
+		mapErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

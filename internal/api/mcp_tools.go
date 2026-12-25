@@ -89,16 +89,39 @@ type readRunArgs struct {
 	DurationSeconds *int   `json:"duration_seconds,omitempty" jsonschema:"listening time in seconds"`
 }
 
+type contentWarningIDArgs struct {
+	ID string `json:"id" jsonschema:"existing content warning ID"`
+}
+
+type addContentWarningArgs struct {
+	WorkID    string `json:"work_id" jsonschema:"existing OnShelf work ID"`
+	Label     string `json:"label" jsonschema:"warning label (required, max 80 characters)"`
+	Severity  string `json:"severity,omitempty" jsonschema:"optional severity: minor, moderate, or graphic (empty for unset)"`
+	Note      string `json:"note,omitempty" jsonschema:"optional brief context note (max 500 characters)"`
+	SourceURL string `json:"source_url,omitempty" jsonschema:"optional http or https reference URL"`
+}
+
+type updateContentWarningArgs struct {
+	ID        string `json:"id" jsonschema:"existing content warning ID"`
+	Label     string `json:"label" jsonschema:"warning label (required, max 80 characters)"`
+	Severity  string `json:"severity,omitempty" jsonschema:"severity: minor, moderate, or graphic (empty for unset)"`
+	Note      string `json:"note,omitempty" jsonschema:"brief context note (max 500 characters)"`
+	SourceURL string `json:"source_url,omitempty" jsonschema:"optional http or https reference URL"`
+}
+
 // mcpWriteTools are the mutating tools; OIDC callers need onshelf:write for
 // them and onshelf:read for every other tool.
 var mcpWriteTools = map[string]bool{
-	"set_reading_status":  true,
-	"mark_copy_owned":     true,
-	"leave_tbr":           true,
-	"log_read_run":        true,
-	"add_to_up_next":      true,
-	"remove_from_up_next": true,
-	"reorder_up_next":     true,
+	"set_reading_status":     true,
+	"mark_copy_owned":        true,
+	"leave_tbr":              true,
+	"log_read_run":           true,
+	"add_to_up_next":         true,
+	"remove_from_up_next":    true,
+	"reorder_up_next":        true,
+	"add_content_warning":    true,
+	"update_content_warning": true,
+	"remove_content_warning": true,
 }
 
 // mcpToolScope is the OIDC scope a tools/call needs.
@@ -166,6 +189,26 @@ func (s *Server) registerMCPTools(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{Name: "add_to_up_next", Description: "Append or move a visible work to a one-based queue position.", InputSchema: mcpSchema[addUpNextArgs](nil)}, s.mcpAddUpNext)
 	mcp.AddTool(srv, &mcp.Tool{Name: "remove_from_up_next", Description: "Remove a work from your reading queue.", InputSchema: mcpSchema[workIDArgs](nil)}, s.mcpRemoveUpNext)
 	mcp.AddTool(srv, &mcp.Tool{Name: "reorder_up_next", Description: "Replace your queue order with every currently queued work ID exactly once.", InputSchema: mcpSchema[reorderUpNextArgs](nil)}, s.mcpReorderUpNext)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "list_content_warnings_vocabulary",
+		Description: "Return the curated starter content warning vocabulary and counts of warning labels present on works visible to you.",
+		InputSchema: mcpSchema[struct{}](nil),
+	}, s.mcpListContentWarningsVocabulary)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "add_content_warning",
+		Description: "Attach a manual shared content warning to a work visible to you. Rejects duplicate labels on the same work (ignoring case and extra whitespace). An empty warnings list never means verified safe.",
+		InputSchema: mcpSchema[addContentWarningArgs](map[string][]any{"severity": {"", "minor", "moderate", "graphic"}}),
+	}, s.mcpAddContentWarning)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "update_content_warning",
+		Description: "Replace all editable fields (label, severity, note, source_url) of a content warning on a work visible to you and mark its source as manual.",
+		InputSchema: mcpSchema[updateContentWarningArgs](map[string][]any{"severity": {"", "minor", "moderate", "graphic"}}),
+	}, s.mcpUpdateContentWarning)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "remove_content_warning",
+		Description: "Remove a content warning from a work visible to you.",
+		InputSchema: mcpSchema[contentWarningIDArgs](nil),
+	}, s.mcpRemoveContentWarning)
 
 }
 
@@ -394,6 +437,76 @@ func (s *Server) mcpReorderUpNext(ctx context.Context, _ *mcp.CallToolRequest, i
 		return nil, nil, toolErr("reorder_up_next", err)
 	}
 	return s.mcpGetUpNext(ctx, nil, struct{}{})
+}
+
+func (s *Server) mcpListContentWarningsVocabulary(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+	uid, err := mcpUserID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	vocab, err := s.cfg.Library.ContentWarningVocabulary(ctx, uid)
+	if err != nil {
+		return nil, nil, toolErr("list_content_warnings_vocabulary", err)
+	}
+	return nil, vocab, nil
+}
+
+func (s *Server) mcpAddContentWarning(ctx context.Context, _ *mcp.CallToolRequest, in addContentWarningArgs) (*mcp.CallToolResult, any, error) {
+	uid, err := mcpUserID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	workID, err := requireWorkID(in.WorkID)
+	if err != nil {
+		return nil, nil, err
+	}
+	cw, err := s.cfg.Library.AddContentWarning(ctx, uid, workID, library.ContentWarningInput{
+		Label: in.Label, Severity: in.Severity, Note: in.Note, SourceURL: in.SourceURL,
+	})
+	if err != nil {
+		return nil, nil, toolErr("add_content_warning", err)
+	}
+	return nil, cw, nil
+}
+
+func (s *Server) mcpUpdateContentWarning(ctx context.Context, _ *mcp.CallToolRequest, in updateContentWarningArgs) (*mcp.CallToolResult, any, error) {
+	uid, err := mcpUserID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		return nil, nil, errors.New("id is required")
+	}
+	cw, err := s.cfg.Library.UpdateContentWarning(ctx, uid, id, library.ContentWarningInput{
+		Label: in.Label, Severity: in.Severity, Note: in.Note, SourceURL: in.SourceURL,
+	})
+	if errors.Is(err, library.ErrNotFound) {
+		return nil, nil, errors.New("update_content_warning: content warning not found")
+	}
+	if err != nil {
+		return nil, nil, toolErr("update_content_warning", err)
+	}
+	return nil, cw, nil
+}
+
+func (s *Server) mcpRemoveContentWarning(ctx context.Context, _ *mcp.CallToolRequest, in contentWarningIDArgs) (*mcp.CallToolResult, any, error) {
+	uid, err := mcpUserID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		return nil, nil, errors.New("id is required")
+	}
+	err = s.cfg.Library.DeleteContentWarning(ctx, uid, id)
+	if errors.Is(err, library.ErrNotFound) {
+		return nil, nil, errors.New("remove_content_warning: content warning not found")
+	}
+	if err != nil {
+		return nil, nil, toolErr("remove_content_warning", err)
+	}
+	return nil, map[string]bool{"deleted": true}, nil
 }
 
 type impressionStatsArgs struct {
