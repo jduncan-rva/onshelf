@@ -44,6 +44,9 @@ ASC_KEY_FILE="${work_dir}/AuthKey_${ASC_KEY_ID}.p8"
 import base64, json, sys
 sys.stdout.buffer.write(base64.b64decode(json.load(sys.stdin)["key_p8_b64"], validate=True))
 ' < "$ASC_FILE" > "$ASC_KEY_FILE") 2>/dev/null || release_fail "apple-asc-api key_p8_b64 is missing or not valid base64"
+if [ ! -s "$ASC_KEY_FILE" ]; then
+  release_fail "apple-asc-api key_p8_b64 is missing or not valid base64"
+fi
 
 download_bundle "$work_dir"
 
