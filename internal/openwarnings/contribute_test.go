@@ -1,0 +1,402 @@
+package openwarnings
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jduncan-rva/onshelf/internal/version"
+)
+
+func validContributionPayload() ContributionPayload {
+	return ContributionPayload{
+		MediaType:           "book",
+		Title:               "Example Novel",
+		Creators:            []ContributionCreator{{Name: "A. Author", Role: "author"}},
+		ReleaseYear:         2024,
+		Identifiers:         ContributionIdentifiers{ISBN13: "9780143127741", OpenLibraryWork: "OL123W"},
+		Warnings:            []ContributionWarning{{ID: "violence.graphic", Severity: "moderate", Spoiler: true, Scope: "chapter 3", Note: "Brief fight scene"}},
+		CC0Confirmed:        true,
+		OriginalObservation: true,
+	}
+}
+
+func seedManifestContributeURL(t *testing.T, f *fixture, rawURL string) {
+	t.Helper()
+	if _, err := f.db.Exec(`UPDATE household_openwarnings_settings SET contribute_url = ? WHERE id = 1`, rawURL); err != nil {
+		t.Fatalf("seed manifest contribute_url: %v", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return fn(r)
+}
+
+func TestContributeStartupValidation(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	for _, token := range []string{"secret-token", "  secret-token  "} {
+		_, err := NewService(context.Background(), Config{
+			DB: f.db, DataDir: f.dataDir, ContributeToken: token,
+		})
+		if err == nil || strings.Contains(err.Error(), "secret-token") {
+			t.Fatalf("ContributeToken without ContributeURL err = %v", err)
+		}
+		_, err = NewService(context.Background(), Config{
+			DB: f.db, DataDir: f.dataDir, ContributeURL: "   ", ContributeToken: token,
+		})
+		if err == nil || strings.Contains(err.Error(), "secret-token") {
+			t.Fatalf("ContributeToken with blank ContributeURL err = %v", err)
+		}
+	}
+
+	badURLs := []string{
+		"http://169.254.169.254/latest",
+		"http://[fe80::1]/intake",
+		"http://0.0.0.0/intake",
+		"http://224.0.0.1/intake",
+		"ftp://intake.example.org/",
+		"https://intake.example.org/?key=hiddenval",
+		"https://intake.example.org/#fragval",
+		"https://user:passsecret@intake.example.org/",
+		"https://exa mple.org/%zz",
+	}
+	for _, raw := range badURLs {
+		_, err := NewService(context.Background(), Config{
+			DB: f.db, DataDir: f.dataDir, ContributeURL: raw,
+		})
+		if err == nil {
+			t.Errorf("NewService accepted invalid ContributeURL %q", raw)
+			continue
+		}
+		if strings.Contains(err.Error(), "hiddenval") || strings.Contains(err.Error(), "fragval") || strings.Contains(err.Error(), "passsecret") {
+			t.Errorf("NewService leaked sensitive URL part for %q: %v", raw, err)
+		}
+	}
+}
+
+func TestContributeEndpointPrecedenceAndTokenPinning(t *testing.T) {
+	t.Parallel()
+	const token = "ow-secret-bearer-token"
+
+	t.Run("operator override wins and sends Bearer token", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		seedManifestContributeURL(t, f, "https://manifest.example.org/intake/")
+
+		var gotPath, gotAuth, gotClient, gotUA string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			gotAuth = r.Header.Get("Authorization")
+			gotUA = r.Header.Get("User-Agent")
+			var body ContributionPayload
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode body: %v", err)
+			}
+			gotClient = body.Client
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(ContributionResult{
+				Status:   "pr_opened",
+				PRNumber: 42,
+				PRURL:    "https://github.com/jduncan-rva/openwarnings/pull/42",
+				WorkID:   "w_abc",
+				FilePath: "contributions/books/example.yaml",
+			})
+		}))
+		t.Cleanup(srv.Close)
+
+		s := f.service(t, Config{
+			ContributeURL:   srv.URL + "/api/",
+			ContributeToken: "  " + token + "  ",
+		})
+		endpoint, custom, err := s.ContributionEndpoint(context.Background())
+		if err != nil || !custom || endpoint != srv.URL+"/api" {
+			t.Fatalf("endpoint=(%q,%v,%v), want (%q,true,nil)", endpoint, custom, err, srv.URL+"/api")
+		}
+		st := status(t, s)
+		if !st.CustomContributeURL || st.ContributeURL != srv.URL+"/api" {
+			t.Fatalf("status = %+v", st)
+		}
+		if strings.Contains(st.ContributeURL, token) || strings.Contains(endpoint, token) {
+			t.Fatal("token leaked into status or endpoint")
+		}
+
+		res, err := s.SubmitContribution(context.Background(), validContributionPayload())
+		if err != nil {
+			t.Fatalf("SubmitContribution: %v", err)
+		}
+		if gotPath != "/api/v1/contributions" {
+			t.Fatalf("path = %q, want /api/v1/contributions", gotPath)
+		}
+		if gotAuth != "Bearer "+token {
+			t.Fatalf("Authorization = %q, want Bearer token", gotAuth)
+		}
+		wantClient := "onshelf/" + version.Version
+		if gotClient != wantClient || gotUA != wantClient {
+			t.Fatalf("client=%q ua=%q, want %q", gotClient, gotUA, wantClient)
+		}
+		if res.PRNumber != 42 || res.PRURL != "https://github.com/jduncan-rva/openwarnings/pull/42" {
+			t.Fatalf("result = %+v", res)
+		}
+	})
+
+	t.Run("manifest URL sends no Authorization header", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		seedManifestContributeURL(t, f, "https://intake.example.org/")
+
+		var gotURL, gotAuth string
+		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			gotURL = r.URL.String()
+			gotAuth = r.Header.Get("Authorization")
+			body := `{"status":"issue_opened","issue_number":9,"issue_url":"https://github.com/jduncan-rva/openwarnings/issues/9","work_id":"w_unmapped"}`
+			return &http.Response{
+				StatusCode: http.StatusCreated,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}, nil
+		})
+		s := f.service(t, Config{HTTPClient: &http.Client{Transport: rt}})
+
+		endpoint, custom, err := s.ContributionEndpoint(context.Background())
+		if err != nil || custom || endpoint != "https://intake.example.org" {
+			t.Fatalf("endpoint=(%q,%v,%v), want (https://intake.example.org,false,nil)", endpoint, custom, err)
+		}
+		st := status(t, s)
+		if st.CustomContributeURL || st.ContributeURL != "https://intake.example.org" {
+			t.Fatalf("status = %+v", st)
+		}
+
+		payload := validContributionPayload()
+		payload.Warnings = nil
+		payload.UnmappedLabels = []string{"time loop anxiety"}
+		res, err := s.SubmitContribution(context.Background(), payload)
+		if err != nil {
+			t.Fatalf("SubmitContribution: %v", err)
+		}
+		if gotURL != "https://intake.example.org/v1/contributions" {
+			t.Fatalf("url = %q", gotURL)
+		}
+		if gotAuth != "" {
+			t.Fatalf("manifest contribute_url unexpectedly received Authorization: %q", gotAuth)
+		}
+		if res.IssueNumber != 9 || res.IssueURL != "https://github.com/jduncan-rva/openwarnings/issues/9" {
+			t.Fatalf("result = %+v", res)
+		}
+	})
+}
+
+func TestContributeDisabledAndUnconfiguredRefuseOutbound(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(srv.Close)
+
+	f := newFixture(t)
+	disabled := f.service(t, Config{ContributeURL: srv.URL, Disabled: true})
+	if _, err := disabled.SubmitContribution(context.Background(), validContributionPayload()); !errors.Is(err, ErrEnrichmentDisabled) {
+		t.Fatalf("disabled err = %v, want ErrEnrichmentDisabled", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("disabled service made %d outbound requests", hits.Load())
+	}
+
+	unconfigured := f.service(t, Config{})
+	if endpoint, custom, err := unconfigured.ContributionEndpoint(context.Background()); err != nil || custom || endpoint != "" {
+		t.Fatalf("unconfigured endpoint = (%q,%v,%v)", endpoint, custom, err)
+	}
+	if _, err := unconfigured.SubmitContribution(context.Background(), validContributionPayload()); !errors.Is(err, ErrContributeNotConfigured) {
+		t.Fatalf("unconfigured err = %v, want ErrContributeNotConfigured", err)
+	}
+}
+
+func TestContributePayloadValidation(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"status":"pr_opened","pr_url":"https://github.com/jduncan-rva/openwarnings/pull/1"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	f := newFixture(t)
+	s := f.service(t, Config{ContributeURL: srv.URL})
+
+	cases := map[string]func(*ContributionPayload){
+		"wrong media_type":             func(p *ContributionPayload) { p.MediaType = "movie" },
+		"blank title":                  func(p *ContributionPayload) { p.Title = "   " },
+		"missing cc0_confirmed":        func(p *ContributionPayload) { p.CC0Confirmed = false },
+		"missing original_observation": func(p *ContributionPayload) { p.OriginalObservation = false },
+		"no warnings or unmapped":      func(p *ContributionPayload) { p.Warnings = nil; p.UnmappedLabels = nil },
+		"blank warning id":             func(p *ContributionPayload) { p.Warnings[0].ID = " " },
+		"bad severity":                 func(p *ContributionPayload) { p.Warnings[0].Severity = "extreme" },
+		"blank unmapped label":         func(p *ContributionPayload) { p.Warnings = nil; p.UnmappedLabels = []string{" "} },
+		"note > 240 ascii bytes":       func(p *ContributionPayload) { p.Warnings[0].Note = strings.Repeat("a", 241) },
+		"note > 240 utf8 bytes":        func(p *ContributionPayload) { p.Warnings[0].Note = strings.Repeat("é", 121) }, // 242 bytes, 121 runes
+		"note invalid utf8":            func(p *ContributionPayload) { p.Warnings[0].Note = string([]byte{0xff, 0xfe}) },
+		"scope > 120 bytes":            func(p *ContributionPayload) { p.Warnings[0].Scope = strings.Repeat("s", 121) },
+	}
+	for name, mutate := range cases {
+		p := validContributionPayload()
+		mutate(&p)
+		_, err := s.SubmitContribution(context.Background(), p)
+		var ce *ContributeError
+		if !errors.As(err, &ce) || ce.Kind != ContributeErrValidation {
+			t.Errorf("%s: err = %v, want ContributeErrValidation", name, err)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("validation failures made %d outbound requests", hits.Load())
+	}
+
+	// Exactly 240 UTF-8 bytes (120 two-byte runes) must be accepted.
+	ok := validContributionPayload()
+	ok.Warnings[0].Note = strings.Repeat("é", 120)
+	if _, err := s.SubmitContribution(context.Background(), ok); err != nil {
+		t.Fatalf("240-byte UTF-8 note rejected: %v", err)
+	}
+}
+
+func TestContributeNoRedirectAndErrorMapping(t *testing.T) {
+	t.Parallel()
+	const token = "super-secret-intake-token"
+
+	t.Run("redirect refused without following or forwarding token", func(t *testing.T) {
+		t.Parallel()
+		var targetHits atomic.Int32
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			targetHits.Add(1)
+			w.WriteHeader(http.StatusCreated)
+		}))
+		t.Cleanup(target.Close)
+
+		redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL+"/v1/contributions", http.StatusTemporaryRedirect)
+		}))
+		t.Cleanup(redir.Close)
+
+		f := newFixture(t)
+		s := f.service(t, Config{ContributeURL: redir.URL, ContributeToken: token})
+		_, err := s.SubmitContribution(context.Background(), validContributionPayload())
+		var ce *ContributeError
+		if !errors.As(err, &ce) || ce.Kind != ContributeErrUpstream || ce.StatusCode != http.StatusTemporaryRedirect {
+			t.Fatalf("redirect err = %v", err)
+		}
+		if targetHits.Load() != 0 {
+			t.Fatalf("redirect target received %d hits", targetHits.Load())
+		}
+		if strings.Contains(err.Error(), token) {
+			t.Fatal("token leaked on redirect error")
+		}
+	})
+
+	t.Run("status codes and redaction", func(t *testing.T) {
+		t.Parallel()
+		httpDate := time.Now().Add(45 * time.Second).UTC().Format(http.TimeFormat)
+		cases := []struct {
+			name       string
+			status     int
+			retryAfter string
+			body       string
+			wantKind   ContributeErrorKind
+			wantRetry  int
+			minRetry   int
+		}{
+			{"400 validation", http.StatusBadRequest, "", `{"error":"raw secret ` + token + `"}`, ContributeErrValidation, 0, 0},
+			{"401 auth", http.StatusUnauthorized, "", `bad token ` + token, ContributeErrAuth, 0, 0},
+			{"403 forbidden", http.StatusForbidden, "", `forbidden ` + token, ContributeErrAuth, 0, 0},
+			{"413 too large", http.StatusRequestEntityTooLarge, "", `too big ` + token, ContributeErrValidation, 0, 0},
+			{"415 media type", http.StatusUnsupportedMediaType, "", `wrong type ` + token, ContributeErrValidation, 0, 0},
+			{"429 retry seconds", http.StatusTooManyRequests, "30", `slow down ` + token, ContributeErrRateLimited, 30, 0},
+			{"429 retry http date", http.StatusTooManyRequests, httpDate, `slow down`, ContributeErrRateLimited, 0, 1},
+			{"502 bad gateway", http.StatusBadGateway, "", `upstream trace ` + token, ContributeErrUpstream, 0, 0},
+			{"503 unavailable", http.StatusServiceUnavailable, "", `queue full ` + token, ContributeErrUnavailable, 0, 0},
+			{"201 bad pr_url http", http.StatusCreated, "", `{"status":"pr_opened","pr_url":"http://github.com/jduncan-rva/openwarnings/pull/1"}`, ContributeErrUpstream, 0, 0},
+			{"201 bad issue_url js", http.StatusCreated, "", `{"status":"issue_opened","issue_url":"javascript:alert(1)"}`, ContributeErrUpstream, 0, 0},
+			{"201 bad pr_url userinfo", http.StatusCreated, "", `{"status":"pr_opened","pr_url":"https://u:p@github.com/x"}`, ContributeErrUpstream, 0, 0},
+			{"201 invalid json", http.StatusCreated, "", `{not json ` + token, ContributeErrUpstream, 0, 0},
+			{"201 oversize body", http.StatusCreated, "", strings.Repeat("x", maxContributionResponseBytes+10), ContributeErrUpstream, 0, 0},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if tc.retryAfter != "" {
+						w.Header().Set("Retry-After", tc.retryAfter)
+					}
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+				}))
+				t.Cleanup(srv.Close)
+
+				f := newFixture(t)
+				s := f.service(t, Config{ContributeURL: srv.URL, ContributeToken: token})
+				_, err := s.SubmitContribution(context.Background(), validContributionPayload())
+				var ce *ContributeError
+				if !errors.As(err, &ce) {
+					t.Fatalf("err = %v, want *ContributeError", err)
+				}
+				if ce.Kind != tc.wantKind || ce.StatusCode != tc.status {
+					t.Fatalf("got (%s,%d), want (%s,%d): %s", ce.Kind, ce.StatusCode, tc.wantKind, tc.status, ce.Message)
+				}
+				if tc.wantRetry > 0 && ce.RetryAfterSeconds != tc.wantRetry {
+					t.Fatalf("RetryAfterSeconds = %d, want %d", ce.RetryAfterSeconds, tc.wantRetry)
+				}
+				if tc.minRetry > 0 && ce.RetryAfterSeconds < tc.minRetry {
+					t.Fatalf("RetryAfterSeconds = %d, want >= %d", ce.RetryAfterSeconds, tc.minRetry)
+				}
+				if strings.Contains(ce.Message, token) || strings.Contains(ce.Message, "raw secret") || strings.Contains(ce.Message, "upstream trace") || strings.Contains(ce.Message, "queue full") {
+					t.Fatalf("error message leaked sensitive/raw body: %q", ce.Message)
+				}
+			})
+		}
+	})
+
+	t.Run("network error redacted", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("dial failed using " + token)
+		})
+		s := f.service(t, Config{
+			ContributeURL:   "https://intake.example.org",
+			ContributeToken: token,
+			HTTPClient:      &http.Client{Transport: rt},
+		})
+		_, err := s.SubmitContribution(context.Background(), validContributionPayload())
+		var ce *ContributeError
+		if !errors.As(err, &ce) || ce.Kind != ContributeErrUpstream {
+			t.Fatalf("err = %v, want ContributeErrUpstream", err)
+		}
+		if strings.Contains(ce.Message, token) {
+			t.Fatalf("network error leaked token: %q", ce.Message)
+		}
+	})
+
+	t.Run("guarded transport blocks loopback for public manifest URL and link-local for custom URL", func(t *testing.T) {
+		t.Parallel()
+		pub := newContributeHTTPClient(false, nil)
+		if _, err := pub.Get("https://127.0.0.1:1/v1/contributions"); err == nil || !strings.Contains(err.Error(), "not allowed") {
+			t.Fatalf("public contribute client allowed loopback: %v", err)
+		}
+		custom := newContributeHTTPClient(true, nil)
+		if _, err := custom.Get("http://169.254.169.254/v1/contributions"); err == nil || !strings.Contains(err.Error(), "not allowed") {
+			t.Fatalf("custom contribute client allowed link-local: %v", err)
+		}
+	})
+}
