@@ -34,14 +34,29 @@ type WorkSummary struct {
 
 type WorkDetail struct {
 	WorkSummary
-	MetadataOverrides []string  `json:"metadata_overrides"`
-	IndexTagsStatus   string    `json:"index_tags_status,omitempty"`
-	IndexTagsError    string    `json:"index_tags_error,omitempty"`
-	EnrichmentError   string    `json:"enrichment_error,omitempty"`
-	Editions          []Edition `json:"editions"`
-	Copies            []Copy    `json:"copies"`
-	UserBook          UserBook  `json:"user_book"`
-	ReadRuns          []ReadRun `json:"read_runs"`
+	MetadataOverrides []string         `json:"metadata_overrides"`
+	IndexTagsStatus   string           `json:"index_tags_status,omitempty"`
+	IndexTagsError    string           `json:"index_tags_error,omitempty"`
+	EnrichmentError   string           `json:"enrichment_error,omitempty"`
+	Editions          []Edition        `json:"editions"`
+	Copies            []Copy           `json:"copies"`
+	UserBook          UserBook         `json:"user_book"`
+	ReadRuns          []ReadRun        `json:"read_runs"`
+	ContentWarnings   []ContentWarning `json:"content_warnings"`
+}
+
+// ContentWarning is a shared catalog warning attached to a work.
+type ContentWarning struct {
+	ID        string `json:"id"`
+	WorkID    string `json:"work_id"`
+	Label     string `json:"label"`
+	Domain    string `json:"domain"`
+	Severity  string `json:"severity"`
+	Note      string `json:"note"`
+	Source    string `json:"source"`
+	SourceURL string `json:"source_url"`
+	CreatedAt int64  `json:"created_at"`
+	UpdatedAt int64  `json:"updated_at"`
 }
 
 type AuthorRef struct {

@@ -89,6 +89,7 @@ func initExportWork(d *WorkDetail, userID, coverPath, overridesJSON, genresJSON,
 	d.Editions = []Edition{}
 	d.Copies = []Copy{}
 	d.ReadRuns = []ReadRun{}
+	d.ContentWarnings = []ContentWarning{}
 	d.UserBook = UserBook{UserID: userID, WorkID: d.ID, Status: "none", Tags: []string{}}
 }
 
@@ -99,7 +100,26 @@ func loadExportCatalog(ctx context.Context, tx *sql.Tx, userID string, byID map[
 	if err := loadExportSeries(ctx, tx, userID, byID); err != nil {
 		return err
 	}
+	if err := loadExportContentWarnings(ctx, tx, userID, byID); err != nil {
+		return err
+	}
 	return loadExportEditions(ctx, tx, userID, byID)
+}
+
+func loadExportContentWarnings(ctx context.Context, tx *sql.Tx, userID string, byID map[string]*WorkDetail) error {
+	return eachTxRow(ctx, tx, `
+		SELECT id, work_id, label, domain, severity, note, source, source_url, created_at, updated_at
+		FROM work_content_warnings
+		WHERE work_id IN (`+visibleWorkIDs+`)
+		ORDER BY work_id, `+contentWarningOrderSQL,
+		visibleArgs(userID), func(rows *sql.Rows) error {
+			var cw ContentWarning
+			if err := rows.Scan(&cw.ID, &cw.WorkID, &cw.Label, &cw.Domain, &cw.Severity, &cw.Note, &cw.Source, &cw.SourceURL, &cw.CreatedAt, &cw.UpdatedAt); err != nil {
+				return err
+			}
+			byID[cw.WorkID].ContentWarnings = append(byID[cw.WorkID].ContentWarnings, cw)
+			return nil
+		})
 }
 
 func loadExportAuthors(ctx context.Context, tx *sql.Tx, userID string, byID map[string]*WorkDetail) error {
