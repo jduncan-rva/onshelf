@@ -77,13 +77,105 @@ func (r *Resolver) lookupHardcoverASIN(ctx context.Context, asin string) (*libra
 	return cand, nil
 }
 
+// LookupHardcoverFallback resolves a Hardcover book when the primary lookup
+// produced no Hardcover match: first by valid ASIN, then by strict exact
+// normalized title and contributor-author match.
+func (r *Resolver) LookupHardcoverFallback(ctx context.Context, asin, title, author string) (*library.CandidateBook, error) {
+	if r.cfg.Disabled || r.cfg.HardcoverToken == "" {
+		return nil, nil
+	}
+	if normASIN, ok := library.NormalizeASIN(asin); ok {
+		cand, err := r.lookupHardcoverASIN(ctx, normASIN)
+		if err != nil {
+			return nil, r.redact(err)
+		}
+		if cand != nil {
+			return cand, nil
+		}
+	}
+	cand, err := r.lookupHardcoverTitleAuthor(ctx, title, author)
+	if err != nil {
+		return nil, r.redact(err)
+	}
+	return cand, nil
+}
+
+func (r *Resolver) lookupHardcoverTitleAuthor(ctx context.Context, title, author string) (*library.CandidateBook, error) {
+	normTitle := library.NormalizeText(title)
+	normAuthor := library.NormalizeText(author)
+	if normTitle == "" || normAuthor == "" {
+		return nil, nil
+	}
+	query := `query($title: String!) { books(where: {title: {_ilike: $title}}, limit: 20) { ` + hcBookFields + ` contributions { author { name } } } }`
+	var data struct {
+		Books *[]hcBook `json:"books"`
+	}
+	if err := r.queryHardcover(ctx, query, map[string]any{"title": strings.TrimSpace(title)}, &data); err != nil {
+		return nil, err
+	}
+	if data.Books == nil {
+		return nil, errors.New("hardcover response missing books")
+	}
+	match := selectHardcoverBookMatch(*data.Books, normTitle, normAuthor)
+	if match == nil {
+		return nil, nil
+	}
+	return candidateFromHardcover(match), nil
+}
+
+func selectHardcoverBookMatch(books []hcBook, normTitle, normAuthor string) *hcBook {
+	var match *hcBook
+	for i := range books {
+		b := &books[i]
+		if library.NormalizeText(b.Title) != normTitle {
+			continue
+		}
+		if !hasNormalizedAuthor(b.Contributions, normAuthor) {
+			continue
+		}
+		if match == nil {
+			match = b
+			continue
+		}
+		if b.ID == 0 || match.ID == 0 || b.ID != match.ID {
+			return nil
+		}
+	}
+	return match
+}
+
+func hasNormalizedAuthor(contributions []hcContribution, normAuthor string) bool {
+	for _, c := range contributions {
+		if c.Author != nil && library.NormalizeText(c.Author.Name) == normAuthor {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Resolver) lookupHardcoverEdition(ctx context.Context, query string, variables map[string]any) (*hcEdition, error) {
+	var data struct {
+		Editions *[]hcEdition `json:"editions"`
+	}
+	if err := r.queryHardcover(ctx, query, variables, &data); err != nil {
+		return nil, err
+	}
+	if data.Editions == nil {
+		return nil, errors.New("hardcover response missing editions")
+	}
+	if len(*data.Editions) == 0 {
+		return nil, nil
+	}
+	return &(*data.Editions)[0], nil
+}
+
+func (r *Resolver) queryHardcover(ctx context.Context, query string, variables map[string]any, data any) error {
 	body, err := json.Marshal(map[string]any{
 		"query":     query,
 		"variables": variables,
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	headers := map[string]string{
 		"Authorization": "Bearer " + r.cfg.HardcoverToken,
@@ -93,27 +185,24 @@ func (r *Resolver) lookupHardcoverEdition(ctx context.Context, query string, var
 		Errors []struct {
 			Message string `json:"message"`
 		} `json:"errors"`
-		Data struct {
-			Editions *[]hcEdition `json:"editions"`
-		} `json:"data"`
+		Data json.RawMessage `json:"data"`
 	}
 	if err := r.fetchJSON(ctx, http.MethodPost, r.cfg.HardcoverURL, bytes.NewReader(body), headers, &payload); err != nil {
-		return nil, err
+		return err
 	}
 	if len(payload.Errors) > 0 {
 		msgs := make([]string, 0, len(payload.Errors))
 		for _, e := range payload.Errors {
 			msgs = append(msgs, e.Message)
 		}
-		return nil, fmt.Errorf("hardcover graphql errors: %s", r.scrub(strings.Join(msgs, "; ")))
+		return fmt.Errorf("hardcover graphql errors: %s", r.scrub(strings.Join(msgs, "; ")))
 	}
-	if payload.Data.Editions == nil {
-		return nil, errors.New("hardcover response missing editions")
+	if len(payload.Data) > 0 {
+		if err := json.Unmarshal(payload.Data, data); err != nil {
+			return fmt.Errorf("decode hardcover data: %s", r.scrub(err.Error()))
+		}
 	}
-	if len(*payload.Data.Editions) == 0 {
-		return nil, nil
-	}
-	return &(*payload.Data.Editions)[0], nil
+	return nil
 }
 
 func candidateFromHardcover(b *hcBook) *library.CandidateBook {
