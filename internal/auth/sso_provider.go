@@ -292,11 +292,18 @@ func (p *SSOProvider) resolveEndpoints() (*ssoEndpoints, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: discovery: %v", ErrSSOUpstream, err)
 	}
+	var meta struct {
+		JWKSURL string `json:"jwks_uri"`
+	}
+	if err := provider.Claims(&meta); err != nil {
+		return nil, fmt.Errorf("%w: discovery metadata: %v", ErrSSOUpstream, err)
+	}
 	endpoint := provider.Endpoint()
 	for name, raw := range map[string]string{
 		"discovered authorization endpoint": endpoint.AuthURL,
 		"discovered token endpoint":         endpoint.TokenURL,
 		"discovered userinfo endpoint":      provider.UserInfoEndpoint(),
+		"discovered jwks_uri":               meta.JWKSURL,
 	} {
 		if err := requireHTTPSURL(name, raw); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrSSOUpstream, err)
@@ -307,7 +314,7 @@ func (p *SSOProvider) resolveEndpoints() (*ssoEndpoints, error) {
 		userInfoURL: provider.UserInfoEndpoint(),
 		verifier:    provider.Verifier(&oidc.Config{ClientID: p.cfg.ClientID}),
 	}
-	if err := p.resolveAccessTokenEndpoints(ctx, provider, ep); err != nil {
+	if err := p.resolveAccessTokenEndpoints(ctx, provider, meta.JWKSURL, ep); err != nil {
 		return nil, err
 	}
 	p.endpoints = ep
