@@ -5,7 +5,17 @@
 
   var root = document.documentElement;
   var THEME_KEY = "onshelf-theme";
-  var reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var reducedMotion = Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+
+  function withTransition(fn) {
+    if (document.startViewTransition && !reducedMotion) {
+      var vt = document.startViewTransition(fn);
+      vt.ready.catch(function () {});
+      vt.finished.catch(function () {});
+    } else {
+      fn();
+    }
+  }
 
   function getSavedTheme() {
     try {
@@ -53,15 +63,9 @@
     document.querySelectorAll("[data-theme-toggle]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         var next = getEffectiveTheme() === "dark" ? "light" : "dark";
-        if (document.startViewTransition && !reducedMotion) {
-          var vt = document.startViewTransition(function () {
-            applyTheme(next, true);
-          });
-          vt.ready.catch(function () {});
-          vt.finished.catch(function () {});
-        } else {
+        withTransition(function () {
           applyTheme(next, true);
-        }
+        });
       });
     });
     if (window.matchMedia) {
@@ -153,6 +157,21 @@
     });
   }
 
+  function buildPagerLink(target, dirLabel, extraClass) {
+    var link = document.createElement("a");
+    link.className = extraClass ? "docs-pager-link " + extraClass : "docs-pager-link";
+    link.href = target.getAttribute("href");
+    var dir = document.createElement("span");
+    dir.className = "docs-pager-dir";
+    dir.textContent = dirLabel;
+    var title = document.createElement("span");
+    title.className = "docs-pager-title";
+    title.textContent = target.textContent.trim();
+    link.appendChild(dir);
+    link.appendChild(title);
+    return link;
+  }
+
   function initDocsEnhancements() {
     var article = document.querySelector("#content.prose");
     var nav = document.querySelector('nav[aria-label="Documentation"]');
@@ -212,35 +231,11 @@
       pager.setAttribute("aria-label", "Guide pagination");
 
       if (currentIdx > 0) {
-        var prev = links[currentIdx - 1];
-        var prevLink = document.createElement("a");
-        prevLink.className = "docs-pager-link";
-        prevLink.href = prev.getAttribute("href");
-        var prevDir = document.createElement("span");
-        prevDir.className = "docs-pager-dir";
-        prevDir.textContent = "Previous";
-        prevLink.appendChild(prevDir);
-        var prevTitle = document.createElement("span");
-        prevTitle.className = "docs-pager-title";
-        prevTitle.textContent = prev.textContent.trim();
-        prevLink.appendChild(prevTitle);
-        pager.appendChild(prevLink);
+        pager.appendChild(buildPagerLink(links[currentIdx - 1], "Previous"));
       }
 
       if (currentIdx < links.length - 1) {
-        var next = links[currentIdx + 1];
-        var nextLink = document.createElement("a");
-        nextLink.className = "docs-pager-link docs-pager-next";
-        nextLink.href = next.getAttribute("href");
-        var nextDir = document.createElement("span");
-        nextDir.className = "docs-pager-dir";
-        nextDir.textContent = "Next";
-        nextLink.appendChild(nextDir);
-        var nextTitle = document.createElement("span");
-        nextTitle.className = "docs-pager-title";
-        nextTitle.textContent = next.textContent.trim();
-        nextLink.appendChild(nextTitle);
-        pager.appendChild(nextLink);
+        pager.appendChild(buildPagerLink(links[currentIdx + 1], "Next", "docs-pager-next"));
       }
 
       article.parentNode.appendChild(pager);
@@ -254,6 +249,8 @@
 
   window.OnShelfSite = {
     getEffectiveTheme: getEffectiveTheme,
-    applyTheme: applyTheme
+    applyTheme: applyTheme,
+    reducedMotion: reducedMotion,
+    withTransition: withTransition
   };
 })();
