@@ -50,6 +50,27 @@ func TestPrivateWorkWritesAreNotFound(t *testing.T) {
 	}
 }
 
+func TestPrivateWorkDeleteIsNotFound(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	if res, body := f.restAs(f.adminKey, "PUT", "/api/v1/works/"+f.workB+"/user-state", map[string]any{"status": "tbr"}); res.StatusCode != http.StatusOK {
+		t.Fatalf("owner user-state = %d: %s", res.StatusCode, body)
+	}
+	for _, id := range []string{f.workB, "missing-work"} {
+		if res, body := f.restAs(f.memberKey, "DELETE", "/api/v1/works/"+id, nil); res.StatusCode != http.StatusNotFound {
+			t.Fatalf("member delete %s = %d: %s", id, res.StatusCode, body)
+		}
+	}
+	var works int
+	var status string
+	if err := f.conn.QueryRow(`SELECT COUNT(*) FROM works WHERE id = ?`, f.workB).Scan(&works); err != nil || works != 1 {
+		t.Fatalf("work rows = %d, %v", works, err)
+	}
+	if err := f.conn.QueryRow(`SELECT status FROM user_books WHERE work_id = ? AND user_id = (SELECT id FROM users WHERE email = 'alex@example.test')`, f.workB).Scan(&status); err != nil || status != "tbr" {
+		t.Fatalf("owner state = %q, %v", status, err)
+	}
+}
+
 func TestCoverAndPhotoVisibility(t *testing.T) {
 	t.Parallel()
 	f := newMCPFixture(t)
