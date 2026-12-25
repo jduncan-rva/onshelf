@@ -100,6 +100,82 @@ func TestLookupDomain(t *testing.T) {
 	}
 }
 
+func TestLookupWarningAndByID(t *testing.T) {
+	t.Parallel()
+
+	tax := Embedded()
+	tests := []struct {
+		name   string
+		input  string
+		wantID string
+		wantOK bool
+	}{
+		{name: "exact label", input: "Animal death", wantID: "animals.death", wantOK: true},
+		{name: "label normalized", input: "  ANIMAL\t\nDEATH  ", wantID: "animals.death", wantOK: true},
+		{name: "alias", input: "puppy dies", wantID: "animals.dog-death", wantOK: true},
+		{name: "alias normalized", input: "  A  Dog\tDies ", wantID: "animals.dog-death", wantOK: true},
+		{name: "unknown", input: "totally custom warning", wantOK: false},
+		{name: "blank", input: "   ", wantOK: false},
+	}
+	for _, tc := range tests {
+		t.Run("LookupWarning/"+tc.name, func(t *testing.T) {
+			got, ok := tax.LookupWarning(tc.input)
+			if ok != tc.wantOK || got.ID != tc.wantID {
+				t.Fatalf("LookupWarning(%q) = (%q, %v), want (%q, %v)", tc.input, got.ID, ok, tc.wantID, tc.wantOK)
+			}
+		})
+	}
+
+	if got, ok := tax.ByID("animals.dog-death"); !ok || got.Label != "Dog death" || got.DomainLabel != "Animals" {
+		t.Fatalf("ByID(animals.dog-death) = (%+v, %v)", got, ok)
+	}
+	if got, ok := tax.ByID("  animals.dog-death  "); !ok || got.ID != "animals.dog-death" {
+		t.Fatalf("ByID trimmed = (%+v, %v)", got, ok)
+	}
+	if _, ok := tax.ByID("animals.unknown"); ok {
+		t.Fatal("ByID(animals.unknown) unexpectedly succeeded")
+	}
+	if _, ok := tax.ByID("   "); ok {
+		t.Fatal("ByID(blank) unexpectedly succeeded")
+	}
+
+	// Non-deprecated label/alias entries take precedence over deprecated entries.
+	custom, err := Parse([]byte(`{
+		"version": "1",
+		"domains": [{"id": "d", "label": "Domain"}],
+		"warnings": [
+			{"id": "old.term", "domain": "d", "label": "Shared Label", "aliases": ["Old Alias"], "deprecated": true, "replaced_by": "new.term"},
+			{"id": "new.term", "domain": "d", "label": "Current Label", "aliases": ["shared label"]},
+			{"id": "alias.term", "domain": "d", "label": "Alias Holder", "aliases": ["Only Deprecated Label"]},
+			{"id": "dep.only", "domain": "d", "label": "Only Deprecated Label", "deprecated": true},
+			{"id": "dep.fallback", "domain": "d", "label": "Fallback Term", "deprecated": true}
+		]
+	}`))
+	if err != nil {
+		t.Fatalf("Parse custom taxonomy: %v", err)
+	}
+	if got, ok := custom.LookupWarning("  SHARED\tLABEL "); !ok || got.ID != "new.term" {
+		t.Fatalf("LookupWarning(shared label) = (%q, %v), want (new.term, true)", got.ID, ok)
+	}
+	if got, ok := custom.LookupWarning("only deprecated label"); !ok || got.ID != "alias.term" {
+		t.Fatalf("LookupWarning(only deprecated label) = (%q, %v), want (alias.term, true)", got.ID, ok)
+	}
+	if got, ok := custom.LookupWarning("fallback term"); !ok || got.ID != "dep.fallback" {
+		t.Fatalf("LookupWarning(fallback term) = (%q, %v), want (dep.fallback, true)", got.ID, ok)
+	}
+	if got, ok := custom.ByID("old.term"); !ok || !got.Deprecated {
+		t.Fatalf("ByID(old.term) = (%+v, %v), want deprecated entry", got, ok)
+	}
+
+	var nilTax *Taxonomy
+	if _, ok := nilTax.LookupWarning("Animal death"); ok {
+		t.Fatal("nil LookupWarning unexpectedly succeeded")
+	}
+	if _, ok := nilTax.ByID("animals.dog-death"); ok {
+		t.Fatal("nil ByID unexpectedly succeeded")
+	}
+}
+
 func TestSearch(t *testing.T) {
 	t.Parallel()
 
