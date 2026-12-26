@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -62,7 +63,8 @@ func TestAuthorRoutesAuthPrivacyPhotoAndEnrich(t *testing.T) {
 
 	photoName := "author-" + authorID + ".jpg"
 	// Minimal JPEG header
-	if err := os.WriteFile(filepath.Join(coversDir, photoName), []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10}, 0o644); err != nil {
+	photoBytes := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10}
+	if err := os.WriteFile(filepath.Join(coversDir, photoName), photoBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := libStore.ApplyAuthorEnrichment(ctx, library.PendingAuthor{ID: authorID}, &library.CandidateAuthor{
@@ -131,6 +133,29 @@ func TestAuthorRoutesAuthPrivacyPhotoAndEnrich(t *testing.T) {
 		if w2.Code != http.StatusNotFound {
 			t.Fatalf("%s %s for u2: expected 404, got %d", tc.method, tc.path, w2.Code)
 		}
+	}
+
+	// Once u1 owns a copy, u2 can load the cached photo bytes through household visibility
+	// while author detail remains 404 without a personal link.
+	if _, err := libStore.AddCopy(ctx, u1.ID, w.ID, library.CopyInput{Format: "hardcover", Quantity: 1}); err != nil {
+		t.Fatal(err)
+	}
+	u2PhotoRec := photoGet(key2)
+	if u2PhotoRec.Code != http.StatusOK {
+		t.Fatalf("household-owned photo for u2 status=%d body=%q", u2PhotoRec.Code, u2PhotoRec.Body.String())
+	}
+	if got := u2PhotoRec.Header().Get("Cache-Control"); got != "private, max-age=86400" {
+		t.Fatalf("unexpected u2 photo Cache-Control %q", got)
+	}
+	if !bytes.Equal(u2PhotoRec.Body.Bytes(), photoBytes) {
+		t.Fatalf("u2 photo bytes=%x, want %x", u2PhotoRec.Body.Bytes(), photoBytes)
+	}
+	u2DetailReq := httptest.NewRequest(http.MethodGet, "/api/v1/authors/"+authorID, nil)
+	u2DetailReq.Header.Set("Authorization", "Bearer "+key2)
+	u2DetailRec := httptest.NewRecorder()
+	srv.ServeHTTP(u2DetailRec, u2DetailReq)
+	if u2DetailRec.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/v1/authors/%s for u2 after u1 copy: expected 404, got %d", authorID, u2DetailRec.Code)
 	}
 
 	// Caller u1 queues enrichment refresh.
