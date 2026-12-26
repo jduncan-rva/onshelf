@@ -3,17 +3,17 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>OnShelf — Self-hosted home library and reading tracker</title>
-    <meta name="description" content="OnShelf is a self-hosted home library and reading tracker. Check an ISBN in a bookstore aisle, track your reading history, sync Audiobookshelf, and connect AI agents via MCP." />
+    <title>OnShelf — Your home library and reading tracker</title>
+    <meta name="description" content="Remember every book on your shelves, track what you've read and want to read, and check a barcode in a bookstore aisle so you never buy a duplicate. Calm, private, and yours to keep." />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="OnShelf" />
-    <meta property="og:title" content="OnShelf — Self-hosted home library and reading tracker" />
-    <meta property="og:description" content="Do we already own a copy of this at home, and have I read it? One static Go binary for your shelves, reading history, Audiobookshelf sync, and AI agents." />
+    <meta property="og:title" content="OnShelf — Your home library and reading tracker" />
+    <meta property="og:description" content="Do we already own this at home, and have I read it? A calm, private home library and reading tracker for your shelves, ebooks, and audiobooks." />
     <meta property="og:url" content="https://onshelf.cc/" />
     <meta property="og:image" content="https://static.onshelf.cc/screenshots/catalog-light.png" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="OnShelf — Self-hosted home library and reading tracker" />
-    <meta name="twitter:description" content="Do we already own a copy of this at home, and have I read it? One static Go binary for your shelves, reading history, Audiobookshelf sync, and AI agents." />
+    <meta name="twitter:title" content="OnShelf — Your home library and reading tracker" />
+    <meta name="twitter:description" content="Do we already own this at home, and have I read it? A calm, private home library and reading tracker for your shelves, ebooks, and audiobooks." />
     <meta name="twitter:image" content="https://static.onshelf.cc/screenshots/catalog-light.png" />
     <link rel="canonical" href="https://onshelf.cc/" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -42,7 +42,7 @@
         <nav class="site-nav" aria-label="Primary">
           <a class="site-nav-link site-nav-link-desktop" href="#tour">Tour</a>
           <a class="site-nav-link site-nav-link-desktop" href="#features">Features</a>
-          <a class="site-nav-link" href="#self-hosting">Self-host</a>
+          <a class="site-nav-link" href="#self-hosting">Get Started</a>
           <a class="site-nav-link" href="/docs/">Docs</a>
           <a class="site-nav-link" href="https://github.com/jduncan-rva/onshelf">GitHub</a>
           <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch theme">
@@ -63,7 +63,7 @@
       <section id="top" class="hero" aria-labelledby="hero-heading">
         <div class="container hero-grid">
           <div class="hero-copy">
-            <p class="eyebrow">Self-hosted home library · MIT license</p>
+            <p class="eyebrow">Private home library · Free &amp; open source</p>
             <h1 id="hero-heading" class="hero-title">
               Do we already own this at home,
               <span class="hero-title-accent">
@@ -74,16 +74,16 @@
               </span>
             </h1>
             <p class="hero-lead">
-              OnShelf remembers every book on your shelves, your full reading history, and the audiobooks you listen to—so standing in a bookstore aisle, one scan tells you whether to buy it or put it back. Calm, private, and free of streaks or clutter.
+              OnShelf remembers every book on your shelves, your full reading history, and the ebooks and audiobooks you read—so standing in a bookstore aisle, one scan tells you whether to buy it or put it back. Calm, private, and free of streaks, ads, or social feeds.
             </p>
             <div class="cluster hero-actions">
-              <a class="btn-primary" href="/docs/">Read the Docs</a>
-              <a class="btn-secondary" href="#tour">Take the Tour</a>
+              <a class="btn-primary" href="#tour">Take the Tour</a>
+              <a class="btn-secondary" href="#self-hosting">Get Started</a>
             </div>
             <div class="hero-meta" aria-label="Key properties">
-              <span>Single Go binary + SQLite</span>
-              <span>Offline Bookstore Check</span>
-              <span>Household-private</span>
+              <span>Works offline in the aisle</span>
+              <span>Shared shelves, private journals</span>
+              <span>Yours to keep—no subscription</span>
             </div>
           </div>
 
@@ -124,7 +124,7 @@
                   <p class="verdict-label">Bookstore Verdict</p>
                   <p id="st-headline" class="verdict-headline">Owned · Unread (TBR)</p>
                 </div>
-                <span id="st-match" class="badge badge-pine">Work match</span>
+                <span id="st-match" class="badge badge-pine">Same book</span>
               </div>
 
               <div class="verdict-book">
@@ -151,7 +151,7 @@
               <div id="st-rows" class="verdict-rows">
                 <div class="verdict-row">
                   <span class="verdict-row-key">Scanned edition</span>
-                  <span class="verdict-row-val">Paperback · matches hardcover</span>
+                  <span class="verdict-row-val">Paperback · you own hardcover</span>
                 </div>
                 <div class="verdict-row">
                   <span class="verdict-row-key">Household</span>
@@ -165,7 +165,7 @@
                 {
                   "isbn": "978-0-14-143951-8",
                   "headline": "Owned · Unread (TBR)",
-                  "match": "Work match",
+                  "match": "Same book",
                   "coverClass": "cloth-cover-pine",
                   "coverTitle": "Pride & Prejudice",
                   "coverAuthor": "J. Austen",
@@ -178,7 +178,7 @@
                     { "cls": "badge-brass", "label": "TBR" }
                   ],
                   "rows": [
-                    { "key": "Scanned edition", "val": "Paperback · matches hardcover" },
+                    { "key": "Scanned edition", "val": "Paperback · you own hardcover" },
                     { "key": "Household", "val": "Alex · Print · Read" }
                   ]
                 },
@@ -192,7 +192,7 @@
                   "audio": true,
                   "title": "The Moonstone",
                   "author": "Wilkie Collins",
-                  "note": "No physical copy on your shelf. Listening history synced.",
+                  "note": "No physical copy on your shelf. Synced from Audiobookshelf.",
                   "badges": [
                     { "cls": "badge-reading", "label": "Audiobook" },
                     { "cls": "badge-read", "label": "Read" }
@@ -205,7 +205,7 @@
                 {
                   "isbn": "978-1-63-557563-7",
                   "headline": "Not in your library",
-                  "match": "No match",
+                  "match": "Not on shelf",
                   "coverClass": "cloth-cover-umber",
                   "coverTitle": "Piranesi",
                   "coverAuthor": "S. Clarke",
@@ -217,8 +217,8 @@
                     { "cls": "badge-neutral", "label": "Not owned" }
                   ],
                   "rows": [
-                    { "key": "Household", "val": "No member owns this" },
-                    { "key": "Lookup", "val": "Works offline too" }
+                    { "key": "Household", "val": "No one at home owns this" },
+                    { "key": "Offline", "val": "Works without cell signal" }
                   ]
                 }
               ]
@@ -231,10 +231,10 @@
       <section id="tour" class="site-section site-section-ruled" aria-labelledby="tour-heading" data-reveal>
         <div class="container">
           <div class="section-intro">
-            <p class="eyebrow">Product Tour</p>
-            <h2 id="tour-heading" class="section-heading">See OnShelf in Rag Paper &amp; Midnight Cloth</h2>
+            <p class="eyebrow">Inside OnShelf</p>
+            <h2 id="tour-heading" class="section-heading">Built for the bookstore aisle—and your shelves at home</h2>
             <p class="section-subtitle">
-              Switch between mobile Bookstore Check and the desktop catalog, and preview both warm paper and dark cloth themes.
+              Scan a book on your phone while you shop, or browse your whole library from the couch.
             </p>
           </div>
 
@@ -242,10 +242,6 @@
             <div class="seg-control" role="tablist" aria-label="App view">
               <button type="button" class="seg-btn" role="tab" aria-selected="true" data-tour-view="check">Bookstore Check</button>
               <button type="button" class="seg-btn" role="tab" aria-selected="false" tabindex="-1" data-tour-view="catalog">Your Shelf</button>
-            </div>
-            <div class="seg-control" role="group" aria-label="Screenshot theme preview">
-              <button type="button" class="seg-btn" aria-pressed="true" data-tour-theme="light">Rag Paper</button>
-              <button type="button" class="seg-btn" aria-pressed="false" data-tour-theme="dark">Midnight Cloth</button>
             </div>
           </div>
 
@@ -268,20 +264,20 @@
                   <p class="eyebrow">Built for the aisle</p>
                   <h3 class="workflow-title">Fast answers even when cell signal drops</h3>
                   <p class="workflow-body">
-                    Scan a paperback barcode with your phone camera or type an ISBN or title. OnShelf matches across editions of the same work and keeps the verdict blunt and format-aware.
+                    Scan a paperback barcode with your phone camera, type an ISBN or title, or paste an ebook or Kindle link. OnShelf recognizes other editions of the same book and keeps print, ebooks, and audio clearly distinct.
                   </p>
                   <ul class="tour-points">
                     <li>
-                      <strong>Work-level matching</strong>
+                      <strong>Matches across editions</strong>
                       <span>Scanning a new paperback recognizes the hardcover already sitting on your shelf at home.</span>
                     </li>
                     <li>
-                      <strong>Format-aware honesty</strong>
-                      <span>Ebooks and audiobooks never masquerade as physical copies on your bookshelf.</span>
+                      <strong>Print, ebooks, and audio stay distinct</strong>
+                      <span>Ebooks and audiobooks never pretend to be physical copies sitting on your bookshelf.</span>
                     </li>
                     <li>
-                      <strong>Works offline</strong>
-                      <span>A synced read-only snapshot answers checks instantly when the bookstore has dead signal.</span>
+                      <strong>Works without cell signal</strong>
+                      <span>Keeps a saved copy of your shelf on your phone so bookstore checks still work in dead zones.</span>
                     </li>
                   </ul>
                 </div>
@@ -373,9 +369,9 @@
             <div class="workflow-block">
               <div class="workflow-head">
                 <p class="eyebrow">Series &amp; Stats</p>
-                <h3 class="workflow-title">Spot missing volumes and track real counts</h3>
+                <h3 class="workflow-title">Spot missing books in a series</h3>
                 <p class="workflow-body">
-                  Series strips handle decimal novellas like <code>#2.5</code> and surface gaps directly. Click the missing slot below to add it to the shelf:
+                  See every series in reading order—including novellas like <code>#2.5</code>—with missing books marked right in the row. Click the missing book below to add it to your shelf:
                 </p>
               </div>
               <div class="demo-bar">
@@ -431,108 +427,114 @@
         </div>
       </section>
 
-      <!-- Compact 2x2 Stack Grid -->
-      <section id="stack" class="site-section site-section-ruled" aria-labelledby="stack-heading" data-reveal>
+      <!-- Reader & Collector Capabilities -->
+      <section id="collector-tools" class="site-section site-section-ruled" aria-labelledby="collector-heading" data-reveal>
         <div class="container">
           <div class="section-intro">
-            <p class="eyebrow">Integrations &amp; AI</p>
-            <h2 id="stack-heading" class="section-heading">Fits neatly into a self-hosted stack</h2>
+            <p class="eyebrow">Built for real libraries</p>
+            <h2 id="collector-heading" class="section-heading">Everything avid readers keep—and nothing in the way</h2>
             <p class="section-subtitle">
-              Import existing history without duplicates, sync audiobooks automatically, and give AI agents scoped access to your own shelf.
+              Bring your reading history with you, track every format honestly, and keep your notes private within your household.
             </p>
           </div>
 
           <div class="stack-grid">
-            <!-- 1. Import & Export -->
+            <!-- 1. Bring your reading history -->
             <article class="stack-card">
               <div class="stack-card-head">
-                <h3 class="stack-card-title">StoryGraph &amp; Goodreads Import</h3>
-                <span class="badge badge-neutral">Idempotent</span>
+                <h3 class="stack-card-title">Bring your reading history</h3>
+                <span class="badge badge-pine">Easy import</span>
               </div>
               <p class="stack-card-body">
-                Import CSV exports from the web UI, API, or CLI. Re-reads split cleanly into separate dated runs, quarter-star ratings stay intact, and you can export a lossless JSON backup anytime.
-              </p>
-              <pre class="code-block"><code>onshelf import storygraph --user you@example.com export.csv
-onshelf import goodreads  --user you@example.com library.csv
-onshelf export json       --user you@example.com --output backup.json</code></pre>
-            </article>
-
-            <!-- 2. Audiobookshelf -->
-            <article class="stack-card">
-              <div class="stack-card-head">
-                <h3 class="stack-card-title">Audiobookshelf Sync</h3>
-                <span class="badge badge-reading">Per-user</span>
-              </div>
-              <p class="stack-card-body">
-                Link your personal Audiobookshelf account with tokens encrypted at rest. Audio items show up as read-only managed copies with direct links back to your server, and listening progress stays current automatically.
+                Already tracking books on StoryGraph or Goodreads, or keeping a list of ISBNs? Upload your file right in Settings. Re-reads stay separate with their original dates, quarter-star ratings come across intact, and you can export your library anytime.
               </p>
               <dl class="stack-kv">
                 <div class="stack-kv-row">
-                  <dt>Encryption</dt>
-                  <dd>AES-256-GCM</dd>
+                  <dt>Import from</dt>
+                  <dd>StoryGraph · Goodreads · ISBNs</dd>
                 </div>
                 <div class="stack-kv-row">
-                  <dt>Sync cadence</dt>
-                  <dd>Every 15m + manual</dd>
+                  <dt>Re-importing</dt>
+                  <dd>Safe, never creates duplicates</dd>
                 </div>
                 <div class="stack-kv-row">
-                  <dt>Outbound policy</dt>
-                  <dd>Explicit allowlist</dd>
+                  <dt>Export anytime</dt>
+                  <dd>StoryGraph CSV or full backup</dd>
                 </div>
               </dl>
             </article>
 
-            <!-- 3. MCP Server -->
+            <!-- 2. Every format together -->
             <article class="stack-card">
               <div class="stack-card-head">
-                <h3 class="stack-card-title">12-Tool User-Scoped MCP Server</h3>
-                <span class="badge badge-pine">/api/v1/mcp</span>
+                <h3 class="stack-card-title">Print, ebooks, and audiobooks together</h3>
+                <span class="badge badge-reading">Every format</span>
               </div>
               <p class="stack-card-body">
-                Connect Claude Code, Gemini CLI, Cursor, or any HTTP MCP client using a revocable API key or OIDC token. Every tool acts strictly as the credential owner—agents can never cross household boundaries.
-              </p>
-              <div class="tool-filter" role="group" aria-label="Filter MCP tools">
-                <button type="button" class="mini-btn" aria-pressed="true" data-tool-filter="all">All (12)</button>
-                <button type="button" class="mini-btn" aria-pressed="false" data-tool-filter="read">Read (5)</button>
-                <button type="button" class="mini-btn" aria-pressed="false" data-tool-filter="write">Write (7)</button>
-              </div>
-              <ul id="mcp-tool-grid" class="tool-grid" aria-label="Registered MCP tools">
-                <li data-tool-kind="read">check_book</li>
-                <li data-tool-kind="read">search_library</li>
-                <li data-tool-kind="read">get_impression_stats</li>
-                <li data-tool-kind="read">get_work</li>
-                <li data-tool-kind="read">get_up_next</li>
-                <li data-tool-kind="write">set_reading_status</li>
-                <li data-tool-kind="write">mark_copy_owned</li>
-                <li data-tool-kind="write">leave_tbr</li>
-                <li data-tool-kind="write">log_read_run</li>
-                <li data-tool-kind="write">add_to_up_next</li>
-                <li data-tool-kind="write">remove_from_up_next</li>
-                <li data-tool-kind="write">reorder_up_next</li>
-              </ul>
-            </article>
-
-            <!-- 4. Optional LLM & Discover -->
-            <article class="stack-card">
-              <div class="stack-card-head">
-                <h3 class="stack-card-title">Optional Local LLM &amp; Discover</h3>
-                <span class="badge badge-brass">Verified</span>
-              </div>
-              <p class="stack-card-body">
-                Bring any OpenAI-compatible endpoint—Ollama, vLLM, LM Studio, OpenRouter, or OpenAI—for book recommendations outside your shelf. Raw reflections are never sent to the Discover prompt, and every suggestion is verified against Open Library before it appears.
+                Track hardcovers and paperbacks on your shelves (plus who borrowed a copy), keep track of your ebooks (including Kindle links and ASINs), and sync your Audiobookshelf library automatically—with one-tap links back to read or listen.
               </p>
               <dl class="stack-kv">
                 <div class="stack-kv-row">
-                  <dt>Default state</dt>
-                  <dd>Disabled until configured</dd>
+                  <dt>Physical shelves</dt>
+                  <dd>Hardcover, paperback &amp; loans</dd>
                 </div>
                 <div class="stack-kv-row">
-                  <dt>Sent to Discover</dt>
-                  <dd>Ratings, genres &amp; tags only</dd>
+                  <dt>Ebooks</dt>
+                  <dd>Any ebook, plus Kindle links &amp; ASINs</dd>
                 </div>
                 <div class="stack-kv-row">
-                  <dt>Verification</dt>
-                  <dd>Open Library search</dd>
+                  <dt>Audiobooks</dt>
+                  <dd>Auto-syncs with Audiobookshelf</dd>
+                </div>
+              </dl>
+            </article>
+
+            <!-- 3. Quiet reading journal -->
+            <article class="stack-card">
+              <div class="stack-card-head">
+                <h3 class="stack-card-title">A quiet reading journal, kept private</h3>
+                <span class="badge badge-brass">Household-private</span>
+              </div>
+              <p class="stack-card-body">
+                Everyone at home shares one book catalog while keeping their own reading life to themselves. Record quarter-star ratings, reflections, mood and pace impressions, content warnings, and calm yearly reading goals—with zero streaks or social feeds.
+              </p>
+              <dl class="stack-kv">
+                <div class="stack-kv-row">
+                  <dt>Ratings &amp; notes</dt>
+                  <dd>Quarter-stars, moods &amp; reflections</dd>
+                </div>
+                <div class="stack-kv-row">
+                  <dt>Content warnings</dt>
+                  <dd>OpenWarnings + household notes</dd>
+                </div>
+                <div class="stack-kv-row">
+                  <dt>Privacy</dt>
+                  <dd>Shared catalog, private journals</dd>
+                </div>
+              </dl>
+            </article>
+
+            <!-- 4. Smart discovery & search -->
+            <article class="stack-card">
+              <div class="stack-card-head">
+                <h3 class="stack-card-title">Smart discovery &amp; search</h3>
+                <span class="badge badge-neutral">Optional</span>
+              </div>
+              <p class="stack-card-body">
+                Get tailored book recommendations verified against Open Library, search your shelves by mood or topic, or ask an AI assistant about your library. Works with any modern local or cloud AI platform.
+              </p>
+              <dl class="stack-kv">
+                <div class="stack-kv-row">
+                  <dt>Discover</dt>
+                  <dd>Book ideas verified on Open Library</dd>
+                </div>
+                <div class="stack-kv-row">
+                  <dt>AI platforms</dt>
+                  <dd>Any modern local or cloud provider</dd>
+                </div>
+                <div class="stack-kv-row">
+                  <dt>Assistants</dt>
+                  <dd>Built-in MCP &amp; REST API</dd>
                 </div>
               </dl>
             </article>
@@ -540,76 +542,85 @@ onshelf export json       --user you@example.com --output backup.json</code></pr
         </div>
       </section>
 
-      <!-- Self-Hosting Quickstart -->
+      <!-- Own Your Library / Setup -->
       <section id="self-hosting" class="site-section site-section-ruled" aria-labelledby="host-heading" data-reveal>
         <div class="container">
           <div class="section-intro">
-            <p class="eyebrow">Self-hosting</p>
-            <h2 id="host-heading" class="section-heading">One static binary. One data directory.</h2>
+            <p class="eyebrow">Own your library</p>
+            <h2 id="host-heading" class="section-heading">No subscription. No ads. Yours to keep.</h2>
             <p class="section-subtitle">
-              Pull a multi-arch GHCR container image, download a static binary, or deploy to Railway, Fly.io, Render, or Coolify. No external database server and no Node runtime in production.
+              OnShelf is free, open-source software you run for yourself—in a few clicks on a cloud host, on a home server, or on your own computer. Your reading log never belongs to a bookstore or a social network.
             </p>
           </div>
 
           <div class="host-grid">
             <ul class="host-list">
               <li>
-                <strong>Zero-CGO static binary &amp; distroless image</strong>
-                <span>Embedded Svelte 5 web app and pure-Go SQLite (<code>modernc.org/sqlite</code>) for <code>linux/amd64</code>, <code>linux/arm64</code>, macOS (signed &amp; notarized), and Windows.</span>
+                <strong>Cloud or home—your choice</strong>
+                <span>Deploy in a few minutes on Railway or Render with no terminal, run it on a home NAS or mini PC with Docker, or download the Mac, Windows, or Linux app.</span>
               </li>
               <li>
-                <strong>Single data directory</strong>
-                <span>Holds <code>onshelf.db</code>, cached covers, and <code>0600</code> encryption keys.</span>
+                <strong>Made for a whole household</strong>
+                <span>Create separate accounts for everyone at home—one shared bookshelf, private reading history and notes for each person.</span>
               </li>
               <li>
-                <strong>Local accounts + optional SSO</strong>
-                <span>bcrypt passwords, HTTP-only sessions, API keys, and OIDC with PKCE.</span>
+                <strong>Simple, portable backups</strong>
+                <span>Your entire library lives in one folder, and you can export to StoryGraph CSV or JSON anytime with zero lock-in.</span>
               </li>
               <li>
-                <strong>Simple upgrades &amp; backups</strong>
-                <span>UTC CalVer tags (<code>vYYYY.MM.DD-&lt;sha&gt;</code>), automatic forward migrations, and live <code>onshelf backup</code>.</span>
+                <strong>Low-maintenance by design</strong>
+                <span>No separate database server to manage, automatic updates on upgrade, and full technical docs when you want them.</span>
               </li>
             </ul>
 
             <div class="host-code-area">
-              <div class="seg-control" role="tablist" aria-label="Deployment method">
-                <button type="button" class="seg-btn" role="tab" aria-selected="true" data-host-tab="docker">Docker / GHCR</button>
-                <button type="button" class="seg-btn" role="tab" aria-selected="false" tabindex="-1" data-host-tab="binary">Static binary</button>
-                <button type="button" class="seg-btn" role="tab" aria-selected="false" tabindex="-1" data-host-tab="quadlet">Podman Quadlet</button>
+              <div class="seg-control" role="tablist" aria-label="Setup option">
+                <button type="button" class="seg-btn" role="tab" aria-selected="true" data-host-tab="cloud">Cloud (easiest)</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" tabindex="-1" data-host-tab="binary">Mac / Linux / Windows</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" tabindex="-1" data-host-tab="docker">Docker</button>
               </div>
-              <div class="host-panel" data-host-panel="docker">
+              <div class="host-panel" data-host-panel="cloud">
+                <div class="host-card">
+                  <h3 class="host-card-title">Cloud hosting, no server needed</h3>
+                  <p class="host-card-body">
+                    Don’t have a home server? Run your household library on Railway or Render with automatic HTTPS so phone barcode scanning works right away.
+                  </p>
+                  <ol class="host-card-steps">
+                    <li>Deploy the <code>ghcr.io/jduncan-rva/onshelf:latest</code> image.</li>
+                    <li>Attach a persistent volume mounted at <code>/data</code>.</li>
+                    <li>Open your private HTTPS URL and create your household accounts.</li>
+                  </ol>
+                  <p class="host-card-body">
+                    <a class="inline-link" href="/docs/cloud-hosting/">Follow the Cloud Hosting guide →</a>
+                  </p>
+                </div>
+              </div>
+              <div class="host-panel" data-host-panel="binary" hidden>
+                <div class="stack-sm">
+                  <pre class="code-block"><code># macOS &amp; Linux
+curl -fsSL https://onshelf.cc/install.sh | sh
+ONSHELF_DATA_DIR="$HOME/.onshelf" onshelf</code></pre>
+                  <pre class="code-block"><code># Windows (PowerShell)
+irm https://onshelf.cc/install.ps1 | iex
+$env:ONSHELF_DATA_DIR = "$env:LOCALAPPDATA\OnShelf"; onshelf</code></pre>
+                  <p class="figure-caption figure-caption-left">
+                    Verifies SHA-256 automatically ·
+                    <a class="inline-link" href="/install.sh">View install.sh</a> ·
+                    <a class="inline-link" href="/install.ps1">View install.ps1</a>
+                  </p>
+                </div>
+              </div>
+              <div class="host-panel" data-host-panel="docker" hidden>
                 <pre class="code-block"><code>docker run --rm -p 127.0.0.1:8089:8089 \
   -v onshelf-data:/data \
   ghcr.io/jduncan-rva/onshelf:latest
-# Open http://localhost:8089 to create the first admin account</code></pre>
+# Open http://localhost:8089 to create your first account</code></pre>
               </div>
-              <div class="host-panel" data-host-panel="binary" hidden>
-                <pre class="code-block"><code># Download from GitHub Releases (Linux, signed macOS, Windows)
-ONSHELF_DATA_DIR=./data ONSHELF_ADDR=:8085 ./onshelf serve
-# Open http://localhost:8085 to create the first admin account</code></pre>
-              </div>
-              <div class="host-panel" data-host-panel="quadlet" hidden>
-                <pre class="code-block"><code>[Container]
-ContainerName=onshelf
-Image=ghcr.io/jduncan-rva/onshelf:latest
-Volume=/srv/onshelf/data:/data
-PublishPort=127.0.0.1:8089:8089
-Environment=ONSHELF_DATA_DIR=/data
-Environment=PORT=8089
-Environment=ONSHELF_COOKIE_SECURE=1
-HealthCmd=/usr/local/bin/onshelf healthcheck
-
-[Service]
-EnvironmentFile=-/etc/onshelf/onshelf.env
-Restart=always
-
-[Install]
-WantedBy=multi-user.target</code></pre>
-              </div>
-              <p class="figure-caption">
-                <a class="inline-link" href="/docs/self-hosting/">Self-hosting guide</a> ·
-                <a class="inline-link" href="/docs/upgrading/">Upgrading &amp; versioning</a> ·
-                <a class="inline-link" href="/docs/cloud-hosting/">Cloud &amp; external hosting</a>
+              <p class="figure-caption figure-caption-left">
+                <a class="inline-link" href="/docs/reading/">Everyday Reading Guide</a> ·
+                <a class="inline-link" href="/docs/cloud-hosting/">Cloud hosting</a> ·
+                <a class="inline-link" href="/docs/self-hosting/">Self-hosting &amp; Quadlet</a> ·
+                <a class="inline-link" href="/docs/integrations/#mcp">Integrations &amp; MCP</a>
               </p>
             </div>
           </div>
@@ -620,12 +631,12 @@ WantedBy=multi-user.target</code></pre>
       <section class="site-section site-section-ruled" aria-labelledby="cta-heading" data-reveal>
         <div class="container closing-cta">
           <div class="stack-sm">
-            <h2 id="cta-heading" class="section-heading">Keep your shelves on your own server.</h2>
-            <p class="section-subtitle">MIT-licensed open source. Read the guides or inspect the source on GitHub.</p>
+            <h2 id="cta-heading" class="section-heading">A calmer home for the books you own and read.</h2>
+            <p class="section-subtitle">Free and open source. Explore the reading guide or get your household library running.</p>
           </div>
           <div class="cluster">
-            <a class="btn-primary" href="/docs/">Read the Docs</a>
-            <a class="btn-secondary" href="https://github.com/jduncan-rva/onshelf">GitHub</a>
+            <a class="btn-primary" href="/docs/reading/">Everyday Reading Guide</a>
+            <a class="btn-secondary" href="/docs/self-hosting/">Set Up OnShelf</a>
           </div>
         </div>
       </section>
@@ -633,11 +644,11 @@ WantedBy=multi-user.target</code></pre>
 
     <footer class="site-footer">
       <div class="container site-footer-inner">
-        <p>OnShelf · Quiet, self-hosted home library tracking.</p>
+        <p>OnShelf · A calm, private home library and reading tracker.</p>
         <ul class="site-footer-links">
           <li><a href="#tour">Tour</a></li>
           <li><a href="#features">Features</a></li>
-          <li><a href="#self-hosting">Self-hosting</a></li>
+          <li><a href="#self-hosting">Get Started</a></li>
           <li><a href="/docs/">Docs</a></li>
           <li><a href="https://github.com/jduncan-rva/onshelf">GitHub</a></li>
           <li><a href="https://github.com/jduncan-rva/onshelf/blob/main/LICENSE">MIT License</a></li>

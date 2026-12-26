@@ -20,6 +20,8 @@ site/
     │   ├── docs-search.js  # Self-hosted docs search (loaded only by /docs/search/)
     │   └── fonts/          # Self-hosted latin variable .woff2 fonts + OFL-1.1 licenses
     ├── index.html          # Landing page (/)
+    ├── install.sh          # One-line macOS & Linux installer (verifies SHA-256)
+    ├── install.ps1         # One-line Windows PowerShell installer (verifies SHA-256)
     ├── docs/index.html     # Documentation hub (/docs/)
     ├── docs/{self-hosting,upgrading,cloud-hosting,reading,import-export,sso,integrations,ai,api,reference,troubleshooting,contributing}/index.html
     ├── docs/search/index.html  # Search (/docs/search/?q=term)

@@ -927,37 +927,53 @@
 
 .stack-kv-row dd {
   margin: 0;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
+  font-weight: 500;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
 
-.tool-filter {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.375rem;
+/* Tier 1 friendly cloud setup card (never contains nested tier 1/2 boxes). */
+.host-card {
+  padding: 1.25rem 1.5rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border);
+  background-color: var(--panel);
+  display: grid;
+  gap: 0.75rem;
 }
 
-.tool-grid {
-  list-style: none;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.25rem 0.75rem;
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
+.host-card-title {
+  font-family: var(--font-serif);
+  font-size: 1.125rem;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ink);
+}
+
+.host-card-body {
+  font-family: var(--font-serif);
+  font-size: 0.9375rem;
+  line-height: 1.55;
   color: var(--ink-body);
 }
 
-.tool-grid li {
-  padding-block: 0.3125rem;
-  border-bottom: 1px solid var(--border);
-  overflow: hidden;
-  text-overflow: ellipsis;
+.host-card-steps {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: grid;
+  gap: 0.375rem;
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  color: var(--ink-body);
 }
 
-.tool-grid li[hidden] {
-  display: none;
+.host-card-steps code {
+  padding: 0.0625rem 0.25rem;
+  border-radius: 0.25rem;
+  background-color: var(--bg);
+  font-size: 0.8125rem;
+  color: var(--ink);
 }
 
 /* Self-hosting section */
@@ -1075,11 +1091,5 @@
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-  }
-}
-
-@media (min-width: 960px) {
-  .tool-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }

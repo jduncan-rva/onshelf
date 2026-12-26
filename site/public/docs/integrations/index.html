@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Integrations · OnShelf Docs</title>
-  <meta name="description" content="Audiobookshelf sync, household search links, and the built-in MCP server.">
+  <title>Integrations &amp; MCP · OnShelf Docs</title>
+  <meta name="description" content="Audiobookshelf listening sync, library and bookshop links, OpenWarnings content warnings, Kindle links, and optional AI assistant access via MCP.">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="OnShelf">
-  <meta property="og:title" content="Integrations · OnShelf Docs">
-  <meta property="og:description" content="Audiobookshelf sync, household search links, and the built-in MCP server.">
+  <meta property="og:title" content="Integrations &amp; MCP · OnShelf Docs">
+  <meta property="og:description" content="Audiobookshelf listening sync, library and bookshop links, OpenWarnings content warnings, Kindle links, and optional AI assistant access via MCP.">
   <meta property="og:url" content="https://onshelf.cc/docs/integrations/">
   <meta property="og:image" content="https://static.onshelf.cc/screenshots/catalog-light.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -61,28 +61,25 @@
             <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
           </form>
           <nav aria-label="Documentation">
-            <p class="docs-nav-group">Install &amp; Operate</p>
-            <ul class="docs-nav">
-              <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
-              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
-              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
-            </ul>
             <p class="docs-nav-group">Using OnShelf</p>
             <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
-              <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+              <li><a class="docs-nav-link" href="/docs/import-export/">Importing &amp; Exporting</a></li>
+              <li><a class="docs-nav-link" href="/docs/troubleshooting/">Questions &amp; Troubleshooting</a></li>
             </ul>
-            <p class="docs-nav-group">Connect &amp; Extend</p>
+            <p class="docs-nav-group">Hosting &amp; Setup</p>
             <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
               <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
-              <li><a class="docs-nav-link" href="/docs/integrations/" aria-current="page">Integrations</a></li>
-              <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
-              <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
             </ul>
-            <p class="docs-nav-group">Reference &amp; Community</p>
+            <p class="docs-nav-group">Extras &amp; Developers</p>
             <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/integrations/" aria-current="page">Integrations &amp; MCP</a></li>
+              <li><a class="docs-nav-link" href="/docs/ai/">Optional AI &amp; Discover</a></li>
+              <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
               <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
-              <li><a class="docs-nav-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a></li>
               <li><a class="docs-nav-link" href="/docs/contributing/">Issues, Security &amp; Forks</a></li>
               <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
             </ul>
@@ -92,22 +89,23 @@
         <div class="docs-main stack-lg">
           <header class="stack-sm">
             <p class="eyebrow"><a class="inline-link" href="/docs/">Documentation</a></p>
-            <h1 class="page-title">Integrations</h1>
-            <p class="lead">Audiobookshelf sync, household search links, and the built-in MCP server.</p>
+            <h1 class="page-title">Integrations &amp; MCP</h1>
+            <p class="lead">Audiobookshelf listening sync, library and bookshop links, OpenWarnings content warnings, Kindle links, and optional AI assistant access.</p>
           </header>
           <article class="prose" id="content">
-            <p>OnShelf connects to two outside services: your personal Audiobookshelf server, and any AI agent that speaks the Model Context Protocol (MCP). Household search links are a third, simpler option that opens external book stores in your browser.</p>
+            <p>OnShelf works well on its own, and connects cleanly with a few tools readers already use: your Audiobookshelf server for audiobooks, quick search links to your local library or favorite bookshop, the OpenWarnings content warning dataset, Kindle links, and optional AI assistants that speak the Model Context Protocol (MCP).</p>
 
             <h2 class="section-heading" id="audiobookshelf">Audiobookshelf</h2>
-            <p>Each household member can link their own Audiobookshelf account. Credentials are per user: your token, your sync status, and your audiobook reading history stay yours, and other members never see them.</p>
+            <p>Each household member can link their own Audiobookshelf account so listening progress and audiobook ownership appear alongside their print shelves. Credentials are per user: your token, your sync status, and your audiobook reading history stay yours, and other members never see them.</p>
 
             <h3 class="subsection-heading" id="link-your-account">Link your account</h3>
-            <p>Open <strong>Settings</strong> and enter your Audiobookshelf server URL and an API token. You can also call the REST API directly:</p>
+            <p>Open <strong>Settings</strong>, enter your Audiobookshelf server URL and API token, and save. Your token is encrypted at rest and never shown again. Use <strong>Test</strong> to verify the connection or <strong>Sync now</strong> to refresh right away. Disconnecting removes your credentials while keeping your reading history intact (Audiobookshelf-managed copies stop counting as owned).</p>
+            <p>For automation or scripts, the same actions are available over the REST API:</p>
             <ul>
-              <li><code>PUT /api/v1/audiobookshelf</code> saves <code>{"server_url": "...", "token": "..."}</code>. The token is encrypted at rest and never shown again. Changing credentials resets the sync status.</li>
+              <li><code>PUT /api/v1/audiobookshelf</code> saves <code>{"server_url": "...", "token": "..."}</code>. Changing credentials resets the sync status.</li>
               <li><code>GET /api/v1/audiobookshelf</code> returns <code>linked</code>, <code>server_url</code>, <code>allowed_server_urls</code>, <code>last_sync_at</code>, and <code>last_error</code>.</li>
               <li><code>POST /api/v1/audiobookshelf/test</code> checks the connection without importing anything.</li>
-              <li><code>DELETE /api/v1/audiobookshelf</code> removes your credentials. Your imported works and audiobook read runs are kept; your Audiobookshelf-managed copies stop counting as owned.</li>
+              <li><code>DELETE /api/v1/audiobookshelf</code> removes your credentials.</li>
             </ul>
 
             <h3 class="subsection-heading" id="periodic-sync">Periodic sync</h3>
@@ -303,7 +301,7 @@
 
   <footer class="site-footer">
     <div class="container site-footer-inner">
-      <p>OnShelf · Open source, self-hosted.</p>
+      <p>OnShelf · A calm, private home library and reading tracker.</p>
       <ul class="site-footer-links">
         <li><a href="/">Home</a></li>
         <li><a href="/docs/">Docs</a></li>

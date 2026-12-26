@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Everyday Reading Guide · OnShelf Docs</title>
-  <meta name="description" content="Reading Desk, Bookstore Check, offline mode, reading states, and household privacy.">
+  <meta name="description" content="Reading Desk, Bookstore Check, offline mode, reading states, content warnings, and household privacy.">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="OnShelf">
   <meta property="og:title" content="Everyday Reading Guide · OnShelf Docs">
-  <meta property="og:description" content="Reading Desk, Bookstore Check, offline mode, reading states, and household privacy.">
+  <meta property="og:description" content="Reading Desk, Bookstore Check, offline mode, reading states, content warnings, and household privacy.">
   <meta property="og:url" content="https://onshelf.cc/docs/reading/">
   <meta property="og:image" content="https://static.onshelf.cc/screenshots/catalog-light.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -61,28 +61,25 @@
             <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
           </form>
           <nav aria-label="Documentation">
-            <p class="docs-nav-group">Install &amp; Operate</p>
-            <ul class="docs-nav">
-              <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
-              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
-              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
-            </ul>
             <p class="docs-nav-group">Using OnShelf</p>
             <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reading/" aria-current="page">Everyday Reading Guide</a></li>
-              <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+              <li><a class="docs-nav-link" href="/docs/import-export/">Importing &amp; Exporting</a></li>
+              <li><a class="docs-nav-link" href="/docs/troubleshooting/">Questions &amp; Troubleshooting</a></li>
             </ul>
-            <p class="docs-nav-group">Connect &amp; Extend</p>
+            <p class="docs-nav-group">Hosting &amp; Setup</p>
             <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
               <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
-              <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
-              <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
-              <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
             </ul>
-            <p class="docs-nav-group">Reference &amp; Community</p>
+            <p class="docs-nav-group">Extras &amp; Developers</p>
             <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/integrations/">Integrations &amp; MCP</a></li>
+              <li><a class="docs-nav-link" href="/docs/ai/">Optional AI &amp; Discover</a></li>
+              <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
               <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
-              <li><a class="docs-nav-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a></li>
               <li><a class="docs-nav-link" href="/docs/contributing/">Issues, Security &amp; Forks</a></li>
               <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
             </ul>
@@ -93,19 +90,19 @@
           <header class="stack-sm">
             <p class="eyebrow"><a class="inline-link" href="/docs/">Documentation</a></p>
             <h1 class="page-title">Everyday Reading Guide</h1>
-            <p class="lead">Reading Desk, Bookstore Check, offline mode, reading states, and household privacy.</p>
+            <p class="lead">Reading Desk, Bookstore Check, offline mode, reading states, content warnings, and household privacy.</p>
           </header>
           <article class="prose" id="content">
             <p>OnShelf keeps your reading life in a few places. This guide walks through each one, what it does, and what stays private.</p>
 
             <h2 class="section-heading" id="first-ten-minutes">First 10 minutes</h2>
-            <p>After your server is up and reachable over HTTPS, do these five quick steps:</p>
+            <p>Once OnShelf is open in your browser (or saved to your phone’s home screen), five quick steps get your library ready:</p>
             <ol>
-              <li><strong>Create household accounts.</strong> The first account you create on the setup screen becomes the admin. Add other readers from <strong>Settings → Users</strong>, or configure <a class="inline-link" href="/docs/sso/">Single Sign-On</a>.</li>
-              <li><strong>Bring in existing books.</strong> Upload a StoryGraph CSV, Goodreads CSV, or bulk ISBN list in <strong>Settings → Data / Import &amp; Export</strong> (see <a class="inline-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a>).</li>
-              <li><strong>Test a barcode scan.</strong> Open the <strong>Scan</strong> tab on your phone, scan a book from your shelf, and confirm camera permissions and ownership matching work.</li>
-              <li><strong>Confirm offline sync.</strong> Check <strong>Settings</strong> to verify your read-only offline snapshot has synced so Bookstore Check works in shops without cell signal.</li>
-              <li><strong>Connect extras (optional).</strong> Link <a class="inline-link" href="/docs/integrations/#audiobookshelf">Audiobookshelf</a>, add household library search links, or create an API key for MCP assistants.</li>
+              <li><strong>Invite your household.</strong> The first account created on the setup screen is the household admin. Add other readers from <strong>Settings → Users</strong> (or use <a class="inline-link" href="/docs/sso/">Single Sign-On</a> if your household already has one).</li>
+              <li><strong>Bring in your existing books.</strong> Upload a StoryGraph CSV, Goodreads CSV, or a list of ISBNs in <strong>Settings → Data / Import &amp; Export</strong> (see <a class="inline-link" href="/docs/import-export/">Importing &amp; Exporting</a>).</li>
+              <li><strong>Try a barcode scan.</strong> Open the <strong>Scan</strong> tab on your phone, scan a book from your shelf, and watch it recognize your copy and reading status.</li>
+              <li><strong>Check Offline Mode.</strong> Open <strong>Settings</strong> to confirm an offline copy of your shelf is saved on your phone so Bookstore Check works in shops without cell signal.</li>
+              <li><strong>Add optional extras.</strong> Connect your <a class="inline-link" href="/docs/integrations/#audiobookshelf">Audiobookshelf</a> account, add quick search links to your local library or favorite bookshop, or ask your admin to turn on <a class="inline-link" href="/docs/ai/#discover">Discover book suggestions</a>.</li>
             </ol>
 
             <h2 class="section-heading" id="reading-desk">Reading Desk</h2>
@@ -251,6 +248,14 @@
             <h3 class="subsection-heading" id="setting-a-goal">Setting a goal</h3>
             <p>Set a goal for the year on the Stats page. You can set a target for books, pages, or listening hours. Progress appears on Stats and in the line under the Reading page title. Listening time comes from your Audiobookshelf progress when that connection is set up. You can clear a goal at any time.</p>
 
+            <h2 class="section-heading" id="content-warnings-guide">Content Warnings</h2>
+            <p>Book Detail and Bookstore Check can show content warnings for a title—combining your household’s own notes with the optional <a class="inline-link" href="/docs/integrations/#openwarnings">OpenWarnings</a> dataset.</p>
+            <ul>
+              <li><strong>Shared across the household.</strong> Warnings you add, edit, or dismiss apply to that book for everyone in your household, and edits or dismissals are kept when the dataset refreshes.</li>
+              <li><strong>Tap for detail.</strong> Badges are sorted by severity (Graphic, Moderate, Minor, or unspecified). Tap any badge to see notes, where it came from, and when it was added.</li>
+              <li><strong>Absence is not safety.</strong> OnShelf shows <em>No content warnings reported (reviewed).</em> only when the OpenWarnings dataset has actually reviewed a book and found none. If a book has not been reviewed yet, OnShelf makes no claim that it is warning-free.</li>
+            </ul>
+
             <h2 class="section-heading" id="household-privacy">Household Privacy</h2>
             <p>OnShelf is built for a household that shares one library but keeps its reading to itself.</p>
 
@@ -268,7 +273,7 @@
               <p>Other members' reading states never appear on your Shelf, Stats, Reading page, or Up Next.</p>
             </div>
 
-            <p>For setup details, see <a class="inline-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a>. To bring in your history, see <a class="inline-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a>. To connect Audiobookshelf, see <a class="inline-link" href="/docs/integrations/">Integrations</a>.</p>
+            <p>For setup details, see <a class="inline-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a>. To bring in your history, see <a class="inline-link" href="/docs/import-export/">Importing &amp; Exporting</a>. To connect Audiobookshelf or library links, see <a class="inline-link" href="/docs/integrations/">Integrations &amp; MCP</a>.</p>
           </article>
         </div>
       </div>
@@ -277,7 +282,7 @@
 
   <footer class="site-footer">
     <div class="container site-footer-inner">
-      <p>OnShelf · Open source, self-hosted.</p>
+      <p>OnShelf · A calm, private home library and reading tracker.</p>
       <ul class="site-footer-links">
         <li><a href="/">Home</a></li>
         <li><a href="/docs/">Docs</a></li>

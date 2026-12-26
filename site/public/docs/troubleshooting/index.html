@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Troubleshooting &amp; FAQ · OnShelf Docs</title>
-  <meta name="description" content="Answers for common OnShelf setup issues: camera HTTPS, MCP proxy 403 errors, missing encryption keys, SQLite WAL, and account recovery.">
+  <title>Questions &amp; Troubleshooting · OnShelf Docs</title>
+  <meta name="description" content="Everyday answers for readers—privacy, editions, Kindle links, and scanning—plus fixes for self-hosting and setup issues.">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="OnShelf">
-  <meta property="og:title" content="Troubleshooting &amp; FAQ · OnShelf Docs">
-  <meta property="og:description" content="Fix common setup issues including camera HTTPS, MCP 403 errors, key files, and locked-out accounts.">
+  <meta property="og:title" content="Questions &amp; Troubleshooting · OnShelf Docs">
+  <meta property="og:description" content="Everyday answers for readers, followed by fixes for self-hosting and setup issues.">
   <meta property="og:url" content="https://onshelf.cc/docs/troubleshooting/">
   <meta property="og:image" content="https://static.onshelf.cc/screenshots/catalog-light.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -61,28 +61,25 @@
             <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
           </form>
           <nav aria-label="Documentation">
-            <p class="docs-nav-group">Install &amp; Operate</p>
-            <ul class="docs-nav">
-              <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
-              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
-              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
-            </ul>
             <p class="docs-nav-group">Using OnShelf</p>
             <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
-              <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+              <li><a class="docs-nav-link" href="/docs/import-export/">Importing &amp; Exporting</a></li>
+              <li><a class="docs-nav-link" href="/docs/troubleshooting/" aria-current="page">Questions &amp; Troubleshooting</a></li>
             </ul>
-            <p class="docs-nav-group">Connect &amp; Extend</p>
+            <p class="docs-nav-group">Hosting &amp; Setup</p>
             <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
               <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
-              <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
-              <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
-              <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
             </ul>
-            <p class="docs-nav-group">Reference &amp; Community</p>
+            <p class="docs-nav-group">Extras &amp; Developers</p>
             <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/integrations/">Integrations &amp; MCP</a></li>
+              <li><a class="docs-nav-link" href="/docs/ai/">Optional AI &amp; Discover</a></li>
+              <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
               <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
-              <li><a class="docs-nav-link" href="/docs/troubleshooting/" aria-current="page">Troubleshooting &amp; FAQ</a></li>
               <li><a class="docs-nav-link" href="/docs/contributing/">Issues, Security &amp; Forks</a></li>
               <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
             </ul>
@@ -92,38 +89,60 @@
         <div class="docs-main stack-lg">
           <header class="stack-sm">
             <p class="eyebrow"><a class="inline-link" href="/docs/">Documentation</a></p>
-            <h1 class="page-title">Troubleshooting &amp; FAQ</h1>
-            <p class="lead">Quick fixes for the most common self-hosting and runtime issues.</p>
+            <h1 class="page-title">Questions &amp; Troubleshooting</h1>
+            <p class="lead">Everyday answers for readers, followed by fixes for self-hosting and setup issues.</p>
           </header>
           <article class="prose" id="content">
-            <h2 id="camera-https">Barcode scanner or offline mode does not work</h2>
+            <h2 id="reader-faq">Common questions for readers</h2>
+
+            <h3 id="faq-privacy">Can other people in my household see my ratings or notes?</h3>
+            <p>No. Everyone shares the same book catalog (titles, authors, series, and genres), but your reading status, ratings, reflections, impressions, tags, read history, and Up Next queue stay completely private. In Bookstore Check, other household members see only your name, which formats you own, and whether you have read the book.</p>
+
+            <h3 id="faq-editions">Why did scanning a paperback match the hardcover on my shelf?</h3>
+            <p>OnShelf groups editions of the same book together so you don’t accidentally buy a second copy in a different cover or binding. When you scan a paperback, the verdict notes that you already own the hardcover (or an audiobook or Kindle copy) and keeps those formats clearly separate.</p>
+
+            <h3 id="faq-reimport">What happens if I import my Goodreads or StoryGraph file twice?</h3>
+            <p>Nothing gets duplicated. Re-importing the same file updates what’s already there without creating extra copies or duplicate read dates, and it never erases dates you’ve already recorded.</p>
+
+            <h3 id="faq-kindle">Does OnShelf connect to my Amazon or Kindle account?</h3>
+            <p>No. When you paste an Amazon or Kindle link, OnShelf reads the book’s identifier locally without opening Amazon’s page or signing in to your account. If you save a Kindle copy with its ASIN, <em>Open in Kindle</em> simply opens that book in Amazon’s reader in a new tab.</p>
+
+            <h3 id="faq-warnings">Why does a book show no content warnings?</h3>
+            <p>Only books that have actually been reviewed in the OpenWarnings dataset display <em>No content warnings reported (reviewed).</em> If a book shows nothing, it simply hasn’t been reviewed yet—it does not mean the book has no warnings. You can add household warnings anytime from Book Detail.</p>
+
+            <h3 id="faq-camera-reader">Why won’t the barcode scanner open on my phone?</h3>
+            <p>Phone browsers only allow camera access on a secure (<code>https://</code>) web address. You can still type an ISBN, title, or Kindle link anytime, and ask whoever hosts your OnShelf library to check the <a class="inline-link" href="#camera-https">HTTPS setup note below</a>.</p>
+
+            <h2 id="operator-troubleshooting">Self-hosting &amp; operator fixes</h2>
+
+            <h3 id="camera-https">Barcode scanner or offline mode does not work</h3>
             <p>Browsers require a secure context (<code>https://</code> or <code>http://localhost</code>) for camera access and Service Workers. Serve OnShelf behind a TLS-terminating reverse proxy and set <code>ONSHELF_COOKIE_SECURE=1</code>.</p>
 
-            <h2 id="mcp-403">MCP requests return HTTP 403 behind a reverse proxy</h2>
+            <h3 id="mcp-403">MCP requests return HTTP 403 behind a reverse proxy</h3>
             <p>The MCP SDK rejects loopback requests carrying a non-loopback <code>Host</code> header to prevent DNS rebinding. Either bind OnShelf to a non-loopback address (for example <code>PORT=8089</code> inside a container) or configure your reverse proxy to forward a loopback <code>Host</code> header for <code>/api/v1/mcp</code>.</p>
 
-            <h2 id="missing-key">Server refuses to start citing a missing or corrupt <code>*.key</code> file</h2>
+            <h3 id="missing-key">Server refuses to start citing a missing or corrupt <code>*.key</code> file</h3>
             <p>OnShelf stores encrypted Audiobookshelf tokens and AI provider keys in SQLite using separate 32-byte key files (<code>audiobookshelf.key</code>, <code>llm.key</code>, <code>embeddings.key</code>, <code>reranker.key</code>). If encrypted data exists in the database and the matching key file is missing or corrupt, <code>onshelf serve</code> fails loudly instead of overwriting it.</p>
             <ul>
               <li>Restore the original <code>*.key</code> file from your key backup with mode <code>0600</code>.</li>
               <li>If a key is permanently lost, check that the file permissions and path under <code>ONSHELF_DATA_DIR</code> match the server user; once restored or cleared in Settings, normal startup resumes.</li>
             </ul>
 
-            <h2 id="locked-out">Locked out of an admin account</h2>
+            <h3 id="locked-out">Locked out of an admin account</h3>
             <p>Run the password reset command on the host (or inside the container) against the same <code>ONSHELF_DATA_DIR</code>:</p>
             <pre class="code-block"><code>onshelf user set-password --email you@example.com</code></pre>
             <p>It prompts securely for a new password and revokes active browser sessions without touching API keys, SSO links, or library data.</p>
 
-            <h2 id="port-vs-addr"><code>PORT</code> is ignored when running locally or in a container</h2>
+            <h3 id="port-vs-addr"><code>PORT</code> is ignored when running locally or in a container</h3>
             <p><code>ONSHELF_ADDR</code> takes precedence over <code>PORT</code>. If you want a cloud platform's injected <code>PORT</code> to control the listener, leave <code>ONSHELF_ADDR</code> unset. The official container image sets <code>ENV PORT=8089</code> for this reason.</p>
 
-            <h2 id="sqlite-nfs">SQLite lock errors or corruption on network storage</h2>
+            <h3 id="sqlite-nfs">SQLite lock errors or corruption on network storage</h3>
             <p>SQLite WAL mode relies on local POSIX locking and shared-memory files (<code>-shm</code>). Keep <code>ONSHELF_DATA_DIR</code> on local disk or a cloud block volume, never on object-storage FUSE mounts or shared across multiple replicas. On NFS, avoid rootless Podman user-namespace mapping and prefer local storage.</p>
 
-            <h2 id="healthcheck">Container health check in minimal image</h2>
+            <h3 id="healthcheck">Container health check in minimal image</h3>
             <p>The official container image is distroless and has no shell or <code>curl</code>. Use <code>/usr/local/bin/onshelf healthcheck</code> for container health probes, or point HTTP probes at <code>GET /api/v1/health</code>.</p>
 
-            <h2 id="checksum-gatekeeper">Verifying release downloads and macOS warnings</h2>
+            <h3 id="checksum-gatekeeper">Verifying release downloads and macOS warnings</h3>
             <p>Every GitHub Release includes a <code>SHA256SUMS</code> file covering all platform archives. Verify downloads with <code>sha256sum --ignore-missing -c SHA256SUMS</code> (Linux) or <code>shasum -a 256 --ignore-missing -c SHA256SUMS</code> (macOS). Official macOS (<code>darwin-amd64</code>, <code>darwin-arm64</code>) binaries are Developer ID codesigned and Apple notarized, so Gatekeeper runs them without quarantine overrides. If an upgrade fails and you need to revert, follow the rollback steps in <a class="inline-link" href="/docs/upgrading/#rollback">Upgrading &amp; Versioning</a>.</p>
           </article>
         </div>
@@ -133,7 +152,7 @@
 
   <footer class="site-footer">
     <div class="container site-footer-inner">
-      <p>OnShelf · Open source, self-hosted.</p>
+      <p>OnShelf · A calm, private home library and reading tracker.</p>
       <ul class="site-footer-links">
         <li><a href="/">Home</a></li>
         <li><a href="/docs/">Docs</a></li>

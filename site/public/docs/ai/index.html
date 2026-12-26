@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Optional AI Features · OnShelf Docs</title>
-  <meta name="description" content="Impression extraction, semantic search, and Discover, all off by default.">
+  <title>Optional AI &amp; Discover · OnShelf Docs</title>
+  <meta name="description" content="Book suggestions, automatic mood &amp; pace notes, and meaning-based shelf search—using any modern local or cloud AI platform.">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="OnShelf">
-  <meta property="og:title" content="Optional AI Features · OnShelf Docs">
-  <meta property="og:description" content="Impression extraction, semantic search, and Discover, all off by default.">
+  <meta property="og:title" content="Optional AI &amp; Discover · OnShelf Docs">
+  <meta property="og:description" content="Book suggestions, automatic mood &amp; pace notes, and meaning-based shelf search—using any modern local or cloud AI platform.">
   <meta property="og:url" content="https://onshelf.cc/docs/ai/">
   <meta property="og:image" content="https://static.onshelf.cc/screenshots/catalog-light.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -61,28 +61,25 @@
             <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
           </form>
           <nav aria-label="Documentation">
-            <p class="docs-nav-group">Install &amp; Operate</p>
-            <ul class="docs-nav">
-              <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
-              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
-              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
-            </ul>
             <p class="docs-nav-group">Using OnShelf</p>
             <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
-              <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+              <li><a class="docs-nav-link" href="/docs/import-export/">Importing &amp; Exporting</a></li>
+              <li><a class="docs-nav-link" href="/docs/troubleshooting/">Questions &amp; Troubleshooting</a></li>
             </ul>
-            <p class="docs-nav-group">Connect &amp; Extend</p>
+            <p class="docs-nav-group">Hosting &amp; Setup</p>
             <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
               <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
-              <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
-              <li><a class="docs-nav-link" href="/docs/ai/" aria-current="page">Optional AI Features</a></li>
-              <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
             </ul>
-            <p class="docs-nav-group">Reference &amp; Community</p>
+            <p class="docs-nav-group">Extras &amp; Developers</p>
             <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/integrations/">Integrations &amp; MCP</a></li>
+              <li><a class="docs-nav-link" href="/docs/ai/" aria-current="page">Optional AI &amp; Discover</a></li>
+              <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
               <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
-              <li><a class="docs-nav-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a></li>
               <li><a class="docs-nav-link" href="/docs/contributing/">Issues, Security &amp; Forks</a></li>
               <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
             </ul>
@@ -92,11 +89,19 @@
         <div class="docs-main stack-lg">
           <header class="stack-sm">
             <p class="eyebrow"><a class="inline-link" href="/docs/">Documentation</a></p>
-            <h1 class="page-title">Optional AI Features</h1>
-            <p class="lead">Impression extraction, semantic search, and Discover, all off by default.</p>
+            <h1 class="page-title">Optional AI &amp; Discover</h1>
+            <p class="lead">Book suggestions, automatic mood &amp; pace notes, and meaning-based shelf search—using any modern local or cloud AI platform.</p>
           </header>
           <article class="prose" id="content">
-            <p>OnShelf's AI features are optional and off by default. A new install sends nothing to an AI provider until an admin saves an enabled provider. The chat LLM powers impression extraction, catalog tag indexing, and Discover. Embeddings and the reranker are separate, admin-managed settings that power semantic search. Each one is independent: you can enable one without the others.</p>
+            <p>Connect any modern local or cloud AI platform to unlock book suggestions, automatic mood and pace notes from your reflections, and meaning-based shelf search. Every feature here is optional and runs only once your household admin connects a provider.</p>
+
+            <h2 id="overview">What these optional features do</h2>
+            <ul>
+              <li><strong>Discover book suggestions:</strong> a quiet rail at the bottom of your Reading page suggesting books outside your library based on what you enjoy, with every title checked against Open Library so invented books never appear.</li>
+              <li><strong>Automatic mood &amp; pace impressions:</strong> when you write a reflection after finishing a book, OnShelf can pull out moods, pace, and what worked or dragged so your Stats page fills in without extra clicking.</li>
+              <li><strong>Meaning-based shelf search:</strong> search your shelves by feel or topic (even when the exact words aren’t in the title or blurb), alongside normal title, author, and ISBN search.</li>
+            </ul>
+            <p>You can turn on any one of these without the others. The chat provider powers Discover, automatic impressions, and tag indexing; embeddings and the reranker are separate settings for search.</p>
 
             <div class="callout callout-warning">
               <p><strong>Trust boundary.</strong> The admin chooses each provider URL, and OnShelf trusts it completely: it sends the configured API key and the data listed below to that URL. Point these settings only at a provider or server your household trusts with that data. The key is never returned by the API, logged, or exported.</p>
@@ -118,7 +123,7 @@
             </table>
 
             <h2 id="provider-setup">Provider setup</h2>
-            <p>An admin configures the chat LLM in <strong>Settings → Admin / Household</strong>, or over the REST API. Any OpenAI-compatible chat-completions server works, including OpenAI, OpenRouter, Ollama, vLLM, and LM Studio. Members get <code>403</code> on these routes.</p>
+            <p>An admin configures the chat model in <strong>Settings → Admin / Household</strong>, or over the REST API. OnShelf works with any modern local or cloud AI platform that speaks the OpenAI chat-completions API—including Ollama, LM Studio, vLLM, OpenRouter, and OpenAI. Members get <code>403</code> on these routes.</p>
             <ul>
               <li><code>GET /api/v1/household/llm</code> returns <code>{enabled, base_url, model_id, suppress_reasoning, api_key_set}</code>.</li>
               <li><code>PUT /api/v1/household/llm</code> replaces the settings. Omit <code>api_key</code> or send <code>null</code> to keep the stored key, send <code>""</code> to clear it, or send a new value to replace it.</li>
@@ -210,7 +215,7 @@
 
   <footer class="site-footer">
     <div class="container site-footer-inner">
-      <p>OnShelf · Open source, self-hosted.</p>
+      <p>OnShelf · A calm, private home library and reading tracker.</p>
       <ul class="site-footer-links">
         <li><a href="/">Home</a></li>
         <li><a href="/docs/">Docs</a></li>

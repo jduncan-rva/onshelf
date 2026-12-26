@@ -254,13 +254,12 @@
     }
   }
 
-  // 2. Real Product Tour (tabs + light/dark screenshot preview)
+  // 2. Real Product Tour (tabs + automatic light/dark screenshot sync)
   function initTour() {
     var tour = document.getElementById("tour");
     if (!tour) return;
 
     var viewBtns = Array.prototype.slice.call(tour.querySelectorAll("[data-tour-view]"));
-    var themeBtns = Array.prototype.slice.call(tour.querySelectorAll("[data-tour-theme]"));
     var panels = Array.prototype.slice.call(tour.querySelectorAll("[data-tour-panel]"));
     var shots = Array.prototype.slice.call(tour.querySelectorAll("img[data-src-light][data-src-dark]"));
 
@@ -268,9 +267,6 @@
 
     function applyTourTheme(theme) {
       currentTheme = theme;
-      themeBtns.forEach(function (btn) {
-        btn.setAttribute("aria-pressed", String(btn.dataset.tourTheme === theme));
-      });
       shots.forEach(function (img) {
         var src = theme === "dark" ? img.dataset.srcDark : img.dataset.srcLight;
         if (img.getAttribute("src") !== src) img.setAttribute("src", src);
@@ -298,15 +294,7 @@
     });
     bindTabKeys(viewBtns, activateView);
 
-    themeBtns.forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        withTransition(function () {
-          applyTourTheme(btn.dataset.tourTheme);
-        });
-      });
-    });
-
-    // Keep preview in sync when global header toggle or OS preference changes
+    // Keep screenshots in sync when global header toggle or OS preference changes
     window.addEventListener("onshelf-theme-change", function (ev) {
       if (ev.detail && (ev.detail.theme === "light" || ev.detail.theme === "dark")) {
         applyTourTheme(ev.detail.theme);
@@ -517,26 +505,7 @@
     render();
   }
 
-  // 5. MCP Tool Filter Chips
-  function initMCPFilter() {
-    var filterBtns = Array.prototype.slice.call(document.querySelectorAll("[data-tool-filter]"));
-    var tools = Array.prototype.slice.call(document.querySelectorAll("#mcp-tool-grid li"));
-    if (!filterBtns.length || !tools.length) return;
-
-    filterBtns.forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        var kind = btn.dataset.toolFilter;
-        filterBtns.forEach(function (b) {
-          b.setAttribute("aria-pressed", String(b === btn));
-        });
-        tools.forEach(function (li) {
-          li.hidden = kind !== "all" && li.dataset.toolKind !== kind;
-        });
-      });
-    });
-  }
-
-  // 6. Self-Hosting Code Tabs
+  // 5. Self-Hosting / Setup Code Tabs
   function initHostTabs() {
     var btns = Array.prototype.slice.call(document.querySelectorAll("[data-host-tab]"));
     var panels = Array.prototype.slice.call(document.querySelectorAll("[data-host-panel]"));
@@ -562,6 +531,5 @@
   initTour();
   initTBRDemo();
   initSeriesDemo();
-  initMCPFilter();
   initHostTabs();
 })();

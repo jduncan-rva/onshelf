@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Importing, Exporting &amp; Backups · OnShelf Docs</title>
-  <meta name="description" content="Bring books in from StoryGraph or Goodreads, export your data, and back up safely.">
+  <title>Importing &amp; Exporting · OnShelf Docs</title>
+  <meta name="description" content="Move your library in from StoryGraph, Goodreads, or an ISBN list—and export your books anytime.">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="OnShelf">
-  <meta property="og:title" content="Importing, Exporting &amp; Backups · OnShelf Docs">
-  <meta property="og:description" content="Bring books in from StoryGraph or Goodreads, export your data, and back up safely.">
+  <meta property="og:title" content="Importing &amp; Exporting · OnShelf Docs">
+  <meta property="og:description" content="Move your library in from StoryGraph, Goodreads, or an ISBN list—and export your books anytime.">
   <meta property="og:url" content="https://onshelf.cc/docs/import-export/">
   <meta property="og:image" content="https://static.onshelf.cc/screenshots/catalog-light.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -61,28 +61,25 @@
             <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
           </form>
           <nav aria-label="Documentation">
-            <p class="docs-nav-group">Install &amp; Operate</p>
-            <ul class="docs-nav">
-              <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
-              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
-              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
-            </ul>
             <p class="docs-nav-group">Using OnShelf</p>
             <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
-              <li><a class="docs-nav-link" href="/docs/import-export/" aria-current="page">Importing, Exporting &amp; Backups</a></li>
+              <li><a class="docs-nav-link" href="/docs/import-export/" aria-current="page">Importing &amp; Exporting</a></li>
+              <li><a class="docs-nav-link" href="/docs/troubleshooting/">Questions &amp; Troubleshooting</a></li>
             </ul>
-            <p class="docs-nav-group">Connect &amp; Extend</p>
+            <p class="docs-nav-group">Hosting &amp; Setup</p>
             <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
               <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
-              <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
-              <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
-              <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
             </ul>
-            <p class="docs-nav-group">Reference &amp; Community</p>
+            <p class="docs-nav-group">Extras &amp; Developers</p>
             <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/integrations/">Integrations &amp; MCP</a></li>
+              <li><a class="docs-nav-link" href="/docs/ai/">Optional AI &amp; Discover</a></li>
+              <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
               <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
-              <li><a class="docs-nav-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a></li>
               <li><a class="docs-nav-link" href="/docs/contributing/">Issues, Security &amp; Forks</a></li>
               <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
             </ul>
@@ -92,43 +89,59 @@
         <div class="docs-main stack-lg">
           <header class="stack-sm">
             <p class="eyebrow"><a class="inline-link" href="/docs/">Documentation</a></p>
-            <h1 class="page-title">Importing, Exporting &amp; Backups</h1>
-            <p class="lead">Bring books in from StoryGraph or Goodreads, export your data, and back up safely.</p>
+            <h1 class="page-title">Importing &amp; Exporting</h1>
+            <p class="lead">Move your library in from StoryGraph, Goodreads, or an ISBN list—and export your books anytime.</p>
           </header>
           <article class="prose" id="content">
-            <p>OnShelf moves your library in and out as plain files: StoryGraph and Goodreads CSVs and bare ISBN lists come in, StoryGraph CSV and a JSON backup go out. Backups are file copies of the database and its key files, covered in <a href="#backups">Backups</a>. Every import and export is scoped to the account that runs it.</p>
+            <p>Your reading history moves in and out as plain files. You can upload exports from StoryGraph or Goodreads, paste a list of ISBNs from your shelves, and download your library anytime right from <strong>Settings → Data / Import &amp; Export</strong>. Every import and export applies only to your own account.</p>
 
-            <h2 id="importing">Importing</h2>
-            <p>Imports are available in three places that do the same work: <strong>Settings → Data / Import &amp; Export</strong> in the web app, the authenticated REST API, and the <code>onshelf</code> CLI on the server. Each import reports a JSON summary when it finishes.</p>
+            <h2 id="importing">Importing your books</h2>
+            <p>Open <strong>Settings → Data / Import &amp; Export</strong> in OnShelf and pick the source that matches your file. When an import finishes, OnShelf shows a short summary of what was added, updated, or skipped.</p>
 
-            <h3 id="import-storygraph">StoryGraph CSV</h3>
-            <p>Upload the file StoryGraph produces from <em>Manage Account → Manage Your Data → Export StoryGraph Library</em>. The only required column is <code>Title</code>; rows without a title are counted as skipped.</p>
+            <h3 id="import-storygraph">From StoryGraph</h3>
+            <ol>
+              <li>In StoryGraph, go to <em>Manage Account → Manage Your Data → Export StoryGraph Library</em> and download your CSV file.</li>
+              <li>In OnShelf, open <strong>Settings → Data / Import &amp; Export</strong>, choose <strong>StoryGraph</strong>, and upload the file.</li>
+            </ol>
+            <p>Only the <code>Title</code> column is required; rows without a title are skipped. Re-reads with multiple date ranges are kept as separate finished reads, quarter-star ratings carry over as-is, and blank or unrecognized statuses keep whatever status you already have. Newly added print copies are placed on your TBR unless the file specifies a status.</p>
+
+            <h3 id="import-goodreads">From Goodreads</h3>
+            <ol>
+              <li>In Goodreads, go to <em>My Books → Tools → Import and export → Export Library</em> and download your CSV file.</li>
+              <li>In OnShelf, open <strong>Settings → Data / Import &amp; Export</strong>, choose <strong>Goodreads</strong>, and upload the file.</li>
+            </ol>
+            <p>The file must include <code>Title</code>, <code>Author</code>, and <code>Exclusive Shelf</code>. Your <code>read</code>, <code>currently-reading</code>, and <code>to-read</code> shelves map directly to OnShelf reading states. Any other shelves become tags, and unrecognized shelves leave your existing status unchanged. Books without read dates stay undated—OnShelf never invents reading dates.</p>
+
+            <h3 id="import-isbns">From a list of ISBNs</h3>
+            <p>Have a spreadsheet or quick list of ISBNs for the physical books on your shelf? Paste them or upload a text or CSV file in the <strong>Import ISBNs</strong> section of <strong>Settings → Data / Import &amp; Export</strong>, and choose paperback (the default) or hardcover.</p>
+            <p>Separate ISBNs with spaces, line breaks, commas, or semicolons—hyphens, quotes, and duplicate entries are cleaned up automatically. Matching ISBNs attach to books already in your catalog without duplicating copies, and new print copies go on your TBR unless you already gave the book a status. OnShelf fetches missing covers, titles, and authors in the background.</p>
+
+            <h3 id="import-reruns">Safe to re-import</h3>
+            <p>Running the same import file again will never duplicate your books, copies, or read history. For Goodreads re-imports, if your read count hasn’t changed, OnShelf updates undated or most-recent finish dates in place and adds new read runs only when your count has grown. Known dates and earlier reads are never erased.</p>
+
+            <h2 id="exporting">Exporting your library</h2>
+            <p>You can download your own reading data anytime from <strong>Settings → Data / Import &amp; Export</strong>. Exports include only books you can see along with your personal ratings, notes, and read history—never other household members’ private data.</p>
+
+            <h3 id="export-storygraph">StoryGraph CSV</h3>
+            <p>Click <strong>Download StoryGraph CSV</strong> to save a portable spreadsheet that OnShelf can also re-import. It includes your star ratings, reflections, tags, read dates, and the moods and pace from your impressions. Because StoryGraph’s CSV format doesn’t cover every OnShelf field, use the JSON backup below if you want the complete record.</p>
+
+            <h3 id="export-json">Full JSON backup</h3>
+            <p>Click <strong>Download OnShelf backup (JSON)</strong> for a complete, human-readable export of your books, copies, read runs, reflections, impressions, and tags (with no passwords or API keys included). OnShelf cannot re-import this JSON file yet; server operators restore full instances from the database backup described below.</p>
+
+            <h2 id="operator-tools">For Server Operators: CLI, API &amp; Backups</h2>
+            <p>If you manage the OnShelf server, you can also run every import and export from the command line or REST API, and take consistent backups of the entire household library.</p>
+
+            <h3 id="import-export-cli">CLI &amp; REST API</h3>
             <ul>
-              <li><strong>Web app:</strong> choose the StoryGraph source in Settings → Data / Import &amp; Export and upload the CSV.</li>
-              <li><strong>REST API:</strong> <code>POST /api/v1/import/storygraph</code> with the file as multipart field <code>file</code>, or with the CSV as the raw request body.</li>
-              <li><strong>CLI:</strong> <code>onshelf import storygraph --user &lt;email&gt; &lt;file.csv&gt;</code></li>
+              <li><strong>StoryGraph import:</strong> <code>onshelf import storygraph --user &lt;email&gt; &lt;file.csv&gt;</code> or <code>POST /api/v1/import/storygraph</code> (multipart field <code>file</code> or raw CSV body).</li>
+              <li><strong>Goodreads import:</strong> <code>onshelf import goodreads --user &lt;email&gt; &lt;file.csv&gt;</code> or <code>POST /api/v1/import/goodreads</code> (multipart field <code>file</code> or raw CSV body).</li>
+              <li><strong>Bulk ISBN import:</strong> <code>onshelf import isbns --user &lt;email&gt; [--format paperback|hardcover] &lt;file&gt;</code> or <code>POST /api/v1/import/isbns?format=paperback</code> (raw <code>text/plain</code> or multipart field <code>file</code>).</li>
+              <li><strong>StoryGraph export:</strong> <code>onshelf export storygraph --user &lt;email&gt; [--output path]</code> or <code>GET /api/v1/export/storygraph</code> (served as <code>onshelf-storygraph-YYYY-MM-DD.csv</code>).</li>
+              <li><strong>JSON export:</strong> <code>onshelf export json --user &lt;email&gt; [--output path]</code> or <code>GET /api/v1/export/json</code> (served as <code>onshelf-backup-YYYY-MM-DD.json</code>, format <code>"onshelf-backup"</code> version <code>1</code>).</li>
             </ul>
-            <p>A <code>Read Status</code> that is blank or unrecognized keeps your current reading status. Multi-range <code>Dates Read</code> values become separate read runs, and newly added owned print copies go on your TBR list unless the row sets a status.</p>
 
-            <h3 id="import-goodreads">Goodreads CSV</h3>
-            <p>Upload the file from Goodreads under <em>My Books → Tools → Import and export → Export Library</em>. The required columns are <code>Title</code>, <code>Author</code> and <code>Exclusive Shelf</code>.</p>
-            <ul>
-              <li><strong>Web app:</strong> choose the Goodreads source in Settings → Data / Import &amp; Export.</li>
-              <li><strong>REST API:</strong> <code>POST /api/v1/import/goodreads</code>, using the same multipart or raw-body forms as StoryGraph.</li>
-              <li><strong>CLI:</strong> <code>onshelf import goodreads --user &lt;email&gt; &lt;file.csv&gt;</code></li>
-            </ul>
-            <p>The <code>read</code>, <code>currently-reading</code> and <code>to-read</code> shelves map to reading statuses. Other shelves become tags, and an unrecognized shelf leaves your status unchanged. Undated Goodreads history stays undated.</p>
-
-            <h3 id="import-isbns">Bulk ISBN list</h3>
-            <p>Use this for physical books when you only have their ISBNs. Paste the list or upload a text or CSV file in the <em>Import ISBNs</em> section of Settings → Data / Import &amp; Export, or call the API or CLI directly.</p>
-            <ul>
-              <li><strong>REST API:</strong> <code>POST /api/v1/import/isbns?format=paperback</code> (or <code>format=hardcover</code>), with the list as a raw <code>text/plain</code> body or as multipart field <code>file</code>.</li>
-              <li><strong>CLI:</strong> <code>onshelf import isbns --user &lt;email&gt; [--format paperback|hardcover] &lt;file&gt;</code>. The default format is <code>paperback</code>.</li>
-            </ul>
-            <p>ISBNs may be separated by spaces, line breaks, commas or semicolons. Hyphens and spaces inside an ISBN are ignored, and quoted or <code>="…"</code> spreadsheet values are unwrapped. Duplicate ISBNs in the list are collapsed. Invalid tokens are returned in the <code>invalid</code> list and are not imported. Matching ISBNs attach to existing works without duplicating copies. A newly added print copy puts your unset status on TBR, while active statuses are kept. New placeholder works are queued for background metadata enrichment, and the import itself makes no outbound lookups.</p>
-
-            <h3 id="import-limits">Limits and results</h3>
-            <p>CSV and ISBN uploads are capped at 25 MiB. A larger upload is rejected with HTTP <code>413</code>. A malformed file or missing <code>file</code> field returns HTTP <code>400</code> with a JSON error.</p>
+            <h3 id="import-limits">Upload limits and result fields</h3>
+            <p>CSV and ISBN uploads are capped at 25 MiB. Larger uploads return HTTP <code>413</code>; malformed files or missing <code>file</code> fields return HTTP <code>400</code> with a JSON error.</p>
             <table>
               <thead>
                 <tr><th scope="col">Import</th><th scope="col">Summary fields</th></tr>
@@ -138,60 +151,37 @@
                 <tr><td>ISBN list</td><td><code>added</code>, <code>matched</code>, <code>invalid</code>, <code>errors</code></td></tr>
               </tbody>
             </table>
-            <p>A row-level problem is listed in <code>errors</code> and the rest of the file still imports. Check <code>errors</code> after every run.</p>
+            <p>Row-level problems appear in <code>errors</code> while the rest of the file still imports. Check <code>errors</code> after every run.</p>
 
-            <h3 id="import-reruns">Re-importing</h3>
-            <p>Re-running any import with the same file is safe. It does not duplicate works, copies or read runs. A Goodreads re-import reconciles finished runs in place: it fills in an undated completion or corrects the latest dated one when <code>Read Count</code> is unchanged, and adds runs only when the count has grown. It never clears known dates or removes earlier runs.</p>
+            <h3 id="export-cli-output">CLI output behavior</h3>
+            <p>Without <code>--output</code>, exports print to standard output so you can redirect them. With <code>--output</code>, OnShelf writes to a temporary file beside the destination and renames it atomically once complete, leaving any existing file untouched on failure.</p>
 
-            <h2 id="exporting">Exporting</h2>
-            <p>Exports contain only the works you can see, along with your own reading data. Download them from the Import &amp; Export view in the web app, through the REST API, or with the CLI.</p>
-
-            <h3 id="export-storygraph">StoryGraph CSV</h3>
-            <p>This is a StoryGraph-shaped UTF-8 CSV that OnShelf can re-import. It is a lossy format: it carries your reflection, star rating, tags, read dates and the moods and pace from your impression, but not the full OnShelf record.</p>
+            <h3 id="backups">Database backups</h3>
+            <p>All server data lives in <code>$ONSHELF_DATA_DIR</code> (default <code>./data</code>):</p>
             <ul>
-              <li><strong>Web app:</strong> <em>Download StoryGraph CSV</em>.</li>
-              <li><strong>REST API:</strong> <code>GET /api/v1/export/storygraph</code>, served as <code>onshelf-storygraph-YYYY-MM-DD.csv</code>.</li>
-              <li><strong>CLI:</strong> <code>onshelf export storygraph --user &lt;email&gt; [--output path]</code></li>
-            </ul>
-
-            <h3 id="export-json">JSON backup</h3>
-            <p>This is the complete export. It is a versioned document with <code>"format": "onshelf-backup"</code> and <code>"version": 1</code>, and it includes your reflection and impression for each work, along with your copies and read runs. It contains no credentials or session data.</p>
-            <ul>
-              <li><strong>Web app:</strong> <em>Download OnShelf backup (JSON)</em>.</li>
-              <li><strong>REST API:</strong> <code>GET /api/v1/export/json</code>, served as <code>onshelf-backup-YYYY-MM-DD.json</code>.</li>
-              <li><strong>CLI:</strong> <code>onshelf export json --user &lt;email&gt; [--output path]</code></li>
-            </ul>
-            <p>OnShelf cannot import this JSON file back. Use the database backup in the next section to restore.</p>
-
-            <h3 id="export-cli-output">CLI output</h3>
-            <p>Without <code>--output</code>, the export is written to standard output, so you can redirect it to a file. With <code>--output</code>, OnShelf writes to a temporary file next to the target and renames it into place only after the write completes. If the export fails, an existing file at that path is left untouched.</p>
-
-            <h2 id="backups">Backups</h2>
-            <p>Your data lives in <code>$ONSHELF_DATA_DIR</code> (default <code>./data</code>). Back up these items:</p>
-            <ul>
-              <li><code>onshelf.db</code>, the SQLite database. It holds your library, reading history and encrypted credentials.</li>
-              <li>The key files <code>audiobookshelf.key</code>, <code>llm.key</code>, <code>embeddings.key</code> and <code>reranker.key</code>, if they exist. These are the only way to decrypt stored credentials.</li>
-              <li><code>covers/</code>, the local cover cache, if you want covers without re-fetching them.</li>
+              <li><code>onshelf.db</code>, the SQLite database holding the catalog, accounts, reading history, and encrypted credentials.</li>
+              <li>Key files <code>audiobookshelf.key</code>, <code>llm.key</code>, <code>embeddings.key</code>, and <code>reranker.key</code>, if present—required to decrypt stored credentials.</li>
+              <li><code>covers/</code>, the local cover cache (optional; covers can be re-fetched).</li>
             </ul>
 
             <h3 id="backup-database">Copying the database</h3>
-            <p>OnShelf keeps the database in WAL mode, so a plain copy of <code>onshelf.db</code> taken while the server is running can miss recent writes. Take a live consistent snapshot with <code>onshelf backup</code> (uses SQLite <code>VACUUM INTO</code>, writes mode <code>0600</code>, leaves <code>*.key</code> files separate):</p>
+            <p>Because OnShelf uses SQLite WAL mode, copying <code>onshelf.db</code> while the server is running can miss recent writes. Take a live consistent snapshot with <code>onshelf backup</code> (uses SQLite <code>VACUUM INTO</code>, mode <code>0600</code>, leaving <code>*.key</code> files separate):</p>
             <pre><code>onshelf backup /var/backups/onshelf/onshelf-$(date +%F).db</code></pre>
             <p>Or stop the server and copy <code>onshelf.db</code> (plus <code>onshelf.db-wal</code> and <code>onshelf.db-shm</code> if present):</p>
             <pre><code>sudo systemctl stop onshelf.service
 sudo cp -p "$ONSHELF_DATA_DIR/onshelf.db" /var/backups/onshelf/onshelf-$(date +%F).db
 sudo systemctl start onshelf.service</code></pre>
-            <p>To back up without stopping, use SQLite's own online backup. This needs the <code>sqlite3</code> command-line tool, which OnShelf does not ship:</p>
+            <p>You can also use SQLite’s online backup if <code>sqlite3</code> is installed on the host:</p>
             <pre><code>sqlite3 "$ONSHELF_DATA_DIR/onshelf.db" ".backup '/var/backups/onshelf/onshelf-$(date +%F).db'"</code></pre>
 
             <h3 id="backup-keys">Storing the key files</h3>
             <div class="callout callout-warning">
-              <p><strong>Store the <code>*.key</code> files separately from database backups.</strong> A database backup without its matching keys cannot decrypt the saved Audiobookshelf tokens or AI provider keys. Anyone who gets a key file together with a database backup can read those credentials.</p>
+              <p><strong>Store the <code>*.key</code> files separately from database backups.</strong> A database backup without its matching keys cannot decrypt saved Audiobookshelf tokens or AI provider keys. Anyone with both a key file and a database backup can read those credentials.</p>
             </div>
-            <p>Keep each key file at mode <code>0600</code>, in a different location or medium from the database copies, with access limited to the operator. OnShelf does not create a new key over existing encrypted credentials. If a key is missing or corrupt while encrypted secrets exist, the server fails loudly rather than starting with a fresh key.</p>
+            <p>Keep each key file at mode <code>0600</code> in a separate protected location. OnShelf will not overwrite existing encrypted credentials with a newly generated key; if a key is missing or corrupt, the server fails loudly at startup.</p>
 
             <h3 id="backup-restore">Restoring</h3>
-            <p>Stop the server, put back <code>onshelf.db</code> and the matching key files into <code>$ONSHELF_DATA_DIR</code>, then start the server again. Delete any leftover <code>onshelf.db-wal</code> or <code>onshelf.db-shm</code> first, so stale write-ahead data is not applied to the restored file. OnShelf has no restore command, so the restore is a file copy.</p>
+            <p>Stop the server, restore <code>onshelf.db</code> and the matching key files into <code>$ONSHELF_DATA_DIR</code>, delete any leftover <code>onshelf.db-wal</code> or <code>onshelf.db-shm</code> files, and start the server again. OnShelf has no restore command, so restoring is a file copy.</p>
           </article>
         </div>
       </div>
@@ -200,7 +190,7 @@ sudo systemctl start onshelf.service</code></pre>
 
   <footer class="site-footer">
     <div class="container site-footer-inner">
-      <p>OnShelf · Open source, self-hosted.</p>
+      <p>OnShelf · A calm, private home library and reading tracker.</p>
       <ul class="site-footer-links">
         <li><a href="/">Home</a></li>
         <li><a href="/docs/">Docs</a></li>

@@ -61,28 +61,25 @@
             <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
           </form>
           <nav aria-label="Documentation">
-            <p class="docs-nav-group">Install &amp; Operate</p>
-            <ul class="docs-nav">
-              <li><a class="docs-nav-link" href="/docs/self-hosting/" aria-current="page">Getting Started &amp; Self-Hosting</a></li>
-              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
-              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
-            </ul>
             <p class="docs-nav-group">Using OnShelf</p>
             <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
-              <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+              <li><a class="docs-nav-link" href="/docs/import-export/">Importing &amp; Exporting</a></li>
+              <li><a class="docs-nav-link" href="/docs/troubleshooting/">Questions &amp; Troubleshooting</a></li>
             </ul>
-            <p class="docs-nav-group">Connect &amp; Extend</p>
+            <p class="docs-nav-group">Hosting &amp; Setup</p>
             <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/self-hosting/" aria-current="page">Getting Started &amp; Self-Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
               <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
-              <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
-              <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
-              <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
             </ul>
-            <p class="docs-nav-group">Reference &amp; Community</p>
+            <p class="docs-nav-group">Extras &amp; Developers</p>
             <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/integrations/">Integrations &amp; MCP</a></li>
+              <li><a class="docs-nav-link" href="/docs/ai/">Optional AI &amp; Discover</a></li>
+              <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
               <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
-              <li><a class="docs-nav-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a></li>
               <li><a class="docs-nav-link" href="/docs/contributing/">Issues, Security &amp; Forks</a></li>
               <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
             </ul>
@@ -99,15 +96,16 @@
             <p>OnShelf ships as a single static binary with an embedded web app, SQLite database, and local cover cache—no separate database or Node.js runtime needed. Use this guide to install it on your own machine or server.</p>
 
             <h2 id="requirements">Pick an install method</h2>
+            <p>New to self-hosting? Start with <a class="inline-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a> (Railway or Render) for the simplest setup with automatic HTTPS—no home server or command line required.</p>
             <table>
               <thead>
                 <tr><th scope="col">Method</th><th scope="col">Best for</th><th scope="col">Default port</th></tr>
               </thead>
               <tbody>
+                <tr><td><a class="inline-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></td><td>Railway, Render, Fly.io — easiest if you don’t run a home server</td><td><code>8089</code></td></tr>
                 <tr><td><a class="inline-link" href="#compose">Docker Compose (GHCR)</a></td><td>Fastest persistent install on Linux, macOS, or a VPS</td><td><code>8089</code></td></tr>
                 <tr><td><a class="inline-link" href="#binary">Pre-built binary / systemd</a></td><td>Bare-metal Linux, macOS, or Windows without containers</td><td><code>8085</code></td></tr>
                 <tr><td><a class="inline-link" href="#quadlet">Podman Quadlet</a></td><td>Rootful systemd-managed Podman hosts (Fedora, RHEL, Debian)</td><td><code>8089</code></td></tr>
-                <tr><td><a class="inline-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></td><td>Railway, Fly.io, Render, Coolify, Dokploy, Portainer, or VPS</td><td><code>8089</code></td></tr>
               </tbody>
             </table>
             <p>For phone camera barcode scanning and Offline Mode, serve OnShelf over HTTPS using a <a class="inline-link" href="#https-proxy">reverse proxy or Tailscale</a> with <code>ONSHELF_COOKIE_SECURE=1</code>.</p>
@@ -143,6 +141,16 @@ curl -fsS http://127.0.0.1:8089/api/v1/health</code></pre>
             <p>The container listens on <code>PORT</code> (default <code>8089</code>), stores data in <code>/data</code>, and uses <code>/usr/local/bin/onshelf healthcheck</code> for container health probes. To pin a specific release instead of tracking <code>:latest</code>, replace the tag with a UTC CalVer tag from <a class="inline-link" href="https://github.com/jduncan-rva/onshelf/releases">GitHub Releases</a> (see <a class="inline-link" href="/docs/upgrading/#versioning">Versioning</a>). If you test locally over plain <code>http://localhost:8089</code> before putting HTTPS in front, remove <code>ONSHELF_COOKIE_SECURE: "1"</code> or set it to <code>"0"</code> until TLS is configured.</p>
 
             <h2 id="binary">Run the binary</h2>
+            <h3 id="quick-install">Quick install script (macOS, Linux, Windows)</h3>
+            <p>The fastest way to install the latest release binary—automatically detects your platform, downloads from GitHub Releases, and verifies the SHA-256 checksum:</p>
+            <pre class="code-block"><code># macOS &amp; Linux (installs to ~/.local/bin)
+curl -fsSL https://onshelf.cc/install.sh | sh
+ONSHELF_DATA_DIR="$HOME/.onshelf" onshelf</code></pre>
+            <pre class="code-block"><code># Windows PowerShell (installs to %LOCALAPPDATA%\Programs\OnShelf)
+irm https://onshelf.cc/install.ps1 | iex
+$env:ONSHELF_DATA_DIR = "$env:LOCALAPPDATA\OnShelf"; onshelf</code></pre>
+            <p>Set <code>ONSHELF_VERSION</code> to pin a specific release tag, or <code>ONSHELF_INSTALL_DIR</code> to choose another folder. Inspect the scripts before running: <a class="inline-link" href="/install.sh">install.sh</a> · <a class="inline-link" href="/install.ps1">install.ps1</a>.</p>
+
             <h3 id="build-binary">Download a pre-built release (or build from source)</h3>
             <p>Every release on <a class="inline-link" href="https://github.com/jduncan-rva/onshelf/releases">GitHub Releases</a> includes static <code>CGO_ENABLED=0</code> binaries plus a <code>SHA256SUMS</code> file:</p>
             <table>
@@ -409,7 +417,7 @@ tailscale serve status</code></pre>
 
   <footer class="site-footer">
     <div class="container site-footer-inner">
-      <p>OnShelf · Open source, self-hosted.</p>
+      <p>OnShelf · A calm, private home library and reading tracker.</p>
       <ul class="site-footer-links">
         <li><a href="/">Home</a></li>
         <li><a href="/docs/">Docs</a></li>

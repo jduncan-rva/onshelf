@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Documentation · OnShelf</title>
-  <meta name="description" content="Guides for running OnShelf, bringing your library in, and connecting it to other tools.">
+  <meta name="description" content="Guides for using OnShelf every day, bringing your library in, hosting it for your household, and connecting optional extras.">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="OnShelf">
   <meta property="og:title" content="Documentation · OnShelf">
-  <meta property="og:description" content="Guides for running OnShelf, bringing your library in, and connecting it to other tools.">
+  <meta property="og:description" content="Guides for using OnShelf every day, bringing your library in, hosting it for your household, and connecting optional extras.">
   <meta property="og:url" content="https://onshelf.cc/docs/">
   <meta property="og:image" content="https://static.onshelf.cc/screenshots/catalog-light.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -61,28 +61,25 @@
             <input id="docs-q" class="docs-search-input" type="search" name="q" placeholder="Search docs" autocomplete="off">
           </form>
           <nav aria-label="Documentation">
-            <p class="docs-nav-group">Install &amp; Operate</p>
-            <ul class="docs-nav">
-              <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
-              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
-              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
-            </ul>
             <p class="docs-nav-group">Using OnShelf</p>
             <ul class="docs-nav">
               <li><a class="docs-nav-link" href="/docs/reading/">Everyday Reading Guide</a></li>
-              <li><a class="docs-nav-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a></li>
+              <li><a class="docs-nav-link" href="/docs/import-export/">Importing &amp; Exporting</a></li>
+              <li><a class="docs-nav-link" href="/docs/troubleshooting/">Questions &amp; Troubleshooting</a></li>
             </ul>
-            <p class="docs-nav-group">Connect &amp; Extend</p>
+            <p class="docs-nav-group">Hosting &amp; Setup</p>
             <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a></li>
+              <li><a class="docs-nav-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a></li>
               <li><a class="docs-nav-link" href="/docs/sso/">Single Sign-On</a></li>
-              <li><a class="docs-nav-link" href="/docs/integrations/">Integrations</a></li>
-              <li><a class="docs-nav-link" href="/docs/ai/">Optional AI Features</a></li>
-              <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
             </ul>
-            <p class="docs-nav-group">Reference &amp; Community</p>
+            <p class="docs-nav-group">Extras &amp; Developers</p>
             <ul class="docs-nav">
+              <li><a class="docs-nav-link" href="/docs/integrations/">Integrations &amp; MCP</a></li>
+              <li><a class="docs-nav-link" href="/docs/ai/">Optional AI &amp; Discover</a></li>
+              <li><a class="docs-nav-link" href="/docs/api/">REST API &amp; OpenAPI</a></li>
               <li><a class="docs-nav-link" href="/docs/reference/">CLI &amp; Configuration Reference</a></li>
-              <li><a class="docs-nav-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a></li>
               <li><a class="docs-nav-link" href="/docs/contributing/">Issues, Security &amp; Forks</a></li>
               <li><a class="docs-nav-link" href="/docs/search/">Search</a></li>
             </ul>
@@ -93,34 +90,30 @@
           <header class="stack-sm">
             <p class="eyebrow"><a class="inline-link" href="/docs/">Documentation</a></p>
             <h1 class="page-title">Docs</h1>
-            <p class="lead">Guides for installing, upgrading, using, and integrating OnShelf.</p>
+            <p class="lead">Guides for using OnShelf every day, bringing your books in, running it for your household, and connecting extras.</p>
           </header>
           <article class="prose" id="content">
-            <h2 class="section-heading" id="install-operate">Install &amp; Operate</h2>
-            <ul class="hairline-list stack-sm">
-              <li><a class="inline-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a><p class="section-subtitle">Run OnShelf from the GHCR image, Docker Compose, signed/static binary, systemd, or Podman Quadlet, with Caddy, Nginx, Traefik, or Tailscale HTTPS.</p></li>
-              <li><a class="inline-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a><p class="section-subtitle">UTC CalVer tags, backing up before upgrades, per-method upgrade commands, and rollback steps.</p></li>
-              <li><a class="inline-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a><p class="section-subtitle">Deploy to Railway, Fly.io, Render, Coolify, Dokploy, Portainer, or a VPS with persistent storage.</p></li>
-            </ul>
-
             <h2 class="section-heading" id="using-onshelf">Using OnShelf</h2>
             <ul class="hairline-list stack-sm">
-              <li><a class="inline-link" href="/docs/reading/">Everyday Reading Guide</a><p class="section-subtitle">First 10 minutes, Reading Desk, Bookstore Check, offline mode, reading states, and household privacy.</p></li>
-              <li><a class="inline-link" href="/docs/import-export/">Importing, Exporting &amp; Backups</a><p class="section-subtitle">Bring books in from StoryGraph, Goodreads, or ISBN lists, export your data, and back up safely.</p></li>
+              <li><a class="inline-link" href="/docs/reading/">Everyday Reading Guide</a><p class="section-subtitle">Getting started, Reading Desk, Bookstore Check, offline mode, reading states, content warnings, and household privacy.</p></li>
+              <li><a class="inline-link" href="/docs/import-export/">Importing &amp; Exporting</a><p class="section-subtitle">Move your library in from StoryGraph, Goodreads, or a list of ISBNs, and export your books anytime.</p></li>
+              <li><a class="inline-link" href="/docs/troubleshooting/">Questions &amp; Troubleshooting</a><p class="section-subtitle">Everyday answers for readers—privacy, editions, Kindle links, and scanning—plus fixes for hosting issues.</p></li>
             </ul>
 
-            <h2 class="section-heading" id="connect-extend">Connect &amp; Extend</h2>
+            <h2 class="section-heading" id="hosting-setup">Hosting &amp; Setup</h2>
             <ul class="hairline-list stack-sm">
-              <li><a class="inline-link" href="/docs/sso/">Single Sign-On</a><p class="section-subtitle">Connect OnShelf to your OpenID Connect or OAuth2 identity provider.</p></li>
-              <li><a class="inline-link" href="/docs/integrations/">Integrations</a><p class="section-subtitle">Audiobookshelf sync, household search links, and the built-in MCP server.</p></li>
-              <li><a class="inline-link" href="/docs/ai/">Optional AI Features</a><p class="section-subtitle">Impression extraction, semantic search, and Discover, all off by default.</p></li>
+              <li><a class="inline-link" href="/docs/self-hosting/">Getting Started &amp; Self-Hosting</a><p class="section-subtitle">Run OnShelf on a cloud host, with Docker, as a Mac/Windows/Linux binary, systemd service, or Podman Quadlet.</p></li>
+              <li><a class="inline-link" href="/docs/cloud-hosting/">Cloud &amp; External Hosting</a><p class="section-subtitle">The easiest path without a home server: Railway, Fly.io, Render, Coolify, Dokploy, Portainer, or a small VPS.</p></li>
+              <li><a class="inline-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a><p class="section-subtitle">Release tags, backing up before updates, upgrade commands for every setup, and how to roll back.</p></li>
+              <li><a class="inline-link" href="/docs/sso/">Single Sign-On</a><p class="section-subtitle">Connect OnShelf to your household’s OpenID Connect or OAuth2 sign-in provider.</p></li>
+            </ul>
+
+            <h2 class="section-heading" id="extras-developers">Extras &amp; Developers</h2>
+            <ul class="hairline-list stack-sm">
+              <li><a class="inline-link" href="/docs/integrations/">Integrations &amp; MCP</a><p class="section-subtitle">Audiobookshelf listening sync, library &amp; bookshop links, OpenWarnings, Kindle links, and AI assistant access.</p></li>
+              <li><a class="inline-link" href="/docs/ai/">Optional AI &amp; Discover</a><p class="section-subtitle">Book suggestions verified on Open Library, automatic mood &amp; pace notes, and meaning-based shelf search—using any modern local or cloud AI platform.</p></li>
               <li><a class="inline-link" href="/docs/api/">REST API &amp; OpenAPI</a><p class="section-subtitle">Authentication, error conventions, common curl recipes, and the embedded OpenAPI 3.1 contract.</p></li>
-            </ul>
-
-            <h2 class="section-heading" id="reference-community">Reference &amp; Community</h2>
-            <ul class="hairline-list stack-sm">
               <li><a class="inline-link" href="/docs/reference/">CLI &amp; Configuration Reference</a><p class="section-subtitle">Every subcommand and environment variable, plus a security and privacy overview.</p></li>
-              <li><a class="inline-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a><p class="section-subtitle">Common fixes for HTTPS camera access, MCP 403 errors, checksums, key files, and recovery.</p></li>
               <li><a class="inline-link" href="/docs/contributing/">Issues, Security &amp; Forks</a><p class="section-subtitle">How to report bugs or vulnerabilities, suggest features, or fork and build from source under MIT.</p></li>
             </ul>
           </article>
@@ -131,7 +124,7 @@
 
   <footer class="site-footer">
     <div class="container site-footer-inner">
-      <p>OnShelf · Open source, self-hosted.</p>
+      <p>OnShelf · A calm, private home library and reading tracker.</p>
       <ul class="site-footer-links">
         <li><a href="/">Home</a></li>
         <li><a href="/docs/">Docs</a></li>
