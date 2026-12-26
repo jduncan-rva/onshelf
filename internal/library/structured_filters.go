@@ -6,14 +6,16 @@ import (
 	"strings"
 )
 
-// Canonical per-work lengths, shared by summaries and length filters. Pages
-// come from the first positive page_count among non-audiobook editions in
-// primary-edition order; duration from the first positive duration_seconds,
-// preferring audiobook editions, ordered by id (as statsListening does).
+// Canonical per-work lengths, shared by summaries, length filters, and manual
+// page_count writes. Pages come from the first positive page_count among
+// non-audiobook editions in primary-edition order; duration from the first
+// positive duration_seconds, preferring audiobook editions, ordered by id (as
+// statsListening does).
 const (
-	canonicalPagesSQL = `(SELECT e.page_count FROM editions e
+	canonicalPageOrderSQL = `(CASE WHEN e.isbn13 != '' THEN 0 WHEN e.isbn10 != '' THEN 1 ELSE 2 END), e.created_at ASC, e.id ASC`
+	canonicalPagesSQL     = `(SELECT e.page_count FROM editions e
 		WHERE e.work_id = w.id AND e.format != 'audiobook' AND e.page_count > 0
-		ORDER BY (CASE WHEN e.isbn13 != '' THEN 0 WHEN e.isbn10 != '' THEN 1 ELSE 2 END), e.created_at ASC, e.id ASC LIMIT 1)`
+		ORDER BY ` + canonicalPageOrderSQL + ` LIMIT 1)`
 	canonicalDurationSQL = `(SELECT e.duration_seconds FROM editions e
 		WHERE e.work_id = w.id AND e.duration_seconds > 0
 		ORDER BY (CASE WHEN e.format = 'audiobook' THEN 0 ELSE 1 END), e.id ASC LIMIT 1)`
