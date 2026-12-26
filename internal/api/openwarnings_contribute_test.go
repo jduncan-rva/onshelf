@@ -165,6 +165,7 @@ func newOWContributeFixture(t *testing.T, opts owContributeOpts) *owContributeFi
 		}
 		t.Cleanup(func() { _ = svc.Close() })
 		libStore.SetTaxonomyProvider(svc.Taxonomy)
+		libStore.SetOpenWarningsContributionAvailable(svc.ContributionAvailable)
 	}
 
 	provider, err := auth.NewSSOProvider(auth.SSOConfig{
@@ -742,5 +743,48 @@ func TestOpenWarningsContributionOIDCAndOpenAPIParity(t *testing.T) {
 		if !strings.Contains(spec, want) {
 			t.Errorf("openapi.yaml missing %q", want)
 		}
+	}
+}
+
+func TestOpenWarningsContributionEligibilityOnWorkDetail(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name        string
+		opts        owContributeOpts
+		seedManual  bool
+		wantPresent bool
+	}{
+		{"custom intake no manual warning", owContributeOpts{withService: true, contributeURL: "INTAKE"}, false, false},
+		{"custom intake with manual warning", owContributeOpts{withService: true, contributeURL: "INTAKE"}, true, true},
+		{"manifest intake with manual warning", owContributeOpts{withService: true, manifestURL: "https://intake.example.org"}, true, true},
+		{"disabled enrichment with intake", owContributeOpts{withService: true, disabled: true, contributeURL: "INTAKE"}, true, false},
+		{"unconfigured intake", owContributeOpts{withService: true}, true, false},
+		{"invalid manifest url", owContributeOpts{withService: true, manifestURL: "https://intake.example.org/?key=hiddenval"}, true, false},
+		{"nil service", owContributeOpts{withService: false}, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newOWContributeFixture(t, tc.opts)
+			if tc.seedManual {
+				f.seedRawCW(f.workID, "death.parent", "Death of a parent", "Death", "minor", "Off-page", "manual")
+			}
+			res, body := f.call("GET", "/api/v1/works/"+f.workID, f.adminKey, "", nil)
+			if res.StatusCode != http.StatusOK {
+				t.Fatalf("GET work = %d: %s", res.StatusCode, body)
+			}
+			var raw map[string]any
+			if err := json.Unmarshal(body, &raw); err != nil {
+				t.Fatalf("decode work: %v", err)
+			}
+			val, present := raw["openwarnings_contribution_eligible"]
+			if tc.wantPresent {
+				if !present || val != true {
+					t.Fatalf("openwarnings_contribution_eligible = %#v (present=%v), want true", val, present)
+				}
+			} else if present {
+				t.Fatalf("expected openwarnings_contribution_eligible to be omitted, got %#v", val)
+			}
+		})
 	}
 }

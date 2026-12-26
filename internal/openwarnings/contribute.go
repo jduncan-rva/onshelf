@@ -218,6 +218,24 @@ func (s *Service) ContributionEndpoint(ctx context.Context) (string, bool, error
 	return redactURL(u), custom, nil
 }
 
+// ContributionAvailable reports whether direct contribution intake is available: enrichment is
+// enabled and a valid intake endpoint (operator override or manifest contribute_url) is
+// configured. Unconfigured or invalid persisted manifest URLs return (false, nil); unexpected
+// store errors are returned.
+func (s *Service) ContributionAvailable(ctx context.Context) (bool, error) {
+	if s.disabled {
+		return false, nil
+	}
+	u, _, err := s.resolveContributionEndpoint(ctx)
+	if errors.Is(err, ErrContributeNotConfigured) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return u != nil, nil
+}
+
 func (s *Service) resolveContributionEndpoint(ctx context.Context) (*url.URL, bool, error) {
 	if s.contribute.url != nil {
 		u := *s.contribute.url

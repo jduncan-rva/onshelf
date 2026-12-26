@@ -132,6 +132,9 @@ func TestContributeEndpointPrecedenceAndTokenPinning(t *testing.T) {
 		if err != nil || !custom || endpoint != srv.URL+"/api" {
 			t.Fatalf("endpoint=(%q,%v,%v), want (%q,true,nil)", endpoint, custom, err, srv.URL+"/api")
 		}
+		if avail, err := s.ContributionAvailable(context.Background()); err != nil || !avail {
+			t.Fatalf("ContributionAvailable=(%v,%v), want (true,nil)", avail, err)
+		}
 		st := status(t, s)
 		if !st.CustomContributeURL || st.ContributeURL != srv.URL+"/api" {
 			t.Fatalf("status = %+v", st)
@@ -205,6 +208,9 @@ func TestContributeEndpointPrecedenceAndTokenPinning(t *testing.T) {
 		if err != nil || custom || endpoint != "https://intake.example.org" {
 			t.Fatalf("endpoint=(%q,%v,%v), want (https://intake.example.org,false,nil)", endpoint, custom, err)
 		}
+		if avail, err := s.ContributionAvailable(context.Background()); err != nil || !avail {
+			t.Fatalf("ContributionAvailable=(%v,%v), want (true,nil)", avail, err)
+		}
 		st := status(t, s)
 		if st.CustomContributeURL || st.ContributeURL != "https://intake.example.org" {
 			t.Fatalf("status = %+v", st)
@@ -244,6 +250,9 @@ func TestContributeDisabledAndUnconfiguredRefuseOutbound(t *testing.T) {
 
 	f := newFixture(t)
 	disabled := f.service(t, Config{ContributeURL: srv.URL, Disabled: true})
+	if avail, err := disabled.ContributionAvailable(context.Background()); err != nil || avail {
+		t.Fatalf("disabled ContributionAvailable = (%v,%v), want (false,nil)", avail, err)
+	}
 	if _, err := disabled.SubmitContribution(context.Background(), validContributionPayload()); !errors.Is(err, ErrEnrichmentDisabled) {
 		t.Fatalf("disabled err = %v, want ErrEnrichmentDisabled", err)
 	}
@@ -252,11 +261,21 @@ func TestContributeDisabledAndUnconfiguredRefuseOutbound(t *testing.T) {
 	}
 
 	unconfigured := f.service(t, Config{})
+	if avail, err := unconfigured.ContributionAvailable(context.Background()); err != nil || avail {
+		t.Fatalf("unconfigured ContributionAvailable = (%v,%v), want (false,nil)", avail, err)
+	}
 	if endpoint, custom, err := unconfigured.ContributionEndpoint(context.Background()); err != nil || custom || endpoint != "" {
 		t.Fatalf("unconfigured endpoint = (%q,%v,%v)", endpoint, custom, err)
 	}
 	if _, err := unconfigured.SubmitContribution(context.Background(), validContributionPayload()); !errors.Is(err, ErrContributeNotConfigured) {
 		t.Fatalf("unconfigured err = %v, want ErrContributeNotConfigured", err)
+	}
+
+	// Unexpected store error propagates loudly.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if avail, err := unconfigured.ContributionAvailable(canceled); err == nil || avail {
+		t.Fatalf("canceled ContributionAvailable = (%v,%v), want (false,err)", avail, err)
 	}
 }
 
@@ -303,12 +322,18 @@ func TestManifestContributeURLContract(t *testing.T) {
 			if _, _, err := s.ContributionEndpoint(context.Background()); !errors.Is(err, ErrContributeNotConfigured) {
 				t.Fatalf("ContributionEndpoint(%q) err = %v, want ErrContributeNotConfigured", tc.raw, err)
 			}
+			if avail, err := s.ContributionAvailable(context.Background()); err != nil || avail {
+				t.Fatalf("ContributionAvailable(%q) = (%v,%v), want (false,nil)", tc.raw, avail, err)
+			}
 			if _, err := s.SubmitContribution(context.Background(), validContributionPayload()); !errors.Is(err, ErrContributeNotConfigured) {
 				t.Fatalf("SubmitContribution(%q) err = %v, want ErrContributeNotConfigured", tc.raw, err)
 			}
 			disabled := f.service(t, Config{Disabled: true, HTTPClient: &http.Client{Transport: rt}})
 			if _, _, err := disabled.ContributionEndpoint(context.Background()); !errors.Is(err, ErrContributeNotConfigured) {
 				t.Fatalf("disabled ContributionEndpoint(%q) err = %v, want ErrContributeNotConfigured", tc.raw, err)
+			}
+			if avail, err := disabled.ContributionAvailable(context.Background()); err != nil || avail {
+				t.Fatalf("disabled ContributionAvailable(%q) = (%v,%v), want (false,nil)", tc.raw, avail, err)
 			}
 			if _, err := disabled.SubmitContribution(context.Background(), validContributionPayload()); !errors.Is(err, ErrEnrichmentDisabled) {
 				t.Fatalf("disabled SubmitContribution(%q) err = %v, want ErrEnrichmentDisabled", tc.raw, err)
