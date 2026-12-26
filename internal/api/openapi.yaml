@@ -196,7 +196,6 @@ components:
           type: array
           items: { type: string }
         isbn: { type: string }
-        cover_url: { type: string, format: uri }
         first_published_year: { type: integer }
         trailing:
           type: boolean
