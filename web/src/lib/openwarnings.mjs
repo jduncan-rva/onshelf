@@ -66,10 +66,6 @@ export function customBaseUrlLabel(value) {
   return value === true ? 'Custom mirror configured' : '';
 }
 
-export function safeContributeUrl(status) {
-  return safeExternalUrl(status?.contribute_url);
-}
-
 function pushText(segments, text) {
   if (!text) return;
   const last = segments[segments.length - 1];

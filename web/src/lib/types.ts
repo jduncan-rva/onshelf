@@ -146,12 +146,6 @@ export interface DismissedContentWarning { warning_id: string; label: string; cr
 
 export interface ContentWarning { id: string; work_id: string; label: string; domain: string; severity: '' | 'minor' | 'moderate' | 'graphic'; note: string; source: string; source_url: string; warning_id?: string; origin?: 'local' | 'openwarnings'; spoiler?: boolean; sources?: string[]; assertions?: ContentWarningAssertion[]; created_at: number; updated_at: number; }
 
-export interface OpenWarningsIdentifiers {
-  isbn13?: string[];
-  isbn10?: string[];
-  openlibrary_work?: string;
-}
-
 export interface OfflineContentWarning { label: string; severity?: ContentWarning['severity']; spoiler?: boolean; }
 
 export interface WorkDetail extends WorkSummary {

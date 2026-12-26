@@ -9,7 +9,6 @@
     formatOpenWarningsTimestamp,
     openWarningsStatusLabel,
     parseNoticeBlocks,
-    safeContributeUrl,
     taxonomySourceLabel
   } from '../lib/openwarnings.mjs';
   import type { User } from '../lib/types';
@@ -32,7 +31,6 @@
     taxonomy_version: string;
     taxonomy_source: string;
     generated_at: string;
-    contribute_url?: string;
     counts: OpenWarningsCounts;
     last_checked_at: string;
     last_synced_at: string;
@@ -58,7 +56,6 @@
   const isAdmin = $derived(canManageOpenWarnings(user));
   const statusLine = $derived(openWarningsStatusLabel(status));
   const mirrorLabel = $derived(status ? customBaseUrlLabel(status.custom_base_url) : '');
-  const contributeUrl = $derived(safeContributeUrl(status));
   const generatedAt = $derived(status ? formatOpenWarningsTimestamp(status.generated_at) : '');
   const lastCheckedAt = $derived(status ? formatOpenWarningsTimestamp(status.last_checked_at) : '');
   const lastSyncedAt = $derived(status ? formatOpenWarningsTimestamp(status.last_synced_at) : '');
@@ -247,15 +244,6 @@
             {busy || status.syncing ? 'Checking…' : 'Refresh now'}
           </button>
         </div>
-      {/if}
-
-      {#if contributeUrl}
-        <p class="text-xs" style="color: var(--ink-muted);">
-          Spot a missing warning or correction?
-          <a href={contributeUrl} target="_blank" rel="noopener noreferrer" class="font-medium underline" style="color: var(--pine-ink);">
-            Contribute to OpenWarnings<span class="sr-only"> (opens in new tab)</span>
-          </a>
-        </p>
       {/if}
 
       {#if noticeBlocks.length > 0}
