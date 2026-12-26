@@ -38,7 +38,7 @@ func TestDiscoverREST(t *testing.T) {
 	if err := lib.ReplaceDiscoverCandidates(ctx, adminID, []library.DiscoverCandidate{
 		{Title: "Parable of the Sower", Authors: []string{"Octavia E. Butler"}, OpenLibraryWorkKey: "/works/OL1W", Reason: "Matches your taste"},
 		{Title: "Dawn", Authors: []string{"Octavia E. Butler"}, OpenLibraryWorkKey: "/works/OL2W", Reason: "More Butler"},
-	}, 5); err != nil {
+	}, 5, library.DiscoverRequest{}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	seeded, err := lib.GetDiscoverRail(ctx, adminID)
@@ -74,6 +74,10 @@ func TestDiscoverREST(t *testing.T) {
 	}
 
 	// Refresh queues pending, keeps candidates, and notifies.
+	profileBeforeRefresh, err := lib.GetDiscoverProfile(ctx, adminID)
+	if err != nil {
+		t.Fatalf("profile before refresh: %v", err)
+	}
 	if res, b := f.restAs(f.adminKey, "POST", "/api/v1/discover/refresh", nil); res.StatusCode != 202 {
 		t.Fatalf("refresh: %d %s", res.StatusCode, b)
 	}
@@ -82,6 +86,13 @@ func TestDiscoverREST(t *testing.T) {
 	}
 	if r := get(f.adminKey); r.Status != "pending" || len(r.Candidates) != 2 {
 		t.Fatalf("after refresh: %+v", r)
+	}
+	// A stale worker completion that did not observe this refresh must leave it pending.
+	if err := lib.SetDiscoverStatus(ctx, adminID, library.DiscoverStatusUnavailable, "stale run", 5, profileBeforeRefresh.Request); err != nil {
+		t.Fatalf("stale status write: %v", err)
+	}
+	if r := get(f.adminKey); r.Status != "pending" || len(r.Candidates) != 2 {
+		t.Fatalf("after stale completion: %+v", r)
 	}
 
 	// Dismiss.

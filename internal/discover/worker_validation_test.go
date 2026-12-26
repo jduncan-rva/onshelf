@@ -22,7 +22,7 @@ func TestWorkerRejectsInvalidSuggestionSchema(t *testing.T) {
 	env.seedHistory(t, env.aliceID, 6)
 	if err := env.lib.ReplaceDiscoverCandidates(ctx, env.aliceID, []library.DiscoverCandidate{
 		{Title: "Cached Keep", Authors: []string{"Keep Author"}, OpenLibraryWorkKey: "/works/OLKEEPW", Reason: "Keep me"},
-	}, 6); err != nil {
+	}, 6, library.DiscoverRequest{}); err != nil {
 		t.Fatalf("seed cached candidate: %v", err)
 	}
 

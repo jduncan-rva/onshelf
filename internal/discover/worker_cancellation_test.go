@@ -27,7 +27,7 @@ func (e *testEnv) seedDueCachedUsers(t *testing.T) {
 		e.seedHistory(t, userID, 6)
 		if err := e.lib.ReplaceDiscoverCandidates(ctx, userID, []library.DiscoverCandidate{{
 			Title: "Cached Keep", Authors: []string{"Keep Author"}, OpenLibraryWorkKey: "/works/OLKEEPW", Reason: "Keep me",
-		}}, 6); err != nil {
+		}}, 6, library.DiscoverRequest{}); err != nil {
 			t.Fatalf("seed cached candidate: %v", err)
 		}
 		if _, err := e.conn.ExecContext(ctx, `UPDATE discover_state SET requested_at = ? WHERE user_id = ?`, i+1, userID); err != nil {

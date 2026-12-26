@@ -82,10 +82,26 @@ type DiscoverProfileBook struct {
 	Keep       string   `json:"keep,omitempty"`
 }
 
+// DiscoverRequest is an opaque internal identity for a queued Discover refresh
+// captured no later than a run's profile reads. The zero value represents a run
+// that saw no explicit refresh request.
+type DiscoverRequest struct {
+	requestedAt int64
+	valid       bool
+}
+
+func (r DiscoverRequest) sqlArg() any {
+	if !r.valid {
+		return nil
+	}
+	return r.requestedAt
+}
+
 // DiscoverProfile is the caller-scoped compact taste profile for Discover generation.
 type DiscoverProfile struct {
 	HistoryCount int                   `json:"history_count"`
 	Books        []DiscoverProfileBook `json:"books"`
+	Request      DiscoverRequest       `json:"-"`
 }
 
 func requireDiscoverUserID(userID string) error {
@@ -153,8 +169,8 @@ func scanDiscoverCandidate(sc interface{ Scan(...any) error }) (DiscoverCandidat
 	return c, nil
 }
 
-// RequestDiscoverRefresh marks the caller pending and records requested_at without
-// discarding previously cached candidates or generated_at.
+// RequestDiscoverRefresh marks the caller pending and records a strictly newer
+// requested_at without discarding previously cached candidates or generated_at.
 func (s *Store) RequestDiscoverRefresh(ctx context.Context, userID string) error {
 	if err := requireDiscoverUserID(userID); err != nil {
 		return err
@@ -165,7 +181,7 @@ func (s *Store) RequestDiscoverRefresh(ctx context.Context, userID string) error
 		VALUES (?, 'pending', ?, NULL, NULL, '', 0, ?)
 		ON CONFLICT(user_id) DO UPDATE SET
 			status = 'pending',
-			requested_at = excluded.requested_at,
+			requested_at = MAX(excluded.requested_at, COALESCE(discover_state.requested_at + 1, excluded.requested_at), COALESCE(discover_state.evaluated_at + 1, excluded.requested_at)),
 			last_error = '',
 			updated_at = excluded.updated_at
 	`, userID, now, now)
@@ -232,11 +248,25 @@ func (s *Store) GetDiscoverProfile(ctx context.Context, userID string) (*Discove
 	if err := requireDiscoverUserID(userID); err != nil {
 		return nil, err
 	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin discover profile: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	profile := &DiscoverProfile{Books: []DiscoverProfileBook{}}
-	if err := s.db.QueryRowContext(ctx, discoverHistoryCountQuery, userID, userID).Scan(&profile.HistoryCount); err != nil {
+	var reqAt sql.NullInt64
+	err = tx.QueryRowContext(ctx, `SELECT requested_at FROM discover_state WHERE user_id = ?`, userID).Scan(&reqAt)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("load discover request: %w", err)
+	}
+	if reqAt.Valid {
+		profile.Request = DiscoverRequest{requestedAt: reqAt.Int64, valid: true}
+	}
+	if err := tx.QueryRowContext(ctx, discoverHistoryCountQuery, userID, userID).Scan(&profile.HistoryCount); err != nil {
 		return nil, fmt.Errorf("count discover history: %w", err)
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 		SELECT w.title,
 			COALESCE((SELECT json_group_array(name) FROM (
 				SELECT a.name FROM work_authors wa JOIN authors a ON a.id = wa.author_id
@@ -338,71 +368,35 @@ func newDiscoverExclusions() discoverExclusions {
 
 func loadDiscoverExclusionsTx(ctx context.Context, tx *sql.Tx, userID string) (discoverExclusions, error) {
 	ex := newDiscoverExclusions()
-	if err := addLibraryExclusionsTx(ctx, tx, userID, &ex); err != nil {
+	if err := scanExclusionPairs(ctx, tx, ex.olKeys, ex.normKeys, "load library exclusions",
+		`SELECT w.openlibrary_work_key, w.normalized_key FROM works w WHERE `+discoverLibraryWork, userID, userID, userID, userID); err != nil {
 		return ex, err
 	}
-	if err := addDismissalExclusionsTx(ctx, tx, userID, &ex); err != nil {
+	if err := scanExclusionPairs(ctx, tx, ex.isbn10s, ex.isbn13s, "load library isbn exclusions",
+		`SELECT e.isbn10, e.isbn13 FROM editions e JOIN works w ON w.id = e.work_id WHERE `+discoverLibraryWork+` AND (e.isbn10 != '' OR e.isbn13 != '')`,
+		userID, userID, userID, userID); err != nil {
+		return ex, err
+	}
+	if err := scanExclusionPairs(ctx, tx, ex.olKeys, ex.normKeys, "load dismissal exclusions",
+		`SELECT openlibrary_work_key, normalized_key FROM discover_dismissals WHERE user_id = ?`, userID); err != nil {
 		return ex, err
 	}
 	return ex, nil
 }
 
-func addLibraryExclusionsTx(ctx context.Context, tx *sql.Tx, userID string, ex *discoverExclusions) error {
-	rows, err := tx.QueryContext(ctx, `
-		SELECT w.openlibrary_work_key, w.normalized_key
-		FROM works w
-		WHERE `+discoverLibraryWork, userID, userID, userID, userID)
+func scanExclusionPairs(ctx context.Context, tx *sql.Tx, m1, m2 map[string]bool, label, query string, args ...any) error {
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		return fmt.Errorf("load library exclusions: %w", err)
+		return fmt.Errorf("%s: %w", label, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var olKey, normKey string
-		if err := rows.Scan(&olKey, &normKey); err != nil {
+		var a, b string
+		if err := rows.Scan(&a, &b); err != nil {
 			return err
 		}
-		markNonEmpty(ex.olKeys, olKey)
-		markNonEmpty(ex.normKeys, normKey)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	edRows, err := tx.QueryContext(ctx, `
-		SELECT e.isbn10, e.isbn13
-		FROM editions e
-		JOIN works w ON w.id = e.work_id
-		WHERE `+discoverLibraryWork+` AND (e.isbn10 != '' OR e.isbn13 != '')`, userID, userID, userID, userID)
-	if err != nil {
-		return fmt.Errorf("load library isbn exclusions: %w", err)
-	}
-	defer edRows.Close()
-	for edRows.Next() {
-		var i10, i13 string
-		if err := edRows.Scan(&i10, &i13); err != nil {
-			return err
-		}
-		markNonEmpty(ex.isbn10s, i10)
-		markNonEmpty(ex.isbn13s, i13)
-	}
-	return edRows.Err()
-}
-
-func addDismissalExclusionsTx(ctx context.Context, tx *sql.Tx, userID string, ex *discoverExclusions) error {
-	rows, err := tx.QueryContext(ctx, `
-		SELECT openlibrary_work_key, normalized_key
-		FROM discover_dismissals
-		WHERE user_id = ?`, userID)
-	if err != nil {
-		return fmt.Errorf("load dismissal exclusions: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var olKey, normKey string
-		if err := rows.Scan(&olKey, &normKey); err != nil {
-			return err
-		}
-		markNonEmpty(ex.olKeys, olKey)
-		markNonEmpty(ex.normKeys, normKey)
+		markNonEmpty(m1, a)
+		markNonEmpty(m2, b)
 	}
 	return rows.Err()
 }
@@ -469,9 +463,10 @@ func filterDiscoverCandidates(candidates []DiscoverCandidate, ex *discoverExclus
 
 // ReplaceDiscoverCandidates atomically filters candidates against the caller's
 // own library and dismissals, deduplicates, caps at DiscoverMaxCandidates, replaces
-// the cached rail, and marks state ready. Dismissals are never removed.
-func (s *Store) ReplaceDiscoverCandidates(ctx context.Context, userID string, candidates []DiscoverCandidate, historyCount int) error {
-	_, err := s.replaceDiscoverCandidates(ctx, userID, candidates, historyCount, false)
+// the cached rail, and acknowledges only the served refresh request (keeping any
+// newer request pending and due). Dismissals are never removed.
+func (s *Store) ReplaceDiscoverCandidates(ctx context.Context, userID string, candidates []DiscoverCandidate, historyCount int, served DiscoverRequest) error {
+	_, err := s.replaceDiscoverCandidates(ctx, userID, candidates, historyCount, served, false)
 	return err
 }
 
@@ -479,12 +474,13 @@ func (s *Store) ReplaceDiscoverCandidates(ctx context.Context, userID string, ca
 // caller's own library and dismissals, deduplicates, and caps at
 // DiscoverMaxCandidates. When nothing survives, it leaves discover_candidates
 // and discover_state untouched and returns (false, nil). Otherwise it replaces
-// the cached rail, marks state ready, and returns (true, nil).
-func (s *Store) ReplaceDiscoverCandidatesIfAny(ctx context.Context, userID string, candidates []DiscoverCandidate, historyCount int) (bool, error) {
-	return s.replaceDiscoverCandidates(ctx, userID, candidates, historyCount, true)
+// the cached rail, acknowledges only the served refresh request, and returns
+// (true, nil).
+func (s *Store) ReplaceDiscoverCandidatesIfAny(ctx context.Context, userID string, candidates []DiscoverCandidate, historyCount int, served DiscoverRequest) (bool, error) {
+	return s.replaceDiscoverCandidates(ctx, userID, candidates, historyCount, served, true)
 }
 
-func (s *Store) replaceDiscoverCandidates(ctx context.Context, userID string, candidates []DiscoverCandidate, historyCount int, requireSurvivor bool) (bool, error) {
+func (s *Store) replaceDiscoverCandidates(ctx context.Context, userID string, candidates []DiscoverCandidate, historyCount int, served DiscoverRequest, requireSurvivor bool) (bool, error) {
 	if err := requireDiscoverUserID(userID); err != nil {
 		return false, err
 	}
@@ -524,18 +520,7 @@ func (s *Store) replaceDiscoverCandidates(ctx context.Context, userID string, ca
 			return false, fmt.Errorf("insert discover candidate: %w", err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO discover_state (user_id, status, requested_at, generated_at, evaluated_at, last_error, history_count, updated_at)
-		VALUES (?, 'ready', NULL, ?, ?, '', ?, ?)
-		ON CONFLICT(user_id) DO UPDATE SET
-			status = 'ready',
-			requested_at = NULL,
-			generated_at = excluded.generated_at,
-			evaluated_at = excluded.evaluated_at,
-			last_error = '',
-			history_count = excluded.history_count,
-			updated_at = excluded.updated_at
-	`, userID, now, now, historyCount, now); err != nil {
+	if err := upsertDiscoverState(ctx, tx, userID, DiscoverStatusReady, "", historyCount, now, now, served); err != nil {
 		return false, fmt.Errorf("update discover ready state: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -545,8 +530,9 @@ func (s *Store) replaceDiscoverCandidates(ctx context.Context, userID string, ca
 }
 
 // SetDiscoverStatus records insufficient_history or unavailable without touching
-// previously cached candidates or generated_at.
-func (s *Store) SetDiscoverStatus(ctx context.Context, userID, status, lastError string, historyCount int) error {
+// previously cached candidates or generated_at, acknowledging only the served
+// refresh request so any newer request remains pending and due.
+func (s *Store) SetDiscoverStatus(ctx context.Context, userID, status, lastError string, historyCount int, served DiscoverRequest) error {
 	if err := requireDiscoverUserID(userID); err != nil {
 		return err
 	}
@@ -556,22 +542,31 @@ func (s *Store) SetDiscoverStatus(ctx context.Context, userID, status, lastError
 	if historyCount < 0 {
 		return fmt.Errorf("%w: history_count cannot be negative", ErrInvalidInput)
 	}
-	now := s.now().UnixMilli()
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO discover_state (user_id, status, requested_at, generated_at, evaluated_at, last_error, history_count, updated_at)
-		VALUES (?, ?, NULL, NULL, ?, ?, ?, ?)
-		ON CONFLICT(user_id) DO UPDATE SET
-			status = excluded.status,
-			requested_at = NULL,
-			evaluated_at = excluded.evaluated_at,
-			last_error = excluded.last_error,
-			history_count = excluded.history_count,
-			updated_at = excluded.updated_at
-	`, userID, status, now, strings.TrimSpace(lastError), historyCount, now)
-	if err != nil {
+	if err := upsertDiscoverState(ctx, s.db, userID, status, lastError, historyCount, s.now().UnixMilli(), nil, served); err != nil {
 		return fmt.Errorf("set discover status: %w", err)
 	}
 	return nil
+}
+
+const discoverNewerRequestExpr = `discover_state.requested_at IS NOT NULL AND discover_state.requested_at IS NOT ?`
+
+func upsertDiscoverState(ctx context.Context, ex interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, userID, status, lastError string, historyCount int, now int64, genAt any, served DiscoverRequest) error {
+	s := served.sqlArg()
+	_, err := ex.ExecContext(ctx, `
+		INSERT INTO discover_state (user_id, status, requested_at, generated_at, evaluated_at, last_error, history_count, updated_at)
+		VALUES (?, ?, NULL, ?, ?, ?, ?, ?)
+		ON CONFLICT(user_id) DO UPDATE SET
+			status = CASE WHEN `+discoverNewerRequestExpr+` THEN 'pending' ELSE excluded.status END,
+			last_error = CASE WHEN `+discoverNewerRequestExpr+` THEN discover_state.last_error ELSE excluded.last_error END,
+			requested_at = CASE WHEN `+discoverNewerRequestExpr+` THEN discover_state.requested_at ELSE NULL END,
+			generated_at = COALESCE(excluded.generated_at, discover_state.generated_at),
+			evaluated_at = excluded.evaluated_at,
+			history_count = excluded.history_count,
+			updated_at = excluded.updated_at
+	`, userID, status, genAt, now, strings.TrimSpace(lastError), historyCount, now, s, s, s)
+	return err
 }
 
 // DismissDiscoverCandidate deletes one caller-owned candidate and persists its
