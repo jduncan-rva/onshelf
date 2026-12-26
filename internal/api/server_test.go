@@ -39,27 +39,41 @@ func TestAPINoStoreAndOpenAPIWithoutExplicitHeaders(t *testing.T) {
 		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
 	})
 
-	for _, target := range []string{"/api/v1/tags", "/api/v1/genres", "/api/v1/auth/sso/start", "/api/v1/auth/sso/callback"} {
+	for _, target := range []string{"/api/v1/tags", "/api/v1/genres"} {
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
-		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
-			t.Fatalf("%s: Cache-Control = %q, want no-store (status %d)", target, got, rec.Code)
+		if rec.Code != http.StatusUnauthorized || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s unauth: status=%d cache-control=%q, want 401 no-store", target, rec.Code, rec.Header().Get("Cache-Control"))
 		}
 	}
-	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/tags", nil))
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("tags unauth status = %d, want 401", rec.Code)
+	// SSO is not configured here, so start and callback take the disabled redirect.
+	for _, target := range []string{"/api/v1/auth/sso/start", "/api/v1/auth/sso/callback"} {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/?sso_error=disabled" || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s: status=%d location=%q cache-control=%q", target, rec.Code, rec.Header().Get("Location"), rec.Header().Get("Cache-Control"))
+		}
 	}
 
 	want, err := os.ReadFile("openapi.yaml")
 	if err != nil {
 		t.Fatalf("read openapi.yaml: %v", err)
 	}
-	rec = httptest.NewRecorder()
+	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/openapi.yaml", nil))
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/yaml; charset=utf-8" || !bytes.Equal(rec.Body.Bytes(), want) {
 		t.Fatalf("openapi status=%d content-type=%q bodyMatch=%v", rec.Code, rec.Header().Get("Content-Type"), bytes.Equal(rec.Body.Bytes(), want))
+	}
+}
+
+func TestAPIAuthenticatedTagsGenresNoStore(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	for _, target := range []string{"/api/v1/tags", "/api/v1/genres"} {
+		res, body := f.restAs(f.memberKey, http.MethodGet, target, nil)
+		if res.StatusCode != http.StatusOK || res.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s authed: status=%d cache-control=%q body=%s", target, res.StatusCode, res.Header.Get("Cache-Control"), body)
+		}
 	}
 }
 
