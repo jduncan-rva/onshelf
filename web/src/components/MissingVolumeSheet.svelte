@@ -1,9 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
-  import BookCover from './BookCover.svelte';
   import ExternalSearchLinks from './ExternalSearchLinks.svelte';
   import { api } from '../lib/api';
-  import { isSafeCoverUrl } from '../lib/cover.mjs';
   import { lockBodyScroll, restoreFocus, trapTabKey } from '../lib/dialog.mjs';
   import { confirmer, feedback } from '../lib/feedback.mjs';
   import type { MissingVolumeSelection, WorkDetail } from '../lib/types';
@@ -129,26 +127,19 @@
 
       <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:px-6 sm:pb-5">
         {#if selection.title || selection.author || selection.isbn || selection.firstPublishedYear}
-          <div class="flex items-start gap-3">
-            {#if isSafeCoverUrl(selection.coverUrl)}
-              <div class="w-14 shrink-0">
-                <BookCover title={selection.title} author={selection.author} coverUrl={selection.coverUrl} size="sm" />
-              </div>
+          <div class="space-y-0.5">
+            {#if selection.title}
+              <p class="font-serif-editorial text-base font-semibold leading-snug" style="color: var(--ink);">{selection.title}</p>
             {/if}
-            <div class="min-w-0 flex-1 space-y-0.5">
-              {#if selection.title}
-                <p class="font-serif-editorial text-base font-semibold leading-snug" style="color: var(--ink);">{selection.title}</p>
-              {/if}
-              {#if selection.author}
-                <p class="font-serif-editorial text-sm leading-snug" style="color: var(--ink-muted);">{selection.author}</p>
-              {/if}
-              {#if selection.firstPublishedYear}
-                <p class="font-mono-meta text-xs tabular-nums" style="color: var(--ink-muted);">{selection.firstPublishedYear}</p>
-              {/if}
-              {#if selection.isbn}
-                <p class="font-mono-meta text-xs tabular-nums" style="color: var(--ink-muted);">ISBN {selection.isbn}</p>
-              {/if}
-            </div>
+            {#if selection.author}
+              <p class="font-serif-editorial text-sm leading-snug" style="color: var(--ink-muted);">{selection.author}</p>
+            {/if}
+            {#if selection.firstPublishedYear}
+              <p class="font-mono-meta text-xs tabular-nums" style="color: var(--ink-muted);">{selection.firstPublishedYear}</p>
+            {/if}
+            {#if selection.isbn}
+              <p class="font-mono-meta text-xs tabular-nums" style="color: var(--ink-muted);">ISBN {selection.isbn}</p>
+            {/if}
           </div>
         {/if}
 
