@@ -747,6 +747,7 @@ test('OpenWarnings reader suggestion flow and Settings uphold direct-only BRAND/
 
   // State 1 (Review & send): unified checklist, collapsed Edit details, single unchecked checkbox.
   assert.match(modal, /Edit details/);
+  assert.match(modal, /bind:open=\{item\.expanded\}/);
   assert.match(modal, /let confirmed = \$state\(false\);/);
   assert.match(modal, /cc0Confirmed: confirmed/);
   assert.match(modal, /originalObservation: confirmed/);
@@ -755,11 +756,12 @@ test('OpenWarnings reader suggestion flow and Settings uphold direct-only BRAND/
   assert.match(modal, /disabled=\{!canSubmit\}/);
   assert.match(modal, /rel="noopener noreferrer"/);
 
-  // State 2 (Sending): prefers-reduced-motion spinner, locked close/backdrop/Escape.
+  // State 2 (Sending): prefers-reduced-motion spinner, locked close/backdrop/Escape, focus kept on dialog.
   assert.match(modal, /Sending suggestion…/);
   assert.match(modal, /prefers-reduced-motion: reduce/);
   assert.match(modal, /if \(!submitting\) onClose\(true\);/);
   assert.match(modal, /disabled=\{submitting\}/);
+  assert.match(modal, /submitting = true;\s*dialogEl\?\.focus\(\{ preventScroll: true \}\);/);
 
   // State 3 (Confirmed): checkmark, reader thank-you copy, Done button.
   assert.match(modal, /Suggestion sent — thanks for helping improve OpenWarnings for other readers/);

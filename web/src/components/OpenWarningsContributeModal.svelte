@@ -46,6 +46,7 @@
     note: string;
     unmapped: boolean;
     selected: boolean;
+    expanded: boolean;
   }
 
   interface Props {
@@ -110,7 +111,10 @@
             scope: w.scope ?? '',
             note: w.note ?? '',
             unmapped: Boolean(w.unmapped),
-            selected: true
+            selected: true,
+            expanded:
+              !w.unmapped &&
+              (!validateContributionScope(w.scope ?? '').valid || !validateContributionNote(w.note ?? '').valid)
           }))
         : [];
     } catch {
@@ -165,6 +169,7 @@
 
     const targetWorkId = workId;
     submitting = true;
+    dialogEl?.focus({ preventScroll: true });
     try {
       const res = await fetch(
         `/api/v1/works/${encodeURIComponent(targetWorkId)}/content-warnings/contribution`,
@@ -350,7 +355,7 @@
                   </label>
 
                   {#if !item.unmapped && item.selected}
-                    <details class="pl-6" open={!scopeCheck.valid || !noteCheck.valid}>
+                    <details class="pl-6" bind:open={item.expanded}>
                       <summary class="flex min-h-11 cursor-pointer items-center text-xs font-medium" style="color: var(--pine-ink);">
                         Edit details
                       </summary>
