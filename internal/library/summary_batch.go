@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 )
 
@@ -181,7 +182,11 @@ func (s *Store) hydrateStateBatch(ctx context.Context, userID string, ids []stri
 	return nil
 }
 
+// errStopRows signals eachRow to stop iterating cleanly and close its cursor.
+var errStopRows = errors.New("stop iterating rows")
+
 // eachRow runs query and calls scan per row, closing the cursor before returning.
+// Returning errStopRows from scan ends iteration early without error.
 func (s *Store) eachRow(ctx context.Context, query string, args []any, scan func(*sql.Rows) error) error {
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -190,6 +195,9 @@ func (s *Store) eachRow(ctx context.Context, query string, args []any, scan func
 	defer rows.Close()
 	for rows.Next() {
 		if err := scan(rows); err != nil {
+			if errors.Is(err, errStopRows) {
+				return nil
+			}
 			return err
 		}
 	}
