@@ -21,6 +21,17 @@ var (
 	sparseRevisits = []time.Duration{7 * 24 * time.Hour, 30 * 24 * time.Hour}
 )
 
+// nextFailureRetry advances the consecutive failure count and returns the next
+// retry timestamp (Unix milliseconds) with retry=true, or nextAt=0 and
+// retry=false once failureBackoff is exhausted.
+func nextFailureRetry(attempts int, now time.Time) (nextAttempts int, nextAt int64, retry bool) {
+	attempts++
+	if attempts <= len(failureBackoff) {
+		return attempts, now.Add(failureBackoff[attempts-1]).UnixMilli(), true
+	}
+	return attempts, 0, false
+}
+
 func (s *Store) GetCoverPath(ctx context.Context, userID, workID string) (string, error) {
 	var file string
 	err := s.db.QueryRowContext(ctx, `SELECT w.cover_path FROM works w WHERE w.id = ? AND `+checkVisibility(true),
@@ -322,10 +333,9 @@ func (s *Store) applyEnrichmentResultTx(ctx context.Context, tx *sql.Tx, pending
 func scheduleNextEnrichmentTx(ctx context.Context, tx *sql.Tx, workID string, now time.Time, attempts, revisits int, enrichErr string) error {
 	var next int64
 	if enrichErr != "" {
-		attempts++
-		if attempts <= len(failureBackoff) {
-			next = now.Add(failureBackoff[attempts-1]).UnixMilli()
-		} else {
+		var retry bool
+		attempts, next, retry = nextFailureRetry(attempts, now)
+		if !retry {
 			log.Printf("enrichment: giving up on work %s after %d failed attempts: %s", workID, attempts, enrichErr)
 		}
 	} else {

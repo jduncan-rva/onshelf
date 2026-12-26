@@ -263,10 +263,9 @@ func (s *Store) ApplyAuthorEnrichment(ctx context.Context, pending PendingAuthor
 
 	var next int64
 	if enrichErr != "" {
-		attempts++
-		if attempts <= len(failureBackoff) {
-			next = now.Add(failureBackoff[attempts-1]).UnixMilli()
-		} else {
+		var retry bool
+		attempts, next, retry = nextFailureRetry(attempts, now)
+		if !retry {
 			log.Printf("enrichment: giving up on author %s after %d failed attempts: %s", pending.ID, attempts, enrichErr)
 		}
 	} else {

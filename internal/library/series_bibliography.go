@@ -185,11 +185,8 @@ func (s *Store) ApplySeriesEnrichment(ctx context.Context, pending PendingSeries
 		if len(msg) > maxSeriesBibliographyError {
 			msg = msg[:maxSeriesBibliographyError]
 		}
-		attempts++
-		var next int64
-		if attempts <= len(failureBackoff) {
-			next = now.Add(failureBackoff[attempts-1]).UnixMilli()
-		} else {
+		attempts, next, retry := nextFailureRetry(attempts, now)
+		if !retry {
 			log.Printf("enrichment: giving up on series %s after %d failed attempts: %s", pending.ID, attempts, msg)
 		}
 		if _, err := tx.ExecContext(ctx, `

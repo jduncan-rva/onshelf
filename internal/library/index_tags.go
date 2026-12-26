@@ -448,11 +448,8 @@ func (s *Store) FailWorkIndexTags(ctx context.Context, job WorkIndexJob, msg str
 	}
 
 	now := s.now()
-	attempts++
-	var next int64
-	if attempts <= len(failureBackoff) {
-		next = now.Add(failureBackoff[attempts-1]).UnixMilli()
-	} else {
+	attempts, next, retry := nextFailureRetry(attempts, now)
+	if !retry {
 		log.Printf("tag indexing: giving up on work %s after %d failed attempts: %s", job.WorkID, attempts, msg)
 	}
 
