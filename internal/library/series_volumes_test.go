@@ -61,7 +61,7 @@ func TestSeriesMissingVolumesInteriorTrailingAndPrivacy(t *testing.T) {
 	})
 
 	wantChronicle := []MissingSeriesVolume{
-		{Position: 2, Title: "Book Two", Authors: []string{"Ada"}, ISBN: "9780316229265", CoverURL: "https://covers.example.com/2.jpg", FirstPublishedYear: &y2020, Trailing: false},
+		{Position: 2, Title: "Book Two", Authors: []string{"Ada"}, ISBN: "9780316229265", FirstPublishedYear: &y2020, Trailing: false},
 		{Position: 4, Title: "Book Four", Authors: []string{"Ada"}, ISBN: "031622927X", Trailing: true},
 		{Position: 5, Title: "Book Five", Authors: []string{"Ada"}, Trailing: true},
 		{Position: 6, Title: "Book Six", Authors: []string{"Ada"}, Trailing: true},
@@ -92,8 +92,19 @@ func TestSeriesMissingVolumesInteriorTrailingAndPrivacy(t *testing.T) {
 	if strings.Contains(text, "bibliography_") || strings.Contains(text, `"source"`) {
 		t.Fatalf("internal enrichment state leaked in JSON: %s", text)
 	}
-	if !strings.Contains(text, `"isbn":""`) || strings.Contains(text, `"cover_url":""`) {
+	if !strings.Contains(text, `"isbn":""`) || strings.Contains(text, `"cover_url"`) || strings.Contains(text, "covers.example.com") {
 		t.Fatalf("unexpected optional JSON encoding: %s", text)
+	}
+	var decoded struct {
+		MissingVolumes []map[string]any `json:"missing_volumes"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	for _, mv := range decoded.MissingVolumes {
+		if _, ok := mv["cover_url"]; ok {
+			t.Fatalf("missing volume JSON leaked cover_url: %+v", mv)
+		}
 	}
 
 	// ListSeries and AuthorDetail.Series return identical missing_volumes.

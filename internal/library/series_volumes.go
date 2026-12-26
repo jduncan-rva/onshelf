@@ -31,14 +31,14 @@ func (s *Store) attachMissingVolumes(ctx context.Context, series []SeriesDetail)
 		in, args := idList(batch)
 		err := s.eachRow(ctx, `
 			SELECT series_id, position, title, authors_json, isbn10, isbn13,
-			       COALESCE(cover_url, ''), first_published_year
+			       first_published_year
 			FROM series_volumes
 			WHERE series_id IN (`+in+`)
 			ORDER BY series_id ASC, position ASC
 		`, args, func(rows *sql.Rows) error {
 			var seriesID, authorsJSON, isbn10, isbn13 string
 			var vol MissingSeriesVolume
-			if err := rows.Scan(&seriesID, &vol.Position, &vol.Title, &authorsJSON, &isbn10, &isbn13, &vol.CoverURL, &vol.FirstPublishedYear); err != nil {
+			if err := rows.Scan(&seriesID, &vol.Position, &vol.Title, &authorsJSON, &isbn10, &isbn13, &vol.FirstPublishedYear); err != nil {
 				return err
 			}
 			vol.Authors = decodeStringSlice(authorsJSON)
