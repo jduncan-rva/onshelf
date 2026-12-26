@@ -271,6 +271,42 @@ func TestWishlistSeriesVolume(t *testing.T) {
 	}
 }
 
+func TestSeriesMissingVolumesEmptyArray(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, alice, _ := setupAuthorTestStore(t)
+
+	p1 := 1.0
+	w := mustCreateWork(t, ctx, s, alice, CreateWorkInput{
+		Title: "Lonely", Authors: []string{"Ada"}, SeriesName: "Unenriched", SeriesPosition: &p1, Owned: true,
+	})
+	seriesID := w.Series[0].ID
+
+	got, err := s.GetSeries(ctx, alice, seriesID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"missing_volumes":[]`) {
+		t.Fatalf("GetSeries JSON = %s, want missing_volumes:[]", raw)
+	}
+
+	list, err := s.ListSeries(ctx, alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err = json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"missing_volumes":null`) || !strings.Contains(string(raw), `"missing_volumes":[]`) {
+		t.Fatalf("ListSeries JSON = %s, want missing_volumes:[] and no null", raw)
+	}
+}
+
 func TestSeriesMissingVolumesBeyondGapCap(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

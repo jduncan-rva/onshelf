@@ -23,7 +23,6 @@ func (s *Store) attachMissingVolumes(ctx context.Context, series []SeriesDetail)
 	for i := range series {
 		ids[i] = series[i].ID
 		byID[series[i].ID] = &series[i]
-		series[i].MissingVolumes = make([]MissingSeriesVolume, 0)
 	}
 	volsBySeries := make(map[string][]MissingSeriesVolume)
 	for start := 0; start < len(ids); start += summaryBatchSize {
