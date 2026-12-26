@@ -29,9 +29,7 @@ func (s *Server) mcpHandler() http.Handler {
 		JSONResponse:        true,
 		MaxRequestBodyBytes: mcpMaxBodyBytes,
 	})
-	// Native MCP clients omit Origin; browsers send Origin/Sec-Fetch-Site and are
-	// rejected unless same-origin.
-	return s.requireMCPKey(http.NewCrossOriginProtection().Handler(h))
+	return s.requireMCPKey(h)
 }
 
 func (s *Server) requireMCPKey(next http.Handler) http.Handler {
