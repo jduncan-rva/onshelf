@@ -106,13 +106,24 @@ func (r *Resolver) fetchJSON(ctx context.Context, method, target string, body io
 }
 
 // LookupISBN resolves an ISBN through Open Library -> Google Books -> optional Hardcover catalog.
+// A Hardcover failure is only logged when another provider produced a candidate.
 func (r *Resolver) LookupISBN(ctx context.Context, rawISBN string) (*library.CandidateBook, error) {
+	cand, hcErr, err := r.lookupISBN(ctx, rawISBN)
+	if hcErr != nil {
+		log.Printf("metadata: %v", hcErr)
+	}
+	return cand, err
+}
+
+// lookupISBN is LookupISBN that also returns the redacted Hardcover error swallowed because
+// another provider produced a candidate, so the enricher can schedule a retry.
+func (r *Resolver) lookupISBN(ctx context.Context, rawISBN string) (cand *library.CandidateBook, hcErr, err error) {
 	if r.cfg.Disabled {
-		return nil, nil
+		return nil, nil, nil
 	}
 	i10, i13, ok := library.NormalizeISBN(rawISBN)
 	if !ok {
-		return nil, fmt.Errorf("invalid ISBN %q", rawISBN)
+		return nil, nil, fmt.Errorf("invalid ISBN %q", rawISBN)
 	}
 	isbn := i13
 	if isbn == "" {
@@ -122,7 +133,7 @@ func (r *Resolver) LookupISBN(ctx context.Context, rawISBN string) (*library.Can
 	// Provider failures only matter when no provider produced a candidate; a genuine no-match
 	// (Open Library 404, empty Google items, empty Hardcover editions) is not an error.
 	var failures []error
-	cand, err := r.lookupOpenLibraryISBN(ctx, isbn, i10, i13)
+	cand, err = r.lookupOpenLibraryISBN(ctx, isbn, i10, i13)
 	if err != nil {
 		if !errors.Is(err, errNotFound) {
 			failures = append(failures, fmt.Errorf("open library: %w", err))
@@ -140,7 +151,7 @@ func (r *Resolver) LookupISBN(ctx context.Context, rawISBN string) (*library.Can
 		hc, err := r.lookupHardcoverISBN(ctx, isbn)
 		switch {
 		case err != nil && cand != nil:
-			log.Printf("metadata: hardcover lookup failed for %s: %v", isbn, r.redact(err))
+			hcErr = r.redact(fmt.Errorf("hardcover isbn lookup %s: %w", isbn, err))
 		case err != nil:
 			failures = append(failures, fmt.Errorf("hardcover: %w", err))
 		case hc != nil:
@@ -148,9 +159,9 @@ func (r *Resolver) LookupISBN(ctx context.Context, rawISBN string) (*library.Can
 		}
 	}
 	if cand == nil && len(failures) > 0 {
-		return nil, r.redact(fmt.Errorf("isbn lookup %s: %w", isbn, errors.Join(failures...)))
+		return nil, nil, r.redact(fmt.Errorf("isbn lookup %s: %w", isbn, errors.Join(failures...)))
 	}
-	return cand, nil
+	return cand, hcErr, nil
 }
 
 // LookupASIN resolves a Kindle ASIN through Open Library search (id_amazon) and optional Hardcover catalog.

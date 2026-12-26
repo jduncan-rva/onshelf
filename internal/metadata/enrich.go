@@ -211,9 +211,11 @@ func (e *Enricher) persistResult(p library.PendingWork, cand *library.CandidateB
 
 // lookupCandidate runs the primary lookup (ISBN-13 then ISBN-10, else title + primary author
 // search), then falls back to Hardcover (ASIN, then strict title+author) when no Hardcover
-// match was found.
+// match was found. When a primary candidate exists but Hardcover failed (during the ISBN
+// lookup with no fallback match, or in the fallback itself), it returns the candidate with the
+// scrubbed error so its metadata persists while the work is marked failed and retried.
 func (e *Enricher) lookupCandidate(ctx context.Context, p library.PendingWork) (*library.CandidateBook, string) {
-	cand, err := e.lookupPrimary(ctx, p)
+	cand, hcErr, err := e.lookupPrimary(ctx, p)
 	if err != nil {
 		return nil, err.Error()
 	}
@@ -223,30 +225,29 @@ func (e *Enricher) lookupCandidate(ctx context.Context, p library.PendingWork) (
 	title, author := fallbackIdentity(p, cand)
 	hc, err := e.resolver.LookupHardcoverFallback(ctx, p.ASIN, title, author)
 	if err != nil {
-		if cand == nil {
-			return nil, e.resolver.scrub(err.Error())
-		}
-		if e.ctx.Err() == nil {
-			log.Printf("enricher: hardcover fallback failed for %s: %s", p.ID, e.resolver.scrub(err.Error()))
-		}
-		return cand, ""
+		return cand, e.resolver.scrub(err.Error())
 	}
-	if hc == nil {
-		return cand, ""
+	if hc != nil {
+		return mergeHardcover(cand, hc), ""
 	}
-	return mergeHardcover(cand, hc), ""
+	if hcErr != nil {
+		return cand, hcErr.Error()
+	}
+	return cand, ""
 }
 
-func (e *Enricher) lookupPrimary(ctx context.Context, p library.PendingWork) (*library.CandidateBook, error) {
+// lookupPrimary returns the primary candidate, the swallowed Hardcover ISBN error (if any), and
+// the lookup error.
+func (e *Enricher) lookupPrimary(ctx context.Context, p library.PendingWork) (*library.CandidateBook, error, error) {
 	isbn := p.ISBN13
 	if isbn == "" {
 		isbn = p.ISBN10
 	}
 	if isbn != "" {
-		return e.resolver.LookupISBN(ctx, isbn)
+		return e.resolver.lookupISBN(ctx, isbn)
 	}
 	if p.Title == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	q := p.Title
 	if p.PrimaryAuthor != "" {
@@ -254,9 +255,9 @@ func (e *Enricher) lookupPrimary(ctx context.Context, p library.PendingWork) (*l
 	}
 	matches, err := e.resolver.Search(ctx, q)
 	if err != nil || len(matches) == 0 {
-		return nil, err
+		return nil, nil, err
 	}
-	return &matches[0], nil
+	return &matches[0], nil, nil
 }
 
 func fallbackIdentity(p library.PendingWork, cand *library.CandidateBook) (title, author string) {

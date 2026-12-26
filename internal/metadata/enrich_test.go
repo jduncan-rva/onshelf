@@ -1083,14 +1083,14 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 		}
 	})
 
-	t.Run("fallback error logs when candidate exists and fails when none", func(t *testing.T) {
+	t.Run("fallback error keeps candidate but fails and schedules retry", func(t *testing.T) {
 		t.Parallel()
 		srv, _ := newHardcoverTestServer(t, token, func(_ *testing.T, w http.ResponseWriter, _ *http.Request, _ hcGraphQLReq) {
 			http.Error(w, "hc down "+token, http.StatusInternalServerError)
 		})
 
 		eWithCand, store1, user1, _ := enricherFixture(t, map[string]string{
-			"/search.json": `{"docs":[{"title":"Dune","author_name":["Frank Herbert"]}]}`,
+			"/search.json": `{"docs":[{"title":"Dune","author_name":["Frank Herbert"],"first_publish_year":1965}]}`,
 		})
 		eWithCand.resolver.cfg.HardcoverURL = srv.URL
 		eWithCand.resolver.cfg.HardcoverToken = token
@@ -1100,8 +1100,12 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 		}
 		eWithCand.processOnce()
 		got1, err := store1.GetWork(ctx, user1, w1.ID)
-		if err != nil || got1.EnrichmentStatus != "complete" || got1.EnrichmentError != "" {
-			t.Fatalf("with candidate: status=%q err=%q getErr=%v", got1.EnrichmentStatus, got1.EnrichmentError, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertHardcoverRetryScheduled(t, eWithCand, w1.ID, got1, token)
+		if got1.FirstPublishedYear == nil || *got1.FirstPublishedYear != 1965 {
+			t.Fatalf("primary metadata not persisted: year=%v", got1.FirstPublishedYear)
 		}
 
 		eNoCand, store2, user2, _ := enricherFixture(t, map[string]string{
@@ -1119,6 +1123,59 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 			t.Fatalf("without candidate: status=%q err=%q getErr=%v", got2.EnrichmentStatus, got2.EnrichmentError, err)
 		}
 	})
+
+	t.Run("hardcover ISBN failure with no fallback match keeps primary and cover but fails", func(t *testing.T) {
+		t.Parallel()
+		e, store, user, _ := enricherFixture(t, map[string]string{
+			"/isbn/9780441172719.json": `{"title":"Dune","covers":[7]}`,
+		})
+		srv, _ := newHardcoverTestServer(t, token, func(_ *testing.T, w http.ResponseWriter, _ *http.Request, req hcGraphQLReq) {
+			if strings.Contains(req.Query, "isbn_13") {
+				http.Error(w, "hc down "+token, http.StatusBadGateway)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":{"books":[]}}`))
+		})
+		e.resolver.cfg.HardcoverURL = srv.URL
+		e.resolver.cfg.HardcoverToken = token
+
+		w, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "ISBN 9780441172719", ISBN: "9780441172719"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.processOnce()
+		got, err := store.GetWork(ctx, user, w.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertHardcoverRetryScheduled(t, e, w.ID, got, token)
+		if got.Title != "Dune" || !got.HasCover {
+			t.Fatalf("primary metadata or cover lost: title=%q hasCover=%v", got.Title, got.HasCover)
+		}
+	})
+}
+
+// assertHardcoverRetryScheduled checks a work kept as failed with a redacted error and a
+// first-backoff retry after a transient Hardcover failure.
+func assertHardcoverRetryScheduled(t *testing.T, e *Enricher, workID string, got *library.WorkDetail, token string) {
+	t.Helper()
+	if got.EnrichmentStatus != "failed" || got.EnrichmentError == "" || strings.Contains(got.EnrichmentError, token) {
+		t.Fatalf("status=%q err=%q, want failed with redacted error", got.EnrichmentStatus, got.EnrichmentError)
+	}
+	conn, err := db.Open(filepath.Join(filepath.Dir(e.resolver.cfg.CoversDir), "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var attempts int
+	var nextAt int64
+	if err := conn.QueryRow(`SELECT enrichment_attempts, enrichment_next_at FROM works WHERE id = ?`, workID).Scan(&attempts, &nextAt); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 1 || nextAt <= time.Now().UnixMilli() {
+		t.Fatalf("attempts=%d next_at=%d, want 1 and a future retry", attempts, nextAt)
+	}
 }
 
 func TestEnricherHardcoverBackfillStartup(t *testing.T) {
@@ -1184,6 +1241,62 @@ func TestEnricherHardcoverBackfillStartup(t *testing.T) {
 					t.Fatalf("status=%q checked=%d hits=%d, want complete 0 0", status, checked, hits.Load())
 				}
 			})
+		}
+	})
+
+	t.Run("transient hardcover outage retries backfill and attaches series on recovery", func(t *testing.T) {
+		t.Parallel()
+		e, store, user, _ := enricherFixture(t, map[string]string{
+			"/search.json": `{"docs":[{"title":"Dune","author_name":["Frank Herbert"]}]}`,
+		})
+		conn := openDB(t, e.resolver.cfg.CoversDir)
+		var down atomic.Bool
+		down.Store(true)
+		srv, _ := newHardcoverTestServer(t, token, func(_ *testing.T, w http.ResponseWriter, _ *http.Request, req hcGraphQLReq) {
+			if down.Load() {
+				http.Error(w, "hc down "+token, http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if strings.HasPrefix(req.Query, "query SeriesBibliography") {
+				_, _ = w.Write([]byte(`{"data":{"series":[]}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":{"books":[{"id":42,"title":"Dune","book_series":[{"position":1,"series":{"name":"Dune"}}],"contributions":[{"author":{"name":"Frank Herbert"}}]}]}}`))
+		})
+		e.resolver.cfg.HardcoverURL = srv.URL
+		e.resolver.cfg.HardcoverToken = token
+
+		w, err := store.CreateWork(ctx, user, library.CreateWorkInput{
+			Title:            "Dune",
+			Authors:          []string{"Frank Herbert"},
+			EnrichmentStatus: "complete",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.queueHardcoverBackfill()
+		e.processOnce()
+		got, err := store.GetWork(ctx, user, w.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertHardcoverRetryScheduled(t, e, w.ID, got, token)
+
+		down.Store(false)
+		if _, err := conn.Exec(`UPDATE works SET enrichment_next_at = 1 WHERE id = ?`, w.ID); err != nil {
+			t.Fatal(err)
+		}
+		e.processOnce()
+		got, err = store.GetWork(ctx, user, w.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.EnrichmentStatus != "complete" || got.EnrichmentError != "" {
+			t.Fatalf("after recovery status=%q err=%q, want complete", got.EnrichmentStatus, got.EnrichmentError)
+		}
+		if len(got.Series) != 1 || got.Series[0].Name != "Dune" {
+			t.Fatalf("series after recovery = %+v, want Dune", got.Series)
 		}
 	})
 
