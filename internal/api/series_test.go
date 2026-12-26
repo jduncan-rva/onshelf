@@ -370,17 +370,23 @@ func TestSeriesWishlistAndMissingVolumes(t *testing.T) {
 		t.Fatalf("apply series enrichment = %v, %v", applied, err)
 	}
 
-	// GET series detail exposes missing_volumes without internal bibliography_* fields.
+	// GET series detail exposes missing_volumes and bibliography_status without internal bibliography_* fields.
 	detailRec := f.do(http.MethodGet, "/api/v1/series/"+f.aliceSeries, f.aliceKey)
 	if detailRec.Code != http.StatusOK {
 		t.Fatalf("GET series = %d: %s", detailRec.Code, detailRec.Body.String())
 	}
-	if strings.Contains(detailRec.Body.String(), "bibliography_") {
-		t.Fatalf("series JSON leaked internal bibliography field: %s", detailRec.Body.String())
+	detailBody := detailRec.Body.String()
+	for _, forbidden := range []string{"bibliography_error", "bibliography_attempts", "bibliography_next_at", "bibliography_generation"} {
+		if strings.Contains(detailBody, forbidden) {
+			t.Fatalf("series JSON leaked internal bibliography field %q: %s", forbidden, detailBody)
+		}
 	}
 	var detail library.SeriesDetail
 	if err := json.Unmarshal(detailRec.Body.Bytes(), &detail); err != nil {
 		t.Fatal(err)
+	}
+	if detail.BibliographyStatus != "ready" {
+		t.Fatalf("bibliography_status = %q, want ready", detail.BibliographyStatus)
 	}
 	if len(detail.MissingVolumes) != 2 ||
 		detail.MissingVolumes[0].Position != 2 || detail.MissingVolumes[0].Trailing ||

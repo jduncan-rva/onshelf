@@ -36,7 +36,7 @@ func (s *Store) visibleSeries(ctx context.Context, userID, seriesID string, seri
 	}
 	out := make([]SeriesDetail, 0)
 	err := s.eachRow(ctx, `
-		SELECT `+workSummaryColumns+`, ws.position, ws.position_label, se.id, se.name
+		SELECT `+workSummaryColumns+`, ws.position, ws.position_label, se.id, se.name, se.bibliography_status
 		FROM work_series ws
 		JOIN series se ON se.id = ws.series_id
 		JOIN works w ON w.id = ws.work_id
@@ -44,16 +44,16 @@ func (s *Store) visibleSeries(ctx context.Context, userID, seriesID string, seri
 		ORDER BY se.name COLLATE NOCASE ASC, se.id ASC,
 		         (CASE WHEN ws.position IS NULL THEN 1 ELSE 0 END), ws.position ASC, w.sort_title ASC, w.id ASC
 	`, args, func(rows *sql.Rows) error {
-		var id, name string
+		var id, name, bibStatus string
 		var se SeriesEntry
-		if err := scanWorkSummary(rows, &se.Work, &se.Position, &se.PositionLabel, &id, &name); err != nil {
+		if err := scanWorkSummary(rows, &se.Work, &se.Position, &se.PositionLabel, &id, &name, &bibStatus); err != nil {
 			return err
 		}
 		if se.PositionLabel == "" {
 			se.PositionLabel = formatPositionLabel(se.Position)
 		}
 		if len(out) == 0 || out[len(out)-1].ID != id {
-			out = append(out, SeriesDetail{ID: id, Name: name, Entries: make([]SeriesEntry, 0)})
+			out = append(out, SeriesDetail{ID: id, Name: name, BibliographyStatus: bibStatus, Entries: make([]SeriesEntry, 0)})
 		}
 		sd := &out[len(out)-1]
 		sd.Entries = append(sd.Entries, se)
