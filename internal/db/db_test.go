@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -832,5 +833,106 @@ func TestOpenCreatesPrivateDir(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	if info, err := os.Stat(dir); err != nil || info.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("dir mode: %v %v", info, err)
+	}
+}
+
+func TestSQLiteDSNLeadingSlashes(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/var/lib/onshelf/onshelf.db", "//srv/onshelf/onshelf.db"} {
+		dsn := sqliteDSN(path)
+		u, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatalf("parse sqliteDSN(%q) = %q: %v", path, dsn, err)
+		}
+		if u.Path != path {
+			t.Fatalf("sqliteDSN(%q) = %q, URI path %q, want %q", path, dsn, u.Path, path)
+		}
+	}
+	if dsn := sqliteDSN("//srv/onshelf/onshelf.db"); !strings.HasPrefix(dsn, "file:////srv/") {
+		t.Fatalf("leading double slash dropped from DSN: %q", dsn)
+	}
+}
+
+func TestOpenURISpecialPath(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "shelf ?#%", "onshelf#1?%.db")
+	conn, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open special path %q: %v", dbPath, err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	if _, err := conn.Exec(`CREATE TABLE probe (id INTEGER)`); err != nil {
+		t.Fatalf("write probe: %v", err)
+	}
+	for _, p := range []string{dbPath, dbPath + "-wal"} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("expected %q on disk: %v", p, err)
+		}
+	}
+
+	var mode string
+	var foreignKeys, busyTimeout int
+	if err := conn.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
+		t.Fatalf("journal_mode = %q (err=%v), want wal", mode, err)
+	}
+	if err := conn.QueryRow(`PRAGMA foreign_keys`).Scan(&foreignKeys); err != nil || foreignKeys != 1 {
+		t.Fatalf("foreign_keys = %d (err=%v), want 1", foreignKeys, err)
+	}
+	if err := conn.QueryRow(`PRAGMA busy_timeout`).Scan(&busyTimeout); err != nil || busyTimeout != 5000 {
+		t.Fatalf("busy_timeout = %d (err=%v), want 5000", busyTimeout, err)
+	}
+}
+
+func TestOpenStartupFailures(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	blocker := filepath.Join(dir, "blocker")
+	if err := os.WriteFile(blocker, []byte("regular file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dirAsDB := filepath.Join(dir, "dir-as-db")
+	if err := os.Mkdir(dirAsDB, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	garbage := filepath.Join(dir, "garbage.db")
+	if err := os.WriteFile(garbage, []byte(strings.Repeat("not sqlite ", 512)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	incompatible := filepath.Join(dir, "incompatible.db")
+	raw, err := sql.Open("sqlite", sqliteDSN(incompatible))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (name TEXT PRIMARY KEY)`); err != nil {
+		_ = raw.Close()
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, path, wantErr string
+	}{
+		{"parent is a regular file", filepath.Join(blocker, "onshelf.db"), "create db dir:"},
+		{"path is a directory", dirAsDB, "ping sqlite:"},
+		{"non-sqlite bytes", garbage, "ping sqlite:"},
+		{"incompatible migration ledger", incompatible, "record migration 001_initial.sql:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, err := Open(tc.path)
+			if err == nil {
+				_ = conn.Close()
+				t.Fatalf("Open(%q) succeeded, want error containing %q", tc.path, tc.wantErr)
+			}
+			if conn != nil {
+				t.Fatalf("Open(%q) returned non-nil handle with error %v", tc.path, err)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Open(%q) error = %v, want substring %q", tc.path, err, tc.wantErr)
+			}
+		})
 	}
 }
