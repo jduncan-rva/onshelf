@@ -804,3 +804,244 @@ func TestContentWarningsOverridesAndDismissalsLifecycle(t *testing.T) {
 		t.Fatalf("second restore err = %v, want ErrNotFound", err)
 	}
 }
+
+func TestContentWarningsRejectedWritesHaveNoSideEffects(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _, alice, bob := openCWTestStore(t)
+
+	spiders, ok := taxonomy.Embedded().LookupWarning("Spiders")
+	if !ok {
+		t.Fatal("missing canonical Spiders warning in embedded taxonomy")
+	}
+	gore, ok := taxonomy.Embedded().LookupWarning("Gore")
+	if !ok {
+		t.Fatal("missing canonical Gore warning in embedded taxonomy")
+	}
+	dogDeath, ok := taxonomy.Embedded().ByID("animals.dog-death")
+	if !ok {
+		t.Fatal("missing canonical animals.dog-death warning in embedded taxonomy")
+	}
+
+	aliceWork, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Alice Private Work", Owned: true})
+	if err != nil {
+		t.Fatalf("create alice work: %v", err)
+	}
+	alicePlain, err := s.AddContentWarning(ctx, alice, aliceWork.ID, ContentWarningInput{Label: "Fire", Severity: "minor"})
+	if err != nil {
+		t.Fatalf("add plain warning: %v", err)
+	}
+	aliceOverride, err := s.AddContentWarning(ctx, alice, aliceWork.ID, ContentWarningInput{
+		Label:          "Graphic violence",
+		Severity:       "graphic",
+		OpenWarningsID: gore.ID,
+	})
+	if err != nil {
+		t.Fatalf("add override warning: %v", err)
+	}
+	if _, err := s.DismissContentWarning(ctx, alice, aliceWork.ID, spiders.ID, spiders.Label); err != nil {
+		t.Fatalf("dismiss spiders: %v", err)
+	}
+
+	before, err := s.GetWork(ctx, alice, aliceWork.ID)
+	if err != nil {
+		t.Fatalf("get work before rejected writes: %v", err)
+	}
+
+	// Hidden writes by bob must all return ErrNotFound without mutating warnings or dismissals.
+	if _, err := s.AddContentWarning(ctx, bob, aliceWork.ID, ContentWarningInput{Label: "Bob add", OpenWarningsID: spiders.ID}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bob add err = %v, want ErrNotFound", err)
+	}
+	if _, err := s.UpdateContentWarning(ctx, bob, alicePlain.ID, ContentWarningInput{Label: "Bob edit", OpenWarningsID: spiders.ID}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bob update err = %v, want ErrNotFound", err)
+	}
+	if err := s.DeleteContentWarning(ctx, bob, aliceOverride.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bob delete err = %v, want ErrNotFound", err)
+	}
+	if _, err := s.DismissContentWarning(ctx, bob, aliceWork.ID, dogDeath.ID, dogDeath.Label); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bob dismiss err = %v, want ErrNotFound", err)
+	}
+	if err := s.RestoreContentWarning(ctx, bob, aliceWork.ID, spiders.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bob restore err = %v, want ErrNotFound", err)
+	}
+	if err := s.ImportContentWarnings(ctx, bob, aliceWork.ID, []ContentWarningInput{{Label: "Bob import"}}, "StoryGraph"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bob import err = %v, want ErrNotFound", err)
+	}
+
+	// Missing target writes by alice must all return ErrNotFound without side effects.
+	if _, err := s.AddContentWarning(ctx, alice, "missing-work", ContentWarningInput{Label: "Fire", OpenWarningsID: spiders.ID}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing add err = %v, want ErrNotFound", err)
+	}
+	if _, err := s.UpdateContentWarning(ctx, alice, "missing-warning", ContentWarningInput{Label: "Fire", OpenWarningsID: spiders.ID}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing update err = %v, want ErrNotFound", err)
+	}
+	if err := s.DeleteContentWarning(ctx, alice, "missing-warning"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing delete err = %v, want ErrNotFound", err)
+	}
+	if _, err := s.DismissContentWarning(ctx, alice, "missing-work", spiders.ID, spiders.Label); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing dismiss err = %v, want ErrNotFound", err)
+	}
+	if err := s.RestoreContentWarning(ctx, alice, "missing-work", spiders.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing restore err = %v, want ErrNotFound", err)
+	}
+	if err := s.ImportContentWarnings(ctx, alice, "missing-work", []ContentWarningInput{{Label: "Fire"}}, "StoryGraph"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing import err = %v, want ErrNotFound", err)
+	}
+
+	after, err := s.GetWork(ctx, alice, aliceWork.ID)
+	if err != nil {
+		t.Fatalf("get work after rejected writes: %v", err)
+	}
+	if !reflect.DeepEqual(after.ContentWarnings, before.ContentWarnings) {
+		t.Fatalf("warnings mutated by rejected writes: got %+v want %+v", after.ContentWarnings, before.ContentWarnings)
+	}
+	if !reflect.DeepEqual(after.DismissedContentWarnings, before.DismissedContentWarnings) {
+		t.Fatalf("dismissals mutated by rejected writes: got %+v want %+v", after.DismissedContentWarnings, before.DismissedContentWarnings)
+	}
+
+	// Updating a deleted warning returns ErrNotFound and does not clear dismissals.
+	if err := s.DeleteContentWarning(ctx, alice, alicePlain.ID); err != nil {
+		t.Fatalf("delete plain warning: %v", err)
+	}
+	if _, err := s.UpdateContentWarning(ctx, alice, alicePlain.ID, ContentWarningInput{Label: "Revived", OpenWarningsID: spiders.ID}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("update deleted warning err = %v, want ErrNotFound", err)
+	}
+	var totalWarnings, totalDismissals int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM work_content_warnings`).Scan(&totalWarnings); err != nil {
+		t.Fatalf("count warnings: %v", err)
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM work_content_warning_dismissals`).Scan(&totalDismissals); err != nil {
+		t.Fatalf("count dismissals: %v", err)
+	}
+	if totalWarnings != 1 || totalDismissals != 1 {
+		t.Fatalf("row counts after rejected writes = (%d warnings, %d dismissals), want (1, 1)", totalWarnings, totalDismissals)
+	}
+}
+
+func TestContentWarningsUpdateLinksDismissedIDAtomically(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _, alice, _ := openCWTestStore(t)
+	now := time.UnixMilli(1700000200000)
+	s.now = func() time.Time { return now }
+
+	spiders, ok := taxonomy.Embedded().LookupWarning("Spiders")
+	if !ok {
+		t.Fatal("missing canonical Spiders warning in embedded taxonomy")
+	}
+	dogDeath, ok := taxonomy.Embedded().ByID("animals.dog-death")
+	if !ok {
+		t.Fatal("missing canonical animals.dog-death warning in embedded taxonomy")
+	}
+
+	work, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Link Update Work", Owned: true})
+	if err != nil {
+		t.Fatalf("create work: %v", err)
+	}
+	otherWork, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Other Work", Owned: true})
+	if err != nil {
+		t.Fatalf("create other work: %v", err)
+	}
+
+	if _, err := s.DismissContentWarning(ctx, alice, work.ID, spiders.ID, spiders.Label); err != nil {
+		t.Fatalf("dismiss spiders on work: %v", err)
+	}
+	if _, err := s.DismissContentWarning(ctx, alice, work.ID, dogDeath.ID, dogDeath.Label); err != nil {
+		t.Fatalf("dismiss dogDeath on work: %v", err)
+	}
+	if _, err := s.DismissContentWarning(ctx, alice, otherWork.ID, spiders.ID, spiders.Label); err != nil {
+		t.Fatalf("dismiss spiders on other work: %v", err)
+	}
+
+	local, err := s.AddContentWarning(ctx, alice, work.ID, ContentWarningInput{
+		Label:    "Custom arachnid note",
+		Severity: "minor",
+		Note:     "Initial",
+	})
+	if err != nil {
+		t.Fatalf("add local warning: %v", err)
+	}
+	sibling, err := s.AddContentWarning(ctx, alice, work.ID, ContentWarningInput{Label: "Fire"})
+	if err != nil {
+		t.Fatalf("add sibling warning: %v", err)
+	}
+
+	// A failing update (label collision) rolls back and does not clear the dismissal.
+	if _, err := s.UpdateContentWarning(ctx, alice, local.ID, ContentWarningInput{
+		Label:          "fire",
+		OpenWarningsID: spiders.ID,
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("colliding label update err = %v, want ErrInvalidInput", err)
+	}
+	detail, err := s.GetWork(ctx, alice, work.ID)
+	if err != nil {
+		t.Fatalf("get work after failed update: %v", err)
+	}
+	if len(detail.DismissedContentWarnings) != 2 {
+		t.Fatalf("failed update altered dismissals: %+v", detail.DismissedContentWarnings)
+	}
+
+	// Updating local warning to link a dismissed OpenWarnings ID clears only that work's matching dismissal.
+	later := now.Add(2 * time.Minute)
+	s.now = func() time.Time { return later }
+	linked, err := s.UpdateContentWarning(ctx, alice, local.ID, ContentWarningInput{
+		Label:          "Custom arachnid note",
+		Severity:       "moderate",
+		Note:           "Linked override",
+		OpenWarningsID: "  " + spiders.ID + "  ",
+	})
+	if err != nil {
+		t.Fatalf("link update: %v", err)
+	}
+	if linked.WarningID != spiders.ID || linked.Domain != spiders.DomainLabel || linked.Origin != ContentWarningOriginLocal ||
+		linked.Source != "manual" || linked.Severity != "moderate" || linked.Note != "Linked override" ||
+		linked.CreatedAt != now.UnixMilli() || linked.UpdatedAt != later.UnixMilli() {
+		t.Fatalf("unexpected linked warning: %+v", linked)
+	}
+
+	detail, err = s.GetWork(ctx, alice, work.ID)
+	if err != nil {
+		t.Fatalf("get work after link update: %v", err)
+	}
+	var foundLinked bool
+	for _, cw := range detail.ContentWarnings {
+		if cw.ID == local.ID && cw.WarningID == spiders.ID {
+			foundLinked = true
+		}
+	}
+	if !foundLinked {
+		t.Fatalf("linked warning missing or unlinked in GetWork: %+v", detail.ContentWarnings)
+	}
+	if len(detail.DismissedContentWarnings) != 1 || detail.DismissedContentWarnings[0].WarningID != dogDeath.ID {
+		t.Fatalf("dismissals after link update = %+v, want only %q", detail.DismissedContentWarnings, dogDeath.ID)
+	}
+
+	otherDetail, err := s.GetWork(ctx, alice, otherWork.ID)
+	if err != nil {
+		t.Fatalf("get other work: %v", err)
+	}
+	if len(otherDetail.DismissedContentWarnings) != 1 || otherDetail.DismissedContentWarnings[0].WarningID != spiders.ID {
+		t.Fatalf("other work dismissals affected = %+v, want %q", otherDetail.DismissedContentWarnings, spiders.ID)
+	}
+
+	// Updating with blank OpenWarningsID preserves the existing link without touching unrelated dismissals.
+	preserved, err := s.UpdateContentWarning(ctx, alice, local.ID, ContentWarningInput{
+		Label:          "Still custom arachnid note",
+		Severity:       "graphic",
+		OpenWarningsID: "   ",
+	})
+	if err != nil {
+		t.Fatalf("blank openwarnings_id update: %v", err)
+	}
+	if preserved.WarningID != spiders.ID || preserved.Domain != spiders.DomainLabel {
+		t.Fatalf("blank openwarnings_id did not preserve link: %+v", preserved)
+	}
+
+	// Updating another warning on the same work to link an already-linked OpenWarnings ID fails with ErrInvalidInput.
+	if _, err := s.UpdateContentWarning(ctx, alice, sibling.ID, ContentWarningInput{
+		Label:          "Fire",
+		OpenWarningsID: spiders.ID,
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("duplicate openwarnings_id update err = %v, want ErrInvalidInput", err)
+	}
+}
