@@ -281,7 +281,7 @@ func publishedSeriesCandidate(c library.CandidateBook) bool {
 func seriesVolume(position float64, c library.CandidateBook) library.SeriesVolume {
 	return library.SeriesVolume{
 		Position: position, Title: c.Title, Authors: c.Authors, ISBN10: c.ISBN10, ISBN13: c.ISBN13,
-		CoverURL: c.CoverURL, FirstPublishedYear: c.FirstPublishedYear, Source: c.Source,
+		CoverURL: c.CoverURL, FirstPublishedYear: c.FirstPublishedYear,
 		OpenLibraryWorkKey: c.OpenLibraryWorkKey,
 	}
 }

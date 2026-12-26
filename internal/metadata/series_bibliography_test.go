@@ -47,13 +47,13 @@ func seriesFixture(t *testing.T, resolver *Resolver) (*Enricher, *sql.DB, string
 }
 
 type storedSeriesVolume struct {
-	position            int
-	title, source, isbn string
+	position                             int
+	title, isbn, hardcoverID, openLibKey string
 }
 
 func assertSeriesVolumes(t *testing.T, conn *sql.DB, id string, want ...storedSeriesVolume) {
 	t.Helper()
-	rows, err := conn.Query(`SELECT position, title, source, isbn13 FROM series_volumes WHERE series_id = ? ORDER BY position`, id)
+	rows, err := conn.Query(`SELECT position, title, isbn13, hardcover_book_id, openlibrary_work_key FROM series_volumes WHERE series_id = ? ORDER BY position`, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func assertSeriesVolumes(t *testing.T, conn *sql.DB, id string, want ...storedSe
 	var got []storedSeriesVolume
 	for rows.Next() {
 		var v storedSeriesVolume
-		if err := rows.Scan(&v.position, &v.title, &v.source, &v.isbn); err != nil {
+		if err := rows.Scan(&v.position, &v.title, &v.isbn, &v.hardcoverID, &v.openLibKey); err != nil {
 			t.Fatal(err)
 		}
 		got = append(got, v)
@@ -100,8 +100,8 @@ func TestHardcoverSeriesPersistsOnlyReleasedMainLineVolumes(t *testing.T) {
 	t.Cleanup(srv.Close)
 	e, conn, id, _, aliceID := seriesFixture(t, NewResolver(Config{HardcoverURL: srv.URL, HardcoverToken: token, HTTPClient: srv.Client()}))
 	want := []storedSeriesVolume{
-		{1, "The Beginning", "hardcover", ""},
-		{2, "The Sequel", "hardcover", "9780316229265"},
+		{1, "The Beginning", "", "1", ""},
+		{2, "The Sequel", "9780316229265", "2", ""},
 	}
 
 	ctx := context.Background()
@@ -235,8 +235,8 @@ func TestSeriesLLMProposalsRequireOpenLibraryVerification(t *testing.T) {
 	e.SeriesSettings = settings
 	e.processSeries()
 	assertSeriesVolumes(t, conn, id,
-		storedSeriesVolume{1, "The Beginning", "openlibrary", ""},
-		storedSeriesVolume{2, "The Sequel: An Adventure", "openlibrary", "9780316229265"},
+		storedSeriesVolume{1, "The Beginning", "", "", "/works/OL1W"},
+		storedSeriesVolume{2, "The Sequel: An Adventure", "9780316229265", "", "/works/OL2W"},
 	)
 }
 
