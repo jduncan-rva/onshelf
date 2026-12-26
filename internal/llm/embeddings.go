@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"strings"
 	"syscall"
 	"time"
@@ -38,9 +37,6 @@ func NewEmbeddingClient(cfg EmbeddingConfig) *EmbeddingClient {
 	return &EmbeddingClient{cfg: cfg, http: noRedirectClient(embeddingTimeout)}
 }
 
-// ModelID is the configured model the returned vectors belong to.
-func (c *EmbeddingClient) ModelID() string { return c.cfg.ModelID }
-
 // SpaceID is the internal embedding vector space identifier for this client's
 // normalized base URL and model ID.
 func (c *EmbeddingClient) SpaceID() string {
@@ -49,9 +45,10 @@ func (c *EmbeddingClient) SpaceID() string {
 
 // EmbeddingSpaceID returns an opaque internal identifier for the embedding
 // vector space defined by baseURL and modelID (excluding credentials).
-// Changing either the endpoint or the model produces a different space ID.
+// Normalization matches settings save (trimming whitespace and literal trailing
+// slashes) without rewriting escaped paths or authority.
 func EmbeddingSpaceID(baseURL, modelID string) string {
-	base := canonicalEmbeddingBaseURL(baseURL)
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	model := strings.TrimSpace(modelID)
 	if base == "" || model == "" {
 		return ""
@@ -59,37 +56,6 @@ func EmbeddingSpaceID(baseURL, modelID string) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%d:%s\n%d:%s", len(base), base, len(model), model)
 	return "space:v1:" + hex.EncodeToString(h.Sum(nil))
-}
-
-func canonicalEmbeddingBaseURL(raw string) string {
-	v := strings.TrimRight(strings.TrimSpace(raw), "/")
-	if v == "" {
-		return ""
-	}
-	u, err := url.Parse(v)
-	if err != nil || u.Scheme == "" {
-		return v
-	}
-	host := strings.ToLower(u.Hostname())
-	if host == "" {
-		return v
-	}
-	scheme := strings.ToLower(u.Scheme)
-	port := u.Port()
-	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
-		port = ""
-	}
-	u.Scheme = scheme
-	switch {
-	case port != "":
-		u.Host = net.JoinHostPort(host, port)
-	case strings.Contains(host, ":"):
-		u.Host = "[" + host + "]"
-	default:
-		u.Host = host
-	}
-	u.Path = strings.TrimRight(u.Path, "/")
-	return u.String()
 }
 
 // EmbedQuery embeds one search query and returns its L2-normalized vector.

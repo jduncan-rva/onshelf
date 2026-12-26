@@ -19,8 +19,7 @@ func TestEmbeddingSpaceID(t *testing.T) {
 	}
 	same := []struct{ url, model string }{
 		{"https://api.example.test/v1/", "text-embed"},
-		{"HTTPS://API.EXAMPLE.TEST:443/v1", " text-embed "},
-		{" https://api.example.test:443/v1/// ", "text-embed"},
+		{" https://api.example.test/v1/// ", " text-embed "},
 	}
 	for _, tc := range same {
 		if got := EmbeddingSpaceID(tc.url, tc.model); got != base {
@@ -28,7 +27,10 @@ func TestEmbeddingSpaceID(t *testing.T) {
 		}
 	}
 	diff := []struct{ url, model string }{
+		{"https://api.example.test/v1%2F", "text-embed"},
 		{"http://api.example.test/v1", "text-embed"},
+		{"HTTPS://API.EXAMPLE.TEST:443/v1", "text-embed"},
+		{"https://api.example.test:443/v1", "text-embed"},
 		{"https://api.example.test:8443/v1", "text-embed"},
 		{"https://api.example.test/v2", "text-embed"},
 		{"https://api.example.test/V1", "text-embed"},
@@ -41,17 +43,11 @@ func TestEmbeddingSpaceID(t *testing.T) {
 			t.Errorf("EmbeddingSpaceID(%q, %q) = %q, want distinct non-empty ID from %q", tc.url, tc.model, got, base)
 		}
 	}
-	if got := EmbeddingSpaceID("http://[::1]:80/v1/", "m"); got != EmbeddingSpaceID("http://[::1]/v1", "m") {
-		t.Errorf("IPv6 default port mismatch: %q", got)
-	}
 	if got := EmbeddingSpaceID("", "m"); got != "" {
 		t.Errorf("empty URL = %q, want empty", got)
 	}
 	if got := EmbeddingSpaceID("https://api.example.test/v1", " "); got != "" {
 		t.Errorf("empty model = %q, want empty", got)
-	}
-	if got := EmbeddingSpaceID("://bad", "m"); got == "" {
-		t.Errorf("malformed URL should not panic or return empty")
 	}
 	c := NewEmbeddingClient(EmbeddingConfig{BaseURL: "https://api.example.test/v1", ModelID: "text-embed", apiKey: "sk-ignored"})
 	if c.SpaceID() != base {
