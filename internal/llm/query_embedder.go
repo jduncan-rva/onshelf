@@ -18,8 +18,9 @@ const (
 )
 
 // QueryEmbedder embeds search queries with the household embedding settings,
-// caching recent vectors by model and normalized query so paging and filter
-// changes never re-embed. It implements library.QueryEmbedder.
+// caching recent vectors by embedding space (normalized base URL and model) and
+// normalized query so paging and filter changes never re-embed. It implements
+// library.QueryEmbedder.
 type QueryEmbedder struct {
 	settings *EmbeddingStore
 	mu       sync.Mutex
@@ -49,9 +50,10 @@ func (q *QueryEmbedder) EmbedQuery(ctx context.Context, query string) (string, [
 	if !cfg.Enabled || cfg.BaseURL == "" || cfg.ModelID == "" {
 		return "", nil, library.ErrSemanticSearchOff
 	}
-	key := cfg.ModelID + "\x00" + strings.ToLower(strings.Join(strings.Fields(query), " "))
+	spaceID := EmbeddingSpaceID(cfg.BaseURL, cfg.ModelID)
+	key := spaceID + "\x00" + strings.ToLower(strings.Join(strings.Fields(query), " "))
 	if v, ok := q.get(key); ok {
-		return cfg.ModelID, v, nil
+		return spaceID, v, nil
 	}
 	ectx, cancel := context.WithTimeout(ctx, queryEmbeddingTimeout)
 	defer cancel()
@@ -59,7 +61,7 @@ func (q *QueryEmbedder) EmbedQuery(ctx context.Context, query string) (string, [
 	switch {
 	case err == nil:
 		q.put(key, v)
-		return cfg.ModelID, v, nil
+		return spaceID, v, nil
 	case ctx.Err() != nil:
 		return "", nil, ctx.Err()
 	case errors.Is(err, context.DeadlineExceeded):

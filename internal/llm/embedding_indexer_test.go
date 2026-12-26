@@ -88,9 +88,9 @@ func TestEmbeddingIndexerCatalogOnlyHashSkipModelChangeAndBackoff(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	save := func(enabled bool, model string) {
+	save := func(enabled bool, baseURL, model string, apiKey *string) {
 		t.Helper()
-		if _, err := settings.Save(ctx, EmbeddingUpdate{Enabled: enabled, BaseURL: srv.URL, ModelID: model}); err != nil {
+		if _, err := settings.Save(ctx, EmbeddingUpdate{Enabled: enabled, BaseURL: baseURL, ModelID: model, APIKey: apiKey}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -108,7 +108,8 @@ func TestEmbeddingIndexerCatalogOnlyHashSkipModelChangeAndBackoff(t *testing.T) 
 		t.Fatalf("disabled indexer called provider: %v", b)
 	}
 
-	save(true, "m1")
+	save(true, srv.URL, "m1", nil)
+	m1Space := EmbeddingSpaceID(srv.URL, "m1")
 	x.ProcessPending()
 	b := takeBatches()
 	if len(b) != 1 || len(b[0]) != 2 {
@@ -125,8 +126,11 @@ func TestEmbeddingIndexerCatalogOnlyHashSkipModelChangeAndBackoff(t *testing.T) 
 			t.Errorf("catalog text leaked personal data %q: %q", private, text)
 		}
 	}
-	if vecs, err := lib.WorkEmbeddings(ctx, "m1", ids); err != nil || len(vecs) != 2 {
+	if vecs, err := lib.WorkEmbeddings(ctx, m1Space, ids); err != nil || len(vecs) != 2 {
 		t.Fatalf("m1 vectors = %d, %v", len(vecs), err)
+	}
+	if vecs, err := lib.WorkEmbeddings(ctx, "m1", ids); err != nil || len(vecs) != 0 {
+		t.Fatalf("bare model_id should not match space vectors: %d, %v", len(vecs), err)
 	}
 
 	// Unchanged catalog text (even with new personal state) is skipped.
@@ -146,14 +150,50 @@ func TestEmbeddingIndexerCatalogOnlyHashSkipModelChangeAndBackoff(t *testing.T) 
 		t.Fatalf("metadata change batches = %v", b)
 	}
 
-	// Model change re-embeds everything under the new model.
-	save(true, "m2")
+	// Model change re-embeds everything under the new space.
+	save(true, srv.URL, "m2", nil)
+	m2Space := EmbeddingSpaceID(srv.URL, "m2")
 	x.ProcessPending()
 	if b := takeBatches(); len(b) != 1 || len(b[0]) != 2 {
 		t.Fatalf("model change batches = %v", b)
 	}
-	if vecs, err := lib.WorkEmbeddings(ctx, "m2", ids); err != nil || len(vecs) != 2 {
+	if vecs, err := lib.WorkEmbeddings(ctx, m2Space, ids); err != nil || len(vecs) != 2 {
 		t.Fatalf("m2 vectors = %d, %v", len(vecs), err)
+	}
+
+	// API key rotation alone does not re-embed unchanged works.
+	newKey := "sk-rotated-key"
+	save(true, srv.URL, "m2", &newKey)
+	x.ProcessPending()
+	if b := takeBatches(); len(b) != 0 {
+		t.Fatalf("api key change re-embedded works: %v", b)
+	}
+
+	// Changing only base_url (same model_id) re-embeds unchanged works under a new space ID.
+	altURL := srv.URL + "/alt"
+	altSpace := EmbeddingSpaceID(altURL, "m2")
+	save(true, altURL, "m2", nil)
+	x.ProcessPending()
+	if b := takeBatches(); len(b) != 1 || len(b[0]) != 2 {
+		t.Fatalf("base_url change batches = %v", b)
+	}
+	if vecs, err := lib.WorkEmbeddings(ctx, m2Space, ids); err != nil || len(vecs) != 0 {
+		t.Fatalf("old base_url space should have no current vectors: %d, %v", len(vecs), err)
+	}
+	if vecs, err := lib.WorkEmbeddings(ctx, altSpace, ids); err != nil || len(vecs) != 2 {
+		t.Fatalf("new base_url space vectors = %d, %v", len(vecs), err)
+	}
+
+	// Legacy row holding a bare model_id becomes due and re-embeds automatically.
+	if _, err := conn.Exec(`UPDATE work_embeddings SET model_id = ? WHERE work_id = ?`, "m2", w1.ID); err != nil {
+		t.Fatal(err)
+	}
+	x.ProcessPending()
+	if b := takeBatches(); len(b) != 1 || len(b[0]) != 1 {
+		t.Fatalf("legacy bare model_id row batches = %v", b)
+	}
+	if vecs, err := lib.WorkEmbeddings(ctx, altSpace, ids); err != nil || len(vecs) != 2 {
+		t.Fatalf("re-embedded legacy vectors = %d, %v", len(vecs), err)
 	}
 
 	// A failed batch records a redacted error and backs off instead of retrying immediately.
@@ -180,7 +220,7 @@ func TestEmbeddingIndexerCatalogOnlyHashSkipModelChangeAndBackoff(t *testing.T) 
 	}
 
 	// Disabling stops indexing even with changed works.
-	save(false, "m2")
+	save(false, altURL, "m2", nil)
 	describe(w1.ID, "Yet another synopsis.")
 	x.ProcessPending()
 	if b := takeBatches(); len(b) != 0 {
@@ -189,10 +229,11 @@ func TestEmbeddingIndexerCatalogOnlyHashSkipModelChangeAndBackoff(t *testing.T) 
 }
 
 type indexerFixture struct {
-	conn *sql.DB
-	lib  *library.Store
-	x    *EmbeddingIndexer
-	ids  []string // work ids in indexer processing order
+	conn    *sql.DB
+	lib     *library.Store
+	x       *EmbeddingIndexer
+	spaceID string
+	ids     []string // work ids in indexer processing order
 }
 
 // newIndexerFixture creates n fresh due works titled "Work 000"... and an
@@ -227,9 +268,10 @@ func newIndexerFixture(t *testing.T, n int, handler http.HandlerFunc) *indexerFi
 	if _, err := settings.Save(ctx, EmbeddingUpdate{Enabled: true, BaseURL: srv.URL, ModelID: "m"}); err != nil {
 		t.Fatal(err)
 	}
-	f := &indexerFixture{conn: conn, lib: lib, x: NewEmbeddingIndexer(lib, settings)}
+	spaceID := EmbeddingSpaceID(srv.URL, "m")
+	f := &indexerFixture{conn: conn, lib: lib, x: NewEmbeddingIndexer(lib, settings), spaceID: spaceID}
 	t.Cleanup(f.x.Stop)
-	jobs, err := lib.ListWorkEmbeddingJobs(ctx, "m", 0)
+	jobs, err := lib.ListWorkEmbeddingJobs(ctx, spaceID, 0)
 	if err != nil || len(jobs) != n {
 		t.Fatalf("due jobs = %d, %v; want %d", len(jobs), err, n)
 	}
@@ -319,7 +361,7 @@ func TestEmbeddingIndexerDrainsAllDueBatchesInOneWake(t *testing.T) {
 	if got := f.rowCount(t, `vector IS NOT NULL AND error = '' AND attempts = 0`); got != n {
 		t.Fatalf("persisted vectors = %d, want %d", got, n)
 	}
-	vecs, err := f.lib.WorkEmbeddings(context.Background(), "m", f.ids)
+	vecs, err := f.lib.WorkEmbeddings(context.Background(), f.spaceID, f.ids)
 	if err != nil || len(vecs) != n {
 		t.Fatalf("WorkEmbeddings = %d, %v; want %d", len(vecs), err, n)
 	}
@@ -345,12 +387,12 @@ func TestEmbeddingIndexerStopsWakeAtFirstFailedBatch(t *testing.T) {
 	if got := f.rowCount(t, `1=1`); got != 2*embeddingBatch {
 		t.Fatalf("total rows = %d, want %d", got, 2*embeddingBatch)
 	}
-	vecs, err := f.lib.WorkEmbeddings(ctx, "m", f.ids[:embeddingBatch])
+	vecs, err := f.lib.WorkEmbeddings(ctx, f.spaceID, f.ids[:embeddingBatch])
 	if err != nil || len(vecs) != embeddingBatch {
 		t.Fatalf("first-batch vectors = %d, %v", len(vecs), err)
 	}
 	// The failed batch is backed off; only the unsent jobs remain due.
-	jobs, err := f.lib.ListWorkEmbeddingJobs(ctx, "m", 0)
+	jobs, err := f.lib.ListWorkEmbeddingJobs(ctx, f.spaceID, 0)
 	if err != nil || len(jobs) != n-2*embeddingBatch {
 		t.Fatalf("due jobs = %d, %v; want %d", len(jobs), err, n-2*embeddingBatch)
 	}
@@ -403,7 +445,7 @@ func TestEmbeddingIndexerStopCancelsInFlightRequestWithoutFailureRows(t *testing
 	if got := f.rowCount(t, `1=1`); got != 0 {
 		t.Fatalf("embedding rows after shutdown = %d, want none", got)
 	}
-	jobs, err := f.lib.ListWorkEmbeddingJobs(context.Background(), "m", 0)
+	jobs, err := f.lib.ListWorkEmbeddingJobs(context.Background(), f.spaceID, 0)
 	if err != nil || len(jobs) != n {
 		t.Fatalf("due jobs after shutdown = %d, %v; want %d", len(jobs), err, n)
 	}

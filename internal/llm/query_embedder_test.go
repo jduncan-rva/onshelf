@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
 	"github.com/jduncan-rva/onshelf/internal/library"
 )
@@ -43,23 +44,60 @@ func TestQueryEmbedderCacheAndFailures(t *testing.T) {
 	if _, _, err := q.EmbedQuery(ctx, "space"); !errors.Is(err, library.ErrSemanticSearchOff) || calls.Load() != 0 {
 		t.Fatalf("unsaved settings: err=%v calls=%d", err, calls.Load())
 	}
-	save := func(model string) {
+	save := func(baseURL, model string, apiKey *string) {
 		t.Helper()
-		if _, err := store.Save(ctx, EmbeddingUpdate{Enabled: true, BaseURL: srv.URL + "/v1", ModelID: model}); err != nil {
+		if _, err := store.Save(ctx, EmbeddingUpdate{Enabled: true, BaseURL: baseURL, ModelID: model, APIKey: apiKey}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	save("m1")
-	model, v, err := q.EmbedQuery(ctx, "Space  Opera")
-	if err != nil || model != "m1" || len(v) != 2 || v[0] != 0.6 {
-		t.Fatalf("embed = %q %v %v", model, v, err)
+	v1URL := srv.URL + "/v1"
+	v2URL := srv.URL + "/v2"
+	save(v1URL, "m1", nil)
+	m1Space := EmbeddingSpaceID(v1URL, "m1")
+	space, v, err := q.EmbedQuery(ctx, "Space  Opera")
+	if err != nil || space != m1Space || space == "m1" || len(v) != 2 || v[0] != 0.6 {
+		t.Fatalf("embed = %q %v %v", space, v, err)
 	}
 	if _, _, err := q.EmbedQuery(ctx, " space opera "); err != nil || calls.Load() != 1 {
 		t.Fatalf("normalized query should hit the cache: err=%v calls=%d", err, calls.Load())
 	}
-	save("m2")
-	if model, _, err := q.EmbedQuery(ctx, "space opera"); err != nil || model != "m2" || calls.Load() != 2 {
-		t.Fatalf("new model should re-embed: %q err=%v calls=%d", model, err, calls.Load())
+	// Changing only the API key keeps the same space and cache entry.
+	newKey := "sk-rotated"
+	save(v1URL, "m1", &newKey)
+	if space, _, err := q.EmbedQuery(ctx, "space opera"); err != nil || space != m1Space || calls.Load() != 1 {
+		t.Fatalf("api key change should hit cache: %q err=%v calls=%d", space, err, calls.Load())
+	}
+	// Changing model re-embeds and returns the new space ID.
+	save(v1URL, "m2", nil)
+	m2Space := EmbeddingSpaceID(v1URL, "m2")
+	if space, _, err := q.EmbedQuery(ctx, "space opera"); err != nil || space != m2Space || calls.Load() != 2 {
+		t.Fatalf("new model should re-embed: %q err=%v calls=%d", space, err, calls.Load())
+	}
+	// Seed a catalog vector in the old space, then change only base_url (same model).
+	admin, err := auth.NewStore(conn).SetupAdmin(ctx, "a@test.test", "Admin", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
+	w, err := lib.CreateWork(ctx, admin.ID, library.CreateWorkInput{Title: "Dune", Authors: []string{"Frank Herbert"}, Owned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := lib.ListWorkEmbeddingJobs(ctx, m2Space, 0)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("jobs = %d, %v", len(jobs), err)
+	}
+	if err := lib.SaveWorkEmbeddings(ctx, m2Space, jobs, [][]float32{{1, 0}}); err != nil {
+		t.Fatal(err)
+	}
+	save(v2URL, "m2", nil)
+	v2Space := EmbeddingSpaceID(v2URL, "m2")
+	space, _, err = q.EmbedQuery(ctx, "space opera")
+	if err != nil || space != v2Space || space == m2Space || calls.Load() != 3 {
+		t.Fatalf("new base_url should miss cache and change space: %q err=%v calls=%d", space, err, calls.Load())
+	}
+	if vecs, err := lib.WorkEmbeddings(ctx, space, []string{w.ID}); err != nil || len(vecs) != 0 {
+		t.Fatalf("old-space catalog vectors must not load under new space: %d, %v", len(vecs), err)
 	}
 
 	fail.Store(true)
@@ -67,7 +105,7 @@ func TestQueryEmbedderCacheAndFailures(t *testing.T) {
 	if _, ok := errors.AsType[*Error](err); !ok || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("failure should be a redacted *Error: %v", err)
 	}
-	if _, _, err := q.EmbedQuery(ctx, "new query"); err == nil || calls.Load() != 4 {
+	if _, _, err := q.EmbedQuery(ctx, "new query"); err == nil || calls.Load() != 5 {
 		t.Fatalf("failures must not be cached: err=%v calls=%d", err, calls.Load())
 	}
 }

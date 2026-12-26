@@ -69,7 +69,7 @@ func (s *Server) handleTestEmbeddingSettings(w http.ResponseWriter, r *http.Requ
 }
 
 // handleBackfillEmbeddings clears recorded failures (including given-up works),
-// reports how many works the indexer will embed under the current model, and wakes it.
+// reports how many works the indexer will embed under the current embedding space, and wakes it.
 func (s *Server) handleBackfillEmbeddings(w http.ResponseWriter, r *http.Request) {
 	if hasNonEmptyBody(r) {
 		writeErr(w, http.StatusBadRequest, "request body is not accepted")
@@ -88,7 +88,7 @@ func (s *Server) handleBackfillEmbeddings(w http.ResponseWriter, r *http.Request
 		writeEmbeddingErr(w, err)
 		return
 	}
-	jobs, err := s.cfg.Library.ListWorkEmbeddingJobs(r.Context(), st.ModelID, 0)
+	jobs, err := s.cfg.Library.ListWorkEmbeddingJobs(r.Context(), llm.EmbeddingSpaceID(st.BaseURL, st.ModelID), 0)
 	if err != nil {
 		writeEmbeddingErr(w, err)
 		return

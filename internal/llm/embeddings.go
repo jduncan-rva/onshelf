@@ -3,6 +3,8 @@ package llm
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,8 +37,26 @@ func NewEmbeddingClient(cfg EmbeddingConfig) *EmbeddingClient {
 	return &EmbeddingClient{cfg: cfg, http: noRedirectClient(embeddingTimeout)}
 }
 
-// ModelID is the configured model the returned vectors belong to.
-func (c *EmbeddingClient) ModelID() string { return c.cfg.ModelID }
+// SpaceID is the internal embedding vector space identifier for this client's
+// normalized base URL and model ID.
+func (c *EmbeddingClient) SpaceID() string {
+	return EmbeddingSpaceID(c.cfg.BaseURL, c.cfg.ModelID)
+}
+
+// EmbeddingSpaceID returns an opaque internal identifier for the embedding
+// vector space defined by baseURL and modelID (excluding credentials).
+// Normalization matches settings save (trimming whitespace and literal trailing
+// slashes) without rewriting escaped paths or authority.
+func EmbeddingSpaceID(baseURL, modelID string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	model := strings.TrimSpace(modelID)
+	if base == "" || model == "" {
+		return ""
+	}
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%d:%s\n%d:%s", len(base), base, len(model), model)
+	return "space:v1:" + hex.EncodeToString(h.Sum(nil))
+}
 
 // EmbedQuery embeds one search query and returns its L2-normalized vector.
 func (c *EmbeddingClient) EmbedQuery(ctx context.Context, query string) ([]float32, error) {
