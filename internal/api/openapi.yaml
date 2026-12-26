@@ -2234,6 +2234,11 @@ paths:
         Setting a non-empty `isbn` different from the stored one requeues
         enrichment (`enrichment_status` becomes `pending`, retry/revisit caps
         reset); clearing it with an empty string does not.
+        Positive `page_count` edits update the canonical non-audiobook edition
+        (after any simultaneous `isbn` or `format` edit on the oldest edition),
+        or an eligible non-audiobook edition when none yet has positive pages;
+        if the work has only audiobook editions after the requested changes, the
+        entire edit is rejected with `400` without creating an edition.
       requestBody:
         required: true
         content:
@@ -2249,7 +2254,9 @@ paths:
                 series_name: { type: string }
                 series_position: { type: number }
                 clear_series: { type: boolean }
-                page_count: { type: integer }
+                page_count:
+                  type: integer
+                  description: Positive values update the canonical non-audiobook edition (or the first eligible non-audiobook edition when none has positive pages) after any simultaneous `isbn`/`format` edit; rejected with 400 if only audiobook editions remain.
                 isbn:
                   type: string
                   description: Valid ISBN-10 or ISBN-13 sets both `isbn10` and `isbn13` (when convertible); an empty string clears both; invalid input returns 400.
@@ -2264,7 +2271,7 @@ paths:
                   description: Shared catalog subject/index tags for findability and research (trimmed, lowercased, deduped, max 40 chars each, max 12). Providing this field (including `[]`) locks `index_tags` against LLM indexing.
       responses:
         "200": { description: Updated work detail }
-        "400": { description: Invalid input (e.g. empty title, invalid series name, or malformed ISBN) }
+        "400": { description: Invalid input (e.g. empty title, invalid series name, malformed ISBN, or positive page_count when only audiobook editions remain) }
         "404": { description: Work missing or not visible to caller; nothing changed }
         "409": { description: Supplied ISBN is already assigned to another edition; nothing changed }
     delete:
