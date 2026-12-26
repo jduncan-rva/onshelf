@@ -224,11 +224,8 @@ func (s *Store) FailWorkEmbeddings(ctx context.Context, modelID string, jobs []E
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("load work embedding attempts for %s: %w", job.WorkID, err)
 		}
-		attempts++
-		var next int64
-		if attempts <= len(failureBackoff) {
-			next = now.Add(failureBackoff[attempts-1]).UnixMilli()
-		} else {
+		attempts, next, retry := nextFailureRetry(attempts, now)
+		if !retry {
 			log.Printf("embedding indexer: giving up on work %s after %d failed attempts: %s", job.WorkID, attempts, msg)
 		}
 		if err := upsertEmbeddingTx(ctx, tx, job, modelID, 0, nil, msg, attempts, next, now.UnixMilli()); err != nil {
