@@ -246,12 +246,12 @@ func checkISBNConflictTx(ctx context.Context, tx *sql.Tx, excludeEditionID, isbn
 	if isbn10 == "" && isbn13 == "" {
 		return nil
 	}
-	var existing10, existing13 string
+	var existing13 string
 	err := tx.QueryRowContext(ctx, `
-		SELECT isbn10, isbn13 FROM editions
+		SELECT isbn13 FROM editions
 		WHERE id != ? AND ((? != '' AND isbn13 = ?) OR (? != '' AND isbn10 = ?))
 		LIMIT 1
-	`, excludeEditionID, isbn13, isbn13, isbn10, isbn10).Scan(&existing10, &existing13)
+	`, excludeEditionID, isbn13, isbn13, isbn10, isbn10).Scan(&existing13)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
