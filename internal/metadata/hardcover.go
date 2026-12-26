@@ -79,7 +79,9 @@ func (r *Resolver) lookupHardcoverASIN(ctx context.Context, asin string) (*libra
 
 // LookupHardcoverFallback resolves a Hardcover book when the primary lookup
 // produced no Hardcover match: first by valid ASIN, then by strict exact
-// normalized title and contributor-author match.
+// normalized title and contributor-author match. Book-level PageCount is
+// cleared so callers never persist another edition's page count onto an
+// ISBN-bearing lookup edition.
 func (r *Resolver) LookupHardcoverFallback(ctx context.Context, asin, title, author string) (*library.CandidateBook, error) {
 	if r.cfg.Disabled || r.cfg.HardcoverToken == "" {
 		return nil, nil
@@ -90,12 +92,16 @@ func (r *Resolver) LookupHardcoverFallback(ctx context.Context, asin, title, aut
 			return nil, r.redact(err)
 		}
 		if cand != nil {
+			cand.PageCount = nil
 			return cand, nil
 		}
 	}
 	cand, err := r.lookupHardcoverTitleAuthor(ctx, title, author)
 	if err != nil {
 		return nil, r.redact(err)
+	}
+	if cand != nil {
+		cand.PageCount = nil
 	}
 	return cand, nil
 }
