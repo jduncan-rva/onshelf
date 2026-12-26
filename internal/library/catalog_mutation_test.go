@@ -877,6 +877,9 @@ func TestUpdateWorkInvalidTitleOrSeriesRollsBack(t *testing.T) {
 			}
 
 			in := tc.in
+			if in.Title == nil {
+				in.Title = strPtr("New Title")
+			}
 			in.Description = strPtr("New description")
 			in.SetAuthors = true
 			in.Authors = []string{"New Author"}
