@@ -844,3 +844,90 @@ func TestCatalogImportFillMissingSeriesGuards(t *testing.T) {
 		t.Fatalf("partial FillMissing state persisted after rollback: %+v", got)
 	}
 }
+
+func TestUpdateWorkInvalidTitleOrSeriesRollsBack(t *testing.T) {
+	t.Parallel()
+	strPtr := func(v string) *string { return &v }
+	cases := []struct {
+		name string
+		in   UpdateWorkInput
+	}{
+		{name: "empty title", in: UpdateWorkInput{Title: strPtr("")}},
+		{name: "whitespace title", in: UpdateWorkInput{Title: strPtr(" \t ")}},
+		{name: "punctuation-only series", in: UpdateWorkInput{SeriesName: strPtr("!!!")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store, user := catalogFixture(t)
+			position := 1.0
+			created, err := store.CreateWork(ctx, user, CreateWorkInput{
+				Title:          "Old Title",
+				Authors:        []string{"Old Author"},
+				Description:    "Old description",
+				SeriesName:     "Old Saga",
+				SeriesPosition: &position,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := store.GetWork(ctx, user, created.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			in := tc.in
+			if in.Title == nil {
+				in.Title = strPtr("New Title")
+			}
+			in.Description = strPtr("New description")
+			in.SetAuthors = true
+			in.Authors = []string{"New Author"}
+			if _, err := store.UpdateWork(ctx, user, created.ID, in); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("UpdateWork error = %v; want ErrInvalidInput", err)
+			}
+
+			after, err := store.GetWork(ctx, user, created.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			authorNames := func(w *WorkDetail) []string {
+				out := make([]string, len(w.Authors))
+				for i, a := range w.Authors {
+					out[i] = a.Name
+				}
+				return out
+			}
+			seriesKeys := func(w *WorkDetail) []string {
+				out := make([]string, len(w.Series))
+				for i, s := range w.Series {
+					out[i] = s.Name + "|" + s.PositionLabel
+				}
+				return out
+			}
+			if after.Title != "Old Title" || after.Description != before.Description ||
+				!slices.Equal(authorNames(after), []string{"Old Author"}) ||
+				!slices.Equal(seriesKeys(after), seriesKeys(before)) || len(after.Series) != 1 ||
+				!slices.Equal(after.MetadataOverrides, before.MetadataOverrides) {
+				t.Fatalf("work changed after rollback: before=%+v after=%+v", before, after)
+			}
+
+			var rawOverrides string
+			if err := store.db.QueryRowContext(ctx, `SELECT metadata_overrides_json FROM works WHERE id = ?`, created.ID).Scan(&rawOverrides); err != nil {
+				t.Fatal(err)
+			}
+			if want := encodeStringSlice(before.MetadataOverrides); rawOverrides != want {
+				t.Fatalf("metadata_overrides_json = %q; want %q", rawOverrides, want)
+			}
+
+			found, err := store.SearchWorks(ctx, user, ListFilter{Query: "Old Saga"}, SearchProviders{})
+			if err != nil || len(found.Works) != 1 || found.Works[0].ID != created.ID {
+				t.Fatalf("search for old series: %+v err=%v", found, err)
+			}
+			stale, err := store.SearchWorks(ctx, user, ListFilter{Query: "New Author"}, SearchProviders{})
+			if err != nil || len(stale.Works) != 0 {
+				t.Fatalf("search for rolled-back author: %+v err=%v", stale, err)
+			}
+		})
+	}
+}
