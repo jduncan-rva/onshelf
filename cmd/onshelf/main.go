@@ -121,6 +121,7 @@ func runServe() {
 	}
 	libStore.SetTaxonomyProvider(owSvc.Taxonomy)
 	libStore.SetOpenWarningsLookup(openWarningsLookupAdapter{svc: owSvc})
+	libStore.SetOpenWarningsContributionAvailable(owSvc.ContributionAvailable)
 	owSvc.Start()
 	defer func() { _ = owSvc.Close() }()
 
