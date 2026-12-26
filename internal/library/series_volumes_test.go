@@ -45,19 +45,19 @@ func TestSeriesMissingVolumesInteriorTrailingAndPrivacy(t *testing.T) {
 		}
 	}
 	applyVolumes(seriesID, "Chronicle", []SeriesVolume{
-		{Position: 1, Title: "Book One", Authors: []string{"Ada"}, Source: "hardcover"},
-		{Position: 2, Title: "Book Two", Authors: []string{"Ada"}, ISBN10: "0316229261", ISBN13: "9780316229265", CoverURL: "https://covers.example.com/2.jpg", FirstPublishedYear: &y2020, Source: "hardcover"},
-		{Position: 3, Title: "Book Three", Authors: []string{"Ada"}, Source: "hardcover"},
-		{Position: 4, Title: "Book Four", Authors: []string{"Ada"}, ISBN10: "031622927X", Source: "hardcover"},
-		{Position: 5, Title: "Book Five", Authors: []string{"Ada"}, Source: "hardcover"},
-		{Position: 6, Title: "Book Six", Authors: []string{"Ada"}, Source: "hardcover"},
-		{Position: 7, Title: "Book Seven", Authors: []string{"Ada"}, Source: "hardcover"},
+		{Position: 1, Title: "Book One", Authors: []string{"Ada"}},
+		{Position: 2, Title: "Book Two", Authors: []string{"Ada"}, ISBN10: "0316229261", ISBN13: "9780316229265", CoverURL: "https://covers.example.com/2.jpg", FirstPublishedYear: &y2020},
+		{Position: 3, Title: "Book Three", Authors: []string{"Ada"}},
+		{Position: 4, Title: "Book Four", Authors: []string{"Ada"}, ISBN10: "031622927X"},
+		{Position: 5, Title: "Book Five", Authors: []string{"Ada"}},
+		{Position: 6, Title: "Book Six", Authors: []string{"Ada"}},
+		{Position: 7, Title: "Book Seven", Authors: []string{"Ada"}},
 	})
 	applyVolumes(shortsID, "Shorts", []SeriesVolume{
-		{Position: 1, Title: "Short 1", Source: "llm"},
-		{Position: 2, Title: "Short 2", Source: "llm"},
-		{Position: 3, Title: "Short 3", Source: "llm"},
-		{Position: 4, Title: "Short 4", Source: "llm"},
+		{Position: 1, Title: "Short 1"},
+		{Position: 2, Title: "Short 2"},
+		{Position: 3, Title: "Short 3"},
+		{Position: 4, Title: "Short 4"},
 	})
 
 	wantChronicle := []MissingSeriesVolume{
@@ -183,15 +183,15 @@ func TestWishlistSeriesVolume(t *testing.T) {
 	y1970 := 1970
 	p := pendingSeriesByName(t, s, "Earthsea")
 	if ok, err := s.ApplySeriesEnrichment(ctx, p, []SeriesVolume{
-		{Position: 2, Title: "The Tombs of Atuan", Authors: []string{"Ursula"}, ISBN13: "9780547722023", CoverURL: "https://covers.example.com/2.jpg", FirstPublishedYear: &y1970, Source: "hardcover", HardcoverBookID: "42", OpenLibraryWorkKey: "/works/OL2W"},
-		{Position: 3, Title: "The Farthest Shore", Authors: []string{"Ursula"}, ISBN13: "9780547722030", Source: "hardcover"},
-		{Position: 4, Title: "Tehanu", Authors: []string{"Ursula"}, ISBN13: "9780547722047", Source: "hardcover"},
+		{Position: 2, Title: "The Tombs of Atuan", Authors: []string{"Ursula"}, ISBN13: "9780547722023", CoverURL: "https://covers.example.com/2.jpg", FirstPublishedYear: &y1970, HardcoverBookID: "42", OpenLibraryWorkKey: "/works/OL2W"},
+		{Position: 3, Title: "The Farthest Shore", Authors: []string{"Ursula"}, ISBN13: "9780547722030"},
+		{Position: 4, Title: "Tehanu", Authors: []string{"Ursula"}, ISBN13: "9780547722047"},
 	}, nil); err != nil || !ok {
 		t.Fatalf("apply Earthsea = %v, %v", ok, err)
 	}
 	pb := pendingSeriesByName(t, s, "Secret Saga")
 	if ok, err := s.ApplySeriesEnrichment(ctx, pb, []SeriesVolume{
-		{Position: 2, Title: "Secret Two", Source: "llm"},
+		{Position: 2, Title: "Secret Two"},
 	}, nil); err != nil || !ok {
 		t.Fatalf("apply Secret Saga = %v, %v", ok, err)
 	}
@@ -273,9 +273,9 @@ func TestSeriesMissingVolumesBeyondGapCap(t *testing.T) {
 
 	p := pendingSeriesByName(t, s, "Long Run")
 	if ok, err := s.ApplySeriesEnrichment(ctx, p, []SeriesVolume{
-		{Position: float64(maxGapPosition), Title: "Volume 1000", Source: "hardcover"},
-		{Position: float64(maxGapPosition + 1), Title: "Volume 1001", Source: "hardcover"},
-		{Position: float64(maxGapPosition + 2), Title: "Volume 1002", Source: "hardcover"},
+		{Position: float64(maxGapPosition), Title: "Volume 1000"},
+		{Position: float64(maxGapPosition + 1), Title: "Volume 1001"},
+		{Position: float64(maxGapPosition + 2), Title: "Volume 1002"},
 	}, nil); err != nil || !ok {
 		t.Fatalf("ApplySeriesEnrichment = %v, %v", ok, err)
 	}

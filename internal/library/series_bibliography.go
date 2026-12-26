@@ -41,7 +41,6 @@ type SeriesVolume struct {
 	ISBN13             string
 	CoverURL           string
 	FirstPublishedYear *int
-	Source             string
 	HardcoverBookID    string
 	OpenLibraryWorkKey string
 }
@@ -180,8 +179,8 @@ func (s *Store) ApplySeriesEnrichment(ctx context.Context, pending PendingSeries
 	if err != nil {
 		return false, fmt.Errorf("claim series enrichment for %s: %w", pending.ID, err)
 	}
-	now := s.now()
 	if lookupErr != nil {
+		now := s.now()
 		msg := lookupErr.Error()
 		if len(msg) > maxSeriesBibliographyError {
 			msg = msg[:maxSeriesBibliographyError]
@@ -200,7 +199,7 @@ func (s *Store) ApplySeriesEnrichment(ctx context.Context, pending PendingSeries
 		`, attempts, next, msg, pending.ID); err != nil {
 			return false, fmt.Errorf("record series enrichment failure for %s: %w", pending.ID, err)
 		}
-	} else if err := replaceSeriesVolumesTx(ctx, tx, pending.ID, volumes, now.UnixMilli()); err != nil {
+	} else if err := replaceSeriesVolumesTx(ctx, tx, pending.ID, volumes); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -209,12 +208,11 @@ func (s *Store) ApplySeriesEnrichment(ctx context.Context, pending PendingSeries
 	return true, nil
 }
 
-func replaceSeriesVolumesTx(ctx context.Context, tx *sql.Tx, seriesID string, volumes []SeriesVolume, now int64) error {
+func replaceSeriesVolumesTx(ctx context.Context, tx *sql.Tx, seriesID string, volumes []SeriesVolume) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM series_volumes WHERE series_id = ?`, seriesID); err != nil {
 		return fmt.Errorf("clear volumes for series %s: %w", seriesID, err)
 	}
 	seen := map[int64]bool{}
-	source := ""
 	for _, v := range volumes {
 		pos, ok := wholePosition(v.Position)
 		title := strings.TrimSpace(v.Title)
@@ -233,14 +231,11 @@ func replaceSeriesVolumesTx(ctx context.Context, tx *sql.Tx, seriesID string, vo
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO series_volumes (series_id, position, title, authors_json, isbn10, isbn13,
-			    cover_url, first_published_year, source, hardcover_book_id, openlibrary_work_key)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			    cover_url, first_published_year, hardcover_book_id, openlibrary_work_key)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, seriesID, pos, title, string(authorsJSON), v.ISBN10, v.ISBN13, safeVolumeCover(v.CoverURL),
-			v.FirstPublishedYear, v.Source, v.HardcoverBookID, v.OpenLibraryWorkKey); err != nil {
+			v.FirstPublishedYear, v.HardcoverBookID, v.OpenLibraryWorkKey); err != nil {
 			return fmt.Errorf("insert volume %d for series %s: %w", pos, seriesID, err)
-		}
-		if source == "" {
-			source = v.Source
 		}
 	}
 	status := "ready"
@@ -249,9 +244,9 @@ func replaceSeriesVolumesTx(ctx context.Context, tx *sql.Tx, seriesID string, vo
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE series SET bibliography_status = ?, bibliography_attempts = 0, bibliography_next_at = 0,
-		    bibliography_error = '', bibliography_checked_at = ?, bibliography_source = ?
+		    bibliography_error = ''
 		WHERE id = ?
-	`, status, now, source, seriesID); err != nil {
+	`, status, seriesID); err != nil {
 		return fmt.Errorf("record series enrichment for %s: %w", seriesID, err)
 	}
 	return nil

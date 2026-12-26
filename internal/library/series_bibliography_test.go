@@ -8,17 +8,17 @@ import (
 )
 
 type seriesBibState struct {
-	status, errMsg, source string
-	attempts               int
-	nextAt, checkedAt      int64
+	status, errMsg string
+	attempts       int
+	nextAt         int64
 }
 
 func seriesBib(t *testing.T, s *Store, seriesID string) seriesBibState {
 	t.Helper()
 	var st seriesBibState
-	if err := s.db.QueryRow(`SELECT bibliography_status, bibliography_error, bibliography_source,
-		bibliography_attempts, bibliography_next_at, bibliography_checked_at FROM series WHERE id = ?`, seriesID).
-		Scan(&st.status, &st.errMsg, &st.source, &st.attempts, &st.nextAt, &st.checkedAt); err != nil {
+	if err := s.db.QueryRow(`SELECT bibliography_status, bibliography_error,
+		bibliography_attempts, bibliography_next_at FROM series WHERE id = ?`, seriesID).
+		Scan(&st.status, &st.errMsg, &st.attempts, &st.nextAt); err != nil {
 		t.Fatal(err)
 	}
 	return st
@@ -97,12 +97,12 @@ func TestSeriesBibliographyLifecycle(t *testing.T) {
 
 	year := 2016
 	ok, err := s.ApplySeriesEnrichment(ctx, p, []SeriesVolume{
-		{Position: 1, Title: "The Fifth Season", Source: "hardcover", CoverURL: "https://covers.example.com/1.jpg"},
-		{Position: 2, Title: "The Obelisk Gate", Authors: []string{"N. K. Jemisin"}, ISBN13: "9780316229265", FirstPublishedYear: &year, Source: "hardcover", CoverURL: "https://127.0.0.1/c.jpg"},
-		{Position: 2.5, Title: "Novella", Source: "hardcover"},
-		{Position: 0, Title: "Prequel", Source: "hardcover"},
-		{Position: -1, Title: "Negative", Source: "hardcover"},
-		{Position: 3, Title: "The Stone Sky", Source: "hardcover", CoverURL: "http://covers.example.com/3.jpg"},
+		{Position: 1, Title: "The Fifth Season", CoverURL: "https://covers.example.com/1.jpg"},
+		{Position: 2, Title: "The Obelisk Gate", Authors: []string{"N. K. Jemisin"}, ISBN13: "9780316229265", FirstPublishedYear: &year, CoverURL: "https://127.0.0.1/c.jpg"},
+		{Position: 2.5, Title: "Novella"},
+		{Position: 0, Title: "Prequel"},
+		{Position: -1, Title: "Negative"},
+		{Position: 3, Title: "The Stone Sky", CoverURL: "http://covers.example.com/3.jpg"},
 	}, nil)
 	if err != nil || !ok {
 		t.Fatalf("apply success = %v, %v", ok, err)
@@ -114,7 +114,7 @@ func TestSeriesBibliographyLifecycle(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM series_volumes WHERE series_id = ? AND cover_url IS NOT NULL`, seriesID).Scan(&covers); err != nil || covers != 1 {
 		t.Fatalf("kept covers = %d, %v (want only the public https cover)", covers, err)
 	}
-	if st := seriesBib(t, s, seriesID); st.status != "ready" || st.source != "hardcover" || st.checkedAt != now.UnixMilli() {
+	if st := seriesBib(t, s, seriesID); st.status != "ready" || st.attempts != 0 || st.nextAt != 0 || st.errMsg != "" {
 		t.Fatalf("state after success = %+v", st)
 	}
 	if countRows(t, s, "works") != worksBefore || countRows(t, s, "work_series") != membersBefore {
@@ -192,10 +192,10 @@ func TestSeriesBibliographyLifecycle(t *testing.T) {
 
 	// A verified-empty result clears volumes and records empty.
 	p = pendingSeriesByName(t, s, "Broken Earth")
-	if ok, err := s.ApplySeriesEnrichment(ctx, p, []SeriesVolume{{Position: 1.5, Title: "Only Fractional", Source: "llm"}}, nil); err != nil || !ok {
+	if ok, err := s.ApplySeriesEnrichment(ctx, p, []SeriesVolume{{Position: 1.5, Title: "Only Fractional"}}, nil); err != nil || !ok {
 		t.Fatalf("apply empty = %v, %v", ok, err)
 	}
-	if st := seriesBib(t, s, seriesID); st.status != "empty" || st.source != "" || len(seriesVolumeTitles(t, s, seriesID)) != 0 {
+	if st := seriesBib(t, s, seriesID); st.status != "empty" || st.attempts != 0 || st.nextAt != 0 || st.errMsg != "" || len(seriesVolumeTitles(t, s, seriesID)) != 0 {
 		t.Fatalf("state after empty = %+v", st)
 	}
 

@@ -363,8 +363,8 @@ func TestSeriesWishlistAndMissingVolumes(t *testing.T) {
 		t.Fatalf("alice series not listed pending: %+v", pending)
 	}
 	applied, err := f.lib.ApplySeriesEnrichment(ctx, alicePending, []library.SeriesVolume{
-		{Position: 2, Title: "Alice Book Two", Authors: []string{"Alice Author"}, ISBN13: "9780441172719", FirstPublishedYear: &year2, Source: "hardcover"},
-		{Position: 4, Title: "Alice Book Four", Authors: []string{"Alice Author"}, ISBN13: "9780765326355", FirstPublishedYear: &year4, Source: "hardcover"},
+		{Position: 2, Title: "Alice Book Two", Authors: []string{"Alice Author"}, ISBN13: "9780441172719", FirstPublishedYear: &year2},
+		{Position: 4, Title: "Alice Book Four", Authors: []string{"Alice Author"}, ISBN13: "9780765326355", FirstPublishedYear: &year4},
 	}, nil)
 	if err != nil || !applied {
 		t.Fatalf("apply series enrichment = %v, %v", applied, err)
