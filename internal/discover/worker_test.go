@@ -890,12 +890,11 @@ func (e *testEnv) isDue(t *testing.T, userID string) bool {
 	return false
 }
 
-func (e *testEnv) updateFirstReadMoodAndRefresh(t *testing.T, userID, mood string) {
-	t.Helper()
+func (e *testEnv) updateFirstReadMoodAndRefresh(userID, mood string) error {
 	ctx := context.Background()
 	var workID string
 	if err := e.conn.QueryRowContext(ctx, `SELECT id FROM works WHERE title = 'Read Book 1'`).Scan(&workID); err != nil {
-		t.Fatalf("find Read Book 1: %v", err)
+		return fmt.Errorf("find Read Book 1: %w", err)
 	}
 	if _, err := e.lib.UpsertUserState(ctx, userID, workID, library.UserStateInput{
 		Impression: &library.Impression{
@@ -906,11 +905,12 @@ func (e *testEnv) updateFirstReadMoodAndRefresh(t *testing.T, userID, mood strin
 			Keep:    ptrStr("reread"),
 		},
 	}); err != nil {
-		t.Fatalf("update mood: %v", err)
+		return fmt.Errorf("update mood: %w", err)
 	}
 	if err := e.lib.RequestDiscoverRefresh(ctx, userID); err != nil {
-		t.Fatalf("request mid-generation refresh: %v", err)
+		return fmt.Errorf("request mid-generation refresh: %w", err)
 	}
+	return nil
 }
 
 func decodeLLMUserPrompt(t *testing.T, r *http.Request) string {
@@ -928,6 +928,17 @@ func decodeLLMUserPrompt(t *testing.T, r *http.Request) string {
 		return ""
 	}
 	return body.Messages[1].Content
+}
+
+func recvPrompt(t *testing.T, ch <-chan string, label string) string {
+	t.Helper()
+	select {
+	case p := <-ch:
+		return p
+	default:
+		t.Fatalf("missing captured prompt for %s", label)
+		return ""
+	}
 }
 
 func TestWorkerMidGenerationRefreshSurvivesSuccess(t *testing.T) {
@@ -954,14 +965,16 @@ func TestWorkerMidGenerationRefreshSurvivesSuccess(t *testing.T) {
 			}
 
 			var call atomic.Int32
-			prompts := make([]string, 2)
+			prompts := make(chan string, 4)
 			llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				n := call.Add(1)
-				if n <= 2 {
-					prompts[n-1] = decodeLLMUserPrompt(t, r)
-				}
+				prompts <- decodeLLMUserPrompt(t, r)
 				if n == 1 {
-					env.updateFirstReadMoodAndRefresh(t, env.aliceID, "hopeful")
+					if err := env.updateFirstReadMoodAndRefresh(env.aliceID, "hopeful"); err != nil {
+						t.Errorf("mid-generation refresh: %v", err)
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
 					writeLLMJSON(w, `{"suggestions":[{"title":"First Run Pick","author":"First Author","reason":"first"}]}`)
 					return
 				}
@@ -995,11 +1008,13 @@ func TestWorkerMidGenerationRefreshSurvivesSuccess(t *testing.T) {
 			if call.Load() != 2 {
 				t.Fatalf("llm calls = %d, want 2", call.Load())
 			}
-			if !strings.Contains(prompts[0], "reflective") || strings.Contains(prompts[0], "hopeful") {
-				t.Fatalf("run 1 prompt should have pre-refresh mood: %s", prompts[0])
+			p1 := recvPrompt(t, prompts, "run 1")
+			p2 := recvPrompt(t, prompts, "run 2")
+			if !strings.Contains(p1, "reflective") || strings.Contains(p1, "hopeful") {
+				t.Fatalf("run 1 prompt should have pre-refresh mood: %s", p1)
 			}
-			if !strings.Contains(prompts[1], "hopeful") {
-				t.Fatalf("run 2 prompt missing updated mood: %s", prompts[1])
+			if !strings.Contains(p2, "hopeful") {
+				t.Fatalf("run 2 prompt missing updated mood: %s", p2)
 			}
 			rail, err = env.lib.GetDiscoverRail(ctx, env.aliceID)
 			if err != nil {
@@ -1040,24 +1055,28 @@ func TestWorkerMidGenerationRefreshSurvivesStatusOnlyPaths(t *testing.T) {
 			}
 
 			var llmCall atomic.Int32
-			prompts := make([]string, 2)
+			prompts := make(chan string, 4)
 			llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				n := llmCall.Add(1)
-				if n <= 2 {
-					prompts[n-1] = decodeLLMUserPrompt(t, r)
-				}
+				prompts <- decodeLLMUserPrompt(t, r)
 				if n == 2 {
 					writeLLMJSON(w, `{"suggestions":[{"title":"Second Run Pick","author":"Second Author","reason":"second"}]}`)
 					return
 				}
 				switch mode {
 				case "unavailable":
-					env.updateFirstReadMoodAndRefresh(t, env.aliceID, "hopeful")
+					if err := env.updateFirstReadMoodAndRefresh(env.aliceID, "hopeful"); err != nil {
+						t.Errorf("mid-generation refresh: %v", err)
+					}
 					http.Error(w, "upstream boom", http.StatusInternalServerError)
 				case "timeout":
 					writeLLMJSON(w, `{"suggestions":[{"title":"Slow Pick","author":"Slow Author","reason":"slow"}]}`)
 				case "partial-search-fallback":
-					env.updateFirstReadMoodAndRefresh(t, env.aliceID, "hopeful")
+					if err := env.updateFirstReadMoodAndRefresh(env.aliceID, "hopeful"); err != nil {
+						t.Errorf("mid-generation refresh: %v", err)
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
 					writeLLMJSON(w, `{"suggestions":[{"title":"Broken Pick","author":"Bad Author","reason":"err"},{"title":"Read Book 1","author":"Author 1","reason":"owned"}]}`)
 				}
 			}))
@@ -1066,7 +1085,11 @@ func TestWorkerMidGenerationRefreshSurvivesStatusOnlyPaths(t *testing.T) {
 			olSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Query().Get("q") {
 				case "Slow Pick Slow Author":
-					env.updateFirstReadMoodAndRefresh(t, env.aliceID, "hopeful")
+					if err := env.updateFirstReadMoodAndRefresh(env.aliceID, "hopeful"); err != nil {
+						t.Errorf("mid-generation refresh: %v", err)
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
 					<-r.Context().Done()
 				case "Broken Pick Bad Author":
 					http.Error(w, "boom", http.StatusInternalServerError)
@@ -1115,8 +1138,16 @@ func TestWorkerMidGenerationRefreshSurvivesStatusOnlyPaths(t *testing.T) {
 			// Run 2 fulfills the newer refresh using the updated profile.
 			worker.userTimeout = discoverUserTimeout
 			worker.ProcessPending()
-			if llmCall.Load() != 2 || !strings.Contains(prompts[1], "hopeful") {
-				t.Fatalf("run 2 (%s): calls=%d prompt=%s", mode, llmCall.Load(), prompts[1])
+			if llmCall.Load() != 2 {
+				t.Fatalf("run 2 (%s): calls=%d, want 2", mode, llmCall.Load())
+			}
+			p1 := recvPrompt(t, prompts, mode+" run 1")
+			p2 := recvPrompt(t, prompts, mode+" run 2")
+			if !strings.Contains(p1, "reflective") || strings.Contains(p1, "hopeful") {
+				t.Fatalf("run 1 (%s) prompt should have pre-refresh mood: %s", mode, p1)
+			}
+			if !strings.Contains(p2, "hopeful") {
+				t.Fatalf("run 2 (%s) prompt missing updated mood: %s", mode, p2)
 			}
 			rail, err = env.lib.GetDiscoverRail(ctx, env.aliceID)
 			if err != nil {
