@@ -333,8 +333,8 @@ type ssoStart struct {
 func (e *ssoEnv) start() ssoStart {
 	e.t.Helper()
 	rec := e.do("GET", "/api/v1/auth/sso/start", "", nil)
-	if rec.Code != http.StatusFound {
-		e.t.Fatalf("sso start = %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusFound || rec.Header().Get("Cache-Control") != "no-store" {
+		e.t.Fatalf("sso start = %d cache-control=%q: %s", rec.Code, rec.Header().Get("Cache-Control"), rec.Body.String())
 	}
 	u, err := url.Parse(rec.Header().Get("Location"))
 	if err != nil {
@@ -395,8 +395,8 @@ func (e *ssoEnv) signIn() *httptest.ResponseRecorder {
 // new session cookie resolves to on /auth/me.
 func (e *ssoEnv) signedInUser(rec *httptest.ResponseRecorder) auth.User {
 	e.t.Helper()
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" {
-		e.t.Fatalf("callback = %d to %q: %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" || rec.Header().Get("Cache-Control") != "no-store" {
+		e.t.Fatalf("callback = %d to %q cache-control=%q: %s", rec.Code, rec.Header().Get("Location"), rec.Header().Get("Cache-Control"), rec.Body.String())
 	}
 	session := findCookie(rec, auth.SessionCookieName)
 	if session == nil || session.Value == "" || !session.HttpOnly || !session.Secure {
@@ -602,10 +602,7 @@ func TestSSOStateAndBrowserBinding(t *testing.T) {
 	e.expectRejected(e.callback(withCode(s, s.state), &tampered), "expired", 0)
 	// A cookie sealed by another server (or before a restart) is rejected.
 	foreign := newSSOAttempts()
-	foreignValue, err := foreign.seal(ssoAttempt{State: s.state, PKCEVerifier: "v", Nonce: "n"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	foreignValue := foreign.seal(ssoAttempt{State: s.state, PKCEVerifier: "v", Nonce: "n"})
 	e.expectRejected(e.callback(withCode(s, s.state), &http.Cookie{Name: ssoAttemptCookieName, Value: foreignValue}), "expired", 0)
 
 	// A state started by one browser cannot be finished by another.
