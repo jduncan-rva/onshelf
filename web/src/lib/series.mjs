@@ -92,6 +92,26 @@ export function missingVolumeAddPrefill(selection) {
   };
 }
 
+export const SERIES_POLL_INTERVAL_MS = 2500;
+export const SERIES_POLL_MAX_MS = 60000;
+
+/**
+ * Decides the next step after polling a series refresh.
+ * Returns { action: 'continue' | 'done' | 'failed' | 'timeout', message: string }.
+ */
+export function seriesRefreshPollStep(status, elapsedMs, maxMs = SERIES_POLL_MAX_MS) {
+  if (status === 'failed') {
+    return { action: 'failed', message: 'Series lookup failed; try again later.' };
+  }
+  if (status !== 'pending') {
+    return { action: 'done', message: '' };
+  }
+  if (elapsedMs >= maxMs) {
+    return { action: 'timeout', message: 'Series lookup is still running; check back shortly.' };
+  }
+  return { action: 'continue', message: 'Refreshing series volumes…' };
+}
+
 export function scrollFadeState({ scrollLeft, scrollWidth, clientWidth }) {
   return { left: scrollLeft > 1, right: scrollWidth - clientWidth - scrollLeft > 1 };
 }

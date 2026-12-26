@@ -281,6 +281,7 @@ export interface SeriesDetail {
   read_books: number;
   missing_positions: number[];
   missing_volumes?: SeriesVolume[];
+  bibliography_status?: 'pending' | 'ready' | 'empty' | 'failed';
   entries: SeriesEntry[];
 }
 
