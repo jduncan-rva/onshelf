@@ -125,8 +125,8 @@ func TestHardcoverSeriesPersistsOnlyReleasedMainLineVolumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.processSeries()
-	if lookups.Load() != 2 {
-		t.Fatalf("Hardcover lookups = %d, want 2 (including after private membership)", lookups.Load())
+	if lookups.Load() != 1 {
+		t.Fatalf("Hardcover lookups = %d, want 1 (ready series must not requeue after private membership)", lookups.Load())
 	}
 	view, err := e.store.GetSeries(ctx, aliceID, id)
 	if err != nil {

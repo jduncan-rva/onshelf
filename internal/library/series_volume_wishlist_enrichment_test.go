@@ -70,7 +70,18 @@ func TestWishlistSeriesVolumeKeepsReadyBibliography(t *testing.T) {
 	mustCreateWork(t, ctx, s, user, CreateWorkInput{
 		Title: "Fourth Book", SeriesName: "Example Saga", SeriesPosition: &p4, Owned: true,
 	})
+	if state, cache := snapshot(); state != wantState || cache != wantCache {
+		t.Fatalf("after ordinary CreateWork: state = %s, want %s; cache = %s, want %s",
+			state, wantState, cache, wantCache)
+	}
+	if jobs, err := s.ListPendingSeriesEnrichment(ctx, 10); err != nil || len(jobs) != 0 {
+		t.Fatalf("pending after ordinary CreateWork: %v, %v", jobs, err)
+	}
+
+	if err := s.QueueSeriesEnrichment(ctx, seriesID); err != nil {
+		t.Fatalf("manual queue series enrichment: %v", err)
+	}
 	if job := pendingSeriesByName(t, s, "Example Saga"); job.ID != seriesID || job.Generation != pending.Generation+1 {
-		t.Fatalf("ordinary membership change queued %+v; want series %s at generation %d", job, seriesID, pending.Generation+1)
+		t.Fatalf("manual refresh queued %+v; want series %s at generation %d", job, seriesID, pending.Generation+1)
 	}
 }
