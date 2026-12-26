@@ -321,7 +321,6 @@ type MissingSeriesVolume struct {
 	Title              string   `json:"title"`
 	Authors            []string `json:"authors"`
 	ISBN               string   `json:"isbn"`
-	CoverURL           string   `json:"cover_url,omitempty"`
 	FirstPublishedYear *int     `json:"first_published_year,omitempty"`
 	Trailing           bool     `json:"trailing"`
 }

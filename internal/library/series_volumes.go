@@ -31,14 +31,14 @@ func (s *Store) attachMissingVolumes(ctx context.Context, series []SeriesDetail)
 		in, args := idList(batch)
 		err := s.eachRow(ctx, `
 			SELECT series_id, position, title, authors_json, isbn10, isbn13,
-			       COALESCE(cover_url, ''), first_published_year
+			       first_published_year
 			FROM series_volumes
 			WHERE series_id IN (`+in+`)
 			ORDER BY series_id ASC, position ASC
 		`, args, func(rows *sql.Rows) error {
 			var seriesID, authorsJSON, isbn10, isbn13 string
 			var vol MissingSeriesVolume
-			if err := rows.Scan(&seriesID, &vol.Position, &vol.Title, &authorsJSON, &isbn10, &isbn13, &vol.CoverURL, &vol.FirstPublishedYear); err != nil {
+			if err := rows.Scan(&seriesID, &vol.Position, &vol.Title, &authorsJSON, &isbn10, &isbn13, &vol.FirstPublishedYear); err != nil {
 				return err
 			}
 			vol.Authors = decodeStringSlice(authorsJSON)
@@ -107,15 +107,12 @@ func (s *Store) WishlistSeriesVolume(ctx context.Context, userID, seriesID strin
 	}
 	defer tx.Rollback()
 
-	in, bibliography, err := loadWishlistVolume(ctx, tx, userID, seriesID, position)
+	in, err := loadWishlistVolume(ctx, tx, userID, seriesID, position)
 	if err != nil {
 		return nil, err
 	}
 	res, err := s.commitWorkTx(ctx, tx, userID, in)
 	if err != nil {
-		return nil, err
-	}
-	if err := bibliography.preserveReady(ctx, tx, seriesID); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -124,40 +121,13 @@ func (s *Store) WishlistSeriesVolume(ctx context.Context, userID, seriesID strin
 	return s.GetWork(ctx, userID, res.WorkID)
 }
 
-type wishlistBibliographyState struct {
-	ready                        bool
-	generation, attempts, nextAt int64
-	lastError                    string
-}
-
-// The membership trigger requeues even when the new member came from the
-// bibliography itself. Undo only that one bump to a previously ready series;
-// the snapshot and catalog write share a transaction with no intervening refresh.
-func (b wishlistBibliographyState) preserveReady(ctx context.Context, tx *sql.Tx, seriesID string) error {
-	if !b.ready {
-		return nil
-	}
-	_, err := tx.ExecContext(ctx, `
-		UPDATE series SET bibliography_status = 'ready', bibliography_generation = ?,
-		    bibliography_attempts = ?, bibliography_next_at = ?, bibliography_error = ?
-		WHERE id = ? AND bibliography_status = 'pending' AND bibliography_generation = ?
-	`, b.generation, b.attempts, b.nextAt, b.lastError, seriesID, b.generation+1)
-	if err != nil {
-		return fmt.Errorf("preserve ready series bibliography: %w", err)
-	}
-	return nil
-}
-
-func loadWishlistVolume(ctx context.Context, tx *sql.Tx, userID, seriesID string, position int) (CreateWorkInput, wishlistBibliographyState, error) {
-	var bibliography wishlistBibliographyState
+func loadWishlistVolume(ctx context.Context, tx *sql.Tx, userID, seriesID string, position int) (CreateWorkInput, error) {
 	var seriesName, title, authorsJSON, isbn10, isbn13, coverURL, hcID, olKey string
 	var year *int
 	err := tx.QueryRowContext(ctx, `
 		SELECT se.name, sv.title, sv.authors_json, sv.isbn10, sv.isbn13,
 		       COALESCE(sv.cover_url, ''), sv.first_published_year,
-		       sv.hardcover_book_id, sv.openlibrary_work_key,
-		       se.bibliography_status = 'ready', se.bibliography_generation,
-		       se.bibliography_attempts, se.bibliography_next_at, se.bibliography_error
+		       sv.hardcover_book_id, sv.openlibrary_work_key
 		FROM series se
 		JOIN series_volumes sv ON sv.series_id = se.id
 		WHERE se.id = ? AND sv.position = ?
@@ -168,13 +138,12 @@ func loadWishlistVolume(ctx context.Context, tx *sql.Tx, userID, seriesID string
 		  )
 	`, seriesID, position, userID, userID, userID, userID).Scan(
 		&seriesName, &title, &authorsJSON, &isbn10, &isbn13, &coverURL, &year, &hcID, &olKey,
-		&bibliography.ready, &bibliography.generation, &bibliography.attempts, &bibliography.nextAt, &bibliography.lastError,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return CreateWorkInput{}, bibliography, ErrNotFound
+		return CreateWorkInput{}, ErrNotFound
 	}
 	if err != nil {
-		return CreateWorkInput{}, bibliography, fmt.Errorf("load series volume: %w", err)
+		return CreateWorkInput{}, fmt.Errorf("load series volume: %w", err)
 	}
 	isbn := isbn13
 	if isbn == "" {
@@ -199,5 +168,5 @@ func loadWishlistVolume(ctx context.Context, tx *sql.Tx, userID, seriesID string
 		Status:             "tbr",
 		StatusIfUnset:      true,
 		FillMissing:        true,
-	}, bibliography, nil
+	}, nil
 }

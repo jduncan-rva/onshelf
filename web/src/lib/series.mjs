@@ -75,8 +75,6 @@ export function missingVolumeContext(series, pos, metadata = {}) {
   };
   const seriesId = String(series.id ?? '').trim();
   if (seriesId) ctx.seriesId = seriesId;
-  const coverUrl = String(metadata?.cover_url ?? '').trim();
-  if (coverUrl) ctx.coverUrl = coverUrl;
   if (Number.isFinite(metadata?.first_published_year)) ctx.firstPublishedYear = metadata.first_published_year;
   if (typeof metadata?.trailing === 'boolean') ctx.trailing = metadata.trailing;
   return ctx;

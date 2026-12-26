@@ -3,11 +3,11 @@
   import BookCover from './BookCover.svelte';
   import CoverRail from './CoverRail.svelte';
   import DiscoverRail from './DiscoverRail.svelte';
+  import MissingVolumeTile from './MissingVolumeTile.svelte';
   import Skeleton from './Skeleton.svelte';
   import UpNextQueue from './UpNextQueue.svelte';
   import UpNextToggle from './UpNextToggle.svelte';
   import { api } from '../lib/api';
-  import { isSafeCoverUrl } from '../lib/cover.mjs';
   import { isEmptyLibrary, nextInSeries, tbrRediscovery, yearPulse } from '../lib/readingDesk.mjs';
   import { missingVolumeContext } from '../lib/series.mjs';
   import { compactAfterRemoval, formatUpNextBadge, removeWorkFromQueue } from '../lib/upNext.mjs';
@@ -239,57 +239,15 @@
           {#each nextItems as item (item.kind === 'book' ? item.work.id : `${item.series.id}-${item.position}`)}
             {#if item.kind === 'book'}
               {@render tile(item.work, '', `${item.series.name} #${item.label}`, true)}
-            {:else if item.volume}
-              {@const vol = item.volume}
-              {@const hasCover = isSafeCoverUrl(vol.cover_url)}
-              {@const borderColor = vol.trailing ? 'var(--border-strong)' : 'color-mix(in oklch, var(--brass) 55%, transparent)'}
-              {@const bgColor = vol.trailing ? 'var(--panel)' : 'var(--brass-soft)'}
-              {@const numColor = vol.trailing ? 'var(--ink-muted)' : 'var(--brass-ink)'}
-              <div class="w-[6.5rem] shrink-0 snap-start sm:w-32" role="listitem">
-                <button
-                  type="button"
-                  onclick={(e) => onSelectMissing(missingVolumeContext(item.series, item.position, vol), e.currentTarget)}
-                  aria-label={vol.trailing ? `${vol.title}, #${item.position} of ${item.series.name} (not in library)` : `Missing #${item.position}: ${vol.title} of ${item.series.name}`}
-                  class="flex w-full flex-col rounded-[6px] text-left"
-                >
-                  {#if hasCover}
-                    <div
-                      class="w-full overflow-hidden rounded-[7px] border border-dashed p-[2px]"
-                      style="border-color: {borderColor}; background-color: {bgColor};"
-                    >
-                      <BookCover title={vol.title} author={vol.authors[0] ?? ''} coverUrl={vol.cover_url} />
-                    </div>
-                  {:else}
-                    <div
-                      class="flex aspect-[2/3] w-full flex-col items-center justify-center rounded-[6px] border-2 border-dashed px-1 text-center"
-                      style="border-color: {borderColor}; background-color: {bgColor}; color: {numColor};"
-                    >
-                      <span class="font-mono-meta text-lg font-semibold">#{item.position}</span>
-                      <span class="mt-1 text-xs font-semibold leading-tight">{vol.trailing ? '+ Wishlist' : '+ Add missing'}</span>
-                    </div>
-                  {/if}
-                  <span class="font-serif-editorial mt-1.5 text-xs font-semibold leading-snug line-clamp-2" style="color: var(--ink-body);">{vol.title}</span>
-                  <span class="font-mono-meta text-xs tabular-nums line-clamp-1" style="color: {numColor};">{item.series.name} #{item.position}</span>
-                  <span class="mt-0.5 text-xs" style="color: var(--ink-muted);">{vol.trailing ? 'Not in library' : 'Missing'}</span>
-                </button>
-              </div>
             {:else}
               <div class="w-[6.5rem] shrink-0 snap-start sm:w-32" role="listitem">
-                <button
-                  type="button"
-                  onclick={(e) => onSelectMissing(missingVolumeContext(item.series, item.position), e.currentTarget)}
-                  aria-label={`Missing #${item.position} of ${item.series.name}`}
-                  class="flex w-full flex-col rounded-md text-left"
-                >
-                  <div
-                    class="flex aspect-[2/3] w-full flex-col items-center justify-center rounded-[6px] border-2 border-dashed px-1 text-center"
-                    style="border-color: color-mix(in oklch, var(--brass) 55%, transparent); background-color: var(--brass-soft); color: var(--brass-ink);"
-                  >
-                    <span class="font-mono-meta text-lg font-semibold">#{item.position}</span>
-                    <span class="mt-1 text-xs font-semibold leading-tight">+ Add missing</span>
-                  </div>
-                  <span class="font-mono-meta mt-1.5 text-xs line-clamp-2" style="color: var(--ink-muted);">{item.series.name}</span>
-                </button>
+                <MissingVolumeTile
+                  seriesName={item.series.name}
+                  position={item.position}
+                  volume={item.volume}
+                  showSeriesName
+                  onclick={(e) => onSelectMissing(item.volume ? missingVolumeContext(item.series, item.position, item.volume) : missingVolumeContext(item.series, item.position), e.currentTarget)}
+                />
               </div>
             {/if}
           {/each}

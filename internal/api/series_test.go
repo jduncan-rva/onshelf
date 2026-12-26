@@ -363,24 +363,42 @@ func TestSeriesWishlistAndMissingVolumes(t *testing.T) {
 		t.Fatalf("alice series not listed pending: %+v", pending)
 	}
 	applied, err := f.lib.ApplySeriesEnrichment(ctx, alicePending, []library.SeriesVolume{
-		{Position: 2, Title: "Alice Book Two", Authors: []string{"Alice Author"}, ISBN13: "9780441172719", FirstPublishedYear: &year2},
-		{Position: 4, Title: "Alice Book Four", Authors: []string{"Alice Author"}, ISBN13: "9780765326355", FirstPublishedYear: &year4},
+		{Position: 2, Title: "Alice Book Two", Authors: []string{"Alice Author"}, ISBN13: "9780441172719", CoverURL: "https://covers.example.com/alice-2.jpg", FirstPublishedYear: &year2},
+		{Position: 4, Title: "Alice Book Four", Authors: []string{"Alice Author"}, ISBN13: "9780765326355", CoverURL: "https://covers.example.com/alice-4.jpg", FirstPublishedYear: &year4},
 	}, nil)
 	if err != nil || !applied {
 		t.Fatalf("apply series enrichment = %v, %v", applied, err)
 	}
 
-	// GET series detail exposes missing_volumes and bibliography_status without internal bibliography_* fields.
+	assertNoMissingVolumeCoverURL := func(label string, raw []byte, vols []map[string]any) {
+		t.Helper()
+		if strings.Contains(string(raw), "covers.example.com") {
+			t.Fatalf("%s leaked third-party cover URL: %s", label, raw)
+		}
+		for _, mv := range vols {
+			if _, ok := mv["cover_url"]; ok {
+				t.Fatalf("%s leaked cover_url on missing volume: %+v", label, mv)
+			}
+		}
+	}
+
+	// GET series detail exposes missing_volumes and bibliography_status without internal bibliography_* fields or cover_url.
 	detailRec := f.do(http.MethodGet, "/api/v1/series/"+f.aliceSeries, f.aliceKey)
 	if detailRec.Code != http.StatusOK {
 		t.Fatalf("GET series = %d: %s", detailRec.Code, detailRec.Body.String())
 	}
 	detailBody := detailRec.Body.String()
-	for _, forbidden := range []string{"bibliography_error", "bibliography_attempts", "bibliography_next_at", "bibliography_generation"} {
-		if strings.Contains(detailBody, forbidden) {
-			t.Fatalf("series JSON leaked internal bibliography field %q: %s", forbidden, detailBody)
-		}
+	if strings.Contains(strings.ReplaceAll(detailBody, `"bibliography_status":`, ""), "bibliography_") {
+		t.Fatalf("series JSON leaked internal bibliography field: %s", detailBody)
 	}
+	var detailRaw struct {
+		MissingVolumes []map[string]any `json:"missing_volumes"`
+	}
+	if err := json.Unmarshal(detailRec.Body.Bytes(), &detailRaw); err != nil {
+		t.Fatal(err)
+	}
+	assertNoMissingVolumeCoverURL("GET /api/v1/series/{id}", detailRec.Body.Bytes(), detailRaw.MissingVolumes)
+
 	var detail library.SeriesDetail
 	if err := json.Unmarshal(detailRec.Body.Bytes(), &detail); err != nil {
 		t.Fatal(err)
@@ -392,6 +410,34 @@ func TestSeriesWishlistAndMissingVolumes(t *testing.T) {
 		detail.MissingVolumes[0].Position != 2 || detail.MissingVolumes[0].Trailing ||
 		detail.MissingVolumes[1].Position != 4 || !detail.MissingVolumes[1].Trailing {
 		t.Fatalf("missing_volumes = %+v", detail.MissingVolumes)
+	}
+
+	// GET series list likewise omits cover_url on missing_volumes.
+	listRec := f.do(http.MethodGet, "/api/v1/series", f.aliceKey)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/series = %d: %s", listRec.Code, listRec.Body.String())
+	}
+	var listRaw struct {
+		Series []struct {
+			ID             string           `json:"id"`
+			MissingVolumes []map[string]any `json:"missing_volumes"`
+		} `json:"series"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listRaw); err != nil {
+		t.Fatal(err)
+	}
+	var foundListed bool
+	for _, s := range listRaw.Series {
+		if s.ID == f.aliceSeries {
+			foundListed = true
+			if len(s.MissingVolumes) != 2 {
+				t.Fatalf("listed missing_volumes = %+v", s.MissingVolumes)
+			}
+			assertNoMissingVolumeCoverURL("GET /api/v1/series", listRec.Body.Bytes(), s.MissingVolumes)
+		}
+	}
+	if !foundListed {
+		t.Fatalf("alice series not found in GET /api/v1/series: %s", listRec.Body.String())
 	}
 
 	// Auth, validation, visibility, and missing-position errors.
@@ -428,6 +474,10 @@ func TestSeriesWishlistAndMissingVolumes(t *testing.T) {
 	if len(work.Series) != 1 || work.Series[0].ID != f.aliceSeries || work.Series[0].Position == nil || *work.Series[0].Position != 2 {
 		t.Fatalf("wishlisted work series = %+v", work.Series)
 	}
+	var coverSrc string
+	if err := f.conn.QueryRow(`SELECT cover_source_url FROM works WHERE id = ?`, work.ID).Scan(&coverSrc); err != nil || coverSrc != "https://covers.example.com/alice-2.jpg" {
+		t.Fatalf("wishlisted cover_source_url = %q, err=%v", coverSrc, err)
+	}
 }
 
 func TestSeriesOpenAPIRoutesAndSchemas(t *testing.T) {
@@ -450,6 +500,16 @@ func TestSeriesOpenAPIRoutesAndSchemas(t *testing.T) {
 	} {
 		if !strings.Contains(spec, want) {
 			t.Errorf("openapi.yaml missing %q", want)
+		}
+	}
+	start := strings.Index(spec, "    SeriesVolume:\n")
+	if start >= 0 {
+		block := spec[start:]
+		if end := strings.Index(block[1:], "\n    SeriesEntry:"); end >= 0 {
+			block = block[:end+1]
+		}
+		if strings.Contains(block, "cover_url") {
+			t.Errorf("SeriesVolume schema must not expose cover_url:\n%s", block)
 		}
 	}
 }

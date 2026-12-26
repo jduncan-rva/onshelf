@@ -2,8 +2,8 @@
   import { tick } from 'svelte';
   import AudiobookIndicator from './AudiobookIndicator.svelte';
   import BookCover from './BookCover.svelte';
+  import MissingVolumeTile from './MissingVolumeTile.svelte';
   import { api } from '../lib/api';
-  import { isSafeCoverUrl } from '../lib/cover.mjs';
   import { statusLabel } from '../lib/format.mjs';
   import {
     buildSeriesStrip,
@@ -143,59 +143,14 @@
     <div class="series-strip-scroll overflow-x-auto pb-1 snap-x snap-proximity" {@attach fades}>
       <div class="flex w-max gap-3 sm:gap-4">
         {#each buildSeriesStrip(series) as slot}
-          {#if slot.kind === 'gap' && slot.volume}
-            {@const vol = slot.volume}
-            {@const hasCover = isSafeCoverUrl(vol.cover_url)}
-            {@const borderColor = vol.trailing ? 'var(--border-strong)' : 'color-mix(in oklch, var(--brass) 55%, transparent)'}
-            {@const bgColor = vol.trailing ? 'var(--panel)' : 'var(--brass-soft)'}
-            {@const numColor = vol.trailing ? 'var(--ink-muted)' : 'var(--brass-ink)'}
-            <button
-              type="button"
-              onclick={(e) => onSelectMissing(missingVolumeContext(series, slot.pos, vol), e.currentTarget)}
-              aria-label={vol.trailing ? `${vol.title}, #${slot.pos} of ${series.name} (not in library)` : `Missing #${slot.pos}: ${vol.title} of ${series.name}`}
-              class="snap-start flex w-[6.5rem] shrink-0 flex-col rounded-[6px] text-left sm:w-32"
-            >
-              {#if hasCover}
-                <div
-                  class="w-full overflow-hidden rounded-[7px] border border-dashed p-[2px]"
-                  style="border-color: {borderColor}; background-color: {bgColor};"
-                >
-                  <BookCover
-                    title={vol.title}
-                    author={vol.authors[0] ?? fallbackAuthor}
-                    coverUrl={vol.cover_url}
-                  />
-                </div>
-              {:else}
-                <div
-                  class="flex aspect-[2/3] w-full flex-col items-center justify-center rounded-[6px] border-2 border-dashed px-1 text-center"
-                  style="border-color: {borderColor}; background-color: {bgColor}; color: {numColor};"
-                >
-                  <span class="font-mono-meta text-lg font-semibold">#{slot.pos}</span>
-                  <span class="mt-1 text-xs font-semibold leading-tight">{vol.trailing ? '+ Wishlist' : '+ Add missing'}</span>
-                </div>
-              {/if}
-              <span class="font-mono-meta mt-1.5 text-xs tabular-nums" style="color: {numColor};">#{slot.pos}</span>
-              <span class="font-serif-editorial mt-0.5 text-xs font-semibold leading-snug line-clamp-2" style="color: var(--ink-body);">
-                {vol.title}
-              </span>
-              <span class="mt-0.5 text-xs" style="color: var(--ink-muted);">{vol.trailing ? 'Not in library' : 'Missing'}</span>
-            </button>
-          {:else if slot.kind === 'gap'}
-            <button
-              type="button"
-              onclick={(e) => onSelectMissing(missingVolumeContext(series, slot.pos), e.currentTarget)}
-              aria-label={`Missing #${slot.pos} of ${series.name}`}
-              class="snap-start flex w-[6.5rem] shrink-0 flex-col rounded-md text-left sm:w-32"
-            >
-              <div
-                class="flex aspect-[2/3] w-full flex-col items-center justify-center rounded-[6px] border-2 border-dashed px-1 text-center"
-                style="border-color: color-mix(in oklch, var(--brass) 55%, transparent); background-color: var(--brass-soft); color: var(--brass-ink);"
-              >
-                <span class="font-mono-meta text-lg font-semibold">#{slot.pos}</span>
-                <span class="mt-1 text-xs font-semibold leading-tight">+ Add missing</span>
-              </div>
-            </button>
+          {#if slot.kind === 'gap'}
+            <MissingVolumeTile
+              class="snap-start w-[6.5rem] shrink-0 sm:w-32"
+              seriesName={series.name}
+              position={slot.pos}
+              volume={slot.volume}
+              onclick={(e) => onSelectMissing(slot.volume ? missingVolumeContext(series, slot.pos, slot.volume) : missingVolumeContext(series, slot.pos), e.currentTarget)}
+            />
           {:else}
             {@const meta = [slot.entry.work.owned ? 'Owned' : '', statusLabel(slot.entry.work.user_status)].filter(Boolean).join(' · ')}
             <div class="snap-start relative w-[6.5rem] shrink-0 sm:w-32">

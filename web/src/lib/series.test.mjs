@@ -71,7 +71,7 @@ test('missing-volume selection drives search-link expansion with resolved and un
 });
 
 test('strip interleaves enriched interior gaps and appends trailing volumes at the right end', () => {
-  const interior = { position: 2, title: 'The Second', authors: ['Ann'], isbn: '9780441172719', cover_url: 'https://covers.example/2.jpg', trailing: false };
+  const interior = { position: 2, title: 'The Second', authors: ['Ann'], isbn: '9780441172719', trailing: false };
   const trailing4 = { position: 4, title: 'The Fourth', authors: ['Ann'], isbn: '9780441172726', trailing: true };
   const trailing5 = { position: 5, title: 'The Fifth', authors: ['Ann'], isbn: '', trailing: true };
   const entries = [1, 3, undefined].map((position) => ({ position }));
@@ -106,7 +106,7 @@ test('strip deduplicates a trailing volume if its position is already in missing
   assert.deepEqual(filterSeries(list, { q: '', missingOnly: true }).map((s) => s.name), ['Interior gap']);
 });
 
-test('missingVolumeContext maps SeriesVolume metadata for search links, wishlist id, and add prefill', () => {
+test('missingVolumeContext maps SeriesVolume metadata for search links, wishlist id, and add prefill without coverUrl', () => {
   const series = { id: 'ser_1', name: 'Earthsea', entries: [entry(1, 'Ursula'), entry(2, 'Other')], missing_positions: [] };
   const volume = {
     position: 3,
@@ -126,10 +126,10 @@ test('missingVolumeContext maps SeriesVolume metadata for search links, wishlist
     author: 'Ursula K. Le Guin, Editor Name',
     isbn: '9780689845345',
     query: 'Earthsea book 3 Ursula K. Le Guin, Editor Name',
-    coverUrl: 'https://covers.example/3.jpg',
     firstPublishedYear: 1972,
     trailing: true
   });
+  assert.equal('coverUrl' in ctx, false);
   assert.deepEqual(missingVolumeAddPrefill(ctx), {
     seriesName: 'Earthsea',
     seriesPosition: 3,
