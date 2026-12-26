@@ -602,10 +602,7 @@ func TestSSOStateAndBrowserBinding(t *testing.T) {
 	e.expectRejected(e.callback(withCode(s, s.state), &tampered), "expired", 0)
 	// A cookie sealed by another server (or before a restart) is rejected.
 	foreign := newSSOAttempts()
-	foreignValue, err := foreign.seal(ssoAttempt{State: s.state, PKCEVerifier: "v", Nonce: "n"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	foreignValue := foreign.seal(ssoAttempt{State: s.state, PKCEVerifier: "v", Nonce: "n"})
 	e.expectRejected(e.callback(withCode(s, s.state), &http.Cookie{Name: ssoAttemptCookieName, Value: foreignValue}), "expired", 0)
 
 	// A state started by one browser cannot be finished by another.

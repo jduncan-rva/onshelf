@@ -58,16 +58,14 @@ func newSSOAttempts() *ssoAttempts {
 	return &ssoAttempts{aead: aead, now: time.Now, spent: make(map[string]time.Time)}
 }
 
-// seal stamps the expiry and returns the cookie value for attempt.
-func (a *ssoAttempts) seal(attempt ssoAttempt) (string, error) {
+// seal stamps the expiry and returns the cookie value for attempt. Marshaling a
+// fixed struct of strings and an int64 cannot fail.
+func (a *ssoAttempts) seal(attempt ssoAttempt) string {
 	attempt.Expires = a.now().Add(ssoAttemptTTL).Unix()
-	plain, err := json.Marshal(attempt)
-	if err != nil {
-		return "", err
-	}
+	plain, _ := json.Marshal(attempt)
 	nonce := make([]byte, a.aead.NonceSize())
-	_, _ = rand.Read(nonce)
-	return base64.RawURLEncoding.EncodeToString(a.aead.Seal(nonce, nonce, plain, []byte(ssoAttemptCookieName))), nil
+	_, _ = rand.Read(nonce) // never fails; see newSSOAttempts
+	return base64.RawURLEncoding.EncodeToString(a.aead.Seal(nonce, nonce, plain, []byte(ssoAttemptCookieName)))
 }
 
 // open authenticates a sealed cookie value and checks it belongs to state,
@@ -128,12 +126,11 @@ func (a *ssoAttempts) spend(attempt ssoAttempt) bool {
 	return true
 }
 
-func randomURLToken() (string, error) {
+// randomURLToken returns 256 bits of crypto/rand output; rand.Read never fails.
+func randomURLToken() string {
 	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
 }
 
 func (s *Server) setSSOAttemptCookie(w http.ResponseWriter, value string, maxAge int) {
@@ -171,34 +168,18 @@ func (s *Server) handleSSOStart(w http.ResponseWriter, r *http.Request) {
 	if !s.ssoReady(w, r) {
 		return
 	}
-	var tokens [3]string // state, PKCE verifier, nonce
-	for i := range tokens {
-		tok, err := randomURLToken()
-		if err != nil {
-			redirectSSOError(w, r, "failed", "generate attempt token: %v", err)
-			return
-		}
-		tokens[i] = tok
-	}
-	attempt := ssoAttempt{State: tokens[0], PKCEVerifier: tokens[1], Nonce: tokens[2]}
+	attempt := ssoAttempt{State: randomURLToken(), PKCEVerifier: randomURLToken(), Nonce: randomURLToken()}
 
 	target, err := s.cfg.SSO.AuthCodeURL(attempt.State, attempt.PKCEVerifier, attempt.Nonce)
 	if err != nil {
 		redirectSSOError(w, r, ssoErrorCode(err), "build authorization url: %v", err)
 		return
 	}
-	sealed, err := s.ssoAttempts.seal(attempt)
-	if err != nil {
-		redirectSSOError(w, r, "failed", "seal attempt: %v", err)
-		return
-	}
-	s.setSSOAttemptCookie(w, sealed, int(ssoAttemptTTL/time.Second))
-	w.Header().Set("Cache-Control", "no-store")
+	s.setSSOAttemptCookie(w, s.ssoAttempts.seal(attempt), int(ssoAttemptTTL/time.Second))
 	http.Redirect(w, r, target, http.StatusFound)
 }
 
 func (s *Server) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
 	s.setSSOAttemptCookie(w, "", -1)
 	if !s.ssoReady(w, r) {
 		return
@@ -270,6 +251,5 @@ func ssoErrorCode(err error) string {
 // payloads, codes or tokens.
 func redirectSSOError(w http.ResponseWriter, r *http.Request, code, format string, args ...any) {
 	log.Printf("sso: "+format+" (code=%s)", append(args, code)...)
-	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, "/?sso_error="+code, http.StatusSeeOther)
 }

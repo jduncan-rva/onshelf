@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,6 +22,46 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/library"
 	"github.com/jduncan-rva/onshelf/internal/metadata"
 )
+
+// The no-store policy now comes solely from withSecurityHeaders; these routes
+// must still carry it on rejection and redirect responses.
+func TestAPINoStoreAndOpenAPIWithoutExplicitHeaders(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	srv := NewServer(Config{
+		Auth:     auth.NewStore(conn),
+		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
+		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
+	})
+
+	for _, target := range []string{"/api/v1/tags", "/api/v1/genres", "/api/v1/auth/sso/start", "/api/v1/auth/sso/callback"} {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("%s: Cache-Control = %q, want no-store (status %d)", target, got, rec.Code)
+		}
+	}
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/tags", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("tags unauth status = %d, want 401", rec.Code)
+	}
+
+	want, err := os.ReadFile("openapi.yaml")
+	if err != nil {
+		t.Fatalf("read openapi.yaml: %v", err)
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/openapi.yaml", nil))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/yaml; charset=utf-8" || !bytes.Equal(rec.Body.Bytes(), want) {
+		t.Fatalf("openapi status=%d content-type=%q bodyMatch=%v", rec.Code, rec.Header().Get("Content-Type"), bytes.Equal(rec.Body.Bytes(), want))
+	}
+}
 
 func TestAPIRoundTrip(t *testing.T) {
 	t.Parallel()

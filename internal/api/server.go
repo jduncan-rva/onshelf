@@ -26,6 +26,9 @@ import (
 //go:embed openapi.yaml
 var openAPIFS embed.FS
 
+// openAPISpec is the embedded spec; go:embed guarantees the file exists, so the read cannot fail.
+var openAPISpec, _ = openAPIFS.ReadFile("openapi.yaml")
+
 type Config struct {
 	Auth           *auth.Store
 	Library        *library.Store
@@ -165,15 +168,9 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/authors", s.requireAuth(s.handleListAuthors))
 	m.HandleFunc("GET /api/v1/authors/{id}", s.requireAuth(s.handleGetAuthor))
 	m.HandleFunc("POST /api/v1/authors/{id}/enrich", s.requireAuth(s.handleEnrichAuthor))
-	m.HandleFunc("GET /api/v1/tags", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		s.requireAuth(s.handleListTags)(w, r)
-	})
+	m.HandleFunc("GET /api/v1/tags", s.requireAuth(s.handleListTags))
 	m.HandleFunc("GET /api/v1/impression-facets", s.requireAuth(s.handleImpressionFacets))
-	m.HandleFunc("GET /api/v1/genres", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		s.requireAuth(s.handleListGenres)(w, r)
-	})
+	m.HandleFunc("GET /api/v1/genres", s.requireAuth(s.handleListGenres))
 	m.HandleFunc("GET /api/v1/series", s.requireAuth(s.handleListSeries))
 	m.HandleFunc("GET /api/v1/series/{id}", s.requireAuth(s.handleGetSeries))
 	m.HandleFunc("POST /api/v1/series/{id}/enrich", s.requireAuth(s.handleEnrichSeries))
@@ -368,11 +365,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
-	b, err := openAPIFS.ReadFile("openapi.yaml")
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "openapi spec missing")
-		return
-	}
+	b := openAPISpec
 	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(b)
