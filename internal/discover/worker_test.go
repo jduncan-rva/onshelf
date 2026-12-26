@@ -163,7 +163,7 @@ func TestWorkerVerifiesAndFiltersCandidates(t *testing.T) {
 			OpenLibraryWorkKey: "/works/OL999W",
 			Reason:             "old",
 		},
-	}, 6); err != nil {
+	}, 6, library.DiscoverRequest{}); err != nil {
 		t.Fatalf("seed dismissed candidate: %v", err)
 	}
 	seeded, err := env.lib.GetDiscoverRail(ctx, env.aliceID)
@@ -178,7 +178,7 @@ func TestWorkerVerifiesAndFiltersCandidates(t *testing.T) {
 	}
 
 	// Pre-mark Bob as insufficient_history with 1 read so only Alice is due.
-	if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 1); err != nil {
+	if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 1, library.DiscoverRequest{}); err != nil {
 		t.Fatalf("set bob status: %v", err)
 	}
 
@@ -350,7 +350,7 @@ func TestWorkerLowHistoryAndUnavailablePaths(t *testing.T) {
 	env.seedHistory(t, env.aliceID, 6)
 	if err := env.lib.ReplaceDiscoverCandidates(ctx, env.aliceID, []library.DiscoverCandidate{
 		{Title: "Cached Keep", Authors: []string{"Keep Author"}, OpenLibraryWorkKey: "/works/OLKEEPW", Reason: "Keep me"},
-	}, 6); err != nil {
+	}, 6, library.DiscoverRequest{}); err != nil {
 		t.Fatalf("seed cached candidate: %v", err)
 	}
 
@@ -482,7 +482,7 @@ func TestWorkerLifecycleAndNilNotify(t *testing.T) {
 		"Fresh Pick Fresh Author": {{"key": "/works/OL55W", "title": "Fresh Pick", "author_name": []string{"Fresh Author"}}},
 	})
 	env.seedHistory(t, env.aliceID, 6)
-	if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 0); err != nil {
+	if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 0, library.DiscoverRequest{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := env.settings.Save(ctx, llm.Update{
@@ -540,7 +540,7 @@ func TestWorkerPartialAndLoggedFailures(t *testing.T) {
 	ctx := context.Background()
 	env := newTestEnv(t)
 	env.seedHistory(t, env.aliceID, 6)
-	if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 0); err != nil {
+	if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 0, library.DiscoverRequest{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -653,7 +653,7 @@ func TestWorkerBoundsSuggestionsAndReason(t *testing.T) {
 	ctx := context.Background()
 	env := newTestEnv(t)
 	env.seedHistory(t, env.aliceID, 6)
-	if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 0); err != nil {
+	if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 0, library.DiscoverRequest{}); err != nil {
 		t.Fatal(err)
 	}
 	var items []string
@@ -695,7 +695,7 @@ func TestWorkerUserTimeoutKeepsCandidates(t *testing.T) {
 	ctx := context.Background()
 	env := newTestEnv(t)
 	env.seedHistory(t, env.aliceID, 6)
-	if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 0); err != nil {
+	if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 0, library.DiscoverRequest{}); err != nil {
 		t.Fatal(err)
 	}
 	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -740,14 +740,14 @@ func TestDiscoverPreservesCacheOnSearchErrorWithOnlyExcludedMatches(t *testing.T
 	ctx := context.Background()
 	env := newTestEnv(t)
 	env.seedHistory(t, env.aliceID, 6)
-	if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 0); err != nil {
+	if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 0, library.DiscoverRequest{}); err != nil {
 		t.Fatalf("set bob status: %v", err)
 	}
 
 	// Dismiss one valid book for Alice before caching her current rail.
 	if err := env.lib.ReplaceDiscoverCandidates(ctx, env.aliceID, []library.DiscoverCandidate{
 		{Title: "Dismissed Pick", Authors: []string{"Skip Author"}, OpenLibraryWorkKey: "/works/OL999W", Reason: "old"},
-	}, 6); err != nil {
+	}, 6, library.DiscoverRequest{}); err != nil {
 		t.Fatalf("seed dismissed candidate: %v", err)
 	}
 	seeded, err := env.lib.GetDiscoverRail(ctx, env.aliceID)
@@ -761,7 +761,7 @@ func TestDiscoverPreservesCacheOnSearchErrorWithOnlyExcludedMatches(t *testing.T
 	// Seed the cached rail and backdate generated_at so any overwrite is unambiguous.
 	if err := env.lib.ReplaceDiscoverCandidates(ctx, env.aliceID, []library.DiscoverCandidate{
 		{Title: "Cached Keep", Authors: []string{"Keep Author"}, OpenLibraryWorkKey: "/works/OLKEEPW", Reason: "Keep me"},
-	}, 6); err != nil {
+	}, 6, library.DiscoverRequest{}); err != nil {
 		t.Fatalf("seed cached candidate: %v", err)
 	}
 	origGenAt := time.Now().Add(-time.Hour).UnixMilli()
@@ -873,5 +873,261 @@ func TestDiscoverPreservesCacheOnSearchErrorWithOnlyExcludedMatches(t *testing.T
 	}
 	if status, lastErr := env.discoverState(t, env.aliceID); status != library.DiscoverStatusReady || lastErr != "" {
 		t.Fatalf("discover_state 3 = (%q, %q), want (ready, \"\")", status, lastErr)
+	}
+}
+
+func (e *testEnv) isDue(t *testing.T, userID string) bool {
+	t.Helper()
+	due, err := e.lib.ListDueDiscoverUsers(context.Background())
+	if err != nil {
+		t.Fatalf("list due: %v", err)
+	}
+	for _, u := range due {
+		if u.UserID == userID {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *testEnv) updateFirstReadMoodAndRefresh(t *testing.T, userID, mood string) {
+	t.Helper()
+	ctx := context.Background()
+	var workID string
+	if err := e.conn.QueryRowContext(ctx, `SELECT id FROM works WHERE title = 'Read Book 1'`).Scan(&workID); err != nil {
+		t.Fatalf("find Read Book 1: %v", err)
+	}
+	if _, err := e.lib.UpsertUserState(ctx, userID, workID, library.UserStateInput{
+		Impression: &library.Impression{
+			Moods:   []string{mood},
+			Pace:    ptrStr("medium"),
+			Worked:  []string{"ideas"},
+			Dragged: []string{"pacing"},
+			Keep:    ptrStr("reread"),
+		},
+	}); err != nil {
+		t.Fatalf("update mood: %v", err)
+	}
+	if err := e.lib.RequestDiscoverRefresh(ctx, userID); err != nil {
+		t.Fatalf("request mid-generation refresh: %v", err)
+	}
+}
+
+func decodeLLMUserPrompt(t *testing.T, r *http.Request) string {
+	t.Helper()
+	var body struct {
+		Messages []struct {
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		t.Errorf("decode llm body: %v", err)
+		return ""
+	}
+	if len(body.Messages) < 2 {
+		return ""
+	}
+	return body.Messages[1].Content
+}
+
+func TestWorkerMidGenerationRefreshSurvivesSuccess(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		initialRefresh bool
+	}{
+		{"after initial request", true},
+		{"after no-request run", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			env := newTestEnv(t)
+			env.seedHistory(t, env.aliceID, 6)
+			if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 0, library.DiscoverRequest{}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.initialRefresh {
+				if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var call atomic.Int32
+			prompts := make([]string, 2)
+			llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := call.Add(1)
+				if n <= 2 {
+					prompts[n-1] = decodeLLMUserPrompt(t, r)
+				}
+				if n == 1 {
+					env.updateFirstReadMoodAndRefresh(t, env.aliceID, "hopeful")
+					writeLLMJSON(w, `{"suggestions":[{"title":"First Run Pick","author":"First Author","reason":"first"}]}`)
+					return
+				}
+				writeLLMJSON(w, `{"suggestions":[{"title":"Second Run Pick","author":"Second Author","reason":"second"}]}`)
+			}))
+			t.Cleanup(llmSrv.Close)
+			olSrv := mockOLServer(t, map[string][]map[string]any{
+				"First Run Pick First Author":   {{"key": "/works/OLFIRSTW", "title": "First Run Pick", "author_name": []string{"First Author"}}},
+				"Second Run Pick Second Author": {{"key": "/works/OLSECONDW", "title": "Second Run Pick", "author_name": []string{"Second Author"}}},
+			})
+			if _, err := env.settings.Save(ctx, llm.Update{Enabled: true, BaseURL: llmSrv.URL + "/v1", ModelID: "m"}); err != nil {
+				t.Fatal(err)
+			}
+			worker := NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}}))
+
+			// Run 1 finishes with First Run Pick, but mid-generation refresh must stay pending and due.
+			worker.ProcessPending()
+			rail, err := env.lib.GetDiscoverRail(ctx, env.aliceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rail.Status != library.DiscoverStatusPending || len(rail.Candidates) != 1 || rail.Candidates[0].Title != "First Run Pick" {
+				t.Fatalf("after run 1: want pending with First Run Pick, got %+v", rail)
+			}
+			if !env.isDue(t, env.aliceID) {
+				t.Fatal("expected Alice to remain due after mid-generation refresh")
+			}
+
+			// Run 2 reads the newer profile (mood "hopeful") and fulfills the refresh.
+			worker.ProcessPending()
+			if call.Load() != 2 {
+				t.Fatalf("llm calls = %d, want 2", call.Load())
+			}
+			if !strings.Contains(prompts[0], "reflective") || strings.Contains(prompts[0], "hopeful") {
+				t.Fatalf("run 1 prompt should have pre-refresh mood: %s", prompts[0])
+			}
+			if !strings.Contains(prompts[1], "hopeful") {
+				t.Fatalf("run 2 prompt missing updated mood: %s", prompts[1])
+			}
+			rail, err = env.lib.GetDiscoverRail(ctx, env.aliceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rail.Status != library.DiscoverStatusReady || len(rail.Candidates) != 1 || rail.Candidates[0].Title != "Second Run Pick" {
+				t.Fatalf("after run 2: want ready with Second Run Pick, got %+v", rail)
+			}
+			if env.isDue(t, env.aliceID) {
+				t.Fatal("expected Alice not to be due after run 2 fulfilled refresh")
+			}
+		})
+	}
+}
+
+func TestWorkerMidGenerationRefreshSurvivesStatusOnlyPaths(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"unavailable", "timeout", "partial-search-fallback"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			env := newTestEnv(t)
+			env.seedHistory(t, env.aliceID, 6)
+			if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 0, library.DiscoverRequest{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := env.lib.ReplaceDiscoverCandidates(ctx, env.aliceID, []library.DiscoverCandidate{
+				{Title: "Cached Keep", Authors: []string{"Keep Author"}, OpenLibraryWorkKey: "/works/OLKEEPW", Reason: "keep"},
+			}, 6, library.DiscoverRequest{}); err != nil {
+				t.Fatal(err)
+			}
+			origGenAt := time.Now().Add(-time.Hour).UnixMilli()
+			if _, err := env.conn.ExecContext(ctx, `UPDATE discover_state SET generated_at = ? WHERE user_id = ?`, origGenAt, env.aliceID); err != nil {
+				t.Fatal(err)
+			}
+			if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
+				t.Fatal(err)
+			}
+
+			var llmCall atomic.Int32
+			prompts := make([]string, 2)
+			llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := llmCall.Add(1)
+				if n <= 2 {
+					prompts[n-1] = decodeLLMUserPrompt(t, r)
+				}
+				if n == 2 {
+					writeLLMJSON(w, `{"suggestions":[{"title":"Second Run Pick","author":"Second Author","reason":"second"}]}`)
+					return
+				}
+				switch mode {
+				case "unavailable":
+					env.updateFirstReadMoodAndRefresh(t, env.aliceID, "hopeful")
+					http.Error(w, "upstream boom", http.StatusInternalServerError)
+				case "timeout":
+					writeLLMJSON(w, `{"suggestions":[{"title":"Slow Pick","author":"Slow Author","reason":"slow"}]}`)
+				case "partial-search-fallback":
+					env.updateFirstReadMoodAndRefresh(t, env.aliceID, "hopeful")
+					writeLLMJSON(w, `{"suggestions":[{"title":"Broken Pick","author":"Bad Author","reason":"err"},{"title":"Read Book 1","author":"Author 1","reason":"owned"}]}`)
+				}
+			}))
+			t.Cleanup(llmSrv.Close)
+
+			olSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Query().Get("q") {
+				case "Slow Pick Slow Author":
+					env.updateFirstReadMoodAndRefresh(t, env.aliceID, "hopeful")
+					<-r.Context().Done()
+				case "Broken Pick Bad Author":
+					http.Error(w, "boom", http.StatusInternalServerError)
+				case "Read Book 1 Author 1":
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{"docs": []map[string]any{
+						{"key": "/works/OL100W", "title": "Read Book 1", "author_name": []string{"Author 1"}},
+					}})
+				case "Second Run Pick Second Author":
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{"docs": []map[string]any{
+						{"key": "/works/OLSECONDW", "title": "Second Run Pick", "author_name": []string{"Second Author"}},
+					}})
+				default:
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{"docs": []map[string]any{}})
+				}
+			}))
+			t.Cleanup(olSrv.Close)
+
+			if _, err := env.settings.Save(ctx, llm.Update{Enabled: true, BaseURL: llmSrv.URL + "/v1", ModelID: "m"}); err != nil {
+				t.Fatal(err)
+			}
+			worker := NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}}))
+			if mode == "timeout" {
+				worker.userTimeout = 100 * time.Millisecond
+			}
+
+			// Run 1 fails/times out/falls back, but preserves cache, generated_at, and the newer pending refresh.
+			worker.ProcessPending()
+			rail, err := env.lib.GetDiscoverRail(ctx, env.aliceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rail.Status != library.DiscoverStatusPending || rail.GeneratedAt == nil || *rail.GeneratedAt != origGenAt ||
+				len(rail.Candidates) != 1 || rail.Candidates[0].Title != "Cached Keep" {
+				t.Fatalf("after run 1 (%s): want pending keeping Cached Keep and generated_at=%d, got %+v", mode, origGenAt, rail)
+			}
+			if status, lastErr := env.discoverState(t, env.aliceID); status != library.DiscoverStatusPending || lastErr != "" {
+				t.Fatalf("after run 1 (%s): discover_state = (%q, %q), want (pending, \"\")", mode, status, lastErr)
+			}
+			if !env.isDue(t, env.aliceID) {
+				t.Fatalf("after run 1 (%s): expected Alice to remain due", mode)
+			}
+
+			// Run 2 fulfills the newer refresh using the updated profile.
+			worker.userTimeout = discoverUserTimeout
+			worker.ProcessPending()
+			if llmCall.Load() != 2 || !strings.Contains(prompts[1], "hopeful") {
+				t.Fatalf("run 2 (%s): calls=%d prompt=%s", mode, llmCall.Load(), prompts[1])
+			}
+			rail, err = env.lib.GetDiscoverRail(ctx, env.aliceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rail.Status != library.DiscoverStatusReady || len(rail.Candidates) != 1 || rail.Candidates[0].Title != "Second Run Pick" {
+				t.Fatalf("after run 2 (%s): want ready with Second Run Pick, got %+v", mode, rail)
+			}
+			if env.isDue(t, env.aliceID) {
+				t.Fatalf("after run 2 (%s): expected Alice not to be due", mode)
+			}
+		})
 	}
 }

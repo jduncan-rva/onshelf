@@ -76,7 +76,7 @@ func TestDiscoverTwoUserIsolation(t *testing.T) {
 			OpenLibraryWorkKey: "/works/OL20000002W",
 			Reason:             "Same author as Piranesi.",
 		},
-	}, 1); err != nil {
+	}, 1, DiscoverRequest{}); err != nil {
 		t.Fatalf("replace alice candidates: %v", err)
 	}
 	aliceRail, err := store.GetDiscoverRail(ctx, aliceID)
@@ -113,7 +113,7 @@ func TestDiscoverTwoUserIsolation(t *testing.T) {
 	if err := store.ReplaceDiscoverCandidates(ctx, bobID, []DiscoverCandidate{
 		{Title: "Piranesi", Authors: []string{"Susanna Clarke"}, OpenLibraryWorkKey: "/works/OL20807447W"},
 		{Title: "Jonathan Strange & Mr Norrell", Authors: []string{"Susanna Clarke"}, OpenLibraryWorkKey: "/works/OL20000002W"},
-	}, 0); err != nil {
+	}, 0, DiscoverRequest{}); err != nil {
 		t.Fatalf("replace bob candidates: %v", err)
 	}
 	bobRail, err = store.GetDiscoverRail(ctx, bobID)
@@ -240,7 +240,7 @@ func TestDiscoverOwnLibraryAndDismissalExclusion(t *testing.T) {
 		})
 	}
 
-	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, batch, 1); err != nil {
+	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, batch, 1, DiscoverRequest{}); err != nil {
 		t.Fatalf("replace candidates: %v", err)
 	}
 	rail, err := store.GetDiscoverRail(ctx, aliceID)
@@ -268,7 +268,7 @@ func TestDiscoverOwnLibraryAndDismissalExclusion(t *testing.T) {
 		{Title: "Keep 1 Renamed Edition", Authors: []string{"Someone"}, OpenLibraryWorkKey: "/works/OL101W"},
 		{Title: "The Keep 1", Authors: []string{"a."}, OpenLibraryWorkKey: "/works/OL999W"},
 		{Title: "Fresh Pick", Authors: []string{"New Author"}, OpenLibraryWorkKey: "/works/OL888W"},
-	}, 1); err != nil {
+	}, 1, DiscoverRequest{}); err != nil {
 		t.Fatalf("replace after dismiss: %v", err)
 	}
 	rail, err = store.GetDiscoverRail(ctx, aliceID)
@@ -482,7 +482,7 @@ func TestDiscoverDueUserRulesAndStatusPreservation(t *testing.T) {
 	store, _, aliceID, bobID, now := newDiscoverTestEnv(t)
 
 	// Mark Bob evaluated so we only check Alice cleanly.
-	if err := store.SetDiscoverStatus(ctx, bobID, DiscoverStatusInsufficientHistory, "", 0); err != nil {
+	if err := store.SetDiscoverStatus(ctx, bobID, DiscoverStatusInsufficientHistory, "", 0, DiscoverRequest{}); err != nil {
 		t.Fatalf("set bob status: %v", err)
 	}
 	isDue := func(userID string) bool {
@@ -505,7 +505,7 @@ func TestDiscoverDueUserRulesAndStatusPreservation(t *testing.T) {
 	}
 
 	// Mark insufficient_history with current count 0 -> NOT due even 30 days later.
-	if err := store.SetDiscoverStatus(ctx, aliceID, DiscoverStatusInsufficientHistory, "", 0); err != nil {
+	if err := store.SetDiscoverStatus(ctx, aliceID, DiscoverStatusInsufficientHistory, "", 0, DiscoverRequest{}); err != nil {
 		t.Fatalf("set insufficient_history: %v", err)
 	}
 	if isDue(aliceID) {
@@ -527,7 +527,7 @@ func TestDiscoverDueUserRulesAndStatusPreservation(t *testing.T) {
 	}
 
 	// Update count to 1 -> quiet again until manual refresh.
-	if err := store.SetDiscoverStatus(ctx, aliceID, DiscoverStatusInsufficientHistory, "", 1); err != nil {
+	if err := store.SetDiscoverStatus(ctx, aliceID, DiscoverStatusInsufficientHistory, "", 1, DiscoverRequest{}); err != nil {
 		t.Fatalf("set insufficient_history count 1: %v", err)
 	}
 	if isDue(aliceID) {
@@ -539,12 +539,16 @@ func TestDiscoverDueUserRulesAndStatusPreservation(t *testing.T) {
 	if !isDue(aliceID) {
 		t.Fatal("expected user to be due after manual refresh")
 	}
+	profile, err := store.GetDiscoverProfile(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("get profile after refresh: %v", err)
+	}
 
 	// Replace candidates -> ready, generated_at set, not due until > 7 days.
 	genTime := now.UnixMilli()
 	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
 		{Title: "Cached Pick", Authors: []string{"Cached Author"}, OpenLibraryWorkKey: "/works/OLC1W", Reason: "Cached."},
-	}, 1); err != nil {
+	}, 1, profile.Request); err != nil {
 		t.Fatalf("replace candidates: %v", err)
 	}
 	if isDue(aliceID) {
@@ -560,7 +564,7 @@ func TestDiscoverDueUserRulesAndStatusPreservation(t *testing.T) {
 	}
 
 	// Mark unavailable -> keeps cached candidates and original generated_at; retry after > 6h.
-	if err := store.SetDiscoverStatus(ctx, aliceID, DiscoverStatusUnavailable, "provider timeout", 1); err != nil {
+	if err := store.SetDiscoverStatus(ctx, aliceID, DiscoverStatusUnavailable, "provider timeout", 1, DiscoverRequest{}); err != nil {
 		t.Fatalf("set unavailable: %v", err)
 	}
 	rail, err := store.GetDiscoverRail(ctx, aliceID)
@@ -592,7 +596,7 @@ func TestDiscoverDueUserRulesAndStatusPreservation(t *testing.T) {
 	}
 
 	// SetDiscoverStatus rejects ready.
-	if err := store.SetDiscoverStatus(ctx, aliceID, DiscoverStatusReady, "", 1); !errors.Is(err, ErrInvalidInput) {
+	if err := store.SetDiscoverStatus(ctx, aliceID, DiscoverStatusReady, "", 1, DiscoverRequest{}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for ready in SetDiscoverStatus, got %v", err)
 	}
 }
@@ -657,7 +661,7 @@ func TestDiscoverProfileCapPrioritizesSignalAndKeepsExclusions(t *testing.T) {
 	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
 		{Title: "TBR 14", Authors: []string{"Author"}, OpenLibraryWorkKey: "/works/OLT14W"},
 		{Title: "Fresh", Authors: []string{"New"}, OpenLibraryWorkKey: "/works/OLF1W"},
-	}, profile.HistoryCount); err != nil {
+	}, profile.HistoryCount, profile.Request); err != nil {
 		t.Fatalf("replace: %v", err)
 	}
 	rail, err := store.GetDiscoverRail(ctx, aliceID)
@@ -681,7 +685,7 @@ func TestDiscoverReplaceIfAnyPreservesStateWhenAllExcluded(t *testing.T) {
 	}
 	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
 		{Title: "Dismissed Book", Authors: []string{"Skip Author"}, OpenLibraryWorkKey: "/works/OLDISM1W", Reason: "skip"},
-	}, 1); err != nil {
+	}, 1, DiscoverRequest{}); err != nil {
 		t.Fatalf("seed dismiss candidate: %v", err)
 	}
 	seeded, err := store.GetDiscoverRail(ctx, aliceID)
@@ -695,7 +699,7 @@ func TestDiscoverReplaceIfAnyPreservesStateWhenAllExcluded(t *testing.T) {
 	origGen := now.UnixMilli()
 	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
 		{Title: "Cached Pick", Authors: []string{"Cached Author"}, OpenLibraryWorkKey: "/works/OLCACHE1W", Reason: "keep"},
-	}, 1); err != nil {
+	}, 1, DiscoverRequest{}); err != nil {
 		t.Fatalf("seed cached candidate: %v", err)
 	}
 	*now = now.Add(time.Hour)
@@ -710,7 +714,7 @@ func TestDiscoverReplaceIfAnyPreservesStateWhenAllExcluded(t *testing.T) {
 			{Title: "Dismissed Book", Authors: []string{"Skip Author"}, OpenLibraryWorkKey: "/works/OLDISM1W"},
 		}},
 	} {
-		replaced, err := store.ReplaceDiscoverCandidatesIfAny(ctx, aliceID, tc.candidates, 2)
+		replaced, err := store.ReplaceDiscoverCandidatesIfAny(ctx, aliceID, tc.candidates, 2, DiscoverRequest{})
 		if err != nil {
 			t.Fatalf("%s: unexpected error: %v", tc.name, err)
 		}
@@ -731,7 +735,7 @@ func TestDiscoverReplaceIfAnyPreservesStateWhenAllExcluded(t *testing.T) {
 	replaced, err := store.ReplaceDiscoverCandidatesIfAny(ctx, aliceID, []DiscoverCandidate{
 		{Title: "Owned Book", Authors: []string{"Owner Author"}, OpenLibraryWorkKey: "/works/OLOWN1W"},
 		{Title: "Fresh Pick", Authors: []string{"Fresh Author"}, OpenLibraryWorkKey: "/works/OLFRESH1W", Reason: "new"},
-	}, 1)
+	}, 1, DiscoverRequest{})
 	if err != nil {
 		t.Fatalf("replace with survivor: %v", err)
 	}
@@ -746,4 +750,224 @@ func TestDiscoverReplaceIfAnyPreservesStateWhenAllExcluded(t *testing.T) {
 		len(rail.Candidates) != 1 || rail.Candidates[0].Title != "Fresh Pick" {
 		t.Fatalf("unexpected rail after survivor replace: %+v", rail)
 	}
+}
+
+func assertDiscoverDue(t *testing.T, store *Store, userID string, want bool) {
+	t.Helper()
+	due, err := store.ListDueDiscoverUsers(context.Background())
+	if err != nil {
+		t.Fatalf("list due: %v", err)
+	}
+	got := false
+	for _, u := range due {
+		if u.UserID == userID {
+			got = true
+			break
+		}
+	}
+	if got != want {
+		t.Fatalf("user %s due = %v, want %v", userID, got, want)
+	}
+}
+
+func assertDiscoverPendingState(t *testing.T, store *Store, userID, wantTitle string, wantGenAt int64) {
+	t.Helper()
+	rail, err := store.GetDiscoverRail(context.Background(), userID)
+	if err != nil {
+		t.Fatalf("get rail: %v", err)
+	}
+	if rail.Status != DiscoverStatusPending {
+		t.Fatalf("status = %q, want %q", rail.Status, DiscoverStatusPending)
+	}
+	if wantTitle != "" && (len(rail.Candidates) != 1 || rail.Candidates[0].Title != wantTitle) {
+		t.Fatalf("candidates = %+v, want [%s]", rail.Candidates, wantTitle)
+	}
+	if wantGenAt > 0 && (rail.GeneratedAt == nil || *rail.GeneratedAt != wantGenAt) {
+		t.Fatalf("generated_at = %v, want %d", rail.GeneratedAt, wantGenAt)
+	}
+	var lastErr string
+	if err := store.db.QueryRow(`SELECT last_error FROM discover_state WHERE user_id = ?`, userID).Scan(&lastErr); err != nil {
+		t.Fatalf("load last_error: %v", err)
+	}
+	if lastErr != "" {
+		t.Fatalf("pending row last_error = %q, want empty", lastErr)
+	}
+	assertDiscoverDue(t, store, userID, true)
+}
+
+func TestDiscoverEqualClockRefreshPreservation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, _, aliceID, bobID, now := newDiscoverTestEnv(t)
+
+	// Keep Bob out of due lists.
+	if err := store.SetDiscoverStatus(ctx, bobID, DiscoverStatusInsufficientHistory, "", 0, DiscoverRequest{}); err != nil {
+		t.Fatalf("set bob: %v", err)
+	}
+	if _, err := store.CreateWork(ctx, aliceID, CreateWorkInput{
+		Title: "Owned One", Authors: []string{"Auth"}, OpenLibraryWorkKey: "/works/OLOWNW", Status: "read",
+	}); err != nil {
+		t.Fatalf("create work: %v", err)
+	}
+
+	// Clock stays frozen at *now across all calls below.
+	if err := store.RequestDiscoverRefresh(ctx, aliceID); err != nil {
+		t.Fatalf("request 1: %v", err)
+	}
+	p1, err := store.GetDiscoverProfile(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("profile 1: %v", err)
+	}
+	// Profile JSON payload must stay unchanged even when Request is set.
+	var payload map[string]any
+	raw, err := json.Marshal(p1)
+	if err != nil {
+		t.Fatalf("marshal profile: %v", err)
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("unmarshal profile: %v", err)
+	}
+	if len(payload) != 2 || payload["history_count"] == nil || payload["books"] == nil {
+		t.Fatalf("unexpected profile JSON keys: %s", raw)
+	}
+
+	// Second refresh in the exact same millisecond gets a distinct identity.
+	if err := store.RequestDiscoverRefresh(ctx, aliceID); err != nil {
+		t.Fatalf("request 2: %v", err)
+	}
+	p2, err := store.GetDiscoverProfile(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("profile 2: %v", err)
+	}
+	if p1.Request == p2.Request {
+		t.Fatalf("equal-clock refresh reused request identity: %+v", p1.Request)
+	}
+
+	// Every terminal write acknowledging only p1.Request must preserve p2.Request as pending and due.
+	genAt := now.UnixMilli()
+	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
+		{Title: "Run One Pick", Authors: []string{"A"}, OpenLibraryWorkKey: "/works/OL1W", Reason: "r1"},
+	}, 1, p1.Request); err != nil {
+		t.Fatalf("replace with stale request: %v", err)
+	}
+	assertDiscoverPendingState(t, store, aliceID, "Run One Pick", genAt)
+
+	replaced, err := store.ReplaceDiscoverCandidatesIfAny(ctx, aliceID, []DiscoverCandidate{
+		{Title: "Owned One", Authors: []string{"Auth"}, OpenLibraryWorkKey: "/works/OLOWNW"},
+	}, 1, p1.Request)
+	if err != nil || replaced {
+		t.Fatalf("replace-if-any excluded: replaced=%v err=%v", replaced, err)
+	}
+	assertDiscoverPendingState(t, store, aliceID, "Run One Pick", genAt)
+
+	if err := store.SetDiscoverStatus(ctx, aliceID, DiscoverStatusUnavailable, "stale failure", 1, p1.Request); err != nil {
+		t.Fatalf("unavailable with stale request: %v", err)
+	}
+	assertDiscoverPendingState(t, store, aliceID, "Run One Pick", genAt)
+
+	if err := store.SetDiscoverStatus(ctx, aliceID, DiscoverStatusInsufficientHistory, "", 1, p1.Request); err != nil {
+		t.Fatalf("insufficient_history with stale request: %v", err)
+	}
+	assertDiscoverPendingState(t, store, aliceID, "Run One Pick", genAt)
+
+	replaced, err = store.ReplaceDiscoverCandidatesIfAny(ctx, aliceID, []DiscoverCandidate{
+		{Title: "Run One Survivor", Authors: []string{"A"}, OpenLibraryWorkKey: "/works/OL2W", Reason: "r1s"},
+	}, 1, p1.Request)
+	if err != nil || !replaced {
+		t.Fatalf("replace-if-any survivor: replaced=%v err=%v", replaced, err)
+	}
+	assertDiscoverPendingState(t, store, aliceID, "Run One Survivor", genAt)
+
+	// Acknowledging p2.Request clears pending and marks Alice not due.
+	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
+		{Title: "Run Two Pick", Authors: []string{"B"}, OpenLibraryWorkKey: "/works/OL3W", Reason: "r2"},
+	}, 1, p2.Request); err != nil {
+		t.Fatalf("replace with current request: %v", err)
+	}
+	rail, err := store.GetDiscoverRail(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("get final rail: %v", err)
+	}
+	if rail.Status != DiscoverStatusReady || len(rail.Candidates) != 1 || rail.Candidates[0].Title != "Run Two Pick" {
+		t.Fatalf("final rail = %+v", rail)
+	}
+	assertDiscoverDue(t, store, aliceID, false)
+
+	// Another equal-clock refresh right after completion still gets a fresh identity and stays pending across a stale write.
+	if err := store.RequestDiscoverRefresh(ctx, aliceID); err != nil {
+		t.Fatalf("request 3 after completion: %v", err)
+	}
+	p3, err := store.GetDiscoverProfile(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("profile 3: %v", err)
+	}
+	if err := store.SetDiscoverStatus(ctx, aliceID, DiscoverStatusUnavailable, "replayed old", 1, p1.Request); err != nil {
+		t.Fatalf("replayed stale write: %v", err)
+	}
+	assertDiscoverPendingState(t, store, aliceID, "Run Two Pick", genAt)
+	if err := store.SetDiscoverStatus(ctx, aliceID, DiscoverStatusUnavailable, "real failure", 1, p3.Request); err != nil {
+		t.Fatalf("ack request 3: %v", err)
+	}
+	rail, err = store.GetDiscoverRail(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("get rail after ack 3: %v", err)
+	}
+	if rail.Status != DiscoverStatusUnavailable {
+		t.Fatalf("status after ack 3 = %q, want unavailable", rail.Status)
+	}
+	assertDiscoverDue(t, store, aliceID, false)
+}
+
+func TestDiscoverRefreshAfterRunWithNoRequestSurvives(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, _, aliceID, bobID, _ := newDiscoverTestEnv(t)
+
+	if err := store.SetDiscoverStatus(ctx, bobID, DiscoverStatusInsufficientHistory, "", 0, DiscoverRequest{}); err != nil {
+		t.Fatalf("set bob: %v", err)
+	}
+
+	// Never-evaluated user: profile snapshot captures zero DiscoverRequest.
+	p0, err := store.GetDiscoverProfile(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("profile 0: %v", err)
+	}
+	if p0.Request != (DiscoverRequest{}) {
+		t.Fatalf("expected zero request before any refresh, got %+v", p0.Request)
+	}
+
+	// Refresh arrives mid-run (same clock).
+	if err := store.RequestDiscoverRefresh(ctx, aliceID); err != nil {
+		t.Fatalf("request refresh: %v", err)
+	}
+
+	// Both candidate replacement and status-only writes from the no-request run preserve pending + due.
+	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
+		{Title: "Initial Pick", Authors: []string{"A"}, OpenLibraryWorkKey: "/works/OL1W", Reason: "init"},
+	}, 0, p0.Request); err != nil {
+		t.Fatalf("replace with zero request: %v", err)
+	}
+	assertDiscoverPendingState(t, store, aliceID, "Initial Pick", 0)
+
+	if err := store.SetDiscoverStatus(ctx, aliceID, DiscoverStatusInsufficientHistory, "", 0, p0.Request); err != nil {
+		t.Fatalf("status with zero request: %v", err)
+	}
+	assertDiscoverPendingState(t, store, aliceID, "Initial Pick", 0)
+
+	// Next run captures the pending request and acknowledges it cleanly.
+	p1, err := store.GetDiscoverProfile(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("profile 1: %v", err)
+	}
+	if err := store.SetDiscoverStatus(ctx, aliceID, DiscoverStatusInsufficientHistory, "", 0, p1.Request); err != nil {
+		t.Fatalf("ack status: %v", err)
+	}
+	rail, err := store.GetDiscoverRail(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("get rail: %v", err)
+	}
+	if rail.Status != DiscoverStatusInsufficientHistory {
+		t.Fatalf("status = %q, want insufficient_history", rail.Status)
+	}
+	assertDiscoverDue(t, store, aliceID, false)
 }
