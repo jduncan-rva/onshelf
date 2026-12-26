@@ -149,9 +149,9 @@ func TestMigration027DropSeriesBibliographyProvenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM series
-		WHERE id = 's1' AND bibliography_status = 'pending' AND bibliography_attempts = 0
-		  AND bibliography_next_at = 0 AND bibliography_error = '' AND bibliography_generation = 5`); n != 1 {
-		t.Fatalf("work_series delete trigger did not requeue series cleanly: %d", n)
+		WHERE id = 's1' AND bibliography_status = 'ready' AND bibliography_attempts = 2
+		  AND bibliography_next_at = 12345 AND bibliography_error = 'prev' AND bibliography_generation = 4`); n != 1 {
+		t.Fatalf("work_series delete trigger modified ready series: %d", n)
 	}
 	if _, err := conn.Exec(`DELETE FROM series WHERE id = 's1'`); err != nil {
 		t.Fatal(err)
@@ -161,5 +161,111 @@ func TestMigration027DropSeriesBibliographyProvenance(t *testing.T) {
 	}
 	if n := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
 		t.Fatalf("foreign_key_check violations after cleanup = %d", n)
+	}
+}
+
+func TestMigration028SeriesBibliographyReadyGuard(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path, raw := openMigratedBefore(t, ctx, "028")
+	if _, err := raw.Exec(`
+		INSERT INTO works(id,title,sort_title,normalized_key,description,enrichment_status,enrichment_error,created_at,updated_at) VALUES
+			('w1','One','one','w1','','complete','',1,2),
+			('w2','Two','two','w2','','complete','',1,2),
+			('w3','Three','three','w3','','complete','',1,2);
+		INSERT INTO series(id,name,normalized_name,created_at,bibliography_status,bibliography_attempts,bibliography_next_at,bibliography_error,bibliography_generation) VALUES
+			('s_ready','Ready','ready',1,'pending',0,0,'',0),
+			('s_pending','Pending','pending',1,'pending',1,500,'retry',1),
+			('s_empty','Empty','empty',1,'empty',0,0,'',2),
+			('s_failed','Failed','failed',1,'failed',3,99999,'boom',3);
+		INSERT INTO work_series(work_id,series_id,position,position_label) VALUES ('w1','s_ready',1.0,'1');
+		UPDATE series SET bibliography_status = 'ready', bibliography_attempts = 2,
+			bibliography_next_at = 12345, bibliography_error = 'prev', bibliography_generation = 4
+		WHERE id = 's_ready';
+		INSERT INTO series_volumes(series_id,position,title) VALUES ('s_ready',2,'Cached Vol');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if n := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign_key_check violations after 028 = %d", n)
+	}
+
+	assertReadyUntouched := func(step string) {
+		t.Helper()
+		if n := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM series
+			WHERE id = 's_ready' AND bibliography_status = 'ready' AND bibliography_attempts = 2
+			  AND bibliography_next_at = 12345 AND bibliography_error = 'prev' AND bibliography_generation = 4`); n != 1 {
+			t.Fatalf("%s modified ready series", step)
+		}
+		if n := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM series_volumes
+			WHERE series_id = 's_ready' AND position = 2 AND title = 'Cached Vol'`); n != 1 {
+			t.Fatalf("%s modified ready series_volumes", step)
+		}
+	}
+
+	// INSERT, UPDATE (position, work_id, and move to non-ready series), and DELETE on ready series.
+	for _, tc := range []struct {
+		step, query string
+	}{
+		{"insert", `INSERT INTO work_series(work_id,series_id,position,position_label) VALUES ('w2','s_ready',2.0,'2')`},
+		{"update position", `UPDATE work_series SET position = 2.5, position_label = '2.5' WHERE work_id = 'w2' AND series_id = 's_ready'`},
+		{"update work_id", `UPDATE work_series SET work_id = 'w3' WHERE work_id = 'w2' AND series_id = 's_ready'`},
+		{"delete", `DELETE FROM work_series WHERE work_id = 'w3' AND series_id = 's_ready'`},
+	} {
+		if _, err := conn.Exec(tc.query); err != nil {
+			t.Fatalf("%s: %v", tc.step, err)
+		}
+		assertReadyUntouched(tc.step)
+	}
+
+	// Moving a member from ready -> pending leaves ready untouched and requeues pending.
+	if _, err := conn.Exec(`UPDATE work_series SET series_id = 's_pending' WHERE work_id = 'w1' AND series_id = 's_ready'`); err != nil {
+		t.Fatal(err)
+	}
+	assertReadyUntouched("move ready->pending")
+	if n := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM series
+		WHERE id = 's_pending' AND bibliography_status = 'pending' AND bibliography_attempts = 0
+		  AND bibliography_next_at = 0 AND bibliography_error = '' AND bibliography_generation = 2`); n != 1 {
+		t.Fatalf("move into pending series did not requeue it")
+	}
+
+	// Non-ready series (pending, empty, failed) still requeue on insert, update, and delete.
+	for _, tc := range []struct {
+		id  string
+		gen int
+	}{
+		{"s_pending", 2},
+		{"s_empty", 2},
+		{"s_failed", 3},
+	} {
+		if _, err := conn.Exec(`INSERT INTO work_series(work_id,series_id,position,position_label) VALUES ('w2',?,2.0,'2')`, tc.id); err != nil {
+			t.Fatalf("insert %s: %v", tc.id, err)
+		}
+		if n := queryScalarInt(t, ctx, conn, `SELECT COUNT(*) FROM series
+			WHERE id = ? AND bibliography_status = 'pending' AND bibliography_attempts = 0
+			  AND bibliography_next_at = 0 AND bibliography_error = '' AND bibliography_generation = ?`, tc.id, tc.gen+1); n != 1 {
+			t.Fatalf("insert did not requeue %s", tc.id)
+		}
+		if _, err := conn.Exec(`UPDATE work_series SET position = 3.0 WHERE work_id = 'w2' AND series_id = ?`, tc.id); err != nil {
+			t.Fatalf("update %s: %v", tc.id, err)
+		}
+		if n := queryScalarInt(t, ctx, conn, `SELECT bibliography_generation FROM series WHERE id = ?`, tc.id); n != tc.gen+2 {
+			t.Fatalf("update %s generation = %d, want %d", tc.id, n, tc.gen+2)
+		}
+		if _, err := conn.Exec(`DELETE FROM work_series WHERE work_id = 'w2' AND series_id = ?`, tc.id); err != nil {
+			t.Fatalf("delete %s: %v", tc.id, err)
+		}
+		if n := queryScalarInt(t, ctx, conn, `SELECT bibliography_generation FROM series WHERE id = ?`, tc.id); n != tc.gen+3 {
+			t.Fatalf("delete %s generation = %d, want %d", tc.id, n, tc.gen+3)
+		}
 	}
 }
