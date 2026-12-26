@@ -654,3 +654,162 @@ func TestAudiobookRunSeriesBackfillAndOverrides(t *testing.T) {
 		t.Fatalf("repeat sync updated_at = %d, want %d", got, backfilledTS)
 	}
 }
+
+func TestAudiobookDNFTransitionClearsDNFReason(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	str := func(v string) *string { return &v }
+	rating := 3.5
+	dnfStatus := "dnf"
+	baseImp := func(reason *string) Impression {
+		return Impression{
+			Summary:   "Not clicking right now",
+			Moods:     []string{"dark", "tense"},
+			Pace:      str("slow"),
+			Worked:    []string{"atmosphere"},
+			Dragged:   []string{"pacing"},
+			DNFReason: reason,
+			Keep:      str("unhaul"),
+		}
+	}
+	wantOverflow := &ImpressionOverflow{Moods: []string{"moody"}, Pace: str("uneven")}
+
+	cases := []struct {
+		name      string
+		runStatus string
+		wantState string
+		apply     func(s *Store, userID string, in AudiobookRunInput) error
+	}{
+		{
+			name:      "upsert_to_reading",
+			runStatus: "reading",
+			wantState: "reading",
+			apply: func(s *Store, userID string, in AudiobookRunInput) error {
+				return s.UpsertAudiobookRun(ctx, userID, in)
+			},
+		},
+		{
+			name:      "upsert_to_read",
+			runStatus: "finished",
+			wantState: "read",
+			apply: func(s *Store, userID string, in AudiobookRunInput) error {
+				return s.UpsertAudiobookRun(ctx, userID, in)
+			},
+		},
+		{
+			name:      "update_to_reading",
+			runStatus: "reading",
+			wantState: "reading",
+			apply: func(s *Store, userID string, in AudiobookRunInput) error {
+				ok, err := s.UpdateAudiobookRunProgress(ctx, userID, in)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					t.Fatalf("expected UpdateAudiobookRunProgress to match existing run")
+				}
+				return nil
+			},
+		},
+		{
+			name:      "update_to_read",
+			runStatus: "finished",
+			wantState: "read",
+			apply: func(s *Store, userID string, in AudiobookRunInput) error {
+				ok, err := s.UpdateAudiobookRunProgress(ctx, userID, in)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					t.Fatalf("expected UpdateAudiobookRunProgress to match existing run")
+				}
+				return nil
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, alice, bob := audiobookFixture(t)
+			key := "k_" + tc.name
+			const title = "DNF Audiobook"
+			if err := s.UpsertAudiobookRun(ctx, alice, AudiobookRunInput{
+				Title: title, Author: "D. Author", SourceKey: key, Status: "reading", StartedAt: "2026-03-01T00:00:00Z",
+			}); err != nil {
+				t.Fatalf("seed alice run: %v", err)
+			}
+			workID, _ := mustFindSingleRunWork(t, s, alice, title)
+
+			aliceImp := baseImp(str("pacing"))
+			if _, err := s.UpsertUserState(ctx, alice, workID, UserStateInput{
+				Status:             &dnfStatus,
+				Impression:         &aliceImp,
+				ImpressionOverflow: wantOverflow,
+			}); err != nil {
+				t.Fatalf("set alice dnf state: %v", err)
+			}
+			if err := s.UpsertAudiobookRun(ctx, bob, AudiobookRunInput{
+				Title: title, Author: "D. Author", SourceKey: key + "_bob", Status: "reading", StartedAt: "2026-03-01T00:00:00Z",
+			}); err != nil {
+				t.Fatalf("seed bob run: %v", err)
+			}
+			bobImp := baseImp(str("content"))
+			if _, err := s.UpsertUserState(ctx, bob, workID, UserStateInput{
+				Status:     &dnfStatus,
+				Impression: &bobImp,
+			}); err != nil {
+				t.Fatalf("set bob dnf state: %v", err)
+			}
+
+			in := AudiobookRunInput{
+				Title: title, Author: "D. Author", SourceKey: key,
+				Status: tc.runStatus, StartedAt: "2026-03-01T00:00:00Z",
+			}
+			if tc.runStatus == "finished" {
+				in.FinishedAt = "2026-03-05T00:00:00Z"
+			}
+			if err := tc.apply(s, alice, in); err != nil {
+				t.Fatalf("apply audiobook transition: %v", err)
+			}
+
+			gotAlice, err := s.GetWork(ctx, alice, workID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantAliceImp := baseImp(nil)
+			if gotAlice.UserStatus != tc.wantState {
+				t.Fatalf("alice status = %q, want %q", gotAlice.UserStatus, tc.wantState)
+			}
+			if gotAlice.UserBook.Impression == nil || !reflect.DeepEqual(*gotAlice.UserBook.Impression, wantAliceImp) {
+				t.Fatalf("alice impression = %+v, want %+v", gotAlice.UserBook.Impression, wantAliceImp)
+			}
+			if !gotAlice.UserBook.ImpressionLocked || !reflect.DeepEqual(gotAlice.UserBook.ImpressionOverflow, wantOverflow) {
+				t.Fatalf("alice lock/overflow = (%v, %+v), want (true, %+v)", gotAlice.UserBook.ImpressionLocked, gotAlice.UserBook.ImpressionOverflow, wantOverflow)
+			}
+
+			// Raw DB column must also have dnf_reason cleared so JSON queries/facets/stats agree.
+			var rawDNFReason *string
+			if err := s.db.QueryRowContext(ctx, `SELECT json_extract(impression_json, '$.dnf_reason') FROM user_books WHERE user_id = ? AND work_id = ?`, alice, workID).Scan(&rawDNFReason); err != nil {
+				t.Fatal(err)
+			}
+			if rawDNFReason != nil {
+				t.Fatalf("raw impression_json dnf_reason = %q, want NULL", *rawDNFReason)
+			}
+
+			// Subsequent partial user-state update without status must succeed.
+			if _, err := s.UpsertUserState(ctx, alice, workID, UserStateInput{Rating: &rating}); err != nil {
+				t.Fatalf("partial UpsertUserState after transition failed: %v", err)
+			}
+
+			// Bob's account state must remain isolated and untouched.
+			gotBob, err := s.GetWork(ctx, bob, workID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gotBob.UserStatus != "dnf" || gotBob.UserBook.Impression == nil || !reflect.DeepEqual(*gotBob.UserBook.Impression, bobImp) {
+				t.Fatalf("bob state changed: status=%q imp=%+v", gotBob.UserStatus, gotBob.UserBook.Impression)
+			}
+		})
+	}
+}
