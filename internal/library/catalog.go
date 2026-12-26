@@ -161,6 +161,22 @@ func (s *Store) CreateWork(ctx context.Context, userID string, in CreateWorkInpu
 // work was created, only after the transaction commits. Callers needing details
 // can load them separately.
 func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInput) (CommitResult, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return CommitResult{}, err
+	}
+	defer tx.Rollback()
+	res, err := s.commitWorkTx(ctx, tx, userID, in)
+	if err != nil {
+		return CommitResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return CommitResult{}, err
+	}
+	return res, nil
+}
+
+func (s *Store) commitWorkTx(ctx context.Context, tx *sql.Tx, userID string, in CreateWorkInput) (CommitResult, error) {
 	status, enrichStatus, err := validateCreateWork(in)
 	if err != nil {
 		return CommitResult{}, err
@@ -170,11 +186,6 @@ func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInpu
 	}
 
 	now := s.now().UnixMilli()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return CommitResult{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
 	workID, editionID, created, err := s.matchOrCreateWorkTx(ctx, tx, in, enrichStatus, now)
 	if err != nil {
 		return CommitResult{}, err
@@ -204,9 +215,6 @@ func (s *Store) CommitWork(ctx context.Context, userID string, in CreateWorkInpu
 	var pending bool
 	if err := tx.QueryRowContext(ctx, `SELECT enrichment_status = 'pending' FROM works WHERE id = ?`, workID).Scan(&pending); err != nil {
 		return CommitResult{}, fmt.Errorf("load enrichment status: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return CommitResult{}, err
 	}
 	return CommitResult{WorkID: workID, EditionID: editionID, Created: created, EnrichmentPending: pending}, nil
 }
