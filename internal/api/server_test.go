@@ -451,29 +451,67 @@ func TestAPIPersonalResourceOwnership(t *testing.T) {
 		t.Fatalf("admin read run changed: %+v", got)
 	}
 
-	// API key owned by admin.
-	res, body = f.send("POST", "/api/v1/api-keys", admin, map[string]string{"name": "laptop"})
-	if res.StatusCode != http.StatusCreated {
-		t.Fatalf("admin create key = %d: %s", res.StatusCode, body)
+	// API keys owned by admin and member.
+	createAPIKey := func(a actor, name string) (auth.APIKey, string) {
+		t.Helper()
+		res, body := f.send("POST", "/api/v1/api-keys", a, map[string]string{"name": name})
+		if res.StatusCode != http.StatusCreated {
+			t.Fatalf("create %s key = %d: %s", name, res.StatusCode, body)
+		}
+		var out struct {
+			APIKey auth.APIKey `json:"api_key"`
+			Token  string      `json:"token"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatalf("decode %s key: %v (%s)", name, err, body)
+		}
+		return out.APIKey, out.Token
 	}
-	var created struct {
-		APIKey struct {
-			ID string `json:"id"`
-		} `json:"api_key"`
-		Token string `json:"token"`
-	}
-	_ = json.Unmarshal(body, &created)
+	adminKey, adminToken := createAPIKey(admin, "laptop")
+	memberKey, _ := createAPIKey(member, "reader")
 
-	res, body = f.send("DELETE", "/api/v1/api-keys/"+created.APIKey.ID, member, nil)
+	res, body = f.send("DELETE", "/api/v1/api-keys/"+adminKey.ID, member, nil)
 	if res.StatusCode != http.StatusNotFound {
 		t.Fatalf("member DELETE admin key = %d: %s", res.StatusCode, body)
 	}
 
-	res, body = f.send("GET", "/api/v1/api-keys", admin, nil)
-	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), created.APIKey.ID) {
-		t.Fatalf("admin key missing from list = %d: %s", res.StatusCode, body)
+	listAPIKeys := func(a actor) []auth.APIKey {
+		t.Helper()
+		res, body := f.send("GET", "/api/v1/api-keys", a, nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("list api keys = %d: %s", res.StatusCode, body)
+		}
+		var out struct {
+			APIKeys []auth.APIKey `json:"api_keys"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatalf("decode api keys: %v (%s)", err, body)
+		}
+		return out.APIKeys
 	}
-	res, body = f.send("GET", "/api/v1/auth/me", actor{key: created.Token}, nil)
+	containsKey := func(keys []auth.APIKey, id, name string) bool {
+		return slices.ContainsFunc(keys, func(k auth.APIKey) bool {
+			return k.ID == id && (name == "" || k.Name == name)
+		})
+	}
+
+	adminKeys := listAPIKeys(admin)
+	if !containsKey(adminKeys, adminKey.ID, "laptop") {
+		t.Fatalf("admin key missing from admin list: %+v", adminKeys)
+	}
+	if containsKey(adminKeys, memberKey.ID, "") {
+		t.Fatalf("member key leaked into admin list: %+v", adminKeys)
+	}
+
+	memberKeys := listAPIKeys(member)
+	if !containsKey(memberKeys, memberKey.ID, "reader") {
+		t.Fatalf("member key missing from member list: %+v", memberKeys)
+	}
+	if containsKey(memberKeys, adminKey.ID, "") {
+		t.Fatalf("admin key leaked into member list: %+v", memberKeys)
+	}
+
+	res, body = f.send("GET", "/api/v1/auth/me", actor{key: adminToken}, nil)
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("admin key no longer authenticates = %d: %s", res.StatusCode, body)
 	}
