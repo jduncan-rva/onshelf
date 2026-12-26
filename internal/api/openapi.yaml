@@ -1142,7 +1142,7 @@ components:
               items: { $ref: "#/components/schemas/DismissedContentWarning" }
             openwarnings_contribution_eligible:
               type: boolean
-              description: True when at least one manual content warning on this work passes the OpenWarnings closed-ToS firewall and differs from the local dataset; omitted when false.
+              description: True when at least one manual content warning on this work passes the OpenWarnings closed-ToS firewall, differs from the local dataset, and direct OpenWarnings intake is configured with enrichment enabled; omitted when false, unconfigured, invalid manifest URL, or ONSHELF_DISABLE_ENRICHMENT=1.
     CheckResult:
       type: object
       required: [query, matched_by, verdict, headline, content_warnings, content_warning_status]
@@ -2500,7 +2500,7 @@ paths:
   /works/{id}/content-warnings/contribution:
     get:
       summary: Prepare an explicit CC0 OpenWarnings contribution draft for a visible work
-      description: Returns public-metadata-only work fields, manual warnings passing the closed-ToS firewall (excluding StoryGraph, unmodified OpenWarnings dataset entries, and identical dataset matches), exclusion counts, and intake availability. Works even when OpenWarnings sync is unconfigured or unavailable so manual YAML/GitHub fallbacks remain usable.
+      description: Returns public-metadata-only work fields, manual warnings passing the closed-ToS firewall (excluding StoryGraph, unmodified OpenWarnings dataset entries, and identical dataset matches), exclusion counts, and intake availability. Still returns 200 with intake_available=false when intake is unconfigured, the persisted manifest URL is invalid, the OpenWarnings service is nil, or ONSHELF_DISABLE_ENRICHMENT=1; the Web UI hides the suggestion trigger unless WorkDetail.openwarnings_contribution_eligible is true.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:

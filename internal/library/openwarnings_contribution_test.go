@@ -270,7 +270,8 @@ func TestOpenWarningsContributionFirewallAndDeduplication(t *testing.T) {
 		}
 	}
 
-	// WorkDetail.OpenWarningsContributionEligible is true.
+	// WorkDetail.OpenWarningsContributionEligible is true when intake is available.
+	env.store.SetOpenWarningsContributionAvailable(func(context.Context) (bool, error) { return true, nil })
 	detail, err := env.store.GetWork(ctx, env.alice, w.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -438,15 +439,20 @@ func TestOpenWarningsContributionConfirmationsVisibilityAndEligibilityFlag(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Only a StoryGraph row and an unmodified dataset warning: not eligible.
+	// Only a StoryGraph row and an unmodified dataset warning: not eligible, and hook is not consulted.
 	seedRawWarning(t, env.conn, w.ID, "", "Spiders", "", "minor", "", "storygraph", "")
+	hookCalls := 0
+	env.store.SetOpenWarningsContributionAvailable(func(context.Context) (bool, error) {
+		hookCalls++
+		return true, nil
+	})
 
 	detail, err := env.store.GetWork(ctx, env.alice, w.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if detail.OpenWarningsContributionEligible {
-		t.Fatal("expected OpenWarningsContributionEligible to be false without eligible manual warnings")
+	if detail.OpenWarningsContributionEligible || hookCalls != 0 {
+		t.Fatalf("expected OpenWarningsContributionEligible=false and 0 hook calls without eligible manual warnings, got (%v, %d)", detail.OpenWarningsContributionEligible, hookCalls)
 	}
 	rawDetail, err := json.Marshal(detail)
 	if err != nil {
@@ -456,24 +462,56 @@ func TestOpenWarningsContributionConfirmationsVisibilityAndEligibilityFlag(t *te
 		t.Fatalf("expected false openwarnings_contribution_eligible to be omitted from JSON: %s", rawDetail)
 	}
 
-	// Add a manual row identical to dataset: still ineligible.
+	// Add a manual row identical to dataset: still ineligible and hook is not consulted.
 	seedRawWarning(t, env.conn, w.ID, "violence.gore", "Gore", "violence", "minor", "Mild", "manual", "")
 	detail, err = env.store.GetWork(ctx, env.alice, w.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if detail.OpenWarningsContributionEligible {
-		t.Fatal("expected OpenWarningsContributionEligible to remain false when manual row matches dataset identically")
+	if detail.OpenWarningsContributionEligible || hookCalls != 0 {
+		t.Fatalf("expected OpenWarningsContributionEligible=false and 0 hook calls when manual row matches dataset identically, got (%v, %d)", detail.OpenWarningsContributionEligible, hookCalls)
 	}
 
 	// Add one eligible manual row.
 	manualID := seedRawWarning(t, env.conn, w.ID, "", "Claustrophobia", "", "moderate", "Cave sequence", "manual", "")
+	// Unset hook defaults to false.
+	env.store.SetOpenWarningsContributionAvailable(nil)
 	detail, err = env.store.GetWork(ctx, env.alice, w.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !detail.OpenWarningsContributionEligible {
-		t.Fatal("expected OpenWarningsContributionEligible to become true with an eligible manual warning")
+	if detail.OpenWarningsContributionEligible {
+		t.Fatal("expected OpenWarningsContributionEligible to default to false when hook is unset")
+	}
+
+	// Hook returning false keeps the flag false.
+	env.store.SetOpenWarningsContributionAvailable(func(context.Context) (bool, error) { return false, nil })
+	detail, err = env.store.GetWork(ctx, env.alice, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.OpenWarningsContributionEligible {
+		t.Fatal("expected OpenWarningsContributionEligible to remain false when intake is unavailable")
+	}
+
+	// Hook returning true enables the flag.
+	env.store.SetOpenWarningsContributionAvailable(func(context.Context) (bool, error) {
+		hookCalls++
+		return true, nil
+	})
+	detail, err = env.store.GetWork(ctx, env.alice, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !detail.OpenWarningsContributionEligible || hookCalls != 1 {
+		t.Fatalf("expected OpenWarningsContributionEligible=true and 1 hook call, got (%v, %d)", detail.OpenWarningsContributionEligible, hookCalls)
+	}
+
+	// Hook error fails GetWork loudly.
+	sentinel := errors.New("intake check boom")
+	env.store.SetOpenWarningsContributionAvailable(func(context.Context) (bool, error) { return false, sentinel })
+	if _, err := env.store.GetWork(ctx, env.alice, w.ID); !errors.Is(err, sentinel) {
+		t.Fatalf("expected GetWork to wrap availability error %v, got %v", sentinel, err)
 	}
 
 	// Refuse without both confirmations.

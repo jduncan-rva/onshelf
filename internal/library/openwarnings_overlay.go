@@ -68,7 +68,16 @@ func (s *Store) overlayWorkOpenWarnings(ctx context.Context, d *WorkDetail) erro
 		return err
 	}
 	tax := s.activeTaxonomy()
-	d.OpenWarningsContributionEligible = len(evaluateOpenWarningsContribution(d.ContentWarnings, ow, tax).eligible) > 0
+	d.OpenWarningsContributionEligible = false
+	if len(evaluateOpenWarningsContribution(d.ContentWarnings, ow, tax).eligible) > 0 {
+		if fn := s.activeOpenWarningsContributionAvailable(); fn != nil {
+			avail, err := fn(ctx)
+			if err != nil {
+				return fmt.Errorf("check openwarnings contribution availability: %w", err)
+			}
+			d.OpenWarningsContributionEligible = avail
+		}
+	}
 	d.ContentWarnings, d.ContentWarningStatus = mergeContentWarnings(
 		d.ID, d.ContentWarnings, d.DismissedContentWarnings, ow, tax,
 	)

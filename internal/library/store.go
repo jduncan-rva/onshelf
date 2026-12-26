@@ -21,13 +21,14 @@ var (
 )
 
 type Store struct {
-	db                 *sql.DB
-	coversDir          string
-	now                func() time.Time
-	taxonomyMu         sync.RWMutex
-	taxonomyProvider   func() *taxonomy.Taxonomy
-	openWarningsMu     sync.RWMutex
-	openWarningsLookup OpenWarningsLookup
+	db                                *sql.DB
+	coversDir                         string
+	now                               func() time.Time
+	taxonomyMu                        sync.RWMutex
+	taxonomyProvider                  func() *taxonomy.Taxonomy
+	openWarningsMu                    sync.RWMutex
+	openWarningsLookup                OpenWarningsLookup
+	openWarningsContributionAvailable func(context.Context) (bool, error)
 }
 
 func NewStore(conn *sql.DB, coversDir string) *Store {
@@ -73,6 +74,22 @@ func (s *Store) activeOpenWarningsLookup() OpenWarningsLookup {
 	lookup := s.openWarningsLookup
 	s.openWarningsMu.RUnlock()
 	return lookup
+}
+
+// SetOpenWarningsContributionAvailable configures an optional check for whether
+// direct OpenWarnings contribution intake is available. When unset,
+// WorkDetail.OpenWarningsContributionEligible defaults to false.
+func (s *Store) SetOpenWarningsContributionAvailable(fn func(context.Context) (bool, error)) {
+	s.openWarningsMu.Lock()
+	s.openWarningsContributionAvailable = fn
+	s.openWarningsMu.Unlock()
+}
+
+func (s *Store) activeOpenWarningsContributionAvailable() func(context.Context) (bool, error) {
+	s.openWarningsMu.RLock()
+	fn := s.openWarningsContributionAvailable
+	s.openWarningsMu.RUnlock()
+	return fn
 }
 
 // Resolver is satisfied by metadata.Resolver so CheckBook can resolve unknown
