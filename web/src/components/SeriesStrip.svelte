@@ -1,10 +1,17 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import AudiobookIndicator from './AudiobookIndicator.svelte';
   import BookCover from './BookCover.svelte';
   import { api } from '../lib/api';
   import { isSafeCoverUrl } from '../lib/cover.mjs';
   import { statusLabel } from '../lib/format.mjs';
-  import { buildSeriesStrip, missingVolumeContext, scrollFadeState } from '../lib/series.mjs';
+  import {
+    buildSeriesStrip,
+    missingVolumeContext,
+    scrollFadeState,
+    SERIES_POLL_INTERVAL_MS,
+    seriesRefreshPollStep
+  } from '../lib/series.mjs';
   import type { MissingVolumeSelection, SeriesDetail } from '../lib/types';
 
   interface Props {
@@ -19,8 +26,10 @@
   let enriching = $state(false);
   let enrichMessage = $state('');
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
+  let pollGen = 0;
 
   function clearPoll() {
+    pollGen += 1;
     if (pollTimer !== null) {
       clearTimeout(pollTimer);
       pollTimer = null;
@@ -35,26 +44,53 @@
     return () => clearPoll();
   });
 
+  function schedulePoll(startedAt: number, gen: number) {
+    if (gen !== pollGen) return;
+    pollTimer = setTimeout(async () => {
+      pollTimer = null;
+      if (gen !== pollGen) return;
+      let status: SeriesDetail['bibliography_status'] | undefined;
+      try {
+        await onRefreshed?.();
+        await tick();
+        status = series.bibliography_status;
+      } catch {
+        status = 'pending';
+      }
+      if (gen !== pollGen) return;
+      const step = seriesRefreshPollStep(status, Date.now() - startedAt);
+      if (step.action === 'continue') {
+        enrichMessage = step.message;
+        schedulePoll(startedAt, gen);
+      } else {
+        enriching = false;
+        enrichMessage = step.message;
+      }
+    }, SERIES_POLL_INTERVAL_MS);
+  }
+
   async function refreshSeries() {
     if (enriching) return;
+    clearPoll();
+    const gen = pollGen;
     enriching = true;
     enrichMessage = '';
     try {
       const res = await api<{ status: string }>(`/api/v1/series/${encodeURIComponent(series.id)}/enrich`, { method: 'POST' });
+      if (gen !== pollGen) return;
       if (res?.status === 'disabled') {
         enriching = false;
         enrichMessage = 'Series lookup is off.';
         return;
       }
+      if (res?.status !== 'pending') {
+        enriching = false;
+        return;
+      }
       enrichMessage = 'Refreshing series volumes…';
-      clearPoll();
-      pollTimer = setTimeout(() => {
-        void Promise.resolve(onRefreshed?.()).finally(() => {
-          enriching = false;
-          enrichMessage = '';
-        });
-      }, 2800);
+      schedulePoll(Date.now(), gen);
     } catch (err) {
+      if (gen !== pollGen) return;
       enriching = false;
       enrichMessage = err instanceof Error ? err.message : 'Could not refresh series';
     }

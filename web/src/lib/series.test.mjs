@@ -1,7 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { expandSearchLinks } from './searchLinks.mjs';
-import { buildSeriesStrip, filterSeries, missingVolumeAddPrefill, missingVolumeContext, seriesGapPrefill, seriesPrimaryAuthor, scrollFadeState } from './series.mjs';
+import {
+  buildSeriesStrip,
+  filterSeries,
+  missingVolumeAddPrefill,
+  missingVolumeContext,
+  seriesGapPrefill,
+  seriesPrimaryAuthor,
+  scrollFadeState,
+  SERIES_POLL_INTERVAL_MS,
+  SERIES_POLL_MAX_MS,
+  seriesRefreshPollStep
+} from './series.mjs';
 
 const entry = (position, author) => ({ position, work: { title: `Book ${position}`, authors: author ? [{ name: author }] : [] } });
 const saga = (entries) => ({ name: 'Saga', entries, missing_positions: [2] });
@@ -130,4 +141,36 @@ test('missingVolumeContext maps SeriesVolume metadata for search links, wishlist
   assert.deepEqual(expandSearchLinks(links, ctx).map((l) => l.url), [
     'https://lib.example/?q=The%20Farthest%20Shore&i=9780689845345'
   ]);
+});
+
+test('seriesRefreshPollStep handles continue, done, failed, and bounded timeout', () => {
+  assert.ok(SERIES_POLL_INTERVAL_MS > 0 && SERIES_POLL_INTERVAL_MS <= 5000);
+  assert.ok(SERIES_POLL_MAX_MS > 45000);
+
+  assert.deepEqual(seriesRefreshPollStep('pending', 0), {
+    action: 'continue',
+    message: 'Refreshing series volumes…'
+  });
+  assert.equal(seriesRefreshPollStep('pending', SERIES_POLL_MAX_MS - 1).action, 'continue');
+
+  const timedOut = seriesRefreshPollStep('pending', SERIES_POLL_MAX_MS);
+  assert.equal(timedOut.action, 'timeout');
+  assert.equal(timedOut.message, 'Series lookup is still running; check back shortly.');
+
+  assert.deepEqual(seriesRefreshPollStep('ready', 5000), { action: 'done', message: '' });
+  assert.deepEqual(seriesRefreshPollStep('ready', SERIES_POLL_MAX_MS), { action: 'done', message: '' });
+  assert.deepEqual(seriesRefreshPollStep('empty', 5000), { action: 'done', message: '' });
+  assert.deepEqual(seriesRefreshPollStep(undefined, 5000), { action: 'done', message: '' });
+
+  assert.deepEqual(seriesRefreshPollStep('failed', 5000), {
+    action: 'failed',
+    message: 'Series lookup failed; try again later.'
+  });
+  assert.deepEqual(seriesRefreshPollStep('failed', SERIES_POLL_MAX_MS), {
+    action: 'failed',
+    message: 'Series lookup failed; try again later.'
+  });
+
+  assert.equal(seriesRefreshPollStep('pending', 999, 1000).action, 'continue');
+  assert.equal(seriesRefreshPollStep('pending', 1000, 1000).action, 'timeout');
 });
