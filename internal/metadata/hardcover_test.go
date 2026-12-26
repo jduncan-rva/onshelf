@@ -92,7 +92,7 @@ func TestLookupHardcoverFallbackASINHit(t *testing.T) {
 			t.Errorf("asin variable = %v, want B00123456X", req.Variables["asin"])
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":{"editions":[{"isbn_10":"0441172717","isbn_13":"9780441172719","book":{"id":42,"title":"Dune","book_series":[{"position":1,"series":{"name":"Dune"}}],"contributions":[{"author":{"name":"Frank Herbert"}}]}}]}}`))
+		_, _ = w.Write([]byte(`{"data":{"editions":[{"isbn_10":"0441172717","isbn_13":"9780441172719","book":{"id":42,"title":"Dune","pages":412,"description":"Arrakis.","book_series":[{"position":1,"series":{"name":"Dune"}}],"contributions":[{"author":{"name":"Frank Herbert"}}]}}]}}`))
 	})
 
 	cand, err := newHardcoverTestResolver(srv.URL, token, false).LookupHardcoverFallback(context.Background(), " b00123456x ", "Ignored Title", "Ignored Author")
@@ -107,6 +107,12 @@ func TestLookupHardcoverFallbackASINHit(t *testing.T) {
 	}
 	if cand.SeriesName != "Dune" || cand.SeriesPosition == nil || *cand.SeriesPosition != 1 {
 		t.Fatalf("Series = (%q, %v), want (Dune, 1)", cand.SeriesName, cand.SeriesPosition)
+	}
+	if cand.Description != "Arrakis." {
+		t.Fatalf("Description = %q, want Arrakis.", cand.Description)
+	}
+	if cand.PageCount != nil {
+		t.Fatalf("PageCount = %v, want nil on fallback match", *cand.PageCount)
 	}
 	if hits.Load() != 1 {
 		t.Fatalf("request count = %d, want 1 (should stop after ASIN hit)", hits.Load())
@@ -132,9 +138,9 @@ func TestLookupHardcoverFallbackASINMissFallsBackToExactTitleAuthor(t *testing.T
 				t.Errorf("title variable = %v, want %q", req.Variables["title"], "Dune: Messiah!")
 			}
 			_, _ = w.Write([]byte(`{"data":{"books":[
-				{"id":10,"title":"Dune: Messiah!","book_series":[{"position":2,"series":{"name":"Dune"}}],"contributions":[{"author":{"name":"Other Author"}}]},
-				{"id":43,"title":"dune   messiah","book_series":[{"position":2,"series":{"name":"Dune"}}],"contributions":[null,{"author":{"name":"Brian Herbert"}},{"author":{"name":"Frank  Herbert."}}]},
-				{"id":43,"title":"Dune Messiah","book_series":[{"position":2,"series":{"name":"Dune"}}],"contributions":[{"author":{"name":"Frank Herbert"}}]}
+				{"id":10,"title":"Dune: Messiah!","pages":999,"book_series":[{"position":2,"series":{"name":"Dune"}}],"contributions":[{"author":{"name":"Other Author"}}]},
+				{"id":43,"title":"dune   messiah","pages":256,"book_series":[{"position":2,"series":{"name":"Dune"}}],"contributions":[null,{"author":{"name":"Brian Herbert"}},{"author":{"name":"Frank  Herbert."}}]},
+				{"id":43,"title":"Dune Messiah","pages":256,"book_series":[{"position":2,"series":{"name":"Dune"}}],"contributions":[{"author":{"name":"Frank Herbert"}}]}
 			]}}`))
 		default:
 			t.Errorf("unexpected query: %s", req.Query)
@@ -148,6 +154,9 @@ func TestLookupHardcoverFallbackASINMissFallsBackToExactTitleAuthor(t *testing.T
 	}
 	if !sawASIN || !sawBooks || hits.Load() != 2 {
 		t.Fatalf("sawASIN=%v sawBooks=%v hits=%d, want true true 2", sawASIN, sawBooks, hits.Load())
+	}
+	if cand != nil && cand.PageCount != nil {
+		t.Fatalf("PageCount = %v, want nil on fallback match", *cand.PageCount)
 	}
 	assertCandidateSeries(t, cand, 43, "Dune", 2)
 }
@@ -293,4 +302,220 @@ func TestLookupHardcoverFallbackErrorsAreRedacted(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLookupHardcoverDirectRetainsPageCount(t *testing.T) {
+	t.Parallel()
+	const token = "hc-direct-pages-secret"
+	olSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(olSrv.Close)
+
+	hcSrv, _ := newHardcoverTestServer(t, token, func(t *testing.T, w http.ResponseWriter, _ *http.Request, req hcGraphQLReq) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(req.Query, "editions(where: {isbn_13:"):
+			_, _ = w.Write([]byte(`{"data":{"editions":[{"book":{"id":42,"title":"Dune","pages":412,"contributions":[{"author":{"name":"Frank Herbert"}}]}}]}}`))
+		case strings.Contains(req.Query, "editions(where: {asin:"):
+			_, _ = w.Write([]byte(`{"data":{"editions":[{"isbn_13":"9780441172719","book":{"id":42,"title":"Dune","pages":500,"contributions":[{"author":{"name":"Frank Herbert"}}]}}]}}`))
+		default:
+			t.Errorf("unexpected query: %s", req.Query)
+		}
+	})
+
+	res := NewResolver(Config{
+		OpenLibraryBase: olSrv.URL,
+		GoogleBooksBase: olSrv.URL,
+		HardcoverURL:    hcSrv.URL,
+		HardcoverToken:  token,
+		HTTPClient:      &http.Client{},
+	})
+
+	isbnCand, err := res.LookupISBN(context.Background(), "9780441172719")
+	if err != nil || isbnCand == nil || isbnCand.PageCount == nil || *isbnCand.PageCount != 412 {
+		t.Fatalf("LookupISBN() = (%+v, %v), want PageCount 412", isbnCand, err)
+	}
+	asinCand, err := res.LookupASIN(context.Background(), "B00123456X")
+	if err != nil || asinCand == nil || asinCand.PageCount == nil || *asinCand.PageCount != 500 {
+		t.Fatalf("LookupASIN() = (%+v, %v), want PageCount 500", asinCand, err)
+	}
+}
+
+func TestEnricherHardcoverFallbackPreservesNullPageCount(t *testing.T) {
+	t.Parallel()
+	const token = "hc-fallback-pagecount-secret"
+
+	cases := []struct {
+		name      string
+		isbn      string
+		asin      string
+		title     string
+		wantID    int
+		wantPos   float64
+		realPages int
+	}{
+		{
+			name:      "cross-edition ASIN fallback then ISBN match",
+			isbn:      "9780441172719",
+			asin:      "B00123456X",
+			title:     "Dune",
+			wantID:    42,
+			wantPos:   1,
+			realPages: 412,
+		},
+		{
+			name:      "title and author fallback then ISBN match",
+			isbn:      "9780441172726",
+			title:     "Dune Messiah",
+			wantID:    43,
+			wantPos:   2,
+			realPages: 256,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			e, store, user, _ := enricherFixture(t, nil)
+			var allowISBN atomic.Bool
+			var sawFallback atomic.Bool
+			srv, _ := newHardcoverTestServer(t, token, func(t *testing.T, w http.ResponseWriter, _ *http.Request, req hcGraphQLReq) {
+				w.Header().Set("Content-Type", "application/json")
+				replyHardcoverPageCountCase(t, w, req, tc.asin, tc.title, tc.wantID, tc.wantPos, tc.realPages, allowISBN.Load(), &sawFallback)
+			})
+			e.resolver.cfg.HardcoverURL = srv.URL
+			e.resolver.cfg.HardcoverToken = token
+
+			w, err := store.CreateWork(ctx, user, library.CreateWorkInput{
+				Title:   tc.title,
+				Authors: []string{"Frank Herbert"},
+				ISBN:    tc.isbn,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.asin != "" {
+				w2, err := store.CreateWork(ctx, user, library.CreateWorkInput{
+					Title:    tc.title,
+					Authors:  []string{"Frank Herbert"},
+					ASIN:     tc.asin,
+					Format:   "ebook",
+					Provider: "kindle",
+					Owned:    true,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if w2.ID != w.ID || len(w2.Editions) != 2 {
+					t.Fatalf("expected ASIN edition attached to work %s with 2 editions, got work %s with %d", w.ID, w2.ID, len(w2.Editions))
+				}
+			}
+
+			e.processOnce()
+			if !sawFallback.Load() {
+				t.Fatal("expected Hardcover fallback lookup to run")
+			}
+			got, err := store.GetWork(ctx, user, w.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertFallbackWorkMetadata(t, got, tc.isbn, tc.wantID, tc.wantPos, nil)
+
+			allowISBN.Store(true)
+			if err := store.QueueEnrichment(ctx, user, w.ID); err != nil {
+				t.Fatal(err)
+			}
+			e.processOnce()
+			got, err = store.GetWork(ctx, user, w.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertFallbackWorkMetadata(t, got, tc.isbn, tc.wantID, tc.wantPos, &tc.realPages)
+		})
+	}
+}
+
+func replyHardcoverPageCountCase(t *testing.T, w http.ResponseWriter, req hcGraphQLReq, asin, title string, id int, pos float64, realPages int, allowISBN bool, sawFallback *atomic.Bool) {
+	t.Helper()
+	switch {
+	case strings.HasPrefix(req.Query, "query SeriesBibliography"):
+		_, _ = w.Write([]byte(`{"data":{"series":[]}}`))
+	case strings.Contains(req.Query, "editions(where: {asin:"):
+		if asin == "" {
+			t.Errorf("unexpected ASIN query for title-only case: %s", req.Query)
+		}
+		sawFallback.Store(true)
+		writeHCJSON(t, w, map[string]any{
+			"data": map[string]any{
+				"editions": []map[string]any{{"book": hcBookMap(id, title, 500, pos)}},
+			},
+		})
+	case strings.Contains(req.Query, "editions(where: {isbn_13:"):
+		if !allowISBN {
+			_, _ = w.Write([]byte(`{"data":{"editions":[]}}`))
+			return
+		}
+		writeHCJSON(t, w, map[string]any{
+			"data": map[string]any{
+				"editions": []map[string]any{{"book": hcBookMap(id, title, realPages, pos)}},
+			},
+		})
+	case strings.Contains(req.Query, "books(where: {title:"):
+		if asin != "" {
+			t.Errorf("unexpected title query after ASIN hit: %s", req.Query)
+		}
+		sawFallback.Store(true)
+		writeHCJSON(t, w, map[string]any{
+			"data": map[string]any{
+				"books": []map[string]any{hcBookMap(id, title, 320, pos)},
+			},
+		})
+	default:
+		t.Errorf("unexpected query: %s", req.Query)
+	}
+}
+
+func hcBookMap(id int, title string, pages int, pos float64) map[string]any {
+	return map[string]any{
+		"id":            id,
+		"title":         title,
+		"pages":         pages,
+		"book_series":   []map[string]any{{"position": pos, "series": map[string]any{"name": "Dune"}}},
+		"contributions": []map[string]any{{"author": map[string]any{"name": "Frank Herbert"}}},
+	}
+}
+
+func writeHCJSON(t *testing.T, w http.ResponseWriter, payload any) {
+	t.Helper()
+	if err := json.NewEncoder(w).Encode(payload); err != nil {
+		t.Errorf("encode hardcover test response: %v", err)
+	}
+}
+
+func assertFallbackWorkMetadata(t *testing.T, got *library.WorkDetail, isbn string, wantID int, wantPos float64, wantPages *int) {
+	t.Helper()
+	if got.EnrichmentStatus != "complete" {
+		t.Fatalf("EnrichmentStatus = %q, want complete (error=%q)", got.EnrichmentStatus, got.EnrichmentError)
+	}
+	if got.HardcoverBookID == nil || *got.HardcoverBookID != wantID {
+		t.Fatalf("HardcoverBookID = %v, want %d", got.HardcoverBookID, wantID)
+	}
+	if len(got.Series) != 1 || got.Series[0].Name != "Dune" || got.Series[0].Position == nil || *got.Series[0].Position != wantPos {
+		t.Fatalf("Series = %+v, want Dune #%v", got.Series, wantPos)
+	}
+	for _, ed := range got.Editions {
+		if ed.ISBN13 != isbn {
+			continue
+		}
+		if wantPages == nil && ed.PageCount != nil {
+			t.Fatalf("ISBN edition %s PageCount = %d, want nil", isbn, *ed.PageCount)
+		}
+		if wantPages != nil && (ed.PageCount == nil || *ed.PageCount != *wantPages) {
+			t.Fatalf("ISBN edition %s PageCount = %v, want %d", isbn, ed.PageCount, *wantPages)
+		}
+		return
+	}
+	t.Fatalf("ISBN edition %s not found in %+v", isbn, got.Editions)
 }
