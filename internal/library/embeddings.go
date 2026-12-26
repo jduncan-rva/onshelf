@@ -157,9 +157,6 @@ func (s *Store) ListWorkEmbeddingJobs(ctx context.Context, modelID string, limit
 		LEFT JOIN work_embeddings e ON e.work_id = w.id
 		ORDER BY w.created_at ASC, w.id ASC
 	`, nil, func(r *sql.Rows) error {
-		if limit > 0 && len(jobs) >= limit {
-			return nil
-		}
 		var id string
 		var c catalogFields
 		var st embeddingState
@@ -172,6 +169,9 @@ func (s *Store) ListWorkEmbeddingJobs(ctx context.Context, modelID string, limit
 		text := c.text(maxEmbeddingDescription)
 		if hash := contentHash(text); st.due(modelID, hash, now) {
 			jobs = append(jobs, EmbeddingJob{WorkID: id, Text: text, ContentHash: hash})
+			if limit > 0 && len(jobs) >= limit {
+				return errStopRows
+			}
 		}
 		return nil
 	})

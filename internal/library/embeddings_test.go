@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"math"
 	"testing"
@@ -98,5 +99,99 @@ func TestWorkEmbeddingRetryBackoffGiveUpAndReset(t *testing.T) {
 	}
 	if vecs, err := store.WorkEmbeddings(ctx, "m", []string{w.ID}); err != nil || len(vecs) != 0 {
 		t.Fatalf("vectors after delete = %v, %v", vecs, err)
+	}
+}
+
+func TestEmbeddingEachRowStopsEarlyAndReleasesCursor(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, _, _ := clockStore(t)
+
+	var visited []int
+	err := store.eachRow(ctx, `
+		WITH nums(n) AS (VALUES (1), (2), (3), (4), (5))
+		SELECT n FROM nums ORDER BY n
+	`, nil, func(r *sql.Rows) error {
+		var n int
+		if err := r.Scan(&n); err != nil {
+			return err
+		}
+		visited = append(visited, n)
+		if len(visited) == 2 {
+			return errStopRows
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("eachRow early stop returned error: %v", err)
+	}
+	if len(visited) != 2 || visited[0] != 1 || visited[1] != 2 {
+		t.Fatalf("visited = %v, want [1 2]", visited)
+	}
+
+	// Single SQLite connection is immediately usable after early stop.
+	var ok int
+	if err := store.db.QueryRowContext(ctx, `SELECT 1`).Scan(&ok); err != nil || ok != 1 {
+		t.Fatalf("post-stop query = %d, %v", ok, err)
+	}
+
+	sentinel := errors.New("boom")
+	err = store.eachRow(ctx, `SELECT 1`, nil, func(*sql.Rows) error {
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("eachRow error = %v, want %v", err, sentinel)
+	}
+}
+
+func TestListWorkEmbeddingJobsBoundedLimitAndOrdering(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user, advance := clockStore(t)
+
+	titles := []string{"First", "Second", "Third", "Fourth"}
+	ids := make([]string, len(titles))
+	for i, title := range titles {
+		if i > 0 {
+			advance(time.Second)
+		}
+		w, err := store.CreateWork(ctx, user, CreateWorkInput{Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = w.ID
+	}
+	// Placeholder work should be skipped without counting toward limit.
+	if _, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "ISBN 9780441172719"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Bounded call returns oldest-first jobs and releases the single DB connection.
+	got, err := store.ListWorkEmbeddingJobs(ctx, "m", 2)
+	if err != nil {
+		t.Fatalf("limit=2 error: %v", err)
+	}
+	if len(got) != 2 || got[0].WorkID != ids[0] || got[1].WorkID != ids[1] {
+		t.Fatalf("limit=2 jobs = %+v, want [%s %s]", got, ids[0], ids[1])
+	}
+	var ping int
+	if err := store.db.QueryRowContext(ctx, `SELECT 1`).Scan(&ping); err != nil || ping != 1 {
+		t.Fatalf("DB connection not usable after bounded ListWorkEmbeddingJobs: %d, %v", ping, err)
+	}
+
+	// limit <= 0 still returns every due work oldest-first.
+	for _, limit := range []int{0, -1} {
+		all, err := store.ListWorkEmbeddingJobs(ctx, "m", limit)
+		if err != nil {
+			t.Fatalf("limit=%d error: %v", limit, err)
+		}
+		if len(all) != len(ids) {
+			t.Fatalf("limit=%d got %d jobs, want %d", limit, len(all), len(ids))
+		}
+		for i, id := range ids {
+			if all[i].WorkID != id {
+				t.Fatalf("limit=%d job[%d] = %s, want %s", limit, i, all[i].WorkID, id)
+			}
+		}
 	}
 }
