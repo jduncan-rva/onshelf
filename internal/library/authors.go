@@ -160,7 +160,7 @@ func (s *Store) ListPendingAuthorEnrichment(ctx context.Context, limit int) ([]P
 		return nil, fmt.Errorf("promote due author enrichment: %w", err)
 	}
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, name, openlibrary_author_key, wikidata_id, photo_path
+		SELECT id, name, openlibrary_author_key, photo_path
 		FROM authors
 		WHERE enrichment_status = 'pending'
 		ORDER BY updated_at ASC, created_at ASC, id ASC
@@ -174,7 +174,7 @@ func (s *Store) ListPendingAuthorEnrichment(ctx context.Context, limit int) ([]P
 	for rows.Next() {
 		var p PendingAuthor
 		var photoPath string
-		if err := rows.Scan(&p.ID, &p.Name, &p.OpenLibraryAuthorKey, &p.WikidataID, &photoPath); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.OpenLibraryAuthorKey, &photoPath); err != nil {
 			return nil, fmt.Errorf("scan pending author enrichment: %w", err)
 		}
 		p.HasPhoto = photoPath != ""
