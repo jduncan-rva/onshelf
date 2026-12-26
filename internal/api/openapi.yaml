@@ -2237,8 +2237,10 @@ paths:
         Positive `page_count` edits update the canonical non-audiobook edition
         (after any simultaneous `isbn` or `format` edit on the oldest edition),
         or an eligible non-audiobook edition when none yet has positive pages;
-        if the work has only audiobook editions after the requested changes, the
-        entire edit is rejected with `400` without creating an edition.
+        explicit zero or negative `page_count` values, or positive counts when
+        the work has only audiobook editions after the requested changes, reject
+        the entire edit with `400` without persisting changes or creating an
+        edition.
       requestBody:
         required: true
         content:
@@ -2256,7 +2258,8 @@ paths:
                 clear_series: { type: boolean }
                 page_count:
                   type: integer
-                  description: Positive values update the canonical non-audiobook edition (or the first eligible non-audiobook edition when none has positive pages) after any simultaneous `isbn`/`format` edit; rejected with 400 if only audiobook editions remain.
+                  minimum: 1
+                  description: Positive integer (`>= 1`). Updates the canonical non-audiobook edition (or the first eligible non-audiobook edition when none has positive pages) after any simultaneous `isbn`/`format` edit. Zero or negative values, or positive values when only audiobook editions remain, are rejected with 400.
                 isbn:
                   type: string
                   description: Valid ISBN-10 or ISBN-13 sets both `isbn10` and `isbn13` (when convertible); an empty string clears both; invalid input returns 400.
@@ -2271,7 +2274,7 @@ paths:
                   description: Shared catalog subject/index tags for findability and research (trimmed, lowercased, deduped, max 40 chars each, max 12). Providing this field (including `[]`) locks `index_tags` against LLM indexing.
       responses:
         "200": { description: Updated work detail }
-        "400": { description: Invalid input (e.g. empty title, invalid series name, malformed ISBN, or positive page_count when only audiobook editions remain) }
+        "400": { description: Invalid input (e.g. empty title, invalid series name, malformed ISBN, zero or negative page_count, or positive page_count when only audiobook editions remain) }
         "404": { description: Work missing or not visible to caller; nothing changed }
         "409": { description: Supplied ISBN is already assigned to another edition; nothing changed }
     delete:

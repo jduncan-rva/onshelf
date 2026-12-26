@@ -279,17 +279,24 @@ func prepareEditedISBNTx(ctx context.Context, tx *sql.Tx, excludeEditionID, raw,
 	return i10, i13, changed, nil
 }
 
-var errAudioOnlyPageCount = fmt.Errorf("%w: cannot set a positive page count on a work with only audiobook editions", ErrInvalidInput)
+var (
+	errInvalidPageCount   = fmt.Errorf("%w: page count must be positive", ErrInvalidInput)
+	errAudioOnlyPageCount = fmt.Errorf("%w: cannot set a positive page count on a work with only audiobook editions", ErrInvalidInput)
+)
 
 // editEditionTx edits the oldest edition for ISBN/format changes and targets
-// the canonical non-audiobook edition for positive page_count edits. It
-// returns the edited edition ID when it now carries a non-empty ISBN different
-// from the stored one ("" otherwise).
+// the canonical non-audiobook edition for positive page_count edits, rejecting
+// zero or negative counts with ErrInvalidInput. It returns the edited edition
+// ID when it now carries a non-empty ISBN different from the stored one (""
+// otherwise).
 func (s *Store) editEditionTx(ctx context.Context, tx *sql.Tx, workID string, work catalogWork, in UpdateWorkInput) (string, error) {
 	if in.PageCount == nil && in.ISBN == nil && in.Format == nil {
 		return "", nil
 	}
 	if in.PageCount != nil {
+		if *in.PageCount <= 0 {
+			return "", errInvalidPageCount
+		}
 		work.overrides["page_count"] = true
 	}
 	var edID, old10, old13 string
@@ -304,7 +311,7 @@ func (s *Store) editEditionTx(ctx context.Context, tx *sql.Tx, workID string, wo
 	if err != nil {
 		return "", err
 	}
-	if in.PageCount != nil && *in.PageCount > 0 {
+	if in.PageCount != nil {
 		if err := updateCanonicalPageCountTx(ctx, tx, workID, *in.PageCount); err != nil {
 			return "", err
 		}
@@ -317,7 +324,6 @@ func (s *Store) editEditionTx(ctx context.Context, tx *sql.Tx, workID string, wo
 
 func updatePrimaryEditionTx(ctx context.Context, tx *sql.Tx, edID, old10, old13 string, in UpdateWorkInput) (bool, error) {
 	var i10, i13, format *string
-	var pageVal *int
 	changed := false
 	if in.ISBN != nil {
 		a, b, ch, err := prepareEditedISBNTx(ctx, tx, edID, *in.ISBN, old10, old13)
@@ -330,15 +336,12 @@ func updatePrimaryEditionTx(ctx context.Context, tx *sql.Tx, edID, old10, old13 
 		f := NormalizeFormat(*in.Format)
 		format = &f
 	}
-	if in.PageCount != nil && *in.PageCount <= 0 {
-		pageVal = in.PageCount
-	}
-	if pageVal == nil && i10 == nil && i13 == nil && format == nil {
+	if i10 == nil && i13 == nil && format == nil {
 		return false, nil
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE editions SET page_count = COALESCE(?, page_count),
-		isbn10 = COALESCE(?, isbn10), isbn13 = COALESCE(?, isbn13), format = COALESCE(?, format) WHERE id = ?`,
-		pageVal, i10, i13, format, edID)
+	_, err := tx.ExecContext(ctx, `UPDATE editions SET isbn10 = COALESCE(?, isbn10),
+		isbn13 = COALESCE(?, isbn13), format = COALESCE(?, format) WHERE id = ?`,
+		i10, i13, format, edID)
 	return changed, err
 }
 
@@ -373,7 +376,7 @@ func (s *Store) insertEditedEditionTx(ctx context.Context, tx *sql.Tx, workID, t
 	if in.Format != nil {
 		format = NormalizeFormat(*in.Format)
 	}
-	if in.PageCount != nil && *in.PageCount > 0 && format == "audiobook" {
+	if in.PageCount != nil && format == "audiobook" {
 		return "", errAudioOnlyPageCount
 	}
 	edID := db.NewID()

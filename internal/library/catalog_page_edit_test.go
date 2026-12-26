@@ -281,4 +281,92 @@ func TestUpdateWorkCanonicalPageCount(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("non-positive page edits fail cleanly and roll back", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name  string
+			setup func(t *testing.T, s *Store, user string) string
+			in    UpdateWorkInput
+		}{
+			{
+				name: "mixed editions",
+				setup: func(t *testing.T, s *Store, user string) string {
+					w, err := s.CreateWork(context.Background(), user, CreateWorkInput{Title: "Mixed Editions", Owned: true, Format: "paperback"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					insertTestEdition(t, s, "ed-mixed-audio", w.ID, "audiobook", "", "", nil, intp(36000), 1)
+					insertTestEdition(t, s, "ed-mixed-paper", w.ID, "paperback", "", "", intp(220), nil, 2)
+					settle(t, s, w.ID)
+					return w.ID
+				},
+				in: UpdateWorkInput{Title: strPtr("Renamed"), ISBN: strPtr("9780441478125")},
+			},
+			{
+				name: "audiobook only",
+				setup: func(t *testing.T, s *Store, user string) string {
+					w, err := s.CreateWork(context.Background(), user, CreateWorkInput{Title: "Audio Only", Owned: true, Format: "audiobook"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					insertTestEdition(t, s, "ed-audio-only", w.ID, "audiobook", "", "", nil, intp(36000), 1)
+					return w.ID
+				},
+				in: UpdateWorkInput{Title: strPtr("Renamed")},
+			},
+			{
+				name: "editionless",
+				setup: func(t *testing.T, s *Store, user string) string {
+					w, err := s.CreateWork(context.Background(), user, CreateWorkInput{Title: "Bare Work"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return w.ID
+				},
+				in: UpdateWorkInput{Title: strPtr("Renamed"), Format: strPtr("paperback")},
+			},
+		}
+
+		for _, tc := range cases {
+			for _, bad := range []struct {
+				label string
+				pages int
+			}{
+				{label: "zero", pages: 0},
+				{label: "negative", pages: -12},
+			} {
+				t.Run(tc.name+"/"+bad.label, func(t *testing.T) {
+					t.Parallel()
+					ctx := context.Background()
+					s, user := catalogFixture(t)
+					workID := tc.setup(t, s, user)
+
+					before, err := s.GetWork(ctx, user, workID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					in := tc.in
+					pages := bad.pages
+					in.PageCount = &pages
+					_, err = s.UpdateWork(ctx, user, workID, in)
+					if !errors.Is(err, ErrInvalidInput) {
+						t.Fatalf("err = %v, want ErrInvalidInput", err)
+					}
+					after, err := s.GetWork(ctx, user, workID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if after.Title != before.Title ||
+						after.EnrichmentStatus != before.EnrichmentStatus ||
+						!reflect.DeepEqual(after.PageCount, before.PageCount) ||
+						!reflect.DeepEqual(after.Editions, before.Editions) ||
+						!reflect.DeepEqual(after.Copies, before.Copies) ||
+						!reflect.DeepEqual(after.MetadataOverrides, before.MetadataOverrides) {
+						t.Fatalf("state changed after rejected page_count=%d edit:\nbefore=%+v\nafter=%+v", bad.pages, before, after)
+					}
+				})
+			}
+		}
+	})
 }
