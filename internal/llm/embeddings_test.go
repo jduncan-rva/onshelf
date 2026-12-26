@@ -11,6 +11,54 @@ import (
 	"testing"
 )
 
+func TestEmbeddingSpaceID(t *testing.T) {
+	t.Parallel()
+	base := EmbeddingSpaceID("https://api.example.test/v1", "text-embed")
+	if base == "" || base == "text-embed" || strings.Contains(base, "example.test") {
+		t.Fatalf("unexpected space ID: %q", base)
+	}
+	same := []struct{ url, model string }{
+		{"https://api.example.test/v1/", "text-embed"},
+		{"HTTPS://API.EXAMPLE.TEST:443/v1", " text-embed "},
+		{" https://api.example.test:443/v1/// ", "text-embed"},
+	}
+	for _, tc := range same {
+		if got := EmbeddingSpaceID(tc.url, tc.model); got != base {
+			t.Errorf("EmbeddingSpaceID(%q, %q) = %q, want %q", tc.url, tc.model, got, base)
+		}
+	}
+	diff := []struct{ url, model string }{
+		{"http://api.example.test/v1", "text-embed"},
+		{"https://api.example.test:8443/v1", "text-embed"},
+		{"https://api.example.test/v2", "text-embed"},
+		{"https://api.example.test/V1", "text-embed"},
+		{"https://other.example.test/v1", "text-embed"},
+		{"https://api.example.test/v1", "text-embed-2"},
+		{"https://api.example.test/v1", "Text-Embed"},
+	}
+	for _, tc := range diff {
+		if got := EmbeddingSpaceID(tc.url, tc.model); got == base || got == "" {
+			t.Errorf("EmbeddingSpaceID(%q, %q) = %q, want distinct non-empty ID from %q", tc.url, tc.model, got, base)
+		}
+	}
+	if got := EmbeddingSpaceID("http://[::1]:80/v1/", "m"); got != EmbeddingSpaceID("http://[::1]/v1", "m") {
+		t.Errorf("IPv6 default port mismatch: %q", got)
+	}
+	if got := EmbeddingSpaceID("", "m"); got != "" {
+		t.Errorf("empty URL = %q, want empty", got)
+	}
+	if got := EmbeddingSpaceID("https://api.example.test/v1", " "); got != "" {
+		t.Errorf("empty model = %q, want empty", got)
+	}
+	if got := EmbeddingSpaceID("://bad", "m"); got == "" {
+		t.Errorf("malformed URL should not panic or return empty")
+	}
+	c := NewEmbeddingClient(EmbeddingConfig{BaseURL: "https://api.example.test/v1", ModelID: "text-embed", apiKey: "sk-ignored"})
+	if c.SpaceID() != base {
+		t.Errorf("Client.SpaceID() = %q, want %q", c.SpaceID(), base)
+	}
+}
+
 func embeddingResponse(vecs map[int][]float32) []byte {
 	data := make([]map[string]any, 0, len(vecs))
 	for i, v := range vecs {

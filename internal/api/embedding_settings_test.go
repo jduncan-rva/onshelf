@@ -151,6 +151,36 @@ func TestHouseholdEmbeddingSettingsAPI(t *testing.T) {
 		t.Fatalf("backfill with body: %d", r.Code)
 	}
 
+	// Once embedded under the current space, backfill queues nothing, even after
+	// rotating the API key; changing only base_url re-queues the work.
+	spaceV1 := llm.EmbeddingSpaceID(mock.URL+"/v1", "embed-m")
+	spaceV2 := llm.EmbeddingSpaceID(mock.URL+"/v2", "embed-m")
+	jobs, err := lib.ListWorkEmbeddingJobs(ctx, spaceV1, 0)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("jobs: %d %v", len(jobs), err)
+	}
+	if err := lib.SaveWorkEmbeddings(ctx, spaceV1, jobs, [][]float32{{0.1, 0.2, 0.3}}); err != nil {
+		t.Fatal(err)
+	}
+	if r := do(srv, http.MethodPost, "/api/v1/household/embeddings/backfill", "", admin); r.Code != http.StatusAccepted || strings.TrimSpace(r.Body.String()) != `{"queued":0}` {
+		t.Fatalf("backfill up to date: %d %s", r.Code, r.Body.String())
+	}
+	if r := put(`{"enabled":true,"base_url":"` + mock.URL + `/v1","model_id":"embed-m","api_key":"sk-rotated"}`); r.Code != http.StatusOK || strings.Contains(r.Body.String(), spaceV1) {
+		t.Fatalf("rotate key PUT: %d %s", r.Code, r.Body.String())
+	}
+	if r := do(srv, http.MethodPost, "/api/v1/household/embeddings/backfill", "", admin); r.Code != http.StatusAccepted || strings.TrimSpace(r.Body.String()) != `{"queued":0}` {
+		t.Fatalf("backfill after key rotation: %d %s", r.Code, r.Body.String())
+	}
+	if r := put(`{"enabled":true,"base_url":"` + mock.URL + `/v2","model_id":"embed-m"}`); r.Code != http.StatusOK || strings.Contains(r.Body.String(), spaceV2) {
+		t.Fatalf("change base_url PUT: %d %s", r.Code, r.Body.String())
+	}
+	if r := do(srv, http.MethodPost, "/api/v1/household/embeddings/backfill", "", admin); r.Code != http.StatusAccepted || strings.TrimSpace(r.Body.String()) != `{"queued":1}` {
+		t.Fatalf("backfill after base_url change: %d %s", r.Code, r.Body.String())
+	}
+	if r := do(srv, http.MethodGet, "/api/v1/household/embeddings", "", admin); r.Code != http.StatusOK || strings.Contains(r.Body.String(), spaceV2) || !strings.Contains(r.Body.String(), `"model_id":"embed-m"`) {
+		t.Fatalf("GET must expose plain model_id only: %d %s", r.Code, r.Body.String())
+	}
+
 	// A wrong key is rejected upstream; the diagnostic is redacted (no key, no upstream body).
 	if r := put(`{"enabled":true,"base_url":"` + mock.URL + `/v1","model_id":"embed-m","api_key":"sk-wrong"}`); r.Code != http.StatusOK {
 		t.Fatalf("replace PUT: %d", r.Code)

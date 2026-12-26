@@ -20,7 +20,7 @@ const (
 // EmbeddingIndexer is the background catalog embedding worker. It wakes at
 // startup, on Notify (settings save, backfill, enrichment and index-tag
 // commits), and periodically; it embeds only catalog text for works whose
-// content hash or model changed, and stops a wake on the first failed batch so
+// content hash or embedding space changed, and stops a wake on the first failed batch so
 // an unavailable provider is not hammered (failed works back off per work).
 type EmbeddingIndexer struct {
 	lib      *library.Store
@@ -77,7 +77,7 @@ func (x *EmbeddingIndexer) loop() {
 
 // ProcessPending embeds due works in bounded batches until none remain, a
 // batch fails, the pass cap is reached, or the worker stops. It does nothing
-// while embeddings are disabled.
+// while embeddings are disabled or unconfigured.
 func (x *EmbeddingIndexer) ProcessPending() {
 	cfg, err := x.settings.Config(x.ctx)
 	if err != nil {
@@ -86,12 +86,13 @@ func (x *EmbeddingIndexer) ProcessPending() {
 		}
 		return
 	}
-	if !cfg.Enabled {
+	if !cfg.Enabled || cfg.BaseURL == "" || cfg.ModelID == "" {
 		return
 	}
 	client := NewEmbeddingClient(cfg)
+	spaceID := client.SpaceID()
 	for pass := 0; pass < embeddingPasses && x.ctx.Err() == nil; pass++ {
-		jobs, err := x.lib.ListWorkEmbeddingJobs(x.ctx, cfg.ModelID, embeddingBatch)
+		jobs, err := x.lib.ListWorkEmbeddingJobs(x.ctx, spaceID, embeddingBatch)
 		if err != nil {
 			if x.ctx.Err() == nil {
 				log.Printf("embedding indexer: list pending: %v", err)
@@ -121,13 +122,13 @@ func (x *EmbeddingIndexer) embedBatch(client *EmbeddingClient, jobs []library.Em
 		if e, ok := errors.AsType[*Error](err); ok {
 			msg = e.Message
 		}
-		if ferr := x.lib.FailWorkEmbeddings(ctx, client.ModelID(), jobs, msg); ferr != nil {
+		if ferr := x.lib.FailWorkEmbeddings(ctx, client.SpaceID(), jobs, msg); ferr != nil {
 			log.Printf("embedding indexer: record failure: %v", ferr)
 		}
 		log.Printf("embedding indexer: %d works failed: %s", len(jobs), msg)
 		return false
 	}
-	if err := x.lib.SaveWorkEmbeddings(ctx, client.ModelID(), jobs, vecs); err != nil {
+	if err := x.lib.SaveWorkEmbeddings(ctx, client.SpaceID(), jobs, vecs); err != nil {
 		log.Printf("embedding indexer: save: %v", err)
 		return false
 	}
