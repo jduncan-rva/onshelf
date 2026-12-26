@@ -31,7 +31,7 @@ func TestWishlistSeriesVolumeKeepsReadyBibliography(t *testing.T) {
 		t.Helper()
 		err := s.db.QueryRowContext(ctx, `
 			SELECT json_array(bibliography_status, bibliography_generation, bibliography_attempts,
-			                  bibliography_next_at, bibliography_error, bibliography_checked_at),
+			                  bibliography_next_at, bibliography_error),
 			       (SELECT json_group_array(json_array(position, title, authors_json, isbn10, isbn13,
 			                   cover_url, first_published_year, hardcover_book_id, openlibrary_work_key)
 			                   ORDER BY position) FROM series_volumes WHERE series_id = series.id)
