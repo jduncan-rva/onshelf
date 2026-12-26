@@ -305,7 +305,6 @@ type PendingAuthor struct {
 	ID                   string
 	Name                 string
 	OpenLibraryAuthorKey string
-	WikidataID           string
 	HasPhoto             bool
 }
 
