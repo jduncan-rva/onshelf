@@ -16,7 +16,7 @@ func TestCheckSeriesContext(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Household-owned volumes 1, 3, 4.5 and 6; Bob's copies count for everyone.
+	// Alice owns volumes 1, 4.5 and 6; Bob's copy of volume 3 is isolated from Alice.
 	create(alice, "Alpha One", "Foundation", pos(1), true)
 	create(bob, "Gamma Three", "Foundation", pos(3), true)
 	create(alice, "Fractional Volume", "Foundation", pos(4.5), true)
@@ -35,8 +35,8 @@ func TestCheckSeriesContext(t *testing.T) {
 		absent bool
 	}{
 		{q: "Beta Two", owned: 3, gap: true},
-		{q: "Gamma Three", owned: 3, gap: true},     // the checked volume itself is owned
-		{q: "Duplicate Three", owned: 3, gap: true}, // slot already owned by another volume
+		{q: "Gamma Three", owned: 3, gap: true},     // owned by Bob only, so unowned and open for Alice
+		{q: "Duplicate Three", owned: 3, gap: true}, // slot 3 is owned by Bob only, not Alice
 		{q: "Eta Seven", owned: 3},                  // beyond the owned range
 		{q: "Half Five", owned: 3},                  // fractional position
 		{q: "Unknown Volume", owned: 3},             // unknown position
@@ -75,5 +75,49 @@ func TestCheckSeriesContext(t *testing.T) {
 	}
 	if c.Candidates[1].SeriesContext != nil {
 		t.Fatalf("unknown series context: %+v", c.Candidates[1].SeriesContext)
+	}
+
+	// Self-exclusion and caller-owned interior slot gap suppression.
+	create(alice, "Solo Owned", "Standalone", pos(1), true)
+	create(alice, "Chronicle One", "Chronicle", pos(1), true)
+	create(alice, "Chronicle Three", "Chronicle", pos(3), true)
+	create(alice, "Chronicle Five", "Chronicle", pos(5), true)
+	create(alice, "Duplicate Chronicle Three", "Chronicle", pos(3), false)
+
+	for _, tc := range []struct {
+		q      string
+		owned  int
+		gap    bool
+		absent bool
+	}{
+		{q: "Solo Owned", absent: true},            // sole owned volume excludes self
+		{q: "Chronicle Three", owned: 2},           // caller-owned interior excludes self and suppresses gap
+		{q: "Duplicate Chronicle Three", owned: 3}, // unowned local work at caller-occupied interior slot
+	} {
+		c, err := s.CheckBook(ctx, alice, tc.q, nil)
+		if err != nil || c.Work == nil {
+			t.Fatalf("%s: %+v %v", tc.q, c, err)
+		}
+		sc := c.SeriesContext
+		if tc.absent {
+			if sc != nil {
+				t.Fatalf("%s: unexpected series context %+v", tc.q, sc)
+			}
+			continue
+		}
+		if sc == nil || sc.Name != "Chronicle" || sc.OwnedVolumes != tc.owned || sc.FillsGap != tc.gap {
+			t.Fatalf("%s: series context %+v", tc.q, sc)
+		}
+	}
+
+	occ := &recordingResolver{found: []CandidateBook{
+		{Title: "Alt Chronicle Three", SeriesName: "chronicle", SeriesPosition: pos(3)},
+	}}
+	c, err = s.CheckBook(ctx, alice, "alt chronicle three", occ)
+	if err != nil || len(c.Candidates) != 1 {
+		t.Fatalf("occupied candidate: %+v %v", c, err)
+	}
+	if sc := c.Candidates[0].SeriesContext; sc == nil || sc.Name != "Chronicle" || sc.OwnedVolumes != 3 || sc.FillsGap || sc.PositionLabel != "3" || c.SeriesContext == nil {
+		t.Fatalf("occupied candidate series context: %+v", sc)
 	}
 }
