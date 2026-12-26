@@ -11,14 +11,15 @@ type seriesBibState struct {
 	status, errMsg string
 	attempts       int
 	nextAt         int64
+	generation     int64
 }
 
 func seriesBib(t *testing.T, s *Store, seriesID string) seriesBibState {
 	t.Helper()
 	var st seriesBibState
 	if err := s.db.QueryRow(`SELECT bibliography_status, bibliography_error,
-		bibliography_attempts, bibliography_next_at FROM series WHERE id = ?`, seriesID).
-		Scan(&st.status, &st.errMsg, &st.attempts, &st.nextAt); err != nil {
+		bibliography_attempts, bibliography_next_at, bibliography_generation FROM series WHERE id = ?`, seriesID).
+		Scan(&st.status, &st.errMsg, &st.attempts, &st.nextAt, &st.generation); err != nil {
 		t.Fatal(err)
 	}
 	return st
@@ -121,17 +122,31 @@ func TestSeriesBibliographyLifecycle(t *testing.T) {
 		t.Fatal("enrichment created works or work_series rows")
 	}
 
-	// A membership change requeues; repeated upserts with the same position do not.
+	// Membership changes on a ready series leave status, generation, and cached volumes untouched;
+	// explicit QueueSeriesEnrichment forces a refresh.
 	if err := s.QueueSeriesEnrichment(ctx, "missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("queue unknown series err = %v", err)
 	}
+	readyState := seriesBib(t, s, seriesID)
 	mustExec(t, s, `UPDATE work_series SET position = position WHERE series_id = ?`, seriesID)
-	if st := seriesBib(t, s, seriesID); st.status != "ready" {
-		t.Fatalf("no-op update requeued: %+v", st)
+	if st := seriesBib(t, s, seriesID); st != readyState {
+		t.Fatalf("no-op update changed ready series: %+v, want %+v", st, readyState)
 	}
 	two := 2.0
 	mustCreateWork(t, ctx, s, alice, CreateWorkInput{Title: "The Obelisk Gate", Authors: []string{"N. K. Jemisin"}, SeriesName: "Broken Earth", SeriesPosition: &two})
+	if st := seriesBib(t, s, seriesID); st != readyState {
+		t.Fatalf("adding member changed ready series: %+v, want %+v", st, readyState)
+	}
+	if got := seriesVolumeTitles(t, s, seriesID); len(got) != 3 || got[2] != "The Obelisk Gate" {
+		t.Fatalf("volumes after adding member to ready series = %v", got)
+	}
+	if err := s.QueueSeriesEnrichment(ctx, seriesID); err != nil {
+		t.Fatal(err)
+	}
 	p = pendingSeriesByName(t, s, "Broken Earth")
+	if p.Generation != readyState.generation+1 {
+		t.Fatalf("manual refresh generation = %d, want %d", p.Generation, readyState.generation+1)
+	}
 
 	// Failures keep prior volumes and back off; due retries are promoted back to pending.
 	for i, wait := range failureBackoff {
@@ -203,5 +218,43 @@ func TestSeriesBibliographyLifecycle(t *testing.T) {
 	mustExec(t, s, `DELETE FROM work_series WHERE work_id = ? AND series_id = ?`, w.ID, seriesID)
 	if st := seriesBib(t, s, seriesID); st.status != "pending" {
 		t.Fatalf("state after member removal = %+v", st)
+	}
+}
+
+func TestSeriesBibliographyNonReadyRequeues(t *testing.T) {
+	t.Parallel()
+	s, alice, _ := setupAuthorTestStore(t)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		status   string
+		name     string
+		attempts int
+		nextAt   int64
+		errMsg   string
+	}{
+		{"pending", "Pending Saga", 1, 500, "retry"},
+		{"empty", "Empty Saga", 0, 0, ""},
+		{"failed", "Failed Saga", 3, 99999, "hardcover: 503"},
+	} {
+		one, two := 1.0, 2.0
+		w := mustCreateWork(t, ctx, s, alice, CreateWorkInput{
+			Title: tc.name + " 1", SeriesName: tc.name, SeriesPosition: &one,
+		})
+		seriesID := w.Series[0].ID
+		mustExec(t, s, `UPDATE series SET bibliography_status = ?, bibliography_attempts = ?,
+			bibliography_next_at = ?, bibliography_error = ? WHERE id = ?`,
+			tc.status, tc.attempts, tc.nextAt, tc.errMsg, seriesID)
+		before := seriesBib(t, s, seriesID)
+
+		mustCreateWork(t, ctx, s, alice, CreateWorkInput{
+			Title: tc.name + " 2", SeriesName: tc.name, SeriesPosition: &two,
+		})
+		after := seriesBib(t, s, seriesID)
+		if after.status != "pending" || after.attempts != 0 || after.nextAt != 0 || after.errMsg != "" || after.generation != before.generation+1 {
+			t.Fatalf("%s series after CreateWork = %+v, before = %+v", tc.status, after, before)
+		}
+		if job := pendingSeriesByName(t, s, tc.name); job.ID != seriesID || job.Generation != after.generation {
+			t.Fatalf("%s series pending job = %+v, want %s at gen %d", tc.status, job, seriesID, after.generation)
+		}
 	}
 }
