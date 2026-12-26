@@ -210,10 +210,14 @@ components:
         position_label: { type: string }
     SeriesDetail:
       type: object
-      required: [id, name, total_books, owned_books, read_books, missing_positions, missing_volumes, entries]
+      required: [id, name, bibliography_status, total_books, owned_books, read_books, missing_positions, missing_volumes, entries]
       properties:
         id: { type: string }
         name: { type: string }
+        bibliography_status:
+          type: string
+          enum: [pending, ready, empty, failed]
+          description: Background series bibliography enrichment status.
         total_books: { type: integer }
         owned_books: { type: integer }
         read_books: { type: integer }

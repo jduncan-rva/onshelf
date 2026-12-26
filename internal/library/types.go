@@ -327,14 +327,15 @@ type MissingSeriesVolume struct {
 }
 
 type SeriesDetail struct {
-	ID               string                `json:"id"`
-	Name             string                `json:"name"`
-	TotalBooks       int                   `json:"total_books"`
-	OwnedBooks       int                   `json:"owned_books"`
-	ReadBooks        int                   `json:"read_books"`
-	MissingPositions []int                 `json:"missing_positions"`
-	MissingVolumes   []MissingSeriesVolume `json:"missing_volumes"`
-	Entries          []SeriesEntry         `json:"entries"`
+	ID                 string                `json:"id"`
+	Name               string                `json:"name"`
+	BibliographyStatus string                `json:"bibliography_status"`
+	TotalBooks         int                   `json:"total_books"`
+	OwnedBooks         int                   `json:"owned_books"`
+	ReadBooks          int                   `json:"read_books"`
+	MissingPositions   []int                 `json:"missing_positions"`
+	MissingVolumes     []MissingSeriesVolume `json:"missing_volumes"`
+	Entries            []SeriesEntry         `json:"entries"`
 }
 
 type ListFilter struct {

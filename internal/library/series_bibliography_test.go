@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -70,6 +71,53 @@ func countRows(t *testing.T, s *Store, table string) int {
 	return n
 }
 
+func assertSeriesListStatus(t *testing.T, label string, items []SeriesDetail, seriesID, want string) {
+	t.Helper()
+	for _, item := range items {
+		if item.ID != seriesID {
+			continue
+		}
+		if item.BibliographyStatus != want {
+			t.Fatalf("%s bibliography_status = %q, want %q", label, item.BibliographyStatus, want)
+		}
+		return
+	}
+	t.Fatalf("%s missing series %s", label, seriesID)
+}
+
+func assertSeriesDetailStatus(t *testing.T, s *Store, userID, seriesID, authorID, want string) {
+	t.Helper()
+	ctx := context.Background()
+	detail, err := s.GetSeries(ctx, userID, seriesID)
+	if err != nil {
+		t.Fatalf("GetSeries(%s): %v", seriesID, err)
+	}
+	if detail.BibliographyStatus != want {
+		t.Fatalf("GetSeries bibliography_status = %q, want %q", detail.BibliographyStatus, want)
+	}
+	raw, err := json.Marshal(detail)
+	if err != nil {
+		t.Fatalf("marshal SeriesDetail: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("unmarshal SeriesDetail JSON: %v", err)
+	}
+	if got, ok := payload["bibliography_status"].(string); !ok || got != want {
+		t.Fatalf("SeriesDetail JSON bibliography_status = %#v, want %q", payload["bibliography_status"], want)
+	}
+	list, err := s.ListSeries(ctx, userID)
+	if err != nil {
+		t.Fatalf("ListSeries: %v", err)
+	}
+	assertSeriesListStatus(t, "ListSeries", list, seriesID, want)
+	author, err := s.GetAuthor(ctx, userID, authorID)
+	if err != nil {
+		t.Fatalf("GetAuthor(%s): %v", authorID, err)
+	}
+	assertSeriesListStatus(t, "GetAuthor series", author.Series, seriesID, want)
+}
+
 func TestSeriesBibliographyLifecycle(t *testing.T) {
 	t.Parallel()
 	s, alice, _ := setupAuthorTestStore(t)
@@ -87,6 +135,8 @@ func TestSeriesBibliographyLifecycle(t *testing.T) {
 	w := mustCreateWork(t, ctx, s, alice, CreateWorkInput{Title: "The Fifth Season", Authors: []string{"N. K. Jemisin"}, SeriesName: "Broken Earth", SeriesPosition: &one})
 	mustCreateWork(t, ctx, s, alice, CreateWorkInput{Title: "The Stone Sky", Authors: []string{"N. K. Jemisin"}, SeriesName: "Broken Earth", SeriesPosition: &three})
 	seriesID := w.Series[0].ID
+	authorID := w.Authors[0].ID
+	assertSeriesDetailStatus(t, s, alice, seriesID, authorID, "pending")
 
 	p := pendingSeriesByName(t, s, "Broken Earth")
 	if len(p.Anchors) != 2 || p.Anchors[0].Title != "The Fifth Season" || *p.Anchors[0].Position != 1 ||
@@ -117,6 +167,7 @@ func TestSeriesBibliographyLifecycle(t *testing.T) {
 	if st := seriesBib(t, s, seriesID); st.status != "ready" || st.attempts != 0 || st.nextAt != 0 || st.errMsg != "" {
 		t.Fatalf("state after success = %+v", st)
 	}
+	assertSeriesDetailStatus(t, s, alice, seriesID, authorID, "ready")
 	if countRows(t, s, "works") != worksBefore || countRows(t, s, "work_series") != membersBefore {
 		t.Fatal("enrichment created works or work_series rows")
 	}
@@ -164,6 +215,7 @@ func TestSeriesBibliographyLifecycle(t *testing.T) {
 	if st := seriesBib(t, s, seriesID); st.status != "failed" || st.nextAt != 0 {
 		t.Fatalf("expected give-up after max attempts, got %+v", st)
 	}
+	assertSeriesDetailStatus(t, s, alice, seriesID, authorID, "failed")
 	now = now.Add(365 * 24 * time.Hour)
 	list, err := s.ListPendingSeriesEnrichment(ctx, 50)
 	if err != nil {
@@ -182,6 +234,7 @@ func TestSeriesBibliographyLifecycle(t *testing.T) {
 	if st := seriesBib(t, s, seriesID); st.status != "pending" || st.attempts != 0 {
 		t.Fatalf("state after queue = %+v", st)
 	}
+	assertSeriesDetailStatus(t, s, alice, seriesID, authorID, "pending")
 	stale := pendingSeriesByName(t, s, "Broken Earth")
 	if err := s.QueueSeriesEnrichment(ctx, seriesID); err != nil {
 		t.Fatal(err)
@@ -198,6 +251,7 @@ func TestSeriesBibliographyLifecycle(t *testing.T) {
 	if st := seriesBib(t, s, seriesID); st.status != "empty" || st.attempts != 0 || st.nextAt != 0 || st.errMsg != "" || len(seriesVolumeTitles(t, s, seriesID)) != 0 {
 		t.Fatalf("state after empty = %+v", st)
 	}
+	assertSeriesDetailStatus(t, s, alice, seriesID, authorID, "empty")
 
 	// Removing a member requeues too.
 	mustExec(t, s, `DELETE FROM work_series WHERE work_id = ? AND series_id = ?`, w.ID, seriesID)

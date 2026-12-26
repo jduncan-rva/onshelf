@@ -83,14 +83,16 @@ func TestSeriesMissingVolumesInteriorTrailingAndPrivacy(t *testing.T) {
 	}
 	assertView("GetSeries(before)", got)
 
-	// JSON omits optional empty fields and never exposes internal bibliography status.
+	// JSON omits optional empty fields and never exposes internal bibliography fields (bibliography_status is public).
 	raw, err := json.Marshal(got)
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	if strings.Contains(text, "bibliography_") || strings.Contains(text, `"source"`) {
-		t.Fatalf("internal enrichment state leaked in JSON: %s", text)
+	for _, forbidden := range []string{"bibliography_error", "bibliography_attempts", "bibliography_next_at", "bibliography_generation", `"source"`} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("internal enrichment state %q leaked in JSON: %s", forbidden, text)
+		}
 	}
 	if !strings.Contains(text, `"isbn":""`) || strings.Contains(text, `"cover_url":""`) {
 		t.Fatalf("unexpected optional JSON encoding: %s", text)
