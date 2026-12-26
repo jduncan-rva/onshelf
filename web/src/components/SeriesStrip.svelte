@@ -23,6 +23,7 @@
   }
   let { series, fallbackAuthor = '', onSelectWork, onSelectMissing, onRefreshed }: Props = $props();
 
+  const seriesId = $derived(series.id);
   let enriching = $state(false);
   let enrichMessage = $state('');
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -37,7 +38,7 @@
   }
 
   $effect(() => {
-    void series.id;
+    void seriesId;
     enriching = false;
     enrichMessage = '';
     clearPoll();
