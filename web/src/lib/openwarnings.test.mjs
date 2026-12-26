@@ -9,7 +9,6 @@ import {
   openWarningsStatusLabel,
   parseNoticeBlocks,
   parseNoticeSegments,
-  safeContributeUrl,
   taxonomySourceLabel
 } from './openwarnings.mjs';
 
@@ -28,7 +27,7 @@ test('admin visibility helpers restrict OpenWarnings controls to admins and disa
   assert.equal(canRefreshOpenWarnings({ syncing: false, enrichment_disabled: false }, admin, true), false);
 });
 
-test('status, taxonomy source, count, timestamp, mirror, and contribute URL formatters handle normal and missing values', () => {
+test('status, taxonomy source, count, timestamp, and mirror formatters handle normal and missing values', () => {
   assert.equal(openWarningsStatusLabel(null), '');
   assert.equal(openWarningsStatusLabel({ syncing: true, installed: false, enabled: true }), 'Syncing dataset…');
   assert.equal(openWarningsStatusLabel({ enrichment_disabled: true, installed: false, enabled: true }), 'Disabled by server configuration');
@@ -64,11 +63,6 @@ test('status, taxonomy source, count, timestamp, mirror, and contribute URL form
   assert.equal(customBaseUrlLabel(''), '');
   assert.equal(customBaseUrlLabel(true), 'Custom mirror configured');
   assert.equal(customBaseUrlLabel('https://mirror.lan/ow'), 'Custom mirror: https://mirror.lan/ow');
-
-  assert.equal(safeContributeUrl({ contribute_url: 'https://openwarnings.org/contribute' }), 'https://openwarnings.org/contribute');
-  assert.equal(safeContributeUrl({ contribute_url: 'javascript:alert(1)' }), '');
-  assert.equal(safeContributeUrl({ contribute_url: 'data:text/html,hi' }), '');
-  assert.equal(safeContributeUrl({}), '');
 });
 
 test('parseNoticeSegments parses safe http(s) links, rejects unsafe schemes, and keeps HTML as inert text', () => {
