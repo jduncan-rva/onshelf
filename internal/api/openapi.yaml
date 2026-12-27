@@ -1720,10 +1720,13 @@ paths:
       summary: Rename a family or set it active or suspended (instance admin grant)
       description: >-
         Applies a `FamilyUpdate` and returns the updated `Family`. Suspension
-        makes the family non-routable immediately: its sessions and API keys
-        fail closed and background passes stop for it. Reactivation restores
-        routing. Setting `deleting` or updating a family in `deleting` is a
-        transition conflict (`409`).
+        stops new admissions for the family: its sessions and API keys fail
+        closed for new requests, and background passes stop starting for it.
+        Work already leased when suspension lands is not cancelled. Reactivation
+        restores routing. `deleting` is not a valid `status` here (`400`).
+        A suspension that would leave no active family holding an instance
+        admin grant is refused with `409`. That is a policy conflict: retrying
+        it unchanged fails again until another family is active with a grant.
       requestBody:
         required: true
         content:
@@ -1735,27 +1738,32 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Family" }
-        "400": { description: "Invalid JSON body, empty update, unknown field, or invalid status" }
+        "400": { description: "Invalid JSON body, empty update, unknown field, or invalid status (including deleting)" }
         "401": { description: "Authentication required, or the credential is invalid or revoked" }
         "403": { description: "Instance admin grant required, or cross-origin request" }
         "404": { description: Unknown family }
-        "409": { description: Family is deleting or another lifecycle transition is in progress }
+        "409": { description: "Policy conflict: the family is deleting, or suspension would leave no active family with an instance admin grant. Not cured by waiting." }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
     delete:
       summary: Delete a family (instance admin grant)
       description: >-
         Marks the family `deleting` (non-routable) and then removes its storage.
-        Returns `204` only when deletion completes. A `409` means a lease or
-        another transition holds the family; nothing was removed, so retry the
-        same request after a short wait. If a deletion is interrupted, the
-        family stays `deleting` and is not routable; repeat `DELETE` to finish
-        it. A `404` after completion means the family is gone.
+        Returns `204` only when deletion completes. Deletion is refused with `409`
+        when it would remove the last instance admin grant held by an active
+        family; that is a policy conflict and waiting does not cure it. A `409`
+        from a temporary live lease means the family is in use right now: nothing
+        was removed, so retry the same request after a short wait. If cleanup
+        fails after the family was marked `deleting`, the family stays
+        non-routable and the response is `500` with a redacted error. Correct the
+        storage problem, then repeat `DELETE` on the `deleting` record to finish.
+        A `404` after completion means the family is gone.
       responses:
         "204": { description: Family deleted }
         "401": { description: "Authentication required, or the credential is invalid or revoked" }
         "403": { description: "Instance admin grant required, or cross-origin request" }
         "404": { description: Unknown family }
-        "409": { description: Family is leased or another lifecycle transition is in progress; retry later }
+        "409": { description: "Policy conflict: deletion would remove the last instance admin grant held by an active family (not cured by waiting), or a temporary live lease holds the family (retry after a short wait)" }
+        "500": { description: "Cleanup failed after the family was marked deleting; the family stays non-routable. Fix the storage problem and repeat DELETE." }
   /household/search-links:
     get:
       summary: List household external search links
