@@ -13,6 +13,7 @@ import (
 // example a worker's RunOnce) against a leased family database.
 type CoordinatorConfig struct {
 	Pool     *Pool
+	Registry Registry
 	Families func(ctx context.Context) ([]string, error)
 	Pass     func(ctx context.Context, familyID string, lease *Lease) error
 	Workers  int
@@ -46,7 +47,7 @@ type Coordinator struct {
 // StartCoordinator sweeps active families immediately and then every
 // Interval until ctx is cancelled or Stop is called.
 func StartCoordinator(ctx context.Context, cfg CoordinatorConfig) (*Coordinator, error) {
-	if cfg.Pool == nil || cfg.Families == nil || cfg.Pass == nil || cfg.Logger == nil || cfg.Workers < 1 || cfg.Interval <= 0 {
+	if cfg.Pool == nil || cfg.Registry == nil || cfg.Families == nil || cfg.Pass == nil || cfg.Logger == nil || cfg.Workers < 1 || cfg.Interval <= 0 {
 		return nil, fmt.Errorf("tenant coordinator requires a pool, families lister, pass, logger, positive workers and interval")
 	}
 	c := &Coordinator{cfg: cfg, state: make(map[string]passState)}
@@ -154,9 +155,9 @@ func (c *Coordinator) worker() {
 // run is acquire -> pass -> release. Errors are logged with the family ID
 // only, since their text may carry private reading data.
 func (c *Coordinator) run(id string) {
-	lease, err := c.cfg.Pool.Acquire(id)
+	_, lease, err := c.cfg.Pool.AcquireActive(c.ctx, c.cfg.Registry, id)
 	if err != nil {
-		if !errors.Is(err, ErrClosed) {
+		if !errors.Is(err, ErrClosed) && !errors.Is(err, ErrInactive) && c.ctx.Err() == nil {
 			c.cfg.Logger.Error("tenant pass: acquire family failed", "family", id)
 		}
 		return
