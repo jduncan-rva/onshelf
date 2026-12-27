@@ -296,3 +296,73 @@ func TestSSOLocalPassword(t *testing.T) {
 		}
 	}
 }
+
+func TestSSOIdentityLinkPreservesAccount(t *testing.T) {
+	t.Parallel()
+	store, conn, admin, member := newSSOHousehold(t)
+	ctx := context.Background()
+
+	// Linking requires AllowEmailLinking and an exact matching user ID + normalized email.
+	if _, err := store.LinkSSOIdentity(ctx, ssoAsMember, member.ID, SSOPolicy{AllowProvisioning: true, TrustAdminRole: true}); !errors.Is(err, ErrSSONotPermitted) {
+		t.Fatalf("linking disabled: got %v, want ErrSSONotPermitted", err)
+	}
+	if _, err := store.LinkSSOIdentity(ctx, ssoReader, member.ID, ssoAllowAll); !errors.Is(err, ErrSSONotPermitted) {
+		t.Fatalf("email mismatch: got %v, want ErrSSONotPermitted", err)
+	}
+	if _, err := store.LinkSSOIdentity(ctx, ssoAsMember, admin.ID, ssoAllowAll); !errors.Is(err, ErrSSONotPermitted) {
+		t.Fatalf("user id mismatch: got %v, want ErrSSONotPermitted", err)
+	}
+	if countRows(t, conn, "users") != 2 || countRows(t, conn, "sso_identities") != 0 {
+		t.Fatal("rejected links mutated users or sso_identities")
+	}
+
+	// Normalized email links once and preserves exact account, password, and role.
+	padded := ssoAsMember
+	padded.Email = "  Member@Example.Test  "
+	linked, err := store.LinkSSOIdentity(ctx, padded, member.ID, ssoAllowAll)
+	if err != nil || *linked != *member {
+		t.Fatalf("link existing = %+v (err=%v), want %+v", linked, err, member)
+	}
+	if got, err := store.LinkedSSOUser(ctx, padded.Provider, padded.Subject); err != nil || got == nil || *got != *member {
+		t.Fatalf("linked user = %+v (err=%v), want %+v", got, err, member)
+	}
+	if got, err := store.LinkedSSOUser(ctx, "", padded.Subject); err != nil || got != nil {
+		t.Fatalf("blank provider lookup = %+v (err=%v), want nil", got, err)
+	}
+	if u, err := store.AuthenticatePassword(ctx, member.Email, "password456"); err != nil || *u != *member {
+		t.Fatalf("password after link = %+v (err=%v)", u, err)
+	}
+}
+
+func TestSSOIdentityLinkConflictsAndDelete(t *testing.T) {
+	t.Parallel()
+	store, conn, admin, member := newSSOHousehold(t)
+	ctx := context.Background()
+
+	if _, err := store.LinkSSOIdentity(ctx, ssoAsMember, member.ID, ssoAllowAll); err != nil {
+		t.Fatalf("initial link: %v", err)
+	}
+	// Conflicting subject for the same user and re-linking the same subject both fail.
+	rival := SSOIdentity{Provider: "idp", Subject: "rival-sub", Email: member.Email, DisplayName: "Rival"}
+	if _, err := store.LinkSSOIdentity(ctx, rival, member.ID, ssoAllowAll); !errors.Is(err, ErrSSONotPermitted) {
+		t.Fatalf("rival subject: got %v, want ErrSSONotPermitted", err)
+	}
+	sameSubOtherEmail := SSOIdentity{Provider: ssoAsMember.Provider, Subject: ssoAsMember.Subject, Email: admin.Email, DisplayName: "Admin"}
+	if _, err := store.LinkSSOIdentity(ctx, sameSubOtherEmail, admin.ID, ssoAllowAll); !errors.Is(err, ErrSSONotPermitted) {
+		t.Fatalf("reused subject: got %v, want ErrSSONotPermitted", err)
+	}
+
+	// DeleteSSOIdentity only removes an exact (provider, subject, userID) tuple.
+	if err := store.DeleteSSOIdentity(ctx, ssoAsMember.Provider, ssoAsMember.Subject, admin.ID); err != nil {
+		t.Fatalf("delete mismatched user: %v", err)
+	}
+	if countRows(t, conn, "sso_identities") != 1 {
+		t.Fatal("mismatched delete removed an unrelated link")
+	}
+	if err := store.DeleteSSOIdentity(ctx, ssoAsMember.Provider, ssoAsMember.Subject, member.ID); err != nil {
+		t.Fatalf("delete exact link: %v", err)
+	}
+	if got, err := store.LinkedSSOUser(ctx, ssoAsMember.Provider, ssoAsMember.Subject); err != nil || got != nil {
+		t.Fatalf("after delete = %+v (err=%v), want nil", got, err)
+	}
+}

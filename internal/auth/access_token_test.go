@@ -411,3 +411,68 @@ func TestAccessTokenConfigValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestAccessTokenSplitVerifyAndResolve(t *testing.T) {
+	t.Parallel()
+	f := newAccessTokenFixture(t, false)
+	key := testRSAKey(t, 0)
+	ctx := context.Background()
+
+	// VerifyAccessToken validates provider claims without touching any store,
+	// including subjects that are not linked in this local store.
+	unlinkedRaw := f.idp.mint(t, key, nil, map[string]any{"sub": "other-family-sub", "scope": "onshelf:read"})
+	unlinkedTok, err := f.provider.VerifyAccessToken(ctx, unlinkedRaw)
+	if err != nil {
+		t.Fatalf("verify unlinked token: %v", err)
+	}
+	if unlinkedTok.Issuer != f.idp.issuer() || unlinkedTok.Subject != "other-family-sub" || strings.Join(unlinkedTok.Scopes, " ") != "onshelf:read" {
+		t.Fatalf("verified unlinked = %+v", unlinkedTok)
+	}
+	if _, err := f.store.ResolveAccessToken(ctx, unlinkedTok, ""); !errors.Is(err, ErrInvalidAccessToken) {
+		t.Fatalf("resolve unlinked token: got %v, want ErrInvalidAccessToken", err)
+	}
+
+	// Verified token resolves with exact user confirmation and preserves scopes.
+	raw := f.idp.mint(t, key, nil, map[string]any{"scope": "openid onshelf:write"})
+	tok, err := f.provider.VerifyAccessToken(ctx, raw)
+	if err != nil {
+		t.Fatalf("verify member token: %v", err)
+	}
+	grant, err := f.store.ResolveAccessToken(ctx, tok, f.member.ID)
+	if err != nil {
+		t.Fatalf("resolve matching user: %v", err)
+	}
+	if *grant.User != *f.member || !grant.Allows(ScopeWrite) || !grant.Allows(ScopeRead) || strings.Join(grant.Scopes, " ") != "onshelf:write" {
+		t.Fatalf("grant = %+v %v", grant.User, grant.Scopes)
+	}
+	tok.Scopes[0] = "mutated"
+	if !grant.Allows(ScopeWrite) {
+		t.Fatal("mutating verified token scopes aliased grant scopes")
+	}
+
+	// Mismatched expectedUserID or blank issuer/subject fail closed.
+	for name, tc := range map[string]struct {
+		tok  VerifiedAccessToken
+		want string
+	}{
+		"wrong expected user": {tok: VerifiedAccessToken{Issuer: f.idp.issuer(), Subject: "member-sub", Scopes: []string{ScopeRead}}, want: "other-user"},
+		"missing issuer":      {tok: VerifiedAccessToken{Subject: "member-sub"}, want: f.member.ID},
+		"missing subject":     {tok: VerifiedAccessToken{Issuer: f.idp.issuer()}, want: f.member.ID},
+	} {
+		if _, err := f.store.ResolveAccessToken(ctx, tc.tok, tc.want); !errors.Is(err, ErrInvalidAccessToken) {
+			t.Fatalf("%s: got %v, want ErrInvalidAccessToken", name, err)
+		}
+	}
+
+	// Nil provider fails closed; store failure stays distinct from ErrInvalidAccessToken.
+	var nilProvider *SSOProvider
+	if _, err := nilProvider.VerifyAccessToken(ctx, raw); !errors.Is(err, ErrInvalidAccessToken) {
+		t.Fatalf("nil provider verify: got %v, want ErrInvalidAccessToken", err)
+	}
+	if err := f.store.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.ResolveAccessToken(ctx, VerifiedAccessToken{Issuer: f.idp.issuer(), Subject: "member-sub"}, f.member.ID); err == nil || errors.Is(err, ErrInvalidAccessToken) {
+		t.Fatalf("closed store resolve: got %v, want non-ErrInvalidAccessToken", err)
+	}
+}

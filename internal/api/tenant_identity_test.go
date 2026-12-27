@@ -1,0 +1,452 @@
+package api
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/jduncan-rva/onshelf/internal/auth"
+	"github.com/jduncan-rva/onshelf/internal/db"
+	"github.com/jduncan-rva/onshelf/internal/tenant"
+)
+
+type tenantIdentityFamily struct {
+	id     string
+	admin  *auth.User
+	member *auth.User
+}
+
+type tenantIdentityFixture struct {
+	t        *testing.T
+	control  *db.Control
+	pool     *tenant.Pool
+	idp      *bearerIdP
+	provider *auth.SSOProvider
+	router   *TenantIdentityRouter
+	famA     tenantIdentityFamily
+	famB     tenantIdentityFamily
+}
+
+func newTenantIdentityFixture(t *testing.T, capacity int, withOIDC bool) *tenantIdentityFixture {
+	t.Helper()
+	dir := t.TempDir()
+	control, err := db.OpenControl(filepath.Join(dir, "control.db"))
+	if err != nil {
+		t.Fatalf("open control: %v", err)
+	}
+	t.Cleanup(func() { _ = control.Close() })
+	pool, err := tenant.NewPool(dir, capacity)
+	if err != nil {
+		t.Fatalf("new pool: %v", err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+
+	f := &tenantIdentityFixture{t: t, control: control, pool: pool}
+	if withOIDC {
+		f.idp = newBearerIdP(t)
+		p, err := auth.NewSSOProvider(auth.SSOConfig{
+			ClientID: mockClientID, ClientSecret: mockClientSecret, RedirectURL: mockRedirectURL,
+			IssuerURL: f.idp.srv.URL, ResourceURI: bearerResourceURI,
+			Policy:    auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true, TrustAdminRole: true},
+			Transport: f.idp.srv.Client().Transport,
+		})
+		if err != nil {
+			t.Fatalf("new sso provider: %v", err)
+		}
+		f.provider = p
+	}
+	f.router = NewTenantIdentityRouter(control, pool, f.provider)
+	f.famA = f.createFamily("Family A", "alice@example.test", "alice-pass-123", "member@example.test", "member-pass-456")
+	f.famB = f.createFamily("Family B", "bob@example.test", "bob-pass-789", "", "")
+	return f
+}
+
+func (f *tenantIdentityFixture) createFamily(name, adminEmail, adminPass, memberEmail, memberPass string) tenantIdentityFamily {
+	f.t.Helper()
+	ctx := context.Background()
+	fam, err := f.control.CreateFamily(ctx, name, "active")
+	if err != nil {
+		f.t.Fatalf("create family %s: %v", name, err)
+	}
+	lease, err := f.pool.Acquire(fam.ID)
+	if err != nil {
+		f.t.Fatalf("acquire family %s: %v", name, err)
+	}
+	defer func() { _ = lease.Release() }()
+	store := auth.NewStore(lease.DB)
+	admin, err := store.SetupAdmin(ctx, adminEmail, name+" Admin", adminPass)
+	if err != nil {
+		f.t.Fatalf("setup admin %s: %v", adminEmail, err)
+	}
+	if err := f.control.RegisterEmail(ctx, admin.Email, fam.ID, admin.ID); err != nil {
+		f.t.Fatalf("register admin email %s: %v", admin.Email, err)
+	}
+	out := tenantIdentityFamily{id: fam.ID, admin: admin}
+	if memberEmail != "" {
+		member, err := store.CreateUser(ctx, memberEmail, name+" Member", memberPass, "member")
+		if err != nil {
+			f.t.Fatalf("create member %s: %v", memberEmail, err)
+		}
+		if err := f.control.RegisterEmail(ctx, member.Email, fam.ID, member.ID); err != nil {
+			f.t.Fatalf("register member email %s: %v", member.Email, err)
+		}
+		out.member = member
+	}
+	return out
+}
+
+func (f *tenantIdentityFixture) countLocalSSO(familyID string) int {
+	f.t.Helper()
+	lease, err := f.pool.Acquire(familyID)
+	if err != nil {
+		f.t.Fatalf("acquire %s: %v", familyID, err)
+	}
+	defer func() { _ = lease.Release() }()
+	var n int
+	if err := lease.DB.QueryRow(`SELECT COUNT(1) FROM sso_identities`).Scan(&n); err != nil {
+		f.t.Fatalf("count sso_identities: %v", err)
+	}
+	return n
+}
+
+func TestTenantIdentityBrowserSSOLinkingAndKnownIdentity(t *testing.T) {
+	t.Parallel()
+	f := newTenantIdentityFixture(t, 1, false)
+	ctx := context.Background()
+	const idp = "https://idp.example.test"
+	allowAll := auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true, TrustAdminRole: true}
+
+	// Hold the single pool slot on Family B to prove policy denials and unknown
+	// emails fail closed before opening any family DB.
+	held, err := f.pool.Acquire(f.famB.id)
+	if err != nil {
+		t.Fatalf("hold pool slot: %v", err)
+	}
+	memberID := auth.SSOIdentity{
+		Provider: idp, Subject: "member-sub", Email: "  Member@Example.Test  ",
+		DisplayName: "Provider Override", Role: "admin",
+	}
+	if _, err := f.router.ResolveBrowserSSO(ctx, memberID, auth.SSOPolicy{AllowProvisioning: true, TrustAdminRole: true}); !errors.Is(err, auth.ErrSSONotPermitted) {
+		t.Fatalf("linking disabled: got %v, want ErrSSONotPermitted", err)
+	}
+	unknown := auth.SSOIdentity{Provider: idp, Subject: "stranger-sub", Email: "stranger@example.test", DisplayName: "Stranger", Role: "admin"}
+	if _, err := f.router.ResolveBrowserSSO(ctx, unknown, allowAll); !errors.Is(err, auth.ErrSSONotPermitted) {
+		t.Fatalf("unknown email with provisioning enabled: got %v, want ErrSSONotPermitted", err)
+	}
+	if err := held.Release(); err != nil {
+		t.Fatalf("release held lease: %v", err)
+	}
+
+	// Allowed first-time linking links the exact existing member account while
+	// preserving password, role, and display name.
+	got, err := f.router.ResolveBrowserSSO(ctx, memberID, allowAll)
+	if err != nil {
+		t.Fatalf("first-time link: %v", err)
+	}
+	if got.FamilyID != f.famA.id || *got.User != *f.famA.member {
+		t.Fatalf("linked = %+v (user=%+v), want fam=%s user=%+v", got, got.User, f.famA.id, f.famA.member)
+	}
+	route, err := f.control.LookupSSO(ctx, idp, "member-sub")
+	if err != nil || route != (db.ControlRoute{FamilyID: f.famA.id, UserID: f.famA.member.ID}) {
+		t.Fatalf("control sso route = %+v (err=%v)", route, err)
+	}
+	lease, err := f.pool.Acquire(f.famA.id)
+	if err != nil {
+		t.Fatalf("acquire famA: %v", err)
+	}
+	if u, err := auth.NewStore(lease.DB).AuthenticatePassword(ctx, f.famA.member.Email, "member-pass-456"); err != nil || *u != *f.famA.member {
+		t.Fatalf("password after link = %+v (err=%v)", u, err)
+	}
+	_ = lease.Release()
+
+	// Once linked, (provider, subject) wins even when the IdP email changes to
+	// another family's user or an unknown address, and even with zero policy.
+	for _, newEmail := range []string{f.famB.admin.Email, "moved@example.test"} {
+		moved := auth.SSOIdentity{Provider: idp, Subject: "member-sub", Email: newEmail, DisplayName: "Moved", Role: "admin"}
+		again, err := f.router.ResolveBrowserSSO(ctx, moved, auth.SSOPolicy{})
+		if err != nil {
+			t.Fatalf("known identity with email %q: %v", newEmail, err)
+		}
+		if again.FamilyID != f.famA.id || *again.User != *f.famA.member {
+			t.Fatalf("known identity (%q) = %+v %+v, want famA member", newEmail, again.FamilyID, again.User)
+		}
+	}
+	if f.countLocalSSO(f.famB.id) != 0 {
+		t.Fatal("known identity with changed email touched Family B")
+	}
+
+	// Same subject under a different provider namespace is not mapped to Family A.
+	otherNS := auth.SSOIdentity{Provider: "https://other-idp.example.test", Subject: "member-sub", Email: "stranger@example.test", DisplayName: "Other"}
+	if _, err := f.router.ResolveBrowserSSO(ctx, otherNS, allowAll); !errors.Is(err, auth.ErrSSONotPermitted) {
+		t.Fatalf("other provider namespace: got %v, want ErrSSONotPermitted", err)
+	}
+}
+
+func (f *tenantIdentityFixture) execFamily(familyID, query string, args ...any) {
+	f.t.Helper()
+	lease, err := f.pool.Acquire(familyID)
+	if err != nil {
+		f.t.Fatalf("acquire %s: %v", familyID, err)
+	}
+	defer func() { _ = lease.Release() }()
+	if _, err := lease.DB.Exec(query, args...); err != nil {
+		f.t.Fatalf("exec on %s: %v", familyID, err)
+	}
+}
+
+func TestTenantIdentityBrowserSSORollbackAndConflicts(t *testing.T) {
+	t.Parallel()
+	f := newTenantIdentityFixture(t, 1, false)
+	ctx := context.Background()
+	const idp = "https://idp.example.test"
+	allowLink := auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true}
+
+	// Conflicting second subject for an already linked account is denied and
+	// leaves neither a control route nor a second local link.
+	first := auth.SSOIdentity{Provider: idp, Subject: "member-sub", Email: f.famA.member.Email, DisplayName: "Member"}
+	if _, err := f.router.ResolveBrowserSSO(ctx, first, allowLink); err != nil {
+		t.Fatalf("link member: %v", err)
+	}
+	rival := auth.SSOIdentity{Provider: idp, Subject: "rival-sub", Email: f.famA.member.Email, DisplayName: "Rival"}
+	if _, err := f.router.ResolveBrowserSSO(ctx, rival, allowLink); !errors.Is(err, auth.ErrSSONotPermitted) {
+		t.Fatalf("rival link: got %v, want ErrSSONotPermitted", err)
+	}
+	if _, err := f.control.LookupSSO(ctx, idp, "rival-sub"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("rival control route persisted: %v", err)
+	}
+
+	// Local insert failure rolls back the control route cleanly, then retry succeeds.
+	f.execFamily(f.famA.id, `CREATE TRIGGER fail_sso_link BEFORE INSERT ON sso_identities BEGIN SELECT RAISE(ABORT, 'boom'); END`)
+	aliceID := auth.SSOIdentity{Provider: idp, Subject: "alice-sub", Email: f.famA.admin.Email, DisplayName: "Alice"}
+	if _, err := f.router.ResolveBrowserSSO(ctx, aliceID, allowLink); err == nil || errors.Is(err, auth.ErrSSONotPermitted) {
+		t.Fatalf("local insert failure: got %v, want persistence error", err)
+	}
+	if _, err := f.control.LookupSSO(ctx, idp, "alice-sub"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("failed local link left control route: %v", err)
+	}
+	f.execFamily(f.famA.id, `DROP TRIGGER fail_sso_link`)
+	if got, err := f.router.ResolveBrowserSSO(ctx, aliceID, allowLink); err != nil || *got.User != *f.famA.admin {
+		t.Fatalf("retry after rollback = %+v (err=%v)", got, err)
+	}
+}
+
+func TestTenantIdentityBrowserSSOConcurrentLinks(t *testing.T) {
+	t.Parallel()
+	f := newTenantIdentityFixture(t, 2, false)
+	ctx := context.Background()
+	const idp = "https://idp.example.test"
+	allowLink := auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true}
+
+	// Concurrent links of two different subjects for Bob's email allow exactly
+	// one winner and leave zero partial routes for the loser.
+	subs := [2]string{"bob-race-a", "bob-race-b"}
+	errs := runConcurrentResolve(f.router, ctx, allowLink, []auth.SSOIdentity{
+		{Provider: idp, Subject: subs[0], Email: f.famB.admin.Email, DisplayName: "Bob A"},
+		{Provider: idp, Subject: subs[1], Email: f.famB.admin.Email, DisplayName: "Bob B"},
+	})
+	winner := expectOneWinner(t, "same-email race", errs)
+	if _, err := f.control.LookupSSO(ctx, idp, subs[winner]); err != nil {
+		t.Fatalf("winner route missing: %v", err)
+	}
+	if _, err := f.control.LookupSSO(ctx, idp, subs[1-winner]); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("loser route leaked: %v", err)
+	}
+	if f.countLocalSSO(f.famB.id) != 1 {
+		t.Fatalf("famB local links = %d, want 1", f.countLocalSSO(f.famB.id))
+	}
+
+	// Concurrent links of the SAME subject targeting two different families
+	// must not move the identity or leave a link in the losing family.
+	famC := f.createFamily("Family C", "carol@example.test", "carol-pass-123", "", "")
+	errs = runConcurrentResolve(f.router, ctx, allowLink, []auth.SSOIdentity{
+		{Provider: idp, Subject: "shared-sub", Email: f.famA.admin.Email, DisplayName: "Alice"},
+		{Provider: idp, Subject: "shared-sub", Email: famC.admin.Email, DisplayName: "Carol"},
+	})
+	sharedWinner := expectOneWinner(t, "same-subject cross-family race", errs)
+	wantFam := []string{f.famA.id, famC.id}[sharedWinner]
+	loseFam := []string{famC.id, f.famA.id}[sharedWinner]
+	route, err := f.control.LookupSSO(ctx, idp, "shared-sub")
+	if err != nil || route.FamilyID != wantFam {
+		t.Fatalf("shared-sub route = %+v (err=%v), want family %s", route, err, wantFam)
+	}
+	if f.countLocalSSO(loseFam) != 0 {
+		t.Fatalf("losing family %s got partial link", loseFam)
+	}
+}
+
+func TestTenantIdentityBrowserSSOPartialStateFailsClosed(t *testing.T) {
+	t.Parallel()
+	f := newTenantIdentityFixture(t, 1, false)
+	ctx := context.Background()
+	const idp = "https://idp.example.test"
+	allowLink := auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true}
+
+	// Control route without a local link fails closed (no email fallback).
+	if err := f.control.RegisterSSO(ctx, idp, "control-only", f.famA.id, f.famA.admin.ID); err != nil {
+		t.Fatalf("register control-only: %v", err)
+	}
+	if _, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: idp, Subject: "control-only", Email: f.famA.admin.Email}, allowLink); !errors.Is(err, auth.ErrSSONotPermitted) {
+		t.Fatalf("control-only route: got %v, want ErrSSONotPermitted", err)
+	}
+
+	// Local link without a control route fails closed and creates no control route.
+	f.execFamily(f.famA.id, `INSERT INTO sso_identities (provider, subject, user_id, created_at) VALUES (?, ?, ?, 1)`, idp, "local-only", f.famA.member.ID)
+	if _, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: idp, Subject: "local-only", Email: f.famA.member.Email}, allowLink); !errors.Is(err, auth.ErrSSONotPermitted) {
+		t.Fatalf("local-only link: got %v, want ErrSSONotPermitted", err)
+	}
+	if _, err := f.control.LookupSSO(ctx, idp, "local-only"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("local-only link created control route: %v", err)
+	}
+
+	// Suspended family fails closed.
+	if _, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: idp, Subject: "bob-sub", Email: f.famB.admin.Email}, allowLink); err != nil {
+		t.Fatalf("link bob: %v", err)
+	}
+	if err := f.control.UpdateFamily(ctx, f.famB.id, "Family B", "suspended"); err != nil {
+		t.Fatalf("suspend famB: %v", err)
+	}
+	if _, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: idp, Subject: "bob-sub", Email: f.famB.admin.Email}, allowLink); !errors.Is(err, auth.ErrSSONotPermitted) {
+		t.Fatalf("suspended family browser SSO: got %v, want ErrSSONotPermitted", err)
+	}
+}
+
+func runConcurrentResolve(r *TenantIdentityRouter, ctx context.Context, policy auth.SSOPolicy, ids []auth.SSOIdentity) []error {
+	errs := make([]error, len(ids))
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, id := range ids {
+		wg.Add(1)
+		go func(idx int, identity auth.SSOIdentity) {
+			defer wg.Done()
+			<-start
+			_, errs[idx] = r.ResolveBrowserSSO(ctx, identity, policy)
+		}(i, id)
+	}
+	close(start)
+	wg.Wait()
+	return errs
+}
+
+func expectOneWinner(t *testing.T, label string, errs []error) int {
+	t.Helper()
+	winner := -1
+	for i, err := range errs {
+		if err == nil {
+			if winner != -1 {
+				t.Fatalf("%s: multiple winners: %v", label, errs)
+			}
+			winner = i
+		} else if !errors.Is(err, auth.ErrSSONotPermitted) {
+			t.Fatalf("%s[%d]: got %v, want ErrSSONotPermitted", label, i, err)
+		}
+	}
+	if winner == -1 {
+		t.Fatalf("%s: no winner: %v", label, errs)
+	}
+	return winner
+}
+
+func TestTenantIdentityOIDCAccessTokenRouting(t *testing.T) {
+	t.Parallel()
+	f := newTenantIdentityFixture(t, 1, true)
+	ctx := context.Background()
+	iss := f.idp.srv.URL
+	allowLink := auth.SSOPolicy{AllowEmailLinking: true}
+
+	// Link one user in Family A and one user in Family B.
+	if _, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: iss, Subject: "sub-a", Email: f.famA.member.Email, DisplayName: "Member"}, allowLink); err != nil {
+		t.Fatalf("link famA member: %v", err)
+	}
+	if _, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: iss, Subject: "sub-b", Email: f.famB.admin.Email, DisplayName: "Bob"}, allowLink); err != nil {
+		t.Fatalf("link famB admin: %v", err)
+	}
+
+	// Valid tokens route strictly by verified (iss, sub) and preserve scopes.
+	gotA, err := f.router.AuthenticateAccessToken(ctx, f.idp.mint(t, "sub-a", "openid onshelf:read", nil))
+	if err != nil {
+		t.Fatalf("auth sub-a: %v", err)
+	}
+	if gotA.FamilyID != f.famA.id || *gotA.Grant.User != *f.famA.member || !gotA.Grant.Allows(auth.ScopeRead) || gotA.Grant.Allows(auth.ScopeWrite) {
+		t.Fatalf("gotA = %+v %+v", gotA.FamilyID, gotA.Grant)
+	}
+	gotB, err := f.router.AuthenticateAccessToken(ctx, f.idp.mint(t, "sub-b", "onshelf:write", nil))
+	if err != nil {
+		t.Fatalf("auth sub-b: %v", err)
+	}
+	if gotB.FamilyID != f.famB.id || *gotB.Grant.User != *f.famB.admin || !gotB.Grant.Allows(auth.ScopeWrite) || !gotB.Grant.Allows(auth.ScopeRead) {
+		t.Fatalf("gotB = %+v %+v", gotB.FamilyID, gotB.Grant)
+	}
+
+	// Hold the single pool slot to prove invalid, disabled, and unmapped tokens
+	// fail closed before opening any family database (never email fallback or provisioning).
+	held, err := f.pool.Acquire(f.famA.id)
+	if err != nil {
+		t.Fatalf("hold slot: %v", err)
+	}
+	disabledRouter := NewTenantIdentityRouter(f.control, f.pool, nil)
+	if _, err := disabledRouter.AuthenticateAccessToken(ctx, f.idp.mint(t, "sub-a", "onshelf:read", nil)); !errors.Is(err, auth.ErrInvalidAccessToken) {
+		t.Fatalf("disabled sso: got %v, want ErrInvalidAccessToken", err)
+	}
+	for name, raw := range map[string]string{
+		"malformed":          "not-a-jwt",
+		"wrong audience":     f.idp.mint(t, "sub-a", "onshelf:read", map[string]any{"aud": "https://other.test"}),
+		"wrong issuer":       f.idp.mint(t, "sub-a", "onshelf:read", map[string]any{"iss": "https://evil.test"}),
+		"unmapped with mail": f.idp.mint(t, "unmapped-sub", "onshelf:read", map[string]any{"email": f.famA.admin.Email, "email_verified": true}),
+	} {
+		_, err := f.router.AuthenticateAccessToken(ctx, raw)
+		if !errors.Is(err, auth.ErrInvalidAccessToken) {
+			t.Fatalf("%s: got %v, want ErrInvalidAccessToken", name, err)
+		}
+		if strings.Contains(err.Error(), raw) {
+			t.Fatalf("%s: error leaked raw token", name)
+		}
+	}
+	_ = held.Release()
+}
+
+func TestTenantIdentityOIDCAccessTokenDriftFailsClosed(t *testing.T) {
+	t.Parallel()
+	f := newTenantIdentityFixture(t, 1, true)
+	ctx := context.Background()
+	iss := f.idp.srv.URL
+
+	// Control route without a local link fails closed.
+	if err := f.control.RegisterSSO(ctx, iss, "missing-local", f.famA.id, f.famA.admin.ID); err != nil {
+		t.Fatalf("register missing-local: %v", err)
+	}
+	if _, err := f.router.AuthenticateAccessToken(ctx, f.idp.mint(t, "missing-local", "onshelf:read", nil)); !errors.Is(err, auth.ErrInvalidAccessToken) {
+		t.Fatalf("missing local link: got %v, want ErrInvalidAccessToken", err)
+	}
+
+	// Local link pointing to a different user than control.db fails closed.
+	if err := f.control.RegisterSSO(ctx, iss, "wrong-user", f.famA.id, f.famA.admin.ID); err != nil {
+		t.Fatalf("register wrong-user: %v", err)
+	}
+	f.execFamily(f.famA.id, `INSERT INTO sso_identities (provider, subject, user_id, created_at) VALUES (?, ?, ?, 1)`, iss, "wrong-user", f.famA.member.ID)
+	if _, err := f.router.AuthenticateAccessToken(ctx, f.idp.mint(t, "wrong-user", "onshelf:read", nil)); !errors.Is(err, auth.ErrInvalidAccessToken) {
+		t.Fatalf("mismatched local user: got %v, want ErrInvalidAccessToken", err)
+	}
+
+	// Suspended family fails closed.
+	if _, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: iss, Subject: "sub-b", Email: f.famB.admin.Email, DisplayName: "Bob"}, auth.SSOPolicy{AllowEmailLinking: true}); err != nil {
+		t.Fatalf("link bob: %v", err)
+	}
+	if err := f.control.UpdateFamily(ctx, f.famB.id, "Family B", "suspended"); err != nil {
+		t.Fatalf("suspend famB: %v", err)
+	}
+	if _, err := f.router.AuthenticateAccessToken(ctx, f.idp.mint(t, "sub-b", "onshelf:read", nil)); !errors.Is(err, auth.ErrInvalidAccessToken) {
+		t.Fatalf("suspended family token: got %v, want ErrInvalidAccessToken", err)
+	}
+
+	// Control store failures stay distinct from ErrInvalidAccessToken.
+	if err := f.control.Close(); err != nil {
+		t.Fatalf("close control: %v", err)
+	}
+	if _, err := f.router.AuthenticateAccessToken(ctx, f.idp.mint(t, "sub-b", "onshelf:read", nil)); err == nil || errors.Is(err, auth.ErrInvalidAccessToken) {
+		t.Fatalf("closed control store: got %v, want non-ErrInvalidAccessToken", err)
+	}
+}

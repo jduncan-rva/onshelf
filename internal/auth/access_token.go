@@ -54,25 +54,58 @@ func (g AccessTokenGrant) Allows(scope string) bool {
 // AccessTokensEnabled reports whether OIDC access tokens are accepted.
 func (p *SSOProvider) AccessTokensEnabled() bool { return p != nil && p.cfg.ResourceURI != "" }
 
+// VerifiedAccessToken is an RFC 9068 access token that passed provider
+// verification (header, signature, issuer, audience, timestamps, and optional
+// introspection) before local linked-user resolution.
+type VerifiedAccessToken struct {
+	Issuer  string
+	Subject string
+	Scopes  []string
+}
+
+// VerifyAccessToken verifies an RFC 9068 access token against the configured
+// OIDC issuer without consulting a user store. p may be nil (SSO disabled).
+func (p *SSOProvider) VerifyAccessToken(ctx context.Context, raw string) (VerifiedAccessToken, error) {
+	if !p.AccessTokensEnabled() {
+		return VerifiedAccessToken{}, invalidAccessToken("access tokens are not enabled")
+	}
+	claims, err := p.verifyAccessToken(ctx, raw)
+	if err != nil {
+		return VerifiedAccessToken{}, err
+	}
+	return VerifiedAccessToken{
+		Issuer:  p.namespace(),
+		Subject: claims.Subject,
+		Scopes:  claims.grantedScopes(),
+	}, nil
+}
+
+// ResolveAccessToken maps an already verified access token's (issuer, subject)
+// to an existing linked local user. When expectedUserID is non-empty, the
+// local link must resolve to that exact user ID. It never links or provisions.
+func (s *Store) ResolveAccessToken(ctx context.Context, tok VerifiedAccessToken, expectedUserID string) (AccessTokenGrant, error) {
+	if strings.TrimSpace(tok.Issuer) == "" || strings.TrimSpace(tok.Subject) == "" {
+		return AccessTokenGrant{}, invalidAccessToken("missing verified issuer or subject")
+	}
+	u, err := s.LinkedSSOUser(ctx, tok.Issuer, tok.Subject)
+	if err != nil {
+		return AccessTokenGrant{}, err
+	}
+	if u == nil || (expectedUserID != "" && u.ID != expectedUserID) {
+		return AccessTokenGrant{}, invalidAccessToken("subject is not linked to a local user")
+	}
+	return AccessTokenGrant{User: u, Scopes: slices.Clone(tok.Scopes)}, nil
+}
+
 // AuthenticateAccessToken verifies an RFC 9068 access token from the
 // configured OIDC issuer and maps its (iss, sub) to an already linked local
 // user. It never links or provisions accounts. p may be nil (SSO disabled).
 func (s *Store) AuthenticateAccessToken(ctx context.Context, p *SSOProvider, raw string) (AccessTokenGrant, error) {
-	if !p.AccessTokensEnabled() {
-		return AccessTokenGrant{}, invalidAccessToken("access tokens are not enabled")
-	}
-	claims, err := p.verifyAccessToken(ctx, raw)
+	tok, err := p.VerifyAccessToken(ctx, raw)
 	if err != nil {
 		return AccessTokenGrant{}, err
 	}
-	u, err := s.linkedSSOUser(ctx, p.namespace(), claims.Subject)
-	if err != nil {
-		return AccessTokenGrant{}, err
-	}
-	if u == nil {
-		return AccessTokenGrant{}, invalidAccessToken("subject is not linked to a local user")
-	}
-	return AccessTokenGrant{User: u, Scopes: claims.grantedScopes()}, nil
+	return s.ResolveAccessToken(ctx, tok, "")
 }
 
 func invalidAccessToken(reason string) error {
