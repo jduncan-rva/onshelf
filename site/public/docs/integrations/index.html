@@ -132,7 +132,9 @@
               <li>A member's <code>server_url</code> must match an entry exactly. Anything else is rejected with <code>400</code>.</li>
               <li>When the variable is empty or unset, the connector is disabled: saving credentials returns <code>503</code>, and so do test and sync requests.</li>
             </ul>
+            <p>The allowlist is enforced at every point where OnShelf contacts Audiobookshelf: saving credentials, the test request, and every sync of already-stored URLs. If you remove a server from the allowlist, a member's stored credentials for it are not used. Sync records a <code>last_error</code> and makes no request to that server.</p>
             <p>Regardless of how you run the container or binary, OnShelf refuses outbound Audiobookshelf requests to any URL not on this allowlist. Plain <code>http://</code> is fine on a trusted LAN; prefer <code>https://</code> whenever traffic crosses an untrusted network.</p>
+            <p>The AI provider endpoints (LLM, embeddings, and reranker) follow a different policy. Only instance admins can save or test them, and see <a class="inline-link" href="/docs/ai/">Optional AI &amp; Discover</a> for details.</p>
 
             <h3 class="subsection-heading" id="key-file">Protecting the master encryption key</h3>
             <p>Tokens are encrypted with AES-256-GCM using a domain-separated key derived from the single externally provisioned 32-byte master key (<code>ONSHELF_MASTER_KEY_FILE</code> or <code>ONSHELF_MASTER_KEY_BASE64</code>). Each token is bound to its owner's user ID, so a ciphertext cannot be moved to another account.</p>

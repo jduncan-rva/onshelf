@@ -104,7 +104,7 @@
             <p>You can turn on any one of these without the others. The chat provider powers Discover, automatic impressions, and tag indexing; embeddings and the reranker are separate settings for search.</p>
 
             <div class="callout callout-warning">
-              <p><strong>Trust boundary.</strong> The admin chooses each provider URL, and OnShelf trusts it completely: it sends the configured API key and the data listed below to that URL. Point these settings only at a provider or server your household trusts with that data. The key is never returned by the API, logged, or exported.</p>
+              <p><strong>Trust boundary.</strong> Only an instance admin can choose a provider URL, and OnShelf trusts it completely: it sends the configured API key and the data listed below to that URL. Point these settings only at a provider or server your household trusts with that data. The key is never returned by the API, logged, or exported.</p>
             </div>
 
             <h2 id="what-is-sent">What leaves your server</h2>
@@ -123,12 +123,16 @@
             </table>
 
             <h2 id="provider-setup">Provider setup</h2>
-            <p>An admin configures the chat model in <strong>Settings → Admin / Household</strong>, or over the REST API. OnShelf works with any modern local or cloud AI platform that speaks the OpenAI chat-completions API—including Ollama, LM Studio, vLLM, OpenRouter, and OpenAI. Members get <code>403</code> on these routes.</p>
+            <p>An instance admin configures the chat model in <strong>Settings → Admin / Household</strong>, or over the REST API. OnShelf works with any modern local or cloud AI platform that speaks the OpenAI chat-completions API—including Ollama, LM Studio, vLLM, OpenRouter, and OpenAI.</p>
+            <p><strong>Who can change these settings.</strong> Saving and testing a provider require the instance-admin grant, which is separate from the family <code>admin</code> role. A family admin without the grant gets <code>403</code> on save and test. Reading the settings is family-admin only, and members get <code>403</code> on every provider route. The grant is recorded in the instance control registry, and the bootstrap owner of a family holds it.</p>
             <ul>
               <li><code>GET /api/v1/household/llm</code> returns <code>{enabled, base_url, model_id, suppress_reasoning, api_key_set}</code>.</li>
-              <li><code>PUT /api/v1/household/llm</code> replaces the settings. Omit <code>api_key</code> or send <code>null</code> to keep the stored key, send <code>""</code> to clear it, or send a new value to replace it.</li>
-              <li><code>POST /api/v1/household/llm/test</code> sends one small structured request using the saved settings, even while disabled. It reports whether the server accepts JSON schema or only JSON object output.</li>
+              <li><code>PUT /api/v1/household/llm</code> replaces the settings (instance admin only). Omit <code>api_key</code> or send <code>null</code> to keep the stored key, send <code>""</code> to clear it, or send a new value to replace it.</li>
+              <li><code>POST /api/v1/household/llm/test</code> sends one small structured request using the saved settings, even while disabled (instance admin only). It reports whether the server accepts JSON schema or only JSON object output.</li>
             </ul>
+            <div class="callout callout-info">
+              <p><strong>Upgrading a family with no instance admin.</strong> When the server starts, it force-disables any stored AI provider in a family that has no instance-admin member, and that family's Discover, impression extraction, and semantic search fall back as if the provider were off. A one-family install is not affected, because its bootstrap owner holds the grant and keeps working providers with no re-save. See <a class="inline-link" href="/docs/upgrading/#instance-admin-gate">Upgrading</a> for the details.</p>
+            </div>
             <p><code>base_url</code> must be an absolute <code>http</code> or <code>https</code> URL with no credentials, query, or fragment. Requests go to <code>{base_url}/chat/completions</code>. <code>base_url</code> and <code>model_id</code> are required before <code>enabled</code> can be <code>true</code>. The client does not follow redirects, caps responses at 1 MiB, and times out.</p>
 
             <h3 id="provider-examples">Provider examples</h3>
@@ -171,7 +175,7 @@
             <p>Semantic search adds meaning-based matches to library search (<code>GET /api/v1/works</code>) and to MCP <code>search_library</code>. Lexical search still runs first, and filters still apply before any ranking. Empty and ISBN queries never call a provider, and the Bookstore Check, Up Next, and CLI lookups stay purely lexical.</p>
 
             <h3 id="embeddings">Embeddings</h3>
-            <p>Embeddings are a separate admin setting with the same shape as the LLM settings (<code>enabled</code>, <code>base_url</code>, <code>model_id</code>, and an optional key). OnShelf posts to <code>{base_url}/embeddings</code>. Its key is encrypted with its own domain-separated key derived from the same external master key.</p>
+            <p>Embeddings are a separate setting with the same shape as the LLM settings (<code>enabled</code>, <code>base_url</code>, <code>model_id</code>, and an optional key). Saving and testing it follow the same instance-admin rule as the LLM. OnShelf posts to <code>{base_url}/embeddings</code>. Its key is encrypted with its own domain-separated key derived from the same external master key.</p>
             <ul>
               <li><code>GET</code> and <code>PUT /api/v1/household/embeddings</code> manage the settings. <code>POST /api/v1/household/embeddings/test</code> checks the connection and vector dimensions.</li>
               <li><code>POST /api/v1/household/embeddings/backfill</code> clears recorded failures and re-indexes works that lack a current embedding. It returns <code>409</code> while disabled.</li>
@@ -181,7 +185,7 @@
             <p>Search responses include <code>search_mode</code>: <code>lexical</code> when no query is embedded or embeddings are off, <code>hybrid</code> when both rankings are fused, and <code>degraded</code> when the provider failed.</p>
 
             <h3 id="reranker">Reranker</h3>
-            <p>The reranker is an optional cross-encoder, configured the same way (for example, <code>model_id</code> <code>qwen3-reranker</code>). OnShelf posts to <code>{base_url}/rerank</code>. It is managed through <code>GET</code> and <code>PUT /api/v1/household/reranker</code>, with <code>POST /api/v1/household/reranker/test</code> to check it. All three are admin-only. The reranker only reorders the top 40 results of a free-text search that uses relevance sort. Explicit sorts and the default Up Next order are left alone. Exact title matches stay first, and the set of results and pagination do not change.</p>
+            <p>The reranker is an optional cross-encoder, configured the same way (for example, <code>model_id</code> <code>qwen3-reranker</code>). OnShelf posts to <code>{base_url}/rerank</code>. It is managed through <code>GET</code> and <code>PUT /api/v1/household/reranker</code>, with <code>POST /api/v1/household/reranker/test</code> to check it. Reading it is family-admin only, and saving or testing it requires the instance-admin grant. The reranker only reorders the top 40 results of a free-text search that uses relevance sort. Explicit sorts and the default Up Next order are left alone. Exact title matches stay first, and the set of results and pagination do not change.</p>
             <p>The reranker receives your query and the catalog passages for those 40 results. Scores are cached for five minutes. Each call is capped at 5 seconds. If it fails, results keep their earlier order and the search reports <code>search_mode: "degraded"</code> with a warning that names the reranker. Responses always include a boolean <code>reranked</code>.</p>
 
             <h2 id="discover">Discover recommendations</h2>

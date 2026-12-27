@@ -154,6 +154,14 @@ ONSHELF_DATA_DIR=/var/lib/onshelf /usr/local/bin/onshelf backup /var/backups/ons
               <p><strong>Rollback boundary during cutover.</strong> If the initial rollout fails <em>before</em> you re-save credentials, you can revert to the previous image/unit and unchanged data. <strong>After</strong> re-saving credentials under the new master key, the old release cannot decrypt the newly sealed values—rolling back past that point requires restoring your pre-cutover database backup and legacy <code>*.key</code> recovery material.</p>
             </div>
 
+            <h2 id="instance-admin-gate">Instance-admin gate for AI providers</h2>
+            <p>Saving or testing the LLM, embeddings, and reranker endpoints now requires the instance-admin grant, not the family <code>admin</code> role. Other family admins get <code>403</code>. The grant is held by each family's bootstrap owner.</p>
+            <ul>
+              <li><strong>One-family installs.</strong> No action is needed. The owner holds the grant, so stored providers keep working and nothing needs re-saving.</li>
+              <li><strong>Families with no instance admin.</strong> On startup, <code>onshelf serve</code> force-disables any stored AI provider in a family that has no instance-admin member. Those providers stay off until a member who holds the instance-admin grant saves them again. Discover, impression extraction, and semantic search then behave as if the provider were disabled.</li>
+            </ul>
+            <p>Audiobookshelf is not affected by the gate. Its URLs remain per account and must match <code>ONSHELF_AUDIOBOOKSHELF_URLS</code>, which is enforced at save, test, and every sync. Check the allowlist after upgrading if you use Audiobookshelf. See <a class="inline-link" href="/docs/integrations/#operator-allowlist">the operator allowlist</a>.</p>
+
             <h2 id="upgrade-compose">Docker Compose</h2>
             <p>If your <code>compose.yaml</code> tracks <code>:latest</code>, pull and recreate the container (your <code>onshelf-data</code> volume stays intact):</p>
             <pre class="code-block"><code>docker compose pull
