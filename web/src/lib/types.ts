@@ -5,6 +5,10 @@ export interface User {
   role: 'admin' | 'member';
   created_at: number;
   has_password: boolean;
+  family_id: string;
+  family_name: string;
+  is_instance_admin: boolean;
+  allow_instance_admin_roles: boolean;
 }
 
 export interface APIKey {
