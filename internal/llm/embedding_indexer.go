@@ -84,64 +84,90 @@ func (x *EmbeddingIndexer) ProcessPending() {
 
 // RunOnce embeds due works synchronously until drained, canceled, or a batch fails.
 func (x *EmbeddingIndexer) RunOnce(ctx context.Context) {
-	cfg, err := x.settings.Config(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			log.Printf("embedding indexer: load settings: %v", err)
-		}
+	client := x.enabledClient(ctx)
+	if client == nil {
 		return
 	}
-	if !cfg.Enabled || cfg.BaseURL == "" || cfg.ModelID == "" {
-		return
-	}
-	client := NewEmbeddingClient(cfg)
 	spaceID := client.SpaceID()
+	var after library.EmbeddingCursor
 	for pass := 0; pass < embeddingPasses && ctx.Err() == nil; pass++ {
-		jobs, err := x.lib.ListWorkEmbeddingJobs(ctx, spaceID, embeddingBatch)
+		jobs, err := x.lib.ListWorkEmbeddingJobsAfter(ctx, spaceID, after, embeddingBatch)
 		if err != nil {
-			if ctx.Err() == nil {
-				log.Printf("embedding indexer: list pending: %v", err)
-			}
+			x.logf(ctx, "list pending: %v", err)
 			return
 		}
-		if len(jobs) == 0 || !x.embedBatch(ctx, client, jobs) {
+		if len(jobs) == 0 {
 			return
 		}
+		if saved, ok := x.embedBatch(ctx, client, jobs); !ok || saved == 0 {
+			return
+		}
+		after = jobs[len(jobs)-1].Cursor
 	}
 }
 
-// embedBatch embeds and records one batch, reporting whether draining should continue.
-func (x *EmbeddingIndexer) embedBatch(ctx context.Context, client *EmbeddingClient, jobs []library.EmbeddingJob) bool {
+// enabledClient returns the configured client, or nil while embeddings are
+// disabled, unconfigured, or settings cannot be loaded.
+func (x *EmbeddingIndexer) enabledClient(ctx context.Context) *EmbeddingClient {
+	cfg, err := x.settings.Config(ctx)
+	if err != nil {
+		x.logf(ctx, "load settings: %v", err)
+		return nil
+	}
+	if !cfg.Enabled || cfg.BaseURL == "" || cfg.ModelID == "" {
+		return nil
+	}
+	return NewEmbeddingClient(cfg)
+}
+
+// logf logs unless the worker is shutting down.
+func (x *EmbeddingIndexer) logf(ctx context.Context, format string, args ...any) {
+	if ctx.Err() == nil {
+		log.Printf("embedding indexer: "+format, args...)
+	}
+}
+
+// embedBatch embeds and records one batch. When the provider rejects the input
+// of a multi-work batch it bisects, so only individually rejected works are
+// recorded as failed. It returns how many works were saved and whether draining
+// may continue (false on provider-wide failure, cancellation, or store error).
+func (x *EmbeddingIndexer) embedBatch(ctx context.Context, client *EmbeddingClient, jobs []library.EmbeddingJob) (int, bool) {
 	texts := make([]string, len(jobs))
 	for i, j := range jobs {
 		texts[i] = j.Text
 	}
 	vecs, err := client.Embed(ctx, texts)
 	if ctx.Err() != nil {
-		return false // shutdown is never recorded as a failure
+		return 0, false // shutdown is never recorded as a failure
 	}
 	dbCtx, cancel := context.WithTimeout(ctx, embeddingDBTime)
 	defer cancel()
-	if err != nil {
-		msg := "embedding request failed"
-		if e, ok := errors.AsType[*Error](err); ok {
-			msg = e.Message
+	if err == nil {
+		if err := x.lib.SaveWorkEmbeddings(dbCtx, client.SpaceID(), jobs, vecs); err != nil {
+			x.logf(ctx, "save: %v", err)
+			return 0, false
 		}
-		if ferr := x.lib.FailWorkEmbeddings(dbCtx, client.SpaceID(), jobs, msg); ferr != nil {
-			if ctx.Err() == nil {
-				log.Printf("embedding indexer: record failure: %v", ferr)
-			}
-		}
-		if ctx.Err() == nil {
-			log.Printf("embedding indexer: %d works failed: %s", len(jobs), msg)
-		}
-		return false
+		return len(jobs), true
 	}
-	if err := x.lib.SaveWorkEmbeddings(dbCtx, client.SpaceID(), jobs, vecs); err != nil {
-		if ctx.Err() == nil {
-			log.Printf("embedding indexer: save: %v", err)
+	e, _ := errors.AsType[*Error](err)
+	rejected := e != nil && e.InputRejected
+	if rejected && len(jobs) > 1 {
+		mid := len(jobs) / 2
+		n, ok := x.embedBatch(ctx, client, jobs[:mid])
+		if !ok {
+			return n, false
 		}
-		return false
+		m, ok := x.embedBatch(ctx, client, jobs[mid:])
+		return n + m, ok
 	}
-	return true
+	msg := "embedding request failed"
+	if e != nil {
+		msg = e.Message
+	}
+	if ferr := x.lib.FailWorkEmbeddings(dbCtx, client.SpaceID(), jobs, msg); ferr != nil {
+		x.logf(ctx, "record failure: %v", ferr)
+		return 0, false
+	}
+	x.logf(ctx, "%d works failed: %s", len(jobs), msg)
+	return 0, rejected
 }

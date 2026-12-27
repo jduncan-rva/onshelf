@@ -144,3 +144,36 @@ func TestEmbeddingClientRedactedFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestEmbeddingClientInputRejectionClassification(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		status   int
+		body     string
+		kind     ErrorKind
+		rejected bool
+	}{
+		{"413", http.StatusRequestEntityTooLarge, "payload too big", KindUpstream, true},
+		{"context length mentions model", http.StatusBadRequest, `{"error":"This model's maximum context length is 8192 tokens"}`, KindUpstream, true},
+		{"422 token limit", http.StatusUnprocessableEntity, "input exceeds token limit", KindUpstream, true},
+		{"model id echoing context", http.StatusBadRequest, `{"error":"model 'context-embed' not found"}`, KindUnknownModel, false},
+		{"model id echoing token", http.StatusUnprocessableEntity, `{"error":"model 'token-embed' does not exist"}`, KindUnknownModel, false},
+		{"model id echoing tokens", http.StatusBadRequest, `{"error":"model 'tokens-embed' not found"}`, KindUnknownModel, false},
+		{"quota mentioning tokens", http.StatusBadRequest, `{"error":"monthly quota of tokens used"}`, KindUpstream, false},
+		{"quota exceeded", http.StatusBadRequest, `{"error":"quota exceeded"}`, KindUpstream, false},
+		{"unknown model 400", http.StatusBadRequest, `{"error":"model 'x' not found"}`, KindUnknownModel, false},
+		{"404", http.StatusNotFound, "nope", KindUnknownModel, false},
+		{"429", http.StatusTooManyRequests, "too many tokens per minute", KindUpstream, false},
+		{"500", http.StatusInternalServerError, "context deadline", KindUpstream, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err, _ := classifyProviderStatus("embedding", tc.status, []byte(tc.body)).(*Error)
+			if err == nil || err.Kind != tc.kind || err.InputRejected != tc.rejected || err.Status != tc.status {
+				t.Fatalf("got %+v, want kind %s rejected %v status %d", err, tc.kind, tc.rejected, tc.status)
+			}
+		})
+	}
+}

@@ -214,16 +214,51 @@ func decodeEmbeddings(raw []byte, n int) ([][]float32, error) {
 	return vecs, nil
 }
 
+// inputRejectionHints are lowercase phrases of a 400/422 body that complains
+// about the input length rather than the model (checked before "model", since
+// "maximum context length of this model" mentions both). They are phrases, not
+// bare words, so an echoed model ID such as "context-embed" never matches.
+var inputRejectionHints = []string{"context length", "context window", "maximum context", "too long", "too large", "token limit", "token length", "maximum number of tokens"}
+
+func isInputRejection(status int, raw []byte) bool {
+	if status == http.StatusRequestEntityTooLarge {
+		return true
+	}
+	if status != http.StatusBadRequest && status != http.StatusUnprocessableEntity {
+		return false
+	}
+	body := strings.ToLower(string(raw))
+	for _, h := range inputRejectionHints {
+		if strings.Contains(body, h) {
+			return true
+		}
+	}
+	return false
+}
+
 // classifyProviderStatus maps non-2xx responses to redacted errors.
 func classifyProviderStatus(noun string, status int, raw []byte) error {
-	switch {
-	case status >= 200 && status < 300:
+	if status >= 200 && status < 300 {
 		return nil
+	}
+	err := classifyProviderKind(noun, status, raw)
+	err.Status = status
+	err.InputRejected = isInputRejection(status, raw)
+	return err
+}
+
+func classifyProviderKind(noun string, status int, raw []byte) *Error {
+	switch {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return newError(KindAuthRejected, "%s server rejected the API key (HTTP %d)", noun, status)
 	case status == http.StatusNotFound:
 		return newError(KindUnknownModel, "%s server does not know the configured model or endpoint (HTTP 404)", noun)
+	case status == http.StatusRequestEntityTooLarge:
+		return newError(KindUpstream, "%s server rejected the input as too large (HTTP 413)", noun)
 	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
+		if isInputRejection(status, raw) {
+			return newError(KindUpstream, "%s server rejected the input size (HTTP %d)", noun, status)
+		}
 		if strings.Contains(strings.ToLower(string(raw)), "model") {
 			return newError(KindUnknownModel, "%s server rejected the configured model (HTTP %d)", noun, status)
 		}
