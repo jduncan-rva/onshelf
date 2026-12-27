@@ -188,11 +188,21 @@ func deleteReaderWork(ctx context.Context, tx *sql.Tx, userID, workID string) er
 		`DELETE FROM audiobookshelf_copy_observations WHERE user_id = ? AND copy_id IN (SELECT id FROM copies WHERE work_id = ?)`,
 		`DELETE FROM user_books WHERE user_id = ? AND work_id = ?`,
 		`DELETE FROM read_runs WHERE user_id = ? AND work_id = ?`,
-		`DELETE FROM user_up_next WHERE user_id = ? AND work_id = ?`,
 	} {
 		if _, err := tx.ExecContext(ctx, stmt, userID, workID); err != nil {
 			return err
 		}
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM user_up_next WHERE user_id = ? AND work_id = ?`, userID, workID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return nil
 	}
 	return compactQueue(ctx, tx, userID)
 }
