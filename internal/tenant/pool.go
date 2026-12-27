@@ -3,6 +3,7 @@ package tenant
 
 import (
 	"container/list"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -18,7 +19,18 @@ var (
 	ErrFull          = errors.New("all tenant pool handles are in use")
 	ErrOutstanding   = errors.New("tenant pool has outstanding leases")
 	ErrInvalidFamily = errors.New("invalid family ID")
+	// ErrInactive reports an admission refused because the family is not
+	// registered or its registry status is not active.
+	ErrInactive = errors.New("tenant family is not registered and active")
 )
+
+// StatusActive is the only registry status admitted by AcquireActive.
+const StatusActive = "active"
+
+// Registry looks up published family metadata; *db.Control implements it.
+type Registry interface {
+	Family(ctx context.Context, id string) (db.Family, error)
+}
 
 // ValidFamilyID reports whether id is a canonical 32-character lowercase
 // hexadecimal family ID (matching db.NewID).
@@ -38,12 +50,16 @@ func ValidFamilyID(id string) bool {
 // Pool caches at most capacity family handles. Its storage tree must not be
 // modified concurrently by another process.
 type Pool struct {
-	mu       sync.Mutex
-	root     string
-	capacity int
-	closed   bool
-	handles  map[string]*handle
-	idle     list.List // oldest idle handle first
+	// lifecycle serializes active admission (shared) against Drop (exclusive)
+	// so a registry check cannot be followed by an acquire after deletion.
+	lifecycle sync.RWMutex
+	mu        sync.Mutex
+	dropping  map[string]bool
+	root      string
+	capacity  int
+	closed    bool
+	handles   map[string]*handle
+	idle      list.List // oldest idle handle first
 }
 
 type handle struct {
@@ -84,10 +100,38 @@ func NewPool(dataDir string, capacity int) (*Pool, error) {
 	if err := ensureDir(root); err != nil {
 		return nil, err
 	}
-	return &Pool{root: root, capacity: capacity, handles: make(map[string]*handle)}, nil
+	return &Pool{root: root, capacity: capacity, handles: make(map[string]*handle), dropping: make(map[string]bool)}, nil
 }
 
-// Acquire returns ErrFull when capacity is reached and no handle is idle.
+// AcquireActive leases id only when registry reports it active. Unknown and
+// non-active families return ErrInactive without opening storage. The registry
+// check and lease are atomic with respect to Drop.
+func (p *Pool) AcquireActive(ctx context.Context, registry Registry, id string) (db.Family, *Lease, error) {
+	if !ValidFamilyID(id) {
+		return db.Family{}, nil, fmt.Errorf("%w: %q", ErrInvalidFamily, id)
+	}
+	p.lifecycle.RLock()
+	defer p.lifecycle.RUnlock()
+	fam, err := registry.Family(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return db.Family{}, nil, fmt.Errorf("family %q: %w", id, ErrInactive)
+	}
+	if err != nil {
+		return db.Family{}, nil, fmt.Errorf("admit family %q: %w", id, err)
+	}
+	if fam.Status != StatusActive {
+		return db.Family{}, nil, fmt.Errorf("family %q status %q: %w", id, fam.Status, ErrInactive)
+	}
+	lease, err := p.Acquire(id)
+	if err != nil {
+		return db.Family{}, nil, err
+	}
+	return fam, lease, nil
+}
+
+// Acquire leases id without consulting the registry; use it only for
+// unpublished staging. It returns ErrFull when capacity is reached and no
+// handle is idle.
 func (p *Pool) Acquire(id string) (*Lease, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -96,6 +140,9 @@ func (p *Pool) Acquire(id string) (*Lease, error) {
 	}
 	if !ValidFamilyID(id) {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidFamily, id)
+	}
+	if p.dropping[id] {
+		return nil, fmt.Errorf("acquire family %q: %w: drop in progress", id, ErrInactive)
 	}
 	h := p.handles[id]
 	if h == nil {
@@ -138,35 +185,66 @@ func (p *Pool) Evict(id string) error {
 	return p.remove(h)
 }
 
-// Drop closes any idle cached handle for id and removes the family's storage
-// directory under the pool root. It rejects outstanding leases and unsafe
-// paths, and leaves all other families untouched.
-func (p *Pool) Drop(id string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return ErrClosed
-	}
+// Drop removes an unpublished family's storage; see DropWith.
+func (p *Pool) Drop(id string) error { return p.DropWith(id, nil) }
+
+// DropWith closes any idle cached handle for id and removes the family's
+// storage directory under the pool root, leaving other families untouched.
+// It holds off AcquireActive for its duration. Only after confirming zero
+// leases and safe paths does it run preDrop (if non-nil), typically the
+// control transaction marking the family deleting; a preDrop error aborts
+// with storage undisturbed. preDrop must not call AcquireActive or Drop.
+func (p *Pool) DropWith(id string, preDrop func() error) error {
 	if !ValidFamilyID(id) {
 		return fmt.Errorf("%w: %q", ErrInvalidFamily, id)
 	}
-	h := p.handles[id]
-	if h != nil && h.refs > 0 {
-		return fmt.Errorf("drop family %q: %w: %d", id, ErrOutstanding, h.refs)
+	p.lifecycle.Lock()
+	defer p.lifecycle.Unlock()
+	dir, err := p.beginDrop(id)
+	if err != nil {
+		return err
 	}
-	dir, covers, dbPath := p.familyPaths(id)
-	if err := p.checkFamilyPaths(dir, covers, dbPath); err != nil {
-		return fmt.Errorf("drop family %q: %w", id, err)
-	}
-	if h != nil {
-		if err := p.remove(h); err != nil {
-			return err
+	defer p.endDrop(id)
+	if preDrop != nil {
+		if err := preDrop(); err != nil {
+			return fmt.Errorf("drop family %q: %w", id, err)
 		}
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("remove family %q storage: %w", id, err)
 	}
 	return nil
+}
+
+// beginDrop confirms id is idle with safe paths, closes its cached handle and
+// blocks raw Acquire until endDrop.
+func (p *Pool) beginDrop(id string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return "", ErrClosed
+	}
+	h := p.handles[id]
+	if h != nil && h.refs > 0 {
+		return "", fmt.Errorf("drop family %q: %w: %d", id, ErrOutstanding, h.refs)
+	}
+	dir, covers, dbPath := p.familyPaths(id)
+	if err := p.checkFamilyPaths(dir, covers, dbPath); err != nil {
+		return "", fmt.Errorf("drop family %q: %w", id, err)
+	}
+	if h != nil {
+		if err := p.remove(h); err != nil {
+			return "", err
+		}
+	}
+	p.dropping[id] = true
+	return dir, nil
+}
+
+func (p *Pool) endDrop(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.dropping, id)
 }
 
 func (p *Pool) open(id string) (*handle, error) {
