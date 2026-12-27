@@ -75,7 +75,7 @@ export const TBR_DEFAULT_SORT = 'added';
 export const SHELF_LENGTH_BUCKETS = Object.freeze(['short', 'medium', 'long']);
 export const SHELF_RATED_FILTERS = Object.freeze(['true', 'false']);
 export const SHELF_IMPRESSION_FILTER_KEYS = Object.freeze(['mood', 'pace', 'worked', 'dragged', 'dnf_reason', 'keep']);
-export const SETTINGS_SECTIONS = Object.freeze(['personal', 'data', 'household']);
+export const SETTINGS_SECTIONS = Object.freeze(['personal', 'data', 'household', 'instance']);
 
 const SHELF_OWNERSHIP_SET = new Set(SHELF_OWNERSHIP_FILTERS);
 const SHELF_READING_STATE_SET = new Set(SHELF_READING_STATES);
@@ -451,6 +451,10 @@ export function parseRoute(location) {
       view = 'settings';
       settingsSection = 'household';
       break;
+    case '/settings/instance':
+      view = 'settings';
+      settingsSection = 'instance';
+      break;
     default:
       view = 'reading';
       break;
@@ -522,6 +526,7 @@ export function formatRoute(route) {
       isShelf = false;
       if (route?.settingsSection === 'data') pathname = '/settings/data';
       else if (route?.settingsSection === 'household') pathname = '/settings/household';
+      else if (route?.settingsSection === 'instance') pathname = '/settings/instance';
       else pathname = '/settings';
       break;
     default:
@@ -552,12 +557,17 @@ export function formatRoute(route) {
 }
 
 /**
- * Enforce role-based access on a parsed route: non-admins fall back from
- * /settings/household to /settings (Personal), preserving `book`.
+ * Enforce role-based access on a parsed route: non-family-admins fall back from
+ * /settings/household and non-instance-admins fall back from /settings/instance
+ * to /settings (Personal), preserving `book`.
  * Returns the same object when access is allowed.
  */
-export function enforceRouteAccess(route, isAdmin) {
-  if (route?.view === 'settings' && route.settingsSection === 'household' && !isAdmin) {
+export function enforceRouteAccess(route, isAdmin, isInstanceAdmin = false) {
+  if (route?.view !== 'settings') return route;
+  if (route.settingsSection === 'household' && !isAdmin) {
+    return { ...route, settingsSection: 'personal' };
+  }
+  if (route.settingsSection === 'instance' && isInstanceAdmin !== true) {
     return { ...route, settingsSection: 'personal' };
   }
   return route;
@@ -595,6 +605,7 @@ export function viewLabel(route) {
     case 'settings':
       if (route?.settingsSection === 'data') return 'Import & Export';
       if (route?.settingsSection === 'household') return 'Household';
+      if (route?.settingsSection === 'instance') return 'Instance';
       return 'Settings';
     default:
       return 'Reading';

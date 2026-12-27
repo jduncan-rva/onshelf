@@ -16,3 +16,10 @@ export function apiKeyUsageLabel(lastUsedAt) {
 export function apiKeyCreatedLabel(createdAt) {
   return `Created ${formatDay(createdAt)}`;
 }
+
+/** Separate household maintenance from instance provider administration. */
+export function settingsPermissions(user) {
+  const household = user?.role === 'admin';
+  const instance = user?.is_instance_admin === true;
+  return { household, instance, providers: household && instance };
+}
