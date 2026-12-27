@@ -447,19 +447,7 @@ func (s *Service) syncSnapshot(syncCtx context.Context, userID, canonicalURL, to
 		inventoryErr = nil
 	}
 	persisted := progressPersisted || inventoryChanged
-	if progressLimited || inventoryLimited {
-		s.audit.InfoContext(syncCtx, "audit", "event", "family_limit", "outcome", "denied",
-			"limit", "works", "max", s.library.MaxWorks(), "family_id", s.familyID)
-	}
-	if (progressLimited || inventoryLimited) && progressErr == nil && inventoryErr == nil {
-		return persisted, &limitedSyncError{}
-	}
-	if progressLimited {
-		progressErr = &limitedSyncError{cause: progressErr}
-	}
-	if inventoryLimited {
-		inventoryErr = &limitedSyncError{cause: inventoryErr}
-	}
+	progressErr, inventoryErr = s.applyWorkLimit(syncCtx, progressLimited, inventoryLimited, progressErr, inventoryErr)
 	if progressErr != nil && inventoryErr != nil {
 		return persisted, combineSyncErrors(progressErr, inventoryErr)
 	}
@@ -467,6 +455,26 @@ func (s *Service) syncSnapshot(syncCtx context.Context, userID, canonicalURL, to
 		return persisted, progressErr
 	}
 	return persisted, inventoryErr
+}
+
+// applyWorkLimit audits a denied sync once and folds the denial into the phase
+// errors. When no other phase failed, a single cap error is reported.
+func (s *Service) applyWorkLimit(ctx context.Context, progressLimited, inventoryLimited bool, progressErr, inventoryErr error) (error, error) {
+	if !progressLimited && !inventoryLimited {
+		return progressErr, inventoryErr
+	}
+	s.audit.InfoContext(ctx, "audit", "event", "family_limit", "outcome", "denied",
+		"limit", "works", "max", s.library.MaxWorks(), "family_id", s.familyID)
+	if progressErr == nil && inventoryErr == nil {
+		return &limitedSyncError{}, nil
+	}
+	if progressLimited {
+		progressErr = &limitedSyncError{cause: progressErr}
+	}
+	if inventoryLimited {
+		inventoryErr = &limitedSyncError{cause: inventoryErr}
+	}
+	return progressErr, inventoryErr
 }
 
 type combinedSyncError struct {
