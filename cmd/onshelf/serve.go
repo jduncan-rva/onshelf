@@ -92,14 +92,16 @@ func serveHTTP(ctx context.Context, srv *http.Server) error {
 }
 
 const (
-	defaultFamilyMaxMembers  = 50
-	defaultFamilyMaxWorks    = 100000
-	defaultFamilyMaxCoverMiB = 4096
+	defaultFamilyMaxMembers   = 50
+	defaultFamilyMaxWorks     = 100000
+	defaultFamilyMaxCoverMiB  = 4096
+	defaultTenantPoolCapacity = 8
 )
 
 type serveConfig struct {
 	router         api.TenantRouterConfig
 	familyMaxWorks int
+	poolCapacity   int
 	metadata       metadata.Config
 	openWarnings   openwarnings.Config
 	abs            audiobookshelf.Config
@@ -133,6 +135,30 @@ func strictBoolFromEnv(getenv func(string) string, name string) (bool, error) {
 	}
 }
 
+// poolCapacity returns the configured pool capacity, defaulting zero-valued
+// direct struct literals to the default.
+func poolCapacity(cfg serveConfig) int {
+	if cfg.poolCapacity == 0 {
+		return defaultTenantPoolCapacity
+	}
+	return cfg.poolCapacity
+}
+
+// poolCapacityFromEnv reads ONSHELF_TENANT_POOL_CAPACITY: a strictly positive
+// integer, defaulting when blank.
+func poolCapacityFromEnv(getenv func(string) string) (int, error) {
+	const name = "ONSHELF_TENANT_POOL_CAPACITY"
+	raw := strings.TrimSpace(getenv(name))
+	if raw == "" {
+		return defaultTenantPoolCapacity, nil
+	}
+	n, err := strconv.ParseInt(raw, 10, strconv.IntSize)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("%s must be a positive integer, got %q", name, raw)
+	}
+	return int(n), nil
+}
+
 func tenantServeConfig() (serveConfig, error) {
 	proxies, err := api.ParseTrustedProxies(os.Getenv("ONSHELF_TRUSTED_PROXIES"))
 	if err != nil {
@@ -141,6 +167,10 @@ func tenantServeConfig() (serveConfig, error) {
 	sso, err := ssoProviderFromEnv(os.Getenv)
 	if err != nil {
 		return serveConfig{}, fmt.Errorf("configure sso: %w", err)
+	}
+	capacity, err := poolCapacityFromEnv(os.Getenv)
+	if err != nil {
+		return serveConfig{}, err
 	}
 	members, err := familyCapFromEnv(os.Getenv, "ONSHELF_FAMILY_MAX_MEMBERS", defaultFamilyMaxMembers)
 	if err != nil {
@@ -173,6 +203,7 @@ func tenantServeConfig() (serveConfig, error) {
 			AllowInstanceAdminRoles: allowInstanceAdminRoles,
 		},
 		familyMaxWorks: int(works),
+		poolCapacity:   capacity,
 		metadata: metadata.Config{
 			GoogleBooksKey: os.Getenv("ONSHELF_GOOGLE_BOOKS_KEY"),
 			HardcoverToken: os.Getenv("ONSHELF_HARDCOVER_TOKEN"),
@@ -213,14 +244,15 @@ func newTenantServe(ctx context.Context, dataDir string, key *secretkey.MasterKe
 	if app.control, err = db.OpenControl(filepath.Join(dataDir, "control.db")); err != nil {
 		return nil, err
 	}
-	if app.pool, err = tenant.NewPool(dataDir, 1); err != nil {
+	if app.pool, err = tenant.NewPool(dataDir, poolCapacity(cfg)); err != nil {
 		return nil, err
 	}
 	if app.warnings, err = serveWarnings(ctx, app.control, dataDir, cfg.openWarnings); err != nil {
 		return nil, fmt.Errorf("init openwarnings: %w", err)
 	}
 
-	families := &serveFamilies{control: app.control, key: key, maxWorks: cfg.familyMaxWorks, metadata: cfg.metadata, abs: cfg.abs, warnings: app.warnings}
+	families := &serveFamilies{capacity: poolCapacity(cfg), control: app.control, key: key, maxWorks: cfg.familyMaxWorks, metadata: cfg.metadata, abs: cfg.abs, warnings: app.warnings}
+	app.pool.SetOnEvict(families.evict)
 	app.coordinator, err = tenant.StartCoordinator(ctx, tenant.CoordinatorConfig{
 		Pool: app.pool, Registry: app.control, Families: app.activeFamilies, Pass: families.runOnce,
 		Workers: 1, Interval: 30 * time.Second, Logger: slog.Default(),
@@ -296,9 +328,12 @@ func (a *tenantServe) Close() error {
 	return err
 }
 
-// Cache only the current pool handle's dependencies to share ABS user locks
-// across concurrent requests and the pass. Callers must hold their own lease.
+// Cache per-family dependencies for live pool handles to share ABS user locks
+// across concurrent requests and the pass. Entries are dropped when the pool
+// removes the handle (evict) and bounded by capacity (0 = unbounded). Callers
+// must hold their own lease.
 type serveFamilies struct {
+	capacity int
 	control  *db.Control
 	key      *secretkey.MasterKey
 	maxWorks int
@@ -308,8 +343,22 @@ type serveFamilies struct {
 	wake     func(string)
 
 	mu      sync.Mutex
-	conn    *sql.DB
-	current *serveFamily
+	entries map[string]serveFamilyEntry
+}
+
+type serveFamilyEntry struct {
+	conn   *sql.DB
+	family *serveFamily
+}
+
+// evict drops the cached family for a removed handle. It ignores a conn that
+// no longer matches so a delayed callback cannot remove a reopened handle.
+func (f *serveFamilies) evict(id string, conn *sql.DB) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if e, ok := f.entries[id]; ok && e.conn == conn {
+		delete(f.entries, id)
+	}
 }
 
 type serveFamily struct {
@@ -342,17 +391,26 @@ func (f *serveFamilies) enforceProviderAuthority(ctx context.Context, id string,
 func (f *serveFamilies) forLease(id string, lease *tenant.Lease) (*serveFamily, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.conn == lease.DB {
+	if e, ok := f.entries[id]; ok && e.conn == lease.DB {
 		if err := f.enforceProviderAuthority(context.Background(), id, lease.DB); err != nil {
 			return nil, err
 		}
-		return f.current, nil
+		return e.family, nil
 	}
 	family, err := f.build(id, lease)
 	if err != nil {
 		return nil, err
 	}
-	f.conn, f.current = lease.DB, family
+	if f.entries == nil {
+		f.entries = make(map[string]serveFamilyEntry)
+	}
+	if _, replacing := f.entries[id]; !replacing && f.capacity > 0 && len(f.entries) >= f.capacity {
+		for victim := range f.entries {
+			delete(f.entries, victim)
+			break
+		}
+	}
+	f.entries[id] = serveFamilyEntry{conn: lease.DB, family: family}
 	return family, nil
 }
 

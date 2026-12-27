@@ -128,7 +128,7 @@ func TestServeTenantSetupRestart(t *testing.T) {
 
 func TestServeTenantPoolCapacity(t *testing.T) {
 	t.Parallel()
-	app := startTenantTest(t, t.TempDir(), serveTestKey(t), serveConfig{openWarnings: openwarnings.Config{Disabled: true}})
+	app := startTenantTest(t, t.TempDir(), serveTestKey(t), serveConfig{poolCapacity: 1, openWarnings: openwarnings.Config{Disabled: true}})
 	occupied, err := app.pool.Acquire(db.NewID())
 	mustServe(t, err)
 	t.Cleanup(func() { mustServe(t, occupied.Release()) })
@@ -401,5 +401,76 @@ func TestServeAllowInstanceAdminRolesWiring(t *testing.T) {
 				t.Fatalf("me allow_instance_admin_roles = %v, want %v (%s)", mePayload.AllowInstanceAdminRoles, tc.want, me.Body)
 			}
 		})
+	}
+}
+
+func TestPoolCapacityFromEnv(t *testing.T) {
+	t.Parallel()
+	for raw, want := range map[string]int{"": 8, "  ": 8, "1": 1, " 3 ": 3} {
+		got, err := poolCapacityFromEnv(func(string) string { return raw })
+		if err != nil || got != want {
+			t.Fatalf("%q = %d, %v; want %d", raw, got, err, want)
+		}
+	}
+	for _, raw := range []string{"0", "-1", "abc", "1.5", "99999999999999999999"} {
+		_, err := poolCapacityFromEnv(func(string) string { return raw })
+		if err == nil || !strings.Contains(err.Error(), "ONSHELF_TENANT_POOL_CAPACITY") {
+			t.Fatalf("%q: want error naming var, got %v", raw, err)
+		}
+	}
+	if poolCapacity(serveConfig{}) != 8 || poolCapacity(serveConfig{poolCapacity: 1}) != 1 {
+		t.Fatal("poolCapacity default/explicit mismatch")
+	}
+}
+
+func TestServeFamiliesCacheEviction(t *testing.T) {
+	t.Parallel()
+	dir, ctx := t.TempDir(), t.Context()
+	control, err := db.OpenControl(filepath.Join(dir, "control.db"))
+	mustServe(t, err)
+	t.Cleanup(func() { mustServe(t, control.Close()) })
+	pool, err := tenant.NewPool(dir, 1)
+	mustServe(t, err)
+	warnings, err := serveWarnings(ctx, control, dir, openwarnings.Config{Disabled: true})
+	mustServe(t, err)
+	families := &serveFamilies{capacity: 1, control: control, key: serveTestKey(t), warnings: warnings, wake: func(string) {}}
+	pool.SetOnEvict(families.evict)
+	a, err := control.CreateFamily(ctx, "A", "active")
+	mustServe(t, err)
+	b, err := control.CreateFamily(ctx, "B", "active")
+	mustServe(t, err)
+
+	lease, err := pool.Acquire(a.ID)
+	mustServe(t, err)
+	first, err := families.forLease(a.ID, lease)
+	mustServe(t, err)
+	again, err := families.forLease(a.ID, lease)
+	mustServe(t, err)
+	if first != again {
+		t.Fatal("expected cached family reuse")
+	}
+	oldConn := lease.DB
+	mustServe(t, lease.Release())
+
+	lb, err := pool.Acquire(b.ID) // evicts A
+	mustServe(t, err)
+	if _, ok := families.entries[a.ID]; ok {
+		t.Fatal("evicted family still cached")
+	}
+	_, err = families.forLease(b.ID, lb)
+	mustServe(t, err)
+	mustServe(t, lb.Release())
+
+	la, err := pool.Acquire(a.ID) // reopen A; evicts B
+	mustServe(t, err)
+	t.Cleanup(func() { mustServe(t, la.Release()) })
+	fresh, err := families.forLease(a.ID, la)
+	mustServe(t, err)
+	families.evict(a.ID, oldConn) // delayed callback for the stale handle
+	if e := families.entries[a.ID]; e.family != fresh || e.conn != la.DB {
+		t.Fatal("delayed evict removed newer handle")
+	}
+	if len(families.entries) > 1 {
+		t.Fatalf("cache exceeded capacity: %d", len(families.entries))
 	}
 }

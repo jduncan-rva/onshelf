@@ -402,7 +402,7 @@ func TestServeTenantCachedProviderAuthorityGuard(t *testing.T) {
 
 		gotB, err := families.forLease(famB.ID, leaseB)
 		mustServe(t, err)
-		if families.conn != leaseB.DB {
+		if e := families.entries[famB.ID]; e.conn != leaseB.DB {
 			t.Fatalf("expected family B to be cached in serveFamilies")
 		}
 		assertProviderDBEnabled(t, "family B before revoke", leaseB.DB, 1)

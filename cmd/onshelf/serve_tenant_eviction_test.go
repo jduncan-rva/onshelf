@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -72,7 +73,7 @@ func familyWorks(t *testing.T, f *tenantFixture, fam tenantFamily, forbidden ...
 
 func TestServeTenantIntegrationEviction(t *testing.T) {
 	t.Parallel()
-	f := newTenantFixture(t)
+	f := newTenantFixture(t, func(cfg *serveConfig) { cfg.poolCapacity = 1 })
 	const firstTitle, secondTitle = "First Eviction Sentinel", "Second Eviction Sentinel"
 	const importedTitle = "Imported During Overlap"
 	f.seedWork(f.first, firstTitle)
@@ -173,5 +174,35 @@ func TestServeTenantIntegrationEviction(t *testing.T) {
 		if !strings.Contains(first, firstTitle) || !strings.Contains(first, importedTitle) || strings.Contains(first, secondTitle) {
 			t.Fatalf("first family works after reopen: %s", first)
 		}
+	}
+}
+
+func TestServeTenantMultiFamilyConcurrentNo503(t *testing.T) {
+	t.Parallel()
+	f := newTenantFixture(t, func(cfg *serveConfig) { cfg.poolCapacity = 2 })
+	f.seedWork(f.first, "Concurrent One")
+	f.seedWork(f.second, "Concurrent Two")
+	var wg sync.WaitGroup
+	errs := make(chan string, 64)
+	for _, fam := range []tenantFamily{f.first, f.second} {
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range 10 {
+					res, _ := f.request(http.MethodGet, "/api/v1/works", nil, tenantCreds{cookie: fam.Admin.Cookie})
+					if res.StatusCode != http.StatusOK {
+						errs <- res.Status
+						return
+					}
+					f.app.coordinator.Wake(fam.ID) // keep background passes active
+				}
+			}()
+		}
+	}
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Errorf("request failed under pool capacity 2: %s", e)
 	}
 }
