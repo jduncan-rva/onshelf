@@ -150,14 +150,8 @@ func (a *tenantAccounts) CreateUser(ctx context.Context, conn *sql.DB, familyID,
 	}
 	a.createMu.Lock()
 	defer a.createMu.Unlock()
-	if a.maxMembers > 0 {
-		var count int
-		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&count); err != nil {
-			return nil, fmt.Errorf("count family users: %w", err)
-		}
-		if count >= a.maxMembers {
-			return nil, errFamilyMemberLimit
-		}
+	if err := a.checkMemberLimit(ctx, conn, familyID, email); err != nil {
+		return nil, err
 	}
 	u, err := store.CreateUser(ctx, email, displayName, password, role)
 	if errors.Is(err, auth.ErrEmailTaken) {
@@ -187,6 +181,33 @@ func (a *tenantAccounts) CreateUser(ctx context.Context, conn *sql.DB, familyID,
 		// Unknown outcome: keep the row; a retry repairs it if it stayed unrouted.
 		return nil, errors.Join(err, fmt.Errorf("confirm email route: %w", lookupErr))
 	}
+}
+
+func (a *tenantAccounts) checkMemberLimit(ctx context.Context, conn *sql.DB, familyID, email string) error {
+	if a.maxMembers == 0 {
+		return nil
+	}
+	var count int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&count); err != nil {
+		return fmt.Errorf("count family users: %w", err)
+	}
+	if count < a.maxMembers {
+		return nil
+	}
+	err := a.repairUnrouted(ctx, conn, familyID, email)
+	if err == auth.ErrEmailTaken {
+		return errFamilyMemberLimit
+	}
+	if err != nil {
+		return err
+	}
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&count); err != nil {
+		return fmt.Errorf("count family users after orphan repair: %w", err)
+	}
+	if count >= a.maxMembers {
+		return errFamilyMemberLimit
+	}
+	return nil
 }
 
 // repairUnrouted deletes the local password user holding email when the

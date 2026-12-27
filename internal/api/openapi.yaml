@@ -1567,7 +1567,7 @@ paths:
   /api-keys:
     get:
       summary: List caller API keys
-      description: Session and API key callers only; OIDC access tokens are rejected with 403. The family member cap defaults to 50; 0 disables it.
+      description: Session and API key callers only; OIDC access tokens are rejected with 403.
       responses:
         "200": { description: API key list }
         "403": { description: Caller authenticated with an OIDC access token }
