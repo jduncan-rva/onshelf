@@ -7,15 +7,18 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/audiobookshelf"
 	"github.com/jduncan-rva/onshelf/internal/db"
 	"github.com/jduncan-rva/onshelf/internal/metadata"
 	"github.com/jduncan-rva/onshelf/internal/openwarnings"
+	"github.com/jduncan-rva/onshelf/internal/tenant"
 )
 
 type authorityIdentity struct {
@@ -279,4 +282,234 @@ func TestServeTenantIntegrationAuthorityGateDisabled(t *testing.T) {
 
 	assertAuthorityIdentity(t, f, f.first, true, false)
 	assertAuthorityIdentity(t, f, f.second, false, false)
+}
+
+var providerSettingTables = []string{
+	"household_llm_settings",
+	"household_embedding_settings",
+	"household_reranker_settings",
+}
+
+func seedEnabledProviders(t *testing.T, conn *sql.DB) {
+	t.Helper()
+	for _, table := range providerSettingTables {
+		_, err := conn.ExecContext(t.Context(), `
+			INSERT INTO `+table+` (id, enabled, base_url, model_id, updated_at)
+			VALUES (1, 1, 'https://provider.example/v1', 'm1', 1)
+			ON CONFLICT(id) DO UPDATE SET enabled = 1, updated_at = 2
+		`)
+		mustServe(t, err)
+	}
+}
+
+func assertProviderDBEnabled(t *testing.T, label string, conn *sql.DB, want int) {
+	t.Helper()
+	for _, table := range providerSettingTables {
+		var enabled int
+		mustServe(t, conn.QueryRowContext(t.Context(), `SELECT enabled FROM `+table+` WHERE id = 1`).Scan(&enabled))
+		if enabled != want {
+			t.Fatalf("%s %s enabled = %d, want %d", label, table, enabled, want)
+		}
+	}
+}
+
+func assertProviderConfigsEnabled(t *testing.T, label string, fam *serveFamily, want bool) {
+	t.Helper()
+	ctx := t.Context()
+	llmCfg, err := fam.LLM.Config(ctx)
+	mustServe(t, err)
+	if llmCfg.Enabled != want {
+		t.Fatalf("%s LLM.Config().Enabled = %v, want %v", label, llmCfg.Enabled, want)
+	}
+	embCfg, err := fam.Embeddings.Config(ctx)
+	mustServe(t, err)
+	if embCfg.Enabled != want {
+		t.Fatalf("%s Embeddings.Config().Enabled = %v, want %v", label, embCfg.Enabled, want)
+	}
+	rerankCfg, err := fam.Reranker.Config(ctx)
+	mustServe(t, err)
+	if rerankCfg.Enabled != want {
+		t.Fatalf("%s Reranker.Config().Enabled = %v, want %v", label, rerankCfg.Enabled, want)
+	}
+}
+
+func expectRetryCapacity(t *testing.T, f *tenantFixture, want int, method, path string, body any, creds tenantCreds) []byte {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		res, raw := f.request(method, path, body, creds)
+		if res.StatusCode == want {
+			return raw
+		}
+		if res.StatusCode != http.StatusServiceUnavailable || res.Header.Get("Retry-After") != "1" || time.Now().After(deadline) {
+			t.Fatalf("%s %s: got %d want %d: %s", method, path, res.StatusCode, want, raw)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func assertHTTPProvidersEnabled(t *testing.T, f *tenantFixture, label string, creds tenantCreds, want bool) {
+	t.Helper()
+	for _, name := range []string{"llm", "embeddings", "reranker"} {
+		raw := expectRetryCapacity(t, f, http.StatusOK, http.MethodGet, "/api/v1/household/"+name, nil, creds)
+		var st struct {
+			Enabled bool `json:"enabled"`
+		}
+		mustServe(t, json.Unmarshal(raw, &st))
+		if st.Enabled != want {
+			t.Fatalf("%s %s enabled = %v, want %v (%s)", label, name, st.Enabled, want, raw)
+		}
+	}
+}
+
+func TestServeTenantCachedProviderAuthorityGuard(t *testing.T) {
+	t.Parallel()
+
+	t.Run("cached forLease disables revoked family and guards stale enabled writes", func(t *testing.T) {
+		t.Parallel()
+		dir, ctx := t.TempDir(), t.Context()
+		control, err := db.OpenControl(filepath.Join(dir, "control.db"))
+		mustServe(t, err)
+		t.Cleanup(func() { mustServe(t, control.Close()) })
+		pool, err := tenant.NewPool(dir, 2)
+		mustServe(t, err)
+		t.Cleanup(func() { mustServe(t, pool.Close()) })
+		warnings, err := serveWarnings(ctx, control, dir, openwarnings.Config{Disabled: true})
+		mustServe(t, err)
+		t.Cleanup(func() { mustServe(t, warnings.Close()) })
+		families := &serveFamilies{control: control, key: serveTestKey(t), warnings: warnings, wake: func(string) {}}
+
+		famA, err := control.PublishBootstrap(ctx, db.NewID(), "Family A", "a@example.test", "a-admin")
+		mustServe(t, err)
+		famB, err := control.CreateFamily(ctx, "Family B", db.FamilyActive)
+		mustServe(t, err)
+		mustServe(t, control.SetInstanceAdmin(ctx, famB.ID, "b-admin", true))
+
+		leaseA, err := pool.Acquire(famA.ID)
+		mustServe(t, err)
+		t.Cleanup(func() { mustServe(t, leaseA.Release()) })
+		leaseB, err := pool.Acquire(famB.ID)
+		mustServe(t, err)
+		t.Cleanup(func() { mustServe(t, leaseB.Release()) })
+
+		seedEnabledProviders(t, leaseA.DB)
+		seedEnabledProviders(t, leaseB.DB)
+
+		gotA, err := families.forLease(famA.ID, leaseA)
+		mustServe(t, err)
+		assertProviderDBEnabled(t, "family A initial", leaseA.DB, 1)
+		assertProviderConfigsEnabled(t, "family A initial", gotA, true)
+
+		gotB, err := families.forLease(famB.ID, leaseB)
+		mustServe(t, err)
+		if families.conn != leaseB.DB {
+			t.Fatalf("expected family B to be cached in serveFamilies")
+		}
+		assertProviderDBEnabled(t, "family B before revoke", leaseB.DB, 1)
+		assertProviderConfigsEnabled(t, "family B before revoke", gotB, true)
+
+		// Revoke family B's last instance-admin grant while its handle stays cached.
+		mustServe(t, control.SetInstanceAdmin(ctx, famB.ID, "b-admin", false))
+
+		gotBAfter, err := families.forLease(famB.ID, leaseB)
+		mustServe(t, err)
+		if gotBAfter != gotB {
+			t.Fatalf("expected cached serveFamily reuse on leaseB")
+		}
+		assertProviderDBEnabled(t, "family B after cached forLease", leaseB.DB, 0)
+		assertProviderConfigsEnabled(t, "family B after cached forLease", gotBAfter, false)
+
+		// A stale authorized PUT writing enabled=1 directly still cannot produce an enabled Config.
+		seedEnabledProviders(t, leaseB.DB)
+		assertProviderDBEnabled(t, "family B stale write", leaseB.DB, 1)
+		assertProviderConfigsEnabled(t, "family B after stale write", gotBAfter, false)
+
+		// Family A kept its instance admin and stays unaffected.
+		gotAAfter, err := families.forLease(famA.ID, leaseA)
+		mustServe(t, err)
+		assertProviderDBEnabled(t, "family A unaffected", leaseA.DB, 1)
+		assertProviderConfigsEnabled(t, "family A unaffected", gotAAfter, true)
+	})
+
+	t.Run("cached forLease returns errors instead of cached family", func(t *testing.T) {
+		t.Parallel()
+		dir, ctx := t.TempDir(), t.Context()
+		control, err := db.OpenControl(filepath.Join(dir, "control.db"))
+		mustServe(t, err)
+		warnings, err := serveWarnings(ctx, control, dir, openwarnings.Config{Disabled: true})
+		mustServe(t, err)
+		t.Cleanup(func() { mustServe(t, warnings.Close()) })
+		families := &serveFamilies{control: control, key: serveTestKey(t), warnings: warnings, wake: func(string) {}}
+
+		famA, err := control.PublishBootstrap(ctx, db.NewID(), "Family A", "a@example.test", "a-admin")
+		mustServe(t, err)
+		famB, err := control.CreateFamily(ctx, "Family B", db.FamilyActive)
+		mustServe(t, err)
+		mustServe(t, control.SetInstanceAdmin(ctx, famB.ID, "b-admin", true))
+
+		connB, err := db.Open(filepath.Join(dir, "b.db"))
+		mustServe(t, err)
+		leaseB := &tenant.Lease{DB: connB, CoversDir: filepath.Join(dir, "covers-b")}
+		if _, err := families.forLease(famB.ID, leaseB); err != nil {
+			t.Fatalf("initial forLease: %v", err)
+		}
+
+		// Revoke grant and close leaseB.DB so DisableProviders fails on the cached path.
+		mustServe(t, control.SetInstanceAdmin(ctx, famB.ID, "b-admin", false))
+		mustServe(t, connB.Close())
+		if fam, err := families.forLease(famB.ID, leaseB); err == nil || fam != nil {
+			t.Fatalf("forLease with failing DisableProviders: got (%v, %v), want (nil, error)", fam, err)
+		}
+
+		// Close control so FamilyHasInstanceAdmin fails on the cached path.
+		connA, err := db.Open(filepath.Join(dir, "a.db"))
+		mustServe(t, err)
+		t.Cleanup(func() { _ = connA.Close() })
+		leaseA := &tenant.Lease{DB: connA, CoversDir: filepath.Join(dir, "covers-a")}
+		if _, err := families.forLease(famA.ID, leaseA); err != nil {
+			t.Fatalf("initial forLease A: %v", err)
+		}
+		mustServe(t, control.Close())
+		if fam, err := families.forLease(famA.ID, leaseA); err == nil || fam != nil {
+			t.Fatalf("forLease with failing FamilyHasInstanceAdmin: got (%v, %v), want (nil, error)", fam, err)
+		}
+	})
+
+	t.Run("HTTP self-revoke disables cached family providers", func(t *testing.T) {
+		t.Parallel()
+		providerMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "stub", http.StatusTeapot)
+		}))
+		t.Cleanup(providerMock.Close)
+
+		f := newTenantFixture(t, func(cfg *serveConfig) {
+			cfg.router.AllowInstanceAdminRoles = true
+		})
+		owner := tenantCreds{cookie: f.first.Admin.Cookie}
+		second := tenantCreds{cookie: f.second.Admin.Cookie}
+
+		for _, name := range []string{"llm", "embeddings", "reranker"} {
+			expectRetryCapacity(t, f, http.StatusOK, http.MethodPut, "/api/v1/household/"+name, map[string]any{
+				"enabled": true, "base_url": providerMock.URL, "model_id": "m",
+			}, owner)
+		}
+		grantPath := "/api/v1/families/" + f.second.ID + "/instance-admins/" + f.second.Admin.ID
+		expectRetryCapacity(t, f, http.StatusNoContent, http.MethodPut, grantPath, nil, owner)
+
+		for _, name := range []string{"llm", "embeddings", "reranker"} {
+			expectRetryCapacity(t, f, http.StatusOK, http.MethodPut, "/api/v1/household/"+name, map[string]any{
+				"enabled": true, "base_url": providerMock.URL, "model_id": "m",
+			}, second)
+		}
+		assertHTTPProvidersEnabled(t, f, "family B before self-revoke", second, true)
+
+		// Self-revoke keeps family B's DB handle cached in the pool.
+		expectRetryCapacity(t, f, http.StatusNoContent, http.MethodDelete, grantPath, nil, second)
+		assertHTTPProvidersEnabled(t, f, "family B after self-revoke", second, false)
+
+		// Rejected revoke on family A (sole remaining instance admin) leaves its providers enabled.
+		firstGrantPath := "/api/v1/families/" + f.first.ID + "/instance-admins/" + f.first.Admin.ID
+		expectRetryCapacity(t, f, http.StatusConflict, http.MethodDelete, firstGrantPath, nil, owner)
+		assertHTTPProvidersEnabled(t, f, "family A after rejected revoke", owner, true)
+	})
 }
