@@ -400,6 +400,14 @@ func TestTenantRouterRejectsInactiveFamily(t *testing.T) {
 	alice := f.signIn("/api/v1/auth/setup", "alice@example.test", "alice-pass-123", "Alice")
 	key := f.apiKey(alice)
 	u := f.me(alice)
+	// Keep an active instance-admin family so suspending the bootstrap family passes the control guard.
+	other, err := f.control.CreateFamily(context.Background(), "Other", "active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.control.SetInstanceAdmin(context.Background(), other.ID, "other-admin", true); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.control.UpdateFamily(context.Background(), u.FamilyID, u.FamilyName, "suspended"); err != nil {
 		t.Fatal(err)
 	}
