@@ -3,14 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
-	"fmt"
 	"io"
 	"log"
 	"os"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
-	"github.com/jduncan-rva/onshelf/internal/db"
 	"github.com/jduncan-rva/onshelf/internal/importer"
 	"github.com/jduncan-rva/onshelf/internal/library"
 	"github.com/jduncan-rva/onshelf/internal/llm"
@@ -26,35 +25,27 @@ const (
 func familyFlag(fs *flag.FlagSet) func() *string {
 	value := fs.String("family", "", "family ID (required when more than one family is registered)")
 	return func() *string {
-		var selector *string
-		fs.Visit(func(f *flag.Flag) {
-			if f.Name == "family" {
-				selector = value
-			}
-		})
-		return selector
+		if !flagVisited(fs, "family") {
+			return nil
+		}
+		return value
 	}
 }
 
-// openFamilyStores opens the selected existing family's database with the shared offline
-// seam. It never creates storage, falls back to the legacy root database, or loads a master key.
+// openFamilyStores opens the selected existing family's stores via the shared
+// offline family handle.
 func openFamilyStores(selector *string) (*auth.Store, *library.Store, func(), error) {
-	families, err := openOfflineFamilies(envOr("ONSHELF_DATA_DIR", "./data"))
+	h, err := openOfflineFamilyDB(context.Background(), envOr("ONSHELF_DATA_DIR", "./data"), selector)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	defer families.Close()
-	family, err := families.Select(context.Background(), selector)
+	authStore, err := auth.NewFamilyStore(h.DB, h.Family.ID)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, errors.Join(err, h.Close())
 	}
-	conn, err := db.Open(family.DBPath)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("open family %q database: %w", family.ID, err)
-	}
-	store := library.NewStore(conn, family.CoversDir)
+	store := library.NewStore(h.DB, h.Family.CoversDir)
 	store.SetLLMEnabledLookup(llm.EnabledTx)
-	return auth.NewStore(conn), store, func() { _ = conn.Close() }, nil
+	return authStore, store, func() { _ = h.Close() }, nil
 }
 
 // mustOpenFamilyStores is the CLI wrapper that fails loudly.

@@ -106,7 +106,7 @@ func openOfflineFamilyDB(ctx context.Context, dataDir string, selector *string) 
 	}
 	conn, err := db.Open(family.DBPath)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("open database: %w", err), families.Close())
+		return nil, errors.Join(fmt.Errorf("open family %q database: %w", family.ID, err), families.Close())
 	}
 	return &offlineFamilyHandle{
 		Families: families,
