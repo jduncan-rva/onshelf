@@ -144,6 +144,47 @@ func TestUpNextOrderingPrivacyAndCleanup(t *testing.T) {
 	}
 }
 
+func TestUpNextAppendLeavesExistingRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, user := catalogFixture(t)
+	var ids []string
+	for _, title := range []string{"A", "B", "C", "D", "E"} {
+		w, err := s.CreateWork(ctx, user, CreateWorkInput{Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, w.ID)
+	}
+	for _, id := range ids[:3] {
+		if err := s.AddToUpNext(ctx, user, id, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := rollbackQueue(t, s, user)
+	// Any UPDATE to the queue fails the append, proving existing rows are not rewritten.
+	if _, err := s.db.Exec(`CREATE TRIGGER no_queue_rewrite BEFORE UPDATE ON user_up_next
+		BEGIN SELECT RAISE(ABORT, 'existing queue row rewritten'); END`); err != nil {
+		t.Fatal(err)
+	}
+	beyondEnd := 99
+	if err := s.AddToUpNext(ctx, user, ids[3], nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddToUpNext(ctx, user, ids[4], &beyondEnd); err != nil {
+		t.Fatal(err)
+	}
+	got := rollbackQueue(t, s, user)
+	if len(got) != 5 || !reflect.DeepEqual(got[:3], before) {
+		t.Fatalf("queue = %+v, want prefix %+v", got, before)
+	}
+	for i, row := range got {
+		if row.work != ids[i] || row.position != i+1 {
+			t.Fatalf("queue[%d] = %+v, want %s at %d", i, row, ids[i], i+1)
+		}
+	}
+}
+
 func TestReadRunSourceUpNextEviction(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -20,7 +21,7 @@ var (
 	ErrOutstanding   = errors.New("tenant pool has outstanding leases")
 	ErrInvalidFamily = errors.New("invalid family ID")
 	// ErrInactive reports an admission refused because the family is not
-	// registered or its registry status is not active.
+	// registered or its registry status is not admitted.
 	ErrInactive = errors.New("tenant family is not registered and active")
 )
 
@@ -47,7 +48,7 @@ func ValidFamilyID(id string) bool {
 // Pool caches at most capacity family handles. Its storage tree must not be
 // modified concurrently by another process.
 type Pool struct {
-	// lifecycle serializes active admission (shared) against Drop (exclusive)
+	// lifecycle serializes registry admission (shared) against Drop (exclusive)
 	// so a registry check cannot be followed by an acquire after deletion.
 	lifecycle sync.RWMutex
 	mu        sync.Mutex
@@ -106,9 +107,9 @@ func NewPool(dataDir string, capacity int) (*Pool, error) {
 // every cached handle the pool removes (LRU eviction, Evict, Drop, Close, or
 // final release after Close), before DropWith runs preDrop. fn runs after the
 // handle mutex is released, so it may call Acquire, Evict or Close, but the
-// lifecycle lock may still be held by AcquireActive or DropWith: fn must not
-// call AcquireActive, Drop or DropWith. Calls from concurrent removals may run
-// concurrently. A nil fn clears the hook.
+// lifecycle lock may still be held by AcquireRegistered or DropWith: fn must
+// not call AcquireActive, AcquireRegistered, Drop or DropWith. Calls from
+// concurrent removals may run concurrently. A nil fn clears the hook.
 func (p *Pool) SetOnEvict(fn func(familyID string, conn *sql.DB)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -129,10 +130,17 @@ func (p *Pool) unlock() {
 	}
 }
 
-// AcquireActive leases id only when registry reports it active. Unknown and
-// non-active families return ErrInactive without opening storage. The registry
-// check and lease are atomic with respect to Drop.
+// AcquireActive leases id only when registry reports it active; see
+// AcquireRegistered.
 func (p *Pool) AcquireActive(ctx context.Context, registry Registry, id string) (db.Family, *Lease, error) {
+	return p.AcquireRegistered(ctx, registry, id, db.FamilyActive)
+}
+
+// AcquireRegistered leases id only when registry reports one of the allowed
+// statuses. Unknown families return ErrInactive wrapping sql.ErrNoRows, and
+// other statuses ErrInactive, without opening storage. The registry check and
+// lease are atomic with respect to Drop.
+func (p *Pool) AcquireRegistered(ctx context.Context, registry Registry, id string, allowed ...string) (db.Family, *Lease, error) {
 	if !ValidFamilyID(id) {
 		return db.Family{}, nil, fmt.Errorf("%w: %q", ErrInvalidFamily, id)
 	}
@@ -140,12 +148,12 @@ func (p *Pool) AcquireActive(ctx context.Context, registry Registry, id string) 
 	defer p.lifecycle.RUnlock()
 	fam, err := registry.Family(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return db.Family{}, nil, fmt.Errorf("family %q: %w", id, ErrInactive)
+		return db.Family{}, nil, fmt.Errorf("family %q: %w: %w", id, ErrInactive, err)
 	}
 	if err != nil {
 		return db.Family{}, nil, fmt.Errorf("admit family %q: %w", id, err)
 	}
-	if fam.Status != db.FamilyActive {
+	if !slices.Contains(allowed, fam.Status) {
 		return db.Family{}, nil, fmt.Errorf("family %q status %q: %w", id, fam.Status, ErrInactive)
 	}
 	lease, err := p.Acquire(id)
@@ -216,10 +224,10 @@ func (p *Pool) Drop(id string) error { return p.DropWith(id, nil) }
 
 // DropWith closes any idle cached handle for id and removes the family's
 // storage directory under the pool root, leaving other families untouched.
-// It holds off AcquireActive for its duration. Only after confirming zero
+// It holds off registry admission for its duration. Only after confirming zero
 // leases and safe paths does it run preDrop (if non-nil), typically the
 // control transaction marking the family deleting; a preDrop error aborts
-// with storage undisturbed. preDrop must not call AcquireActive or Drop.
+// with storage undisturbed. preDrop must not call AcquireRegistered or Drop.
 func (p *Pool) DropWith(id string, preDrop func() error) error {
 	if !ValidFamilyID(id) {
 		return fmt.Errorf("%w: %q", ErrInvalidFamily, id)

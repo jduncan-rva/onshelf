@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -287,7 +289,9 @@ func pinFamilyStorage(t *testing.T, f *routerFixture, famB string) func() {
 	return heal
 }
 
-func newInstanceAdminRouterFixture(t *testing.T, allowRoles bool) *routerFixture {
+// newInstanceAdminRouterFixture serves a TenantRouter over a pool with the
+// given capacity.
+func newInstanceAdminRouterFixture(t *testing.T, allowRoles bool, capacity int) *routerFixture {
 	t.Helper()
 	dir := t.TempDir()
 	control, err := db.OpenControl(filepath.Join(dir, "control.db"))
@@ -295,7 +299,7 @@ func newInstanceAdminRouterFixture(t *testing.T, allowRoles bool) *routerFixture
 		t.Fatalf("open control: %v", err)
 	}
 	t.Cleanup(func() { _ = control.Close() })
-	pool, err := tenant.NewPool(dir, 1)
+	pool, err := tenant.NewPool(dir, capacity)
 	if err != nil {
 		t.Fatalf("new pool: %v", err)
 	}
@@ -326,7 +330,7 @@ func newInstanceAdminRouterFixture(t *testing.T, allowRoles bool) *routerFixture
 
 func TestFamilyInstanceAdminGateDisabled(t *testing.T) {
 	t.Parallel()
-	f := newInstanceAdminRouterFixture(t, false)
+	f := newInstanceAdminRouterFixture(t, false, 1)
 	alice := f.signIn("/api/v1/auth/setup", "alice@example.test", "alice-pass-123", "Alice")
 	aliceUser := f.me(alice)
 	famB := f.addFamily("Bob Family", "bob@example.test", "bob-pass-456")
@@ -387,7 +391,7 @@ func TestFamilyInstanceAdminGateDisabled(t *testing.T) {
 
 func TestFamilyInstanceAdminGateEnabled(t *testing.T) {
 	t.Parallel()
-	f := newInstanceAdminRouterFixture(t, true)
+	f := newInstanceAdminRouterFixture(t, true, 1)
 	alice := f.signIn("/api/v1/auth/setup", "alice@example.test", "alice-pass-123", "Alice")
 	aliceUser := f.me(alice)
 	famB := f.addFamily("Bob Family", "bob@example.test", "bob-pass-456")
@@ -506,5 +510,104 @@ func TestFamilyInstanceAdminOpenAPI(t *testing.T) {
 	}
 	if strings.Contains(spec, "always false in this release") || strings.Contains(spec, "bootstrap-only, so no route") {
 		t.Fatal("openapi.yaml still contains stale bootstrap-only / always-false prose")
+	}
+}
+
+// TestFamilyInstanceAdminRacesDelete races grant and revoke on a suspended
+// family against DELETE of that family. Admission is serialized with the
+// exclusive drop, so either the lookup's lease refuses the DELETE or the
+// lookup fails cleanly as not-found/transition, and a deleted family's
+// storage is never recreated.
+func TestFamilyInstanceAdminRacesDelete(t *testing.T) {
+	t.Parallel()
+	for _, grant := range []bool{true, false} {
+		name := map[bool]string{true: "grant", false: "revoke"}[grant]
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// Two handles let both racing requests hold alice's lease
+			// alongside the target family's.
+			f := newInstanceAdminRouterFixture(t, true, 2)
+			alice := f.signIn("/api/v1/auth/setup", "alice@example.test", "alice-pass-123", "Alice")
+			for i := range 6 {
+				f.raceInstanceAdminDelete(alice, grant, i)
+			}
+		})
+	}
+}
+
+func (f *routerFixture) raceInstanceAdminDelete(alice reqAuth, grant bool, i int) {
+	f.t.Helper()
+	email := "race" + strconv.Itoa(i) + "@example.test"
+	fam := f.addFamily("Race Family", email, "race-pass-123")
+	route, err := f.control.LookupEmail(context.Background(), email)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	famPath := "/api/v1/families/" + fam
+	adminPath := famPath + "/instance-admins/" + route.UserID
+	f.want(http.StatusOK, "PATCH", famPath, alice, map[string]string{"status": "suspended"})
+	method := "PUT"
+	if !grant {
+		// A genuinely suspended family's users stay manageable.
+		f.want(http.StatusNoContent, "PUT", adminPath, alice, nil)
+		method = "DELETE"
+	}
+
+	type result struct {
+		status int
+		body   string
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var del, op result
+	run := func(out *result, method, path string) {
+		defer wg.Done()
+		<-start
+		resp, body := f.do(method, path, alice, nil)
+		*out = result{resp.StatusCode, string(body)}
+	}
+	wg.Add(2)
+	go run(&del, "DELETE", famPath)
+	go run(&op, method, adminPath)
+	close(start)
+	wg.Wait()
+
+	switch {
+	case del.status == http.StatusNoContent:
+		if slices.Contains(f.familyDirs(), fam) {
+			f.t.Fatalf("%s %s recreated deleted family storage (op %+v)", method, adminPath, op)
+		}
+		if familyStatus(f.families(alice), fam) != "" {
+			f.t.Fatal("deleted family still listed")
+		}
+	case del.status == http.StatusConflict && strings.Contains(del.body, "family is in use"):
+		// The lookup's lease won; the family is untouched and the op succeeded.
+		if op.status != http.StatusNoContent || familyStatus(f.families(alice), fam) != "suspended" {
+			f.t.Fatalf("delete refused by lease but op = %+v", op)
+		}
+		f.want(http.StatusNoContent, "DELETE", famPath, alice, nil)
+	default:
+		f.t.Fatalf("DELETE = %+v (op %+v)", del, op)
+	}
+	switch op.status {
+	case http.StatusNoContent:
+	case http.StatusNotFound:
+		if !strings.Contains(op.body, "family not found") && !strings.Contains(op.body, "instance admin grant not found") {
+			f.t.Fatalf("op not-found body = %s", op.body)
+		}
+	case http.StatusConflict:
+		if !strings.Contains(op.body, "family lifecycle transition not allowed") {
+			f.t.Fatalf("op conflict body = %s", op.body)
+		}
+	default:
+		f.t.Fatalf("%s %s = %+v", method, adminPath, op)
+	}
+	if slices.Contains(f.familyDirs(), fam) {
+		f.t.Fatal("orphan family directory remains after delete")
+	}
+	// Once deleted, both operations report not-found without storage.
+	f.want(http.StatusNotFound, method, adminPath, alice, nil)
+	if slices.Contains(f.familyDirs(), fam) {
+		f.t.Fatal("lookup after delete recreated storage")
 	}
 }

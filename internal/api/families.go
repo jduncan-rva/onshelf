@@ -340,24 +340,18 @@ func (t *TenantRouter) applyInstanceAdmin(ctx context.Context, familyID, userID 
 	return t.cfg.Control.SetInstanceAdmin(ctx, familyID, userID, grant)
 }
 
+// familyUserExists admits an active or suspended family through the pool's
+// registry admission, so a concurrent DELETE either sees this lease or runs
+// first and leaves this lookup a not-found or transition error without
+// recreating storage.
 func (t *TenantRouter) familyUserExists(ctx context.Context, familyID, userID string) (bool, error) {
-	fam, err := t.cfg.Control.Family(ctx, familyID)
-	if err != nil {
+	_, lease, err := t.cfg.Pool.AcquireRegistered(ctx, t.cfg.Control, familyID, db.FamilyActive, db.FamilySuspended)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return false, err
-	}
-	if fam.Status == db.FamilyDeleting {
-		return false, db.ErrFamilyTransition
-	}
-	var lease *tenant.Lease
-	if fam.Status == db.FamilyActive {
-		_, lease, err = t.cfg.Pool.AcquireActive(ctx, t.cfg.Control, familyID)
-	} else {
-		lease, err = t.cfg.Pool.Acquire(familyID)
-	}
-	if err != nil {
-		if errors.Is(err, tenant.ErrInactive) {
-			return false, db.ErrFamilyTransition
-		}
+	case errors.Is(err, tenant.ErrInactive):
+		return false, fmt.Errorf("%w: %w", db.ErrFamilyTransition, err)
+	case err != nil:
 		return false, err
 	}
 	var exists bool

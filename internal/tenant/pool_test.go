@@ -457,6 +457,35 @@ func TestPoolAcquireActiveAdmitsOnlyActiveFamilies(t *testing.T) {
 	}
 }
 
+func TestPoolAcquireRegisteredAdmitsAllowedStatuses(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := newTestPool(t, dir, 2)
+	reg := &fakeRegistry{statuses: map[string]string{familyA: db.FamilySuspended, familyB: db.FamilyDeleting}}
+	ctx := context.Background()
+
+	fam, l, err := p.AcquireRegistered(ctx, reg, familyA, db.FamilyActive, db.FamilySuspended)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release(t, l)
+	if fam.Status != db.FamilySuspended {
+		t.Fatalf("family = %+v", fam)
+	}
+	_, _, err = p.AcquireRegistered(ctx, reg, familyB, db.FamilyActive, db.FamilySuspended)
+	if !errors.Is(err, ErrInactive) || errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("AcquireRegistered(deleting) = %v; want ErrInactive only", err)
+	}
+	if _, _, err := p.AcquireRegistered(ctx, reg, familyC, db.FamilyActive, db.FamilySuspended); !errors.Is(err, ErrInactive) || !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("AcquireRegistered(unknown) = %v; want ErrInactive and sql.ErrNoRows", err)
+	}
+	for _, id := range []string{familyB, familyC} {
+		if _, err := os.Stat(filepath.Join(dir, "families", id)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("refused admission created storage for %s: %v", id, err)
+		}
+	}
+}
+
 func TestPoolDropWithRefusesOutstandingLeaseBeforeCallback(t *testing.T) {
 	t.Parallel()
 	p := newTestPool(t, t.TempDir(), 2)
