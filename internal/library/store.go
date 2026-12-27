@@ -49,7 +49,7 @@ func (s *Store) SetMaxWorks(max int) {
 	s.maxWorks.Store(int64(max))
 }
 
-// MaxWorks returns the family catalog limit for new works. Zero is unlimited.
+// MaxWorks returns the configured family work limit.
 func (s *Store) MaxWorks() int {
 	return int(s.maxWorks.Load())
 }
