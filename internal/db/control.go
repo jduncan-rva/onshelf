@@ -320,6 +320,13 @@ func (c *Control) PublishAccount(ctx context.Context, email, familyID, userID st
 		return err
 	}
 	return c.write(ctx, "publish account", func(tx *sql.Tx) error {
+		var status string
+		if err := tx.QueryRowContext(ctx, `UPDATE families SET status = status WHERE id = ? RETURNING status`, familyID).Scan(&status); err != nil {
+			return fmt.Errorf("lookup family: %w", err)
+		}
+		if status == FamilyDeleting {
+			return ErrFamilyTransition
+		}
 		if err := insertEmailRoute(ctx, tx, email, familyID, userID); err != nil {
 			return err
 		}
