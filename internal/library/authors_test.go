@@ -184,6 +184,72 @@ func TestAuthorDetailVisibilityStatsAndSeries(t *testing.T) {
 	}
 }
 
+func TestListAuthorsCallerScopedCounts(t *testing.T) {
+	t.Parallel()
+	store, u1, u2 := setupAuthorTestStore(t)
+	ctx := context.Background()
+	read := "read"
+
+	// Bob owns the work and has read it.
+	bobWork, err := store.CreateWork(ctx, u2, CreateWorkInput{
+		Title:   "Shared Book",
+		Authors: []string{"Shared Author"},
+		Status:  "read",
+		Owned:   true,
+		Format:  "ebook",
+	})
+	if err != nil {
+		t.Fatalf("bob create work: %v", err)
+	}
+	authorID := bobWork.Authors[0].ID
+
+	// Alice adds the same title/author; it matches the shared catalog work, so she sees it via her TBR entry only.
+	aliceWork, err := store.CreateWork(ctx, u1, CreateWorkInput{
+		Title:   "Shared Book",
+		Authors: []string{"Shared Author"},
+		Status:  "tbr",
+	})
+	if err != nil {
+		t.Fatalf("alice create work: %v", err)
+	}
+	if aliceWork.ID != bobWork.ID {
+		t.Fatalf("expected alice to match shared work %s, got %s", bobWork.ID, aliceWork.ID)
+	}
+
+	listItem := func(userID string) AuthorListItem {
+		t.Helper()
+		list, err := store.ListAuthors(ctx, userID)
+		if err != nil {
+			t.Fatalf("list authors for %s: %v", userID, err)
+		}
+		for _, a := range list {
+			if a.ID == authorID {
+				return a
+			}
+		}
+		t.Fatalf("author %s not visible to %s", authorID, userID)
+		return AuthorListItem{}
+	}
+
+	if got := listItem(u1); got.TotalWorks != 1 || got.OwnedWorks != 0 || got.ReadWorks != 0 {
+		t.Fatalf("alice counts leak bob's state: %+v", got)
+	}
+
+	// Alice's own copy and read status are counted for her alone.
+	if _, err := store.AddCopy(ctx, u1, bobWork.ID, CopyInput{Format: "hardcover"}); err != nil {
+		t.Fatalf("alice add copy: %v", err)
+	}
+	if _, err := store.UpsertUserState(ctx, u1, bobWork.ID, UserStateInput{Status: &read}); err != nil {
+		t.Fatalf("alice mark read: %v", err)
+	}
+	if got := listItem(u1); got.TotalWorks != 1 || got.OwnedWorks != 1 || got.ReadWorks != 1 {
+		t.Fatalf("alice counts after own state: %+v", got)
+	}
+	if got := listItem(u2); got.TotalWorks != 1 || got.OwnedWorks != 1 || got.ReadWorks != 1 {
+		t.Fatalf("bob counts changed by alice's state: %+v", got)
+	}
+}
+
 type authorEnrichRow struct {
 	status   string
 	err      string
