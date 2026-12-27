@@ -6,6 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/jduncan-rva/onshelf/internal/db"
 	"log/slog"
 	"runtime"
 	"strings"
@@ -21,6 +25,7 @@ func startTestCoordinator(t *testing.T, p *Pool, workers int, families []string,
 	t.Helper()
 	c, err := StartCoordinator(context.Background(), CoordinatorConfig{
 		Pool:     p,
+		Registry: &fakeRegistry{statuses: map[string]string{familyA: db.FamilyActive, familyB: db.FamilyActive, familyC: db.FamilyActive, familyD: db.FamilyActive}},
 		Families: func(context.Context) ([]string, error) { return families, nil },
 		Pass:     pass,
 		Workers:  workers,
@@ -189,6 +194,7 @@ func TestCoordinatorParentCancelStopsWorkers(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	c, err := StartCoordinator(ctx, CoordinatorConfig{
 		Pool:     p,
+		Registry: &fakeRegistry{statuses: map[string]string{familyA: db.FamilyActive, familyB: db.FamilyActive, familyC: db.FamilyActive, familyD: db.FamilyActive}},
 		Families: func(ctx context.Context) ([]string, error) { return nil, ctx.Err() },
 		Pass:     func(context.Context, string, *Lease) error { return nil },
 		Workers:  3,
@@ -288,4 +294,60 @@ func idle(p *Pool) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.idle.Len()
+}
+
+func TestCoordinatorAdmissionOnEveryPass(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := newTestPool(t, dir, 4)
+	reg := &fakeRegistry{statuses: map[string]string{familyA: db.FamilyActive, familyB: db.FamilyActive, familyC: db.FamilySuspended, familyD: db.FamilyDeleting}}
+	started := make(chan string, 10)
+	unblock := make(chan struct{})
+	var log bytes.Buffer
+	c, err := StartCoordinator(context.Background(), CoordinatorConfig{
+		Pool: p, Registry: reg, Families: func(context.Context) ([]string, error) { return []string{familyA, familyB}, nil },
+		Pass: func(_ context.Context, id string, _ *Lease) error {
+			started <- id
+			if id == familyA {
+				<-unblock
+			}
+			return nil
+		},
+		Workers: 1, Interval: time.Hour, Logger: slog.New(slog.NewTextHandler(&log, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Stop)
+	if id := <-started; id != familyA {
+		t.Fatalf("first pass = %s", id)
+	}
+	// A remains leased; B was listed active but becomes suspended before admission.
+	reg.set(familyA, db.FamilySuspended)
+	reg.set(familyB, db.FamilySuspended)
+	c.Wake(familyC)
+	c.Wake(familyD)
+	missing := "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	c.Wake(missing)
+	close(unblock)
+	waitFor(t, "skipped queue to drain", func() bool { c.mu.Lock(); defer c.mu.Unlock(); return len(c.state) == 0 })
+	for _, id := range []string{familyB, familyC, familyD, missing} {
+		if _, err := os.Stat(filepath.Join(dir, "families", id)); !os.IsNotExist(err) {
+			t.Errorf("storage for %s: %v", id, err)
+		}
+	}
+	select {
+	case id := <-started:
+		t.Fatalf("inactive pass ran: %s", id)
+	default:
+	}
+	reg.set(familyB, db.FamilyActive)
+	c.Wake(familyB)
+	if id := <-started; id != familyB {
+		t.Fatalf("reactivated pass = %s", id)
+	}
+	c.Stop()
+	if log.Len() != 0 {
+		t.Errorf("routine admission skips logged: %s", log.String())
+	}
 }

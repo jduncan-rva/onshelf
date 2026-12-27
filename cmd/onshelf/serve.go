@@ -161,7 +161,7 @@ func newTenantServe(ctx context.Context, dataDir string, key *secretkey.MasterKe
 
 	families := &serveFamilies{key: key, metadata: cfg.metadata, abs: cfg.abs, warnings: app.warnings}
 	app.coordinator, err = tenant.StartCoordinator(ctx, tenant.CoordinatorConfig{
-		Pool: app.pool, Families: app.activeFamilies, Pass: families.runOnce,
+		Pool: app.pool, Registry: app.control, Families: app.activeFamilies, Pass: families.runOnce,
 		Workers: 1, Interval: 30 * time.Second, Logger: slog.Default(),
 	})
 	if err != nil {
