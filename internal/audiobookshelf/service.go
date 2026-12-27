@@ -26,6 +26,7 @@ type Config struct {
 	DB             *sql.DB
 	Library        *library.Store
 	MasterKey      *secretkey.MasterKey
+	FamilyID       string // empty selects the fixture family namespace
 	AllowedURLsEnv string
 	HTTPClient     *http.Client
 	PollInterval   time.Duration
@@ -126,7 +127,11 @@ func NewService(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	creds, err := NewCredentialStore(cfg.DB, cfg.MasterKey)
+	familyID := cfg.FamilyID
+	if familyID == "" {
+		familyID = FixtureFamilyID
+	}
+	creds, err := NewFamilyCredentialStore(cfg.DB, familyID, cfg.MasterKey)
 	if err != nil {
 		return nil, err
 	}

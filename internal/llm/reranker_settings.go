@@ -29,5 +29,10 @@ type (
 
 // NewRerankerStore derives the reranker API key encryption key from the master key.
 func NewRerankerStore(conn *sql.DB, masterKey *secretkey.MasterKey) (*RerankerStore, error) {
-	return newProviderStore(conn, masterKey, rerankerSpec)
+	return NewFamilyRerankerStore(conn, FixtureFamilyID, masterKey)
+}
+
+// NewFamilyRerankerStore derives the reranker API key encryption key for one family.
+func NewFamilyRerankerStore(conn *sql.DB, familyID string, masterKey *secretkey.MasterKey) (*RerankerStore, error) {
+	return newProviderStore(conn, familyID, masterKey, rerankerSpec)
 }

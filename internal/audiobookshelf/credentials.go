@@ -59,10 +59,19 @@ type CredentialStore struct {
 // Stored tokens are only decrypted on use, so tokens sealed under a different
 // key fail per user with ErrDecrypt until the user saves a new token.
 func NewCredentialStore(conn *sql.DB, masterKey *secretkey.MasterKey) (*CredentialStore, error) {
+	return NewFamilyCredentialStore(conn, FixtureFamilyID, masterKey)
+}
+
+// FixtureFamilyID is the stable family namespace used by NewCredentialStore for
+// isolated single-database fixtures. The serve path passes real family IDs.
+const FixtureFamilyID = "00000000000000000000000000000001"
+
+// NewFamilyCredentialStore derives the Audiobookshelf token key for one family.
+func NewFamilyCredentialStore(conn *sql.DB, familyID string, masterKey *secretkey.MasterKey) (*CredentialStore, error) {
 	if conn == nil {
 		return nil, fmt.Errorf("audiobookshelf credential store: nil database")
 	}
-	box, err := masterKey.Box(secretkey.PurposeAudiobookshelf)
+	box, err := masterKey.FamilyBox(familyID, secretkey.PurposeAudiobookshelf)
 	if err != nil {
 		return nil, fmt.Errorf("audiobookshelf credentials: %w", err)
 	}
