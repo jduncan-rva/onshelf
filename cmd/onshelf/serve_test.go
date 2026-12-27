@@ -264,3 +264,43 @@ func awaitServeEvent(t *testing.T, event <-chan struct{}, message string) {
 		t.Fatal(message)
 	}
 }
+
+func TestServeFamilyProviderGuard(t *testing.T) {
+	t.Parallel()
+	dir, ctx := t.TempDir(), t.Context()
+	control, err := db.OpenControl(filepath.Join(dir, "control.db"))
+	mustServe(t, err)
+	t.Cleanup(func() { mustServe(t, control.Close()) })
+	pool, err := tenant.NewPool(dir, 2)
+	mustServe(t, err)
+	warnings, err := serveWarnings(ctx, control, dir, openwarnings.Config{Disabled: true})
+	mustServe(t, err)
+	families := &serveFamilies{control: control, key: serveTestKey(t), warnings: warnings, wake: func(string) {}}
+
+	bootstrap, err := control.PublishBootstrap(ctx, db.NewID(), "House", "owner@example.test", "owner")
+	mustServe(t, err)
+	orphan, err := control.CreateFamily(ctx, "Orphan", "active")
+	mustServe(t, err)
+	for _, id := range []string{bootstrap.ID, orphan.ID} {
+		lease, err := pool.Acquire(id)
+		mustServe(t, err)
+		for _, table := range []string{"household_llm_settings", "household_embedding_settings", "household_reranker_settings"} {
+			_, err = lease.DB.ExecContext(ctx, `INSERT INTO `+table+` (id, enabled, base_url, model_id, updated_at) VALUES (1, 1, 'https://p.example', 'm', 1)`)
+			mustServe(t, err)
+		}
+		_, err = families.build(id, lease)
+		mustServe(t, err)
+		want := 1
+		if id == orphan.ID {
+			want = 0
+		}
+		for _, table := range []string{"household_llm_settings", "household_embedding_settings", "household_reranker_settings"} {
+			var enabled int
+			mustServe(t, lease.DB.QueryRowContext(ctx, `SELECT enabled FROM `+table).Scan(&enabled))
+			if enabled != want {
+				t.Fatalf("family %s %s enabled=%d want %d", id, table, enabled, want)
+			}
+		}
+		mustServe(t, lease.Release())
+	}
+}
