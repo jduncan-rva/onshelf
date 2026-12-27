@@ -29,8 +29,8 @@ type backupOptions struct {
 }
 
 type backupResult struct {
-	DestDir   string
-	FamilyIDs []string
+	DestDir     string
+	FamilyCount int
 }
 
 func backupSQLiteDSN(path string) string {
@@ -176,29 +176,27 @@ func resolveBackupSources(ctx context.Context, dataDir string, family *string) (
 	return controlPath, targets, nil
 }
 
-func stageBackupSet(ctx context.Context, stageDir, controlPath string, targets []offlineFamily) ([]string, error) {
+func stageBackupSet(ctx context.Context, stageDir, controlPath string, targets []offlineFamily) (int, error) {
 	if err := runBackupSQLite(ctx, controlPath, filepath.Join(stageDir, "control.db")); err != nil {
-		return nil, fmt.Errorf("backup control registry: %w", err)
+		return 0, fmt.Errorf("backup control registry: %w", err)
 	}
 	if len(targets) == 0 {
-		return nil, nil
+		return 0, nil
 	}
 	familiesDir := filepath.Join(stageDir, "families")
 	if err := mkdirPrivate(familiesDir); err != nil {
-		return nil, fmt.Errorf("create staged families directory: %w", err)
+		return 0, fmt.Errorf("create staged families directory: %w", err)
 	}
-	ids := make([]string, 0, len(targets))
 	for _, target := range targets {
 		famDir := filepath.Join(familiesDir, target.ID)
 		if err := mkdirPrivate(famDir); err != nil {
-			return nil, fmt.Errorf("create staged family directory %s: %w", target.ID, err)
+			return 0, fmt.Errorf("create staged family directory %s: %w", target.ID, err)
 		}
 		if err := runBackupSQLite(ctx, target.DBPath, filepath.Join(famDir, "onshelf.db")); err != nil {
-			return nil, fmt.Errorf("backup family %s: %w", target.ID, err)
+			return 0, fmt.Errorf("backup family %s: %w", target.ID, err)
 		}
-		ids = append(ids, target.ID)
 	}
-	return ids, nil
+	return len(targets), nil
 }
 
 func runOfflineBackup(ctx context.Context, dataDir string, opts backupOptions) (backupResult, error) {
@@ -228,7 +226,7 @@ func runOfflineBackup(ctx context.Context, dataDir string, opts backupOptions) (
 		return backupResult{}, fmt.Errorf("chmod backup staging directory: %w", err)
 	}
 
-	ids, err := stageBackupSet(ctx, stageDir, controlPath, targets)
+	familyCount, err := stageBackupSet(ctx, stageDir, controlPath, targets)
 	if err != nil {
 		return backupResult{}, err
 	}
@@ -239,7 +237,7 @@ func runOfflineBackup(ctx context.Context, dataDir string, opts backupOptions) (
 		return backupResult{}, fmt.Errorf("publish backup directory %s: %w", destAbs, err)
 	}
 	published = true
-	return backupResult{DestDir: destAbs, FamilyIDs: ids}, nil
+	return backupResult{DestDir: destAbs, FamilyCount: familyCount}, nil
 }
 
 func parseBackupArgs(args []string, stderr io.Writer) (backupOptions, error) {
@@ -298,8 +296,8 @@ func runBackup(args []string) {
 		os.Exit(1)
 	}
 	label := "families"
-	if len(res.FamilyIDs) == 1 {
+	if res.FamilyCount == 1 {
 		label = "family"
 	}
-	fmt.Fprintf(os.Stdout, "backed up control.db and %d %s to %s\n", len(res.FamilyIDs), label, res.DestDir)
+	fmt.Fprintf(os.Stdout, "backed up control.db and %d %s to %s\n", res.FamilyCount, label, res.DestDir)
 }
