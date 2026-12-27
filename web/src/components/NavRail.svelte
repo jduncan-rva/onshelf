@@ -5,7 +5,7 @@
   import type { User } from '../lib/types';
 
   type PrimaryView = 'reading' | 'catalog' | 'tbr' | 'shelf' | 'scan' | 'stats';
-  type SettingsSection = 'personal' | 'data' | 'household';
+  type SettingsSection = 'personal' | 'data' | 'household' | 'instance';
 
   interface Props {
     user: User;
