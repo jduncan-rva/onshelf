@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"embed"
 	"encoding/hex"
 	"fmt"
@@ -15,8 +16,22 @@ import (
 	"time"
 	"unicode"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
+
+// Register before any SQLite connections are opened.
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("onshelf_lower", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		if args[0] == nil {
+			return nil, nil
+		}
+		value, ok := args[0].(string)
+		if !ok {
+			return nil, fmt.Errorf("onshelf_lower: expected text, got %T", args[0])
+		}
+		return strings.ToLower(value), nil
+	})
+}
 
 //go:embed migrations/*.sql
 var migrationsFS embed.FS

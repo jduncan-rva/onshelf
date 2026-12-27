@@ -92,6 +92,11 @@ func normalizeStructuredFilters(f ListFilter) (ListFilter, error) {
 	if err := validateIntBounds("duration_minutes", f.MinDurationMinutes, f.MaxDurationMinutes); err != nil {
 		return f, err
 	}
+	for _, v := range []*int{f.MinDurationMinutes, f.MaxDurationMinutes} {
+		if v != nil && *v > math.MaxInt/60 {
+			return f, fmt.Errorf("%w: duration_minutes bound exceeds maximum %d", ErrInvalidInput, math.MaxInt/60)
+		}
+	}
 	return f, validateRatingFilters(f)
 }
 
@@ -141,16 +146,16 @@ func structuredFilterClauses(userID string, f ListFilter) ([]string, []any) {
 		args = append(args, a...)
 	}
 	if f.Title != "" {
-		add(`instr(lower(w.title), lower(?)) > 0`, f.Title)
+		add(`instr(onshelf_lower(w.title), onshelf_lower(?)) > 0`, f.Title)
 	}
 	if f.Author != "" {
 		add(`EXISTS (SELECT 1 FROM work_authors wa JOIN authors a ON a.id = wa.author_id
-			WHERE wa.work_id = w.id AND instr(lower(a.name), lower(?)) > 0)`, f.Author)
+			WHERE wa.work_id = w.id AND instr(onshelf_lower(a.name), onshelf_lower(?)) > 0)`, f.Author)
 	}
 	if len(f.Genres) > 0 {
-		in := strings.TrimSuffix(strings.Repeat("lower(?),", len(f.Genres)), ",")
+		in := strings.TrimSuffix(strings.Repeat("onshelf_lower(?),", len(f.Genres)), ",")
 		_, genres := idList(f.Genres)
-		add(`EXISTS (SELECT 1 FROM json_each(w.genres_json) g WHERE lower(trim(g.value)) IN (`+in+`))`, genres...)
+		add(`EXISTS (SELECT 1 FROM json_each(w.genres_json) g WHERE onshelf_lower(trim(g.value)) IN (`+in+`))`, genres...)
 	}
 	for _, tag := range f.Tags {
 		add(`(EXISTS (SELECT 1 FROM json_each(w.index_tags_json) t WHERE lower(trim(t.value)) = lower(?))

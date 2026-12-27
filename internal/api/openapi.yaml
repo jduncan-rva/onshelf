@@ -2449,7 +2449,7 @@ paths:
         lengths never match an active length constraint. `min_rating`,
         `max_rating` (inclusive, 0.25-5.0 in quarter steps), and `rated`
         apply to the caller's own rating only. Invalid structured input (bad
-        bucket, negative or non-integer lengths, off-scale or non-quarter
+        bucket, negative or non-integer lengths, duration bounds whose conversion to seconds exceeds the platform integer maximum, off-scale or non-quarter
         ratings, min greater than max, `rated=false` with rating bounds, or a
         `rated` value other than true/false) returns 400. The total counts all matching works before
         pagination; sorting applies to the full result.

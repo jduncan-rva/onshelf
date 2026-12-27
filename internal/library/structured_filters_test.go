@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"errors"
+	"math"
 	"reflect"
 	"slices"
 	"testing"
@@ -36,6 +37,7 @@ func newStructuredFixture(t *testing.T) structuredFixture {
 		{title: "A8h", author: "Martha Wells", format: "audiobook", seconds: []int{8 * 3600}, owned: true},
 		{title: "A15h", author: "Martha Wells", format: "audiobook", seconds: []int{15 * 3600}, owned: true},
 		{title: "Mixed", author: "Ann Leckie", format: "hardcover", series: "Culture", pages: 250, seconds: []int{15 * 3600}, tags: []string{"comfort"}, owned: true},
+		{title: "Été", author: "Émile", format: "paperback", genres: []string{"Épopée"}, owned: true},
 		{title: "Unknown", author: "Nobody", format: "paperback", seconds: []int{0}},
 	} {
 		status := ""
@@ -157,11 +159,14 @@ func TestStructuredTextGenreTagAndRatingFilters(t *testing.T) {
 		"personal tag caller only": {"", ListFilter{Tags: []string{"comfort"}}, []string{"Mixed", "P299", "P500"}},
 		"bob own tag only":         {"bob", ListFilter{Tags: []string{"space", "comfort"}}, []string{"P300"}},
 		"title substring":          {"", ListFilter{Title: "p5"}, []string{"P500"}},
-		"author substring":         {"", ListFilter{Author: "LE"}, []string{"Mixed", "P299"}},
+		"author substring":         {"", ListFilter{Author: "LE"}, []string{"Mixed", "P299", "Été"}},
 		"min rating":               {"", ListFilter{MinRating: r(4.5)}, []string{"P300", "P500"}},
 		"rating range":             {"", ListFilter{MinRating: r(2), MaxRating: r(4.5), Rated: &yes}, []string{"P299", "P300"}},
 		"rated":                    {"", ListFilter{Rated: &yes}, []string{"P299", "P300", "P500"}},
-		"unrated ignores bob":      {"", ListFilter{Rated: &no}, []string{"A15h", "A8h", "Mixed", "Unknown"}},
+		"unrated ignores bob":      {"", ListFilter{Rated: &no}, []string{"A15h", "A8h", "Mixed", "Unknown", "Été"}},
+		"unicode title":            {"", ListFilter{Title: "été"}, []string{"Été"}},
+		"unicode author":           {"", ListFilter{Author: "émile"}, []string{"Été"}},
+		"unicode genre":            {"", ListFilter{Genres: []string{"épopée"}}, []string{"Été"}},
 		"bob ratings":              {"bob", ListFilter{MinRating: r(5)}, []string{"A8h"}},
 	} {
 		user := f.alice
@@ -224,16 +229,18 @@ func TestStructuredFiltersRejectInvalidInput(t *testing.T) {
 	no := false
 	r := func(v float64) *float64 { return &v }
 	for name, lf := range map[string]ListFilter{
-		"bad bucket":         {Length: "epic"},
-		"negative pages":     {MinPages: intp(-1)},
-		"negative minutes":   {MaxDurationMinutes: intp(-5)},
-		"pages min>max":      {MinPages: intp(500), MaxPages: intp(300)},
-		"minutes min>max":    {MinDurationMinutes: intp(900), MaxDurationMinutes: intp(480)},
-		"off-scale rating":   {MinRating: r(0)},
-		"over-scale rating":  {MaxRating: r(5.25)},
-		"non-quarter rating": {MinRating: r(3.1)},
-		"rating min>max":     {MinRating: r(4), MaxRating: r(3)},
-		"unrated with bound": {Rated: &no, MinRating: r(3)},
+		"bad bucket":           {Length: "epic"},
+		"negative pages":       {MinPages: intp(-1)},
+		"negative minutes":     {MaxDurationMinutes: intp(-5)},
+		"overflow max minutes": {MaxDurationMinutes: intp(math.MaxInt/60 + 1)},
+		"overflow min minutes": {MinDurationMinutes: intp(math.MaxInt/60 + 1)},
+		"pages min>max":        {MinPages: intp(500), MaxPages: intp(300)},
+		"minutes min>max":      {MinDurationMinutes: intp(900), MaxDurationMinutes: intp(480)},
+		"off-scale rating":     {MinRating: r(0)},
+		"over-scale rating":    {MaxRating: r(5.25)},
+		"non-quarter rating":   {MinRating: r(3.1)},
+		"rating min>max":       {MinRating: r(4), MaxRating: r(3)},
+		"unrated with bound":   {Rated: &no, MinRating: r(3)},
 	} {
 		if _, _, err := f.s.ListWorks(context.Background(), f.alice, lf); !errors.Is(err, ErrInvalidInput) {
 			t.Errorf("%s: err = %v, want ErrInvalidInput", name, err)
