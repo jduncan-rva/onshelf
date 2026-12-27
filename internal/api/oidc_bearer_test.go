@@ -555,3 +555,60 @@ func TestOIDCBearerMCPWriteScopeExhaustive(t *testing.T) {
 		t.Fatalf("up-next mutated after denied write calls:\n got: %s\nwant: %s", got, beforeUpNext)
 	}
 }
+
+func TestOIDCBearerTenantRouting(t *testing.T) {
+	t.Parallel()
+	idp := newBearerIdP(t)
+	provider, err := auth.NewSSOProvider(auth.SSOConfig{
+		ClientID: mockClientID, ClientSecret: mockClientSecret, RedirectURL: mockRedirectURL,
+		IssuerURL: idp.srv.URL, ResourceURI: bearerResourceURI, Transport: idp.srv.Client().Transport,
+	})
+	if err != nil {
+		t.Fatalf("new sso provider: %v", err)
+	}
+	f := newRouterFixture(t, provider)
+	alice := f.signIn("/api/v1/auth/setup", "alice@example.test", "alice-pass-123", "Alice")
+	famB := f.addFamily("Bob Family", "bob@example.test", "bob-pass-456")
+	bob := f.signIn("/api/v1/auth/login", "bob@example.test", "bob-pass-456", "")
+	f.linkSSO(famB, f.me(bob), idp.srv.URL, "bob-sub")
+	f.want(http.StatusCreated, "POST", "/api/v1/works", alice, map[string]any{"title": "Alice Only Book", "authors": []string{"A. Author"}})
+
+	read := reqAuth{bearer: idp.mint(t, "bob-sub", "onshelf:read", nil)}
+	write := reqAuth{bearer: idp.mint(t, "bob-sub", "onshelf:read onshelf:write", nil)}
+	if u := f.me(read); u.FamilyID != famB || u.Email != "bob@example.test" || u.IsInstanceAdmin {
+		t.Fatalf("oidc caller = %+v", u)
+	}
+	if res, body := f.do("POST", "/api/v1/works", read, map[string]any{"title": "Nope", "authors": []string{"X"}}); res.StatusCode != http.StatusForbidden ||
+		!strings.Contains(res.Header.Get("WWW-Authenticate"), "insufficient_scope") {
+		t.Fatalf("read token write = %d %q: %s", res.StatusCode, res.Header.Get("WWW-Authenticate"), body)
+	}
+	f.want(http.StatusCreated, "POST", "/api/v1/works", write, map[string]any{"title": "Bob Token Book", "authors": []string{"B. Author"}})
+	if out := string(f.want(http.StatusOK, "GET", "/api/v1/works", read, nil)); !strings.Contains(out, "Bob Token Book") || strings.Contains(out, "Alice Only Book") {
+		t.Fatalf("oidc works = %s", out)
+	}
+	f.want(http.StatusForbidden, "GET", "/api/v1/api-keys", write, nil)
+	f.want(http.StatusForbidden, "POST", "/api/v1/users", write, map[string]string{"email": "x@example.test", "display_name": "X", "password": "password123"})
+	f.want(http.StatusForbidden, "GET", "/api/v1/household/version", write, nil)
+
+	mcpWrite := map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "set_reading_status", "arguments": map[string]any{"work_id": "x", "status": "tbr"}}}
+	if res, body := f.do("POST", "/api/v1/mcp", read, mcpWrite); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("mcp read token write tool = %d: %s", res.StatusCode, body)
+	}
+
+	unmapped := idp.mint(t, "stranger-sub", "onshelf:read", nil)
+	res, body := f.do("GET", "/api/v1/works", reqAuth{bearer: unmapped}, nil)
+	wantChallenge(t, "unmapped subject", res, body, http.StatusUnauthorized, `error="invalid_token"`, unmapped)
+	res, body = f.do("POST", "/api/v1/mcp", reqAuth{bearer: unmapped}, mcpWrite)
+	wantChallenge(t, "unmapped subject mcp", res, body, http.StatusUnauthorized, `error="invalid_token"`, unmapped)
+
+	// Invalid native prefixes are plain 401s that never reach OIDC.
+	for _, tok := range []string{apiKeyPrefix + "garbage", "f.garbage"} {
+		res, body := f.do("GET", "/api/v1/works", reqAuth{bearer: tok}, nil)
+		if res.StatusCode != http.StatusUnauthorized || strings.Contains(res.Header.Get("WWW-Authenticate"), "invalid_token") {
+			t.Fatalf("native %q = %d %q: %s", tok, res.StatusCode, res.Header.Get("WWW-Authenticate"), body)
+		}
+	}
+	if got := strings.Count(f.logs.String(), `"event":"auth.access_token"`); got != 2 {
+		t.Fatalf("access token failure audits = %d, want 2 (unmapped REST and MCP)", got)
+	}
+}

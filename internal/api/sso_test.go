@@ -1065,3 +1065,80 @@ func TestSSOAutoRedirectStatusGatingAndFallbackAuth(t *testing.T) {
 		t.Fatalf("post-setup status with sso disabled: %v", st)
 	}
 }
+
+func TestSSOCallbackTenantRouting(t *testing.T) {
+	t.Parallel()
+	idp := newMockIDP(t)
+	provider, err := auth.NewSSOProvider(auth.SSOConfig{
+		ClientID: mockClientID, ClientSecret: mockClientSecret, RedirectURL: mockRedirectURL,
+		AuthURL: idp.srv.URL + "/authorize", TokenURL: idp.srv.URL + "/token", UserInfoURL: idp.srv.URL + "/userinfo",
+		Namespace: mockNamespace, Policy: auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true},
+		Transport: idp.srv.Client().Transport,
+	})
+	if err != nil {
+		t.Fatalf("new sso provider: %v", err)
+	}
+	f := newRouterFixture(t, provider)
+	serve := func(target string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", target, nil)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		f.router.ServeHTTP(rec, req)
+		return rec
+	}
+	wantRedirect := func(rec *httptest.ResponseRecorder, loc string) {
+		t.Helper()
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != loc || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("callback = %d to %q (cache %q), want %s", rec.Code, rec.Header().Get("Location"), rec.Header().Get("Cache-Control"), loc)
+		}
+	}
+	signIn := func(cookies ...*http.Cookie) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := serve("/api/v1/auth/sso/start")
+		if rec.Code != http.StatusFound {
+			t.Fatalf("sso start = %d: %s", rec.Code, rec.Body.String())
+		}
+		u, _ := url.Parse(rec.Header().Get("Location"))
+		q := u.Query()
+		code := idp.authorize(q.Get("code_challenge"), q.Get("nonce"))
+		cb := "/api/v1/auth/sso/callback?" + url.Values{"state": {q.Get("state")}, "code": {code}}.Encode()
+		return serve(cb, append(cookies, findCookie(rec, ssoAttemptCookieName))...)
+	}
+
+	wantRedirect(serve("/api/v1/auth/sso/start"), "/?sso_error=setup_required")
+	alice := f.signIn("/api/v1/auth/setup", "alice@example.test", "alice-pass-123", "Alice")
+	famB := f.addFamily("Reader Family", "reader@example.test", "reader-pass-456")
+
+	// First sign-in links by verified email into family B and revokes the
+	// presented family A session.
+	rec := signIn(alice.cookie)
+	wantRedirect(rec, "/")
+	session := findCookie(rec, auth.SessionCookieName)
+	if session == nil || !strings.HasPrefix(session.Value, "f."+famB+".") {
+		t.Fatalf("sso session cookie = %+v", session)
+	}
+	if u := f.me(reqAuth{cookie: session}); u.FamilyID != famB || u.Email != "reader@example.test" || u.Role != "admin" {
+		t.Fatalf("sso user = %+v", u)
+	}
+	f.want(http.StatusUnauthorized, "GET", "/api/v1/auth/me", alice, nil)
+	if !strings.Contains(f.logs.String(), `"event":"auth.sso_login","outcome":"success","client_ip":"192.0.2.1","family_id":"`+famB+`"`) {
+		t.Fatalf("sso audit lacks family:\n%s", f.logs.String())
+	}
+
+	// The subject route wins over a changed email.
+	idp.set(func(m *mockIDP) { m.claims["email"] = "renamed@example.test" })
+	wantRedirect(signIn(), "/")
+
+	// Unknown identities are refused even with provisioning enabled.
+	idp.set(func(m *mockIDP) { m.claims["sub"], m.claims["email"] = "stranger", "stranger@example.test" })
+	rec = signIn()
+	wantRedirect(rec, "/?sso_error=not_permitted")
+	if c := findCookie(rec, auth.SessionCookieName); c != nil {
+		t.Fatalf("refused sso set a session: %+v", c)
+	}
+	if dirs := f.familyDirs(); len(dirs) != 2 {
+		t.Fatalf("family dirs = %v", dirs)
+	}
+}
