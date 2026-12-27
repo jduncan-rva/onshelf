@@ -24,9 +24,6 @@ var (
 	ErrInactive = errors.New("tenant family is not registered and active")
 )
 
-// StatusActive is the only registry status admitted by AcquireActive.
-const StatusActive = "active"
-
 // Registry looks up published family metadata; *db.Control implements it.
 type Registry interface {
 	Family(ctx context.Context, id string) (db.Family, error)
@@ -119,7 +116,7 @@ func (p *Pool) AcquireActive(ctx context.Context, registry Registry, id string) 
 	if err != nil {
 		return db.Family{}, nil, fmt.Errorf("admit family %q: %w", id, err)
 	}
-	if fam.Status != StatusActive {
+	if fam.Status != db.FamilyActive {
 		return db.Family{}, nil, fmt.Errorf("family %q status %q: %w", id, fam.Status, ErrInactive)
 	}
 	lease, err := p.Acquire(id)
