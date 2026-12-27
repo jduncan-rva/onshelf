@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -21,20 +22,23 @@ type tenantIdentityFamily struct {
 }
 
 type tenantIdentityFixture struct {
-	t        *testing.T
-	control  *db.Control
-	pool     *tenant.Pool
-	idp      *bearerIdP
-	provider *auth.SSOProvider
-	router   *TenantIdentityRouter
-	famA     tenantIdentityFamily
-	famB     tenantIdentityFamily
+	t           *testing.T
+	control     *db.Control
+	controlPath string
+	pool        *tenant.Pool
+	familiesDir string
+	idp         *bearerIdP
+	provider    *auth.SSOProvider
+	router      *TenantIdentityRouter
+	famA        tenantIdentityFamily
+	famB        tenantIdentityFamily
 }
 
 func newTenantIdentityFixture(t *testing.T, capacity int, withOIDC bool) *tenantIdentityFixture {
 	t.Helper()
 	dir := t.TempDir()
-	control, err := db.OpenControl(filepath.Join(dir, "control.db"))
+	controlPath := filepath.Join(dir, "control.db")
+	control, err := db.OpenControl(controlPath)
 	if err != nil {
 		t.Fatalf("open control: %v", err)
 	}
@@ -45,7 +49,7 @@ func newTenantIdentityFixture(t *testing.T, capacity int, withOIDC bool) *tenant
 	}
 	t.Cleanup(func() { _ = pool.Close() })
 
-	f := &tenantIdentityFixture{t: t, control: control, pool: pool}
+	f := &tenantIdentityFixture{t: t, control: control, controlPath: controlPath, pool: pool, familiesDir: filepath.Join(dir, "families")}
 	if withOIDC {
 		f.idp = newBearerIdP(t)
 		p, err := auth.NewSSOProvider(auth.SSOConfig{
@@ -183,6 +187,18 @@ func TestTenantIdentityBrowserSSOLinkingAndKnownIdentity(t *testing.T) {
 	otherNS := auth.SSOIdentity{Provider: "https://other-idp.example.test", Subject: "member-sub", Email: "stranger@example.test", DisplayName: "Other"}
 	if _, err := f.router.ResolveBrowserSSO(ctx, otherNS, allowAll); !errors.Is(err, auth.ErrSSONotPermitted) {
 		t.Fatalf("other provider namespace: got %v, want ErrSSONotPermitted", err)
+	}
+}
+
+func (f *tenantIdentityFixture) execControl(query string, args ...any) {
+	f.t.Helper()
+	conn, err := sql.Open("sqlite", f.controlPath)
+	if err != nil {
+		f.t.Fatalf("open control sql: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.Exec(query, args...); err != nil {
+		f.t.Fatalf("exec control: %v", err)
 	}
 }
 
@@ -448,5 +464,95 @@ func TestTenantIdentityOIDCAccessTokenDriftFailsClosed(t *testing.T) {
 	}
 	if _, err := f.router.AuthenticateAccessToken(ctx, f.idp.mint(t, "sub-b", "onshelf:read", nil)); err == nil || errors.Is(err, auth.ErrInvalidAccessToken) {
 		t.Fatalf("closed control store: got %v, want non-ErrInvalidAccessToken", err)
+	}
+}
+
+func TestTenantIdentityInactiveFamilyAndReactivation(t *testing.T) {
+	t.Parallel()
+	f := newTenantIdentityFixture(t, 1, true)
+	ctx := context.Background()
+	iss := f.idp.srv.URL
+	allowLink := auth.SSOPolicy{AllowEmailLinking: true}
+
+	if _, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: iss, Subject: "bob-sub", Email: f.famB.admin.Email, DisplayName: "Bob"}, allowLink); err != nil {
+		t.Fatalf("link bob: %v", err)
+	}
+	famC := f.createFamily("Family C", "carol@example.test", "carol-pass-123", "", "")
+
+	vanishedID := db.NewID()
+	f.execControl(`INSERT INTO email_routes (email, family_id, user_id) VALUES (?, ?, ?)`, "vanished@example.test", vanishedID, db.NewID())
+	f.execControl(`INSERT INTO sso_routes (issuer, subject, family_id, user_id) VALUES (?, ?, ?, ?)`, iss, "vanished-sub", vanishedID, db.NewID())
+	if err := f.control.UpdateFamily(ctx, f.famB.id, "", db.FamilySuspended); err != nil {
+		t.Fatalf("suspend famB: %v", err)
+	}
+	if err := f.control.UpdateFamily(ctx, famC.id, "", db.FamilySuspended); err != nil {
+		t.Fatalf("suspend famC: %v", err)
+	}
+
+	// Hold the single pool slot on Family A to prove suspended and vanished
+	// identity checks reject without opening storage or requiring a pool slot.
+	held, err := f.pool.Acquire(f.famA.id)
+	if err != nil {
+		t.Fatalf("hold slot: %v", err)
+	}
+	for name, id := range map[string]auth.SSOIdentity{
+		"suspended known": {Provider: iss, Subject: "bob-sub", Email: f.famB.admin.Email},
+		"suspended link":  {Provider: iss, Subject: "carol-sub", Email: famC.admin.Email, DisplayName: "Carol"},
+		"vanished known":  {Provider: iss, Subject: "vanished-sub", Email: "vanished@example.test"},
+		"vanished link":   {Provider: iss, Subject: "vanished-link-sub", Email: "vanished@example.test"},
+	} {
+		if _, err := f.router.ResolveBrowserSSO(ctx, id, allowLink); !errors.Is(err, auth.ErrSSONotPermitted) {
+			t.Fatalf("%s browser SSO: got %v, want ErrSSONotPermitted", name, err)
+		}
+	}
+	for name, sub := range map[string]string{"suspended": "bob-sub", "vanished": "vanished-sub"} {
+		if _, err := f.router.AuthenticateAccessToken(ctx, f.idp.mint(t, sub, "onshelf:read", nil)); !errors.Is(err, auth.ErrInvalidAccessToken) {
+			t.Fatalf("%s access token: got %v, want ErrInvalidAccessToken", name, err)
+		}
+	}
+	if err := held.Release(); err != nil {
+		t.Fatalf("release slot: %v", err)
+	}
+
+	// Confirm no control route, local link, or vanished family directory was created.
+	for _, sub := range []string{"carol-sub", "vanished-link-sub"} {
+		if _, err := f.control.LookupSSO(ctx, iss, sub); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("rejected link created control route for %q: %v", sub, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.familiesDir, vanishedID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("vanished family storage opened: %v", err)
+	}
+	if n := f.countLocalSSO(f.famB.id); n != 1 {
+		t.Fatalf("famB local links while suspended = %d, want 1", n)
+	}
+	if n := f.countLocalSSO(famC.id); n != 0 {
+		t.Fatalf("famC local links while suspended = %d, want 0", n)
+	}
+
+	// Reactivate both families and verify sign-in, token resolution, and linking recover.
+	if err := f.control.UpdateFamily(ctx, f.famB.id, "", db.FamilyActive); err != nil {
+		t.Fatalf("reactivate famB: %v", err)
+	}
+	if err := f.control.UpdateFamily(ctx, famC.id, "", db.FamilyActive); err != nil {
+		t.Fatalf("reactivate famC: %v", err)
+	}
+	gotBob, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: iss, Subject: "bob-sub", Email: f.famB.admin.Email}, allowLink)
+	if err != nil || gotBob.FamilyID != f.famB.id || *gotBob.User != *f.famB.admin {
+		t.Fatalf("reactivated bob browser SSO = %+v (err=%v)", gotBob, err)
+	}
+	grant, err := f.router.AuthenticateAccessToken(ctx, f.idp.mint(t, "bob-sub", "onshelf:read", nil))
+	if err != nil || grant.FamilyID != f.famB.id || *grant.Grant.User != *f.famB.admin || !grant.Grant.Allows(auth.ScopeRead) || grant.Grant.Allows(auth.ScopeWrite) {
+		t.Fatalf("reactivated bob access token = %+v (err=%v)", grant, err)
+	}
+	gotCarol, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: iss, Subject: "carol-sub", Email: famC.admin.Email, DisplayName: "Carol"}, allowLink)
+	if err != nil || gotCarol.FamilyID != famC.id || *gotCarol.User != *famC.admin {
+		t.Fatalf("reactivated carol link = %+v (err=%v)", gotCarol, err)
+	}
+	if route, err := f.control.LookupSSO(ctx, iss, "carol-sub"); err != nil || route != (db.ControlRoute{FamilyID: famC.id, UserID: famC.admin.ID}) {
+		t.Fatalf("reactivated carol control route = %+v (err=%v)", route, err)
+	}
+	if n := f.countLocalSSO(famC.id); n != 1 {
+		t.Fatalf("famC local links after reactivation = %d, want 1", n)
 	}
 }
