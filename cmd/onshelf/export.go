@@ -16,7 +16,7 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/library"
 )
 
-const exportUsage = "usage: onshelf export <storygraph|json> --user <email> [--output path]"
+const exportUsage = "usage: onshelf export <storygraph|json> --user <email> [--family <id>] [--output path]"
 
 type exportFunc func(ctx context.Context, store *library.Store, user auth.User, w io.Writer) error
 
@@ -45,11 +45,12 @@ func runExport(args []string) {
 	fs := flag.NewFlagSet("export "+kind, flag.ExitOnError)
 	userEmail := fs.String("user", "", "user email to export")
 	output := fs.String("output", "", "output file (default stdout)")
+	family := familyFlag(fs)
 	_ = fs.Parse(args[1:])
 	if *userEmail == "" {
 		log.Fatal(exportUsage)
 	}
-	_, _, authStore, libStore, _, closeDB := openStores()
+	authStore, libStore, closeDB := mustOpenFamilyStores(family())
 	defer closeDB()
 	if err := exportFile(context.Background(), kind, write, authStore, libStore, *userEmail, *output, os.Stdout); err != nil {
 		log.Fatal(err)
