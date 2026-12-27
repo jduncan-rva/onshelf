@@ -64,29 +64,6 @@ func (s *Store) loadCopies(ctx context.Context, userID, workID string) ([]Copy, 
 	return out, rows.Err()
 }
 
-// userBookSelect is the single user_books projection decoded by readUserBook.
-const userBookSelect = `
-	SELECT status, rating, reflection, tags_json, impression_json, impression_locked, impression_overflow_json, date_added, updated_at
-	FROM user_books WHERE user_id = ? AND work_id = ?
-`
-
-// readUserBook fills b (whose UserID and WorkID identify the row) from user_books.
-// It reports false and leaves b untouched when the row does not exist.
-func readUserBook(ctx context.Context, q rowQuerier, b *UserBook) (bool, error) {
-	var tagsJSON string
-	var impressionJSON, overflowJSON sql.NullString
-	err := q.QueryRowContext(ctx, userBookSelect, b.UserID, b.WorkID).
-		Scan(&b.Status, &b.Rating, &b.Reflection, &tagsJSON, &impressionJSON, &b.ImpressionLocked, &overflowJSON, &b.DateAdded, &b.UpdatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	b.Tags = decodeStringSlice(tagsJSON)
-	return true, decodeImpression(b, impressionJSON, overflowJSON)
-}
-
 func (s *Store) loadUserBook(ctx context.Context, userID, workID string) (UserBook, error) {
 	book := UserBook{UserID: userID, WorkID: workID, Status: "none", Tags: []string{}}
 	if userID == "" {
