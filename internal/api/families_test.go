@@ -149,13 +149,35 @@ func TestFamilyLifecycleSuspendAndReactivate(t *testing.T) {
 	}
 }
 
+// deleteFixture is an instance-admin family A plus a signed-in family B.
+func newDeleteFixture(t *testing.T) (f *routerFixture, alice, bob reqAuth, famA, famB string) {
+	t.Helper()
+	f = newRouterFixture(t, nil)
+	alice = f.signIn("/api/v1/auth/setup", "alice@example.test", "alice-pass-123", "Alice")
+	famA = f.me(alice).FamilyID
+	famB = f.addFamily("Bob Family", "bob@example.test", "bob-pass-456")
+	bob = f.signIn("/api/v1/auth/login", "bob@example.test", "bob-pass-456", "")
+	return f, alice, bob, famA, famB
+}
+
+// wantDeleted asserts famB's storage, listing and email route are gone and
+// its credentials no longer route.
+func (f *routerFixture) wantDeleted(alice, bob reqAuth, famB string) {
+	f.t.Helper()
+	if familyStatus(f.families(alice), famB) != "" || slices.Contains(f.familyDirs(), famB) {
+		f.t.Fatal("deleted family remains listed or on disk")
+	}
+	if _, err := f.control.LookupEmail(context.Background(), "bob@example.test"); !errors.Is(err, sql.ErrNoRows) {
+		f.t.Fatalf("bob email route after delete: %v", err)
+	}
+	f.want(http.StatusNotFound, "DELETE", "/api/v1/families/"+famB, alice, nil)
+	f.want(http.StatusUnauthorized, "GET", "/api/v1/auth/me", bob, nil)
+	f.want(http.StatusUnauthorized, "POST", "/api/v1/auth/login", reqAuth{}, map[string]string{"email": "bob@example.test", "password": "bob-pass-456"})
+}
+
 func TestFamilyLifecycleDelete(t *testing.T) {
 	t.Parallel()
-	f := newRouterFixture(t, nil)
-	alice := f.signIn("/api/v1/auth/setup", "alice@example.test", "alice-pass-123", "Alice")
-	famA := f.me(alice).FamilyID
-	famB := f.addFamily("Bob Family", "bob@example.test", "bob-pass-456")
-	bob := f.signIn("/api/v1/auth/login", "bob@example.test", "bob-pass-456", "")
+	f, alice, bob, famA, famB := newDeleteFixture(t)
 
 	// A live lease refuses deletion before anything changes.
 	lease, err := f.pool.Acquire(famA)
@@ -172,42 +194,88 @@ func TestFamilyLifecycleDelete(t *testing.T) {
 		t.Fatal("refused deletion changed status")
 	}
 
-	// A storage cleanup failure leaves the family deleting and non-routable.
+	f.want(http.StatusNoContent, "DELETE", "/api/v1/families/"+famB, alice, nil)
+	f.wantDeleted(alice, bob, famB)
+	if !strings.Contains(f.logs.String(), `"event":"family.delete","outcome":"success"`) {
+		t.Fatal("audit log lacks family.delete success")
+	}
+}
+
+// TestFamilyLifecycleDeleteRetriesFailedCleanup injects a cleanup failure
+// after the family is marked deleting, then proves it stays non-routable,
+// cannot be reactivated and a repeated DELETE finishes.
+func TestFamilyLifecycleDeleteRetriesFailedCleanup(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		inject func(t *testing.T, f *routerFixture, famB string) (heal func())
+	}{
+		{"control finalization", pinControlFamilies},
+		{"storage removal", pinFamilyStorage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, alice, bob, _, famB := newDeleteFixture(t)
+			heal := tc.inject(t, f, famB)
+			path := "/api/v1/families/" + famB
+			f.want(http.StatusInternalServerError, "DELETE", path, alice, nil)
+			if familyStatus(f.families(alice), famB) != "deleting" {
+				t.Fatal("failed cleanup did not leave the family deleting")
+			}
+			f.want(http.StatusUnauthorized, "GET", "/api/v1/auth/me", bob, nil)
+			f.want(http.StatusUnauthorized, "POST", "/api/v1/auth/login", reqAuth{}, map[string]string{"email": "bob@example.test", "password": "bob-pass-456"})
+			f.want(http.StatusConflict, "PATCH", path, alice, map[string]string{"status": "active"})
+			if !strings.Contains(f.logs.String(), `"event":"family.delete","outcome":"failure"`) {
+				t.Fatal("audit log lacks family.delete failure")
+			}
+
+			heal()
+			f.want(http.StatusNoContent, "DELETE", path, alice, nil)
+			f.wantDeleted(alice, bob, famB)
+		})
+	}
+}
+
+// pinControlFamilies makes control-row finalization fail with a trigger,
+// which works regardless of the test's UID.
+func pinControlFamilies(t *testing.T, f *routerFixture, _ string) func() {
+	t.Helper()
+	conn, err := sql.Open("sqlite", "file:"+filepath.Join(f.dataDir, "control.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	exec := func(q string) {
+		if _, err := conn.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`CREATE TRIGGER pin_families BEFORE DELETE ON families BEGIN SELECT RAISE(ABORT, 'pinned'); END`)
+	return func() { exec(`DROP TRIGGER pin_families`) }
+}
+
+// pinFamilyStorage makes storage removal fail with a read-only covers
+// directory; it skips where permissions do not block unlink (e.g. root).
+func pinFamilyStorage(t *testing.T, f *routerFixture, famB string) func() {
+	t.Helper()
 	covers := filepath.Join(f.dataDir, "families", famB, "covers")
-	if err := os.WriteFile(filepath.Join(covers, "pinned.jpg"), []byte("x"), 0o600); err != nil {
+	pinned := filepath.Join(covers, "pinned.jpg")
+	if err := os.WriteFile(pinned, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(covers, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(covers, 0o700) })
-	path := "/api/v1/families/" + famB
-	f.want(http.StatusInternalServerError, "DELETE", path, alice, nil)
-	if familyStatus(f.families(alice), famB) != "deleting" {
-		t.Fatal("failed cleanup did not leave the family deleting")
-	}
-	f.want(http.StatusUnauthorized, "GET", "/api/v1/auth/me", bob, nil)
-	f.want(http.StatusUnauthorized, "POST", "/api/v1/auth/login", reqAuth{}, map[string]string{"email": "bob@example.test", "password": "bob-pass-456"})
-	f.want(http.StatusConflict, "PATCH", path, alice, map[string]string{"status": "active"})
-
-	// Retry finishes cleanup and removes storage and routes.
-	if err := os.Chmod(covers, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	f.want(http.StatusNoContent, "DELETE", path, alice, nil)
-	if familyStatus(f.families(alice), famB) != "" || slices.Contains(f.familyDirs(), famB) {
-		t.Fatal("deleted family remains listed or on disk")
-	}
-	if _, err := f.control.LookupEmail(context.Background(), "bob@example.test"); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("bob email route after delete: %v", err)
-	}
-	f.want(http.StatusNotFound, "DELETE", path, alice, nil)
-	f.want(http.StatusUnauthorized, "GET", "/api/v1/auth/me", bob, nil)
-
-	logs := f.logs.String()
-	for _, want := range []string{`"event":"family.delete","outcome":"failure"`, `"event":"family.delete","outcome":"success"`} {
-		if !strings.Contains(logs, want) {
-			t.Fatalf("audit log lacks %s", want)
+	heal := func() {
+		if err := os.Chmod(covers, 0o700); err != nil {
+			t.Fatal(err)
 		}
 	}
+	t.Cleanup(func() { _ = os.Chmod(covers, 0o700) })
+	probe := filepath.Join(covers, "probe")
+	if err := os.Link(pinned, probe); err == nil {
+		_ = os.Remove(probe)
+		t.Skip("directory permissions do not block writes for this UID")
+	}
+	return heal
 }
