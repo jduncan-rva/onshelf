@@ -25,13 +25,20 @@ func (s *Store) AddToUpNext(ctx context.Context, userID, workID string, position
 	if err := requireVisibleWork(ctx, tx, userID, workID); err != nil {
 		return err
 	}
+	if err := s.placeUpNext(ctx, tx, userID, workID, position); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) placeUpNext(ctx context.Context, tx *sql.Tx, userID, workID string, position *int) error {
 	ids, err := queueIDs(ctx, tx, userID)
 	if err != nil {
 		return err
 	}
 	idx := slices.Index(ids, workID)
 	if idx >= 0 && position == nil {
-		return tx.Commit()
+		return nil
 	}
 	if idx < 0 {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO user_up_next(user_id,work_id,position,added_at) VALUES (?,?,?,?)`, userID, workID, len(ids)+1, s.now().UnixMilli()); err != nil {
@@ -39,7 +46,7 @@ func (s *Store) AddToUpNext(ctx context.Context, userID, workID string, position
 		}
 		// Appending at the end keeps existing positions 1..N contiguous; no renumbering needed.
 		if position == nil || *position > len(ids) {
-			return tx.Commit()
+			return nil
 		}
 	} else {
 		ids = slices.Delete(ids, idx, idx+1)
@@ -49,10 +56,7 @@ func (s *Store) AddToUpNext(ctx context.Context, userID, workID string, position
 		pos = min(pos, *position-1)
 	}
 	ids = slices.Insert(ids, pos, workID)
-	if err := renumberQueue(ctx, tx, userID, ids); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return renumberQueue(ctx, tx, userID, ids)
 }
 
 func (s *Store) RemoveFromUpNext(ctx context.Context, userID, workID string) error {
