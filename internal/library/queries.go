@@ -69,20 +69,8 @@ func (s *Store) loadUserBook(ctx context.Context, userID, workID string) (UserBo
 	if userID == "" {
 		return book, nil
 	}
-	var tagsJSON string
-	var impressionJSON, overflowJSON sql.NullString
-	err := s.db.QueryRowContext(ctx, `
-		SELECT status, rating, reflection, tags_json, impression_json, impression_locked, impression_overflow_json, date_added, updated_at
-		FROM user_books WHERE user_id = ? AND work_id = ?
-	`, userID, workID).Scan(&book.Status, &book.Rating, &book.Reflection, &tagsJSON, &impressionJSON, &book.ImpressionLocked, &overflowJSON, &book.DateAdded, &book.UpdatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return book, nil
-	}
-	if err != nil {
-		return book, err
-	}
-	book.Tags = decodeStringSlice(tagsJSON)
-	if err := decodeImpression(&book, impressionJSON, overflowJSON); err != nil {
+	found, err := readUserBook(ctx, s.db, &book)
+	if err != nil || !found {
 		return book, err
 	}
 	return book, loadExtraction(ctx, s.db, &book)

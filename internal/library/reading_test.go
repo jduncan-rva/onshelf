@@ -850,3 +850,113 @@ func TestStatusOnlyChangeCleansImpressionFields(t *testing.T) {
 		assertImpression(t, s, user, id, want)
 	})
 }
+
+func TestUserBookDetailAndEditParity(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, user := catalogFixture(t)
+
+	// The owned print copy keeps the work visible once the user_books row is removed.
+	work, err := s.CreateWork(ctx, user, CreateWorkInput{Title: "Parity Work", Owned: true, Format: "print"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, `DELETE FROM user_books WHERE user_id = ? AND work_id = ?`, user, work.ID)
+
+	// Absent row: detail returns unset defaults; edit creates the row with today's DateAdded.
+	d, err := s.GetWork(ctx, user, work.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.UserBook.Status != "none" || d.UserBook.DateAdded != "" || !reflect.DeepEqual(d.UserBook.Tags, []string{}) || d.UserBook.Rating != nil {
+		t.Fatalf("absent-row detail = %+v, want unset defaults", d.UserBook)
+	}
+
+	first := "first thoughts"
+	edited, err := s.UpsertUserState(ctx, user, work.ID, UserStateInput{Reflection: &first})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edited.Status != "none" || edited.DateAdded == "" || edited.Rating != nil || !reflect.DeepEqual(edited.Tags, []string{}) || edited.Reflection != first {
+		t.Fatalf("absent-row edit = %+v, want none status, today's DateAdded, nil rating, empty tags", edited)
+	}
+	assertDetailMatches := func(want *UserBook, label string) {
+		t.Helper()
+		d, err := s.GetWork(ctx, user, work.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := d.UserBook
+		if got.Status != want.Status || got.DateAdded != want.DateAdded || got.Reflection != want.Reflection ||
+			!reflect.DeepEqual(got.Tags, want.Tags) || !reflect.DeepEqual(got.Rating, want.Rating) ||
+			got.UpdatedAt != want.UpdatedAt {
+			t.Fatalf("%s: detail = %+v, edit returned %+v", label, got, want)
+		}
+	}
+	assertDetailMatches(edited, "after absent-row edit")
+
+	// Non-null rating survives an untouched-field edit, then clears on request.
+	rating := 4.5
+	edited, err = s.UpsertUserState(ctx, user, work.ID, UserStateInput{Rating: &rating})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertDetailMatches(edited, "after rating")
+
+	second := "second thoughts"
+	edited, err = s.UpsertUserState(ctx, user, work.ID, UserStateInput{Reflection: &second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edited.Rating == nil || *edited.Rating != 4.5 {
+		t.Fatalf("reflection edit dropped rating: %+v", edited)
+	}
+	assertDetailMatches(edited, "after reflection edit keeps rating")
+
+	edited, err = s.UpsertUserState(ctx, user, work.ID, UserStateInput{ClearRating: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edited.Rating != nil {
+		t.Fatalf("clear_rating left rating %v", *edited.Rating)
+	}
+	assertDetailMatches(edited, "after clear_rating")
+}
+
+func TestUserBookImpressionOverflowParity(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, user := catalogFixture(t)
+
+	work, err := s.CreateWork(ctx, user, CreateWorkInput{Title: "Overflow Work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Legacy overflow is read-only: it must surface in detail and survive edits unchanged.
+	mustExec(t, s, `UPDATE user_books SET impression_overflow_json = ? WHERE user_id = ? AND work_id = ?`, `{"moods":["cozy"],"pace":null}`, user, work.ID)
+	want := &ImpressionOverflow{Moods: []string{"cozy"}}
+
+	d, err := s.GetWork(ctx, user, work.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(d.UserBook.ImpressionOverflow, want) {
+		t.Fatalf("detail overflow = %+v, want %+v", d.UserBook.ImpressionOverflow, want)
+	}
+
+	reflection := "overflow stays"
+	edited, err := s.UpsertUserState(ctx, user, work.ID, UserStateInput{Reflection: &reflection})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(edited.ImpressionOverflow, want) {
+		t.Fatalf("edit overflow = %+v, want %+v", edited.ImpressionOverflow, want)
+	}
+	d, err = s.GetWork(ctx, user, work.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(d.UserBook.ImpressionOverflow, want) {
+		t.Fatalf("detail overflow after edit = %+v, want %+v", d.UserBook.ImpressionOverflow, want)
+	}
+}
