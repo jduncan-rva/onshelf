@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,8 +12,34 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jduncan-rva/onshelf/internal/db"
+	_ "modernc.org/sqlite"
 )
+
+const backupUsage = "usage: onshelf backup [--family <id>] [--output <dir>] [<dir>]"
+
+var backupSQLiteURIEscaper = strings.NewReplacer(
+	"%", "%25",
+	"?", "%3F",
+	"#", "%23",
+)
+
+type backupOptions struct {
+	DestDir string
+	Family  *string
+}
+
+type backupResult struct {
+	DestDir   string
+	FamilyIDs []string
+}
+
+func backupSQLiteDSN(path string) string {
+	escaped := backupSQLiteURIEscaper.Replace(filepath.ToSlash(path))
+	if strings.HasPrefix(escaped, "//") {
+		escaped = "//" + escaped
+	}
+	return "file:" + escaped + "?mode=rw&_pragma=busy_timeout(5000)"
+}
 
 func quoteSQLiteString(s string) (string, error) {
 	if strings.ContainsRune(s, 0) {
@@ -21,18 +48,49 @@ func quoteSQLiteString(s string) (string, error) {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'", nil
 }
 
-func runBackupSQLite(ctx context.Context, srcPath, destPath string) error {
-	if _, err := os.Stat(srcPath); err != nil {
+func validateBackupSource(srcPath string) error {
+	info, err := os.Lstat(srcPath)
+	if err != nil {
 		return fmt.Errorf("stat source database %s: %w", srcPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("source database %s is not a regular file: %s", srcPath, info.Mode())
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if err := checkOptional(srcPath+suffix, false); err != nil {
+			return fmt.Errorf("source database %s: %w", srcPath, err)
+		}
+	}
+	return nil
+}
+
+func checkNewBackupDest(destPath string) (string, error) {
+	if strings.TrimSpace(destPath) == "" {
+		return "", errors.New("backup destination must not be empty")
 	}
 	destAbs, err := filepath.Abs(destPath)
 	if err != nil {
-		return fmt.Errorf("resolve backup destination %q: %w", destPath, err)
+		return "", fmt.Errorf("resolve backup destination %q: %w", destPath, err)
 	}
-	if _, err := os.Stat(destAbs); err == nil {
-		return fmt.Errorf("backup destination already exists: %s", destAbs)
+	if _, err := os.Lstat(destAbs); err == nil {
+		return "", fmt.Errorf("backup destination already exists: %s", destAbs)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("stat backup destination %s: %w", destAbs, err)
+		return "", fmt.Errorf("stat backup destination %s: %w", destAbs, err)
+	}
+	return destAbs, nil
+}
+
+func runBackupSQLite(ctx context.Context, srcPath, destPath string) error {
+	if err := validateBackupSource(srcPath); err != nil {
+		return err
+	}
+	srcAbs, err := filepath.Abs(srcPath)
+	if err != nil {
+		return fmt.Errorf("resolve source database %q: %w", srcPath, err)
+	}
+	destAbs, err := checkNewBackupDest(destPath)
+	if err != nil {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(destAbs), 0o700); err != nil {
 		return fmt.Errorf("create backup directory: %w", err)
@@ -42,10 +100,11 @@ func runBackupSQLite(ctx context.Context, srcPath, destPath string) error {
 		return fmt.Errorf("invalid backup destination: %w", err)
 	}
 
-	conn, err := db.Open(srcPath)
+	conn, err := sql.Open("sqlite", backupSQLiteDSN(srcAbs))
 	if err != nil {
 		return fmt.Errorf("open source database: %w", err)
 	}
+	conn.SetMaxOpenConns(1)
 	defer func() { _ = conn.Close() }()
 
 	if _, err := conn.ExecContext(ctx, "VACUUM INTO "+quotedDest); err != nil {
@@ -53,36 +112,175 @@ func runBackupSQLite(ctx context.Context, srcPath, destPath string) error {
 		return fmt.Errorf("vacuum database into %s: %w", destAbs, err)
 	}
 	if err := os.Chmod(destAbs, 0o600); err != nil {
+		_ = os.Remove(destAbs)
 		return fmt.Errorf("chmod backup %s: %w", destAbs, err)
 	}
 	return nil
 }
 
-func parseBackupArgs(args []string, stderr io.Writer) (string, error) {
+func mkdirPrivate(path string) error {
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o700)
+}
+
+func checkControlSource(dataDir string) error {
+	if dataDir == "" {
+		return nil
+	}
+	abs, err := filepath.Abs(dataDir)
+	if err != nil {
+		return nil
+	}
+	base, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return nil
+	}
+	if err := validateBackupSource(filepath.Join(base, "control.db")); err != nil {
+		return fmt.Errorf("control registry: %w", err)
+	}
+	return nil
+}
+
+func resolveBackupSources(ctx context.Context, dataDir string, family *string) (string, []offlineFamily, error) {
+	if err := checkControlSource(dataDir); err != nil {
+		return "", nil, err
+	}
+	families, err := openOfflineFamilies(dataDir)
+	if err != nil {
+		return "", nil, err
+	}
+	defer func() { _ = families.Close() }()
+
+	controlPath := filepath.Join(filepath.Dir(families.root), "control.db")
+	if family != nil {
+		target, err := families.Select(ctx, family)
+		if err != nil {
+			return "", nil, err
+		}
+		return controlPath, []offlineFamily{target}, nil
+	}
+	list, err := families.List(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	targets := make([]offlineFamily, 0, len(list))
+	for _, fam := range list {
+		target, err := families.resolve(fam.ID)
+		if err != nil {
+			return "", nil, err
+		}
+		targets = append(targets, target)
+	}
+	return controlPath, targets, nil
+}
+
+func stageBackupSet(ctx context.Context, stageDir, controlPath string, targets []offlineFamily) ([]string, error) {
+	if err := runBackupSQLite(ctx, controlPath, filepath.Join(stageDir, "control.db")); err != nil {
+		return nil, fmt.Errorf("backup control registry: %w", err)
+	}
+	if len(targets) == 0 {
+		return nil, nil
+	}
+	familiesDir := filepath.Join(stageDir, "families")
+	if err := mkdirPrivate(familiesDir); err != nil {
+		return nil, fmt.Errorf("create staged families directory: %w", err)
+	}
+	ids := make([]string, 0, len(targets))
+	for _, target := range targets {
+		famDir := filepath.Join(familiesDir, target.ID)
+		if err := mkdirPrivate(famDir); err != nil {
+			return nil, fmt.Errorf("create staged family directory %s: %w", target.ID, err)
+		}
+		if err := runBackupSQLite(ctx, target.DBPath, filepath.Join(famDir, "onshelf.db")); err != nil {
+			return nil, fmt.Errorf("backup family %s: %w", target.ID, err)
+		}
+		ids = append(ids, target.ID)
+	}
+	return ids, nil
+}
+
+func runOfflineBackup(ctx context.Context, dataDir string, opts backupOptions) (backupResult, error) {
+	destAbs, err := checkNewBackupDest(opts.DestDir)
+	if err != nil {
+		return backupResult{}, err
+	}
+	controlPath, targets, err := resolveBackupSources(ctx, dataDir, opts.Family)
+	if err != nil {
+		return backupResult{}, err
+	}
+	parentDir := filepath.Dir(destAbs)
+	if err := os.MkdirAll(parentDir, 0o700); err != nil {
+		return backupResult{}, fmt.Errorf("create backup parent directory: %w", err)
+	}
+	stageDir, err := os.MkdirTemp(parentDir, ".onshelf-backup-*")
+	if err != nil {
+		return backupResult{}, fmt.Errorf("create backup staging directory: %w", err)
+	}
+	published := false
+	defer func() {
+		if !published {
+			_ = os.RemoveAll(stageDir)
+		}
+	}()
+	if err := os.Chmod(stageDir, 0o700); err != nil {
+		return backupResult{}, fmt.Errorf("chmod backup staging directory: %w", err)
+	}
+
+	ids, err := stageBackupSet(ctx, stageDir, controlPath, targets)
+	if err != nil {
+		return backupResult{}, err
+	}
+	if _, err := checkNewBackupDest(destAbs); err != nil {
+		return backupResult{}, err
+	}
+	if err := os.Rename(stageDir, destAbs); err != nil {
+		return backupResult{}, fmt.Errorf("publish backup directory %s: %w", destAbs, err)
+	}
+	published = true
+	return backupResult{DestDir: destAbs, FamilyIDs: ids}, nil
+}
+
+func parseBackupArgs(args []string, stderr io.Writer) (backupOptions, error) {
 	fs := flag.NewFlagSet("backup", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	output := fs.String("output", "", "destination SQLite backup file path")
+	output := fs.String("output", "", "destination backup directory path")
+	family := fs.String("family", "", "back up control.db plus only this family ID")
 	if err := fs.Parse(args); err != nil {
-		return "", err
+		return backupOptions{}, err
+	}
+
+	var outputSet bool
+	var familySelector *string
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "output":
+			outputSet = true
+		case "family":
+			v := *family
+			familySelector = &v
+		}
+	})
+
+	if fs.NArg() > 1 {
+		return backupOptions{}, errors.New(backupUsage)
 	}
 	dest := strings.TrimSpace(*output)
-	if fs.NArg() > 1 {
-		return "", fmt.Errorf("usage: onshelf backup [--output <path>] [<path>]")
-	}
 	if fs.NArg() == 1 {
-		if dest != "" {
-			return "", fmt.Errorf("specify either --output or a positional destination path, not both")
+		if outputSet {
+			return backupOptions{}, errors.New("specify either --output or a positional destination path, not both")
 		}
 		dest = strings.TrimSpace(fs.Arg(0))
 	}
 	if dest == "" {
-		return "", fmt.Errorf("usage: onshelf backup [--output <path>] [<path>]")
+		return backupOptions{}, errors.New(backupUsage)
 	}
-	return dest, nil
+	return backupOptions{DestDir: dest, Family: familySelector}, nil
 }
 
 func runBackup(args []string) {
-	dest, err := parseBackupArgs(args, os.Stderr)
+	opts, err := parseBackupArgs(args, os.Stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return
 	}
@@ -92,16 +290,16 @@ func runBackup(args []string) {
 	}
 
 	dataDir := envOr("ONSHELF_DATA_DIR", "./data")
-	srcPath := filepath.Join(dataDir, "onshelf.db")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	if err := runBackupSQLite(ctx, srcPath, dest); err != nil {
+	res, err := runOfflineBackup(ctx, dataDir, opts)
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "backup: %v\n", err)
 		os.Exit(1)
 	}
-	destAbs, err := filepath.Abs(dest)
-	if err != nil {
-		destAbs = dest
+	label := "families"
+	if len(res.FamilyIDs) == 1 {
+		label = "family"
 	}
-	fmt.Fprintf(os.Stdout, "backed up %s to %s\n", srcPath, destAbs)
+	fmt.Fprintf(os.Stdout, "backed up control.db and %d %s to %s\n", len(res.FamilyIDs), label, res.DestDir)
 }
