@@ -31,7 +31,7 @@ func TestServeTenantIntegrationLifecycle(t *testing.T) {
 	// different family's administrator would require a second pool slot.
 	mustServe(t, control.SetInstanceAdmin(ctx, target.ID, target.Admin.ID, true))
 	const issuer, subject = "https://identity.example.test", "target-admin"
-	mustServe(t, control.RegisterSSO(ctx, issuer, subject, target.ID, target.Admin.ID))
+	mustServe(t, control.WithSSORoute(ctx, issuer, subject, target.ID, target.Admin.ID, nil))
 
 	assertLeasedTenantDeleteConflict(t, f, target, path)
 	assertTenantLifecycleIdentity(t, f, target, issuer, subject, true)

@@ -309,7 +309,12 @@ func requireChange(result sql.Result, err, noChange error) error {
 type ControlRoute struct{ FamilyID, UserID string }
 
 func (c *Control) RegisterEmail(ctx context.Context, email, familyID, userID string) error {
-	return c.WithEmailRoute(ctx, email, familyID, userID, nil)
+	if err := controlNonempty(email, familyID, userID); err != nil {
+		return err
+	}
+	return c.write(ctx, "register email", func(tx *sql.Tx) error {
+		return insertEmailRoute(ctx, tx, email, familyID, userID)
+	})
 }
 
 // PublishAccount registers an account's normalized global email route and,
@@ -339,18 +344,6 @@ func (c *Control) PublishAccount(ctx context.Context, email, familyID, userID st
 	})
 }
 
-// WithEmailRoute reserves the normalized email in a control transaction before
-// invoking writeLocal. A conflict never invokes writeLocal. The callback must not
-// access this registry and the caller owns any cross-database recovery.
-func (c *Control) WithEmailRoute(ctx context.Context, email, familyID, userID string, writeLocal func() error) error {
-	if err := controlNonempty(email, familyID, userID); err != nil {
-		return err
-	}
-	return c.write(ctx, "register email", func(tx *sql.Tx) error {
-		return finishRoute(insertEmailRoute(ctx, tx, email, familyID, userID), writeLocal)
-	})
-}
-
 func insertEmailRoute(ctx context.Context, tx *sql.Tx, email, familyID, userID string) error {
 	result, err := tx.ExecContext(ctx, `INSERT INTO email_routes (email, family_id, user_id)
 		VALUES (?, ?, ?) ON CONFLICT (email) DO NOTHING`, normalizeRouteEmail(email), familyID, userID)
@@ -369,12 +362,13 @@ func (c *Control) LookupEmail(ctx context.Context, email string) (ControlRoute, 
 	}
 	return r, nil
 }
-func (c *Control) RegisterSSO(ctx context.Context, issuer, subject, familyID, userID string) error {
-	return c.WithSSORoute(ctx, issuer, subject, familyID, userID, nil)
-}
 
-// WithSSORoute reserves the exact issuer and subject using the same callback
-// and transaction contract as WithEmailRoute.
+// WithSSORoute reserves the exact issuer and subject in a control transaction
+// before invoking writeLocal (nil means reserve only). The route is committed
+// only if writeLocal succeeds; a write error rolls the reservation back so the
+// caller can retry. A conflicting route returns ErrRouteConflict and never
+// invokes writeLocal. writeLocal must not access this registry; the caller owns
+// any cross-database recovery.
 func (c *Control) WithSSORoute(ctx context.Context, issuer, subject, familyID, userID string, writeLocal func() error) error {
 	if err := controlNonempty(issuer, subject, familyID, userID); err != nil {
 		return err

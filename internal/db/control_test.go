@@ -29,7 +29,7 @@ func TestControlPersistence(t *testing.T) {
 	if err := c.RegisterEmail(ctx, " User@Example.COM ", f.ID, "user"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.RegisterSSO(ctx, "issuer", "subject", f.ID, "user"); err != nil {
+	if err := c.WithSSORoute(ctx, "issuer", "subject", f.ID, "user", nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.SetInstanceAdmin(ctx, f.ID, "user", true); err != nil {
@@ -61,7 +61,7 @@ func TestControlPersistence(t *testing.T) {
 	if err := c.RegisterEmail(ctx, "user@example.com", other.ID, "other"); err == nil {
 		t.Fatal("duplicate email accepted")
 	}
-	if err := c.RegisterSSO(ctx, "issuer", "subject", other.ID, "other"); err == nil {
+	if err := c.WithSSORoute(ctx, "issuer", "subject", other.ID, "other", nil); err == nil {
 		t.Fatal("duplicate SSO accepted")
 	}
 	for _, lookup := range []func() (ControlRoute, error){func() (ControlRoute, error) { return c.LookupEmail(ctx, " USER@example.com ") }, func() (ControlRoute, error) { return c.LookupSSO(ctx, "issuer", "subject") }} {
@@ -119,7 +119,7 @@ func TestControlCompetingRegistrations(t *testing.T) {
 			go func(i int, c *Control) {
 				defer wg.Done()
 				if sso {
-					errs[i] = c.RegisterSSO(ctx, "i", "s", families[i], string(rune('a'+i)))
+					errs[i] = c.WithSSORoute(ctx, "i", "s", families[i], string(rune('a'+i)), nil)
 				} else {
 					errs[i] = c.RegisterEmail(ctx, " X@EXAMPLE.COM ", families[i], string(rune('a'+i)))
 				}
@@ -238,9 +238,9 @@ func TestControlValidationAndHouseholdIndependence(t *testing.T) {
 		func() error { return c.UpdateFamily(ctx, f.ID, "name", " ") },
 		func() error { return c.RegisterEmail(ctx, " \t", f.ID, "u") },
 		func() error { return c.RegisterEmail(ctx, "a", f.ID, "") },
-		func() error { return c.RegisterSSO(ctx, "", "subject", f.ID, "u") },
-		func() error { return c.RegisterSSO(ctx, "issuer", "", f.ID, "u") },
-		func() error { return c.RegisterSSO(ctx, "issuer", "subject", f.ID, "") },
+		func() error { return c.WithSSORoute(ctx, "", "subject", f.ID, "u", nil) },
+		func() error { return c.WithSSORoute(ctx, "issuer", "", f.ID, "u", nil) },
+		func() error { return c.WithSSORoute(ctx, "issuer", "subject", f.ID, "", nil) },
 		func() error { return c.SetInstanceAdmin(ctx, f.ID, "", true) },
 		func() error { return c.SetInstanceAdmin(ctx, f.ID, "", false) },
 	}
@@ -344,7 +344,7 @@ func TestControlDeleteFamily(t *testing.T) {
 		if err := c.RegisterEmail(ctx, id+"@example.com", id, "owner"); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.RegisterSSO(ctx, "issuer", id, id, "owner"); err != nil {
+		if err := c.WithSSORoute(ctx, "issuer", id, id, "owner", nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := c.SetInstanceAdmin(ctx, id, "owner", true); err != nil {
@@ -411,19 +411,25 @@ func TestControlRouteWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	register := func(write func() error) error {
-		return c.WithEmailRoute(ctx, "OWNER@example.com", f.ID, "owner", write)
+		return c.WithSSORoute(ctx, "https://issuer.example", "subject-1", f.ID, "owner", write)
 	}
 	localFailure := errors.New("local account write failed")
 	if err := register(func() error {
-		if _, err := reader.LookupEmail(ctx, "owner@example.com"); !errors.Is(err, sql.ErrNoRows) {
+		if _, err := reader.LookupSSO(ctx, "https://issuer.example", "subject-1"); !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("route visible before local write: %v", err)
 		}
 		return localFailure
 	}); !errors.Is(err, localFailure) {
 		t.Fatalf("local write error: %v", err)
 	}
+	if _, err := reader.LookupSSO(ctx, "https://issuer.example", "subject-1"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("failed local write left route behind: %v", err)
+	}
 	if err := register(func() error { return nil }); err != nil {
 		t.Fatalf("retry route: %v", err)
+	}
+	if got, err := reader.LookupSSO(ctx, "https://issuer.example", "subject-1"); err != nil || got != (ControlRoute{FamilyID: f.ID, UserID: "owner"}) {
+		t.Fatalf("committed route: %+v, %v", got, err)
 	}
 	if err := register(func() error {
 		t.Fatal("conflicting route invoked local writer")
