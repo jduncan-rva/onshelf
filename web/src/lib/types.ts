@@ -3,7 +3,6 @@ export interface User {
   email: string;
   display_name: string;
   role: 'admin' | 'member';
-  is_instance_admin?: boolean;
   created_at: number;
   has_password: boolean;
   family_id: string;
