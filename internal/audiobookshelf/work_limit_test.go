@@ -16,7 +16,18 @@ import (
 
 func TestServiceSyncSkipsNewWorksAtCap(t *testing.T) {
 	t.Parallel()
-	fx, svc, buf, mockURL := newCappedService(t, nil)
+	fx, svc, buf, mockURL := newCappedService(t, func(w http.ResponseWriter, r *http.Request) bool {
+		// Piranesi is new in both progress and inventory, so both phases deny it.
+		switch r.URL.Path {
+		case "/abs/api/libraries":
+			_, _ = w.Write([]byte(`{"libraries":[{"id":"books","mediaType":"book"}]}`))
+		case "/abs/api/libraries/books/items":
+			writeInventoryPage(w, 0, 1, []map[string]any{inventoryBook("li_new", "Piranesi", true)})
+		default:
+			return false
+		}
+		return true
+	})
 	ctx := context.Background()
 	_, err := svc.SyncUser(ctx, fx.alice.ID)
 	if !errors.Is(err, library.ErrWorkLimit) {

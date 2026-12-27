@@ -451,6 +451,9 @@ func (s *Service) syncSnapshot(syncCtx context.Context, userID, canonicalURL, to
 		s.audit.InfoContext(syncCtx, "audit", "event", "family_limit", "outcome", "denied",
 			"limit", "works", "max", s.library.MaxWorks(), "family_id", s.familyID)
 	}
+	if (progressLimited || inventoryLimited) && progressErr == nil && inventoryErr == nil {
+		return persisted, &limitedSyncError{}
+	}
 	if progressLimited {
 		progressErr = &limitedSyncError{cause: progressErr}
 	}
