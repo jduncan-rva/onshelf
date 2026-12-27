@@ -194,7 +194,7 @@ func (r *TenantIdentityRouter) ResolveVerifiedAccessToken(ctx context.Context, t
 }
 
 func (r *TenantIdentityRouter) withFamilyAuth(ctx context.Context, familyID string, rejectErr error, fn func(*auth.Store) error) (err error) {
-	_, lease, err := r.pool.AcquireActive(ctx, r.control, familyID)
+	fam, lease, err := r.pool.AcquireActive(ctx, r.control, familyID)
 	if errors.Is(err, tenant.ErrInactive) {
 		return fmt.Errorf("%w: family is not active", rejectErr)
 	}
@@ -206,5 +206,9 @@ func (r *TenantIdentityRouter) withFamilyAuth(ctx context.Context, familyID stri
 			err = errors.Join(err, relErr)
 		}
 	}()
-	return fn(auth.NewStore(lease.DB))
+	store, err := auth.NewFamilyStore(lease.DB, fam.ID)
+	if err != nil {
+		return err
+	}
+	return fn(store)
 }
