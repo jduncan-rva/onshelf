@@ -57,7 +57,7 @@ func TestWorkerRejectsInvalidSuggestionSchema(t *testing.T) {
 		if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
 			t.Fatal(err)
 		}
-		worker.ProcessPending()
+		worker.RunOnce(ctx)
 
 		status, lastErr := env.discoverState(t, env.aliceID)
 		if status != library.DiscoverStatusUnavailable || lastErr != "model returned recommendations that do not match the schema" {
@@ -120,7 +120,7 @@ func TestWorkerSkipsBlankAndDuplicateSuggestions(t *testing.T) {
 	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
 		t.Fatal(err)
 	}
-	NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}})).ProcessPending()
+	NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}})).RunOnce(ctx)
 
 	mu.Lock()
 	gotQueries := append([]string(nil), olQueries...)

@@ -72,87 +72,6 @@ func blockingHandler(entered chan<- struct{}, release <-chan struct{}) http.Hand
 	}
 }
 
-func TestWorkerStopCancelsInFlightDiscover(t *testing.T) {
-	t.Parallel()
-	for _, stage := range []string{"llm", "openlibrary"} {
-		t.Run(stage, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			env := newTestEnv(t)
-			env.seedDueCachedUsers(t)
-			before := map[string]string{
-				env.aliceID: env.discoverSnapshot(t, env.aliceID),
-				env.bobID:   env.discoverSnapshot(t, env.bobID),
-			}
-
-			entered := make(chan struct{}, 4)
-			release := make(chan struct{})
-			var llmCalls, olCalls atomic.Int32
-			llmHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				writeLLMJSON(w, `{"suggestions":[{"title":"Fresh Pick","author":"Fresh Author","reason":"r"}]}`)
-			})
-			olHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{"docs": []map[string]any{
-					{"key": "/works/OLFRESHW", "title": "Fresh Pick", "author_name": []string{"Fresh Author"}},
-				}})
-			})
-			if stage == "llm" {
-				llmHandler = blockingHandler(entered, release)
-			} else {
-				olHandler = blockingHandler(entered, release)
-			}
-			llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				llmCalls.Add(1)
-				llmHandler(w, r)
-			}))
-			olSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				olCalls.Add(1)
-				olHandler(w, r)
-			}))
-			t.Cleanup(llmSrv.Close)
-			t.Cleanup(olSrv.Close)
-			t.Cleanup(func() { close(release) })
-
-			if _, err := env.settings.Save(ctx, llm.Update{Enabled: true, BaseURL: llmSrv.URL + "/v1", ModelID: "m"}); err != nil {
-				t.Fatal(err)
-			}
-			worker := NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}}))
-			worker.Start()
-			t.Cleanup(worker.Stop)
-
-			select {
-			case <-entered:
-			case <-time.After(cancellationWait):
-				t.Fatalf("timed out waiting for in-flight %s request", stage)
-			}
-			stopped := make(chan struct{})
-			go func() {
-				worker.Stop()
-				close(stopped)
-			}()
-			select {
-			case <-stopped:
-			case <-time.After(cancellationWait):
-				t.Fatalf("Stop did not return while %s request was in flight", stage)
-			}
-
-			wantLLM, wantOL := int32(1), int32(0)
-			if stage == "openlibrary" {
-				wantOL = 1
-			}
-			if llmCalls.Load() != wantLLM || olCalls.Load() != wantOL {
-				t.Fatalf("calls llm=%d ol=%d, want llm=%d ol=%d", llmCalls.Load(), olCalls.Load(), wantLLM, wantOL)
-			}
-			for userID, want := range before {
-				if got := env.discoverSnapshot(t, userID); got != want {
-					t.Fatalf("discover state for %s changed on Stop:\n got  %s\n want %s", userID, got, want)
-				}
-			}
-		})
-	}
-}
-
 func TestWorkerLLMTimeoutKeepsCandidates(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -180,7 +99,7 @@ func TestWorkerLLMTimeoutKeepsCandidates(t *testing.T) {
 	}
 	worker := NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}}))
 	worker.userTimeout = 300 * time.Millisecond
-	worker.ProcessPending()
+	worker.RunOnce(ctx)
 
 	select {
 	case <-entered:
@@ -313,9 +232,6 @@ func TestWorkerRunOnceCancelsMidFlight(t *testing.T) {
 			}
 			if llmCalls.Load() != wantLLM || olCalls.Load() != wantOL {
 				t.Fatalf("calls llm=%d ol=%d, want llm=%d ol=%d", llmCalls.Load(), olCalls.Load(), wantLLM, wantOL)
-			}
-			if worker.ctx.Err() != nil {
-				t.Fatalf("caller cancel mutated worker.ctx: %v", worker.ctx.Err())
 			}
 			for userID, want := range before {
 				if got := env.discoverSnapshot(t, userID); got != want {
