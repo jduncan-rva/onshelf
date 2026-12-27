@@ -248,22 +248,72 @@ func TestServeMasterKeyStartsExistingDatabaseWithLegacyCiphertext(t *testing.T) 
 	}
 }
 
+func seedLiveDataDir(t *testing.T) (string, string) {
+	t.Helper()
+	dataDir := filepath.Join(t.TempDir(), "data")
+	control, err := db.OpenControl(filepath.Join(dataDir, "control.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	fam, err := control.CreateFamily(ctx, "Live Household", "active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	famDir := filepath.Join(dataDir, "families", fam.ID)
+	if err := os.MkdirAll(filepath.Join(famDir, "covers"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.Open(filepath.Join(famDir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := auth.NewFamilyStore(conn, fam.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := store.SetupAdmin(ctx, "admin@example.test", "Admin", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := control.PublishAccount(ctx, admin.Email, fam.ID, admin.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := control.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return dataDir, fam.ID
+}
+
 func TestOfflineCommandsNeedNoMasterKey(t *testing.T) {
 	t.Parallel()
 	bin := onshelfBinary(t)
-	dataDir := seedLegacyDataDir(t)
-	run := func(args ...string) {
+	dataDir, famID := seedLiveDataDir(t)
+	run := func(stdin string, args ...string) {
 		t.Helper()
 		cmd := exec.Command(bin, args...)
 		cmd.Env = cliEnv("ONSHELF_DATA_DIR=" + dataDir)
-		cmd.Stdin = strings.NewReader("")
+		cmd.Stdin = strings.NewReader(stdin)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("onshelf %v without master key: %v\n%s", args, err, out)
 		}
 	}
-	run("version")
-	run("user", "create", "--email", "member@example.test", "--name", "Member", "--password", "password123")
-	run("export", "json", "--user", "admin@example.test", "--output", filepath.Join(t.TempDir(), "export.json"))
-	run("backup", filepath.Join(t.TempDir(), "backup.db"))
-	run("check", "9780441478125")
+	run("", "version")
+	run("password123\n", "user", "create", "--email", "member@example.test", "--name", "Member")
+	run("new-password-123\n", "user", "set-password", "--email", "member@example.test")
+	run("", "export", "json", "--user", "admin@example.test", "--output", filepath.Join(t.TempDir(), "export.json"))
+	backupDir := filepath.Join(t.TempDir(), "backup")
+	run("", "backup", backupDir)
+	for _, p := range []string{
+		filepath.Join(backupDir, "control.db"),
+		filepath.Join(backupDir, "families", famID, "onshelf.db"),
+	} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("expected backup file %s: %v", p, err)
+		}
+	}
+	run("", "check", "9780441478125")
 }

@@ -457,3 +457,118 @@ func TestControlOpenWarningsMutations(t *testing.T) {
 		t.Fatalf("cleared: %+v, %v; want %+v", cleared, err, want)
 	}
 }
+
+func TestControlCLIAccountPublication(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("route and optional grant", func(t *testing.T) {
+		t.Parallel()
+		c := openControlTest(t, filepath.Join(t.TempDir(), "control.db"))
+		famA, err := c.CreateFamily(ctx, "A", "active")
+		if err != nil {
+			t.Fatal(err)
+		}
+		famB, err := c.CreateFamily(ctx, "B", "active")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.PublishAccount(ctx, " Member@Example.COM ", famA.ID, "u-member", false); err != nil {
+			t.Fatalf("publish member: %v", err)
+		}
+		if err := c.PublishAccount(ctx, " Ops@Example.COM ", famA.ID, "u-ops", true); err != nil {
+			t.Fatalf("publish instance admin: %v", err)
+		}
+		if route, err := c.LookupEmail(ctx, "member@example.com"); err != nil || route != (ControlRoute{famA.ID, "u-member"}) {
+			t.Fatalf("member route: %+v, %v", route, err)
+		}
+		if ok, err := c.IsInstanceAdmin(ctx, famA.ID, "u-member"); err != nil || ok {
+			t.Fatalf("member grant: %v, %v", ok, err)
+		}
+		if route, err := c.LookupEmail(ctx, "ops@example.com"); err != nil || route != (ControlRoute{famA.ID, "u-ops"}) {
+			t.Fatalf("ops route: %+v, %v", route, err)
+		}
+		if ok, err := c.IsInstanceAdmin(ctx, famA.ID, "u-ops"); err != nil || !ok {
+			t.Fatalf("ops grant: %v, %v", ok, err)
+		}
+
+		// Case-insensitive conflicts preserve existing routes and grants and never grant on the loser.
+		if err := c.PublishAccount(ctx, "MEMBER@example.com", famB.ID, "u-dup", true); !errors.Is(err, ErrRouteConflict) {
+			t.Fatalf("cross-family duplicate: %v", err)
+		}
+		if err := c.PublishAccount(ctx, "ops@example.com", famA.ID, "u-ops-2", false); !errors.Is(err, ErrRouteConflict) {
+			t.Fatalf("same-family duplicate: %v", err)
+		}
+		if ok, err := c.IsInstanceAdmin(ctx, famB.ID, "u-dup"); err != nil || ok {
+			t.Fatalf("rejected cross-family user got grant: %v, %v", ok, err)
+		}
+		if ok, err := c.IsInstanceAdmin(ctx, famA.ID, "u-member"); err != nil || ok {
+			t.Fatalf("existing member grant changed: %v, %v", ok, err)
+		}
+		if ok, err := c.IsInstanceAdmin(ctx, famA.ID, "u-ops"); err != nil || !ok {
+			t.Fatalf("existing ops grant lost: %v, %v", ok, err)
+		}
+		if err := c.PublishAccount(ctx, " ", famA.ID, "u-empty", true); err == nil {
+			t.Fatal("empty email accepted")
+		}
+		if err := c.PublishAccount(ctx, "missing@example.com", "unknown-family", "u-missing", true); err == nil {
+			t.Fatal("unknown family accepted")
+		}
+	})
+
+	t.Run("atomic rollback on grant failure", func(t *testing.T) {
+		t.Parallel()
+		c := openControlTest(t, filepath.Join(t.TempDir(), "control.db"))
+		fam, err := c.CreateFamily(ctx, "A", "active")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.db.Exec(`CREATE TRIGGER reject_grant BEFORE INSERT ON instance_admins
+			WHEN NEW.user_id = 'u-fail' BEGIN SELECT RAISE(ABORT, 'grant failed'); END`); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.PublishAccount(ctx, "admin@example.com", fam.ID, "u-fail", true); err == nil {
+			t.Fatal("expected grant failure")
+		}
+		if _, err := c.LookupEmail(ctx, "admin@example.com"); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("failed publication leaked email route: %v", err)
+		}
+		if ok, err := c.IsInstanceAdmin(ctx, fam.ID, "u-fail"); err != nil || ok {
+			t.Fatalf("failed publication leaked grant: %v, %v", ok, err)
+		}
+		if err := c.PublishAccount(ctx, "admin@example.com", fam.ID, "u-retry", true); err != nil {
+			t.Fatalf("retry after rollback: %v", err)
+		}
+	})
+}
+
+func TestControlFamilyHasInstanceAdmin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := openControlTest(t, filepath.Join(t.TempDir(), "control.db"))
+	f, err := c.PublishBootstrap(ctx, "fam", "House", "owner@example.com", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := c.CreateFamily(ctx, "Other", "active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	has := func(id string) bool {
+		t.Helper()
+		ok, err := c.FamilyHasInstanceAdmin(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !has(f.ID) || has(other.ID) {
+		t.Fatalf("grants: bootstrap=%v other=%v", has(f.ID), has(other.ID))
+	}
+	if err := c.SetInstanceAdmin(ctx, f.ID, "owner", false); err != nil {
+		t.Fatal(err)
+	}
+	if has(f.ID) {
+		t.Fatal("revoked family still reports an instance admin")
+	}
+}

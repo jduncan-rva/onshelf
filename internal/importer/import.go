@@ -30,6 +30,7 @@ type Summary struct {
 	// EnrichmentPending reports that some imported work is queued for enrichment
 	// (new works, or existing works that gained an ISBN edition).
 	EnrichmentPending bool `json:"-"`
+	WorkLimitDenied   bool `json:"-"`
 }
 
 func (s *Summary) addError(msg string) {
@@ -361,6 +362,9 @@ func readCSV(r io.Reader, src csvSource) (*csv.Reader, map[string]int, func(), e
 
 func persistRow(ctx context.Context, store *library.Store, userID string, rowNum int, src csvSource, in importRow, sum *Summary) error {
 	report := func(effect string, err error) {
+		if errors.Is(err, library.ErrWorkLimit) {
+			sum.WorkLimitDenied = true
+		}
 		sum.addError(fmt.Sprintf("row %d (%s) %s: %v", rowNum, in.work.Title, effect, err))
 	}
 	res, err := store.CommitWork(ctx, userID, in.work)

@@ -9,13 +9,16 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
 	"github.com/jduncan-rva/onshelf/internal/library"
 	"github.com/jduncan-rva/onshelf/internal/llm"
+	"github.com/jduncan-rva/onshelf/internal/metadata"
 	"github.com/jduncan-rva/onshelf/internal/secretkey"
+	"github.com/jduncan-rva/onshelf/internal/tenant"
 )
 
 func apiMasterKey(t *testing.T, seed byte) *secretkey.MasterKey {
@@ -291,5 +294,82 @@ func TestHouseholdLLMDecryptRecovery(t *testing.T) {
 	noLeak(r)
 	if r.Code != http.StatusOK || gotAuth != "Bearer "+replacementKey {
 		t.Fatalf("recovery test: %d %s auth=%q", r.Code, r.Body.String(), gotAuth)
+	}
+}
+
+// TestHouseholdProviderSettingsRequireInstanceAdminInTenant proves a family
+// admin without the control-registry grant cannot save or test any provider,
+// while the instance admin can.
+func TestHouseholdProviderSettingsRequireInstanceAdminInTenant(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	control, err := db.OpenControl(filepath.Join(dir, "control.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = control.Close() })
+	pool, err := tenant.NewPool(dir, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	key := testMasterKey(t)
+	router, err := NewTenantRouter(TenantRouterConfig{
+		Control: control,
+		Pool:    pool,
+		Family: func(id string, lease *tenant.Lease) (Config, error) {
+			l, err := llm.NewFamilyStore(lease.DB, id, key)
+			if err != nil {
+				return Config{}, err
+			}
+			e, err := llm.NewFamilyEmbeddingStore(lease.DB, id, key)
+			if err != nil {
+				return Config{}, err
+			}
+			r, err := llm.NewFamilyRerankerStore(lease.DB, id, key)
+			if err != nil {
+				return Config{}, err
+			}
+			return Config{Library: library.NewStore(lease.DB, lease.CoversDir), LLM: l, Embeddings: e, Reranker: r}, nil
+		},
+		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(router)
+	t.Cleanup(hs.Close)
+	f := &routerFixture{t: t, url: hs.URL, router: router, dataDir: dir, control: control, pool: pool, logs: &lockedBuffer{}}
+
+	var hits atomic.Int32
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		http.Error(w, "nope", http.StatusTeapot)
+	}))
+	t.Cleanup(mock.Close)
+
+	owner := f.signIn("/api/v1/auth/setup", "alice@example.test", "alice-pass-123", "Alice")
+	f.addFamily("Bob Family", "bob@example.test", "bob-pass-456")
+	bob := f.signIn("/api/v1/auth/login", "bob@example.test", "bob-pass-456", "")
+
+	for _, name := range []string{"llm", "embeddings", "reranker"} {
+		path := "/api/v1/household/" + name
+		put := map[string]any{"enabled": true, "base_url": mock.URL, "model_id": "m"}
+		before := f.want(http.StatusOK, "GET", path, bob, nil)
+		hits.Store(0)
+
+		f.want(http.StatusForbidden, "PUT", path, bob, put)
+		f.want(http.StatusForbidden, "POST", path+"/test", bob, nil)
+		if after := f.want(http.StatusOK, "GET", path, bob, nil); !bytes.Equal(before, after) {
+			t.Errorf("%s: settings changed: %s -> %s", name, before, after)
+		}
+		if n := hits.Load(); n != 0 {
+			t.Fatalf("%s: provider received %d requests from a non-instance admin", name, n)
+		}
+
+		f.want(http.StatusOK, "PUT", path, owner, put)
+		if res, body := f.do("POST", path+"/test", owner, nil); res.StatusCode == http.StatusForbidden {
+			t.Errorf("%s: instance admin test = 403: %s", name, body)
+		}
 	}
 }

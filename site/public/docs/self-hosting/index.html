@@ -133,7 +133,7 @@ docker run --rm -p 127.0.0.1:8089:8089 \
       PORT: "8089"
       ONSHELF_COOKIE_SECURE: "1"
       TZ: UTC
-    # Optional settings (SSO, metadata keys, Audiobookshelf allowlist):
+    # Optional settings (SSO, metadata keys, Audiobookshelf allowlist, ONSHELF_FAMILY_MAX_* family limits):
     # env_file:
     #   - .env
     secrets:
@@ -221,6 +221,7 @@ ONSHELF_ADDR=:8085 \
               <li><code>ONSHELF_DATA_DIR</code> defaults to <code>./data</code>.</li>
               <li><code>ONSHELF_COOKIE_SECURE</code> defaults to <code>0</code>; set it to <code>1</code> once users reach OnShelf over HTTPS.</li>
               <li><code>ONSHELF_TRUSTED_PROXIES</code> is optional and unset by default; see <a class="inline-link" href="#trusted-proxies">Trusted proxies</a>.</li>
+              <li><code>ONSHELF_FAMILY_MAX_MEMBERS</code>, <code>ONSHELF_FAMILY_MAX_WORKS</code>, and <code>ONSHELF_FAMILY_MAX_COVER_MIB</code> are optional per-family limits; see <a class="inline-link" href="#family-limits">Family limits</a>.</li>
             </ul>
             <p>Check that the server is up:</p>
             <pre class="code-block"><code>./onshelf healthcheck</code></pre>
@@ -319,6 +320,9 @@ PodmanArgs=--env=ONSHELF_OPENWARNINGS_BASE_URL
 PodmanArgs=--env=ONSHELF_OPENWARNINGS_CONTRIBUTE_URL
 PodmanArgs=--env=ONSHELF_OPENWARNINGS_CONTRIBUTE_TOKEN
 PodmanArgs=--env=ONSHELF_DISABLE_ENRICHMENT
+PodmanArgs=--env=ONSHELF_FAMILY_MAX_MEMBERS
+PodmanArgs=--env=ONSHELF_FAMILY_MAX_WORKS
+PodmanArgs=--env=ONSHELF_FAMILY_MAX_COVER_MIB
 
 HealthCmd=/usr/local/bin/onshelf healthcheck
 HealthInterval=30s
@@ -346,7 +350,7 @@ curl -fsS http://127.0.0.1:8089/api/v1/health</code></pre>
 sudo install -o root -g root -m 0600 /dev/null /etc/onshelf/onshelf.env
 sudoedit /etc/onshelf/onshelf.env
 sudo systemctl restart onshelf.service</code></pre>
-            <p>The unit forwards only these keys: <code>ONSHELF_SSO_*</code>, <code>ONSHELF_GOOGLE_BOOKS_KEY</code>, <code>ONSHELF_HARDCOVER_TOKEN</code>, <code>ONSHELF_AUDIOBOOKSHELF_URLS</code>, <code>ONSHELF_OPENWARNINGS_BASE_URL</code>, <code>ONSHELF_OPENWARNINGS_CONTRIBUTE_URL</code>, <code>ONSHELF_OPENWARNINGS_CONTRIBUTE_TOKEN</code>, and <code>ONSHELF_DISABLE_ENRICHMENT</code>. The deployment defaults in the unit stay fixed.</p>
+            <p>The unit forwards only these keys: <code>ONSHELF_SSO_*</code>, <code>ONSHELF_GOOGLE_BOOKS_KEY</code>, <code>ONSHELF_HARDCOVER_TOKEN</code>, <code>ONSHELF_AUDIOBOOKSHELF_URLS</code>, <code>ONSHELF_OPENWARNINGS_BASE_URL</code>, <code>ONSHELF_OPENWARNINGS_CONTRIBUTE_URL</code>, <code>ONSHELF_OPENWARNINGS_CONTRIBUTE_TOKEN</code>, <code>ONSHELF_DISABLE_ENRICHMENT</code>, <code>ONSHELF_FAMILY_MAX_MEMBERS</code>, <code>ONSHELF_FAMILY_MAX_WORKS</code>, and <code>ONSHELF_FAMILY_MAX_COVER_MIB</code>. The deployment defaults in the unit stay fixed.</p>
 
             <h2 id="data-layout">Data directory layout</h2>
             <p>Everything OnShelf stores lives under <code>ONSHELF_DATA_DIR</code> (<code>/data</code> in the container):</p>
@@ -432,8 +436,29 @@ ONSHELF_TRUSTED_PROXIES=10.0.0.5,172.18.0.1</code></pre>
             <p>Stop the server (or any other writer) before running this against a live data directory, because the command writes the family database and the control registry directly. If the instance has more than one family, add <code>--family &lt;family_id&gt;</code>; with exactly one family it is selected automatically. In a container, run <code>docker exec -it onshelf /usr/local/bin/onshelf user create ...</code> (or <code>podman exec -it</code>) with the same flags. It prompts for the password (hidden, with confirmation) or reads the first line of piped standard input. The deprecated <code>--password</code> flag still works with a warning because CLI arguments appear in shell history and process listings.</p>
             <p>New data directories are created <code>0700</code> and export files <code>0600</code>. Keep your external master key file readable only by the account running OnShelf (<code>0600</code> or via container/systemd secrets). If you forget a password later, run <code>onshelf user set-password --email you@example.com</code> to reset it and revoke that user's sessions.</p>
 
+            <h2 id="family-limits">Family limits</h2>
+            <p>Each family has three optional caps on how much it can add. They are set once per server with environment variables and read at startup:</p>
+            <table>
+              <thead>
+                <tr><th scope="col">Variable</th><th scope="col">Default</th><th scope="col">Limits</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>ONSHELF_FAMILY_MAX_MEMBERS</code></td><td><code>50</code></td><td>Accounts in one family</td></tr>
+                <tr><td><code>ONSHELF_FAMILY_MAX_WORKS</code></td><td><code>100000</code></td><td>Catalog works in one family</td></tr>
+                <tr><td><code>ONSHELF_FAMILY_MAX_COVER_MIB</code></td><td><code>4096</code></td><td>Cover cache size for one family, in MiB</td></tr>
+              </tbody>
+            </table>
+            <ul>
+              <li><code>0</code> means unlimited. A negative or non-integer value stops OnShelf at startup.</li>
+              <li>Caps apply only to new additions. A family at its cap can still read, edit, delete, and match against existing works.</li>
+              <li>Lowering a cap never deletes or hides data. The family just can't add more until it is under the new cap.</li>
+              <li>A new member or work over the cap gets HTTP <code>403</code> with <code>{"error":"family member limit reached"}</code> or <code>{"error":"family work limit reached"}</code>.</li>
+              <li>A cover over the cap is skipped, but metadata enrichment still runs for the work. Audiobookshelf sync skips items that would create new works and reports the limit.</li>
+              <li>Each denial writes a <code>family_limit</code> audit record with <code>outcome</code> <code>denied</code>, <code>limit</code> (<code>members</code>, <code>works</code>, or <code>cover_bytes</code>), <code>max</code>, and <code>family_id</code>. It never includes emails, titles, ISBNs, or URLs.</li>
+            </ul>
+
             <h2 id="audit-logs">Security audit logs</h2>
-            <p>OnShelf emits structured JSON security audit records to standard output with <code>"msg":"audit"</code> for authentication, account, API key, settings, and connector events (such as <code>auth.login</code>, <code>user.create</code>, <code>api_key.create</code>, <code>settings.llm.update</code>, and <code>audiobookshelf.link</code>). Records carry <code>time</code>, <code>level</code>, <code>event</code>, <code>outcome</code> (<code>success</code>, <code>failure</code>, or <code>throttled</code>), <code>actor_id</code>, <code>actor_role</code>, <code>target_id</code>, <code>client_ip</code>, and optional <code>reason</code> and <code>account_fingerprint</code> on failed logins. They never log passwords, hashes, session tokens, API keys, OIDC tokens, <code>Authorization</code> headers, encryption keys, or provider keys. See <a class="inline-link" href="https://github.com/jduncan-rva/onshelf/blob/main/SECURITY.md">SECURITY.md</a> for the full event list.</p>
+            <p>OnShelf emits structured JSON security audit records to standard output with <code>"msg":"audit"</code> for authentication, account, API key, settings, connector, and family-limit events (such as <code>auth.login</code>, <code>user.create</code>, <code>api_key.create</code>, <code>settings.llm.update</code>, <code>audiobookshelf.link</code>, and <code>family_limit</code>). Records carry <code>time</code>, <code>level</code>, <code>event</code>, <code>outcome</code> (<code>success</code>, <code>failure</code>, <code>throttled</code>, or <code>denied</code>), <code>actor_id</code>, <code>actor_role</code>, <code>target_id</code>, <code>client_ip</code>, and optional <code>reason</code> and <code>account_fingerprint</code> on failed logins. They never log passwords, hashes, session tokens, API keys, OIDC tokens, <code>Authorization</code> headers, encryption keys, or provider keys. See <a class="inline-link" href="https://github.com/jduncan-rva/onshelf/blob/main/SECURITY.md">SECURITY.md</a> for the full event list.</p>
             <p>Filter audit lines with <code>jq</code> from whichever runtime you use:</p>
             <pre class="code-block"><code># systemd or Podman Quadlet
 sudo journalctl -u onshelf.service -o cat | jq -R 'fromjson? | select(.msg == "audit")'

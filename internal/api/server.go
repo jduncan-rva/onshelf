@@ -296,6 +296,10 @@ func decodeJSON(r *http.Request, dst any) error {
 
 func mapErr(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, errFamilyMemberLimit):
+		writeErr(w, http.StatusForbidden, errFamilyMemberLimit.Error())
+	case errors.Is(err, library.ErrWorkLimit):
+		writeErr(w, http.StatusForbidden, library.ErrWorkLimit.Error())
 	case errors.Is(err, auth.ErrUnauthorized):
 		writeErr(w, http.StatusUnauthorized, "authentication required")
 	case errors.Is(err, auth.ErrNotFound), errors.Is(err, library.ErrNotFound):
@@ -477,4 +481,10 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
+}
+
+func (s *Server) auditWorkLimit(r *http.Request, err error) {
+	if errors.Is(err, library.ErrWorkLimit) {
+		s.audit(r, "family_limit", "denied", "", "limit", "works", "max", s.cfg.Library.MaxWorks())
+	}
 }
