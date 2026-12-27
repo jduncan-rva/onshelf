@@ -194,4 +194,101 @@ func TestListWorkEmbeddingJobsBoundedLimitAndOrdering(t *testing.T) {
 			}
 		}
 	}
+	// Advance even when the previous batch is still due. This also tests the
+	// ID tie-breaker: the next two works share a created_at timestamp.
+	if _, err := store.db.ExecContext(ctx, `UPDATE works SET created_at = (SELECT created_at FROM works WHERE id = ?) WHERE id = ?`, ids[2], ids[3]); err != nil {
+		t.Fatal(err)
+	}
+	cursor := got[1].Cursor
+	seen := map[string]bool{}
+	for range ids[2:] {
+		page, err := store.ListWorkEmbeddingJobsAfter(ctx, "m", cursor, 1)
+		if err != nil || len(page) != 1 {
+			t.Fatalf("page after %+v = %+v, %v", cursor, page, err)
+		}
+		seen[page[0].WorkID] = true
+		cursor = page[0].Cursor
+	}
+	if !seen[ids[2]] || !seen[ids[3]] {
+		t.Fatalf("cursor did not visit both tied works exactly once: %v", seen)
+	}
+	if page, err := store.ListWorkEmbeddingJobsAfter(ctx, "m", cursor, 1); err != nil || len(page) != 0 {
+		t.Fatalf("final page = %+v, %v", page, err)
+	}
+}
+
+func TestWorkEmbeddingRevisionRequeuesInFlightEdits(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user, _ := clockStore(t)
+	w, err := store.CreateWork(ctx, user, CreateWorkInput{Title: "Original"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := func(title string) []EmbeddingJob {
+		t.Helper()
+		jobs, err := store.ListWorkEmbeddingJobs(ctx, "m", 1)
+		if err != nil || len(jobs) != 1 || jobs[0].Text != "Title: "+title {
+			t.Fatalf("pending %s: jobs = %+v, err = %v", title, jobs, err)
+		}
+		return jobs
+	}
+	edit := func(title string) {
+		t.Helper()
+		if _, err := store.db.ExecContext(ctx, `UPDATE works SET title = ? WHERE id = ?`, title, w.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobs := pending("Original")
+	edit("Edited during save")
+	if err := store.SaveWorkEmbeddings(ctx, "m", jobs, [][]float32{{1}}); err != nil {
+		t.Fatal(err)
+	}
+	jobs = pending("Edited during save")
+	edit("Edited during failure")
+	if err := store.FailWorkEmbeddings(ctx, "m", jobs, "input rejected"); err != nil {
+		t.Fatal(err)
+	}
+	pending("Edited during failure") // changed content does not inherit the previous text's backoff
+}
+
+func TestIdleEmbeddingPassSkipsCatalogReads(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user, _ := clockStore(t)
+	for _, title := range []string{"Completed", "Backed off"} {
+		if _, err := store.CreateWork(ctx, user, CreateWorkInput{Title: title, Authors: []string{"Ada"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobs, err := store.ListWorkEmbeddingJobs(ctx, "m", 0)
+	if err != nil || len(jobs) != 2 {
+		t.Fatalf("initial jobs = %+v, %v", jobs, err)
+	}
+	if err := store.SaveWorkEmbeddings(ctx, "m", jobs[:1], [][]float32{{1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FailWorkEmbeddings(ctx, "m", jobs[1:], "input rejected"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Whitespace-only catalog changes should reconcile both revisions without
+	// replacing the vector or resetting the failure's backoff.
+	if _, err := store.db.ExecContext(ctx, `UPDATE authors SET name = '  Ada  '`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.ListWorkEmbeddingJobs(ctx, "m", 0); err != nil || len(got) != 0 {
+		t.Fatalf("same rendered text queued jobs = %+v, %v", got, err)
+	}
+	// On the single SQLite connection, trap any evaluation of the author text
+	// subquery: json_group_array rejects blob names. Idle passes must not read it.
+	if _, err := store.db.ExecContext(ctx, `CREATE TEMP VIEW authors AS SELECT id, CAST(name AS BLOB) AS name FROM main.authors`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.ListWorkEmbeddingJobs(ctx, "m", 0); err != nil || len(got) != 0 {
+		t.Fatalf("idle jobs = %+v, %v", got, err)
+	}
+	if _, err := store.ListWorkEmbeddingJobs(ctx, "new-model", 0); err == nil {
+		t.Fatal("expected author text read on model change")
+	}
 }
