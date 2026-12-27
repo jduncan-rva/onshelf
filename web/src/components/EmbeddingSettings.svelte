@@ -41,7 +41,7 @@
 <section class="grid grid-cols-1 gap-6 border-t pt-6 md:grid-cols-[minmax(0,15rem)_1fr] md:gap-10" style="border-color: var(--border);">
   <div><h2 class="section-heading">Embeddings backfill</h2><p class="mt-1 text-xs" style="color: var(--ink-muted);">Queue catalog books using the saved embeddings provider.</p></div>
   <div class="space-y-3">
-    {#if loadError}<div role="alert" class="alert alert-error">{loadError} <button type="button" class="underline" onclick={load}>Retry</button></div>
+    {#if loadError}<div role="alert" class="alert alert-error">{loadError} <button type="button" class="btn-secondary" onclick={load}>Retry</button></div>
     {:else if !saved}<p role="status">Loading embeddings settings…</p>
     {:else}
       <button class="btn-secondary" type="button" onclick={backfill} disabled={backfilling || !canBackfill(saved)}>Backfill</button>
