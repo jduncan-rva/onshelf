@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -306,6 +307,16 @@ func (e *Enricher) fetchCover(ctx context.Context, p library.PendingWork, cand *
 // cause, and yields no file. Shutdown cancellation is not reported as a failure.
 func (e *Enricher) downloadAsset(ctx context.Context, kind, entityID, name, assetURL string) string {
 	f, err := e.resolver.DownloadCover(ctx, name, assetURL)
+	if errors.Is(err, ErrCoverLimit) {
+		idField := "work_id"
+		if kind == "author photo" {
+			idField = "author_id"
+		}
+		slog.Info("family limit", "event", "family_limit", "outcome", "denied",
+			"limit", "cover_bytes", "max", e.resolver.cfg.MaxCoverBytes,
+			"family_id", e.resolver.cfg.FamilyID, idField, entityID)
+		return ""
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("enricher: %s download failed for %s: %s", kind, entityID, e.resolver.scrub(safeAssetError(err)))
