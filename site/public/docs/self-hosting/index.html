@@ -222,6 +222,7 @@ ONSHELF_ADDR=:8085 \
               <li><code>ONSHELF_COOKIE_SECURE</code> defaults to <code>0</code>; set it to <code>1</code> once users reach OnShelf over HTTPS.</li>
               <li><code>ONSHELF_TRUSTED_PROXIES</code> is optional and unset by default; see <a class="inline-link" href="#trusted-proxies">Trusted proxies</a>.</li>
               <li><code>ONSHELF_FAMILY_MAX_MEMBERS</code>, <code>ONSHELF_FAMILY_MAX_WORKS</code>, and <code>ONSHELF_FAMILY_MAX_COVER_MIB</code> are optional per-family limits; see <a class="inline-link" href="#family-limits">Family limits</a>.</li>
+              <li><code>ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES</code> defaults to <code>0</code> (off). Set it to <code>1</code> to let instance admins grant and revoke the instance admin grant over the API; see <a class="inline-link" href="#families">Families and the instance admin</a>. Any other value stops OnShelf at startup.</li>
             </ul>
             <p>Check that the server is up:</p>
             <pre class="code-block"><code>./onshelf healthcheck</code></pre>
@@ -323,6 +324,7 @@ PodmanArgs=--env=ONSHELF_DISABLE_ENRICHMENT
 PodmanArgs=--env=ONSHELF_FAMILY_MAX_MEMBERS
 PodmanArgs=--env=ONSHELF_FAMILY_MAX_WORKS
 PodmanArgs=--env=ONSHELF_FAMILY_MAX_COVER_MIB
+PodmanArgs=--env=ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES
 
 HealthCmd=/usr/local/bin/onshelf healthcheck
 HealthInterval=30s
@@ -350,7 +352,7 @@ curl -fsS http://127.0.0.1:8089/api/v1/health</code></pre>
 sudo install -o root -g root -m 0600 /dev/null /etc/onshelf/onshelf.env
 sudoedit /etc/onshelf/onshelf.env
 sudo systemctl restart onshelf.service</code></pre>
-            <p>The unit forwards only these keys: <code>ONSHELF_SSO_*</code>, <code>ONSHELF_GOOGLE_BOOKS_KEY</code>, <code>ONSHELF_HARDCOVER_TOKEN</code>, <code>ONSHELF_AUDIOBOOKSHELF_URLS</code>, <code>ONSHELF_OPENWARNINGS_BASE_URL</code>, <code>ONSHELF_OPENWARNINGS_CONTRIBUTE_URL</code>, <code>ONSHELF_OPENWARNINGS_CONTRIBUTE_TOKEN</code>, <code>ONSHELF_DISABLE_ENRICHMENT</code>, <code>ONSHELF_FAMILY_MAX_MEMBERS</code>, <code>ONSHELF_FAMILY_MAX_WORKS</code>, and <code>ONSHELF_FAMILY_MAX_COVER_MIB</code>. The deployment defaults in the unit stay fixed.</p>
+            <p>The unit forwards only these keys: <code>ONSHELF_SSO_*</code>, <code>ONSHELF_GOOGLE_BOOKS_KEY</code>, <code>ONSHELF_HARDCOVER_TOKEN</code>, <code>ONSHELF_AUDIOBOOKSHELF_URLS</code>, <code>ONSHELF_OPENWARNINGS_BASE_URL</code>, <code>ONSHELF_OPENWARNINGS_CONTRIBUTE_URL</code>, <code>ONSHELF_OPENWARNINGS_CONTRIBUTE_TOKEN</code>, <code>ONSHELF_DISABLE_ENRICHMENT</code>, <code>ONSHELF_FAMILY_MAX_MEMBERS</code>, <code>ONSHELF_FAMILY_MAX_WORKS</code>, and <code>ONSHELF_FAMILY_MAX_COVER_MIB</code>, and <code>ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES</code>. The deployment defaults in the unit stay fixed.</p>
 
             <h2 id="data-layout">Data directory layout</h2>
             <p>Everything OnShelf stores lives under <code>ONSHELF_DATA_DIR</code> (<code>/data</code> in the container):</p>
@@ -439,7 +441,7 @@ ONSHELF_TRUSTED_PROXIES=10.0.0.5,172.18.0.1</code></pre>
             <p>New data directories are created <code>0700</code> and export files <code>0600</code>. Keep your external master key file readable only by the account running OnShelf (<code>0600</code> or via container/systemd secrets). If you forget a password later, run <code>onshelf user set-password --email you@example.com</code> to reset it and revoke that user's sessions.</p>
 
             <h2 id="families">Families and the instance admin</h2>
-            <p>One server can host several families, each with its own database and covers under <code>families/&lt;family_id&gt;/</code>. The control registry (<code>control.db</code>) records which family each account belongs to and who holds the instance admin grant. The grant is bootstrap-only: the first family's owner has it from setup, and nothing in the product grants it to anyone else. It is separate from the family <code>admin</code> role and gates the family routes in the <a class="inline-link" href="/docs/api/#families">API reference</a>.</p>
+            <p>One server can host several families, each with its own database and covers under <code>families/&lt;family_id&gt;/</code>. The control registry (<code>control.db</code>) records which family each account belongs to and who holds the instance admin grant. The first family's owner has it from setup. Other grants are possible only when you set <code>ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES=1</code> (strict <code>0</code>/<code>1</code>; unset or <code>0</code> is off, and any other value stops OnShelf at startup). With the gate on, an instance admin can grant or revoke it with <code>PUT</code> or <code>DELETE /api/v1/families/{id}/instance-admins/{user_id}</code>; with the gate off both routes return <code>403</code>. It is separate from the family <code>admin</code> role and gates the family routes in the <a class="inline-link" href="/docs/api/#families">API reference</a>.</p>
             <ul>
               <li><strong>Suspend</strong> a family with <code>PATCH /api/v1/families/{id}</code> and <code>"status":"suspended"</code> to stop new sign-ins and requests for it. Work already in progress is not cancelled. Reactivate it with <code>"status":"active"</code>. Suspension is refused with <code>409</code> if it would leave no active family holding an instance grant.</li>
               <li><strong>Delete</strong> a family with <code>DELETE /api/v1/families/{id}</code>. The family goes non-routable as <code>deleting</code>, and then its storage is removed. Back up first, because the removal cannot be undone. Deletion is also refused with <code>409</code> if it would remove the last instance grant held by an active family.</li>
