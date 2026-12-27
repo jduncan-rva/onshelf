@@ -196,7 +196,11 @@ components:
           description: Whether the control registry grants this user the instance operations (version and OpenWarnings controls) for this family.
         allow_instance_admin_roles:
           type: boolean
-          description: Reserved for role gate toggling; always false in this release.
+          description: >-
+            Whether `ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES=1` is enabled, allowing
+            instance admins to grant and revoke instance admin roles via
+            `PUT` and `DELETE /families/{id}/instance-admins/{user_id}`.
+            Defaults to `false`.
     Family:
       type: object
       description: >-
@@ -222,9 +226,10 @@ components:
       additionalProperties: false
       required: [name, email, display_name, password]
       description: >-
-        Creates a family and its initial `admin` account. The initial admin is
-        not an instance admin; instance grants are bootstrap-only and cannot be
-        created through this contract.
+        Creates a family and its initial `admin` account. Family creation never
+        grants the instance admin role; grants are managed only via
+        `PUT`/`DELETE /families/{id}/instance-admins/{user_id}` when
+        `ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES=1`.
       properties:
         name: { type: string }
         email: { type: string }
@@ -1639,7 +1644,9 @@ paths:
       description: >-
         Creates the account in the caller's family and registers its email route
         in the control registry. Session and API key admins only; OIDC access
-        tokens are rejected with 403.
+        tokens are rejected with 403. `role` must be `admin` or `member`;
+        `instance_admin` is always rejected with 400 regardless of
+        `ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES`.
       responses:
         "201": { description: User created }
         "400": { description: Invalid JSON body or invalid fields }
@@ -1681,9 +1688,8 @@ paths:
       description: >-
         Returns control metadata for every family as an array of `Family`.
         Requires the instance admin grant in the control registry; a family
-        `admin` role alone is rejected. Grants are bootstrap-only, so no route
-        creates one. Family routes accept only session cookies and API keys; a
-        valid OIDC access token receives `403`.
+        `admin` role alone is rejected. Family routes accept only session
+        cookies and API keys; a valid OIDC access token receives `403`.
       responses:
         "200":
           description: Array of Family metadata
@@ -1782,6 +1788,56 @@ paths:
         "404": { description: Unknown family }
         "409": { description: "Policy conflict: deletion would remove the last instance admin grant held by an active family (not cured by waiting), or a temporary live lease holds the family (retry after a short wait)" }
         "500": { description: "Cleanup failed after the family was marked deleting; the family stays non-routable. Fix the storage problem and repeat DELETE." }
+  /families/{id}/instance-admins/{user_id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+        description: Family ID (32 lowercase hexadecimal characters).
+      - name: user_id
+        in: path
+        required: true
+        schema: { type: string }
+        description: Account ID in the target family.
+    put:
+      summary: Grant instance admin role to a family member (instance admin grant)
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      description: >-
+        Grants the control-registry instance admin role to an existing account
+        in the target family. Takes no request body and is idempotent. Requires
+        the caller to hold an instance admin grant; OIDC access tokens are
+        rejected with `403`. When `ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES` is false
+        (default), returns `403` after authorization without writing anything.
+      responses:
+        "204": { description: Instance admin role granted }
+        "401": { description: "Authentication required, or the credential is invalid or revoked" }
+        "403": { description: "Instance admin grant required, the caller is an OIDC access token, cross-origin request, or instance admin role management is disabled" }
+        "404": { description: Unknown family or user not found in that family }
+        "409": { description: Target family is deleting }
+        "503": { $ref: "#/components/responses/TenantBusy" }
+    delete:
+      summary: Revoke instance admin role from a family member (instance admin grant)
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      description: >-
+        Revokes the control-registry instance admin role from an existing
+        account in the target family. Takes no request body. Requires the caller
+        to hold an instance admin grant; OIDC access tokens are rejected with
+        `403`. When `ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES` is false (default),
+        returns `403` after authorization without writing anything. Refuses
+        with `409` if revoking would leave no active family with an instance
+        admin grant.
+      responses:
+        "204": { description: Instance admin role revoked }
+        "401": { description: "Authentication required, or the credential is invalid or revoked" }
+        "403": { description: "Instance admin grant required, the caller is an OIDC access token, cross-origin request, or instance admin role management is disabled" }
+        "404": { description: Unknown family, user not found in that family, or user does not hold the instance admin grant }
+        "409": { description: "Policy conflict: target family is deleting, or revoking would leave no active family with an instance admin grant" }
+        "503": { $ref: "#/components/responses/TenantBusy" }
   /household/search-links:
     get:
       summary: List household external search links

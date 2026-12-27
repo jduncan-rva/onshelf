@@ -304,3 +304,102 @@ func TestServeFamilyProviderGuard(t *testing.T) {
 		mustServe(t, lease.Release())
 	}
 }
+
+func TestServeAllowInstanceAdminRolesConfig(t *testing.T) {
+	t.Run("unset defaults false", func(t *testing.T) {
+		t.Setenv("ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES", "")
+		cfg, err := tenantServeConfig()
+		mustServe(t, err)
+		if cfg.router.AllowInstanceAdminRoles {
+			t.Fatal("default AllowInstanceAdminRoles = true, want false")
+		}
+	})
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"0", false},
+		{"1", true},
+		{" 1 ", true},
+	} {
+		t.Run("value="+tc.raw, func(t *testing.T) {
+			t.Setenv("ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES", tc.raw)
+			cfg, err := tenantServeConfig()
+			mustServe(t, err)
+			if cfg.router.AllowInstanceAdminRoles != tc.want {
+				t.Fatalf("AllowInstanceAdminRoles = %v, want %v", cfg.router.AllowInstanceAdminRoles, tc.want)
+			}
+		})
+	}
+	for _, raw := range []string{"true", "yes", "2", "-1"} {
+		t.Run("invalid="+raw, func(t *testing.T) {
+			t.Setenv("ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES", raw)
+			_, err := tenantServeConfig()
+			if err == nil || !strings.Contains(err.Error(), "ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES") {
+				t.Fatalf("tenantServeConfig() err = %v, want one naming ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES", err)
+			}
+		})
+	}
+}
+
+func TestServeAllowInstanceAdminRolesWiring(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{"disabled", "0", false},
+		{"enabled", "1", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES", tc.raw)
+			cfg, err := tenantServeConfig()
+			mustServe(t, err)
+			cfg.metadata.Disabled = true
+			cfg.openWarnings = openwarnings.Config{Disabled: true}
+			app := startTenantTest(t, t.TempDir(), serveTestKey(t), cfg)
+
+			checkUser := func(label string, body []byte) {
+				t.Helper()
+				var payload struct {
+					User struct {
+						AllowInstanceAdminRoles bool `json:"allow_instance_admin_roles"`
+					} `json:"user"`
+				}
+				mustServe(t, json.Unmarshal(body, &payload))
+				if payload.User.AllowInstanceAdminRoles != tc.want {
+					t.Fatalf("%s allow_instance_admin_roles = %v, want %v (%s)", label, payload.User.AllowInstanceAdminRoles, tc.want, body)
+				}
+			}
+
+			setup := tenantRequest(t, app, http.StatusCreated, "POST", "/auth/setup", tenantSetup, nil)
+			checkUser("setup", setup.Body.Bytes())
+			var cookie *http.Cookie
+			for _, c := range setup.Result().Cookies() {
+				if c.Name == auth.SessionCookieName {
+					cookie = c
+				}
+			}
+			if cookie == nil {
+				t.Fatal("setup did not issue a session cookie")
+			}
+			status := tenantRequest(t, app, http.StatusOK, "GET", "/auth/status", "", cookie)
+			checkUser("status", status.Body.Bytes())
+			login := tenantRequest(t, app, http.StatusOK, "POST", "/auth/login", `{"email":"admin@example.test","password":"password123"}`, nil)
+			checkUser("login", login.Body.Bytes())
+			for _, c := range login.Result().Cookies() {
+				if c.Name == auth.SessionCookieName {
+					cookie = c
+				}
+			}
+			me := tenantRequest(t, app, http.StatusOK, "GET", "/auth/me", "", cookie)
+			var mePayload struct {
+				AllowInstanceAdminRoles bool `json:"allow_instance_admin_roles"`
+			}
+			mustServe(t, json.Unmarshal(me.Body.Bytes(), &mePayload))
+			if mePayload.AllowInstanceAdminRoles != tc.want {
+				t.Fatalf("me allow_instance_admin_roles = %v, want %v (%s)", mePayload.AllowInstanceAdminRoles, tc.want, me.Body)
+			}
+		})
+	}
+}

@@ -33,13 +33,14 @@ type TenantRouterConfig struct {
 	// Wake schedules a coordinator pass for a family; nil skips wakes.
 	Wake func(familyID string)
 
-	AuditLogger    *slog.Logger
-	Resolver       *metadata.Resolver
-	OpenWarnings   *openwarnings.Service
-	ReleaseChecker *version.ReleaseChecker
-	SSO            *auth.SSOProvider
-	CookieSecure   bool
-	TrustedProxies []netip.Prefix
+	AuditLogger             *slog.Logger
+	Resolver                *metadata.Resolver
+	OpenWarnings            *openwarnings.Service
+	ReleaseChecker          *version.ReleaseChecker
+	SSO                     *auth.SSOProvider
+	CookieSecure            bool
+	AllowInstanceAdminRoles bool
+	TrustedProxies          []netip.Prefix
 }
 
 // TenantRouter is the instance HTTP handler. It serves health, static assets,
@@ -65,7 +66,8 @@ type familyBinding struct {
 	accounts *tenantAccounts
 	conn     *sql.DB
 	// grant is the OIDC access token the router verified and routed, if any.
-	grant *auth.AccessTokenGrant
+	grant                   *auth.AccessTokenGrant
+	allowInstanceAdminRoles bool
 }
 
 func NewTenantRouter(cfg TenantRouterConfig) (*TenantRouter, error) {
@@ -229,6 +231,7 @@ func (t *TenantRouter) serveFamily(w http.ResponseWriter, r *http.Request, calle
 	cfg.DiscoverNotify = wake
 	s := newServer(cfg, t.base.sharedState, t.familyLimits(fam.ID), &familyBinding{
 		family: fam, control: t.cfg.Control, accounts: t.accounts, conn: lease.DB, grant: caller.grant,
+		allowInstanceAdminRoles: t.cfg.AllowInstanceAdminRoles,
 	})
 	ctx := WithWorkerWake(r.Context(), func(WorkerKind) { wake() })
 	s.mux.ServeHTTP(w, withAuditFamily(r.WithContext(ctx), fam.ID))
@@ -334,7 +337,7 @@ func (t *TenantRouter) statusUser(r *http.Request) (*userPayload, error) {
 		if err != nil {
 			return err
 		}
-		p, err := familyUserPayload(r.Context(), t.cfg.Control, fam, u)
+		p, err := familyUserPayload(r.Context(), t.cfg.Control, fam, u, t.cfg.AllowInstanceAdminRoles)
 		out = &p
 		return err
 	})
@@ -400,7 +403,7 @@ func (t *TenantRouter) writeSession(w http.ResponseWriter, r *http.Request, stat
 		mapErr(w, err)
 		return
 	}
-	p, err := familyUserPayload(r.Context(), t.cfg.Control, fam, sess.User)
+	p, err := familyUserPayload(r.Context(), t.cfg.Control, fam, sess.User, t.cfg.AllowInstanceAdminRoles)
 	if err != nil {
 		mapErr(w, err)
 		return

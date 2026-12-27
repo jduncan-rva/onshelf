@@ -133,17 +133,18 @@ curl -fsS http://127.0.0.1:8089/api/v1/health</code></pre>
               <p><strong>Migrations are forward-only.</strong> OnShelf applies pending SQLite migrations automatically when it starts. Take a live backup before every upgrade so you can roll back cleanly if needed.</p>
             </div>
             <pre class="code-block"><code># Docker (writes inside the mounted /data volume)
-docker exec onshelf /usr/local/bin/onshelf backup /data/pre-upgrade-$(date +%F).db
+docker exec onshelf /usr/local/bin/onshelf backup /data/pre-upgrade-$(date +%F)
 
 # Podman / Quadlet
-sudo podman exec onshelf /usr/local/bin/onshelf backup /data/pre-upgrade-$(date +%F).db
+sudo podman exec onshelf /usr/local/bin/onshelf backup /data/pre-upgrade-$(date +%F)
 
 # Binary / systemd
-ONSHELF_DATA_DIR=/var/lib/onshelf /usr/local/bin/onshelf backup /var/backups/onshelf/pre-upgrade-$(date +%F).db</code></pre>
-            <p><code>onshelf backup</code> uses SQLite <code>VACUUM INTO</code> to write a WAL-consistent snapshot with mode <code>0600</code> without stopping the server. It does <em>not</em> copy your external master key; keep database backups and master-key backups separate.</p>
+ONSHELF_DATA_DIR=/var/lib/onshelf /usr/local/bin/onshelf backup /var/backups/onshelf/pre-upgrade-$(date +%F)</code></pre>
+            <p><code>onshelf backup</code> writes a new directory with <code>control.db</code> and every family database, each a WAL-consistent SQLite snapshot with mode <code>0600</code>. It does <em>not</em> copy your external master key; keep database backups and master-key backups separate. The commands above run against the live server, so each file is consistent on its own, but the set of files is not one coordinated point in time</p>
 
-            <h2 id="master-key-cutover">Master-key cutover (one-time)</h2>
-            <p>Current releases replace the legacy <code>/data/*.key</code> files (<code>audiobookshelf.key</code>, <code>llm.key</code>, <code>embeddings.key</code>, <code>reranker.key</code>) with a single externally provisioned 32-byte master key supplied via exactly one of <code>ONSHELF_MASTER_KEY_FILE</code> (32 raw bytes outside <code>ONSHELF_DATA_DIR</code>) or <code>ONSHELF_MASTER_KEY_BASE64</code> (standard Base64 of 32 bytes). Old <code>*.key</code> files are no longer read, generated, or used as a fallback, and old ciphertext is not migrated.</p>
+            <h2 id="master-key-cutover">Master-key cutover (historical, one-time)</h2>
+            <p><strong>Historical.</strong> This step applies only to installs that still have legacy <code>*.key</code> files from before the master-key cutover. Current installs need no action here.</p>
+            <p>The cutover replaced the legacy <code>/data/*.key</code> files (<code>audiobookshelf.key</code>, <code>llm.key</code>, <code>embeddings.key</code>, <code>reranker.key</code>) with a single externally provisioned 32-byte master key supplied via exactly one of <code>ONSHELF_MASTER_KEY_FILE</code> (32 raw bytes outside <code>ONSHELF_DATA_DIR</code>) or <code>ONSHELF_MASTER_KEY_BASE64</code> (standard Base64 of 32 bytes). Old <code>*.key</code> files are no longer read, generated, or used as a fallback, and old ciphertext is not migrated.</p>
             <ol>
               <li>Take a pre-upgrade <code>onshelf backup</code> and copy any existing legacy <code>*.key</code> files to a protected location <strong>separate from the active data directory</strong> so you have pre-cutover recovery material.</li>
               <li>Generate and provision one 32-byte master key outside <code>ONSHELF_DATA_DIR</code> (for example, <code>openssl rand -out onshelf-master.key 32 &amp;&amp; chmod 600 onshelf-master.key</code> for <code>ONSHELF_MASTER_KEY_FILE</code>, or <code>openssl rand -base64 32</code> for <code>ONSHELF_MASTER_KEY_BASE64</code>). Keep a separate protected backup of that master key.</li>
@@ -243,18 +244,19 @@ sudo systemctl start onshelf.service
 /usr/local/bin/onshelf healthcheck</code></pre>
 
             <h2 id="rollback">Rolling back an upgrade</h2>
-            <p>Because database migrations are forward-only, always pair an image or binary downgrade with the pre-upgrade database snapshot you took before starting:</p>
+            <p>Because database migrations are forward-only, always pair an image or binary downgrade with the full-instance pre-upgrade backup you took before starting:</p>
             <ol>
               <li>Stop OnShelf (<code>docker compose down</code>, <code>sudo systemctl stop onshelf.service</code>, or stop the container).</li>
-              <li>Remove stale WAL sidecar files so they cannot replay onto the restored snapshot:
-                <pre class="code-block"><code>rm -f /srv/onshelf/data/onshelf.db-wal /srv/onshelf/data/onshelf.db-shm</code></pre>
+              <li>Remove stale WAL sidecar files for <code>control.db</code> and every family database so they cannot replay onto the restored snapshots:
+                <pre class="code-block"><code>rm -f /srv/onshelf/data/control.db-wal /srv/onshelf/data/control.db-shm /srv/onshelf/data/families/*/onshelf.db-wal /srv/onshelf/data/families/*/onshelf.db-shm</code></pre>
               </li>
-              <li>Copy your pre-upgrade backup back into place as <code>onshelf.db</code> (keep your matching external master key in place; see <a class="inline-link" href="#master-key-cutover">Master-key cutover</a> if rolling back across the cutover):
-                <pre class="code-block"><code>cp -p /srv/onshelf/data/pre-upgrade-YYYY-MM-DD.db /srv/onshelf/data/onshelf.db</code></pre>
+              <li>Copy <code>control.db</code> and each <code>families/&lt;family_id&gt;/onshelf.db</code> from the pre-upgrade backup directory back to the same path under <code>/srv/onshelf/data</code>. Restore them all from the same backup run. Keep your matching external master key in place; see <a class="inline-link" href="#master-key-cutover">Master-key cutover</a> (historical) if rolling back across that cutover.
+                <pre class="code-block"><code>cp -p /srv/onshelf/data/pre-upgrade-YYYY-MM-DD/control.db /srv/onshelf/data/control.db</code></pre>
               </li>
               <li>Switch your container tag (<code>ghcr.io/jduncan-rva/onshelf:&lt;PREVIOUS_VERSION&gt;</code>) or binary back to the previous version.</li>
               <li>Start OnShelf and verify both <code>/api/v1/health</code> and <code>onshelf version</code>.</li>
             </ol>
+            <p><strong>Historical:</strong> installs that predate the family layout have a single <code>onshelf.db</code> and no <code>control.db</code>. For those, restore the pre-upgrade file to <code>onshelf.db</code> as before. There is no automatic migration to the family layout.</p>
             <p>If you only changed a container setting and no new migration ran, reverting the image tag and restarting is enough. If you hit an unexpected upgrade issue, check <a class="inline-link" href="/docs/troubleshooting/">Troubleshooting &amp; FAQ</a> or <a class="inline-link" href="/docs/contributing/#reporting-bugs">open a bug report</a>.</p>
           </article>
         </div>

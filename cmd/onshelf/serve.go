@@ -119,6 +119,20 @@ func familyCapFromEnv(getenv func(string) string, name string, def int64) (int64
 	return n, nil
 }
 
+// strictBoolFromEnv reads a boolean env where unset or "0" means false and "1"
+// means true; any other value fails startup.
+func strictBoolFromEnv(getenv func(string) string, name string) (bool, error) {
+	raw := strings.TrimSpace(getenv(name))
+	switch raw {
+	case "", "0":
+		return false, nil
+	case "1":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s must be 0 or 1, got %q", name, raw)
+	}
+}
+
 func tenantServeConfig() (serveConfig, error) {
 	proxies, err := api.ParseTrustedProxies(os.Getenv("ONSHELF_TRUSTED_PROXIES"))
 	if err != nil {
@@ -143,6 +157,10 @@ func tenantServeConfig() (serveConfig, error) {
 	if coverMiB > math.MaxInt64>>20 {
 		return serveConfig{}, fmt.Errorf("ONSHELF_FAMILY_MAX_COVER_MIB is too large: %d", coverMiB)
 	}
+	allowInstanceAdminRoles, err := strictBoolFromEnv(os.Getenv, "ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES")
+	if err != nil {
+		return serveConfig{}, err
+	}
 	secure := os.Getenv("ONSHELF_COOKIE_SECURE") == "1"
 	if warning := cookieSecureWarning(secure, os.Getenv("ONSHELF_SSO_REDIRECT_URL")); warning != "" {
 		log.Print(warning)
@@ -151,7 +169,8 @@ func tenantServeConfig() (serveConfig, error) {
 	return serveConfig{
 		router: api.TenantRouterConfig{
 			CookieSecure: secure, TrustedProxies: proxies, SSO: sso, ReleaseChecker: version.NewReleaseChecker(),
-			MaxFamilyMembers: int(members),
+			MaxFamilyMembers:        int(members),
+			AllowInstanceAdminRoles: allowInstanceAdminRoles,
 		},
 		familyMaxWorks: int(works),
 		metadata: metadata.Config{

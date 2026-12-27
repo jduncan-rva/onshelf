@@ -140,7 +140,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 // userPayload is the User contract: the account plus its family context.
-// allow_instance_admin_roles stays false until role gate toggling ships.
+// allow_instance_admin_roles reports whether ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES is enabled.
 type userPayload struct {
 	*auth.User
 	FamilyID                string `json:"family_id"`
@@ -149,17 +149,23 @@ type userPayload struct {
 	AllowInstanceAdminRoles bool   `json:"allow_instance_admin_roles"`
 }
 
-func familyUserPayload(ctx context.Context, control *db.Control, family db.Family, u *auth.User) (userPayload, error) {
+func familyUserPayload(ctx context.Context, control *db.Control, family db.Family, u *auth.User, allowRoles bool) (userPayload, error) {
 	admin, err := control.IsInstanceAdmin(ctx, family.ID, u.ID)
 	if err != nil {
 		return userPayload{}, err
 	}
-	return userPayload{User: u, FamilyID: family.ID, FamilyName: family.Name, IsInstanceAdmin: admin}, nil
+	return userPayload{
+		User:                    u,
+		FamilyID:                family.ID,
+		FamilyName:              family.Name,
+		IsInstanceAdmin:         admin,
+		AllowInstanceAdminRoles: allowRoles,
+	}, nil
 }
 
 func (s *Server) userPayload(ctx context.Context, u *auth.User) (userPayload, error) {
 	if s.tenant != nil {
-		return familyUserPayload(ctx, s.tenant.control, s.tenant.family, u)
+		return familyUserPayload(ctx, s.tenant.control, s.tenant.family, u, s.tenant.allowInstanceAdminRoles)
 	}
 	return userPayload{User: u, IsInstanceAdmin: u.Role == "admin"}, nil
 }

@@ -5,12 +5,19 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jduncan-rva/onshelf/internal/db"
+	"github.com/jduncan-rva/onshelf/internal/library"
+	"github.com/jduncan-rva/onshelf/internal/metadata"
+	"github.com/jduncan-rva/onshelf/internal/tenant"
 )
 
 func (f *routerFixture) families(a reqAuth) []map[string]any {
@@ -278,4 +285,226 @@ func pinFamilyStorage(t *testing.T, f *routerFixture, famB string) func() {
 		t.Skip("directory permissions do not block writes for this UID")
 	}
 	return heal
+}
+
+func newInstanceAdminRouterFixture(t *testing.T, allowRoles bool) *routerFixture {
+	t.Helper()
+	dir := t.TempDir()
+	control, err := db.OpenControl(filepath.Join(dir, "control.db"))
+	if err != nil {
+		t.Fatalf("open control: %v", err)
+	}
+	t.Cleanup(func() { _ = control.Close() })
+	pool, err := tenant.NewPool(dir, 1)
+	if err != nil {
+		t.Fatalf("new pool: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := pool.Close(); err != nil {
+			t.Errorf("close pool: %v", err)
+		}
+	})
+	f := &routerFixture{t: t, dataDir: dir, control: control, pool: pool, logs: &lockedBuffer{}}
+	router, err := NewTenantRouter(TenantRouterConfig{
+		Control: control,
+		Pool:    pool,
+		Family: func(_ string, lease *tenant.Lease) (Config, error) {
+			return Config{Library: library.NewStore(lease.DB, lease.CoversDir)}, nil
+		},
+		AuditLogger:             slog.New(slog.NewJSONHandler(f.logs, nil)),
+		Resolver:                metadata.NewResolver(metadata.Config{Disabled: true}),
+		AllowInstanceAdminRoles: allowRoles,
+	})
+	if err != nil {
+		t.Fatalf("new tenant router: %v", err)
+	}
+	hs := httptest.NewServer(router)
+	t.Cleanup(hs.Close)
+	f.url, f.router = hs.URL, router
+	return f
+}
+
+func TestFamilyInstanceAdminGateDisabled(t *testing.T) {
+	t.Parallel()
+	f := newInstanceAdminRouterFixture(t, false)
+	alice := f.signIn("/api/v1/auth/setup", "alice@example.test", "alice-pass-123", "Alice")
+	aliceUser := f.me(alice)
+	famB := f.addFamily("Bob Family", "bob@example.test", "bob-pass-456")
+	bob := f.signIn("/api/v1/auth/login", "bob@example.test", "bob-pass-456", "")
+	bobUser := f.me(bob)
+
+	if aliceUser.AllowInstanceAdminRoles || bobUser.AllowInstanceAdminRoles {
+		t.Fatalf("expected allow_instance_admin_roles=false: alice=%+v bob=%+v", aliceUser, bobUser)
+	}
+	var status struct {
+		User *userJSON `json:"user"`
+	}
+	_ = json.Unmarshal(f.want(http.StatusOK, "GET", "/api/v1/auth/status", alice, nil), &status)
+	if status.User == nil || status.User.AllowInstanceAdminRoles {
+		t.Fatalf("status user = %+v, want allow_instance_admin_roles=false", status.User)
+	}
+
+	grantPath := "/api/v1/families/" + famB + "/instance-admins/" + bobUser.ID
+	revokePath := "/api/v1/families/" + aliceUser.FamilyID + "/instance-admins/" + aliceUser.ID
+
+	// Authorization runs before the gate check.
+	f.want(http.StatusUnauthorized, "PUT", grantPath, reqAuth{}, nil)
+	f.want(http.StatusUnauthorized, "DELETE", revokePath, reqAuth{}, nil)
+	f.want(http.StatusForbidden, "PUT", grantPath, bob, nil)
+	f.want(http.StatusForbidden, "DELETE", revokePath, bob, nil)
+
+	// Gate disabled rejects authorized instance admins with 403 and writes nothing.
+	grantBody := string(f.want(http.StatusForbidden, "PUT", grantPath, alice, nil))
+	if !strings.Contains(grantBody, "instance admin role management is disabled") {
+		t.Fatalf("grant disabled body = %s", grantBody)
+	}
+	revokeBody := string(f.want(http.StatusForbidden, "DELETE", revokePath, alice, nil))
+	if !strings.Contains(revokeBody, "instance admin role management is disabled") {
+		t.Fatalf("revoke disabled body = %s", revokeBody)
+	}
+	if ok, err := f.control.IsInstanceAdmin(t.Context(), famB, bobUser.ID); err != nil || ok {
+		t.Fatalf("bob grant changed with gate=false: %v, %v", ok, err)
+	}
+	if ok, err := f.control.IsInstanceAdmin(t.Context(), aliceUser.FamilyID, aliceUser.ID); err != nil || !ok {
+		t.Fatalf("alice grant changed with gate=false: %v, %v", ok, err)
+	}
+
+	// POST /users always rejects role instance_admin.
+	f.want(http.StatusBadRequest, "POST", "/api/v1/users", alice, map[string]string{
+		"email": "bad@example.test", "display_name": "Bad", "password": "password123", "role": "instance_admin",
+	})
+
+	logs := f.logs.String()
+	for _, want := range []string{
+		`"event":"family.instance_admin.grant","outcome":"failure"`,
+		`"event":"family.instance_admin.revoke","outcome":"failure"`,
+	} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("audit log missing %s:\n%s", want, logs)
+		}
+	}
+}
+
+func TestFamilyInstanceAdminGateEnabled(t *testing.T) {
+	t.Parallel()
+	f := newInstanceAdminRouterFixture(t, true)
+	alice := f.signIn("/api/v1/auth/setup", "alice@example.test", "alice-pass-123", "Alice")
+	aliceUser := f.me(alice)
+	famB := f.addFamily("Bob Family", "bob@example.test", "bob-pass-456")
+	bob := f.signIn("/api/v1/auth/login", "bob@example.test", "bob-pass-456", "")
+	var member userJSON
+	_ = json.Unmarshal(f.want(http.StatusCreated, "POST", "/api/v1/users", bob, map[string]string{
+		"email": "member@example.test", "display_name": "Member", "password": "member-pass-789", "role": "member",
+	}), &member)
+	memberAuth := f.signIn("/api/v1/auth/login", "member@example.test", "member-pass-789", "")
+
+	// All User payloads report allow_instance_admin_roles=true.
+	if !aliceUser.AllowInstanceAdminRoles || !member.AllowInstanceAdminRoles || !f.me(memberAuth).AllowInstanceAdminRoles {
+		t.Fatalf("expected allow_instance_admin_roles=true: alice=%+v member=%+v", aliceUser, member)
+	}
+	var status struct {
+		User *userJSON `json:"user"`
+	}
+	_ = json.Unmarshal(f.want(http.StatusOK, "GET", "/api/v1/auth/status", memberAuth, nil), &status)
+	if status.User == nil || !status.User.AllowInstanceAdminRoles {
+		t.Fatalf("status user = %+v, want allow_instance_admin_roles=true", status.User)
+	}
+
+	// POST /users still rejects role instance_admin when gate=true.
+	f.want(http.StatusBadRequest, "POST", "/api/v1/users", alice, map[string]string{
+		"email": "bad@example.test", "display_name": "Bad", "password": "password123", "role": "instance_admin",
+	})
+
+	// Family creation never grants instance admin.
+	var createdFam struct{ ID string }
+	_ = json.Unmarshal(f.want(http.StatusCreated, "POST", "/api/v1/families", alice, map[string]string{
+		"name": "Carol Family", "email": "carol@example.test", "display_name": "Carol", "password": "carol-pass-789",
+	}), &createdFam)
+	carol := f.signIn("/api/v1/auth/login", "carol@example.test", "carol-pass-789", "")
+	carolUser := f.me(carol)
+	if carolUser.IsInstanceAdmin || !carolUser.AllowInstanceAdminRoles {
+		t.Fatalf("carol = %+v, want is_instance_admin=false allow=true", carolUser)
+	}
+
+	// Target validation: unknown family (no storage opened), non-member user, malformed family.
+	dirs := len(f.familyDirs())
+	unknownFam := strings.Repeat("0", 32)
+	if body := string(f.want(http.StatusNotFound, "PUT", "/api/v1/families/"+unknownFam+"/instance-admins/"+member.ID, alice, nil)); !strings.Contains(body, "family not found") {
+		t.Fatalf("unknown family body = %s", body)
+	}
+	if body := string(f.want(http.StatusNotFound, "PUT", "/api/v1/families/not-hex/instance-admins/"+member.ID, alice, nil)); !strings.Contains(body, "family not found") {
+		t.Fatalf("malformed family body = %s", body)
+	}
+	if len(f.familyDirs()) != dirs {
+		t.Fatal("unknown family lookup created storage")
+	}
+	if body := string(f.want(http.StatusNotFound, "PUT", "/api/v1/families/"+aliceUser.FamilyID+"/instance-admins/"+member.ID, alice, nil)); !strings.Contains(body, "user not found") {
+		t.Fatalf("non-member body = %s", body)
+	}
+	if body := string(f.want(http.StatusNotFound, "PUT", "/api/v1/families/"+famB+"/instance-admins/missing-user", alice, nil)); !strings.Contains(body, "user not found") {
+		t.Fatalf("missing user body = %s", body)
+	}
+
+	// Authorization still denies non-instance-admins.
+	memberGrant := "/api/v1/families/" + famB + "/instance-admins/" + member.ID
+	f.want(http.StatusForbidden, "PUT", memberGrant, bob, nil)
+
+	// Revoking from a user without the grant returns 404.
+	f.want(http.StatusNotFound, "DELETE", memberGrant, alice, nil)
+
+	// Grant to a member succeeds and is idempotent.
+	f.want(http.StatusNoContent, "PUT", memberGrant, alice, nil)
+	if !f.me(memberAuth).IsInstanceAdmin {
+		t.Fatal("granted member does not report is_instance_admin=true")
+	}
+	f.want(http.StatusNoContent, "PUT", memberGrant, alice, nil)
+
+	// Revoke succeeds while another grant remains.
+	f.want(http.StatusNoContent, "DELETE", memberGrant, alice, nil)
+	if f.me(memberAuth).IsInstanceAdmin {
+		t.Fatal("revoked member still reports is_instance_admin=true")
+	}
+	f.want(http.StatusNotFound, "DELETE", memberGrant, alice, nil)
+
+	// Revoking the last grant returns 409 and preserves it.
+	aliceGrant := "/api/v1/families/" + aliceUser.FamilyID + "/instance-admins/" + aliceUser.ID
+	f.want(http.StatusConflict, "DELETE", aliceGrant, alice, nil)
+	if !f.me(alice).IsInstanceAdmin {
+		t.Fatal("last instance admin grant was revoked")
+	}
+
+	// Deleting family returns 409.
+	heal := pinControlFamilies(t, f, createdFam.ID)
+	f.want(http.StatusInternalServerError, "DELETE", "/api/v1/families/"+createdFam.ID, alice, nil)
+	f.want(http.StatusConflict, "PUT", "/api/v1/families/"+createdFam.ID+"/instance-admins/"+carolUser.ID, alice, nil)
+	heal()
+
+	logs := f.logs.String()
+	for _, want := range []string{
+		`"event":"family.instance_admin.grant","outcome":"success"`,
+		`"event":"family.instance_admin.grant","outcome":"failure"`,
+		`"event":"family.instance_admin.revoke","outcome":"success"`,
+		`"event":"family.instance_admin.revoke","outcome":"failure"`,
+	} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("audit log missing %s:\n%s", want, logs)
+		}
+	}
+}
+
+func TestFamilyInstanceAdminOpenAPI(t *testing.T) {
+	t.Parallel()
+	spec := string(openAPISpec)
+	for _, want := range []string{
+		"/families/{id}/instance-admins/{user_id}:",
+		"ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES",
+		"PUT` and `DELETE /families/{id}/instance-admins/{user_id}",
+	} {
+		if !strings.Contains(spec, want) {
+			t.Fatalf("openapi.yaml missing %q", want)
+		}
+	}
+	if strings.Contains(spec, "always false in this release") || strings.Contains(spec, "bootstrap-only, so no route") {
+		t.Fatal("openapi.yaml still contains stale bootstrap-only / always-false prose")
+	}
 }

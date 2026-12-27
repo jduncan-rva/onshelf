@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"io"
 	"log"
@@ -11,12 +12,50 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/importer"
 	"github.com/jduncan-rva/onshelf/internal/library"
+	"github.com/jduncan-rva/onshelf/internal/llm"
 )
 
 const (
-	importUsage     = "usage: onshelf import <storygraph|goodreads|isbns> --user <email> [--format paperback|hardcover] <file>"
-	isbnImportUsage = "usage: onshelf import isbns --user <email> [--format paperback|hardcover] <file>"
+	importUsage     = "usage: onshelf import <storygraph|goodreads|isbns> --user <email> [--family <id>] [--format paperback|hardcover] <file>"
+	isbnImportUsage = "usage: onshelf import isbns --user <email> [--family <id>] [--format paperback|hardcover] <file>"
 )
+
+// familyFlag registers --family on fs. The returned func reports the selector after
+// parsing: nil when the flag was omitted, otherwise a pointer (possibly to "").
+func familyFlag(fs *flag.FlagSet) func() *string {
+	value := fs.String("family", "", "family ID (required when more than one family is registered)")
+	return func() *string {
+		if !flagVisited(fs, "family") {
+			return nil
+		}
+		return value
+	}
+}
+
+// openFamilyStores opens the selected existing family's stores via the shared
+// offline family handle.
+func openFamilyStores(selector *string) (*auth.Store, *library.Store, func(), error) {
+	h, err := openOfflineFamilyDB(context.Background(), envOr("ONSHELF_DATA_DIR", "./data"), selector)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	authStore, err := auth.NewFamilyStore(h.DB, h.Family.ID)
+	if err != nil {
+		return nil, nil, nil, errors.Join(err, h.Close())
+	}
+	store := library.NewStore(h.DB, h.Family.CoversDir)
+	store.SetLLMEnabledLookup(llm.EnabledTx)
+	return authStore, store, func() { _ = h.Close() }, nil
+}
+
+// mustOpenFamilyStores is the CLI wrapper that fails loudly.
+func mustOpenFamilyStores(selector *string) (*auth.Store, *library.Store, func()) {
+	authStore, store, closeDB, err := openFamilyStores(selector)
+	if err != nil {
+		log.Fatal(err)
+	}
+	return authStore, store, closeDB
+}
 
 type importFunc func(context.Context, *library.Store, string, io.Reader) (*importer.Summary, error)
 
@@ -46,11 +85,12 @@ func runImport(args []string) {
 	}
 	fs := flag.NewFlagSet("import "+kind, flag.ExitOnError)
 	userEmail := fs.String("user", "", "target user email")
+	family := familyFlag(fs)
 	_ = fs.Parse(args[1:])
 	if *userEmail == "" || fs.NArg() != 1 {
 		log.Fatal(importUsage)
 	}
-	_, _, authStore, libStore, _, closeDB := openStores()
+	authStore, libStore, closeDB := mustOpenFamilyStores(family())
 	defer closeDB()
 	if err := importFile(context.Background(), fn, authStore, libStore, *userEmail, fs.Arg(0), os.Stdout); err != nil {
 		log.Fatal(err)
@@ -61,6 +101,7 @@ func runImportISBNs(args []string) {
 	fs := flag.NewFlagSet("import isbns", flag.ExitOnError)
 	userEmail := fs.String("user", "", "target user email")
 	format := fs.String("format", "paperback", "default copy format (paperback or hardcover)")
+	family := familyFlag(fs)
 	_ = fs.Parse(args)
 	if *userEmail == "" || fs.NArg() != 1 {
 		log.Fatal(isbnImportUsage)
@@ -69,7 +110,7 @@ func runImportISBNs(args []string) {
 	if err != nil {
 		log.Fatal(err)
 	}
-	_, _, authStore, libStore, _, closeDB := openStores()
+	authStore, libStore, closeDB := mustOpenFamilyStores(family())
 	defer closeDB()
 	if err := importISBNFile(context.Background(), authStore, libStore, *userEmail, normalizedFormat, fs.Arg(0), os.Stdout); err != nil {
 		log.Fatal(err)

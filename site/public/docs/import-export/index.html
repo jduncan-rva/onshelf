@@ -159,20 +159,23 @@
             <h3 id="backups">Database backups</h3>
             <p>All server data lives in <code>$ONSHELF_DATA_DIR</code> (default <code>./data</code>):</p>
             <ul>
-              <li><code>onshelf.db</code>, the SQLite database holding the catalog, accounts, reading history, and encrypted credentials.</li>
-              <li><code>covers/</code>, the local cover cache (optional; covers can be re-fetched).</li>
+              <li><code>control.db</code>, the instance control registry: which family an account or sign-in belongs to, and instance-admin grants.</li>
+              <li><code>families/&lt;family_id&gt;/onshelf.db</code>, one SQLite database per family, holding its catalog, accounts, reading history, and encrypted credentials.</li>
+              <li><code>families/&lt;family_id&gt;/covers/</code>, each family's local cover cache (optional; covers can be re-fetched).</li>
             </ul>
             <p>The external 32-byte master key (<code>ONSHELF_MASTER_KEY_FILE</code> or <code>ONSHELF_MASTER_KEY_BASE64</code>) is stored <strong>outside</strong> <code>$ONSHELF_DATA_DIR</code> and backed up separately.</p>
 
-            <h3 id="backup-database">Copying the database</h3>
-            <p>Because OnShelf uses SQLite WAL mode, copying <code>onshelf.db</code> while the server is running can miss recent writes. Take a live consistent snapshot with <code>onshelf backup</code> (uses SQLite <code>VACUUM INTO</code>, mode <code>0600</code>, without copying the external master key):</p>
-            <pre><code>onshelf backup /var/backups/onshelf/onshelf-$(date +%F).db</code></pre>
-            <p>Or stop the server and copy <code>onshelf.db</code> (plus <code>onshelf.db-wal</code> and <code>onshelf.db-shm</code> if present):</p>
+            <h3 id="backup-database">Taking a backup</h3>
+            <p>Because OnShelf uses SQLite WAL mode, copying database files while the server is running can miss recent writes. <code>onshelf backup</code> writes a new backup directory instead, using SQLite <code>VACUUM INTO</code> for each database, with mode <code>0600</code>. It never copies covers or the external master key.</p>
+            <ul>
+              <li><strong>Full instance (default):</strong> <code>onshelf backup /var/backups/onshelf/2026-12-27</code> (or <code>--output</code>) writes <code>control.db</code> plus every registered family database. Use this for disaster recovery.</li>
+              <li><strong>One family:</strong> <code>onshelf backup --family &lt;family_id&gt; /var/backups/onshelf/family-2026-12-27</code> writes <code>control.db</code> and only that family's <code>onshelf.db</code>. Other families are absent, so it is a targeted snapshot, not a full-instance backup.</li>
+            </ul>
+            <p>Each file is consistent on its own, but the files are not captured together atomically. For a coordinated full-instance backup, stop the server (or any other process writing to the data directory) first so all databases come from the same point in time:</p>
             <pre><code>sudo systemctl stop onshelf.service
-sudo cp -p "$ONSHELF_DATA_DIR/onshelf.db" /var/backups/onshelf/onshelf-$(date +%F).db
+onshelf backup /var/backups/onshelf/2026-12-27
 sudo systemctl start onshelf.service</code></pre>
-            <p>You can also use SQLite’s online backup if <code>sqlite3</code> is installed on the host:</p>
-            <pre><code>sqlite3 "$ONSHELF_DATA_DIR/onshelf.db" ".backup '/var/backups/onshelf/onshelf-$(date +%F).db'"</code></pre>
+            <p>Stop competing writers before running <code>onshelf user create</code> or <code>onshelf user set-password</code> against a live data directory too, for the same reason.</p>
 
             <h3 id="backup-keys">Storing the master key</h3>
             <div class="callout callout-warning">
@@ -181,7 +184,12 @@ sudo systemctl start onshelf.service</code></pre>
             <p>Keep the master key file at mode <code>0600</code> (or in your platform's secret store for <code>ONSHELF_MASTER_KEY_BASE64</code>) in a separate protected location outside <code>$ONSHELF_DATA_DIR</code>. If the master key is missing or invalid, <code>onshelf serve</code> refuses to start; if you supply a different valid 32-byte key, the server starts but stored credentials fail to decrypt at runtime until the matching key is restored or the credentials are re-saved in Settings.</p>
 
             <h3 id="backup-restore">Restoring</h3>
-            <p>Stop the server, restore <code>onshelf.db</code> into <code>$ONSHELF_DATA_DIR</code>, delete any leftover <code>onshelf.db-wal</code> or <code>onshelf.db-shm</code> files, ensure the matching external master key is provisioned via <code>ONSHELF_MASTER_KEY_FILE</code> or <code>ONSHELF_MASTER_KEY_BASE64</code> outside <code>$ONSHELF_DATA_DIR</code>, and start the server again. OnShelf has no restore command, so restoring is a file copy. Offline CLI utilities (including <code>onshelf backup</code>) do not require the master key.</p>
+            <p><strong>Full-instance restore.</strong> Use a backup taken with the default command so that <code>control.db</code> and every family database come from the same run. Stop the server, copy <code>control.db</code> and each <code>families/&lt;family_id&gt;/onshelf.db</code> from the backup back into <code>$ONSHELF_DATA_DIR</code>, delete any leftover <code>-wal</code> or <code>-shm</code> files next to each restored database, restore covers if you kept them, make sure the matching external master key is provided, and start the server. OnShelf has no restore command, so restoring is a file copy.</p>
+            <p><strong>Targeted family snapshot.</strong> A <code>--family</code> backup contains <code>control.db</code> and one family's <code>onshelf.db</code>. Restore only that family's <code>onshelf.db</code> to <code>families/&lt;family_id&gt;/onshelf.db</code>, and delete its leftover <code>-wal</code> and <code>-shm</code> files. Do not copy the snapshot's <code>control.db</code> over the live one, because it routes only the families in the backup. Use this only to roll back one family while the rest of the instance is unchanged. For anything else, prefer a full-instance restore.</p>
+            <p>Offline CLI utilities (including <code>onshelf backup</code>) do not require the master key.</p>
+            <div class="callout callout-warning">
+              <p><strong>Historical: pre-cutover single-database installs.</strong> Installs that predate the family layout kept one <code>$ONSHELF_DATA_DIR/onshelf.db</code> and no <code>control.db</code>. There is no automatic migration to the family layout. Those installs should restore that single file as they did before. Do not use these steps on a current instance.</p>
+            </div>
           </article>
         </div>
       </div>
