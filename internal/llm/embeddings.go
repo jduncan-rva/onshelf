@@ -214,10 +214,11 @@ func decodeEmbeddings(raw []byte, n int) ([][]float32, error) {
 	return vecs, nil
 }
 
-// inputRejectionHints are lowercase markers of a 400/422 body that complains
-// about the input size rather than the model (checked before "model", since
-// "maximum context length of this model" mentions both).
-var inputRejectionHints = []string{"context", "token", "too long", "too large", "exceed"}
+// inputRejectionHints are lowercase phrases of a 400/422 body that complains
+// about the input length rather than the model (checked before "model", since
+// "maximum context length of this model" mentions both). They are phrases, not
+// bare words, so an echoed model ID such as "context-embed" never matches.
+var inputRejectionHints = []string{"context length", "context window", "maximum context", "too long", "too large", "token limit", "tokens"}
 
 func isInputRejection(status int, raw []byte) bool {
 	if status == http.StatusRequestEntityTooLarge {

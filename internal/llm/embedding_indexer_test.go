@@ -501,34 +501,25 @@ func TestEmbeddingIndexerRunOnceCancellation(t *testing.T) {
 
 // rejectingProvider answers 400 "maximum context length" to any request that
 // contains a text with one of the poison markers, and otherwise succeeds.
-func rejectingProvider(poison ...string) (http.HandlerFunc, func() int) {
+func rejectingProvider(poison ...string) http.HandlerFunc {
 	ok, _ := recordingProvider(0)
-	var mu sync.Mutex
-	calls := 0
 	return func(w http.ResponseWriter, r *http.Request) {
-			raw, _ := io.ReadAll(r.Body)
-			mu.Lock()
-			calls++
-			mu.Unlock()
-			for _, p := range poison {
-				if strings.Contains(string(raw), p) {
-					http.Error(w, `{"error":"This model's maximum context length is 8192 tokens"}`, http.StatusBadRequest)
-					return
-				}
+		raw, _ := io.ReadAll(r.Body)
+		for _, p := range poison {
+			if strings.Contains(string(raw), p) {
+				http.Error(w, `{"error":"This model's maximum context length is 8192 tokens"}`, http.StatusBadRequest)
+				return
 			}
-			r.Body = io.NopCloser(bytes.NewReader(raw))
-			ok(w, r)
-		}, func() int {
-			mu.Lock()
-			defer mu.Unlock()
-			return calls
 		}
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		ok(w, r)
+	}
 }
 
 func TestEmbeddingIndexerIsolatesRejectedInputAndKeepsDraining(t *testing.T) {
 	t.Parallel()
 	const n = 2*embeddingBatch + 5
-	h, _ := rejectingProvider("Work 005", "Work 020")
+	h := rejectingProvider("Work 005", "Work 020")
 	f := newIndexerFixture(t, n, h)
 
 	f.x.RunOnce(context.Background())
@@ -549,7 +540,7 @@ func TestEmbeddingIndexerIsolatesRejectedInputAndKeepsDraining(t *testing.T) {
 
 func TestEmbeddingIndexerStopsWhenEveryInputIsRejected(t *testing.T) {
 	t.Parallel()
-	h, _ := rejectingProvider("Title:")
+	h := rejectingProvider("Title:")
 	f := newIndexerFixture(t, 2*embeddingBatch, h)
 
 	f.x.RunOnce(context.Background())
@@ -571,7 +562,7 @@ func TestEmbeddingIndexerUnknownModelBacksOffWholeBatchWithoutBisecting(t *testi
 		mu.Lock()
 		calls++
 		mu.Unlock()
-		http.Error(w, `{"error":"model 'm' not found"}`, http.StatusBadRequest)
+		http.Error(w, `{"error":"model 'context-embed' not found"}`, http.StatusBadRequest)
 	})
 
 	f.x.RunOnce(context.Background())
@@ -584,13 +575,30 @@ func TestEmbeddingIndexerUnknownModelBacksOffWholeBatchWithoutBisecting(t *testi
 	}
 }
 
-func TestEmbeddingIndexerCursorNeverRelistsCompletedPrefix(t *testing.T) {
+func TestEmbeddingIndexerCursorSkipsWorkMadeDueBehindIt(t *testing.T) {
 	t.Parallel()
 	const n = 3 * embeddingBatch
-	h, requests := recordingProvider(0)
-	f := newIndexerFixture(t, n, h)
+	rec, requests := recordingProvider(0)
+	var f *indexerFixture
+	var once sync.Once
+	f = newIndexerFixture(t, n, func(w http.ResponseWriter, r *http.Request) {
+		// While the second batch is in flight, work 0 (behind the cursor) is edited.
+		if len(requests()) == 1 {
+			once.Do(func() {
+				if _, err := f.conn.Exec(`UPDATE works SET title = 'Edited' WHERE id = ?`, f.ids[0]); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		rec(w, r)
+	})
 
 	f.x.RunOnce(context.Background())
+	wantBatchTitles(t, requests(), 0, n) // ordered, each work once; the edited work 0 is not revisited
 
-	wantBatchTitles(t, requests(), 0, n) // each work embedded exactly once, in order
+	f.x.RunOnce(context.Background())
+	got := requests()
+	if len(got) != n/embeddingBatch+1 || len(got[len(got)-1]) != 1 || !strings.HasPrefix(got[len(got)-1][0], "Title: Edited") {
+		t.Fatalf("next wake requests = %v, want one extra request for the edited work", got[n/embeddingBatch:])
+	}
 }
