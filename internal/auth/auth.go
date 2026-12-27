@@ -54,6 +54,7 @@ type APIKey struct {
 
 type Store struct {
 	db              *sql.DB
+	familyID        string
 	now             func() time.Time
 	comparePassword func(hashedPassword, password []byte) error
 }
@@ -194,14 +195,23 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 }
 
 func (s *Store) AuthenticatePassword(ctx context.Context, email, password string) (*User, error) {
-	u, _, err := s.verifyPassword(ctx, email, password)
+	u, _, err := s.verifyPassword(ctx, email, password, nil)
 	return u, err
 }
 
 // LoginPassword verifies local credentials and creates a session only if the
 // verified password hash is still current when the session row is inserted.
 func (s *Store) LoginPassword(ctx context.Context, email, password string) (*User, string, time.Time, error) {
-	u, hash, err := s.verifyPassword(ctx, email, password)
+	return s.loginPassword(ctx, email, password, nil)
+}
+
+// LoginPasswordForUser requires both the routed user ID and the normalized email.
+func (s *Store) LoginPasswordForUser(ctx context.Context, userID, email, password string) (*User, string, time.Time, error) {
+	return s.loginPassword(ctx, email, password, &userID)
+}
+
+func (s *Store) loginPassword(ctx context.Context, email, password string, userID *string) (*User, string, time.Time, error) {
+	u, hash, err := s.verifyPassword(ctx, email, password, userID)
 	if err != nil {
 		return nil, "", time.Time{}, err
 	}
@@ -222,8 +232,18 @@ var dummyHash = sync.OnceValue(func() string {
 	return string(h)
 })
 
+// DummyPasswordCheck performs the same bcrypt work as a failed local login.
+// Use it when an email has no control-registry route.
+func DummyPasswordCheck(password string) {
+	checkDummyPassword(bcrypt.CompareHashAndPassword, password)
+}
+
+func checkDummyPassword(compare func([]byte, []byte) error, password string) {
+	_ = compare([]byte(dummyHash()), []byte(password))
+}
+
 // verifyPassword returns the user and the hash the password was verified against.
-func (s *Store) verifyPassword(ctx context.Context, email, password string) (*User, string, error) {
+func (s *Store) verifyPassword(ctx context.Context, email, password string, userID *string) (*User, string, error) {
 	email = strings.TrimSpace(strings.ToLower(email))
 	var u User
 	var hash string
@@ -231,8 +251,8 @@ func (s *Store) verifyPassword(ctx context.Context, email, password string) (*Us
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, email, display_name, role, created_at, password_hash
 		FROM users
-		WHERE email = ?
-	`, email).Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.CreatedAt, &hash)
+		WHERE email = ? AND (? IS NULL OR id = ?)
+	`, email, userID, userID).Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.CreatedAt, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		hash = ""
 	} else if err != nil {
@@ -240,7 +260,7 @@ func (s *Store) verifyPassword(ctx context.Context, email, password string) (*Us
 	}
 	if hash == "" {
 		// Unknown email or no local password: spend the same bcrypt time as a wrong password.
-		_ = s.comparePassword([]byte(dummyHash()), []byte(password))
+		checkDummyPassword(s.comparePassword, password)
 		return nil, "", ErrInvalidCreds
 	}
 	if s.comparePassword([]byte(hash), []byte(password)) != nil {
@@ -274,6 +294,9 @@ func (s *Store) ChangePassword(ctx context.Context, userID, currentPassword, new
 	}
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ? AND password_hash = ?`, hash, s.now().UnixMilli(), userID, oldHash)
+	if !s.acceptsSession(keepSessionToken) {
+		keepSessionToken = ""
+	}
 	return finishPasswordUpdate(ctx, tx, res, err, userID, keepSessionToken)
 }
 
@@ -328,9 +351,12 @@ func (s *Store) CreateSession(ctx context.Context, userID string) (string, time.
 // users-table condition, so the guard and insert are atomic relative to
 // password updates and session revocation.
 func (s *Store) insertSession(ctx context.Context, userID, userCond string, condArgs ...any) (string, time.Time, error) {
-	raw, err := randomToken(32)
+	raw, err := randomToken(sessionSecretBytes)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("generate session token: %w", err)
+	}
+	if s.familyID != "" {
+		raw = sessionPrefix + s.familyID + "." + raw
 	}
 	now := s.now()
 	exp := now.Add(sessionTTL)
@@ -361,7 +387,7 @@ func (s *Store) AuthenticateSession(ctx context.Context, raw string) (*User, err
 
 // AuthenticateSessionWithExpiry returns the authenticated user and the stored expiry in Unix milliseconds.
 func (s *Store) AuthenticateSessionWithExpiry(ctx context.Context, raw string) (*User, int64, error) {
-	if raw == "" {
+	if !s.acceptsSession(raw) {
 		return nil, 0, ErrUnauthorized
 	}
 	now := s.now().UnixMilli()
@@ -387,7 +413,7 @@ func (s *Store) AuthenticateSessionWithExpiry(ctx context.Context, raw string) (
 }
 
 func (s *Store) DeleteSession(ctx context.Context, raw string) error {
-	if raw == "" {
+	if !s.acceptsSession(raw) {
 		return nil
 	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(raw))
@@ -399,20 +425,20 @@ func (s *Store) CreateAPIKey(ctx context.Context, userID, name string) (APIKey, 
 	if name == "" {
 		return APIKey{}, "", fmt.Errorf("%w: key name is required", ErrInvalidInput)
 	}
-	secret, err := randomToken(24)
+	secret, err := randomToken(apiKeySecretBytes)
 	if err != nil {
 		return APIKey{}, "", fmt.Errorf("generate api key: %w", err)
 	}
-	raw := apiKeyPrefix + secret
-	prefix := raw
-	if len(prefix) > 14 {
-		prefix = prefix[:14]
+	prefix := apiKeyPrefix
+	if s.familyID != "" {
+		prefix += s.familyID + "_"
 	}
+	raw := prefix + secret
 	now := s.now().UnixMilli()
 	k := APIKey{
 		ID:        db.NewID(),
 		Name:      name,
-		Prefix:    prefix,
+		Prefix:    prefix + secret[:6],
 		CreatedAt: now,
 	}
 	_, err = s.db.ExecContext(ctx, `
@@ -465,7 +491,7 @@ func (s *Store) DeleteAPIKey(ctx context.Context, userID, keyID string) error {
 }
 
 func (s *Store) AuthenticateAPIKey(ctx context.Context, raw string) (*User, error) {
-	if !strings.HasPrefix(raw, apiKeyPrefix) {
+	if !s.acceptsAPIKey(raw) {
 		return nil, ErrUnauthorized
 	}
 	h := hashToken(raw)
