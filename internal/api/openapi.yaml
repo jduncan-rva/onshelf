@@ -1786,7 +1786,7 @@ paths:
         "401": { description: Authentication required }
         "403": { description: Admin access required }
     put:
-      summary: Replace LLM provider settings (admin only)
+      summary: Replace LLM provider settings (instance admin grant)
       description: Full replacement; omitted booleans are false. api_key keeps, replaces, or clears the encrypted key.
       requestBody:
         required: true
@@ -1801,11 +1801,11 @@ paths:
               schema: { $ref: "#/components/schemas/LLMSettings" }
         "400": { description: Invalid JSON, unknown field, invalid base_url/model_id/api_key, or enabled without base_url and model_id }
         "401": { description: Authentication required }
-        "403": { description: Admin access required, caller authenticated with an OIDC access token, or cross-origin request }
+        "403": { description: Instance admin access required (the family admin role alone is not enough), caller authenticated with an OIDC access token, or cross-origin request }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
   /household/llm/test:
     post:
-      summary: Test the saved LLM connection (admin only)
+      summary: Test the saved LLM connection (instance admin grant)
       description: >-
         Sends one small structured chat completion using the saved settings
         (even when disabled). No request body is accepted. Uses strict
@@ -1823,7 +1823,7 @@ paths:
                   response_format: { type: string, enum: [json_schema, json_object] }
         "400": { description: Request body supplied }
         "401": { description: Authentication required }
-        "403": { description: Admin access required }
+        "403": { description: Instance admin access required (the family admin role alone is not enough); no outbound request is made }
         "409": { description: base_url and model_id not saved, or the stored API key cannot be decrypted }
         "502":
           description: Distinct redacted upstream failure
@@ -1843,7 +1843,7 @@ paths:
         "401": { description: Authentication required }
         "403": { description: Admin access required }
     put:
-      summary: Replace embedding provider settings (admin only)
+      summary: Replace embedding provider settings (instance admin grant)
       description: >-
         Full replacement; omitted booleans are false. api_key keeps, replaces,
         or clears the encrypted key. Saving enabled wakes the catalog embedding indexer.
@@ -1860,11 +1860,11 @@ paths:
               schema: { $ref: "#/components/schemas/EmbeddingSettings" }
         "400": { description: Invalid JSON, unknown field, invalid base_url/model_id/api_key, or enabled without base_url and model_id }
         "401": { description: Authentication required }
-        "403": { description: Admin access required, caller authenticated with an OIDC access token, or cross-origin request }
+        "403": { description: Instance admin access required (the family admin role alone is not enough), caller authenticated with an OIDC access token, or cross-origin request }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
   /household/embeddings/test:
     post:
-      summary: Test the saved embedding connection (admin only)
+      summary: Test the saved embedding connection (instance admin grant)
       description: >-
         Embeds one fixed test string with the saved settings (even when
         disabled) via {base_url}/embeddings. No request body is accepted; no redirects.
@@ -1882,7 +1882,7 @@ paths:
                   dimensions: { type: integer, minimum: 1 }
         "400": { description: Request body supplied }
         "401": { description: Authentication required }
-        "403": { description: Admin access required }
+        "403": { description: Instance admin access required (the family admin role alone is not enough); no outbound request is made }
         "409": { description: base_url and model_id not saved, or the stored API key cannot be decrypted }
         "502":
           description: Distinct redacted upstream failure (including an invalid or empty vector as bad_response)
@@ -1925,7 +1925,7 @@ paths:
         "401": { description: Authentication required }
         "403": { description: Admin access required }
     put:
-      summary: Replace reranker provider settings (admin only)
+      summary: Replace reranker provider settings (instance admin grant)
       description: >-
         Full replacement; omitted booleans are false. api_key keeps, replaces,
         or clears the encrypted key.
@@ -1942,11 +1942,11 @@ paths:
               schema: { $ref: "#/components/schemas/RerankerSettings" }
         "400": { description: Invalid JSON, unknown field, invalid base_url/model_id/api_key, or enabled without base_url and model_id }
         "401": { description: Authentication required }
-        "403": { description: Admin access required, caller authenticated with an OIDC access token, or cross-origin request }
+        "403": { description: Instance admin access required (the family admin role alone is not enough), caller authenticated with an OIDC access token, or cross-origin request }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
   /household/reranker/test:
     post:
-      summary: Test the saved reranker connection (admin only)
+      summary: Test the saved reranker connection (instance admin grant)
       description: >-
         Reranks a fixed query over two fixed documents with the saved settings
         (even when disabled) via {base_url}/rerank. No request body is accepted; no redirects.
@@ -1964,7 +1964,7 @@ paths:
                   results: { type: integer, const: 2 }
         "400": { description: Request body supplied }
         "401": { description: Authentication required }
-        "403": { description: Admin access required }
+        "403": { description: Instance admin access required (the family admin role alone is not enough); no outbound request is made }
         "409": { description: base_url and model_id not saved, or the stored API key cannot be decrypted }
         "502":
           description: Distinct redacted upstream failure (including a malformed, out-of-range, or duplicate result as bad_response)
