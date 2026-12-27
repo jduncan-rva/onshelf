@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
 	"github.com/jduncan-rva/onshelf/internal/library"
 	"github.com/jduncan-rva/onshelf/internal/metadata"
@@ -609,5 +610,129 @@ func (f *routerFixture) raceInstanceAdminDelete(alice reqAuth, grant bool, i int
 	f.want(http.StatusNotFound, method, adminPath, alice, nil)
 	if slices.Contains(f.familyDirs(), fam) {
 		f.t.Fatal("lookup after delete recreated storage")
+	}
+}
+
+func TestFamilyInstanceAdminList(t *testing.T) {
+	t.Parallel()
+	idp := newBearerIdP(t)
+	provider, err := auth.NewSSOProvider(auth.SSOConfig{
+		ClientID: mockClientID, ClientSecret: mockClientSecret, RedirectURL: mockRedirectURL,
+		IssuerURL: idp.srv.URL, ResourceURI: bearerResourceURI, Transport: idp.srv.Client().Transport,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newRouterFixture(t, provider) // role gate off
+	ctx := t.Context()
+	alice := f.signIn("/api/v1/auth/setup", "alice@example.test", "alice-pass-123", "Alice")
+	aliceUser := f.me(alice)
+	f.linkSSO(aliceUser.FamilyID, aliceUser, idp.srv.URL, "alice-sub")
+	f.addFamily("Bob Family", "bob@example.test", "bob-pass-456")
+	bob := f.signIn("/api/v1/auth/login", "bob@example.test", "bob-pass-456", "")
+
+	// Control-only families: one active, one suspended, one routeless grant.
+	active, err := f.control.PublishFamilyWithInstanceAdmin(ctx, db.NewID(), "Ghost", "ghost@example.test", "ghost-user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	suspended, err := f.control.PublishFamilyWithInstanceAdmin(ctx, db.NewID(), "Asleep", "asleep@example.test", "asleep-user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.control.UpdateFamily(ctx, suspended.ID, "", db.FamilySuspended); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.control.SetInstanceAdmin(ctx, active.ID, "routeless-user", true); err != nil {
+		t.Fatal(err)
+	}
+
+	f.want(http.StatusUnauthorized, "GET", "/api/v1/families/instance-admins", reqAuth{}, nil)
+	f.want(http.StatusForbidden, "GET", "/api/v1/families/instance-admins", bob, nil)
+	token := reqAuth{bearer: idp.mint(t, "alice-sub", "onshelf:read onshelf:write", nil)}
+	f.want(http.StatusForbidden, "GET", "/api/v1/families/instance-admins", token, nil)
+
+	dirs := f.familyDirs()
+	var got []map[string]any
+	if err := json.Unmarshal(f.want(http.StatusOK, "GET", "/api/v1/families/instance-admins", alice, nil), &got); err != nil {
+		t.Fatal(err)
+	}
+	if after := f.familyDirs(); !slices.Equal(after, dirs) || slices.Contains(after, active.ID) || slices.Contains(after, suspended.ID) {
+		t.Fatalf("listing admitted family storage: %v -> %v", dirs, after)
+	}
+	want := []map[string]any{
+		{"family_id": aliceUser.FamilyID, "family_name": aliceUser.FamilyName, "user_id": aliceUser.ID, "email": "alice@example.test"},
+		{"family_id": active.ID, "family_name": "Ghost", "user_id": "ghost-user", "email": "ghost@example.test"},
+		{"family_id": active.ID, "family_name": "Ghost", "user_id": "routeless-user", "email": nil},
+		{"family_id": suspended.ID, "family_name": "Asleep", "user_id": "asleep-user", "email": "asleep@example.test"},
+	}
+	slices.SortFunc(want, func(a, b map[string]any) int {
+		return strings.Compare(a["family_id"].(string)+a["user_id"].(string), b["family_id"].(string)+b["user_id"].(string))
+	})
+	gotJSON, _ := json.Marshal(got)
+	if wantJSON, _ := json.Marshal(want); string(gotJSON) != string(wantJSON) {
+		t.Fatalf("instance admins = %s, want %s", gotJSON, wantJSON)
+	}
+}
+
+func TestFamilyLifecycleCreateInstanceAdmin(t *testing.T) {
+	t.Parallel()
+	create := func(name, email string, grant *bool) map[string]any {
+		body := map[string]any{"name": name, "email": email, "display_name": name, "password": "create-pass-123"}
+		if grant != nil {
+			body["instance_admin"] = *grant
+		}
+		return body
+	}
+	yes, no := true, false
+
+	off := newRouterFixture(t, nil)
+	alice := off.signIn("/api/v1/auth/setup", "alice@example.test", "alice-pass-123", "Alice")
+	dirs := off.familyDirs()
+	body := string(off.want(http.StatusForbidden, "POST", "/api/v1/families", alice, create("Denied", "denied@example.test", &yes)))
+	if !strings.Contains(body, "instance admin role management is disabled") {
+		t.Fatalf("gate-off create body = %s", body)
+	}
+	if grants, err := off.control.ListInstanceAdmins(t.Context()); err != nil || len(grants) != 1 || len(off.families(alice)) != 1 || !slices.Equal(off.familyDirs(), dirs) {
+		t.Fatalf("denied create had side effects: grants=%v err=%v", grants, err)
+	}
+	if _, err := off.control.LookupEmail(t.Context(), "denied@example.test"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("denied create routed email: %v", err)
+	}
+	logs := off.logs.String()
+	if !strings.Contains(logs, `"event":"family.create","outcome":"failure"`) || !strings.Contains(logs, `"event":"family.instance_admin.grant","outcome":"failure"`) ||
+		strings.Contains(logs, `"event":"family.create","outcome":"success"`) {
+		t.Fatalf("gate-off audit:\n%s", logs)
+	}
+	// Explicit false behaves like omission even with the gate off.
+	var fam map[string]any
+	_ = json.Unmarshal(off.want(http.StatusCreated, "POST", "/api/v1/families", alice, create("Plain", "plain@example.test", &no)), &fam)
+	if len(fam) != 5 || fam["status"] != "active" {
+		t.Fatalf("plain family = %v", fam)
+	}
+	if off.me(off.signIn("/api/v1/auth/login", "plain@example.test", "create-pass-123", "")).IsInstanceAdmin {
+		t.Fatal("instance_admin=false granted the role")
+	}
+
+	on := newInstanceAdminRouterFixture(t, true, 1)
+	alice = on.signIn("/api/v1/auth/setup", "alice@example.test", "alice-pass-123", "Alice")
+	res, raw := on.do("POST", "/api/v1/families", alice, create("Dana", "dana@example.test", &yes))
+	fam = nil
+	_ = json.Unmarshal(raw, &fam)
+	if res.StatusCode != http.StatusCreated || len(res.Cookies()) != 0 || len(fam) != 5 || fam["name"] != "Dana" {
+		t.Fatalf("gate-on create = %d cookies=%v: %s", res.StatusCode, res.Cookies(), raw)
+	}
+	dana := on.signIn("/api/v1/auth/login", "dana@example.test", "create-pass-123", "")
+	danaUser := on.me(dana)
+	if danaUser.FamilyID != fam["id"] || danaUser.Role != "admin" || !danaUser.IsInstanceAdmin {
+		t.Fatalf("dana = %+v", danaUser)
+	}
+	on.want(http.StatusOK, "GET", "/api/v1/families/instance-admins", dana, nil)
+	logs = on.logs.String()
+	if !strings.Contains(logs, `"event":"family.create","outcome":"success"`) ||
+		!strings.Contains(logs, `"target_id":"`+danaUser.FamilyID+`","target_user_id":"`+danaUser.ID+`"`) ||
+		!strings.Contains(logs, `"event":"family.instance_admin.grant","outcome":"success"`) ||
+		strings.Contains(logs, "create-pass-123") {
+		t.Fatalf("gate-on audit:\n%s", logs)
 	}
 }
