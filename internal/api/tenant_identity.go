@@ -77,9 +77,6 @@ func (r *TenantIdentityRouter) linkBrowserSSO(ctx context.Context, id auth.SSOId
 	if err != nil {
 		return TenantSSOIdentity{}, err
 	}
-	if err := r.requireActiveFamily(ctx, emailRoute.FamilyID, auth.ErrSSONotPermitted); err != nil {
-		return TenantSSOIdentity{}, err
-	}
 	linked, err := r.linkFamilySSO(ctx, emailRoute, id, policy)
 	if err == nil {
 		return TenantSSOIdentity{FamilyID: emailRoute.FamilyID, User: linked}, nil
@@ -93,7 +90,7 @@ func (r *TenantIdentityRouter) linkBrowserSSO(ctx context.Context, id auth.SSOId
 func (r *TenantIdentityRouter) linkFamilySSO(ctx context.Context, route db.ControlRoute, id auth.SSOIdentity, policy auth.SSOPolicy) (*auth.User, error) {
 	var linked *auth.User
 	var localLinked bool
-	err := r.withFamilyAuth(route.FamilyID, func(store *auth.Store) error {
+	err := r.withFamilyAuth(ctx, route.FamilyID, auth.ErrSSONotPermitted, func(store *auth.Store) error {
 		routeErr := r.control.WithSSORoute(ctx, id.Provider, id.Subject, route.FamilyID, route.UserID, func() error {
 			u, err := store.LinkSSOIdentity(ctx, id, route.UserID, policy)
 			if err != nil {
@@ -131,11 +128,8 @@ func (r *TenantIdentityRouter) resolveSSORouteConflict(ctx context.Context, atte
 }
 
 func (r *TenantIdentityRouter) confirmLinkedBrowserSSO(ctx context.Context, route db.ControlRoute, provider, subject string) (TenantSSOIdentity, error) {
-	if err := r.requireActiveFamily(ctx, route.FamilyID, auth.ErrSSONotPermitted); err != nil {
-		return TenantSSOIdentity{}, err
-	}
 	var user *auth.User
-	err := r.withFamilyAuth(route.FamilyID, func(store *auth.Store) error {
+	err := r.withFamilyAuth(ctx, route.FamilyID, auth.ErrSSONotPermitted, func(store *auth.Store) error {
 		u, err := store.LinkedSSOUser(ctx, provider, subject)
 		if err != nil {
 			return err
@@ -187,11 +181,8 @@ func (r *TenantIdentityRouter) ResolveVerifiedAccessToken(ctx context.Context, t
 	if err != nil {
 		return TenantAccessTokenGrant{}, err
 	}
-	if err := r.requireActiveFamily(ctx, route.FamilyID, auth.ErrInvalidAccessToken); err != nil {
-		return TenantAccessTokenGrant{}, err
-	}
 	var grant auth.AccessTokenGrant
-	err = r.withFamilyAuth(route.FamilyID, func(store *auth.Store) error {
+	err = r.withFamilyAuth(ctx, route.FamilyID, auth.ErrInvalidAccessToken, func(store *auth.Store) error {
 		var err error
 		grant, err = store.ResolveAccessToken(ctx, tok, route.UserID)
 		return err
@@ -202,22 +193,11 @@ func (r *TenantIdentityRouter) ResolveVerifiedAccessToken(ctx context.Context, t
 	return TenantAccessTokenGrant{FamilyID: route.FamilyID, Grant: grant}, nil
 }
 
-func (r *TenantIdentityRouter) requireActiveFamily(ctx context.Context, familyID string, rejectErr error) error {
-	family, err := r.control.Family(ctx, familyID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("%w: family is not registered", rejectErr)
-	}
-	if err != nil {
-		return err
-	}
-	if family.Status != "active" {
+func (r *TenantIdentityRouter) withFamilyAuth(ctx context.Context, familyID string, rejectErr error, fn func(*auth.Store) error) (err error) {
+	_, lease, err := r.pool.AcquireActive(ctx, r.control, familyID)
+	if errors.Is(err, tenant.ErrInactive) {
 		return fmt.Errorf("%w: family is not active", rejectErr)
 	}
-	return nil
-}
-
-func (r *TenantIdentityRouter) withFamilyAuth(familyID string, fn func(*auth.Store) error) (err error) {
-	lease, err := r.pool.Acquire(familyID)
 	if err != nil {
 		return err
 	}
