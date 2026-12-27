@@ -37,6 +37,10 @@ func (s *Store) AddToUpNext(ctx context.Context, userID, workID string, position
 		if _, err := tx.ExecContext(ctx, `INSERT INTO user_up_next(user_id,work_id,position,added_at) VALUES (?,?,?,?)`, userID, workID, len(ids)+1, s.now().UnixMilli()); err != nil {
 			return err
 		}
+		// Appending at the end keeps existing positions 1..N contiguous; no renumbering needed.
+		if position == nil || *position > len(ids) {
+			return tx.Commit()
+		}
 	} else {
 		ids = slices.Delete(ids, idx, idx+1)
 	}
