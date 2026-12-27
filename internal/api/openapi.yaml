@@ -192,6 +192,50 @@ components:
         allow_instance_admin_roles:
           type: boolean
           description: Reserved for role gate toggling; always false in this release.
+    Family:
+      type: object
+      description: >-
+        Control-registry metadata for one family. Discloses no members, catalog,
+        or storage paths.
+      required: [id, name, status, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          description: Family ID (32 lowercase hexadecimal characters).
+        name: { type: string }
+        status:
+          type: string
+          enum: [active, suspended, deleting]
+          description: >-
+            Only `active` families are routable. `suspended` and `deleting`
+            families fail closed like unknown families (`401` for requests).
+            `deleting` is set by `DELETE` and cannot be set through PATCH.
+        created_at: { type: integer, format: int64, description: Unix milliseconds }
+        updated_at: { type: integer, format: int64, description: Unix milliseconds }
+    FamilyCreate:
+      type: object
+      additionalProperties: false
+      required: [name, email, display_name, password]
+      description: >-
+        Creates a family and its initial `admin` account. The initial admin is
+        not an instance admin; instance grants are bootstrap-only and cannot be
+        created through this contract.
+      properties:
+        name: { type: string }
+        email: { type: string }
+        display_name: { type: string }
+        password: { type: string, description: At least 8 and at most 72 bytes }
+    FamilyUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: At least one of `name` or `status` is required.
+      properties:
+        name: { type: string }
+        status:
+          type: string
+          enum: [active, suspended]
+          description: Suspending makes the family non-routable; reactivating restores routing.
     ImportSummary:
       type: object
       required: [rows_processed, works_created, works_updated, copies_added, read_runs_added, skipped]
@@ -1623,6 +1667,103 @@ paths:
         "401": { description: Authentication required }
         "403": { description: Admin access required, or the caller is an OIDC access token }
         "404": { description: Target user not found }
+  /families:
+    get:
+      summary: List families (instance admin grant)
+      description: >-
+        Returns control metadata for every family as an array of `Family`.
+        Requires the instance admin grant in the control registry; a family
+        `admin` role alone is rejected. Grants are bootstrap-only, so no route
+        creates one.
+      responses:
+        "200":
+          description: Array of Family metadata
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Family" }
+        "401": { description: "Authentication required, or the credential is invalid or revoked" }
+        "403": { description: Instance admin grant required }
+    post:
+      summary: Create a family and its initial admin (instance admin grant)
+      description: >-
+        Creates a family from `FamilyCreate`, registers its initial `admin`
+        account and email route, and returns the new `Family` with `201`. No
+        session cookie is issued. Requires the instance admin grant and rejects
+        cross-origin requests. The email must not already be routed to another
+        family (`409`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FamilyCreate" }
+      responses:
+        "201":
+          description: Family created; returns Family metadata
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Family" }
+        "400": { description: Invalid JSON body or invalid fields }
+        "401": { description: "Authentication required, or the credential is invalid or revoked" }
+        "403": { description: "Instance admin grant required, or cross-origin request" }
+        "409": { description: "Email already routed to a family, or a family lifecycle conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+  /families/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+        description: Family ID (32 lowercase hexadecimal characters).
+    patch:
+      summary: Rename a family or set it active or suspended (instance admin grant)
+      description: >-
+        Applies a `FamilyUpdate` and returns the updated `Family`. Suspension
+        stops new admissions for the family: its sessions and API keys fail
+        closed for new requests, and background passes stop starting for it.
+        Work already leased when suspension lands is not cancelled. Reactivation
+        restores routing. `deleting` is not a valid `status` here (`400`).
+        A suspension that would leave no active family holding an instance
+        admin grant is refused with `409`. That is a policy conflict: retrying
+        it unchanged fails again until another family is active with a grant.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FamilyUpdate" }
+      responses:
+        "200":
+          description: Family updated; returns Family metadata
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Family" }
+        "400": { description: "Invalid JSON body, empty update, unknown field, or invalid status (including deleting)" }
+        "401": { description: "Authentication required, or the credential is invalid or revoked" }
+        "403": { description: "Instance admin grant required, or cross-origin request" }
+        "404": { description: Unknown family }
+        "409": { description: "Policy conflict: the family is deleting, or suspension would leave no active family with an instance admin grant. Not cured by waiting." }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+    delete:
+      summary: Delete a family (instance admin grant)
+      description: >-
+        Marks the family `deleting` (non-routable) and then removes its storage.
+        Returns `204` only when deletion completes. Deletion is refused with `409`
+        when it would remove the last instance admin grant held by an active
+        family; that is a policy conflict and waiting does not cure it. A `409`
+        from a temporary live lease means the family is in use right now: nothing
+        was removed, so retry the same request after a short wait. If cleanup
+        fails after the family was marked `deleting`, the family stays
+        non-routable and the response is `500` with a redacted error. Correct the
+        storage problem, then repeat `DELETE` on the `deleting` record to finish.
+        A `404` after completion means the family is gone.
+      responses:
+        "204": { description: Family deleted }
+        "401": { description: "Authentication required, or the credential is invalid or revoked" }
+        "403": { description: "Instance admin grant required, or cross-origin request" }
+        "404": { description: Unknown family }
+        "409": { description: "Policy conflict: deletion would remove the last instance admin grant held by an active family (not cured by waiting), or a temporary live lease holds the family (retry after a short wait)" }
+        "500": { description: "Cleanup failed after the family was marked deleting; the family stays non-routable. Fix the storage problem and repeat DELETE." }
   /household/search-links:
     get:
       summary: List household external search links
