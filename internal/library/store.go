@@ -9,12 +9,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/openwarnings/taxonomy"
 )
 
 var (
+	ErrWorkLimit    = errors.New("family work limit reached")
 	ErrNotFound     = errors.New("not found")
 	ErrInvalidInput = errors.New("invalid input")
 	ErrConflict     = errors.New("another household member has reading history on this book")
@@ -23,6 +25,7 @@ var (
 type Store struct {
 	db                                *sql.DB
 	coversDir                         string
+	maxWorks                          atomic.Int64
 	now                               func() time.Time
 	taxonomyMu                        sync.RWMutex
 	taxonomyProvider                  func() *taxonomy.Taxonomy
@@ -39,6 +42,11 @@ func NewStore(conn *sql.DB, coversDir string) *Store {
 		coversDir: coversDir,
 		now:       time.Now,
 	}
+}
+
+// SetMaxWorks sets the family catalog limit for new works. Zero is unlimited.
+func (s *Store) SetMaxWorks(max int) {
+	s.maxWorks.Store(int64(max))
 }
 
 // LLMEnabledFunc reports whether household LLM features are enabled, reading
