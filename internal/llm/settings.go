@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -63,9 +64,30 @@ type Config struct {
 
 // Store persists household LLM settings with the API key encrypted at rest.
 type Store struct {
-	db  *sql.DB
-	box *secretkey.Box
-	now func() time.Time
+	db          *sql.DB
+	box         *secretkey.Box
+	now         func() time.Time
+	authorityMu sync.RWMutex
+	authority   func(context.Context) (bool, error)
+}
+
+// SetProviderAuthority installs an optional read-time authority check for
+// Config. When set and returning false, Config returns a disabled zero Config;
+// any error from the check is returned directly.
+func (s *Store) SetProviderAuthority(check func(context.Context) (bool, error)) {
+	s.authorityMu.Lock()
+	s.authority = check
+	s.authorityMu.Unlock()
+}
+
+func (s *Store) checkAuthority(ctx context.Context) (bool, error) {
+	s.authorityMu.RLock()
+	check := s.authority
+	s.authorityMu.RUnlock()
+	if check == nil {
+		return true, nil
+	}
+	return check(ctx)
 }
 
 // NewStore derives the chat LLM API key encryption key from the master key. A
@@ -117,6 +139,13 @@ func (s *Store) Get(ctx context.Context) (Settings, error) {
 
 // Config returns the decrypted configuration for building a Client.
 func (s *Store) Config(ctx context.Context) (Config, error) {
+	allowed, err := s.checkAuthority(ctx)
+	if err != nil {
+		return Config{}, err
+	}
+	if !allowed {
+		return Config{}, nil
+	}
 	st, blob, err := s.read(ctx)
 	if err != nil {
 		return Config{}, err

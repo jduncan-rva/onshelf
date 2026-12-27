@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -73,10 +74,31 @@ var embeddingSpec = providerSpec{
 
 // ProviderStore persists one household provider's settings with the API key encrypted at rest.
 type ProviderStore struct {
-	spec providerSpec
-	db   *sql.DB
-	box  *secretkey.Box
-	now  func() time.Time
+	spec        providerSpec
+	db          *sql.DB
+	box         *secretkey.Box
+	now         func() time.Time
+	authorityMu sync.RWMutex
+	authority   func(context.Context) (bool, error)
+}
+
+// SetProviderAuthority installs an optional read-time authority check for
+// Config. When set and returning false, Config returns a disabled zero
+// ProviderConfig; any error from the check is returned directly.
+func (s *ProviderStore) SetProviderAuthority(check func(context.Context) (bool, error)) {
+	s.authorityMu.Lock()
+	s.authority = check
+	s.authorityMu.Unlock()
+}
+
+func (s *ProviderStore) checkAuthority(ctx context.Context) (bool, error) {
+	s.authorityMu.RLock()
+	check := s.authority
+	s.authorityMu.RUnlock()
+	if check == nil {
+		return true, nil
+	}
+	return check(ctx)
 }
 
 // NewEmbeddingStore derives the embedding API key encryption key from the master key.
@@ -124,6 +146,13 @@ func (s *ProviderStore) Get(ctx context.Context) (ProviderSettings, error) {
 
 // Config returns the decrypted configuration for building a provider client.
 func (s *ProviderStore) Config(ctx context.Context) (ProviderConfig, error) {
+	allowed, err := s.checkAuthority(ctx)
+	if err != nil {
+		return ProviderConfig{}, err
+	}
+	if !allowed {
+		return ProviderConfig{}, nil
+	}
 	st, blob, err := s.read(ctx)
 	if err != nil {
 		return ProviderConfig{}, err

@@ -326,10 +326,26 @@ func (f *serveFamilies) requestConfig(id string, lease *tenant.Lease) (api.Confi
 	return family.Config, nil
 }
 
+func (f *serveFamilies) enforceProviderAuthority(ctx context.Context, id string, conn *sql.DB) error {
+	admin, err := f.control.FamilyHasInstanceAdmin(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !admin {
+		if err := llm.DisableProviders(ctx, conn); err != nil {
+			return fmt.Errorf("disable providers for family without instance admin: %w", err)
+		}
+	}
+	return nil
+}
+
 func (f *serveFamilies) forLease(id string, lease *tenant.Lease) (*serveFamily, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.conn == lease.DB {
+		if err := f.enforceProviderAuthority(context.Background(), id, lease.DB); err != nil {
+			return nil, err
+		}
 		return f.current, nil
 	}
 	family, err := f.build(id, lease)
@@ -348,28 +364,28 @@ func (f *serveFamilies) build(id string, lease *tenant.Lease) (*serveFamily, err
 	lib.SetOpenWarningsLookup(openWarningsLookupAdapter{svc: f.warnings})
 	lib.SetOpenWarningsContributionAvailable(f.warnings.ContributionAvailable)
 
-	admin, err := f.control.FamilyHasInstanceAdmin(context.Background(), id)
-	if err != nil {
+	if err := f.enforceProviderAuthority(context.Background(), id, lease.DB); err != nil {
 		return nil, err
 	}
-	if !admin {
-		if err := llm.DisableProviders(context.Background(), lease.DB); err != nil {
-			return nil, fmt.Errorf("disable providers for family without instance admin: %w", err)
-		}
-	}
 
+	authority := func(ctx context.Context) (bool, error) {
+		return f.control.FamilyHasInstanceAdmin(ctx, id)
+	}
 	settings, err := llm.NewFamilyStore(lease.DB, id, f.key)
 	if err != nil {
 		return nil, fmt.Errorf("init llm settings: %w", err)
 	}
+	settings.SetProviderAuthority(authority)
 	embeddings, err := llm.NewFamilyEmbeddingStore(lease.DB, id, f.key)
 	if err != nil {
 		return nil, fmt.Errorf("init embedding settings: %w", err)
 	}
+	embeddings.SetProviderAuthority(authority)
 	reranker, err := llm.NewFamilyRerankerStore(lease.DB, id, f.key)
 	if err != nil {
 		return nil, fmt.Errorf("init reranker settings: %w", err)
 	}
+	reranker.SetProviderAuthority(authority)
 	metadataCfg := f.metadata
 	metadataCfg.CoversDir, metadataCfg.FamilyID = lease.CoversDir, id
 	family := &serveFamily{
