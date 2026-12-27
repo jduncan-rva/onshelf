@@ -221,3 +221,26 @@ func TestEnabledTx(t *testing.T) {
 	}
 	check(false)
 }
+
+func TestStoreFamilyIsolation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, conn, _ := newTestStore(t)
+	const famA, famB = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+	a, err := NewFamilyStore(conn, famA, testMasterKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := "sk-fam"
+	if _, err := a.Save(ctx, Update{BaseURL: "http://localhost:11434/v1", ModelID: "m", APIKey: &k}); err != nil {
+		t.Fatal(err)
+	}
+	same, _ := NewFamilyStore(conn, famA, testMasterKey(t))
+	if cfg, err := same.Config(ctx); err != nil || cfg.apiKey != k {
+		t.Fatalf("same family = %q, %v", cfg.apiKey, err)
+	}
+	other, _ := NewFamilyStore(conn, famB, testMasterKey(t))
+	if _, err := other.Config(ctx); !errors.Is(err, ErrDecrypt) {
+		t.Fatalf("other family: %v", err)
+	}
+}

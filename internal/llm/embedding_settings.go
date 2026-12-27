@@ -81,14 +81,19 @@ type ProviderStore struct {
 
 // NewEmbeddingStore derives the embedding API key encryption key from the master key.
 func NewEmbeddingStore(conn *sql.DB, masterKey *secretkey.MasterKey) (*EmbeddingStore, error) {
-	return newProviderStore(conn, masterKey, embeddingSpec)
+	return NewFamilyEmbeddingStore(conn, FixtureFamilyID, masterKey)
 }
 
-func newProviderStore(conn *sql.DB, masterKey *secretkey.MasterKey, spec providerSpec) (*ProviderStore, error) {
+// NewFamilyEmbeddingStore derives the embedding API key encryption key for one family.
+func NewFamilyEmbeddingStore(conn *sql.DB, familyID string, masterKey *secretkey.MasterKey) (*EmbeddingStore, error) {
+	return newProviderStore(conn, familyID, masterKey, embeddingSpec)
+}
+
+func newProviderStore(conn *sql.DB, familyID string, masterKey *secretkey.MasterKey, spec providerSpec) (*ProviderStore, error) {
 	if conn == nil {
 		return nil, fmt.Errorf("%s settings store: nil database", spec.label)
 	}
-	box, err := masterKey.Box(spec.purpose)
+	box, err := masterKey.FamilyBox(familyID, spec.purpose)
 	if err != nil {
 		return nil, fmt.Errorf("%s settings: %w", spec.label, err)
 	}

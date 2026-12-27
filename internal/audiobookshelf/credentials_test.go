@@ -251,3 +251,35 @@ func TestCredentialStoreTamperAADRemovalAndCascade(t *testing.T) {
 		t.Fatalf("expected 0 linked users after FK cascade, got %v (%v)", ids, err)
 	}
 }
+
+func TestCredentialStoreFamilyIsolation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fx := newCredFixture(t)
+	const famA, famB = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+
+	a, err := NewFamilyCredentialStore(fx.conn, famA, testMasterKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Save(ctx, fx.alice.ID, "https://abs.example.test", "fam_tok", nil); err != nil {
+		t.Fatal(err)
+	}
+	again, err := NewFamilyCredentialStore(fx.conn, famA, testMasterKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err := again.load(ctx, fx.alice.ID); err != nil || c.Token != "fam_tok" {
+		t.Fatalf("same family reopen = %+v, %v", c, err)
+	}
+	b, err := NewFamilyCredentialStore(fx.conn, famB, testMasterKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.load(ctx, fx.alice.ID); !errors.Is(err, ErrDecrypt) {
+		t.Fatalf("other family: want ErrDecrypt, got %v", err)
+	}
+	if _, err := NewFamilyCredentialStore(fx.conn, "bad", testMasterKey(t)); err == nil {
+		t.Fatal("invalid family ID accepted")
+	}
+}
