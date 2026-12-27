@@ -23,8 +23,9 @@ import (
 
 // TenantRouterConfig wires the outer multi-family HTTP handler.
 type TenantRouterConfig struct {
-	Control *db.Control
-	Pool    *tenant.Pool
+	MaxFamilyMembers int
+	Control          *db.Control
+	Pool             *tenant.Pool
 	// Family builds one request's family-bound dependencies from its lease.
 	// The router sets Auth, the instance-wide fields below and wake hooks; the
 	// returned Config must not be used after the request returns.
@@ -77,6 +78,7 @@ func NewTenantRouter(cfg TenantRouterConfig) (*TenantRouter, error) {
 		identity: NewTenantIdentityRouter(cfg.Control, cfg.Pool, cfg.SSO),
 		limits:   make(map[string]*endpointLimiter),
 	}
+	t.accounts.maxMembers = cfg.MaxFamilyMembers
 	t.base = newServer(t.instanceConfig(Config{}), newSharedState(cfg.TrustedProxies), newEndpointLimiter(), nil)
 	t.base.hasAccounts = t.hasFamilies
 	t.own = http.NewServeMux()

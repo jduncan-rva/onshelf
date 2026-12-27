@@ -33,6 +33,7 @@ func (s *Server) handleDismissDiscover(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleWishlistDiscover(w http.ResponseWriter, r *http.Request) {
 	work, err := s.cfg.Library.WishlistDiscoverCandidate(r.Context(), currentUser(r).ID, r.PathValue("id"))
 	if err != nil {
+		s.auditWorkLimit(r, err)
 		mapErr(w, err)
 		return
 	}

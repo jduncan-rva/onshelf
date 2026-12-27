@@ -100,6 +100,7 @@ func (s *Server) handleWishlistSeriesVolume(w http.ResponseWriter, r *http.Reque
 	}
 	work, err := s.cfg.Library.WishlistSeriesVolume(r.Context(), currentUser(r).ID, r.PathValue("id"), position)
 	if err != nil {
+		s.auditWorkLimit(r, err)
 		mapErr(w, err)
 		return
 	}

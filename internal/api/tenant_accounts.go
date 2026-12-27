@@ -14,12 +14,15 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/tenant"
 )
 
+var errFamilyMemberLimit = errors.New("family member limit reached")
+
 // tenantAccounts coordinates password accounts between the control registry
 // and per-family databases. The two SQLite files never share a transaction, so
 // every cross-file step either commits its route last or compensates locally.
 type tenantAccounts struct {
-	control *db.Control
-	pool    *tenant.Pool
+	control    *db.Control
+	pool       *tenant.Pool
+	maxMembers int
 	// createMu serializes local user creation with orphan repair so a repair
 	// never deletes a concurrent creation that has not registered its route yet.
 	createMu sync.Mutex
@@ -147,6 +150,9 @@ func (a *tenantAccounts) CreateUser(ctx context.Context, conn *sql.DB, familyID,
 	}
 	a.createMu.Lock()
 	defer a.createMu.Unlock()
+	if err := a.checkMemberLimit(ctx, conn, familyID, email); err != nil {
+		return nil, err
+	}
 	u, err := store.CreateUser(ctx, email, displayName, password, role)
 	if errors.Is(err, auth.ErrEmailTaken) {
 		if err := a.repairUnrouted(ctx, conn, familyID, email); err != nil {
@@ -175,6 +181,33 @@ func (a *tenantAccounts) CreateUser(ctx context.Context, conn *sql.DB, familyID,
 		// Unknown outcome: keep the row; a retry repairs it if it stayed unrouted.
 		return nil, errors.Join(err, fmt.Errorf("confirm email route: %w", lookupErr))
 	}
+}
+
+func (a *tenantAccounts) checkMemberLimit(ctx context.Context, conn *sql.DB, familyID, email string) error {
+	if a.maxMembers == 0 {
+		return nil
+	}
+	var count int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&count); err != nil {
+		return fmt.Errorf("count family users: %w", err)
+	}
+	if count < a.maxMembers {
+		return nil
+	}
+	err := a.repairUnrouted(ctx, conn, familyID, email)
+	if err == auth.ErrEmailTaken {
+		return errFamilyMemberLimit
+	}
+	if err != nil {
+		return err
+	}
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&count); err != nil {
+		return fmt.Errorf("count family users after orphan repair: %w", err)
+	}
+	if count >= a.maxMembers {
+		return errFamilyMemberLimit
+	}
+	return nil
 }
 
 // repairUnrouted deletes the local password user holding email when the
