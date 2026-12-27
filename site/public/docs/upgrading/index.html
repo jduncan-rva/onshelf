@@ -155,7 +155,7 @@ ONSHELF_DATA_DIR=/var/lib/onshelf /usr/local/bin/onshelf backup /var/backups/ons
             </div>
 
             <h2 id="instance-admin-gate">Instance-admin gate for AI providers</h2>
-            <p>Saving or testing the LLM, embeddings, and reranker endpoints now requires the instance-admin grant, not the family <code>admin</code> role. Other family admins get <code>403</code>. The grant is held by each family's bootstrap owner.</p>
+            <p>Saving or testing the LLM, embeddings, and reranker endpoints now requires the instance-admin grant, not the family <code>admin</code> role. Other family admins get <code>403</code>. The grant is held by the owner who bootstrapped the instance (the first family). Other family admins do not hold it unless an operator grants it.</p>
             <ul>
               <li><strong>One-family installs.</strong> No action is needed. The owner holds the grant, so stored providers keep working and nothing needs re-saving.</li>
               <li><strong>Families with no instance admin.</strong> On startup, <code>onshelf serve</code> force-disables any stored AI provider in a family that has no instance-admin member. Those providers stay off until a member who holds the instance-admin grant saves them again. Discover, impression extraction, and semantic search then behave as if the provider were disabled.</li>
