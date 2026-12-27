@@ -1428,7 +1428,7 @@ func TestAPICredentialLookupErrorsSurface(t *testing.T) {
 	}
 
 	// Seed a real API key and work so the MCP check uses a valid request.
-	alex, err := authStore.AuthenticatePassword(bg, "alex@example.test", "password123")
+	alex, _, _, err := authStore.LoginPassword(bg, "alex@example.test", "password123")
 	if err != nil {
 		t.Fatalf("authenticate alex: %v", err)
 	}
