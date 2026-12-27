@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -71,21 +70,14 @@ func TestDownloadCoverFamilyBudgetConcurrentResolvers(t *testing.T) {
 }
 
 func TestEnrichCoverFamilyBudget(t *testing.T) {
-	// This test changes the process-wide audit logger.
+	t.Parallel()
 	var logs bytes.Buffer
-	logger, writer, flags := slog.Default(), log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	t.Cleanup(func() {
-		slog.SetDefault(logger)
-		log.SetOutput(writer)
-		log.SetFlags(flags)
-	})
-
 	ctx := context.Background()
 	e, store, user, _ := enricherFixture(t, map[string]string{
 		"/isbn/9780441172719.json": `{"title":"Private title","works":[{"key":"/works/OL1W"}],"covers":[7]}`,
 		"/works/OL1W.json":         `{"description":"Enriched description"}`,
 	})
+	e.auditLogger = slog.New(slog.NewJSONHandler(&logs, nil))
 	e.resolver.cfg.MaxCoverBytes = int64(len(testPNG))
 	e.resolver.cfg.FamilyID = "family-test"
 	coverURL := e.resolver.cfg.OpenLibraryBase + "/cover.png"
@@ -109,7 +101,7 @@ func TestEnrichCoverFamilyBudget(t *testing.T) {
 		t.Fatalf("expected one structured audit record: %v, logs=%s", err, &logs)
 	}
 	for key, want := range map[string]any{
-		"event": "family_limit", "outcome": "denied", "limit": "cover_bytes",
+		"msg": "audit", "event": "family_limit", "outcome": "denied", "limit": "cover_bytes",
 		"max": float64(len(testPNG)), "family_id": "family-test", "work_id": w.ID,
 	} {
 		if audit[key] != want {

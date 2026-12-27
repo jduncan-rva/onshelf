@@ -34,6 +34,7 @@ type Enricher struct {
 	cancel      context.CancelFunc
 	wg          sync.WaitGroup
 	workTimeout time.Duration
+	auditLogger *slog.Logger
 	// OnCatalogEnriched, when set before Start, is called after an enrichment
 	// succeeds, changes catalog data, or queues a newly eligible work for tags.
 	OnCatalogEnriched func()
@@ -47,6 +48,7 @@ func NewEnricher(store *library.Store, resolver *Resolver) *Enricher {
 		ctx:         ctx,
 		cancel:      cancel,
 		workTimeout: 8 * time.Second,
+		auditLogger: slog.New(slog.NewJSONHandler(os.Stderr, nil)),
 		store:       store,
 		resolver:    resolver,
 		wake:        make(chan struct{}, 1),
@@ -312,7 +314,7 @@ func (e *Enricher) downloadAsset(ctx context.Context, kind, entityID, name, asse
 		if kind == "author photo" {
 			idField = "author_id"
 		}
-		slog.Info("family limit", "event", "family_limit", "outcome", "denied",
+		e.auditLogger.Info("audit", "event", "family_limit", "outcome", "denied",
 			"limit", "cover_bytes", "max", e.resolver.cfg.MaxCoverBytes,
 			"family_id", e.resolver.cfg.FamilyID, idField, entityID)
 		return ""
