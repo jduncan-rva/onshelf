@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -431,17 +432,25 @@ func TestServeFamiliesCacheEviction(t *testing.T) {
 	t.Cleanup(func() { mustServe(t, control.Close()) })
 	pool, err := tenant.NewPool(dir, 1)
 	mustServe(t, err)
+	t.Cleanup(func() { mustServe(t, pool.Close()) })
 	warnings, err := serveWarnings(ctx, control, dir, openwarnings.Config{Disabled: true})
 	mustServe(t, err)
-	families := &serveFamilies{capacity: 1, control: control, key: serveTestKey(t), warnings: warnings, wake: func(string) {}}
+	families := &serveFamilies{control: control, key: serveTestKey(t), warnings: warnings, wake: func(string) {}}
 	pool.SetOnEvict(families.evict)
 	a, err := control.CreateFamily(ctx, "A", "active")
 	mustServe(t, err)
 	b, err := control.CreateFamily(ctx, "B", "active")
 	mustServe(t, err)
 
-	lease, err := pool.Acquire(a.ID)
-	mustServe(t, err)
+	acquire := func(id string) (*tenant.Lease, func()) {
+		lease, err := pool.Acquire(id)
+		mustServe(t, err)
+		var once sync.Once
+		release := func() { once.Do(func() { mustServe(t, lease.Release()) }) }
+		t.Cleanup(release)
+		return lease, release
+	}
+	lease, releaseA := acquire(a.ID)
 	first, err := families.forLease(a.ID, lease)
 	mustServe(t, err)
 	again, err := families.forLease(a.ID, lease)
@@ -450,20 +459,17 @@ func TestServeFamiliesCacheEviction(t *testing.T) {
 		t.Fatal("expected cached family reuse")
 	}
 	oldConn := lease.DB
-	mustServe(t, lease.Release())
+	releaseA()
 
-	lb, err := pool.Acquire(b.ID) // evicts A
-	mustServe(t, err)
+	lb, releaseB := acquire(b.ID) // evicts A
 	if _, ok := families.entries[a.ID]; ok {
 		t.Fatal("evicted family still cached")
 	}
 	_, err = families.forLease(b.ID, lb)
 	mustServe(t, err)
-	mustServe(t, lb.Release())
+	releaseB()
 
-	la, err := pool.Acquire(a.ID) // reopen A; evicts B
-	mustServe(t, err)
-	t.Cleanup(func() { mustServe(t, la.Release()) })
+	la, _ := acquire(a.ID) // reopen A; evicts B
 	fresh, err := families.forLease(a.ID, la)
 	mustServe(t, err)
 	families.evict(a.ID, oldConn) // delayed callback for the stale handle
@@ -471,6 +477,6 @@ func TestServeFamiliesCacheEviction(t *testing.T) {
 		t.Fatal("delayed evict removed newer handle")
 	}
 	if len(families.entries) > 1 {
-		t.Fatalf("cache exceeded capacity: %d", len(families.entries))
+		t.Fatalf("stale entries retained after eviction: %d", len(families.entries))
 	}
 }

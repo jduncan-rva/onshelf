@@ -225,6 +225,7 @@ type tenantServe struct {
 	pool        *tenant.Pool
 	warnings    *openwarnings.Service
 	coordinator *tenant.Coordinator
+	families    *serveFamilies
 	router      *api.TenantRouter
 
 	requests sync.RWMutex
@@ -251,7 +252,8 @@ func newTenantServe(ctx context.Context, dataDir string, key *secretkey.MasterKe
 		return nil, fmt.Errorf("init openwarnings: %w", err)
 	}
 
-	families := &serveFamilies{capacity: poolCapacity(cfg), control: app.control, key: key, maxWorks: cfg.familyMaxWorks, metadata: cfg.metadata, abs: cfg.abs, warnings: app.warnings}
+	families := &serveFamilies{control: app.control, key: key, maxWorks: cfg.familyMaxWorks, metadata: cfg.metadata, abs: cfg.abs, warnings: app.warnings}
+	app.families = families
 	app.pool.SetOnEvict(families.evict)
 	app.coordinator, err = tenant.StartCoordinator(ctx, tenant.CoordinatorConfig{
 		Pool: app.pool, Registry: app.control, Families: app.activeFamilies, Pass: families.runOnce,
@@ -330,10 +332,9 @@ func (a *tenantServe) Close() error {
 
 // Cache per-family dependencies for live pool handles to share ABS user locks
 // across concurrent requests and the pass. Entries are dropped when the pool
-// removes the handle (evict) and bounded by capacity (0 = unbounded). Callers
+// removes the handle (evict) and bounded by the pool's live handles. Callers
 // must hold their own lease.
 type serveFamilies struct {
-	capacity int
 	control  *db.Control
 	key      *secretkey.MasterKey
 	maxWorks int
@@ -403,12 +404,6 @@ func (f *serveFamilies) forLease(id string, lease *tenant.Lease) (*serveFamily, 
 	}
 	if f.entries == nil {
 		f.entries = make(map[string]serveFamilyEntry)
-	}
-	if _, replacing := f.entries[id]; !replacing && f.capacity > 0 && len(f.entries) >= f.capacity {
-		for victim := range f.entries {
-			delete(f.entries, victim)
-			break
-		}
 	}
 	f.entries[id] = serveFamilyEntry{conn: lease.DB, family: family}
 	return family, nil
