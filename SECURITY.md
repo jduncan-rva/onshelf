@@ -25,6 +25,7 @@ OnShelf is a self-hosted, single-binary application. Its security depends on how
 - **Server timeouts.** The server bounds `ReadHeaderTimeout`, `ReadTimeout`, `WriteTimeout` (set above the 90s LLM client timeout, about 120s) and `IdleTimeout`. Long-running import, export, sync, backfill and MCP routes get extended per-request deadlines. Keep it behind a proxy that also enforces request limits.
 - **Import and search bounds.** Uploads are size-limited and oversized ones are rejected with `413`. Concurrent imports are capped and excess requests get `429`. Row, ISBN and runs-per-row counts are capped. Search `q` is truncated to 256 characters and 16 terms. More than 20 `genre` filters or more than 20 `tag` filters returns `400`. Ratings reject NaN and Infinity values.
 - **Endpoint rate limits.** Expensive authenticated API routes enforce bounded in-memory, per-server fixed-window limits with per-user and strictly higher household-wide caps after authentication/admin checks (so unauthenticated or unauthorized calls consume no budget). Both buckets are checked atomically before either is consumed; rejected requests return `429` with a positive integer `Retry-After` header in seconds and JSON `{"error": "..."}`. Limits apply to imports (`POST /api/v1/import/storygraph`, `/import/goodreads`, `/import/isbns`: 10/15m per user, 20/15m household, alongside the 2 concurrent-import cap), metadata lookup and enrichment (`GET /api/v1/lookup`, `POST /api/v1/works/{id}/enrich`, `/authors/{id}/enrich`, `/series/{id}/enrich`: 60/1m per user, 120/1m household), Discover refresh (`POST /api/v1/discover/refresh`: 6/15m per user, 15/15m household), and AI extraction, tag indexing, and embedding backfills (`POST /api/v1/works/{id}/impression/extract`, `/impression-extractions/backfill`, `/works/{id}/tags/index`, `/works/tags/backfill`, `/household/embeddings/backfill`: 20/15m per user, 40/15m household).
+- **Per-family resource caps.** `ONSHELF_FAMILY_MAX_MEMBERS` (default `50`), `ONSHELF_FAMILY_MAX_WORKS` (default `100000`), and `ONSHELF_FAMILY_MAX_COVER_MIB` (default `4096`, in MiB) bound how much one family can add: members, catalog works, and cover-cache bytes. `0` means unlimited, and a negative or non-integer value fails startup. The caps limit only new admissions and never remove or hide data. A family that is over a cap, including after an operator lowers the cap, keeps full read, edit, delete, and match access to existing works. Denials return `403` with `family member limit reached` or `family work limit reached`, and each one writes a `family_limit` audit record. The caps protect shared disk and resources from one family's growth; they are not a defense against a malicious operator.
 - **Formula-safe CSV export.** Exported CSV cells that start with spreadsheet formula characters are neutralised, so opening an export in a spreadsheet does not execute injected formulas. Re-importing an export remains lossless.
 
 Accounts are local bcrypt passwords, optional OIDC SSO, or SHA-256-hashed API keys. Protect API keys and passwords as you would any other credential.
@@ -41,7 +42,7 @@ Each record includes:
 - `level` — log level
 - `msg` — always `"audit"`
 - `event` — event name (listed below)
-- `outcome` — `success`, `failure`, or `throttled`
+- `outcome` — `success`, `failure`, `throttled`, or `denied`
 - `actor_id` — ID of the acting account when known
 - `actor_role` — role of the acting account when known
 - `target_id` — ID of the affected user, API key, or resource when applicable
@@ -56,6 +57,7 @@ Each record includes:
 - **API keys:** `api_key.create`, `api_key.revoke`
 - **Settings:** `settings.llm.update`, `settings.embedding.update`, `settings.reranker.update`, `settings.openwarnings.update`, `settings.search_links.update`
 - **Connectors:** `audiobookshelf.link`, `audiobookshelf.unlink`
+- **Limits:** `family_limit` (`outcome` `denied`, with `limit` set to `members`, `works`, or `cover_bytes`, `max` set to the configured cap, and `family_id`)
 
 ### Redaction guarantee
 
