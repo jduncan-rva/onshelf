@@ -580,3 +580,89 @@ func TestTenantIdentityInactiveFamilyAndReactivation(t *testing.T) {
 		t.Fatalf("famC local links after reactivation = %d, want 1", n)
 	}
 }
+
+func TestTenantIdentityFamilyScopedAuthStore(t *testing.T) {
+	t.Parallel()
+	f := newTenantIdentityFixture(t, 1, false)
+	ctx := context.Background()
+
+	// Issue a family-scoped API key in Family A through the identity router's store.
+	var rawKey string
+	err := f.router.withFamilyAuth(ctx, f.famA.id, auth.ErrUnauthorized, func(store *auth.Store) error {
+		_, raw, err := store.CreateAPIKey(ctx, f.famA.member.ID, "scoped")
+		rawKey = raw
+		return err
+	})
+	if err != nil {
+		t.Fatalf("issue family A key: %v", err)
+	}
+	if id, ok := auth.APIKeyFamilyID(rawKey); !ok || id != f.famA.id {
+		t.Fatalf("issued key family = %q ok=%v, want %q", id, ok, f.famA.id)
+	}
+
+	// A legacy (unscoped) key written directly to Family A must be rejected by the scoped store.
+	lease, err := f.pool.Acquire(f.famA.id)
+	if err != nil {
+		t.Fatalf("acquire family A: %v", err)
+	}
+	_, legacyKey, err := auth.NewStore(lease.DB).CreateAPIKey(ctx, f.famA.member.ID, "legacy")
+	if relErr := lease.Release(); err == nil {
+		err = relErr
+	}
+	if err != nil {
+		t.Fatalf("issue legacy key: %v", err)
+	}
+
+	err = f.router.withFamilyAuth(ctx, f.famA.id, auth.ErrUnauthorized, func(store *auth.Store) error {
+		if u, err := store.AuthenticateAPIKey(ctx, rawKey); err != nil || u.ID != f.famA.member.ID {
+			t.Fatalf("own family key: user=%v err=%v", u, err)
+		}
+		if _, err := store.AuthenticateAPIKey(ctx, legacyKey); !errors.Is(err, auth.ErrUnauthorized) {
+			t.Fatalf("legacy key in scoped store: got %v, want ErrUnauthorized", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("authenticate in family A: %v", err)
+	}
+
+	// Family A's key must not authenticate in Family B.
+	err = f.router.withFamilyAuth(ctx, f.famB.id, auth.ErrUnauthorized, func(store *auth.Store) error {
+		if _, err := store.AuthenticateAPIKey(ctx, rawKey); !errors.Is(err, auth.ErrUnauthorized) {
+			t.Fatalf("other-family key in family B: got %v, want ErrUnauthorized", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("authenticate in family B: %v", err)
+	}
+}
+
+func TestTenantIdentityWithFamilyAuthInvalidFamilyFailsClosed(t *testing.T) {
+	t.Parallel()
+	f := newTenantIdentityFixture(t, 1, false)
+	ctx := context.Background()
+
+	suspended := f.createFamily("Family S", "sam@example.test", "sam-pass-123", "", "")
+	if err := f.control.UpdateFamily(ctx, suspended.id, "", db.FamilySuspended); err != nil {
+		t.Fatalf("suspend family: %v", err)
+	}
+
+	for name, familyID := range map[string]string{
+		"malformed family": "not-a-family",
+		"suspended family": suspended.id,
+		"unknown family":   db.NewID(),
+	} {
+		called := false
+		err := f.router.withFamilyAuth(ctx, familyID, auth.ErrSSONotPermitted, func(*auth.Store) error {
+			called = true
+			return nil
+		})
+		if err == nil {
+			t.Fatalf("%s: got nil error, want rejection", name)
+		}
+		if called {
+			t.Fatalf("%s: callback invoked for invalid family", name)
+		}
+	}
+}
