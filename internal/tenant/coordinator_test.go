@@ -61,32 +61,32 @@ func TestCoordinatorCoalescesWakes(t *testing.T) {
 		return nil
 	}, io.Discard)
 
-	c.Wake("a")
-	if got := <-started; got != "a" {
+	c.Wake(familyA)
+	if got := <-started; got != familyA {
 		t.Fatalf("first pass = %q", got)
 	}
-	// "a" is running: bursts collapse into one pending pass. The single worker
-	// is busy, so "b" stays queued and its burst collapses into one pass.
+	// familyA is running: bursts collapse into one pending pass. The single worker
+	// is busy, so familyB stays queued and its burst collapses into one pass.
 	for range 20 {
-		c.Wake("a")
-		c.Wake("b")
+		c.Wake(familyA)
+		c.Wake(familyB)
 	}
 	close(unblock)
 	got := []string{<-started, <-started}
 	c.Stop()
 
-	if got[0] != "b" || got[1] != "a" {
-		t.Errorf("pass order after burst = %v; want [b a]", got)
+	if got[0] != familyB || got[1] != familyA {
+		t.Errorf("pass order after burst = %v; want [%s %s]", got, familyB, familyA)
 	}
-	if counts["a"] != 2 || counts["b"] != 1 {
-		t.Errorf("pass counts = %v; want a:2 b:1", counts)
+	if counts[familyA] != 2 || counts[familyB] != 1 {
+		t.Errorf("pass counts = %v; want %s:2 %s:1", counts, familyA, familyB)
 	}
 }
 
 func TestCoordinatorBoundsSweepConcurrency(t *testing.T) {
 	t.Parallel()
 	p := newTestPool(t, t.TempDir(), 4)
-	families := []string{"f1", "f2", "f3", "f4"}
+	families := []string{familyA, familyB, familyC, familyD}
 	var active, peak, done atomic.Int32
 	unblock := make(chan struct{})
 	startTestCoordinator(t, p, 2, families, func(ctx context.Context, id string, lease *Lease) error {
@@ -134,10 +134,10 @@ func TestCoordinatorReleasesLeaseOnError(t *testing.T) {
 	}))
 
 	// Capacity 1: the second family can only open if the first was released.
-	c.Wake("a")
+	c.Wake(familyA)
 	<-done
 	waitFor(t, "a released", func() bool { return idle(p) == 1 })
-	c.Wake("b")
+	c.Wake(familyB)
 	<-done
 	c.Stop()
 	if err := p.Close(); err != nil {
@@ -146,7 +146,7 @@ func TestCoordinatorReleasesLeaseOnError(t *testing.T) {
 	logMu.Lock()
 	defer logMu.Unlock()
 	out := log.String()
-	if !strings.Contains(out, "family=a") || !strings.Contains(out, "family=b") {
+	if !strings.Contains(out, "family="+familyA) || !strings.Contains(out, "family="+familyB) {
 		t.Errorf("log missing family IDs: %s", out)
 	}
 	if strings.Contains(out, "secret") || strings.Contains(out, "acquire") {
@@ -169,11 +169,11 @@ func TestCoordinatorStopCancelsInFlightPass(t *testing.T) {
 		return ctx.Err()
 	}, io.Discard)
 
-	c.Wake("a")
+	c.Wake(familyA)
 	<-started
-	c.Wake("a") // pending rerun must be dropped on shutdown
+	c.Wake(familyA) // pending rerun must be dropped on shutdown
 	c.Stop()
-	c.Wake("a") // no-op after Stop
+	c.Wake(familyA) // no-op after Stop
 	c.Stop()
 	if err := p.Close(); err != nil {
 		t.Fatalf("Pool.Close after Stop = %v", err)
@@ -211,7 +211,7 @@ func TestCoordinatorParentCancelStopsWorkers(t *testing.T) {
 func TestCoordinatorOverlappingWakes(t *testing.T) {
 	t.Parallel()
 	p := newTestPool(t, t.TempDir(), 4)
-	families := []string{"a", "b", "c"}
+	families := []string{familyA, familyB, familyC}
 	var mu sync.Mutex
 	active := map[string]int{}
 	var overlaps, passes atomic.Int32
@@ -260,7 +260,7 @@ func TestCoordinatorStopLeaksNoGoroutines(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := runtime.NumGoroutine()
-	c := startTestCoordinator(t, p, 4, []string{"a", "b"}, func(ctx context.Context, id string, _ *Lease) error {
+	c := startTestCoordinator(t, p, 4, []string{familyA, familyB}, func(ctx context.Context, id string, _ *Lease) error {
 		<-ctx.Done()
 		return ctx.Err()
 	}, io.Discard)

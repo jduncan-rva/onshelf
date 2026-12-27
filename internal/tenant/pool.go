@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sync"
 
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -19,9 +18,22 @@ var (
 	ErrFull          = errors.New("all tenant pool handles are in use")
 	ErrOutstanding   = errors.New("tenant pool has outstanding leases")
 	ErrInvalidFamily = errors.New("invalid family ID")
-
-	familyID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 )
+
+// ValidFamilyID reports whether id is a canonical 32-character lowercase
+// hexadecimal family ID (matching db.NewID).
+func ValidFamilyID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
 
 // Pool caches at most capacity family handles. Its storage tree must not be
 // modified concurrently by another process.
@@ -82,7 +94,7 @@ func (p *Pool) Acquire(id string) (*Lease, error) {
 	if p.closed {
 		return nil, ErrClosed
 	}
-	if !familyID.MatchString(id) {
+	if !ValidFamilyID(id) {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidFamily, id)
 	}
 	h := p.handles[id]
@@ -104,34 +116,107 @@ func (p *Pool) Acquire(id string) (*Lease, error) {
 	})}, nil
 }
 
+// Evict closes and removes an idle cached handle for id without modifying
+// on-disk family storage. It returns ErrOutstanding when leases are still held
+// and succeeds if id is not currently cached.
+func (p *Pool) Evict(id string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return ErrClosed
+	}
+	if !ValidFamilyID(id) {
+		return fmt.Errorf("%w: %q", ErrInvalidFamily, id)
+	}
+	h := p.handles[id]
+	if h == nil {
+		return nil
+	}
+	if h.refs > 0 {
+		return fmt.Errorf("evict family %q: %w: %d", id, ErrOutstanding, h.refs)
+	}
+	return p.remove(h)
+}
+
+// Drop closes any idle cached handle for id and removes the family's storage
+// directory under the pool root. It rejects outstanding leases and unsafe
+// paths, and leaves all other families untouched.
+func (p *Pool) Drop(id string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return ErrClosed
+	}
+	if !ValidFamilyID(id) {
+		return fmt.Errorf("%w: %q", ErrInvalidFamily, id)
+	}
+	h := p.handles[id]
+	if h != nil && h.refs > 0 {
+		return fmt.Errorf("drop family %q: %w: %d", id, ErrOutstanding, h.refs)
+	}
+	dir, covers, dbPath := p.familyPaths(id)
+	if err := p.checkFamilyPaths(dir, covers, dbPath); err != nil {
+		return fmt.Errorf("drop family %q: %w", id, err)
+	}
+	if h != nil {
+		if err := p.remove(h); err != nil {
+			return err
+		}
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("remove family %q storage: %w", id, err)
+	}
+	return nil
+}
+
 func (p *Pool) open(id string) (*handle, error) {
+	var oldest *list.Element
 	if len(p.handles) == p.capacity {
-		oldest := p.idle.Front()
+		oldest = p.idle.Front()
 		if oldest == nil {
 			return nil, ErrFull
 		}
+	}
+	dir, covers, dbPath := p.familyPaths(id)
+	if err := p.checkFamilyPaths(dir, covers, dbPath); err != nil {
+		return nil, err
+	}
+	if oldest != nil {
 		if err := p.remove(oldest.Value.(*handle)); err != nil {
 			return nil, err
 		}
 	}
-	dir := filepath.Join(p.root, id)
-	covers := filepath.Join(dir, "covers")
 	for _, path := range []string{p.root, dir, covers} {
 		if err := ensureDir(path); err != nil {
 			return nil, err
 		}
 	}
-	path := filepath.Join(dir, "onshelf.db")
-	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
-		if err := checkPath(path+suffix, false); err != nil {
-			return nil, err
-		}
-	}
-	conn, err := db.Open(path)
+	conn, err := db.Open(dbPath)
 	if err != nil {
 		return nil, err
 	}
 	return &handle{id: id, db: conn, covers: covers}, nil
+}
+
+func (p *Pool) familyPaths(id string) (dir, covers, dbPath string) {
+	dir = filepath.Join(p.root, id)
+	covers = filepath.Join(dir, "covers")
+	dbPath = filepath.Join(dir, "onshelf.db")
+	return dir, covers, dbPath
+}
+
+func (p *Pool) checkFamilyPaths(dir, covers, dbPath string) error {
+	for _, path := range []string{p.root, dir, covers} {
+		if err := checkPath(path, true); err != nil {
+			return err
+		}
+	}
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		if err := checkPath(dbPath+suffix, false); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Reject symlinks rather than allowing aliases between family directories.
@@ -177,6 +262,7 @@ func (p *Pool) remove(h *handle) error {
 	delete(p.handles, h.id)
 	if h.idle != nil {
 		p.idle.Remove(h.idle)
+		h.idle = nil
 	}
 	if err := h.db.Close(); err != nil {
 		return fmt.Errorf("close family %q: %w", h.id, err)
