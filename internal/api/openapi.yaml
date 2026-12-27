@@ -187,7 +187,8 @@ components:
           description: Whether the user has local password credentials.
         family_id:
           type: string
-          description: Owning family ID (32 lowercase hexadecimal characters).
+          minLength: 1
+          description: Owning family ID (32 lowercase hexadecimal characters on a family-routed server, or the reserved stable value `"standalone"` on a standalone single-household server).
         family_name:
           type: string
           description: Display name of the owning family.
@@ -2191,11 +2192,14 @@ paths:
       summary: Synchronize the browser's read-only bookstore cache
       description: >-
         Cookie-session bootstrap, not a Bearer API key or MCP operation.
-        Returns every work visible to the current user (caller-owned copies,
-        their user-book rows or read runs), all known edition ISBNs, and
-        their work-level verdict. No upstream lookup, other members' state,
-        or detailed personal data. A cached result may be stale; absence
-        cannot establish that an unknown edition is not owned.
+        Returns the caller's `family_id` and `user_id` (matching the
+        authenticated `User` payload's `family_id` and `id`, with the reserved
+        stable value `"standalone"` on a standalone single-household server),
+        every work visible to the current user (caller-owned copies, their
+        user-book rows or read runs), all known edition ISBNs, and their
+        work-level verdict. No upstream lookup, other members' state, or
+        detailed personal data. A cached result may be stale; absence cannot
+        establish that an unknown edition is not owned.
       security:
         - sessionCookie: []
       responses:
@@ -2208,9 +2212,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [user_id, session_expires_at, synced_at, works]
+                required: [family_id, user_id, session_expires_at, synced_at, works]
                 additionalProperties: false
                 properties:
+                  family_id:
+                    type: string
+                    minLength: 1
+                    description: Owning family ID matching the authenticated `User.family_id` (32 lowercase hexadecimal characters on a family-routed server, or the reserved stable value `"standalone"` on a standalone single-household server).
                   user_id: { type: string }
                   session_expires_at:
                     type: integer

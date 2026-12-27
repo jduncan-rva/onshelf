@@ -9,6 +9,7 @@ import (
 )
 
 type offlineSnapshot struct {
+	FamilyID         string                `json:"family_id"`
 	UserID           string                `json:"user_id"`
 	SessionExpiresAt int64                 `json:"session_expires_at"`
 	SyncedAt         int64                 `json:"synced_at"`
@@ -38,6 +39,6 @@ func (s *Server) handleOfflineSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, offlineSnapshot{
-		UserID: user.ID, SessionExpiresAt: expiresAt, SyncedAt: syncedAt, Works: works,
+		FamilyID: s.familyID(), UserID: user.ID, SessionExpiresAt: expiresAt, SyncedAt: syncedAt, Works: works,
 	})
 }

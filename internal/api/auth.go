@@ -163,11 +163,23 @@ func familyUserPayload(ctx context.Context, control *db.Control, family db.Famil
 	}, nil
 }
 
+// standaloneFamilyID is the reserved stable family_id reported by a standalone
+// single-household Server so User and offline-snapshot share one nonempty
+// (family_id, user_id) cache identity key.
+const standaloneFamilyID = "standalone"
+
+func (s *Server) familyID() string {
+	if s.tenant != nil {
+		return s.tenant.family.ID
+	}
+	return standaloneFamilyID
+}
+
 func (s *Server) userPayload(ctx context.Context, u *auth.User) (userPayload, error) {
 	if s.tenant != nil {
 		return familyUserPayload(ctx, s.tenant.control, s.tenant.family, u, s.tenant.allowInstanceAdminRoles)
 	}
-	return userPayload{User: u, IsInstanceAdmin: u.Role == "admin"}, nil
+	return userPayload{User: u, FamilyID: standaloneFamilyID, IsInstanceAdmin: u.Role == "admin"}, nil
 }
 
 // isInstanceAdmin reports the control.db grant for family-routed callers; a
