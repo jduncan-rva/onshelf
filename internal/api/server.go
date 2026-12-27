@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net/netip"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/audiobookshelf"
@@ -21,6 +23,7 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/llm"
 	"github.com/jduncan-rva/onshelf/internal/metadata"
 	"github.com/jduncan-rva/onshelf/internal/openwarnings"
+	"github.com/jduncan-rva/onshelf/internal/tenant"
 	"github.com/jduncan-rva/onshelf/internal/version"
 	"github.com/jduncan-rva/onshelf/web"
 )
@@ -59,26 +62,50 @@ type Config struct {
 }
 
 type Server struct {
-	cfg         Config
-	mux         *http.ServeMux
-	handler     http.Handler
-	ssoAttempts *ssoAttempts
-	authLimits  *authLimiter
-	rateLimits  *endpointLimiter
-	importSlots chan struct{}
+	cfg     Config
+	mux     *http.ServeMux
+	handler http.Handler
+	mcp     func() http.Handler
+	*sharedState
+	// rateLimits holds one household's endpoint budgets.
+	rateLimits *endpointLimiter
+	// tenant is set when a TenantRouter dispatches a request into one family.
+	tenant *familyBinding
+	// hasAccounts overrides the local user count that gates SSO before setup.
+	hasAccounts func(context.Context) (bool, error)
 	// search holds the optional hybrid-search embedder and reranker; nil stages are skipped.
 	search library.SearchProviders
 }
 
+// sharedState is process-wide request protection: a TenantRouter shares one
+// instance across every family so limits and SSO attempts span the instance.
+type sharedState struct {
+	ssoAttempts *ssoAttempts
+	authLimits  *authLimiter
+	importSlots chan struct{}
+}
+
+func newSharedState(trustedProxies []netip.Prefix) *sharedState {
+	return &sharedState{
+		ssoAttempts: newSSOAttempts(),
+		authLimits:  newAuthLimiter(trustedProxies),
+		importSlots: make(chan struct{}, maxConcurrentImports),
+	}
+}
+
 func NewServer(cfg Config) *Server {
+	return newServer(cfg, newSharedState(cfg.TrustedProxies), newEndpointLimiter(), nil)
+}
+
+func newServer(cfg Config, shared *sharedState, limits *endpointLimiter, binding *familyBinding) *Server {
 	s := &Server{
 		cfg:         cfg,
 		mux:         http.NewServeMux(),
-		ssoAttempts: newSSOAttempts(),
-		authLimits:  newAuthLimiter(cfg.TrustedProxies),
-		rateLimits:  newEndpointLimiter(),
-		importSlots: make(chan struct{}, maxConcurrentImports),
+		sharedState: shared,
+		rateLimits:  limits,
+		tenant:      binding,
 	}
+	s.mcp = sync.OnceValue(s.mcpHandler)
 	if cfg.Embeddings != nil {
 		s.search.Embedder = llm.NewQueryEmbedder(cfg.Embeddings)
 	}
@@ -86,11 +113,7 @@ func NewServer(cfg Config) *Server {
 		s.search.Reranker = llm.NewQueryReranker(cfg.Reranker)
 	}
 	s.routes()
-	cop := http.NewCrossOriginProtection()
-	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeErr(w, http.StatusForbidden, "cross-origin request rejected")
-	}))
-	s.handler = withSecurityHeaders(cop.Handler(s.mux), cfg.CookieSecure)
+	s.handler = protect(s.mux, cfg.CookieSecure)
 	return s
 }
 
@@ -114,6 +137,11 @@ func hasLongDeadline(r *http.Request) bool {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	extendLongDeadline(w, r)
+	s.handler.ServeHTTP(w, r)
+}
+
+func extendLongDeadline(w http.ResponseWriter, r *http.Request) {
 	if hasLongDeadline(r) {
 		// ErrNotSupported (wrapped writers, tests) leaves the server defaults in place.
 		rc := http.NewResponseController(w)
@@ -121,7 +149,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = rc.SetReadDeadline(deadline)
 		_ = rc.SetWriteDeadline(deadline)
 	}
-	s.handler.ServeHTTP(w, r)
+}
+
+// protect wraps h with the security headers and cross-origin protection every
+// OnShelf response carries.
+func protect(h http.Handler, cookieSecure bool) http.Handler {
+	cop := http.NewCrossOriginProtection()
+	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeErr(w, http.StatusForbidden, "cross-origin request rejected")
+	}))
+	return withSecurityHeaders(cop.Handler(h), cookieSecure)
 }
 
 func (s *Server) routes() {
@@ -151,8 +188,8 @@ func (s *Server) routes() {
 	m.HandleFunc("PUT /api/v1/users/{id}/password", s.requireAdmin(denyAccessTokens(requireJSON(s.handleSetPassword))))
 	m.HandleFunc("GET /api/v1/household/search-links", s.requireAuth(s.handleGetHouseholdSearchLinks))
 	m.HandleFunc("PUT /api/v1/household/search-links", s.requireAdmin(requireJSON(s.handleSetHouseholdSearchLinks)))
-	m.HandleFunc("GET /api/v1/household/version", s.requireAdmin(s.handleGetHouseholdVersion))
-	m.HandleFunc("POST /api/v1/household/version/check", s.requireAdmin(s.handleCheckHouseholdVersion))
+	m.HandleFunc("GET /api/v1/household/version", s.requireInstanceAdmin(s.handleGetHouseholdVersion))
+	m.HandleFunc("POST /api/v1/household/version/check", s.requireInstanceAdmin(s.handleCheckHouseholdVersion))
 
 	m.HandleFunc("GET /api/v1/offline-snapshot", s.handleOfflineSnapshot)
 	m.HandleFunc("GET /api/v1/check", s.requireAuth(s.handleCheck))
@@ -209,7 +246,7 @@ func (s *Server) routes() {
 	s.registerOpenWarningsRoutes(m)
 
 	// MCP Streamable HTTP (Bearer API key or OIDC access token, all methods)
-	m.Handle("/api/v1/mcp", s.mcpHandler())
+	m.HandleFunc("/api/v1/mcp", func(w http.ResponseWriter, r *http.Request) { s.mcp().ServeHTTP(w, r) })
 
 	// Embedded SPA fallback
 	m.HandleFunc("/", s.handleSPA)
@@ -275,6 +312,9 @@ func mapErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusUnauthorized, err.Error())
 	case errors.Is(err, auth.ErrInvalidInput), errors.Is(err, library.ErrInvalidInput):
 		writeErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, tenant.ErrFull), errors.Is(err, tenant.ErrClosed):
+		w.Header().Set("Retry-After", "1")
+		writeErr(w, http.StatusServiceUnavailable, "server is busy; retry shortly")
 	default:
 		writeInternalErr(w, err)
 	}
@@ -367,6 +407,24 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 		u, _ := auth.UserFromContext(r.Context())
 		if u.Role != "admin" {
 			writeErr(w, http.StatusForbidden, "admin access required")
+			return
+		}
+		next(w, r)
+	})
+}
+
+// requireInstanceAdmin admits callers holding the instance-operations grant.
+// Family-routed requests need the control.db grant; family roles never imply
+// it. A standalone single-household Server treats its admins as the instance.
+func (s *Server) requireInstanceAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		ok, err := s.isInstanceAdmin(r.Context(), currentUser(r))
+		if err != nil {
+			mapErr(w, err)
+			return
+		}
+		if !ok {
+			writeErr(w, http.StatusForbidden, "instance admin access required")
 			return
 		}
 		next(w, r)

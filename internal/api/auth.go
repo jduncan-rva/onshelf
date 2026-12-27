@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
+	"github.com/jduncan-rva/onshelf/internal/db"
 )
 
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
@@ -28,10 +29,19 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		ssoLabel = s.cfg.SSO.Label()
 		ssoAutoRedirect = s.cfg.SSO.AutoRedirect()
 	}
+	var user *userPayload
+	if u != nil {
+		p, err := s.userPayload(r.Context(), u)
+		if err != nil {
+			mapErr(w, err)
+			return
+		}
+		user = &p
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"needs_setup":        n == 0,
 		"authenticated":      u != nil,
-		"user":               u,
+		"user":               user,
 		"sso_enabled":        ssoEnabled,
 		"sso_label":          ssoLabel,
 		"sso_auto_redirect":  ssoAutoRedirect,
@@ -61,7 +71,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setSessionCookie(w, tok, exp)
 	s.audit(withCaller(r, u, nil), "auth.setup", "success", u.ID)
-	writeJSON(w, http.StatusCreated, map[string]any{"user": u})
+	s.writeUser(w, r, http.StatusCreated, u, true)
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +103,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setSessionCookie(w, tok, exp)
 	s.audit(withCaller(r, u, nil), "auth.login", "success", u.ID)
-	writeJSON(w, http.StatusOK, map[string]any{"user": u})
+	s.writeUser(w, r, http.StatusOK, u, true)
 }
 
 // revokePresentedSession deletes the server-side row of any session cookie on
@@ -126,7 +136,55 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, currentUser(r))
+	s.writeUser(w, r, http.StatusOK, currentUser(r), false)
+}
+
+// userPayload is the User contract: the account plus its family context.
+// allow_instance_admin_roles stays false until role gate toggling ships.
+type userPayload struct {
+	*auth.User
+	FamilyID                string `json:"family_id"`
+	FamilyName              string `json:"family_name"`
+	IsInstanceAdmin         bool   `json:"is_instance_admin"`
+	AllowInstanceAdminRoles bool   `json:"allow_instance_admin_roles"`
+}
+
+func familyUserPayload(ctx context.Context, control *db.Control, family db.Family, u *auth.User) (userPayload, error) {
+	admin, err := control.IsInstanceAdmin(ctx, family.ID, u.ID)
+	if err != nil {
+		return userPayload{}, err
+	}
+	return userPayload{User: u, FamilyID: family.ID, FamilyName: family.Name, IsInstanceAdmin: admin}, nil
+}
+
+func (s *Server) userPayload(ctx context.Context, u *auth.User) (userPayload, error) {
+	if s.tenant != nil {
+		return familyUserPayload(ctx, s.tenant.control, s.tenant.family, u)
+	}
+	return userPayload{User: u, IsInstanceAdmin: u.Role == "admin"}, nil
+}
+
+// isInstanceAdmin reports the control.db grant for family-routed callers; a
+// standalone single-household Server treats its admins as the instance.
+func (s *Server) isInstanceAdmin(ctx context.Context, u *auth.User) (bool, error) {
+	if s.tenant != nil {
+		return s.tenant.control.IsInstanceAdmin(ctx, s.tenant.family.ID, u.ID)
+	}
+	return u.Role == "admin", nil
+}
+
+// writeUser writes u as a User payload, wrapped as {"user": ...} when wrap.
+func (s *Server) writeUser(w http.ResponseWriter, r *http.Request, status int, u *auth.User, wrap bool) {
+	p, err := s.userPayload(r.Context(), u)
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
+	if wrap {
+		writeJSON(w, status, map[string]any{"user": p})
+		return
+	}
+	writeJSON(w, status, p)
 }
 
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
@@ -225,7 +283,14 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+	out := make([]userPayload, len(users))
+	for i := range users {
+		if out[i], err = s.userPayload(r.Context(), &users[i]); err != nil {
+			mapErr(w, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"users": out})
 }
 
 func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
@@ -242,13 +307,19 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if body.Role == "" {
 		body.Role = "member"
 	}
-	u, err := s.cfg.Auth.CreateUser(r.Context(), body.Email, body.DisplayName, body.Password, body.Role)
+	var u *auth.User
+	var err error
+	if s.tenant != nil {
+		u, err = s.tenant.accounts.CreateUser(r.Context(), s.tenant.conn, s.tenant.family.ID, body.Email, body.DisplayName, body.Password, body.Role)
+	} else {
+		u, err = s.cfg.Auth.CreateUser(r.Context(), body.Email, body.DisplayName, body.Password, body.Role)
+	}
 	if err != nil {
 		mapErr(w, err)
 		return
 	}
 	s.audit(r, "user.create", "success", u.ID)
-	writeJSON(w, http.StatusCreated, u)
+	s.writeUser(w, r, http.StatusCreated, u, false)
 }
 
 // apiKeyPrefix marks OnShelf API keys; other Bearer tokens are OIDC access
@@ -279,6 +350,13 @@ func (s *Server) authenticateBearer(ctx context.Context, token string) (*auth.Us
 	if strings.HasPrefix(token, apiKeyPrefix) || !s.cfg.SSO.AccessTokensEnabled() {
 		u, err := s.cfg.Auth.AuthenticateAPIKey(ctx, token)
 		return u, nil, err
+	}
+	if s.tenant != nil {
+		// The router verified and routed this token before leasing the family.
+		if g := s.tenant.grant; g != nil {
+			return g.User, g, nil
+		}
+		return nil, nil, auth.ErrInvalidAccessToken
 	}
 	g, err := s.cfg.Auth.AuthenticateAccessToken(ctx, s.cfg.SSO, token)
 	if err != nil {

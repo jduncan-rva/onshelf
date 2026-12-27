@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -152,16 +153,25 @@ func (s *Server) ssoReady(w http.ResponseWriter, r *http.Request) bool {
 		s.redirectSSOError(w, r, "disabled", "sso is not enabled")
 		return false
 	}
-	n, err := s.cfg.Auth.UserCount(r.Context())
+	set, err := s.accountsExist(r.Context())
 	if err != nil {
-		s.redirectSSOError(w, r, "failed", "count users: %v", err)
+		s.redirectSSOError(w, r, "failed", "count accounts: %v", err)
 		return false
 	}
-	if n == 0 {
+	if !set {
 		s.redirectSSOError(w, r, "setup_required", "initial local setup must be completed before sso sign-in")
 		return false
 	}
 	return true
+}
+
+// accountsExist reports whether initial local setup has completed.
+func (s *Server) accountsExist(ctx context.Context) (bool, error) {
+	if s.hasAccounts != nil {
+		return s.hasAccounts(ctx)
+	}
+	n, err := s.cfg.Auth.UserCount(ctx)
+	return n > 0, err
 }
 
 func (s *Server) handleSSOStart(w http.ResponseWriter, r *http.Request) {
@@ -180,39 +190,8 @@ func (s *Server) handleSSOStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
-	s.setSSOAttemptCookie(w, "", -1)
-	if !s.ssoReady(w, r) {
-		return
-	}
-
-	q := r.URL.Query()
-	cookie, err := r.Cookie(ssoAttemptCookieName)
-	if err != nil {
-		s.redirectSSOError(w, r, "expired", "callback without sso attempt cookie")
-		return
-	}
-	attempt, err := s.ssoAttempts.open(cookie.Value, q.Get("state"))
-	if err != nil {
-		s.redirectSSOError(w, r, "expired", "invalid sso sign-in attempt: %v", err)
-		return
-	}
-	if q.Get("error") != "" {
-		s.redirectSSOError(w, r, "cancelled", "provider did not complete sign-in")
-		return
-	}
-	code := q.Get("code")
-	if code == "" {
-		s.redirectSSOError(w, r, "expired", "callback missing authorization code")
-		return
-	}
-
-	identity, err := s.cfg.SSO.Exchange(r.Context(), code, attempt.PKCEVerifier, attempt.Nonce)
-	if err != nil {
-		s.redirectSSOError(w, r, ssoErrorCode(err), "exchange failed: %v", err)
-		return
-	}
-	if !s.ssoAttempts.spend(attempt) {
-		s.redirectSSOError(w, r, "expired", "sso sign-in attempt already redeemed")
+	identity, ok := s.ssoCallbackIdentity(w, r)
+	if !ok {
 		return
 	}
 	u, err := s.cfg.Auth.ResolveSSOIdentity(r.Context(), identity, s.cfg.SSO.Policy())
@@ -229,9 +208,55 @@ func (s *Server) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
 		s.redirectSSOError(w, r, ssoErrorCode(err), "create session failed: %v", err)
 		return
 	}
+	s.finishSSOLogin(w, withCaller(r, u, nil), u, tok, exp)
+}
+
+func (s *Server) finishSSOLogin(w http.ResponseWriter, r *http.Request, u *auth.User, tok string, exp time.Time) {
 	s.setSessionCookie(w, tok, exp)
-	s.audit(withCaller(r, u, nil), "auth.sso_login", "success", u.ID)
+	s.audit(r, "auth.sso_login", "success", u.ID)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// ssoCallbackIdentity clears the attempt cookie and redeems the callback's
+// single-use attempt for a provider-verified identity. On failure it has
+// already redirected with an error code.
+func (s *Server) ssoCallbackIdentity(w http.ResponseWriter, r *http.Request) (auth.SSOIdentity, bool) {
+	s.setSSOAttemptCookie(w, "", -1)
+	if !s.ssoReady(w, r) {
+		return auth.SSOIdentity{}, false
+	}
+
+	q := r.URL.Query()
+	cookie, err := r.Cookie(ssoAttemptCookieName)
+	if err != nil {
+		s.redirectSSOError(w, r, "expired", "callback without sso attempt cookie")
+		return auth.SSOIdentity{}, false
+	}
+	attempt, err := s.ssoAttempts.open(cookie.Value, q.Get("state"))
+	if err != nil {
+		s.redirectSSOError(w, r, "expired", "invalid sso sign-in attempt: %v", err)
+		return auth.SSOIdentity{}, false
+	}
+	if q.Get("error") != "" {
+		s.redirectSSOError(w, r, "cancelled", "provider did not complete sign-in")
+		return auth.SSOIdentity{}, false
+	}
+	code := q.Get("code")
+	if code == "" {
+		s.redirectSSOError(w, r, "expired", "callback missing authorization code")
+		return auth.SSOIdentity{}, false
+	}
+
+	identity, err := s.cfg.SSO.Exchange(r.Context(), code, attempt.PKCEVerifier, attempt.Nonce)
+	if err != nil {
+		s.redirectSSOError(w, r, ssoErrorCode(err), "exchange failed: %v", err)
+		return auth.SSOIdentity{}, false
+	}
+	if !s.ssoAttempts.spend(attempt) {
+		s.redirectSSOError(w, r, "expired", "sso sign-in attempt already redeemed")
+		return auth.SSOIdentity{}, false
+	}
+	return identity, true
 }
 
 func ssoErrorCode(err error) string {

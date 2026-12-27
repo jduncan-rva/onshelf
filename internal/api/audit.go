@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
@@ -16,6 +17,9 @@ func (s *Server) audit(r *http.Request, event, outcome, target string, extra ...
 		logger = slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	}
 	attrs := []any{"event", event, "outcome", outcome, "client_ip", clientAddr(r, s.cfg.TrustedProxies)}
+	if id := auditFamilyID(r.Context()); id != "" {
+		attrs = append(attrs, "family_id", id)
+	}
 	if u := currentUser(r); u != nil {
 		attrs = append(attrs, "actor_id", u.ID, "actor_role", u.Role)
 	}
@@ -24,6 +28,18 @@ func (s *Server) audit(r *http.Request, event, outcome, target string, extra ...
 	}
 	attrs = append(attrs, extra...)
 	logger.InfoContext(r.Context(), "audit", attrs...)
+}
+
+type auditFamilyKey struct{}
+
+// withAuditFamily records the family a request acts in for audit records.
+func withAuditFamily(r *http.Request, familyID string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), auditFamilyKey{}, familyID))
+}
+
+func auditFamilyID(ctx context.Context) string {
+	id, _ := ctx.Value(auditFamilyKey{}).(string)
+	return id
 }
 
 func accountFingerprint(email string) string {
