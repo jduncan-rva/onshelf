@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -496,4 +497,100 @@ func TestEmbeddingIndexerRunOnceCancellation(t *testing.T) {
 	if err != nil || len(jobs) != 1 {
 		t.Fatalf("due jobs after cancellation = %d, %v; want 1", len(jobs), err)
 	}
+}
+
+// rejectingProvider answers 400 "maximum context length" to any request that
+// contains a text with one of the poison markers, and otherwise succeeds.
+func rejectingProvider(poison ...string) (http.HandlerFunc, func() int) {
+	ok, _ := recordingProvider(0)
+	var mu sync.Mutex
+	calls := 0
+	return func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			calls++
+			mu.Unlock()
+			for _, p := range poison {
+				if strings.Contains(string(raw), p) {
+					http.Error(w, `{"error":"This model's maximum context length is 8192 tokens"}`, http.StatusBadRequest)
+					return
+				}
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			ok(w, r)
+		}, func() int {
+			mu.Lock()
+			defer mu.Unlock()
+			return calls
+		}
+}
+
+func TestEmbeddingIndexerIsolatesRejectedInputAndKeepsDraining(t *testing.T) {
+	t.Parallel()
+	const n = 2*embeddingBatch + 5
+	h, _ := rejectingProvider("Work 005", "Work 020")
+	f := newIndexerFixture(t, n, h)
+
+	f.x.RunOnce(context.Background())
+
+	if got := f.rowCount(t, `vector IS NOT NULL`); got != n-2 {
+		t.Fatalf("saved = %d, want %d", got, n-2)
+	}
+	if got := f.rowCount(t, `vector IS NULL AND attempts = 1 AND next_at > 0 AND error LIKE '%HTTP 400%'`); got != 2 {
+		t.Fatalf("failed rows = %d, want 2 (only the rejected works)", got)
+	}
+	for _, i := range []int{5, 20} {
+		var attempts int
+		if err := f.conn.QueryRow(`SELECT attempts FROM work_embeddings WHERE work_id = ? AND vector IS NULL`, f.ids[i]).Scan(&attempts); err != nil || attempts != 1 {
+			t.Fatalf("work %d attempts = %d, %v", i, attempts, err)
+		}
+	}
+}
+
+func TestEmbeddingIndexerStopsWhenEveryInputIsRejected(t *testing.T) {
+	t.Parallel()
+	h, _ := rejectingProvider("Title:")
+	f := newIndexerFixture(t, 2*embeddingBatch, h)
+
+	f.x.RunOnce(context.Background())
+
+	if got := f.rowCount(t, `vector IS NOT NULL`); got != 0 {
+		t.Fatalf("saved = %d, want 0", got)
+	}
+	// Bisection recorded the first batch only; the second was never attempted.
+	if got := f.rowCount(t, `attempts = 1`); got != embeddingBatch {
+		t.Fatalf("failed rows = %d, want %d", got, embeddingBatch)
+	}
+}
+
+func TestEmbeddingIndexerUnknownModelBacksOffWholeBatchWithoutBisecting(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	calls := 0
+	f := newIndexerFixture(t, embeddingBatch+3, func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		http.Error(w, `{"error":"model 'm' not found"}`, http.StatusBadRequest)
+	})
+
+	f.x.RunOnce(context.Background())
+
+	if calls != 1 {
+		t.Fatalf("requests = %d, want 1", calls)
+	}
+	if got := f.rowCount(t, `attempts = 1`); got != embeddingBatch {
+		t.Fatalf("failed rows = %d, want %d", got, embeddingBatch)
+	}
+}
+
+func TestEmbeddingIndexerCursorNeverRelistsCompletedPrefix(t *testing.T) {
+	t.Parallel()
+	const n = 3 * embeddingBatch
+	h, requests := recordingProvider(0)
+	f := newIndexerFixture(t, n, h)
+
+	f.x.RunOnce(context.Background())
+
+	wantBatchTitles(t, requests(), 0, n) // each work embedded exactly once, in order
 }
