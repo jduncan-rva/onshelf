@@ -2,7 +2,10 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -31,8 +34,11 @@ func TestControlPersistence(t *testing.T) {
 	if err := c.SetInstanceAdmin(ctx, f.ID, "user", true); err != nil {
 		t.Fatal(err)
 	}
-	state := ControlOpenWarnings{Enabled: false, ActiveDir: "releases/a", InstalledVersion: "v1", SchemaVersion: "s", TaxonomyVersion: "t", GeneratedAt: "date", ContributeURL: "url", SQLiteSHA256: "a", TaxonomySHA256: "b", NoticeSHA256: "c", CountsJSON: `{"warnings":42}`, LastError: "error", LastCheckedAt: 1, LastSyncedAt: 2, UpdatedAt: 3}
-	if err := c.SetOpenWarnings(ctx, state); err != nil {
+	state := ControlOpenWarnings{Enabled: false, ActiveDir: "releases/a", InstalledVersion: "v1", SchemaVersion: "s", TaxonomyVersion: "t", GeneratedAt: "date", ContributeURL: "url", SQLiteSHA256: "a", TaxonomySHA256: "b", NoticeSHA256: "c", CountsJSON: `{"warnings":42}`}
+	if err := c.SetOpenWarningsEnabled(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RecordOpenWarningsInstalled(ctx, state); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Close(); err != nil {
@@ -71,7 +77,8 @@ func TestControlPersistence(t *testing.T) {
 		t.Fatalf("admin: %v %v", admin, err)
 	}
 	actual, err := c.OpenWarnings(ctx)
-	if err != nil || actual != state {
+	state.LastCheckedAt, state.LastSyncedAt, state.UpdatedAt = actual.LastCheckedAt, actual.LastSyncedAt, actual.UpdatedAt
+	if err != nil || actual != state || actual.UpdatedAt <= 0 || actual.LastCheckedAt != actual.UpdatedAt || actual.LastSyncedAt != actual.UpdatedAt {
 		t.Fatalf("state: %+v %v", actual, err)
 	}
 	var n int
@@ -129,9 +136,14 @@ func TestControlCompetingRegistrations(t *testing.T) {
 		}
 		winner := "a"
 		winnerFamily := f.ID
+		loser := 1
 		if errs[1] == nil {
+			loser = 0
 			winner = "b"
 			winnerFamily = other.ID
+		}
+		if !errors.Is(errs[loser], ErrRouteConflict) {
+			t.Fatalf("loser: %v", errs[loser])
 		}
 		if err != nil || route != (ControlRoute{winnerFamily, winner}) {
 			t.Fatalf("winner: %+v %v", route, err)
@@ -189,7 +201,10 @@ func TestControlValidationAndHouseholdIndependence(t *testing.T) {
 	}
 	checkAdmin("member", false)
 	state := ControlOpenWarnings{Enabled: false, CountsJSON: `{"total":7}`, ActiveDir: "release"}
-	if err := c.SetOpenWarnings(ctx, state); err != nil {
+	if err := c.SetOpenWarningsEnabled(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RecordOpenWarningsInstalled(ctx, state); err != nil {
 		t.Fatal(err)
 	}
 	var enabled bool
@@ -205,6 +220,7 @@ func TestControlValidationAndHouseholdIndependence(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := c.OpenWarnings(ctx)
+	state.LastCheckedAt, state.LastSyncedAt, state.UpdatedAt = got.LastCheckedAt, got.LastSyncedAt, got.UpdatedAt
 	if err != nil || got != state {
 		t.Fatalf("control state: %+v %v", got, err)
 	}
@@ -224,5 +240,220 @@ func TestControlValidationAndHouseholdIndependence(t *testing.T) {
 		if err := fn(); err == nil {
 			t.Errorf("invalid input %d accepted", i)
 		}
+	}
+}
+
+func openControlTest(t *testing.T, path string) *Control {
+	t.Helper()
+	c, err := OpenControl(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func TestControlBootstrap(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "control.db")
+	a, b := openControlTest(t, path), openControlTest(t, path)
+	if rows, err := a.ListFamilies(ctx); err != nil || rows == nil || len(rows) != 0 {
+		t.Fatalf("empty listing: %#v, %v", rows, err)
+	}
+
+	var families [2]Family
+	var errs [2]error
+	var wg sync.WaitGroup
+	for i, c := range []*Control{a, b} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			families[i], errs[i] = c.PublishBootstrap(ctx, []string{"a", "b"}[i], "House", " OWNER@example.com ", "owner")
+		}()
+	}
+	wg.Wait()
+	winner := 0
+	if errs[1] == nil {
+		winner = 1
+	}
+	f := families[winner]
+	if errs[winner] != nil || !errors.Is(errs[1-winner], ErrAlreadyBootstrapped) || f.Status != "active" {
+		t.Fatalf("bootstrap: %+v, %v", families, errs)
+	}
+	if route, err := b.LookupEmail(ctx, "owner@example.com"); err != nil || route != (ControlRoute{f.ID, "owner"}) {
+		t.Fatalf("owner route: %+v, %v", route, err)
+	}
+	if granted, err := b.IsInstanceAdmin(ctx, f.ID, "owner"); err != nil || !granted {
+		t.Fatalf("owner grant: %v, %v", granted, err)
+	}
+	if rows, err := a.ListFamilies(ctx); err != nil || !slices.Equal(rows, []Family{f}) {
+		t.Fatalf("bootstrap listing: %+v, %v", rows, err)
+	}
+
+	// Insert out of order with tied timestamps to verify deterministic ordering.
+	if _, err := a.db.Exec(`INSERT INTO families VALUES ('z', 'Later ID', 'active', 1, 1), ('m', 'Earlier ID', 'suspended', 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := b.ListFamilies(ctx); err != nil || len(rows) != 3 || rows[0].ID != "m" || rows[1].ID != "z" || rows[2] != f {
+		t.Fatalf("populated listing: %+v, %v", rows, err)
+	}
+}
+
+func TestControlBootstrapRollback(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := openControlTest(t, filepath.Join(t.TempDir(), "control.db"))
+	if _, err := c.db.Exec(`CREATE TRIGGER reject_owner_grant BEFORE INSERT ON instance_admins
+		WHEN NEW.user_id = 'rejected' BEGIN SELECT RAISE(ABORT, 'grant failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := c.PublishBootstrap(ctx, "a", "House", "owner@example.com", "rejected"); err == nil || f != (Family{}) {
+		t.Fatalf("failed publication: %+v, %v", f, err)
+	}
+	if rows, err := c.ListFamilies(ctx); err != nil || len(rows) != 0 {
+		t.Fatalf("failed publication leaked a family: %+v, %v", rows, err)
+	}
+	if _, err := c.LookupEmail(ctx, "owner@example.com"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("failed publication leaked email: %v", err)
+	}
+	if granted, err := c.IsInstanceAdmin(ctx, "a", "rejected"); err != nil || granted {
+		t.Fatalf("failed publication leaked a grant: %v, %v", granted, err)
+	}
+	if _, err := c.PublishBootstrap(ctx, "a", "House", "owner@example.com", "owner"); err != nil {
+		t.Fatalf("retry publication: %v", err)
+	}
+}
+
+func TestControlDeleteFamily(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := openControlTest(t, filepath.Join(t.TempDir(), "control.db"))
+	for _, id := range []string{"deleted", "retained"} {
+		if _, err := c.db.Exec(`INSERT INTO families VALUES (?, 'House', 'active', 1, 1)`, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.RegisterEmail(ctx, id+"@example.com", id, "owner"); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.RegisterSSO(ctx, "issuer", id, id, "owner"); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.SetInstanceAdmin(ctx, id, "owner", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(id string, present bool) {
+		t.Helper()
+		_, familyErr := c.Family(ctx, id)
+		email, emailErr := c.LookupEmail(ctx, id+"@example.com")
+		sso, ssoErr := c.LookupSSO(ctx, "issuer", id)
+		admin, err := c.IsInstanceAdmin(ctx, id, "owner")
+		if err != nil || admin != present {
+			t.Fatalf("%s grant: %v, %v", id, admin, err)
+		}
+		for _, err := range []error{familyErr, emailErr, ssoErr} {
+			if present && err != nil || !present && !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("%s lookup (present=%v): %v", id, present, err)
+			}
+		}
+		if want := (ControlRoute{id, "owner"}); present && (email != want || sso != want) {
+			t.Fatalf("%s routes: email=%+v, SSO=%+v", id, email, sso)
+		}
+	}
+	if _, err := c.db.Exec(`CREATE TRIGGER reject_family_delete BEFORE DELETE ON families
+		BEGIN SELECT RAISE(ABORT, 'delete failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DeleteFamily(ctx, "deleted"); err == nil {
+		t.Fatal("family deletion unexpectedly succeeded")
+	}
+	check("deleted", true)
+	if _, err := c.db.Exec(`DROP TRIGGER reject_family_delete`); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DeleteFamily(ctx, "deleted"); err != nil {
+		t.Fatal(err)
+	}
+	check("deleted", false)
+	check("retained", true)
+	if err := c.DeleteFamily(ctx, "deleted"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("delete missing family: %v", err)
+	}
+}
+
+func TestControlRouteWriter(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "control.db")
+	c, reader := openControlTest(t, path), openControlTest(t, path)
+	f, err := c.CreateFamily(ctx, "House", "active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	register := func(write func() error) error {
+		return c.WithEmailRoute(ctx, "OWNER@example.com", f.ID, "owner", write)
+	}
+	localFailure := errors.New("local account write failed")
+	if err := register(func() error {
+		if _, err := reader.LookupEmail(ctx, "owner@example.com"); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("route visible before local write: %v", err)
+		}
+		return localFailure
+	}); !errors.Is(err, localFailure) {
+		t.Fatalf("local write error: %v", err)
+	}
+	if err := register(func() error { return nil }); err != nil {
+		t.Fatalf("retry route: %v", err)
+	}
+	if err := register(func() error {
+		t.Fatal("conflicting route invoked local writer")
+		return nil
+	}); !errors.Is(err, ErrRouteConflict) {
+		t.Fatalf("duplicate: %v", err)
+	}
+}
+
+func TestControlOpenWarningsMutations(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := openControlTest(t, filepath.Join(t.TempDir(), "control.db"))
+	if err := c.SetOpenWarningsEnabled(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RecordOpenWarningsInstalled(ctx, ControlOpenWarnings{
+		Enabled: true, ActiveDir: "release", InstalledVersion: "v1", CountsJSON: `{"total":7}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	installed, err := c.OpenWarnings(ctx)
+	if err != nil || installed.Enabled || installed.LastSyncedAt == 0 {
+		t.Fatalf("installed: %+v, %v", installed, err)
+	}
+	if err := c.RecordOpenWarningsChecked(ctx, "check failed"); err != nil {
+		t.Fatal(err)
+	}
+	checked, err := c.OpenWarnings(ctx)
+	want := installed
+	want.LastCheckedAt, want.UpdatedAt, want.LastError = checked.LastCheckedAt, checked.LastCheckedAt, "check failed"
+	if err != nil || checked != want || checked.LastCheckedAt < installed.LastCheckedAt {
+		t.Fatalf("checked: %+v, %v; want %+v", checked, err, want)
+	}
+	if err := c.SetOpenWarningsEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	enabled, err := c.OpenWarnings(ctx)
+	want.Enabled, want.UpdatedAt = true, enabled.UpdatedAt
+	if err != nil || enabled != want {
+		t.Fatalf("enabled: %+v, %v; want %+v", enabled, err, want)
+	}
+	if err := c.ClearOpenWarningsInstalled(ctx, "release missing"); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := c.OpenWarnings(ctx)
+	want = ControlOpenWarnings{Enabled: true, CountsJSON: "{}", LastError: "release missing",
+		LastCheckedAt: checked.LastCheckedAt, LastSyncedAt: installed.LastSyncedAt, UpdatedAt: cleared.UpdatedAt}
+	if err != nil || cleared != want {
+		t.Fatalf("cleared: %+v, %v; want %+v", cleared, err, want)
 	}
 }
