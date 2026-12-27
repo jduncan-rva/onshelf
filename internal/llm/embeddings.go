@@ -218,7 +218,7 @@ func decodeEmbeddings(raw []byte, n int) ([][]float32, error) {
 // about the input length rather than the model (checked before "model", since
 // "maximum context length of this model" mentions both). They are phrases, not
 // bare words, so an echoed model ID such as "context-embed" never matches.
-var inputRejectionHints = []string{"context length", "context window", "maximum context", "too long", "too large", "token limit", "tokens"}
+var inputRejectionHints = []string{"context length", "context window", "maximum context", "too long", "too large", "token limit", "token length", "maximum number of tokens"}
 
 func isInputRejection(status int, raw []byte) bool {
 	if status == http.StatusRequestEntityTooLarge {

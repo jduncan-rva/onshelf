@@ -159,6 +159,8 @@ func TestEmbeddingClientInputRejectionClassification(t *testing.T) {
 		{"422 token limit", http.StatusUnprocessableEntity, "input exceeds token limit", KindUpstream, true},
 		{"model id echoing context", http.StatusBadRequest, `{"error":"model 'context-embed' not found"}`, KindUnknownModel, false},
 		{"model id echoing token", http.StatusUnprocessableEntity, `{"error":"model 'token-embed' does not exist"}`, KindUnknownModel, false},
+		{"model id echoing tokens", http.StatusBadRequest, `{"error":"model 'tokens-embed' not found"}`, KindUnknownModel, false},
+		{"quota mentioning tokens", http.StatusBadRequest, `{"error":"monthly quota of tokens used"}`, KindUpstream, false},
 		{"quota exceeded", http.StatusBadRequest, `{"error":"quota exceeded"}`, KindUpstream, false},
 		{"unknown model 400", http.StatusBadRequest, `{"error":"model 'x' not found"}`, KindUnknownModel, false},
 		{"404", http.StatusNotFound, "nope", KindUnknownModel, false},
