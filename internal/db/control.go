@@ -44,6 +44,23 @@ type Family struct {
 	CreatedAt, UpdatedAt int64
 }
 
+// Durable family statuses. Only active admits work; suspended may be
+// reactivated; deleting is terminal and non-routable until DeleteFamily
+// removes the control rows after storage cleanup.
+const (
+	FamilyActive    = "active"
+	FamilySuspended = "suspended"
+	FamilyDeleting  = "deleting"
+)
+
+var (
+	ErrAlreadyBootstrapped   = errors.New("control: a family is already registered")
+	ErrRouteConflict         = errors.New("control: identity route already registered")
+	ErrInvalidFamilyStatus   = errors.New("control: family status must be active or suspended")
+	ErrFamilyTransition      = errors.New("control: family lifecycle transition not allowed")
+	ErrInstanceAdminRequired = errors.New("control: change would leave no active family with an instance admin")
+)
+
 func controlNonempty(values ...string) error {
 	for _, value := range values {
 		if strings.TrimSpace(value) == "" {
@@ -53,8 +70,18 @@ func controlNonempty(values ...string) error {
 	return nil
 }
 
+func settableFamilyStatus(status string) error {
+	if status != FamilyActive && status != FamilySuspended {
+		return fmt.Errorf("%w: %q", ErrInvalidFamilyStatus, status)
+	}
+	return nil
+}
+
 func (c *Control) CreateFamily(ctx context.Context, name, status string) (Family, error) {
-	if err := controlNonempty(name, status); err != nil {
+	if err := controlNonempty(name); err != nil {
+		return Family{}, err
+	}
+	if err := settableFamilyStatus(status); err != nil {
 		return Family{}, err
 	}
 	now := time.Now().UnixMilli()
@@ -73,22 +100,111 @@ func (c *Control) Family(ctx context.Context, id string) (Family, error) {
 	}
 	return f, nil
 }
+
+// UpdateFamily changes only the non-empty fields so concurrent rename and
+// status updates never overwrite each other. Deleting families are immutable
+// and status may only be active or suspended.
 func (c *Control) UpdateFamily(ctx context.Context, id, name, status string) error {
-	if err := controlNonempty(id, name, status); err != nil {
+	if err := controlNonempty(id, name+status); err != nil {
 		return err
 	}
-	res, err := c.db.ExecContext(ctx, `UPDATE families SET name = ?, status = ?, updated_at = ? WHERE id = ?`, name, status, time.Now().UnixMilli(), id)
-	if err != nil {
-		return fmt.Errorf("update family: %w", err)
+	if name != "" {
+		if err := controlNonempty(name); err != nil {
+			return err
+		}
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
+	if status != "" {
+		if err := settableFamilyStatus(status); err != nil {
+			return err
+		}
+	}
+	return c.transition(ctx, "update family", id, func(tx *sql.Tx, cur Family) error {
+		if cur.Status == FamilyDeleting {
+			return ErrFamilyTransition
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE families SET name = CASE WHEN ?1 = '' THEN name ELSE ?1 END,
+			status = CASE WHEN ?2 = '' THEN status ELSE ?2 END, updated_at = ?3 WHERE id = ?4`, name, status, time.Now().UnixMilli(), id)
 		return err
+	})
+}
+
+// MarkFamilyDeleting durably makes a family non-routable before storage
+// cleanup. Retrying on an already deleting family returns it unchanged.
+func (c *Control) MarkFamilyDeleting(ctx context.Context, id string) (Family, error) {
+	var f Family
+	err := c.transition(ctx, "mark family deleting", id, func(tx *sql.Tx, cur Family) error {
+		f = cur
+		if cur.Status == FamilyDeleting {
+			return nil
+		}
+		f.Status, f.UpdatedAt = FamilyDeleting, time.Now().UnixMilli()
+		_, err := tx.ExecContext(ctx, `UPDATE families SET status = ?, updated_at = ? WHERE id = ?`, f.Status, f.UpdatedAt, id)
+		return err
+	})
+	if err != nil {
+		return Family{}, err
 	}
-	if n == 0 {
-		return sql.ErrNoRows
+	return f, nil
+}
+
+// DeleteFamily finalizes deletion of a family already marked deleting by
+// removing its family, route and grant rows.
+func (c *Control) DeleteFamily(ctx context.Context, id string) error {
+	return c.transition(ctx, "delete family", id, func(tx *sql.Tx, cur Family) error {
+		if cur.Status != FamilyDeleting {
+			return ErrFamilyTransition
+		}
+		for _, query := range []string{
+			`DELETE FROM email_routes WHERE family_id = ?`,
+			`DELETE FROM sso_routes WHERE family_id = ?`,
+			`DELETE FROM instance_admins WHERE family_id = ?`,
+			`DELETE FROM families WHERE id = ?`,
+		} {
+			if _, err := tx.ExecContext(ctx, query, id); err != nil {
+				return fmt.Errorf("%s: %w", query, err)
+			}
+		}
+		return nil
+	})
+}
+
+// transition locks the family row with a no-op write (so competing SQLite
+// connections serialize instead of failing a read-to-write upgrade), runs fn,
+// and rejects the change if it loses the last countable instance-admin grant
+// or the last active family holding one. Grants of deleting families do not count.
+func (c *Control) transition(ctx context.Context, op, id string, fn func(*sql.Tx, Family) error) error {
+	return c.write(ctx, op, func(tx *sql.Tx) error {
+		var cur Family
+		err := tx.QueryRowContext(ctx, `UPDATE families SET status = status WHERE id = ?
+			RETURNING id, name, status, created_at, updated_at`, id).Scan(&cur.ID, &cur.Name, &cur.Status, &cur.CreatedAt, &cur.UpdatedAt)
+		if err != nil {
+			return err
+		}
+		grants, active, err := instanceAdminState(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := fn(tx, cur); err != nil {
+			return err
+		}
+		grantsAfter, activeAfter, err := instanceAdminState(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if grants > 0 && grantsAfter == 0 || active > 0 && activeAfter == 0 {
+			return ErrInstanceAdminRequired
+		}
+		return nil
+	})
+}
+
+func instanceAdminState(ctx context.Context, tx *sql.Tx) (grants, active int, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT count(*), coalesce(sum(f.status = 'active'), 0)
+		FROM instance_admins a JOIN families f ON f.id = a.family_id WHERE f.status <> 'deleting'`).Scan(&grants, &active)
+	if err != nil {
+		return 0, 0, fmt.Errorf("count instance admins: %w", err)
 	}
-	return nil
+	return grants, active, nil
 }
 
 // ListFamilies returns all families in creation order, breaking ties by ID.
@@ -112,44 +228,42 @@ func (c *Control) ListFamilies(ctx context.Context) ([]Family, error) {
 	return families, nil
 }
 
-func (c *Control) DeleteFamily(ctx context.Context, id string) error {
-	return c.write(ctx, "delete family", func(tx *sql.Tx) error {
-		for _, query := range []string{
-			`DELETE FROM email_routes WHERE family_id = ?`,
-			`DELETE FROM sso_routes WHERE family_id = ?`,
-			`DELETE FROM instance_admins WHERE family_id = ?`,
-		} {
-			if _, err := tx.ExecContext(ctx, query, id); err != nil {
-				return fmt.Errorf("%s: %w", query, err)
-			}
-		}
-		result, err := tx.ExecContext(ctx, `DELETE FROM families WHERE id = ?`, id)
-		return requireChange(result, err, sql.ErrNoRows)
-	})
+// PublishBootstrap publishes the first initialized family with its owner's
+// email route and instance-admin grant.
+func (c *Control) PublishBootstrap(ctx context.Context, familyID, name, email, userID string) (Family, error) {
+	return c.publish(ctx, true, familyID, name, email, userID)
 }
 
-var (
-	ErrAlreadyBootstrapped = errors.New("control: a family is already registered")
-	ErrRouteConflict       = errors.New("control: identity route already registered")
-)
+// PublishFamily publishes an additional initialized active family and its
+// initial admin's normalized email route without an instance-admin grant.
+// A duplicate route returns ErrRouteConflict and publishes nothing.
+func (c *Control) PublishFamily(ctx context.Context, familyID, name, email, userID string) (Family, error) {
+	return c.publish(ctx, false, familyID, name, email, userID)
+}
 
-// PublishBootstrap publishes an already initialized family and its owner's routes.
-// The first statement is a write so concurrent SQLite connections serialize the
-// emptiness test and the insert without a read-to-write lock upgrade.
-func (c *Control) PublishBootstrap(ctx context.Context, familyID, name, email, userID string) (Family, error) {
+// publish starts with a write so concurrent SQLite connections serialize the
+// bootstrap emptiness test and the insert without a read-to-write lock upgrade.
+func (c *Control) publish(ctx context.Context, bootstrap bool, familyID, name, email, userID string) (Family, error) {
 	if err := controlNonempty(familyID, name, email, userID); err != nil {
 		return Family{}, err
 	}
+	op := "publish family"
+	if bootstrap {
+		op = "publish bootstrap"
+	}
 	now := time.Now().UnixMilli()
-	f := Family{familyID, name, "active", now, now}
-	err := c.write(ctx, "publish bootstrap", func(tx *sql.Tx) error {
+	f := Family{familyID, name, FamilyActive, now, now}
+	err := c.write(ctx, op, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `INSERT INTO families (id, name, status, created_at, updated_at)
-			SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM families)`, f.ID, f.Name, f.Status, f.CreatedAt, f.UpdatedAt)
+			SELECT ?, ?, ?, ?, ? WHERE NOT ? OR NOT EXISTS (SELECT 1 FROM families)`, f.ID, f.Name, f.Status, f.CreatedAt, f.UpdatedAt, bootstrap)
 		if err := requireChange(result, err, ErrAlreadyBootstrapped); err != nil {
 			return err
 		}
 		if err := insertEmailRoute(ctx, tx, email, familyID, userID); err != nil {
 			return fmt.Errorf("register owner email: %w", err)
+		}
+		if !bootstrap {
+			return nil
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO instance_admins (family_id, user_id) VALUES (?, ?)`, familyID, userID)
 		if err != nil {
@@ -263,20 +377,25 @@ func (c *Control) LookupSSO(ctx context.Context, issuer, subject string) (Contro
 	}
 	return r, nil
 }
+
+// SetInstanceAdmin grants or revokes a grant for a non-deleting family. A
+// revoke that would leave no grant or no active instance-admin family fails
+// with ErrInstanceAdminRequired.
 func (c *Control) SetInstanceAdmin(ctx context.Context, familyID, userID string, granted bool) error {
 	if err := controlNonempty(familyID, userID); err != nil {
 		return err
 	}
-	var err error
-	if granted {
-		_, err = c.db.ExecContext(ctx, `INSERT INTO instance_admins (family_id, user_id) VALUES (?, ?) ON CONFLICT (family_id, user_id) DO NOTHING`, familyID, userID)
-	} else {
-		_, err = c.db.ExecContext(ctx, `DELETE FROM instance_admins WHERE family_id = ? AND user_id = ?`, familyID, userID)
-	}
-	if err != nil {
-		return fmt.Errorf("set instance admin: %w", err)
-	}
-	return nil
+	return c.transition(ctx, "set instance admin", familyID, func(tx *sql.Tx, cur Family) error {
+		if cur.Status == FamilyDeleting {
+			return ErrFamilyTransition
+		}
+		query := `DELETE FROM instance_admins WHERE family_id = ? AND user_id = ?`
+		if granted {
+			query = `INSERT INTO instance_admins (family_id, user_id) VALUES (?, ?) ON CONFLICT (family_id, user_id) DO NOTHING`
+		}
+		_, err := tx.ExecContext(ctx, query, familyID, userID)
+		return err
+	})
 }
 func (c *Control) IsInstanceAdmin(ctx context.Context, familyID, userID string) (bool, error) {
 	var exists bool
