@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -33,6 +35,7 @@ type Config struct {
 	SyncTimeout    time.Duration
 	Now            func() time.Time
 	OnWorksSynced  func()
+	AuditLogger    *slog.Logger // nil writes JSON audit records to stderr
 }
 
 type userLock struct {
@@ -94,6 +97,7 @@ func (l *userLock) unlock() {
 type Service struct {
 	creds         *CredentialStore
 	familyID      string
+	audit         *slog.Logger
 	library       *library.Store
 	client        *Client
 	pollInterval  time.Duration
@@ -151,9 +155,15 @@ func NewService(cfg Config) (*Service, error) {
 		syncTimeout = DefaultSyncTimeout
 	}
 
+	auditLogger := cfg.AuditLogger
+	if auditLogger == nil {
+		auditLogger = slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	}
+
 	return &Service{
 		creds:         creds,
 		familyID:      familyID,
+		audit:         auditLogger,
 		library:       cfg.Library,
 		client:        client,
 		pollInterval:  pollInterval,
@@ -424,7 +434,7 @@ func (s *Service) notifyWorksSynced(syncCtx context.Context, persisted bool) {
 }
 
 func (s *Service) syncSnapshot(syncCtx context.Context, userID, canonicalURL, token string) (bool, error) {
-	progressPersisted, progressErr := s.syncProgress(syncCtx, userID, canonicalURL, token)
+	progressPersisted, progressLimited, progressErr := s.syncProgress(syncCtx, userID, canonicalURL, token)
 	if isSyncCanceled(syncCtx, progressErr) || syncCtx.Err() != nil {
 		if progressErr != nil {
 			return progressPersisted, progressErr
@@ -432,19 +442,20 @@ func (s *Service) syncSnapshot(syncCtx context.Context, userID, canonicalURL, to
 		return progressPersisted, syncCtx.Err()
 	}
 	inventoryChanged, inventoryErr := s.syncInventory(syncCtx, userID, canonicalURL, token)
-	persisted := progressPersisted || inventoryChanged
-	limited := errors.Is(progressErr, library.ErrWorkLimit) || errors.Is(inventoryErr, library.ErrWorkLimit)
-	if errors.Is(progressErr, library.ErrWorkLimit) {
-		progressErr = nil
-	}
-	if errors.Is(inventoryErr, library.ErrWorkLimit) {
+	inventoryLimited := errors.Is(inventoryErr, library.ErrWorkLimit)
+	if inventoryLimited {
 		inventoryErr = nil
 	}
-	if limited {
-		log.Printf("audit event=family_limit outcome=denied limit=works family_id=%s", s.familyID)
-		if progressErr == nil && inventoryErr == nil {
-			return persisted, newSafeError(library.ErrWorkLimit, library.ErrWorkLimit.Error())
-		}
+	persisted := progressPersisted || inventoryChanged
+	if progressLimited || inventoryLimited {
+		s.audit.InfoContext(syncCtx, "audit", "event", "family_limit", "outcome", "denied",
+			"limit", "works", "max", s.library.MaxWorks(), "family_id", s.familyID)
+	}
+	if progressLimited {
+		progressErr = &limitedSyncError{cause: progressErr}
+	}
+	if inventoryLimited {
+		inventoryErr = &limitedSyncError{cause: inventoryErr}
 	}
 	if progressErr != nil && inventoryErr != nil {
 		return persisted, combineSyncErrors(progressErr, inventoryErr)
@@ -491,23 +502,23 @@ func promoteCombinedTimeout(syncCtx context.Context, combined *combinedSyncError
 	return &combinedSyncError{err: &UpstreamError{Message: msg}}
 }
 
-func (s *Service) syncProgress(syncCtx context.Context, userID, canonicalURL, token string) (bool, error) {
+func (s *Service) syncProgress(syncCtx context.Context, userID, canonicalURL, token string) (persisted, limited bool, err error) {
 	me, err := s.client.FetchMe(syncCtx, canonicalURL, token)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	snapshots, err := s.library.ListAudiobookRunSnapshots(syncCtx, userID)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	upstreamUserID := strings.TrimSpace(me.ID)
 	deduped := dedupeEligibleProgress(canonicalURL, upstreamUserID, me.MediaProgress)
 	pending, persisted, err := s.syncExistingRuns(syncCtx, userID, deduped, snapshots)
 	if err != nil {
-		return persisted, err
+		return persisted, false, err
 	}
-	newPersisted, err := s.syncUnimportedRuns(syncCtx, userID, canonicalURL, token, upstreamUserID, pending)
-	return persisted || newPersisted, err
+	newPersisted, limited, err := s.syncUnimportedRuns(syncCtx, userID, canonicalURL, token, upstreamUserID, pending)
+	return persisted || newPersisted, limited, err
 }
 
 func (s *Service) syncInventory(syncCtx context.Context, userID, canonicalURL, token string) (bool, error) {
@@ -576,28 +587,26 @@ func (s *Service) syncUnimportedRuns(
 	syncCtx context.Context,
 	userID, canonicalURL, token, upstreamUserID string,
 	pending []keyedProgress,
-) (bool, error) {
+) (persisted, limited bool, err error) {
 	sort.SliceStable(pending, func(i, j int) bool {
 		return progressSortTimestamp(pending[i].entry) > progressSortTimestamp(pending[j].entry)
 	})
-	persisted := false
-	var limitErr error
 	for _, kp := range pending {
 		if err := syncCtx.Err(); err != nil {
-			return persisted, err
+			return persisted, limited, err
 		}
 		itemID := strings.TrimSpace(kp.entry.LibraryItemID)
 		added, err := s.fetchAndUpsertRun(syncCtx, userID, canonicalURL, token, upstreamUserID, itemID, kp.entry)
 		if errors.Is(err, library.ErrWorkLimit) {
-			limitErr = err
+			limited = true
 			continue
 		}
 		if err != nil {
-			return persisted, err
+			return persisted, limited, err
 		}
 		persisted = persisted || added
 	}
-	return persisted, limitErr
+	return persisted, limited, nil
 }
 
 func (s *Service) fetchAndUpsertRun(
@@ -635,4 +644,22 @@ func classifySyncErr(syncCtx context.Context, err error) error {
 		return &UpstreamError{Message: "audiobookshelf sync timed out"}
 	}
 	return err
+}
+
+// limitedSyncError reports that new works were skipped at the family work
+// limit, optionally alongside another safe failure from the same phase.
+type limitedSyncError struct{ cause error }
+
+func (e *limitedSyncError) Error() string {
+	if e.cause == nil {
+		return library.ErrWorkLimit.Error()
+	}
+	return library.ErrWorkLimit.Error() + "; " + sanitizeSyncError(e.cause)
+}
+
+func (e *limitedSyncError) Unwrap() []error {
+	if e.cause == nil {
+		return []error{library.ErrWorkLimit}
+	}
+	return []error{library.ErrWorkLimit, e.cause}
 }

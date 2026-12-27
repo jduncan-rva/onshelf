@@ -49,6 +49,11 @@ func (s *Store) SetMaxWorks(max int) {
 	s.maxWorks.Store(int64(max))
 }
 
+// MaxWorks returns the family catalog limit for new works. Zero is unlimited.
+func (s *Store) MaxWorks() int {
+	return int(s.maxWorks.Load())
+}
+
 // LLMEnabledFunc reports whether household LLM features are enabled, reading
 // through the supplied transaction so the check sees the caller's snapshot.
 type LLMEnabledFunc func(ctx context.Context, tx *sql.Tx) (bool, error)
