@@ -190,23 +190,7 @@ func (s *Store) upsertUserStateTx(ctx context.Context, tx *sql.Tx, userID, workI
 		Tags:      []string{},
 		DateAdded: s.now().Format("2006-01-02"),
 	}
-	var ratingNull sql.NullFloat64
-	var tagsJSON string
-	var impressionJSON, overflowJSON sql.NullString
-	err := tx.QueryRowContext(ctx, `
-		SELECT status, rating, reflection, tags_json, impression_json, impression_locked, impression_overflow_json, date_added, updated_at
-		FROM user_books WHERE user_id = ? AND work_id = ?
-	`, userID, workID).Scan(&cur.Status, &ratingNull, &cur.Reflection, &tagsJSON, &impressionJSON, &cur.ImpressionLocked, &overflowJSON, &cur.DateAdded, &cur.UpdatedAt)
-	if err == nil {
-		if ratingNull.Valid {
-			v := ratingNull.Float64
-			cur.Rating = &v
-		}
-		cur.Tags = decodeStringSlice(tagsJSON)
-		if err := decodeImpression(&cur, impressionJSON, overflowJSON); err != nil {
-			return nil, err
-		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	if _, err := readUserBook(ctx, tx, &cur); err != nil {
 		return nil, err
 	}
 
@@ -217,7 +201,7 @@ func (s *Store) upsertUserStateTx(ctx context.Context, tx *sql.Tx, userID, workI
 	if err := ValidateImpression(cur.Impression, cur.Status); err != nil {
 		return nil, err
 	}
-	impressionJSON, overflowJSON, err = encodeImpression(cur)
+	impressionJSON, overflowJSON, err := encodeImpression(cur)
 	if err != nil {
 		return nil, err
 	}
