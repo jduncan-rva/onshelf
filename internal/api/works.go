@@ -182,11 +182,11 @@ func (s *Server) handleCreateWork(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
-	if s.cfg.Enricher != nil && detail.EnrichmentStatus == "pending" {
-		s.cfg.Enricher.Notify()
+	if detail.EnrichmentStatus == "pending" {
+		s.wake(r.Context(), WorkerEnricher)
 	}
 	if detail.IndexTagsStatus == "pending" {
-		s.cfg.Extractor.Notify()
+		s.wake(r.Context(), WorkerExtractor)
 	}
 	writeJSON(w, http.StatusCreated, detail)
 }
@@ -211,8 +211,8 @@ func (s *Server) handleUpdateWork(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
-	if s.cfg.Enricher != nil && detail.EnrichmentStatus == "pending" {
-		s.cfg.Enricher.Notify()
+	if detail.EnrichmentStatus == "pending" {
+		s.wake(r.Context(), WorkerEnricher)
 	}
 	writeJSON(w, http.StatusOK, detail)
 }
@@ -230,9 +230,7 @@ func (s *Server) handleEnrichWork(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
-	if s.cfg.Enricher != nil {
-		s.cfg.Enricher.Notify()
-	}
+	s.wake(r.Context(), WorkerEnricher)
 	writeJSON(w, http.StatusAccepted, map[string]bool{"queued": true})
 }
 
@@ -283,7 +281,7 @@ func (s *Server) handleUpsertUserState(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
-	s.wakeExtraction(ub)
+	s.wakeExtraction(r.Context(), ub)
 	writeJSON(w, http.StatusOK, ub)
 }
 

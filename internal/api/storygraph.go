@@ -118,8 +118,8 @@ func (s *Server) handleCSVImport(w http.ResponseWriter, r *http.Request, importC
 	}
 	defer cleanup()
 	sum, err := importCSV(r.Context(), s.cfg.Library, currentUser(r).ID, reader)
-	if s.cfg.Enricher != nil && sum != nil && sum.EnrichmentPending {
-		s.cfg.Enricher.Notify()
+	if sum != nil && sum.EnrichmentPending {
+		s.wake(r.Context(), WorkerEnricher)
 	}
 	if err != nil {
 		writeCSVImportError(w, err)

@@ -42,7 +42,7 @@ func (s *Server) handlePutEmbeddingSettings(w http.ResponseWriter, r *http.Reque
 	}
 	s.audit(r, "settings.embedding.update", "success", "")
 	if st.Enabled {
-		s.cfg.EmbeddingIndexer.Notify()
+		s.wake(r.Context(), WorkerEmbeddingIndexer)
 	}
 	writeJSON(w, http.StatusOK, st)
 }
@@ -94,7 +94,7 @@ func (s *Server) handleBackfillEmbeddings(w http.ResponseWriter, r *http.Request
 		writeEmbeddingErr(w, err)
 		return
 	}
-	s.cfg.EmbeddingIndexer.Notify()
+	s.wake(r.Context(), WorkerEmbeddingIndexer)
 	writeJSON(w, http.StatusAccepted, map[string]int{"queued": len(jobs)})
 }
 
