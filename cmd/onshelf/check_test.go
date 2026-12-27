@@ -20,15 +20,28 @@ func TestCheckCLIJSONOwnershipAndPrivacy(t *testing.T) {
 	bin := onshelfBinary(t)
 
 	dataDir := filepath.Join(dir, "data")
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	conn, err := db.Open(filepath.Join(dataDir, "onshelf.db"))
+	control, err := db.OpenControl(filepath.Join(dataDir, "control.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	users := auth.NewStore(conn)
+	fam, err := control.CreateFamily(ctx, "Household", "active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	famDir := filepath.Join(dataDir, "families", fam.ID)
+	coversDir := filepath.Join(famDir, "covers")
+	if err := os.MkdirAll(coversDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.Open(filepath.Join(famDir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	users, err := auth.NewFamilyStore(conn, fam.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	alice, err := users.SetupAdmin(ctx, "alice@example.test", "Alice", "password123")
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +50,16 @@ func TestCheckCLIJSONOwnershipAndPrivacy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lib := library.NewStore(conn, filepath.Join(dataDir, "covers"))
+	if err := control.RegisterEmail(ctx, alice.Email, fam.ID, alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := control.RegisterEmail(ctx, bob.Email, fam.ID, bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := control.Close(); err != nil {
+		t.Fatal(err)
+	}
+	lib := library.NewStore(conn, coversDir)
 
 	const absServer = "https://abs.example.test/books"
 	if _, err := conn.ExecContext(ctx, `

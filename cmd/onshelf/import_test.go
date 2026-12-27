@@ -155,19 +155,26 @@ func TestImportISBNFileMemberTopUp(t *testing.T) {
 	}
 }
 
-// TestOpenStoresWiresLLMEnabled covers the shared production construction used
-// by every CLI command: an enabled import queues reflection extraction without a master key.
-func TestOpenStoresWiresLLMEnabled(t *testing.T) {
-	dir := t.TempDir()
+// TestOpenFamilyStoresWiresLLMEnabled covers the shared production construction used
+// by import and export: an enabled import queues reflection extraction without a master key.
+func TestOpenFamilyStoresWiresLLMEnabled(t *testing.T) {
+	dir, ids := newOfflineFixture(t, 1)
 	t.Setenv("ONSHELF_DATA_DIR", dir)
-	t.Setenv("ONSHELF_DISABLE_ENRICHMENT", "1")
 	ctx := context.Background()
-	_, conn, as, store, _, closeDB := openStores()
+	as, store, closeDB, err := openFamilyStores(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(closeDB)
 	user, err := as.CreateUser(ctx, "test@example.test", "Test", "password123", "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
+	conn, err := db.Open(filepath.Join(dir, "families", ids[0], "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
 	if _, err := conn.ExecContext(ctx, `INSERT INTO household_llm_settings (id, enabled, base_url, model_id, updated_at) VALUES (1, 1, 'http://127.0.0.1:1/v1', 'm', 1)`); err != nil {
 		t.Fatal(err)
 	}

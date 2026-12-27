@@ -312,6 +312,26 @@ func (c *Control) RegisterEmail(ctx context.Context, email, familyID, userID str
 	return c.WithEmailRoute(ctx, email, familyID, userID, nil)
 }
 
+// PublishAccount registers an account's normalized global email route and,
+// when instanceAdmin is true, grants instance-admin access in the same
+// control transaction.
+func (c *Control) PublishAccount(ctx context.Context, email, familyID, userID string, instanceAdmin bool) error {
+	if err := controlNonempty(email, familyID, userID); err != nil {
+		return err
+	}
+	return c.write(ctx, "publish account", func(tx *sql.Tx) error {
+		if err := insertEmailRoute(ctx, tx, email, familyID, userID); err != nil {
+			return err
+		}
+		if instanceAdmin {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO instance_admins (family_id, user_id) VALUES (?, ?)`, familyID, userID); err != nil {
+				return fmt.Errorf("grant instance admin: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
 // WithEmailRoute reserves the normalized email in a control transaction before
 // invoking writeLocal. A conflict never invokes writeLocal. The callback must not
 // access this registry and the caller owns any cross-database recovery.

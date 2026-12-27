@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
+	"github.com/jduncan-rva/onshelf/internal/db"
 	"github.com/jduncan-rva/onshelf/internal/library"
 )
 
@@ -335,5 +337,121 @@ func TestExportFileReturnsStdoutWriteFailure(t *testing.T) {
 		if !errors.Is(err, errStdoutClosed) || !strings.Contains(err.Error(), "export "+kind+":") {
 			t.Fatalf("kind %q: want contextual stdout write error, got %v", kind, err)
 		}
+	}
+}
+
+// TestOfflineImportExport drives the real binary for every import/export variant: one-family
+// default, ambiguous default rejection, and explicit family isolation in both directions, with
+// no master key in the environment.
+func TestOfflineImportExport(t *testing.T) {
+	t.Parallel()
+	bin := onshelfBinary(t)
+	dir, ids := newOfflineFixture(t, 2)
+	ctx := context.Background()
+	for _, id := range ids {
+		conn, err := db.Open(filepath.Join(dir, "families", id, "onshelf.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := auth.NewStore(conn).CreateUser(ctx, "reader@example.test", "Reader", "password123", "admin"); err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.Close()
+	}
+	files := t.TempDir()
+	write := func(name, body string) string {
+		p := filepath.Join(files, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	sg := write("sg.csv", "Title,Authors\nStoryGraph Only,Writer\n")
+	gr := write("gr.csv", "Title,Author,Exclusive Shelf\nGoodreads Only,Writer,read\n")
+	isbns := write("isbns.txt", "9780441172719\n")
+	run := func(args ...string) (string, error) { return runOnshelf(bin, dir, args...) }
+	imports := [][]string{
+		{"import", "storygraph", "--user", "reader@example.test", sg},
+		{"import", "goodreads", "--user", "reader@example.test", gr},
+		{"import", "isbns", "--user", "reader@example.test", "--format", "hardcover", isbns},
+	}
+	// Two registered families: omitted --family is ambiguous for every variant.
+	for _, args := range imports {
+		if out, err := run(args...); err == nil || !strings.Contains(out, "multiple families") {
+			t.Fatalf("%v: want ambiguity error, got %v\n%s", args, err, out)
+		}
+	}
+	if out, err := run("export", "json", "--user", "reader@example.test"); err == nil || !strings.Contains(out, "multiple families") {
+		t.Fatalf("export ambiguity: %v\n%s", err, out)
+	}
+	if out, err := run("export", "json", "--family", "", "--user", "reader@example.test"); err == nil || !strings.Contains(out, "invalid") {
+		t.Fatalf("empty family must be rejected: %v\n%s", err, out)
+	}
+	// Explicit family A receives every import; family B stays untouched.
+	for _, args := range imports {
+		withFamily := append([]string{args[0], args[1], "--family", ids[0]}, args[2:]...)
+		if out, err := run(withFamily...); err != nil {
+			t.Fatalf("%v: %v\n%s", withFamily, err, out)
+		}
+	}
+	exportJSON := func(id string) string {
+		out, err := run("export", "json", "--family", id, "--user", "reader@example.test")
+		if err != nil {
+			t.Fatalf("export %s: %v\n%s", id, err, out)
+		}
+		return out
+	}
+	if out, err := run("import", "goodreads", "--family", ids[1], "--user", "reader@example.test", write("gr-b.csv", "Title,Author,Exclusive Shelf\nFamily B Only,Writer,read\n")); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	a, b := exportJSON(ids[0]), exportJSON(ids[1])
+	for _, title := range []string{"StoryGraph Only", "Goodreads Only"} {
+		if !strings.Contains(a, title) || strings.Contains(b, title) {
+			t.Fatalf("isolation broken for %q:\nA=%s\nB=%s", title, a, b)
+		}
+	}
+	if !strings.Contains(b, "Family B Only") || strings.Contains(a, "Family B Only") {
+		t.Fatalf("reverse isolation broken:\nA=%s\nB=%s", a, b)
+	}
+	// StoryGraph export honors --family and --output.
+	csvPath := filepath.Join(files, "out.csv")
+	if out, err := run("export", "storygraph", "--family", ids[0], "--user", "reader@example.test", "--output", csvPath); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if body, err := os.ReadFile(csvPath); err != nil || !strings.Contains(string(body), "StoryGraph Only") {
+		t.Fatalf("storygraph export: %v %s", err, body)
+	}
+}
+
+func runOnshelf(bin, dataDir string, args ...string) (string, error) {
+	cmd := exec.Command(bin, args...)
+	cmd.Env = cliEnv("ONSHELF_DATA_DIR=" + dataDir)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// TestOfflineImportExportSingleFamilyDefault verifies the binary targets the only registered
+// family when --family is omitted.
+func TestOfflineImportExportSingleFamilyDefault(t *testing.T) {
+	t.Parallel()
+	bin := onshelfBinary(t)
+	dir, ids := newOfflineFixture(t, 1)
+	conn, err := db.Open(filepath.Join(dir, "families", ids[0], "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := auth.NewStore(conn).CreateUser(context.Background(), "reader@example.test", "Reader", "password123", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	csv := filepath.Join(t.TempDir(), "gr.csv")
+	if err := os.WriteFile(csv, []byte("Title,Author,Exclusive Shelf\nDefault Family Book,Writer,read\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runOnshelf(bin, dir, "import", "goodreads", "--user", "reader@example.test", csv); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if out, err := runOnshelf(bin, dir, "export", "json", "--user", "reader@example.test"); err != nil || !strings.Contains(out, "Default Family Book") {
+		t.Fatalf("%v\n%s", err, out)
 	}
 }

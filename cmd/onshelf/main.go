@@ -7,9 +7,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
@@ -68,24 +68,51 @@ func main() {
 	}
 }
 
-func openStores() (dataDir string, conn *sql.DB, authStore *auth.Store, libStore *library.Store, resolver *metadata.Resolver, closeFn func()) {
-	dataDir = envOr("ONSHELF_DATA_DIR", "./data")
-	coversDir := filepath.Join(dataDir, "covers")
-	var err error
-	conn, err = db.Open(filepath.Join(dataDir, "onshelf.db"))
-	if err != nil {
-		log.Fatalf("open database: %v", err)
-	}
-	authStore = auth.NewStore(conn)
-	libStore = library.NewStore(conn, coversDir)
-	libStore.SetLLMEnabledLookup(llm.EnabledTx)
-	resolver = metadata.NewResolver(metadata.Config{
-		GoogleBooksKey: os.Getenv("ONSHELF_GOOGLE_BOOKS_KEY"),
-		HardcoverToken: os.Getenv("ONSHELF_HARDCOVER_TOKEN"),
-		CoversDir:      coversDir,
-		Disabled:       os.Getenv("ONSHELF_DISABLE_ENRICHMENT") == "1",
+func flagVisited(fs *flag.FlagSet, name string) bool {
+	visited := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			visited = true
+		}
 	})
-	return dataDir, conn, authStore, libStore, resolver, func() { _ = conn.Close() }
+	return visited
+}
+
+type offlineFamilyHandle struct {
+	Families *offlineFamilies
+	Family   offlineFamily
+	DB       *sql.DB
+}
+
+func (h *offlineFamilyHandle) Close() error {
+	var err error
+	if h.DB != nil {
+		err = errors.Join(err, h.DB.Close())
+	}
+	if h.Families != nil {
+		err = errors.Join(err, h.Families.Close())
+	}
+	return err
+}
+
+func openOfflineFamilyDB(ctx context.Context, dataDir string, selector *string) (*offlineFamilyHandle, error) {
+	families, err := openOfflineFamilies(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	family, err := families.Select(ctx, selector)
+	if err != nil {
+		return nil, errors.Join(err, families.Close())
+	}
+	conn, err := db.Open(family.DBPath)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("open family %q database: %w", family.ID, err), families.Close())
+	}
+	return &offlineFamilyHandle{
+		Families: families,
+		Family:   family,
+		DB:       conn,
+	}, nil
 }
 
 // loadMasterKey validates the master key source from the environment. serve
@@ -98,59 +125,102 @@ func loadMasterKey(getenv func(string) string) (*secretkey.MasterKey, error) {
 	return secretkey.LoadMasterKey(getenv, dataDir)
 }
 
-func runCheck(args []string) {
-	fs := flag.NewFlagSet("check", flag.ExitOnError)
+type checkOptions struct {
+	Family      *string
+	UserEmail   string
+	UserFlagSet bool
+	Query       string
+}
+
+func parseCheckArgs(args []string, stderr io.Writer) (checkOptions, error) {
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	family := familyFlag(fs)
 	userEmail := fs.String("user", "", "user email for personal reading status")
-	_ = fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return checkOptions{}, err
+	}
 	if fs.NArg() == 0 {
-		log.Fatal("usage: onshelf check [--user email] <isbn-asin-url-or-title>")
+		return checkOptions{}, errors.New("usage: onshelf check [--family id] [--user email] <isbn-asin-url-or-title>")
 	}
-	userFlagSet := false
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "user" {
-			userFlagSet = true
-		}
-	})
-	dataDir, conn, authStore, libStore, resolver, closeDB := openStores()
-	defer closeDB()
+	return checkOptions{
+		Family:      family(),
+		UserEmail:   *userEmail,
+		UserFlagSet: flagVisited(fs, "user"),
+		Query:       fs.Arg(0),
+	}, nil
+}
 
-	ctx := context.Background()
-	owSvc, err := openwarnings.NewService(ctx, openwarnings.Config{
-		DB:       conn,
-		DataDir:  dataDir,
-		Disabled: true,
-	})
+func runCheck(args []string) {
+	opts, err := parseCheckArgs(args, os.Stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	}
 	if err != nil {
-		closeDB()
-		log.Fatalf("init openwarnings: %v", err)
+		log.Fatal(err)
 	}
-	defer func() { _ = owSvc.Close() }()
-	libStore.SetTaxonomyProvider(owSvc.Taxonomy)
-	libStore.SetOpenWarningsLookup(openWarningsLookupAdapter{svc: owSvc})
-
-	userID := ""
-	if userFlagSet {
-		u, err := resolveUser(ctx, authStore, *userEmail)
-		if err != nil {
-			log.Fatal(err)
-		}
-		userID = u.ID
-	} else {
-		users, err := authStore.ListUsers(ctx)
-		if err != nil {
-			log.Fatal(err)
-		}
-		if len(users) > 0 {
-			userID = users[0].ID
-		}
-	}
-	res, err := libStore.CheckBook(ctx, userID, fs.Arg(0), resolver)
+	res, err := executeCheck(context.Background(), envOr("ONSHELF_DATA_DIR", "./data"), opts)
 	if err != nil {
 		log.Fatal(err)
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(res)
+}
+
+func executeCheck(ctx context.Context, dataDir string, opts checkOptions) (*library.CheckResult, error) {
+	h, err := openOfflineFamilyDB(ctx, dataDir, opts.Family)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = h.Close() }()
+
+	authStore, err := auth.NewFamilyStore(h.DB, h.Family.ID)
+	if err != nil {
+		return nil, err
+	}
+	libStore := library.NewStore(h.DB, h.Family.CoversDir)
+	libStore.SetLLMEnabledLookup(llm.EnabledTx)
+	resolver := metadata.NewResolver(metadata.Config{
+		GoogleBooksKey: os.Getenv("ONSHELF_GOOGLE_BOOKS_KEY"),
+		HardcoverToken: os.Getenv("ONSHELF_HARDCOVER_TOKEN"),
+		CoversDir:      h.Family.CoversDir,
+		Disabled:       os.Getenv("ONSHELF_DISABLE_ENRICHMENT") == "1",
+	})
+
+	owSvc, err := serveWarnings(ctx, h.Families.Control, dataDir, openwarnings.Config{
+		Disabled: true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("init openwarnings: %w", err)
+	}
+	defer func() { _ = owSvc.Close() }()
+	libStore.SetTaxonomyProvider(owSvc.Taxonomy)
+	libStore.SetOpenWarningsLookup(openWarningsLookupAdapter{svc: owSvc})
+
+	userID, err := resolveCheckUserID(ctx, authStore, opts.UserEmail, opts.UserFlagSet)
+	if err != nil {
+		return nil, err
+	}
+	return libStore.CheckBook(ctx, userID, opts.Query, resolver)
+}
+
+func resolveCheckUserID(ctx context.Context, authStore *auth.Store, email string, flagSet bool) (string, error) {
+	if flagSet {
+		u, err := resolveUser(ctx, authStore, email)
+		if err != nil {
+			return "", err
+		}
+		return u.ID, nil
+	}
+	users, err := authStore.ListUsers(ctx)
+	if err != nil {
+		return "", err
+	}
+	if len(users) == 0 {
+		return "", nil
+	}
+	return users[0].ID, nil
 }
 
 func runUser(args []string) {
@@ -161,42 +231,62 @@ func runUser(args []string) {
 	case "create":
 		runUserCreate(args[1:])
 	case "set-password":
-		email, err := parseSetPasswordArgs(args[1:], os.Stderr)
-		if errors.Is(err, flag.ErrHelp) {
-			return
-		}
-		if err != nil {
-			log.Fatal(err)
-		}
-		_, _, store, _, _, closeDB := openStores()
-		defer closeDB()
-		if err := setUserPassword(context.Background(), store, email, os.Stdin, os.Stderr); err != nil {
-			log.Fatal(err)
-		}
+		runUserSetPassword(args[1:])
 	default:
 		log.Fatal("usage: onshelf user <create|set-password>")
 	}
 }
 
-func runUserCreate(args []string) {
-	fs := flag.NewFlagSet("user create", flag.ExitOnError)
-	email := fs.String("email", "", "user email")
-	name := fs.String("name", "", "display name")
-	password := fs.String("password", "", "DEPRECATED: password visible in argv; omit to be prompted or pipe via stdin")
-	role := fs.String("role", "member", "admin or member")
-	_ = fs.Parse(args)
-	_, _, authStore, _, _, closeDB := openStores()
-	defer closeDB()
+func runUserSetPassword(args []string) {
+	opts, err := parseSetPasswordArgs(args, os.Stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := executeUserSetPassword(context.Background(), envOr("ONSHELF_DATA_DIR", "./data"), opts, os.Stdin, os.Stderr); err != nil {
+		log.Fatal(err)
+	}
+}
 
-	passwordSet := false
-	fs.Visit(func(f *flag.Flag) { passwordSet = passwordSet || f.Name == "password" })
-	u, err := createUser(context.Background(), authStore, *email, *name, *password, passwordSet, *role, os.Stdin, os.Stderr)
+func executeUserSetPassword(ctx context.Context, dataDir string, opts setPasswordOptions, stdin io.Reader, stderr io.Writer) error {
+	h, err := openOfflineFamilyDB(ctx, dataDir, opts.Family)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = h.Close() }()
+	store, err := auth.NewFamilyStore(h.DB, h.Family.ID)
+	if err != nil {
+		return err
+	}
+	return setUserPassword(ctx, store, opts.Email, stdin, stderr)
+}
+
+func runUserCreate(args []string) {
+	opts, err := parseCreateUserArgs(args, os.Stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+	u, err := executeUserCreate(context.Background(), envOr("ONSHELF_DATA_DIR", "./data"), opts, os.Stdin, os.Stderr)
 	if err != nil {
 		log.Fatal(err)
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(u)
+}
+
+func executeUserCreate(ctx context.Context, dataDir string, opts createUserOptions, stdin io.Reader, stderr io.Writer) (*auth.User, error) {
+	h, err := openOfflineFamilyDB(ctx, dataDir, opts.Family)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = h.Close() }()
+	return createFamilyUser(ctx, h.Families.Control, h.DB, h.Family.ID, opts, stdin, stderr)
 }
 
 type openWarningsLookupAdapter struct {

@@ -147,7 +147,7 @@
               <li>Set <code>PORT=8089</code>, <code>ONSHELF_DATA_DIR=/data</code>, <code>ONSHELF_COOKIE_SECURE=1</code>, and secret <code>ONSHELF_MASTER_KEY_BASE64</code> (from <code>openssl rand -base64 32</code>), plus any optional keys from <code>deploy/examples/.env.example</code>.</li>
               <li>Generate a public domain (HTTPS is automatic) and keep replicas at <code>1</code>.</li>
             </ol>
-            <p><strong>Upgrades &amp; backups:</strong> Click <strong>Redeploy</strong> (or update the pinned image tag). Run live snapshots via <code>railway ssh -- /usr/local/bin/onshelf backup /data/onshelf-backup.db</code> alongside Railway volume snapshots, and store your <code>ONSHELF_MASTER_KEY_BASE64</code> backup separately.</p>
+            <p><strong>Upgrades &amp; backups:</strong> Click <strong>Redeploy</strong> (or update the pinned image tag). Run snapshots via <code>railway ssh -- /usr/local/bin/onshelf backup /data/onshelf-backup</code> alongside Railway volume snapshots, and store your <code>ONSHELF_MASTER_KEY_BASE64</code> backup separately.</p>
 
             <h2 id="fly">Fly.io</h2>
             <p>Low cost with NVMe volumes and optional scale-to-zero compute. Save this as <code>fly.toml</code> (matching <code>deploy/examples/fly.toml</code>):</p>
@@ -194,7 +194,7 @@ fly deploy</code></pre>
             <div class="callout callout-warning">
               <p><strong>Keep Fly at one machine.</strong> Do not scale past 1 machine while using SQLite. Set <code>min_machines_running = 1</code> in <code>fly.toml</code> if you want Audiobookshelf sync and Discover to run continuously without waiting for HTTP traffic.</p>
             </div>
-            <p><strong>Upgrades &amp; backups:</strong> Run <code>fly deploy</code> (update the pinned tag in <code>fly.toml</code> first if pinned). Back up live with <code>fly ssh console -C "/usr/local/bin/onshelf backup /data/onshelf-backup.db"</code> alongside Fly volume snapshots, and store your <code>ONSHELF_MASTER_KEY_BASE64</code> backup separately.</p>
+            <p><strong>Upgrades &amp; backups:</strong> Run <code>fly deploy</code> (update the pinned tag in <code>fly.toml</code> first if pinned). Back up with <code>fly ssh console -C "/usr/local/bin/onshelf backup /data/onshelf-backup"</code> alongside Fly volume snapshots, and store your <code>ONSHELF_MASTER_KEY_BASE64</code> backup separately.</p>
 
             <h2 id="render">Render</h2>
             <p>Predictable flat-rate hosting using the Blueprint below (matching <code>deploy/examples/render.yaml</code>). Persistent disks on Render require a paid compute plan (Starter or higher) and automatically enforce a single instance with stop-before-start deploys.</p>
@@ -299,8 +299,8 @@ sudo install -d -o root -g root -m 0700 /etc/onshelf
 sudo sh -c 'openssl rand 32 &gt; /etc/onshelf/master.key' &amp;&amp; sudo chmod 600 /etc/onshelf/master.key
 # Start
 docker compose up -d
-# Back up live (store master.key separately)
-docker exec onshelf /usr/local/bin/onshelf backup /data/backup-$(date +%F).db
+# Back up (store master.key separately)
+docker exec onshelf /usr/local/bin/onshelf backup /data/backup-$(date +%F)
 # Upgrade
 docker compose pull &amp;&amp; docker compose up -d</code></pre>
             <p>See <a class="inline-link" href="/docs/upgrading/">Upgrading &amp; Versioning</a> for full backup and rollback steps.</p>
