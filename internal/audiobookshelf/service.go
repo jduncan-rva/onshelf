@@ -93,6 +93,7 @@ func (l *userLock) unlock() {
 // Service coordinates encrypted per-user credentials, periodic polling, and manual syncs.
 type Service struct {
 	creds         *CredentialStore
+	familyID      string
 	library       *library.Store
 	client        *Client
 	pollInterval  time.Duration
@@ -152,6 +153,7 @@ func NewService(cfg Config) (*Service, error) {
 
 	return &Service{
 		creds:         creds,
+		familyID:      familyID,
 		library:       cfg.Library,
 		client:        client,
 		pollInterval:  pollInterval,
@@ -431,6 +433,19 @@ func (s *Service) syncSnapshot(syncCtx context.Context, userID, canonicalURL, to
 	}
 	inventoryChanged, inventoryErr := s.syncInventory(syncCtx, userID, canonicalURL, token)
 	persisted := progressPersisted || inventoryChanged
+	limited := errors.Is(progressErr, library.ErrWorkLimit) || errors.Is(inventoryErr, library.ErrWorkLimit)
+	if errors.Is(progressErr, library.ErrWorkLimit) {
+		progressErr = nil
+	}
+	if errors.Is(inventoryErr, library.ErrWorkLimit) {
+		inventoryErr = nil
+	}
+	if limited {
+		log.Printf("audit event=family_limit outcome=denied limit=works family_id=%s", s.familyID)
+		if progressErr == nil && inventoryErr == nil {
+			return persisted, newSafeError(library.ErrWorkLimit, library.ErrWorkLimit.Error())
+		}
+	}
 	if progressErr != nil && inventoryErr != nil {
 		return persisted, combineSyncErrors(progressErr, inventoryErr)
 	}
@@ -566,18 +581,23 @@ func (s *Service) syncUnimportedRuns(
 		return progressSortTimestamp(pending[i].entry) > progressSortTimestamp(pending[j].entry)
 	})
 	persisted := false
+	var limitErr error
 	for _, kp := range pending {
 		if err := syncCtx.Err(); err != nil {
 			return persisted, err
 		}
 		itemID := strings.TrimSpace(kp.entry.LibraryItemID)
 		added, err := s.fetchAndUpsertRun(syncCtx, userID, canonicalURL, token, upstreamUserID, itemID, kp.entry)
+		if errors.Is(err, library.ErrWorkLimit) {
+			limitErr = err
+			continue
+		}
 		if err != nil {
 			return persisted, err
 		}
 		persisted = persisted || added
 	}
-	return persisted, nil
+	return persisted, limitErr
 }
 
 func (s *Service) fetchAndUpsertRun(
