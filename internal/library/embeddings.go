@@ -25,6 +25,12 @@ const (
 // ErrInvalidEmbedding reports an empty, oversized, non-finite, or zero-length vector.
 var ErrInvalidEmbedding = errors.New("invalid embedding vector")
 
+// EmbeddingCursor identifies the last work in oldest-first traversal order.
+type EmbeddingCursor struct {
+	CreatedAt int64
+	WorkID    string
+}
+
 // EmbeddingJob is one work whose catalog-only text needs embedding under the
 // current model. Text never contains personal reading state, ratings,
 // reflections, impressions, or user tags.
@@ -32,6 +38,8 @@ type EmbeddingJob struct {
 	WorkID      string
 	Text        string
 	ContentHash string
+	Cursor      EmbeddingCursor
+	CatalogRev  int64
 }
 
 // NormalizeEmbedding validates a vector and returns an L2-normalized copy so
@@ -124,61 +132,86 @@ func contentHash(text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// embeddingState is the stored row for a work, if any.
-type embeddingState struct {
-	modelID, hash string
-	hasVector     bool
-	nextAt        int64
-}
-
-// due reports whether a work with the given current hash needs embedding now.
-func (st embeddingState) due(modelID, hash string, now int64) bool {
-	switch {
-	case st.modelID != modelID || st.hash != hash:
-		return true // never embedded, new model, or changed catalog text
-	case st.hasVector:
-		return false
-	default:
-		return st.nextAt > 0 && st.nextAt <= now // failed: retry when backoff elapses; 0 means gave up
-	}
-}
-
 // ListWorkEmbeddingJobs returns up to limit works (oldest first; limit <= 0
-// means all) whose catalog text has no current embedding under modelID:
-// never embedded, embedded with another model or older text, or failed with a
-// due retry. Unchanged works and works in retry backoff are skipped.
+// means all) needing an embedding or a due retry under modelID.
 func (s *Store) ListWorkEmbeddingJobs(ctx context.Context, modelID string, limit int) ([]EmbeddingJob, error) {
+	return s.ListWorkEmbeddingJobsAfter(ctx, modelID, EmbeddingCursor{}, limit)
+}
+
+// ListWorkEmbeddingJobsAfter is ListWorkEmbeddingJobs starting strictly after
+// after. The zero cursor starts at the beginning.
+func (s *Store) ListWorkEmbeddingJobsAfter(ctx context.Context, modelID string, after EmbeddingCursor, limit int) ([]EmbeddingJob, error) {
+	if after == (EmbeddingCursor{}) {
+		after.CreatedAt = math.MinInt64
+	}
 	now := s.now().UnixMilli()
-	var jobs []EmbeddingJob
+	var jobs, unchanged []EmbeddingJob
 	err := s.eachRow(ctx, `
-		SELECT w.id, `+catalogTextColumns+`,
-			COALESCE(e.model_id, ''), COALESCE(e.content_hash, ''), e.vector IS NOT NULL, COALESCE(e.next_at, 0)
+		SELECT w.id, w.created_at, w.embedding_rev, `+catalogTextColumns+`,
+			COALESCE(e.model_id = ?, 0), COALESCE(e.content_hash, ''),
+			COALESCE(e.vector IS NULL AND e.next_at > 0 AND e.next_at <= ?, 0)
 		FROM works w
 		LEFT JOIN work_embeddings e ON e.work_id = w.id
-		ORDER BY w.created_at ASC, w.id ASC
-	`, nil, func(r *sql.Rows) error {
-		var id string
+		WHERE (w.created_at, w.id) > (?, ?)
+		  AND (e.work_id IS NULL OR e.model_id != ? OR e.embedding_rev != w.embedding_rev
+		       OR (e.vector IS NULL AND e.next_at > 0 AND e.next_at <= ?))
+		ORDER BY w.created_at, w.id
+	`, []any{modelID, now, after.CreatedAt, after.WorkID, modelID, now}, func(r *sql.Rows) error {
+		var job EmbeddingJob
 		var c catalogFields
-		var st embeddingState
-		if err := r.Scan(append([]any{&id}, append(c.dest(), &st.modelID, &st.hash, &st.hasVector, &st.nextAt)...)...); err != nil {
+		var sameModel, retry bool
+		var oldHash string
+		dest := []any{&job.WorkID, &job.Cursor.CreatedAt, &job.CatalogRev}
+		dest = append(dest, c.dest()...)
+		if err := r.Scan(append(dest, &sameModel, &oldHash, &retry)...); err != nil {
 			return err
 		}
 		if strings.TrimSpace(c.title) == "" || isISBNPlaceholderTitle(c.title) {
-			return nil // placeholder works are embedded once enrichment gives them a title
+			return nil // placeholder works wait for enrichment
 		}
-		text := c.text(maxEmbeddingDescription)
-		if hash := contentHash(text); st.due(modelID, hash, now) {
-			jobs = append(jobs, EmbeddingJob{WorkID: id, Text: text, ContentHash: hash})
-			if limit > 0 && len(jobs) >= limit {
-				return errStopRows
-			}
+		job.Cursor.WorkID = job.WorkID
+		catalogText := c.text(maxEmbeddingDescription)
+		job.ContentHash = contentHash(catalogText)
+		if sameModel && job.ContentHash == oldHash && !retry {
+			unchanged = append(unchanged, job)
+			return nil
+		}
+		job.Text = catalogText
+		jobs = append(jobs, job)
+		if limit > 0 && len(jobs) >= limit {
+			return errStopRows
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list work embedding jobs: %w", err)
 	}
+	if err := s.syncEmbeddingRevisions(ctx, modelID, unchanged); err != nil {
+		return nil, fmt.Errorf("sync work embedding revisions: %w", err)
+	}
 	return jobs, nil
+}
+
+// Advance the revision without changing the existing vector or retry state.
+// Do not move it backwards if another worker already processed a newer revision.
+func (s *Store) syncEmbeddingRevisions(ctx context.Context, modelID string, unchanged []EmbeddingJob) error {
+	if len(unchanged) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, job := range unchanged {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE work_embeddings SET embedding_rev = ?
+			WHERE work_id = ? AND model_id = ? AND content_hash = ? AND embedding_rev < ?
+		`, job.CatalogRev, job.WorkID, modelID, job.ContentHash, job.CatalogRev); err != nil {
+			return fmt.Errorf("work %s: %w", job.WorkID, err)
+		}
+	}
+	return tx.Commit()
 }
 
 // SaveWorkEmbeddings stores one normalized vector per job under modelID.
@@ -237,13 +270,14 @@ func (s *Store) FailWorkEmbeddings(ctx context.Context, modelID string, jobs []E
 
 func upsertEmbeddingTx(ctx context.Context, tx *sql.Tx, job EmbeddingJob, modelID string, dims int, vector []byte, msg string, attempts int, next, now int64) error {
 	_, err := tx.ExecContext(ctx, `
-		INSERT INTO work_embeddings (work_id, model_id, content_hash, dims, vector, error, attempts, next_at, updated_at)
-		SELECT id, ?, ?, ?, ?, ?, ?, ?, ? FROM works WHERE id = ?
+		INSERT INTO work_embeddings (work_id, model_id, content_hash, dims, vector, error, attempts, next_at, updated_at, embedding_rev)
+		SELECT id, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM works WHERE id = ?
 		ON CONFLICT(work_id) DO UPDATE SET
 			model_id = excluded.model_id, content_hash = excluded.content_hash, dims = excluded.dims,
 			vector = excluded.vector, error = excluded.error, attempts = excluded.attempts,
-			next_at = excluded.next_at, updated_at = excluded.updated_at
-	`, modelID, job.ContentHash, dims, vector, msg, attempts, next, now, job.WorkID)
+			next_at = excluded.next_at, updated_at = excluded.updated_at, embedding_rev = excluded.embedding_rev
+		WHERE work_embeddings.embedding_rev <= excluded.embedding_rev
+	`, modelID, job.ContentHash, dims, vector, msg, attempts, next, now, job.CatalogRev, job.WorkID)
 	if err != nil {
 		return fmt.Errorf("store work embedding %s: %w", job.WorkID, err)
 	}
