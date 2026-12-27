@@ -31,6 +31,8 @@ type Config struct {
 	WikidataBase    string
 	WikipediaBase   string
 	CoversDir       string
+	MaxCoverBytes   int64 // Zero means unlimited.
+	FamilyID        string
 	Disabled        bool
 	HTTPClient      *http.Client
 }

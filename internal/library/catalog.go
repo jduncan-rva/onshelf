@@ -538,6 +538,17 @@ func (s *Store) requeueForNewISBNTx(ctx context.Context, tx *sql.Tx, matchedWork
 }
 
 func (s *Store) insertWorkTx(ctx context.Context, tx *sql.Tx, workID, title, primaryAuthor string, in CreateWorkInput, enrichStatus string, now int64) error {
+	// The family DB serializes transactions, so another writer cannot insert
+	// between this count and the insert.
+	if max := s.maxWorks.Load(); max > 0 {
+		var count int64
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM works`).Scan(&count); err != nil {
+			return fmt.Errorf("count family works: %w", err)
+		}
+		if count >= max {
+			return ErrWorkLimit
+		}
+	}
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO works (
 			id, title, sort_title, normalized_key, description, first_published_year,

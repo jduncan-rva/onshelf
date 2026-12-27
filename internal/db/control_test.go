@@ -600,3 +600,38 @@ func TestControlFamilyLifecycle(t *testing.T) {
 		t.Fatalf("remaining families: %+v, %v", rows, err)
 	}
 }
+
+func TestControlFamilyHasInstanceAdmin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := openControlTest(t, filepath.Join(t.TempDir(), "control.db"))
+	f, err := c.PublishBootstrap(ctx, "fam", "House", "owner@example.com", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := c.CreateFamily(ctx, "Other", "active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	has := func(id string) bool {
+		t.Helper()
+		ok, err := c.FamilyHasInstanceAdmin(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !has(f.ID) || has(other.ID) {
+		t.Fatalf("grants: bootstrap=%v other=%v", has(f.ID), has(other.ID))
+	}
+	// Grant the other family first so the last-grant guard permits the revoke.
+	if err := c.SetInstanceAdmin(ctx, other.ID, "admin", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetInstanceAdmin(ctx, f.ID, "owner", false); err != nil {
+		t.Fatal(err)
+	}
+	if has(f.ID) || !has(other.ID) {
+		t.Fatal("revoked family still reports an instance admin")
+	}
+}
