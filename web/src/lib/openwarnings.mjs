@@ -4,8 +4,9 @@
  */
 import { safeExternalUrl } from './format.mjs';
 
+/** Only strict instance admins may change sync or trigger a refresh; family admins see status only. */
 export function canManageOpenWarnings(user) {
-  return user?.role === 'admin';
+  return user?.is_instance_admin === true;
 }
 
 export function canRefreshOpenWarnings(status, user, busy = false) {
