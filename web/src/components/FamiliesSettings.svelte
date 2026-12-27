@@ -78,6 +78,8 @@
         try {
           await api(`/api/v1/families/${encodeURIComponent(family.id)}`, { method: 'DELETE' });
         } catch (err) {
+          // A failed delete may have left the family `deleting`; show the server's real status.
+          await load();
           throw new Error(conflictMessage(err, 'Could not delete the family'));
         }
         feedback.success('Family deleted');
