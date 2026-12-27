@@ -23,8 +23,9 @@ import (
 
 // TenantRouterConfig wires the outer multi-family HTTP handler.
 type TenantRouterConfig struct {
-	Control *db.Control
-	Pool    *tenant.Pool
+	MaxFamilyMembers int
+	Control          *db.Control
+	Pool             *tenant.Pool
 	// Family builds one request's family-bound dependencies from its lease.
 	// The router sets Auth, the instance-wide fields below and wake hooks; the
 	// returned Config must not be used after the request returns.
@@ -77,6 +78,7 @@ func NewTenantRouter(cfg TenantRouterConfig) (*TenantRouter, error) {
 		identity: NewTenantIdentityRouter(cfg.Control, cfg.Pool, cfg.SSO),
 		limits:   make(map[string]*endpointLimiter),
 	}
+	t.accounts.maxMembers = cfg.MaxFamilyMembers
 	t.base = newServer(t.instanceConfig(Config{}), newSharedState(cfg.TrustedProxies), newEndpointLimiter(), nil)
 	t.base.hasAccounts = t.hasFamilies
 	t.own = http.NewServeMux()
@@ -86,6 +88,7 @@ func NewTenantRouter(cfg TenantRouterConfig) (*TenantRouter, error) {
 	t.own.HandleFunc("POST /api/v1/auth/logout", t.handleLogout)
 	t.own.HandleFunc("GET /api/v1/auth/sso/start", t.base.handleSSOStart)
 	t.own.HandleFunc("GET /api/v1/auth/sso/callback", t.handleSSOCallback)
+	t.familyRoutes()
 	t.handler = protect(http.HandlerFunc(t.route), cfg.CookieSecure)
 	return t, nil
 }
@@ -117,8 +120,8 @@ const (
 )
 
 func (t *TenantRouter) route(w http.ResponseWriter, r *http.Request) {
-	if h, pattern := t.own.Handler(r); pattern != "" {
-		h.ServeHTTP(w, r)
+	if _, pattern := t.own.Handler(r); pattern != "" {
+		t.own.ServeHTTP(w, r) // ServeHTTP, not the returned handler, sets path values
 		return
 	}
 	switch _, pattern := t.base.mux.Handler(r); pattern {
@@ -252,21 +255,15 @@ func (t *TenantRouter) familyLimits(familyID string) *endpointLimiter {
 	return l
 }
 
-// leaseFamily leases a registered, active family. Unknown and inactive IDs
-// are ErrUnauthorized and never reach the pool, so forged tokens cannot
-// create storage or reveal which families exist.
+// leaseFamily leases a registered, active family through the pool's active
+// admission. Unknown, malformed and inactive IDs are ErrUnauthorized and never
+// open storage, so forged tokens cannot create storage or reveal which
+// families exist.
 func (t *TenantRouter) leaseFamily(ctx context.Context, familyID string) (db.Family, *tenant.Lease, error) {
-	fam, err := t.cfg.Control.Family(ctx, familyID)
-	if errors.Is(err, sql.ErrNoRows) {
+	fam, lease, err := t.cfg.Pool.AcquireActive(ctx, t.cfg.Control, familyID)
+	if errors.Is(err, tenant.ErrInactive) || errors.Is(err, tenant.ErrInvalidFamily) {
 		return db.Family{}, nil, auth.ErrUnauthorized
 	}
-	if err != nil {
-		return db.Family{}, nil, err
-	}
-	if fam.Status != "active" {
-		return db.Family{}, nil, auth.ErrUnauthorized
-	}
-	lease, err := t.cfg.Pool.Acquire(fam.ID)
 	if err != nil {
 		return db.Family{}, nil, err
 	}

@@ -35,6 +35,9 @@ PodmanArgs=--env=ONSHELF_OPENWARNINGS_BASE_URL
 PodmanArgs=--env=ONSHELF_OPENWARNINGS_CONTRIBUTE_URL
 PodmanArgs=--env=ONSHELF_OPENWARNINGS_CONTRIBUTE_TOKEN
 PodmanArgs=--env=ONSHELF_DISABLE_ENRICHMENT
+PodmanArgs=--env=ONSHELF_FAMILY_MAX_MEMBERS
+PodmanArgs=--env=ONSHELF_FAMILY_MAX_WORKS
+PodmanArgs=--env=ONSHELF_FAMILY_MAX_COVER_MIB
 
 HealthCmd=/usr/local/bin/onshelf healthcheck
 HealthInterval=30s

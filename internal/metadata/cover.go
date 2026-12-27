@@ -2,17 +2,22 @@ package metadata
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/jduncan-rva/onshelf/internal/library"
 )
 
 const maxCoverBytes = 5 << 20 // 5 MB
+
+// ErrCoverLimit means the download would exceed the family's cover cache budget.
+var ErrCoverLimit = errors.New("family cover byte limit reached")
 
 var coverExtensions = map[string]string{
 	"image/jpeg": ".jpg",
@@ -54,13 +59,96 @@ func (r *Resolver) DownloadCover(ctx context.Context, workID, coverURL string) (
 	if !ok {
 		return "", fmt.Errorf("unsupported cover content type %q", mime)
 	}
-	if err := os.MkdirAll(r.cfg.CoversDir, 0o755); err != nil {
+	return r.saveCover(filepath.Base(workID)+ext, data)
+}
+
+func (r *Resolver) saveCover(name string, data []byte) (string, error) {
+	dir := r.cfg.CoversDir
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	name := filepath.Base(workID) + ext
-	full := filepath.Join(r.cfg.CoversDir, name)
-	if err := os.WriteFile(full, data, 0o644); err != nil {
+	// Different resolvers can share a cache. Use its canonical path as the lock key.
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	defer lockCoverDir(dir)()
+
+	if r.cfg.MaxCoverBytes > 0 {
+		if err := checkCoverBudget(dir, name, r.cfg.MaxCoverBytes-int64(len(data))); err != nil {
+			return "", err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
 		return "", err
 	}
 	return name, nil
+}
+
+// The cache is flat; credit only the exact file the write will replace.
+func checkCoverBudget(dir, name string, remaining int64) error {
+	if remaining < 0 {
+		return ErrCoverLimit
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("list cover cache: %w", err)
+	}
+	for _, entry := range entries {
+		regular := entry.Type().IsRegular()
+		if entry.Name() == name && !regular {
+			return fmt.Errorf("cover destination %q is not a regular file", name)
+		}
+		if entry.Name() == name || !regular {
+			continue
+		}
+		info, err := entry.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			continue // A cover was deleted after ReadDir.
+		}
+		if err != nil {
+			return fmt.Errorf("stat cached cover: %w", err)
+		}
+		remaining -= info.Size()
+		if remaining < 0 {
+			return ErrCoverLimit
+		}
+	}
+	return nil
+}
+
+type coverDirLock struct {
+	mu    sync.Mutex
+	users int
+}
+
+var coverDirLocks = struct {
+	sync.Mutex
+	dirs map[string]*coverDirLock
+}{dirs: make(map[string]*coverDirLock)}
+
+func lockCoverDir(dir string) func() {
+	coverDirLocks.Lock()
+	lock := coverDirLocks.dirs[dir]
+	if lock == nil {
+		lock = &coverDirLock{}
+		coverDirLocks.dirs[dir] = lock
+	}
+	lock.users++
+	coverDirLocks.Unlock()
+
+	lock.mu.Lock()
+	return func() {
+		lock.mu.Unlock()
+		coverDirLocks.Lock()
+		lock.users--
+		if lock.users == 0 {
+			delete(coverDirLocks.dirs, dir)
+		}
+		coverDirLocks.Unlock()
+	}
 }

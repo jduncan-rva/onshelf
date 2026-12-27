@@ -18,7 +18,12 @@ info:
     `onshelf:write` for the mutating tools and `onshelf:read` for the rest.
     Session cookies and API keys are family-scoped native tokens (see
     `securitySchemes`). A request whose target family cannot be leased returns
-    `503` with `Retry-After`.
+    `503` with `Retry-After`. Per-family admission caps default to 50 members,
+    100000 works and 4096 MiB of cached covers, configurable via
+    `ONSHELF_FAMILY_MAX_MEMBERS`, `ONSHELF_FAMILY_MAX_WORKS`, and
+    `ONSHELF_FAMILY_MAX_COVER_MIB`; zero disables the corresponding cap.
+    Caps do not prevent reads, edits, deletions or matching existing works.
+    Imports report work limit denials as per-row errors.
 servers:
   - url: /api/v1
 security:
@@ -1639,7 +1644,7 @@ paths:
         "201": { description: User created }
         "400": { description: Invalid JSON body or invalid fields }
         "401": { description: Authentication required }
-        "403": { description: Admin access required, or the caller is an OIDC access token }
+        "403": { description: Admin access required, caller is an OIDC access token, or family member limit reached }
         "409": { description: Email already registered }
         "503": { $ref: "#/components/responses/TenantBusy" }
   /users/{id}/password:
@@ -1670,11 +1675,15 @@ paths:
   /families:
     get:
       summary: List families (instance admin grant)
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       description: >-
         Returns control metadata for every family as an array of `Family`.
         Requires the instance admin grant in the control registry; a family
         `admin` role alone is rejected. Grants are bootstrap-only, so no route
-        creates one.
+        creates one. Family routes accept only session cookies and API keys; a
+        valid OIDC access token receives `403`.
       responses:
         "200":
           description: Array of Family metadata
@@ -1684,9 +1693,12 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/Family" }
         "401": { description: "Authentication required, or the credential is invalid or revoked" }
-        "403": { description: Instance admin grant required }
+        "403": { description: "Instance admin grant required, or the caller is an OIDC access token" }
     post:
       summary: Create a family and its initial admin (instance admin grant)
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       description: >-
         Creates a family from `FamilyCreate`, registers its initial `admin`
         account and email route, and returns the new `Family` with `201`. No
@@ -1706,7 +1718,7 @@ paths:
               schema: { $ref: "#/components/schemas/Family" }
         "400": { description: Invalid JSON body or invalid fields }
         "401": { description: "Authentication required, or the credential is invalid or revoked" }
-        "403": { description: "Instance admin grant required, or cross-origin request" }
+        "403": { description: "Instance admin grant required, the caller is an OIDC access token, or cross-origin request" }
         "409": { description: "Email already routed to a family, or a family lifecycle conflict" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
   /families/{id}:
@@ -1718,6 +1730,9 @@ paths:
         description: Family ID (32 lowercase hexadecimal characters).
     patch:
       summary: Rename a family or set it active or suspended (instance admin grant)
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       description: >-
         Applies a `FamilyUpdate` and returns the updated `Family`. Suspension
         stops new admissions for the family: its sessions and API keys fail
@@ -1740,12 +1755,15 @@ paths:
               schema: { $ref: "#/components/schemas/Family" }
         "400": { description: "Invalid JSON body, empty update, unknown field, or invalid status (including deleting)" }
         "401": { description: "Authentication required, or the credential is invalid or revoked" }
-        "403": { description: "Instance admin grant required, or cross-origin request" }
+        "403": { description: "Instance admin grant required, the caller is an OIDC access token, or cross-origin request" }
         "404": { description: Unknown family }
         "409": { description: "Policy conflict: the family is deleting, or suspension would leave no active family with an instance admin grant. Not cured by waiting." }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
     delete:
       summary: Delete a family (instance admin grant)
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
       description: >-
         Marks the family `deleting` (non-routable) and then removes its storage.
         Returns `204` only when deletion completes. Deletion is refused with `409`
@@ -1760,7 +1778,7 @@ paths:
       responses:
         "204": { description: Family deleted }
         "401": { description: "Authentication required, or the credential is invalid or revoked" }
-        "403": { description: "Instance admin grant required, or cross-origin request" }
+        "403": { description: "Instance admin grant required, the caller is an OIDC access token, or cross-origin request" }
         "404": { description: Unknown family }
         "409": { description: "Policy conflict: deletion would remove the last instance admin grant held by an active family (not cured by waiting), or a temporary live lease holds the family (retry after a short wait)" }
         "500": { description: "Cleanup failed after the family was marked deleting; the family stays non-routable. Fix the storage problem and repeat DELETE." }
@@ -1927,7 +1945,7 @@ paths:
         "401": { description: Authentication required }
         "403": { description: Admin access required }
     put:
-      summary: Replace LLM provider settings (admin only)
+      summary: Replace LLM provider settings (instance admin grant)
       description: Full replacement; omitted booleans are false. api_key keeps, replaces, or clears the encrypted key.
       requestBody:
         required: true
@@ -1942,11 +1960,11 @@ paths:
               schema: { $ref: "#/components/schemas/LLMSettings" }
         "400": { description: Invalid JSON, unknown field, invalid base_url/model_id/api_key, or enabled without base_url and model_id }
         "401": { description: Authentication required }
-        "403": { description: Admin access required, caller authenticated with an OIDC access token, or cross-origin request }
+        "403": { description: Instance admin access required (the family admin role alone is not enough), caller authenticated with an OIDC access token, or cross-origin request }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
   /household/llm/test:
     post:
-      summary: Test the saved LLM connection (admin only)
+      summary: Test the saved LLM connection (instance admin grant)
       description: >-
         Sends one small structured chat completion using the saved settings
         (even when disabled). No request body is accepted. Uses strict
@@ -1964,7 +1982,7 @@ paths:
                   response_format: { type: string, enum: [json_schema, json_object] }
         "400": { description: Request body supplied }
         "401": { description: Authentication required }
-        "403": { description: Admin access required }
+        "403": { description: Instance admin access required (the family admin role alone is not enough); no outbound request is made }
         "409": { description: base_url and model_id not saved, or the stored API key cannot be decrypted }
         "502":
           description: Distinct redacted upstream failure
@@ -1984,7 +2002,7 @@ paths:
         "401": { description: Authentication required }
         "403": { description: Admin access required }
     put:
-      summary: Replace embedding provider settings (admin only)
+      summary: Replace embedding provider settings (instance admin grant)
       description: >-
         Full replacement; omitted booleans are false. api_key keeps, replaces,
         or clears the encrypted key. Saving enabled wakes the catalog embedding indexer.
@@ -2001,11 +2019,11 @@ paths:
               schema: { $ref: "#/components/schemas/EmbeddingSettings" }
         "400": { description: Invalid JSON, unknown field, invalid base_url/model_id/api_key, or enabled without base_url and model_id }
         "401": { description: Authentication required }
-        "403": { description: Admin access required, caller authenticated with an OIDC access token, or cross-origin request }
+        "403": { description: Instance admin access required (the family admin role alone is not enough), caller authenticated with an OIDC access token, or cross-origin request }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
   /household/embeddings/test:
     post:
-      summary: Test the saved embedding connection (admin only)
+      summary: Test the saved embedding connection (instance admin grant)
       description: >-
         Embeds one fixed test string with the saved settings (even when
         disabled) via {base_url}/embeddings. No request body is accepted; no redirects.
@@ -2023,7 +2041,7 @@ paths:
                   dimensions: { type: integer, minimum: 1 }
         "400": { description: Request body supplied }
         "401": { description: Authentication required }
-        "403": { description: Admin access required }
+        "403": { description: Instance admin access required (the family admin role alone is not enough); no outbound request is made }
         "409": { description: base_url and model_id not saved, or the stored API key cannot be decrypted }
         "502":
           description: Distinct redacted upstream failure (including an invalid or empty vector as bad_response)
@@ -2066,7 +2084,7 @@ paths:
         "401": { description: Authentication required }
         "403": { description: Admin access required }
     put:
-      summary: Replace reranker provider settings (admin only)
+      summary: Replace reranker provider settings (instance admin grant)
       description: >-
         Full replacement; omitted booleans are false. api_key keeps, replaces,
         or clears the encrypted key.
@@ -2083,11 +2101,11 @@ paths:
               schema: { $ref: "#/components/schemas/RerankerSettings" }
         "400": { description: Invalid JSON, unknown field, invalid base_url/model_id/api_key, or enabled without base_url and model_id }
         "401": { description: Authentication required }
-        "403": { description: Admin access required, caller authenticated with an OIDC access token, or cross-origin request }
+        "403": { description: Instance admin access required (the family admin role alone is not enough), caller authenticated with an OIDC access token, or cross-origin request }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
   /household/reranker/test:
     post:
-      summary: Test the saved reranker connection (admin only)
+      summary: Test the saved reranker connection (instance admin grant)
       description: >-
         Reranks a fixed query over two fixed documents with the saved settings
         (even when disabled) via {base_url}/rerank. No request body is accepted; no redirects.
@@ -2105,7 +2123,7 @@ paths:
                   results: { type: integer, const: 2 }
         "400": { description: Request body supplied }
         "401": { description: Authentication required }
-        "403": { description: Admin access required }
+        "403": { description: Instance admin access required (the family admin role alone is not enough); no outbound request is made }
         "409": { description: base_url and model_id not saved, or the stored API key cannot be decrypted }
         "502":
           description: Distinct redacted upstream failure (including a malformed, out-of-range, or duplicate result as bad_response)
@@ -2278,6 +2296,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/WorkDetail" }
         "401": { description: Authentication required }
+        "403": { description: Family work limit reached for a new work }
         "404": { description: Candidate missing or not the caller's }
   /up-next:
     get:
@@ -2497,6 +2516,7 @@ paths:
                 status_if_unset: { type: boolean, default: false }
       responses:
         "201": { description: Work detail }
+        "403": { description: Family work limit reached for a new work }
   /works/{id}:
     get:
       summary: Get visible work detail with editions, copies, caller state, and caller read runs
@@ -3346,6 +3366,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
         "401": { description: Authentication required }
+        "403": { description: Family work limit reached for a new work }
         "404":
           description: Series missing, has no caller-visible works, or volume position not found
           content:

@@ -27,7 +27,8 @@ type AudiobookInventoryItem struct {
 // household managed audiobook copies. It returns true when the committed
 // transaction created or pruned at least one managed copy (including any new
 // works or editions created for those copies) or backfilled series metadata on
-// an observed work.
+// an observed work. If some items require new works and exceed the family
+// limit, it commits the other changes and returns an error wrapping ErrWorkLimit.
 func (s *Store) ReconcileAudiobookInventory(
 	ctx context.Context,
 	userID, canonicalServerURL string,
@@ -50,7 +51,7 @@ func (s *Store) ReconcileAudiobookInventory(
 	if err != nil {
 		return false, err
 	}
-	keepCopyIDs, added, err := s.reconcileObservedItemsTx(ctx, tx, userID, deduped, existingByURL, s.now().UTC().UnixMilli())
+	keepCopyIDs, added, skipped, err := s.reconcileObservedItemsTx(ctx, tx, userID, deduped, existingByURL, s.now().UTC().UnixMilli())
 	if err != nil {
 		return false, err
 	}
@@ -60,6 +61,9 @@ func (s *Store) ReconcileAudiobookInventory(
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
+	}
+	if skipped > 0 {
+		return added || pruned, fmt.Errorf("skipped %d audiobook inventory items: %w", skipped, ErrWorkLimit)
 	}
 	return added || pruned, nil
 }
@@ -231,34 +235,39 @@ func (s *Store) reconcileObservedItemsTx(
 	items []AudiobookInventoryItem,
 	existingByURL map[string]audiobookObservation,
 	now int64,
-) (map[string]struct{}, bool, error) {
+) (map[string]struct{}, bool, int, error) {
 	keep := make(map[string]struct{}, len(items))
 	changed := false
+	skipped := 0
 	for _, item := range items {
 		obs, ok := existingByURL[item.ItemURL]
 		copyID, workID, created := obs.copyID, obs.workID, false
 		if !ok {
 			var err error
 			copyID, workID, created, err = s.ensureManagedAudiobookCopyTx(ctx, tx, item, now)
+			if errors.Is(err, ErrWorkLimit) {
+				skipped++
+				continue
+			}
 			if err != nil {
-				return nil, false, err
+				return nil, false, 0, err
 			}
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO audiobookshelf_copy_observations (user_id, copy_id)
 				VALUES (?, ?)
 				ON CONFLICT(user_id, copy_id) DO NOTHING
 			`, userID, copyID); err != nil {
-				return nil, false, fmt.Errorf("insert audiobook copy observation: %w", err)
+				return nil, false, 0, fmt.Errorf("insert audiobook copy observation: %w", err)
 			}
 		}
 		backfilled, err := s.backfillWorkSeriesTx(ctx, tx, workID, item.Series, now)
 		if err != nil {
-			return nil, false, err
+			return nil, false, 0, err
 		}
 		keep[copyID] = struct{}{}
 		changed = changed || created || backfilled
 	}
-	return keep, changed, nil
+	return keep, changed, skipped, nil
 }
 
 // managedAudiobookCopyLookupSQL repeats the idx_copies_audiobookshelf_url predicate so SQLite can use the partial unique index.

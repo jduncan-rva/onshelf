@@ -452,3 +452,13 @@ func (c *Control) updateOpenWarnings(ctx context.Context, query string, args ...
 	}
 	return nil
 }
+
+// FamilyHasInstanceAdmin reports whether any member of the family holds the grant.
+func (c *Control) FamilyHasInstanceAdmin(ctx context.Context, familyID string) (bool, error) {
+	var exists bool
+	err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_admins WHERE family_id = ?)`, familyID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("family instance admin: %w", err)
+	}
+	return exists, nil
+}

@@ -15,7 +15,7 @@ services:
       PORT: "8089"
       ONSHELF_COOKIE_SECURE: "1"
       TZ: UTC
-    # Optional settings (SSO, metadata keys, Audiobookshelf allowlist):
+    # Optional settings (SSO, metadata keys, Audiobookshelf allowlist, ONSHELF_FAMILY_MAX_* family limits):
     # env_file:
     #   - .env
     secrets:
