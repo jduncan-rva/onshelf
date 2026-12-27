@@ -242,7 +242,8 @@ components:
             When `true`, the initial admin also receives the instance admin
             grant, published atomically with the family and its email route.
             Requires `ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES=1`; otherwise the
-            request is refused with `403` before anything is created.
+            request is refused with `403` before anything is created. Omit it
+            or send `false` for no grant; `null` is rejected with `400`.
     InstanceAdminGrant:
       type: object
       required: [family_id, family_name, user_id, email]

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -141,17 +142,27 @@ func (t *TenantRouter) handleListInstanceAdmins(w http.ResponseWriter, r *http.R
 
 func (t *TenantRouter) handleCreateFamily(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name          string `json:"name"`
-		Email         string `json:"email"`
-		DisplayName   string `json:"display_name"`
-		Password      string `json:"password"`
-		InstanceAdmin bool   `json:"instance_admin"`
+		Name          string          `json:"name"`
+		Email         string          `json:"email"`
+		DisplayName   string          `json:"display_name"`
+		Password      string          `json:"password"`
+		InstanceAdmin json.RawMessage `json:"instance_admin"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	if body.InstanceAdmin && !t.cfg.AllowInstanceAdminRoles {
+	// RawMessage keeps an explicit null distinct from omission.
+	var instanceAdmin bool
+	switch string(body.InstanceAdmin) {
+	case "", "false":
+	case "true":
+		instanceAdmin = true
+	default:
+		writeErr(w, http.StatusBadRequest, "instance_admin must be a boolean")
+		return
+	}
+	if instanceAdmin && !t.cfg.AllowInstanceAdminRoles {
 		t.base.audit(r, "family.create", "failure", "", "reason", "disabled")
 		t.base.audit(r, "family.instance_admin.grant", "failure", "", "reason", "disabled")
 		writeErr(w, http.StatusForbidden, "instance admin role management is disabled")
@@ -162,17 +173,17 @@ func (t *TenantRouter) handleCreateFamily(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, "name is required")
 		return
 	}
-	fam, userID, err := t.createFamily(r.Context(), name, body.Email, body.DisplayName, body.Password, body.InstanceAdmin)
+	fam, userID, err := t.createFamily(r.Context(), name, body.Email, body.DisplayName, body.Password, instanceAdmin)
 	if err != nil {
 		t.base.audit(r, "family.create", "failure", "")
-		if body.InstanceAdmin {
+		if instanceAdmin {
 			t.base.audit(r, "family.instance_admin.grant", "failure", "")
 		}
 		writeFamilyErr(w, err)
 		return
 	}
 	t.base.audit(r, "family.create", "success", fam.ID)
-	if body.InstanceAdmin {
+	if instanceAdmin {
 		t.base.audit(r, "family.instance_admin.grant", "success", fam.ID, "target_user_id", userID)
 	}
 	writeJSON(w, http.StatusCreated, newFamilyPayload(fam))

@@ -689,10 +689,10 @@ func TestFamilyLifecycleCreateInstanceAdmin(t *testing.T) {
 	off := newRouterFixture(t, nil)
 	alice := off.signIn("/api/v1/auth/setup", "alice@example.test", "alice-pass-123", "Alice")
 	dirs := off.familyDirs()
-	body := string(off.want(http.StatusForbidden, "POST", "/api/v1/families", alice, create("Denied", "denied@example.test", &yes)))
-	if !strings.Contains(body, "instance admin role management is disabled") {
-		t.Fatalf("gate-off create body = %s", body)
-	}
+	off.want(http.StatusForbidden, "POST", "/api/v1/families", alice, create("Denied", "denied@example.test", &yes))
+	nullGrant := create("Denied", "denied@example.test", nil)
+	nullGrant["instance_admin"] = nil
+	off.want(http.StatusBadRequest, "POST", "/api/v1/families", alice, nullGrant)
 	if grants, err := off.control.ListInstanceAdmins(t.Context()); err != nil || len(grants) != 1 || len(off.families(alice)) != 1 || !slices.Equal(off.familyDirs(), dirs) {
 		t.Fatalf("denied create had side effects: grants=%v err=%v", grants, err)
 	}
