@@ -27,8 +27,10 @@ func newFamilyPayload(f db.Family) familyPayload {
 }
 
 var (
-	errNotInstanceAdmin  = errors.New("instance admin access required")
-	errAccessTokenDenied = errors.New("OIDC access tokens cannot manage families")
+	errNotInstanceAdmin           = errors.New("instance admin access required")
+	errAccessTokenDenied          = errors.New("OIDC access tokens cannot manage families")
+	errInstanceAdminUserNotFound  = errors.New("user not found")
+	errInstanceAdminGrantNotFound = errors.New("instance admin grant not found")
 )
 
 func (t *TenantRouter) familyRoutes() {
@@ -36,6 +38,8 @@ func (t *TenantRouter) familyRoutes() {
 	t.own.HandleFunc("POST /api/v1/families", t.instanceAdmin(requireJSON(t.handleCreateFamily)))
 	t.own.HandleFunc("PATCH /api/v1/families/{id}", t.instanceAdmin(requireJSON(t.handleUpdateFamily)))
 	t.own.HandleFunc("DELETE /api/v1/families/{id}", t.instanceAdmin(t.handleDeleteFamily))
+	t.own.HandleFunc("PUT /api/v1/families/{id}/instance-admins/{user_id}", t.instanceAdmin(t.handleGrantInstanceAdmin))
+	t.own.HandleFunc("DELETE /api/v1/families/{id}/instance-admins/{user_id}", t.instanceAdmin(t.handleRevokeInstanceAdmin))
 }
 
 // instanceAdmin authenticates the caller in its active family and requires a
@@ -92,6 +96,8 @@ func writeFamilyErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		writeErr(w, http.StatusNotFound, "family not found")
+	case errors.Is(err, errInstanceAdminUserNotFound), errors.Is(err, errInstanceAdminGrantNotFound):
+		writeErr(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, db.ErrInvalidFamilyStatus):
 		writeErr(w, http.StatusBadRequest, "status must be active or suspended")
 	case errors.Is(err, db.ErrRouteConflict):
@@ -275,4 +281,89 @@ func (t *TenantRouter) handleDeleteFamily(w http.ResponseWriter, r *http.Request
 		t.base.audit(r, "family.delete", "failure", id)
 		writeFamilyErr(w, err)
 	}
+}
+
+func (t *TenantRouter) handleGrantInstanceAdmin(w http.ResponseWriter, r *http.Request) {
+	t.setInstanceAdmin(w, r, true)
+}
+
+func (t *TenantRouter) handleRevokeInstanceAdmin(w http.ResponseWriter, r *http.Request) {
+	t.setInstanceAdmin(w, r, false)
+}
+
+func (t *TenantRouter) setInstanceAdmin(w http.ResponseWriter, r *http.Request, grant bool) {
+	event := "family.instance_admin.revoke"
+	if grant {
+		event = "family.instance_admin.grant"
+	}
+	familyID := r.PathValue("id")
+	userID := r.PathValue("user_id")
+	if !t.cfg.AllowInstanceAdminRoles {
+		t.base.audit(r, event, "failure", familyID, "target_user_id", userID, "reason", "disabled")
+		writeErr(w, http.StatusForbidden, "instance admin role management is disabled")
+		return
+	}
+	if !tenant.ValidFamilyID(familyID) {
+		t.base.audit(r, event, "failure", familyID, "target_user_id", userID)
+		writeFamilyErr(w, sql.ErrNoRows)
+		return
+	}
+	if err := t.applyInstanceAdmin(r.Context(), familyID, userID, grant); err != nil {
+		t.base.audit(r, event, "failure", familyID, "target_user_id", userID)
+		writeFamilyErr(w, err)
+		return
+	}
+	t.base.audit(r, event, "success", familyID, "target_user_id", userID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// applyInstanceAdmin validates that familyID exists and is not deleting, that
+// userID is an account in that family's DB (reading users only), and for
+// revokes that the grant exists, then applies the change through control.db.
+func (t *TenantRouter) applyInstanceAdmin(ctx context.Context, familyID, userID string, grant bool) error {
+	exists, err := t.familyUserExists(ctx, familyID, userID)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return errInstanceAdminUserNotFound
+	}
+	if !grant {
+		has, err := t.cfg.Control.IsInstanceAdmin(ctx, familyID, userID)
+		if err != nil {
+			return fmt.Errorf("check instance admin: %w", err)
+		}
+		if !has {
+			return errInstanceAdminGrantNotFound
+		}
+	}
+	return t.cfg.Control.SetInstanceAdmin(ctx, familyID, userID, grant)
+}
+
+func (t *TenantRouter) familyUserExists(ctx context.Context, familyID, userID string) (bool, error) {
+	fam, err := t.cfg.Control.Family(ctx, familyID)
+	if err != nil {
+		return false, err
+	}
+	if fam.Status == db.FamilyDeleting {
+		return false, db.ErrFamilyTransition
+	}
+	var lease *tenant.Lease
+	if fam.Status == db.FamilyActive {
+		_, lease, err = t.cfg.Pool.AcquireActive(ctx, t.cfg.Control, familyID)
+	} else {
+		lease, err = t.cfg.Pool.Acquire(familyID)
+	}
+	if err != nil {
+		if errors.Is(err, tenant.ErrInactive) {
+			return false, db.ErrFamilyTransition
+		}
+		return false, err
+	}
+	var exists bool
+	err = lease.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id = ?)`, userID).Scan(&exists)
+	if relErr := lease.Release(); relErr != nil {
+		err = errors.Join(err, relErr)
+	}
+	return exists, err
 }
