@@ -84,35 +84,46 @@ func (x *EmbeddingIndexer) ProcessPending() {
 
 // RunOnce embeds due works synchronously until drained, canceled, or a batch fails.
 func (x *EmbeddingIndexer) RunOnce(ctx context.Context) {
-	cfg, err := x.settings.Config(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			log.Printf("embedding indexer: load settings: %v", err)
-		}
+	client := x.enabledClient(ctx)
+	if client == nil {
 		return
 	}
-	if !cfg.Enabled || cfg.BaseURL == "" || cfg.ModelID == "" {
-		return
-	}
-	client := NewEmbeddingClient(cfg)
 	spaceID := client.SpaceID()
 	var after library.EmbeddingCursor
 	for pass := 0; pass < embeddingPasses && ctx.Err() == nil; pass++ {
 		jobs, err := x.lib.ListWorkEmbeddingJobsAfter(ctx, spaceID, after, embeddingBatch)
 		if err != nil {
-			if ctx.Err() == nil {
-				log.Printf("embedding indexer: list pending: %v", err)
-			}
+			x.logf(ctx, "list pending: %v", err)
 			return
 		}
 		if len(jobs) == 0 {
 			return
 		}
-		saved, ok := x.embedBatch(ctx, client, jobs)
-		if !ok || saved == 0 {
+		if saved, ok := x.embedBatch(ctx, client, jobs); !ok || saved == 0 {
 			return
 		}
 		after = jobs[len(jobs)-1].Cursor
+	}
+}
+
+// enabledClient returns the configured client, or nil while embeddings are
+// disabled, unconfigured, or settings cannot be loaded.
+func (x *EmbeddingIndexer) enabledClient(ctx context.Context) *EmbeddingClient {
+	cfg, err := x.settings.Config(ctx)
+	if err != nil {
+		x.logf(ctx, "load settings: %v", err)
+		return nil
+	}
+	if !cfg.Enabled || cfg.BaseURL == "" || cfg.ModelID == "" {
+		return nil
+	}
+	return NewEmbeddingClient(cfg)
+}
+
+// logf logs unless the worker is shutting down.
+func (x *EmbeddingIndexer) logf(ctx context.Context, format string, args ...any) {
+	if ctx.Err() == nil {
+		log.Printf("embedding indexer: "+format, args...)
 	}
 }
 
@@ -133,17 +144,13 @@ func (x *EmbeddingIndexer) embedBatch(ctx context.Context, client *EmbeddingClie
 	defer cancel()
 	if err == nil {
 		if err := x.lib.SaveWorkEmbeddings(dbCtx, client.SpaceID(), jobs, vecs); err != nil {
-			if ctx.Err() == nil {
-				log.Printf("embedding indexer: save: %v", err)
-			}
+			x.logf(ctx, "save: %v", err)
 			return 0, false
 		}
 		return len(jobs), true
 	}
-	rejected := false
-	if e, ok := errors.AsType[*Error](err); ok {
-		rejected = e.InputRejected
-	}
+	e, _ := errors.AsType[*Error](err)
+	rejected := e != nil && e.InputRejected
 	if rejected && len(jobs) > 1 {
 		mid := len(jobs) / 2
 		n, ok := x.embedBatch(ctx, client, jobs[:mid])
@@ -154,17 +161,13 @@ func (x *EmbeddingIndexer) embedBatch(ctx context.Context, client *EmbeddingClie
 		return n + m, ok
 	}
 	msg := "embedding request failed"
-	if e, ok := errors.AsType[*Error](err); ok {
+	if e != nil {
 		msg = e.Message
 	}
 	if ferr := x.lib.FailWorkEmbeddings(dbCtx, client.SpaceID(), jobs, msg); ferr != nil {
-		if ctx.Err() == nil {
-			log.Printf("embedding indexer: record failure: %v", ferr)
-		}
+		x.logf(ctx, "record failure: %v", ferr)
 		return 0, false
 	}
-	if ctx.Err() == nil {
-		log.Printf("embedding indexer: %d works failed: %s", len(jobs), msg)
-	}
+	x.logf(ctx, "%d works failed: %s", len(jobs), msg)
 	return 0, rejected
 }
