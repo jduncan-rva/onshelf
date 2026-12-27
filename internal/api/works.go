@@ -179,6 +179,7 @@ func (s *Server) handleCreateWork(w http.ResponseWriter, r *http.Request) {
 	}
 	detail, err := s.cfg.Library.CreateWork(r.Context(), currentUser(r).ID, in)
 	if err != nil {
+		s.auditWorkLimit(r, err)
 		mapErr(w, err)
 		return
 	}

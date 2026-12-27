@@ -296,6 +296,9 @@ func toolErr(op string, err error) error {
 	if errors.Is(err, library.ErrNotFound) {
 		return fmt.Errorf("%s: work not found", op)
 	}
+	if errors.Is(err, library.ErrWorkLimit) {
+		return library.ErrWorkLimit
+	}
 	if errors.Is(err, library.ErrInvalidInput) || errors.Is(err, library.ErrConflict) {
 		return fmt.Errorf("%s: %w", op, err)
 	}

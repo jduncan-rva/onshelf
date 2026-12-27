@@ -315,6 +315,9 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		u, err = s.cfg.Auth.CreateUser(r.Context(), body.Email, body.DisplayName, body.Password, body.Role)
 	}
 	if err != nil {
+		if errors.Is(err, errFamilyMemberLimit) {
+			s.audit(r, "family_limit", "denied", "", "limit", "members", "max", s.tenant.accounts.maxMembers)
+		}
 		mapErr(w, err)
 		return
 	}

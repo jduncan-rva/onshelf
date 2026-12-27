@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/jduncan-rva/onshelf/internal/importer"
+	"github.com/jduncan-rva/onshelf/internal/library"
 )
 
 func (s *Server) handleImportISBNs(w http.ResponseWriter, r *http.Request) {
@@ -25,6 +26,9 @@ func (s *Server) handleImportISBNs(w http.ResponseWriter, r *http.Request) {
 	}
 	defer cleanup()
 	sum, err := importer.ImportISBNs(r.Context(), s.cfg.Library, currentUser(r).ID, format, reader)
+	if sum != nil && sum.WorkLimitDenied {
+		s.auditWorkLimit(r, library.ErrWorkLimit)
+	}
 	if sum != nil && sum.EnrichmentPending {
 		s.wake(r.Context(), WorkerEnricher)
 	}

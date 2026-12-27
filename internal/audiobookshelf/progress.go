@@ -155,6 +155,10 @@ func sanitizeSyncError(err error) string {
 }
 
 func formatPhaseSyncError(phase string, err error) string {
+	var limited *limitedSyncError
+	if errors.As(err, &limited) {
+		return phase + ": " + limited.Error()
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return phase + ": audiobookshelf request timed out"
 	}
@@ -165,6 +169,10 @@ func formatPhaseSyncError(phase string, err error) string {
 }
 
 func knownSafeSyncError(err error) (string, bool) {
+	var limited *limitedSyncError
+	if errors.As(err, &limited) {
+		return limited.Error(), true
+	}
 	var upErr *UpstreamError
 	if errors.As(err, &upErr) && upErr.Message != "" {
 		return upErr.Message, true

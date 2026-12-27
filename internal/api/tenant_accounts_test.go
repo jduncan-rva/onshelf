@@ -202,7 +202,7 @@ func TestTenantAccountsLoginFailuresAreIndistinguishable(t *testing.T) {
 	}
 }
 
-func TestTenantAccountsCreateUserKeepsRoutesAndRowsConsistent(t *testing.T) {
+func TestFamilyLimitTenantAccountsCreateUserKeepsRoutesAndRowsConsistent(t *testing.T) {
 	t.Parallel()
 	f := newAccountsFixture(t, 2)
 	ctx := context.Background()
@@ -275,6 +275,7 @@ func TestTenantAccountsCreateUserKeepsRoutesAndRowsConsistent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.accounts.maxMembers = 3
 	admin, err := f.accounts.CreateUser(ctx, conn, owner.FamilyID, "crash@example.com", "Crash", "password123", "admin")
 	if err != nil {
 		t.Fatalf("create over unrouted orphan: %v", err)

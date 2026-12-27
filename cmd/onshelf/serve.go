@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -88,11 +91,32 @@ func serveHTTP(ctx context.Context, srv *http.Server) error {
 	}
 }
 
+const (
+	defaultFamilyMaxMembers  = 50
+	defaultFamilyMaxWorks    = 100000
+	defaultFamilyMaxCoverMiB = 4096
+)
+
 type serveConfig struct {
-	router       api.TenantRouterConfig
-	metadata     metadata.Config
-	openWarnings openwarnings.Config
-	abs          audiobookshelf.Config
+	router         api.TenantRouterConfig
+	familyMaxWorks int
+	metadata       metadata.Config
+	openWarnings   openwarnings.Config
+	abs            audiobookshelf.Config
+}
+
+// familyCapFromEnv reads a per-family cap where 0 means unlimited. An empty
+// value selects def; negative or non-integer values fail startup.
+func familyCapFromEnv(getenv func(string) string, name string, def int64) (int64, error) {
+	raw := strings.TrimSpace(getenv(name))
+	if raw == "" {
+		return def, nil
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("%s must be a non-negative integer (0 = unlimited), got %q", name, raw)
+	}
+	return n, nil
 }
 
 func tenantServeConfig() (serveConfig, error) {
@@ -104,6 +128,21 @@ func tenantServeConfig() (serveConfig, error) {
 	if err != nil {
 		return serveConfig{}, fmt.Errorf("configure sso: %w", err)
 	}
+	members, err := familyCapFromEnv(os.Getenv, "ONSHELF_FAMILY_MAX_MEMBERS", defaultFamilyMaxMembers)
+	if err != nil {
+		return serveConfig{}, err
+	}
+	works, err := familyCapFromEnv(os.Getenv, "ONSHELF_FAMILY_MAX_WORKS", defaultFamilyMaxWorks)
+	if err != nil {
+		return serveConfig{}, err
+	}
+	coverMiB, err := familyCapFromEnv(os.Getenv, "ONSHELF_FAMILY_MAX_COVER_MIB", defaultFamilyMaxCoverMiB)
+	if err != nil {
+		return serveConfig{}, err
+	}
+	if coverMiB > math.MaxInt64>>20 {
+		return serveConfig{}, fmt.Errorf("ONSHELF_FAMILY_MAX_COVER_MIB is too large: %d", coverMiB)
+	}
 	secure := os.Getenv("ONSHELF_COOKIE_SECURE") == "1"
 	if warning := cookieSecureWarning(secure, os.Getenv("ONSHELF_SSO_REDIRECT_URL")); warning != "" {
 		log.Print(warning)
@@ -112,10 +151,13 @@ func tenantServeConfig() (serveConfig, error) {
 	return serveConfig{
 		router: api.TenantRouterConfig{
 			CookieSecure: secure, TrustedProxies: proxies, SSO: sso, ReleaseChecker: version.NewReleaseChecker(),
+			MaxFamilyMembers: int(members),
 		},
+		familyMaxWorks: int(works),
 		metadata: metadata.Config{
 			GoogleBooksKey: os.Getenv("ONSHELF_GOOGLE_BOOKS_KEY"),
 			HardcoverToken: os.Getenv("ONSHELF_HARDCOVER_TOKEN"),
+			MaxCoverBytes:  coverMiB << 20,
 			Disabled:       disabled,
 		},
 		openWarnings: openwarnings.Config{
@@ -159,7 +201,7 @@ func newTenantServe(ctx context.Context, dataDir string, key *secretkey.MasterKe
 		return nil, fmt.Errorf("init openwarnings: %w", err)
 	}
 
-	families := &serveFamilies{key: key, metadata: cfg.metadata, abs: cfg.abs, warnings: app.warnings}
+	families := &serveFamilies{control: app.control, key: key, maxWorks: cfg.familyMaxWorks, metadata: cfg.metadata, abs: cfg.abs, warnings: app.warnings}
 	app.coordinator, err = tenant.StartCoordinator(ctx, tenant.CoordinatorConfig{
 		Pool: app.pool, Families: app.activeFamilies, Pass: families.runOnce,
 		Workers: 1, Interval: 30 * time.Second, Logger: slog.Default(),
@@ -238,7 +280,9 @@ func (a *tenantServe) Close() error {
 // Cache only the current pool handle's dependencies to share ABS user locks
 // across concurrent requests and the pass. Callers must hold their own lease.
 type serveFamilies struct {
+	control  *db.Control
 	key      *secretkey.MasterKey
+	maxWorks int
 	metadata metadata.Config
 	abs      audiobookshelf.Config
 	warnings *openwarnings.Service
@@ -279,10 +323,21 @@ func (f *serveFamilies) forLease(id string, lease *tenant.Lease) (*serveFamily, 
 
 func (f *serveFamilies) build(id string, lease *tenant.Lease) (*serveFamily, error) {
 	lib := library.NewStore(lease.DB, lease.CoversDir)
+	lib.SetMaxWorks(f.maxWorks)
 	lib.SetLLMEnabledLookup(llm.EnabledTx)
 	lib.SetTaxonomyProvider(f.warnings.Taxonomy)
 	lib.SetOpenWarningsLookup(openWarningsLookupAdapter{svc: f.warnings})
 	lib.SetOpenWarningsContributionAvailable(f.warnings.ContributionAvailable)
+
+	admin, err := f.control.FamilyHasInstanceAdmin(context.Background(), id)
+	if err != nil {
+		return nil, err
+	}
+	if !admin {
+		if err := llm.DisableProviders(context.Background(), lease.DB); err != nil {
+			return nil, fmt.Errorf("disable providers for family without instance admin: %w", err)
+		}
+	}
 
 	settings, err := llm.NewFamilyStore(lease.DB, id, f.key)
 	if err != nil {
@@ -297,7 +352,7 @@ func (f *serveFamilies) build(id string, lease *tenant.Lease) (*serveFamily, err
 		return nil, fmt.Errorf("init reranker settings: %w", err)
 	}
 	metadataCfg := f.metadata
-	metadataCfg.CoversDir = lease.CoversDir
+	metadataCfg.CoversDir, metadataCfg.FamilyID = lease.CoversDir, id
 	family := &serveFamily{
 		Config:   api.Config{Library: lib, LLM: settings, Embeddings: embeddings, Reranker: reranker},
 		resolver: metadata.NewResolver(metadataCfg),
