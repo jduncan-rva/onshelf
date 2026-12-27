@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -35,6 +36,7 @@ var (
 
 func (t *TenantRouter) familyRoutes() {
 	t.own.HandleFunc("GET /api/v1/families", t.instanceAdmin(t.handleListFamilies))
+	t.own.HandleFunc("GET /api/v1/families/instance-admins", t.instanceAdmin(t.handleListInstanceAdmins))
 	t.own.HandleFunc("POST /api/v1/families", t.instanceAdmin(requireJSON(t.handleCreateFamily)))
 	t.own.HandleFunc("PATCH /api/v1/families/{id}", t.instanceAdmin(requireJSON(t.handleUpdateFamily)))
 	t.own.HandleFunc("DELETE /api/v1/families/{id}", t.instanceAdmin(t.handleDeleteFamily))
@@ -126,15 +128,44 @@ func (t *TenantRouter) handleListFamilies(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, out)
 }
 
+// handleListInstanceAdmins lists every grant from control.db alone, without
+// admitting any listed family's storage, regardless of family status or the
+// role-management gate.
+func (t *TenantRouter) handleListInstanceAdmins(w http.ResponseWriter, r *http.Request) {
+	grants, err := t.cfg.Control.ListInstanceAdmins(r.Context())
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, grants)
+}
+
 func (t *TenantRouter) handleCreateFamily(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name        string `json:"name"`
-		Email       string `json:"email"`
-		DisplayName string `json:"display_name"`
-		Password    string `json:"password"`
+		Name          string          `json:"name"`
+		Email         string          `json:"email"`
+		DisplayName   string          `json:"display_name"`
+		Password      string          `json:"password"`
+		InstanceAdmin json.RawMessage `json:"instance_admin"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	// RawMessage keeps an explicit null distinct from omission.
+	var instanceAdmin bool
+	switch string(body.InstanceAdmin) {
+	case "", "false":
+	case "true":
+		instanceAdmin = true
+	default:
+		writeErr(w, http.StatusBadRequest, "instance_admin must be a boolean")
+		return
+	}
+	if instanceAdmin && !t.cfg.AllowInstanceAdminRoles {
+		t.base.audit(r, "family.create", "failure", "", "reason", "disabled")
+		t.base.audit(r, "family.instance_admin.grant", "failure", "", "reason", "disabled")
+		writeErr(w, http.StatusForbidden, "instance admin role management is disabled")
 		return
 	}
 	name := strings.TrimSpace(body.Name)
@@ -142,42 +173,54 @@ func (t *TenantRouter) handleCreateFamily(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, "name is required")
 		return
 	}
-	fam, err := t.createFamily(r.Context(), name, body.Email, body.DisplayName, body.Password)
+	fam, userID, err := t.createFamily(r.Context(), name, body.Email, body.DisplayName, body.Password, instanceAdmin)
 	if err != nil {
 		t.base.audit(r, "family.create", "failure", "")
+		if instanceAdmin {
+			t.base.audit(r, "family.instance_admin.grant", "failure", "")
+		}
 		writeFamilyErr(w, err)
 		return
 	}
 	t.base.audit(r, "family.create", "success", fam.ID)
+	if instanceAdmin {
+		t.base.audit(r, "family.instance_admin.grant", "success", fam.ID, "target_user_id", userID)
+	}
 	writeJSON(w, http.StatusCreated, newFamilyPayload(fam))
 }
 
 // createFamily stages storage and the local initial admin under a new
-// canonical ID, then publishes the family and email route without a session
-// or instance grant. Known-unpublished stages are dropped; an unknown publish
-// outcome keeps storage rather than risk dropping a routable family.
-func (t *TenantRouter) createFamily(ctx context.Context, name, email, displayName, password string) (db.Family, error) {
+// canonical ID, then publishes the family and email route, plus the initial
+// admin's instance grant when requested, atomically and without a session.
+// It returns the initial admin's user ID. Known-unpublished stages are
+// dropped; an unknown publish outcome keeps storage rather than risk dropping
+// a routable family.
+func (t *TenantRouter) createFamily(ctx context.Context, name, email, displayName, password string, instanceAdmin bool) (db.Family, string, error) {
 	id := db.NewID()
 	lease, err := t.cfg.Pool.Acquire(id)
 	if err != nil {
-		return db.Family{}, t.discardStaged(id, fmt.Errorf("stage family: %w", err))
+		return db.Family{}, "", t.discardStaged(id, fmt.Errorf("stage family: %w", err))
 	}
 	u, err := stageInitialAdmin(ctx, lease.DB, id, email, displayName, password)
 	if err = errors.Join(err, lease.Release()); err != nil {
-		return db.Family{}, t.discardStaged(id, err)
+		return db.Family{}, "", t.discardStaged(id, err)
 	}
-	fam, err := t.cfg.Control.PublishFamily(ctx, id, name, u.Email, u.ID)
+	publish := t.cfg.Control.PublishFamily
+	if instanceAdmin {
+		publish = t.cfg.Control.PublishFamilyWithInstanceAdmin
+	}
+	fam, err := publish(ctx, id, name, u.Email, u.ID)
 	if err == nil {
-		return fam, nil
+		return fam, u.ID, nil
 	}
 	fam, lookupErr := t.cfg.Control.Family(context.WithoutCancel(ctx), id)
 	switch {
 	case lookupErr == nil:
-		return fam, nil
+		return fam, u.ID, nil
 	case errors.Is(lookupErr, sql.ErrNoRows):
-		return db.Family{}, t.discardStaged(id, err)
+		return db.Family{}, "", t.discardStaged(id, err)
 	default:
-		return db.Family{}, errors.Join(err, fmt.Errorf("confirm family %s publication: %w", id, lookupErr))
+		return db.Family{}, "", errors.Join(err, fmt.Errorf("confirm family %s publication: %w", id, lookupErr))
 	}
 }
 
