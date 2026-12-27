@@ -1,0 +1,278 @@
+package api
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/jduncan-rva/onshelf/internal/auth"
+	"github.com/jduncan-rva/onshelf/internal/db"
+	"github.com/jduncan-rva/onshelf/internal/tenant"
+)
+
+// familyPayload is the Family contract: control metadata only.
+type familyPayload struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Status    string `json:"status"`
+	CreatedAt int64  `json:"created_at"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+func newFamilyPayload(f db.Family) familyPayload {
+	return familyPayload{ID: f.ID, Name: f.Name, Status: f.Status, CreatedAt: f.CreatedAt, UpdatedAt: f.UpdatedAt}
+}
+
+var (
+	errNotInstanceAdmin  = errors.New("instance admin access required")
+	errAccessTokenDenied = errors.New("OIDC access tokens cannot manage families")
+)
+
+func (t *TenantRouter) familyRoutes() {
+	t.own.HandleFunc("GET /api/v1/families", t.instanceAdmin(t.handleListFamilies))
+	t.own.HandleFunc("POST /api/v1/families", t.instanceAdmin(requireJSON(t.handleCreateFamily)))
+	t.own.HandleFunc("PATCH /api/v1/families/{id}", t.instanceAdmin(requireJSON(t.handleUpdateFamily)))
+	t.own.HandleFunc("DELETE /api/v1/families/{id}", t.instanceAdmin(t.handleDeleteFamily))
+}
+
+// instanceAdmin authenticates the caller in its active family and requires a
+// live control instance-admin grant before next runs. The caller's lease is
+// released first, so target operations never hold a second pool handle.
+func (t *TenantRouter) instanceAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		authed, err := t.authorizeInstanceAdmin(r)
+		switch {
+		case err == nil:
+			next(w, authed)
+		case errors.Is(err, auth.ErrInvalidAccessToken):
+			t.base.writeInvalidToken(w, r)
+		case errors.Is(err, errNotInstanceAdmin), errors.Is(err, errAccessTokenDenied):
+			writeErr(w, http.StatusForbidden, err.Error())
+		default:
+			mapErr(w, err)
+		}
+	}
+}
+
+func (t *TenantRouter) authorizeInstanceAdmin(r *http.Request) (*http.Request, error) {
+	caller, err := t.routeCaller(r, credentialREST)
+	if err != nil {
+		return nil, err
+	}
+	if caller.grant != nil {
+		return nil, errAccessTokenDenied
+	}
+	var u *auth.User
+	err = t.withFamily(r.Context(), caller.familyID, func(fam db.Family, store *auth.Store) error {
+		var err error
+		if u, err = store.ResolveRequestUser(r); err != nil {
+			return err
+		}
+		ok, err := t.cfg.Control.IsInstanceAdmin(r.Context(), fam.ID, u.ID)
+		if err != nil {
+			return fmt.Errorf("check instance admin: %w", err)
+		}
+		if !ok {
+			return errNotInstanceAdmin
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return withAuditFamily(withCaller(r, u, nil), caller.familyID), nil
+}
+
+// writeFamilyErr maps lifecycle errors to the Family contract with fixed
+// messages, falling back to mapErr.
+func writeFamilyErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		writeErr(w, http.StatusNotFound, "family not found")
+	case errors.Is(err, db.ErrInvalidFamilyStatus):
+		writeErr(w, http.StatusBadRequest, "status must be active or suspended")
+	case errors.Is(err, db.ErrRouteConflict):
+		writeErr(w, http.StatusConflict, "email already registered")
+	case errors.Is(err, db.ErrFamilyTransition):
+		writeErr(w, http.StatusConflict, "family lifecycle transition not allowed")
+	case errors.Is(err, db.ErrInstanceAdminRequired):
+		writeErr(w, http.StatusConflict, "change would leave no active family with an instance admin")
+	case errors.Is(err, tenant.ErrOutstanding):
+		writeErr(w, http.StatusConflict, "family is in use; retry shortly")
+	default:
+		mapErr(w, err)
+	}
+}
+
+func (t *TenantRouter) handleListFamilies(w http.ResponseWriter, r *http.Request) {
+	families, err := t.cfg.Control.ListFamilies(r.Context())
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
+	out := make([]familyPayload, 0, len(families))
+	for _, f := range families {
+		out = append(out, newFamilyPayload(f))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (t *TenantRouter) handleCreateFamily(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name        string `json:"name"`
+		Email       string `json:"email"`
+		DisplayName string `json:"display_name"`
+		Password    string `json:"password"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		writeErr(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	fam, err := t.createFamily(r.Context(), name, body.Email, body.DisplayName, body.Password)
+	if err != nil {
+		t.base.audit(r, "family.create", "failure", "")
+		writeFamilyErr(w, err)
+		return
+	}
+	t.base.audit(r, "family.create", "success", fam.ID)
+	writeJSON(w, http.StatusCreated, newFamilyPayload(fam))
+}
+
+// createFamily stages storage and the local initial admin under a new
+// canonical ID, then publishes the family and email route without a session
+// or instance grant. Known-unpublished stages are dropped; an unknown publish
+// outcome keeps storage rather than risk dropping a routable family.
+func (t *TenantRouter) createFamily(ctx context.Context, name, email, displayName, password string) (db.Family, error) {
+	id := db.NewID()
+	lease, err := t.cfg.Pool.Acquire(id)
+	if err != nil {
+		return db.Family{}, t.discardStaged(id, fmt.Errorf("stage family: %w", err))
+	}
+	u, err := stageInitialAdmin(ctx, lease.DB, id, email, displayName, password)
+	if err = errors.Join(err, lease.Release()); err != nil {
+		return db.Family{}, t.discardStaged(id, err)
+	}
+	fam, err := t.cfg.Control.PublishFamily(ctx, id, name, u.Email, u.ID)
+	if err == nil {
+		return fam, nil
+	}
+	fam, lookupErr := t.cfg.Control.Family(context.WithoutCancel(ctx), id)
+	switch {
+	case lookupErr == nil:
+		return fam, nil
+	case errors.Is(lookupErr, sql.ErrNoRows):
+		return db.Family{}, t.discardStaged(id, err)
+	default:
+		return db.Family{}, errors.Join(err, fmt.Errorf("confirm family %s publication: %w", id, lookupErr))
+	}
+}
+
+func stageInitialAdmin(ctx context.Context, conn *sql.DB, id, email, displayName, password string) (*auth.User, error) {
+	store, err := auth.NewFamilyStore(conn, id)
+	if err != nil {
+		return nil, err
+	}
+	return store.SetupAdmin(ctx, email, displayName, password)
+}
+
+// discardStaged drops an unpublished stage and returns cause. A failed drop
+// replaces cause's sentinel with an internal error so leaked storage is not
+// reported as a client error.
+func (t *TenantRouter) discardStaged(id string, cause error) error {
+	if err := t.accounts.discard(id); err != nil {
+		return fmt.Errorf("%v; %w", cause, err)
+	}
+	return cause
+}
+
+func (t *TenantRouter) handleUpdateFamily(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Name   *string `json:"name"`
+		Status *string `json:"status"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	if body.Name == nil && body.Status == nil {
+		writeErr(w, http.StatusBadRequest, "name or status is required")
+		return
+	}
+	var name, status string
+	if body.Name != nil {
+		if name = strings.TrimSpace(*body.Name); name == "" {
+			writeErr(w, http.StatusBadRequest, "name must not be empty")
+			return
+		}
+	}
+	if body.Status != nil {
+		if status = *body.Status; status != db.FamilyActive && status != db.FamilySuspended {
+			writeErr(w, http.StatusBadRequest, "status must be active or suspended")
+			return
+		}
+	}
+	if !tenant.ValidFamilyID(id) {
+		writeFamilyErr(w, sql.ErrNoRows)
+		return
+	}
+	err := t.cfg.Control.UpdateFamily(r.Context(), id, name, status)
+	var fam db.Family
+	if err == nil {
+		fam, err = t.cfg.Control.Family(r.Context(), id)
+	}
+	if err != nil {
+		t.base.audit(r, "family.update", "failure", id)
+		writeFamilyErr(w, err)
+		return
+	}
+	t.base.audit(r, "family.update", "success", id, "status", fam.Status, "renamed", name != "")
+	writeJSON(w, http.StatusOK, newFamilyPayload(fam))
+}
+
+// handleDeleteFamily marks the family deleting under an exclusive pool drop
+// once no lease is outstanding, removes its storage, then removes its control
+// rows. Any failure after marking leaves it deleting and non-routable; a
+// repeated DELETE resumes cleanup.
+func (t *TenantRouter) handleDeleteFamily(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !tenant.ValidFamilyID(id) {
+		writeFamilyErr(w, sql.ErrNoRows)
+		return
+	}
+	if _, err := t.cfg.Control.Family(r.Context(), id); err != nil {
+		writeFamilyErr(w, err)
+		return
+	}
+	ctx := context.WithoutCancel(r.Context())
+	marked := false
+	err := t.cfg.Pool.DropWith(id, func() error {
+		if _, err := t.cfg.Control.MarkFamilyDeleting(ctx, id); err != nil {
+			return err
+		}
+		marked = true
+		return nil
+	})
+	if err == nil {
+		err = t.cfg.Control.DeleteFamily(ctx, id)
+	}
+	switch {
+	case err == nil:
+		t.base.audit(r, "family.delete", "success", id)
+		w.WriteHeader(http.StatusNoContent)
+	case marked:
+		t.base.audit(r, "family.delete", "failure", id, "status", db.FamilyDeleting)
+		writeInternalErr(w, fmt.Errorf("finish deleting family %s: %w", id, err))
+	default:
+		t.base.audit(r, "family.delete", "failure", id)
+		writeFamilyErr(w, err)
+	}
+}
