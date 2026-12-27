@@ -202,6 +202,99 @@ func TestTenantAccountsLoginFailuresAreIndistinguishable(t *testing.T) {
 	}
 }
 
+func TestTenantLoginRejectsInactiveFamiliesAndRecovers(t *testing.T) {
+	t.Parallel()
+	f := newAccountsFixture(t, 1)
+	ctx := context.Background()
+	owner, err := f.accounts.Setup(ctx, "owner@example.com", "Owner", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, wrongErr := f.accounts.Login(ctx, "owner@example.com", "wrong-password")
+	if !errors.Is(wrongErr, auth.ErrInvalidCreds) {
+		t.Fatalf("wrong password err = %v", wrongErr)
+	}
+	wantMsg := wrongErr.Error()
+
+	// Add a second active instance-admin family so the bootstrap family may be suspended.
+	famB, err := f.control.CreateFamily(ctx, "Family B", db.FamilyActive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.control.SetInstanceAdmin(ctx, famB.ID, db.NewID(), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.control.UpdateFamily(ctx, owner.FamilyID, "", db.FamilySuspended); err != nil {
+		t.Fatal(err)
+	}
+	famC, err := f.control.CreateFamily(ctx, "Family C", db.FamilyActive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.control.RegisterEmail(ctx, "deleting@example.com", famC.ID, db.NewID()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.control.MarkFamilyDeleting(ctx, famC.ID); err != nil {
+		t.Fatal(err)
+	}
+	vanishedID := db.NewID()
+	f.execControl(t, `INSERT INTO email_routes (email, family_id, user_id) VALUES ('vanished@example.com', '`+vanishedID+`', '`+db.NewID()+`')`)
+
+	// Hold the single pool slot on Family B to prove inactive and vanished
+	// logins reject without opening storage or requiring a pool slot.
+	held, err := f.pool.Acquire(famB.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, attempt := range []struct{ name, email string }{
+		{"suspended", "owner@example.com"},
+		{"deleting", "deleting@example.com"},
+		{"vanished", "vanished@example.com"},
+		{"unknown", "nobody@example.com"},
+	} {
+		_, err := f.accounts.Login(ctx, attempt.email, "password123")
+		if !errors.Is(err, auth.ErrInvalidCreds) || err.Error() != wantMsg {
+			t.Fatalf("%s login err = %v, want %q", attempt.name, err, wantMsg)
+		}
+	}
+	if err := held.Release(); err != nil {
+		t.Fatal(err)
+	}
+	for name, id := range map[string]string{"deleting": famC.ID, "vanished": vanishedID} {
+		if _, err := os.Stat(filepath.Join(f.familiesDir, id)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s family storage opened: %v", name, err)
+		}
+	}
+
+	countSessions := func() int {
+		t.Helper()
+		lease, err := f.pool.Acquire(owner.FamilyID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lease.Release()
+		var n int
+		if err := lease.DB.QueryRow(`SELECT COUNT(1) FROM sessions`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := countSessions(); n != 1 {
+		t.Fatalf("sessions while suspended = %d, want 1", n)
+	}
+
+	if err := f.control.UpdateFamily(ctx, owner.FamilyID, "", db.FamilyActive); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := f.accounts.Login(ctx, "owner@example.com", "password123")
+	if err != nil || sess.FamilyID != owner.FamilyID || sess.User.ID != owner.User.ID || sess.Token == "" {
+		t.Fatalf("login after reactivation = %+v, %v", sess, err)
+	}
+	if n := countSessions(); n != 2 {
+		t.Fatalf("sessions after reactivation login = %d, want 2", n)
+	}
+}
+
 func TestFamilyLimitTenantAccountsCreateUserKeepsRoutesAndRowsConsistent(t *testing.T) {
 	t.Parallel()
 	f := newAccountsFixture(t, 2)

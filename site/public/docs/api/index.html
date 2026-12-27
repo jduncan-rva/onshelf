@@ -138,6 +138,22 @@
             </table>
             <p>Dismissals and overrides are household-shared, like the work's other warnings, and survive dataset refreshes. Every route follows the same visibility rules as the work itself. <code>GET /api/v1/household/openwarnings</code> also reports <code>custom_contribute_url</code> when <code>ONSHELF_OPENWARNINGS_CONTRIBUTE_URL</code> is set, and work details include <code>openwarnings_contribution_eligible</code>. The embedded OpenAPI document has the full schemas.</p>
 
+            <h2 id="families">Families (instance administration)</h2>
+            <p>Instance admins manage the families hosted by this server. The grant is bootstrap-only: the first family's owner receives it during setup, and no route grants it. A family <code>admin</code> role does not imply it, and every route below returns <code>403</code> without it. These routes accept only session cookies and API keys; a valid OIDC access token receives <code>403</code> even for an instance admin. Family metadata discloses only <code>id</code>, <code>name</code>, <code>status</code>, <code>created_at</code>, and <code>updated_at</code> (Unix milliseconds).</p>
+            <table>
+              <thead>
+                <tr><th scope="col">Route</th><th scope="col">Purpose</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>GET /api/v1/families</code></td><td>List family metadata (<code>200</code>, array).</td></tr>
+                <tr><td><code>POST /api/v1/families</code></td><td>Create a family from <code>name</code>, <code>email</code>, <code>display_name</code>, and <code>password</code>. The initial <code>admin</code> is not an instance admin. Returns <code>201</code> with the family and no session cookie.</td></tr>
+                <tr><td><code>PATCH /api/v1/families/{id}</code></td><td>Change <code>name</code> and/or set <code>status</code> to <code>active</code> or <code>suspended</code> (<code>200</code>). Suspension stops new admissions; work already in progress is not cancelled.</td></tr>
+                <tr><td><code>DELETE /api/v1/families/{id}</code></td><td>Delete a family (<code>204</code>). It is marked <code>deleting</code> first and then its storage is removed, so take a backup beforehand.</td></tr>
+              </tbody>
+            </table>
+            <p>Status values are <code>active</code>, <code>suspended</code>, and <code>deleting</code>. Only active families serve requests; suspended and deleting families return <code>401</code> just like unknown families. Errors: <code>400</code> invalid input (including <code>status: deleting</code>), <code>401</code> missing or invalid credentials, <code>403</code> missing instance grant, OIDC access token, or cross-origin request, <code>404</code> unknown family, <code>409</code>, and <code>500</code>.</p>
+            <p>A <code>409</code> has one of three causes. A route conflict means the email is already routed to another family. A policy conflict means the change would leave no active family holding an instance grant (the last-grant guard), or the family is already deleting; waiting does not cure it. A temporary lease means the family is in use right now; nothing changed, so retry the same request after a short wait. A <code>500</code> from <code>DELETE</code> means cleanup failed after the family was marked <code>deleting</code>. The family stays non-routable. Fix the storage problem, then repeat the <code>DELETE</code>. These routes add no role gating beyond the instance grant, no outbound configuration hardening, and no quotas.</p>
+
             <h2 id="exports-and-offline">Exports and offline snapshot</h2>
             <p><code>GET /api/v1/export/json</code> and <code>GET /api/v1/export/storygraph</code> include only household-stored content warnings (the JSON backup also includes each work's <code>dismissed_content_warnings</code>). OpenWarnings dataset entries are never exported. <code>GET /api/v1/offline-snapshot</code> includes the merged warnings and their status as of the last sync, but no dismissal list.</p>
 

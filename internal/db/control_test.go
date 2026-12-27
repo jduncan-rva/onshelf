@@ -196,10 +196,17 @@ func TestControlValidationAndHouseholdIndependence(t *testing.T) {
 	}
 	checkAdmin("member", true)
 	checkAdmin("admin", false)
+	if err := c.SetInstanceAdmin(ctx, f.ID, "member", false); !errors.Is(err, ErrInstanceAdminRequired) {
+		t.Fatalf("revoke last grant: %v", err)
+	}
+	if err := c.SetInstanceAdmin(ctx, f.ID, "admin", true); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.SetInstanceAdmin(ctx, f.ID, "member", false); err != nil {
 		t.Fatal(err)
 	}
 	checkAdmin("member", false)
+	checkAdmin("admin", true)
 	state := ControlOpenWarnings{Enabled: false, CountsJSON: `{"total":7}`, ActiveDir: "release"}
 	if err := c.SetOpenWarningsEnabled(ctx, false); err != nil {
 		t.Fatal(err)
@@ -361,6 +368,13 @@ func TestControlDeleteFamily(t *testing.T) {
 			t.Fatalf("%s routes: email=%+v, SSO=%+v", id, email, sso)
 		}
 	}
+	if err := c.DeleteFamily(ctx, "deleted"); !errors.Is(err, ErrFamilyTransition) {
+		t.Fatalf("delete unmarked family: %v", err)
+	}
+	marked, err := c.MarkFamilyDeleting(ctx, "deleted")
+	if err != nil || marked.Status != FamilyDeleting {
+		t.Fatalf("mark deleting: %+v, %v", marked, err)
+	}
 	if _, err := c.db.Exec(`CREATE TRIGGER reject_family_delete BEFORE DELETE ON families
 		BEGIN SELECT RAISE(ABORT, 'delete failed'); END`); err != nil {
 		t.Fatal(err)
@@ -369,6 +383,10 @@ func TestControlDeleteFamily(t *testing.T) {
 		t.Fatal("family deletion unexpectedly succeeded")
 	}
 	check("deleted", true)
+	// A failed finalization keeps the durable non-routable deleting record for retry.
+	if retry, err := c.MarkFamilyDeleting(ctx, "deleted"); err != nil || retry != marked {
+		t.Fatalf("retry mark: %+v, %v; want %+v", retry, err, marked)
+	}
 	if _, err := c.db.Exec(`DROP TRIGGER reject_family_delete`); err != nil {
 		t.Fatal(err)
 	}
@@ -542,6 +560,131 @@ func TestControlCLIAccountPublication(t *testing.T) {
 	})
 }
 
+func TestControlPublishFamily(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := openControlTest(t, filepath.Join(t.TempDir(), "control.db"))
+	first, err := c.PublishBootstrap(ctx, "a", "House", "owner@example.com", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.PublishFamily(ctx, "b", "Other", " OWNER@Example.com ", "admin"); !errors.Is(err, ErrRouteConflict) {
+		t.Fatalf("duplicate email: %v", err)
+	}
+	if rows, err := c.ListFamilies(ctx); err != nil || !slices.Equal(rows, []Family{first}) {
+		t.Fatalf("duplicate email leaked a family: %+v, %v", rows, err)
+	}
+	f, err := c.PublishFamily(ctx, "b", "Other", " Admin@Example.com ", "admin")
+	if err != nil || f.ID != "b" || f.Status != FamilyActive {
+		t.Fatalf("publish: %+v, %v", f, err)
+	}
+	if route, err := c.LookupEmail(ctx, "admin@example.com"); err != nil || route != (ControlRoute{"b", "admin"}) {
+		t.Fatalf("route: %+v, %v", route, err)
+	}
+	if granted, err := c.IsInstanceAdmin(ctx, "b", "admin"); err != nil || granted {
+		t.Fatalf("published family granted instance admin: %v, %v", granted, err)
+	}
+}
+
+func TestControlFamilyLifecycle(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "control.db")
+	a, b := openControlTest(t, path), openControlTest(t, path)
+	if _, err := a.PublishBootstrap(ctx, "one", "One", "one@example.com", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.PublishFamily(ctx, "two", "Two", "two@example.com", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	want := func(id, name, status string) {
+		t.Helper()
+		if f, err := b.Family(ctx, id); err != nil || f.Name != name || f.Status != status {
+			t.Fatalf("family %s: %+v, %v; want %s/%s", id, f, err, name, status)
+		}
+	}
+	if err := a.UpdateFamily(ctx, "two", "", FamilySuspended); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.UpdateFamily(ctx, "two", "Renamed", ""); err != nil {
+		t.Fatal(err)
+	}
+	want("two", "Renamed", FamilySuspended)
+	if err := a.UpdateFamily(ctx, "two", "", FamilyActive); err != nil {
+		t.Fatal(err)
+	}
+	want("two", "Renamed", FamilyActive)
+	if err := a.UpdateFamily(ctx, "two", "", FamilyDeleting); !errors.Is(err, ErrInvalidFamilyStatus) {
+		t.Fatalf("patch to deleting: %v", err)
+	}
+	if err := a.UpdateFamily(ctx, "missing", "", FamilyActive); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("missing family: %v", err)
+	}
+
+	// "one" holds the only grant: neither suspension, deletion nor revocation may strand it.
+	for i, fn := range []func() error{
+		func() error { return a.UpdateFamily(ctx, "one", "", FamilySuspended) },
+		func() error { _, err := a.MarkFamilyDeleting(ctx, "one"); return err },
+		func() error { return a.SetInstanceAdmin(ctx, "one", "owner", false) },
+	} {
+		if err := fn(); !errors.Is(err, ErrInstanceAdminRequired) {
+			t.Fatalf("guard %d: %v", i, err)
+		}
+	}
+	want("one", "One", FamilyActive)
+
+	if err := a.SetInstanceAdmin(ctx, "two", "owner", true); err != nil {
+		t.Fatal(err)
+	}
+	competing := func(fn func(*Control, string) error) int {
+		t.Helper()
+		var errs [2]error
+		var wg sync.WaitGroup
+		for i, c := range []*Control{a, b} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				errs[i] = fn(c, []string{"one", "two"}[i])
+			}()
+		}
+		wg.Wait()
+		winner := 0
+		if errs[1] == nil {
+			winner = 1
+		}
+		if errs[winner] != nil || !errors.Is(errs[1-winner], ErrInstanceAdminRequired) {
+			t.Fatalf("competing transitions: %v", errs)
+		}
+		return winner
+	}
+	winner := competing(func(c *Control, id string) error { return c.UpdateFamily(ctx, id, "", FamilySuspended) })
+	suspended := []string{"one", "two"}[winner]
+	if err := a.UpdateFamily(ctx, suspended, "", FamilyActive); err != nil {
+		t.Fatal(err)
+	}
+	winner = competing(func(c *Control, id string) error { _, err := c.MarkFamilyDeleting(ctx, id); return err })
+	deleting, survivor := []string{"one", "two"}[winner], []string{"one", "two"}[1-winner]
+
+	for i, fn := range []func() error{
+		func() error { return a.UpdateFamily(ctx, deleting, "", FamilyActive) },
+		func() error { return a.UpdateFamily(ctx, deleting, "Renamed again", "") },
+		func() error { return a.SetInstanceAdmin(ctx, deleting, "member", true) },
+	} {
+		if err := fn(); !errors.Is(err, ErrFamilyTransition) {
+			t.Fatalf("deleting transition %d: %v", i, err)
+		}
+	}
+	if err := a.UpdateFamily(ctx, survivor, "", FamilySuspended); !errors.Is(err, ErrInstanceAdminRequired) {
+		t.Fatalf("deleting grant counted for suspension: %v", err)
+	}
+	if err := a.DeleteFamily(ctx, deleting); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := b.ListFamilies(ctx); err != nil || len(rows) != 1 || rows[0].ID != survivor {
+		t.Fatalf("remaining families: %+v, %v", rows, err)
+	}
+}
+
 func TestControlFamilyHasInstanceAdmin(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -565,10 +708,14 @@ func TestControlFamilyHasInstanceAdmin(t *testing.T) {
 	if !has(f.ID) || has(other.ID) {
 		t.Fatalf("grants: bootstrap=%v other=%v", has(f.ID), has(other.ID))
 	}
+	// Grant the other family first so the last-grant guard permits the revoke.
+	if err := c.SetInstanceAdmin(ctx, other.ID, "admin", true); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.SetInstanceAdmin(ctx, f.ID, "owner", false); err != nil {
 		t.Fatal(err)
 	}
-	if has(f.ID) {
+	if has(f.ID) || !has(other.ID) {
 		t.Fatal("revoked family still reports an instance admin")
 	}
 }

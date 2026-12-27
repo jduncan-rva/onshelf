@@ -1,12 +1,14 @@
 package tenant
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/db"
 )
@@ -395,5 +397,238 @@ func TestPoolCloseDrainsOutstandingLeases(t *testing.T) {
 	release(t, last)
 	if err := last.DB.Ping(); err == nil {
 		t.Error("handle survived final release")
+	}
+}
+
+// fakeRegistry serves registry statuses; when entered is set, Family reads
+// the status, signals entered and waits on proceed to model an admission
+// delayed between its registry check and its lease.
+type fakeRegistry struct {
+	mu       sync.Mutex
+	statuses map[string]string
+	entered  chan struct{}
+	proceed  chan struct{}
+}
+
+func (r *fakeRegistry) set(id, status string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.statuses[id] = status
+}
+
+func (r *fakeRegistry) Family(_ context.Context, id string) (db.Family, error) {
+	r.mu.Lock()
+	status, ok := r.statuses[id]
+	r.mu.Unlock()
+	if r.entered != nil {
+		close(r.entered)
+		<-r.proceed
+	}
+	if !ok {
+		return db.Family{}, sql.ErrNoRows
+	}
+	return db.Family{ID: id, Name: "Fam", Status: status}, nil
+}
+
+func TestPoolAcquireActiveAdmitsOnlyActiveFamilies(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := newTestPool(t, dir, 2)
+	reg := &fakeRegistry{statuses: map[string]string{familyA: db.FamilyActive, familyB: db.FamilySuspended}}
+
+	fam, l, err := p.AcquireActive(context.Background(), reg, familyA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release(t, l)
+	if fam.ID != familyA || fam.Status != db.FamilyActive {
+		t.Fatalf("family = %+v", fam)
+	}
+	if err := l.DB.Ping(); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{familyB, familyC} {
+		if _, _, err := p.AcquireActive(context.Background(), reg, id); !errors.Is(err, ErrInactive) {
+			t.Fatalf("AcquireActive(%s) = %v; want ErrInactive", id, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "families", id)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("refused admission created storage for %s: %v", id, err)
+		}
+	}
+}
+
+func TestPoolDropWithRefusesOutstandingLeaseBeforeCallback(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t, t.TempDir(), 2)
+	l := acquire(t, p, familyA)
+	called := false
+	if err := p.DropWith(familyA, func() error { called = true; return nil }); !errors.Is(err, ErrOutstanding) {
+		t.Fatalf("DropWith(leased) = %v; want ErrOutstanding", err)
+	}
+	if called {
+		t.Fatal("pre-drop callback ran despite outstanding lease")
+	}
+	if err := l.DB.Ping(); err != nil {
+		t.Fatalf("lease unusable after refused drop: %v", err)
+	}
+}
+
+func TestPoolDropWithFailedCallbackLeavesStorage(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t, t.TempDir(), 2)
+	l := acquire(t, p, familyA)
+	cover := filepath.Join(l.CoversDir, "cover.jpg")
+	if err := os.WriteFile(cover, []byte("img"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release(t, l)
+	boom := errors.New("mark deleting failed")
+	if err := p.DropWith(familyA, func() error { return boom }); !errors.Is(err, boom) {
+		t.Fatalf("DropWith = %v; want callback error", err)
+	}
+	if _, err := os.Stat(cover); err != nil {
+		t.Fatalf("failed pre-drop disturbed storage: %v", err)
+	}
+	again := acquire(t, p, familyA)
+	if err := again.DB.Ping(); err != nil {
+		t.Fatalf("family unusable after failed pre-drop: %v", err)
+	}
+}
+
+func TestPoolDropWithRemovesIdleFamilyAndBlocksReadmission(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := newTestPool(t, dir, 2)
+	reg := &fakeRegistry{statuses: map[string]string{familyA: db.FamilyActive, familyB: db.FamilyActive}}
+	ctx := context.Background()
+	_, sibling, err := p.AcquireActive(ctx, reg, familyB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release(t, sibling)
+	siblingCover := filepath.Join(sibling.CoversDir, "keep.jpg")
+	if err := os.WriteFile(siblingCover, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, target, err := p.AcquireActive(ctx, reg, familyA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target.CoversDir, "c.jpg"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release(t, target)
+
+	if err := p.DropWith(familyA, func() error {
+		reg.set(familyA, db.FamilyDeleting)
+		// Raw staging acquire cannot reopen storage mid-drop.
+		if _, err := p.Acquire(familyA); !errors.Is(err, ErrInactive) {
+			t.Errorf("Acquire during drop = %v; want ErrInactive", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "families", familyA)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dropped family storage remains: %v", err)
+	}
+	if _, _, err := p.AcquireActive(ctx, reg, familyA); !errors.Is(err, ErrInactive) {
+		t.Fatalf("AcquireActive after drop = %v; want ErrInactive", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "families", familyA)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused admission recreated storage: %v", err)
+	}
+	if err := sibling.DB.Ping(); err != nil {
+		t.Fatalf("sibling handle affected: %v", err)
+	}
+	if _, err := os.Stat(siblingCover); err != nil {
+		t.Fatalf("sibling cover affected: %v", err)
+	}
+}
+
+func TestPoolDelayedAdmissionSerializesWithDrop(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := newTestPool(t, dir, 1)
+	reg := &fakeRegistry{
+		statuses: map[string]string{familyA: db.FamilyActive},
+		entered:  make(chan struct{}),
+		proceed:  make(chan struct{}),
+	}
+	type admission struct {
+		lease *Lease
+		err   error
+	}
+	admitted := make(chan admission, 1)
+	go func() {
+		_, l, err := p.AcquireActive(context.Background(), reg, familyA)
+		admitted <- admission{l, err}
+	}()
+	<-reg.entered // admission has read the registry as active and is stalled
+	dropped := make(chan error, 1)
+	called := false
+	go func() {
+		dropped <- p.DropWith(familyA, func() error { called = true; reg.set(familyA, db.FamilyDeleting); return nil })
+	}()
+	close(reg.proceed)
+	a := <-admitted
+	if a.err != nil {
+		t.Fatal(a.err)
+	}
+	defer release(t, a.lease)
+	// The admission completed first, so drop must see its lease.
+	if err := <-dropped; !errors.Is(err, ErrOutstanding) {
+		t.Fatalf("DropWith = %v; want ErrOutstanding", err)
+	}
+	if called {
+		t.Fatal("pre-drop callback ran while admission was in flight")
+	}
+	if err := a.lease.DB.Ping(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPoolAdmissionDuringDropCannotRecreateStorage(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := newTestPool(t, dir, 1)
+	l := acquire(t, p, familyA)
+	release(t, l)
+	reg := &fakeRegistry{
+		statuses: map[string]string{familyA: db.FamilyActive},
+		entered:  make(chan struct{}),
+		proceed:  make(chan struct{}),
+	}
+	type admission struct {
+		lease *Lease
+		err   error
+	}
+	admitted := make(chan admission, 1)
+	if err := p.DropWith(familyA, func() error {
+		go func() {
+			_, l, err := p.AcquireActive(context.Background(), reg, familyA)
+			admitted <- admission{l, err}
+		}()
+		// Without lifecycle exclusion the admission reads "active" here and
+		// stalls until after removal; with it, it never reaches the registry.
+		select {
+		case <-reg.entered:
+		case <-time.After(200 * time.Millisecond):
+		}
+		reg.set(familyA, db.FamilyDeleting)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	close(reg.proceed)
+	a := <-admitted
+	if a.err == nil {
+		release(t, a.lease)
+	}
+	if !errors.Is(a.err, ErrInactive) {
+		t.Fatalf("admission during drop = %v; want ErrInactive", a.err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "families", familyA)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("admission recreated dropped storage: %v", err)
 	}
 }

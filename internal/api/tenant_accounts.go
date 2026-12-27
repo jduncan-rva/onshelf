@@ -117,7 +117,11 @@ func (a *tenantAccounts) Login(ctx context.Context, email, password string) (acc
 	if err != nil {
 		return accountSession{}, err
 	}
-	lease, err := a.pool.Acquire(route.FamilyID)
+	_, lease, err := a.pool.AcquireActive(ctx, a.control, route.FamilyID)
+	if errors.Is(err, tenant.ErrInactive) {
+		auth.DummyPasswordCheck(password)
+		return accountSession{}, auth.ErrInvalidCreds
+	}
 	if err != nil {
 		return accountSession{}, err
 	}
