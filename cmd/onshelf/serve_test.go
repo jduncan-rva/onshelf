@@ -1,0 +1,266 @@
+package main
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jduncan-rva/onshelf/internal/api"
+	"github.com/jduncan-rva/onshelf/internal/audiobookshelf"
+	"github.com/jduncan-rva/onshelf/internal/auth"
+	"github.com/jduncan-rva/onshelf/internal/db"
+	"github.com/jduncan-rva/onshelf/internal/library"
+	"github.com/jduncan-rva/onshelf/internal/llm"
+	"github.com/jduncan-rva/onshelf/internal/metadata"
+	"github.com/jduncan-rva/onshelf/internal/openwarnings"
+	"github.com/jduncan-rva/onshelf/internal/secretkey"
+	"github.com/jduncan-rva/onshelf/internal/tenant"
+)
+
+const tenantSetup = `{"email":"admin@example.test","display_name":"Admin","password":"password123"}`
+
+func serveTestKey(t *testing.T) *secretkey.MasterKey {
+	t.Helper()
+	key, err := loadMasterKey(func(name string) string {
+		if name == "ONSHELF_MASTER_KEY_BASE64" {
+			return base64.StdEncoding.EncodeToString(make([]byte, 32))
+		}
+		return ""
+	})
+	mustServe(t, err)
+	return key
+}
+
+func mustServe(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func startTenantTest(t *testing.T, dir string, key *secretkey.MasterKey, cfg serveConfig) *tenantServe {
+	t.Helper()
+	app, err := newTenantServe(t.Context(), dir, key, cfg)
+	mustServe(t, err)
+	t.Cleanup(func() { mustServe(t, app.Close()) })
+	return app
+}
+
+func tenantRequest(t *testing.T, app *tenantServe, status int, method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), method, "/api/v1"+path, strings.NewReader(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, req)
+	if w.Code != status {
+		t.Fatalf("%s %s: got %d want %d: %s", method, path, w.Code, status, w.Body)
+	}
+	return w
+}
+
+func tenantAdmin(t *testing.T, app *tenantServe) (auth.User, *http.Cookie) {
+	t.Helper()
+	w := tenantRequest(t, app, http.StatusCreated, "POST", "/auth/setup", tenantSetup, nil)
+	var payload struct{ User auth.User }
+	mustServe(t, json.Unmarshal(w.Body.Bytes(), &payload))
+	for _, cookie := range w.Result().Cookies() {
+		if cookie.Name == auth.SessionCookieName {
+			return payload.User, cookie
+		}
+	}
+	t.Fatalf("setup did not issue a session: %s", w.Body)
+	return auth.User{}, nil
+}
+
+func TestServeTenantSetupRestart(t *testing.T) {
+	t.Parallel()
+	dir, key := t.TempDir(), serveTestKey(t)
+	cfg := serveConfig{
+		router:       api.TenantRouterConfig{CookieSecure: true},
+		metadata:     metadata.Config{Disabled: true},
+		openWarnings: openwarnings.Config{Disabled: true},
+	}
+	app := startTenantTest(t, dir, key, cfg)
+	tenantRequest(t, app, http.StatusOK, "GET", "/health", "", nil)
+	status := tenantRequest(t, app, http.StatusOK, "GET", "/auth/status", "", nil)
+	if !strings.Contains(status.Body.String(), `"needs_setup":true`) {
+		t.Fatalf("fresh auth status: %s", status.Body)
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "families"))
+	mustServe(t, err)
+	if len(entries) != 0 {
+		t.Fatalf("health/status opened family storage: %v", entries)
+	}
+	user, cookie := tenantAdmin(t, app)
+	familyID, ok := auth.SessionFamilyID(cookie.Value)
+	if !ok || !cookie.Secure {
+		t.Fatalf("setup did not issue a secure family session")
+	}
+	for _, name := range []string{"control.db", filepath.Join("families", familyID, "onshelf.db"), filepath.Join("families", familyID, "covers")} {
+		_, err := os.Stat(filepath.Join(dir, name))
+		mustServe(t, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "onshelf.db")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("serve must not create onshelf.db at the old path: %v", err)
+	}
+	mustServe(t, app.Close())
+	app = startTenantTest(t, dir, key, cfg)
+	restarted := tenantRequest(t, app, http.StatusOK, "GET", "/auth/status", "", cookie)
+	if !strings.Contains(restarted.Body.String(), `"authenticated":true`) || !strings.Contains(restarted.Body.String(), user.ID) {
+		t.Fatalf("session did not survive restart: %s", restarted.Body)
+	}
+	tenantRequest(t, app, http.StatusOK, "POST", "/auth/login", `{"email":"admin@example.test","password":"password123"}`, nil)
+}
+
+func TestServeTenantPoolCapacity(t *testing.T) {
+	t.Parallel()
+	app := startTenantTest(t, t.TempDir(), serveTestKey(t), serveConfig{openWarnings: openwarnings.Config{Disabled: true}})
+	occupied, err := app.pool.Acquire(db.NewID())
+	mustServe(t, err)
+	t.Cleanup(func() { mustServe(t, occupied.Release()) })
+	_, err = app.pool.Acquire(db.NewID())
+	if !errors.Is(err, tenant.ErrFull) {
+		t.Fatalf("capacity-one pool should reject a second live handle, got %v", err)
+	}
+	mustServe(t, occupied.Release())
+	_, cookie := tenantAdmin(t, app)
+	tenantRequest(t, app, http.StatusOK, "GET", "/works", "", cookie)
+	mustServe(t, app.Close())
+}
+
+func TestServeTenantPassesAndWake(t *testing.T) {
+	t.Parallel()
+	dir, key := t.TempDir(), serveTestKey(t)
+	first := startTenantTest(t, dir, key, serveConfig{openWarnings: openwarnings.Config{Disabled: true}})
+	user, cookie := tenantAdmin(t, first)
+	familyID, _ := auth.SessionFamilyID(cookie.Value)
+	mustServe(t, first.Close())
+
+	var polls atomic.Int32
+	blocked := make(chan struct{})
+	canceled := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/me":
+			if r.Header.Get("Authorization") != "Bearer example-abs-token" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			if polls.Add(1) == 2 {
+				close(blocked)
+				<-r.Context().Done()
+				close(canceled)
+				return
+			}
+			_, _ = io.WriteString(w, `{"id":"reader","mediaProgress":[]}`)
+		case "/api/libraries":
+			_, _ = io.WriteString(w, `{"libraries":[]}`)
+		case "/embeddings":
+			_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[1,2]}]}`)
+		default:
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	workID := seedTenantWork(t, dir, key, familyID, user.ID, upstream.URL)
+	app := startTenantTest(t, dir, key, serveConfig{
+		metadata:     metadata.Config{OpenLibraryBase: upstream.URL, HTTPClient: upstream.Client()},
+		openWarnings: openwarnings.Config{Disabled: true},
+		abs:          audiobookshelf.Config{AllowedURLsEnv: upstream.URL, HTTPClient: upstream.Client()},
+	})
+	awaitStartupPass(t, app, familyID, user.ID, workID, upstream.URL)
+
+	tenantRequest(t, app, http.StatusAccepted, "POST", "/discover/refresh", "", cookie)
+	awaitServeEvent(t, blocked, "refresh did not wake a leased pass")
+	mustServe(t, app.Close())
+	awaitServeEvent(t, canceled, "shutdown did not cancel the in-flight ABS poll")
+}
+
+func seedTenantWork(t *testing.T, dir string, key *secretkey.MasterKey, familyID, userID, url string) string {
+	t.Helper()
+	ctx := t.Context()
+	conn, err := db.Open(filepath.Join(dir, "families", familyID, "onshelf.db"))
+	mustServe(t, err)
+	defer func() { mustServe(t, conn.Close()) }()
+	lib := library.NewStore(conn, "")
+	lib.SetLLMEnabledLookup(llm.EnabledTx)
+	settings, err := llm.NewFamilyStore(conn, familyID, key)
+	mustServe(t, err)
+	_, err = settings.Save(ctx, llm.Update{Enabled: true, BaseURL: url, ModelID: "chat"})
+	mustServe(t, err)
+	embeddings, err := llm.NewFamilyEmbeddingStore(conn, familyID, key)
+	mustServe(t, err)
+	_, err = embeddings.Save(ctx, llm.EmbeddingUpdate{Enabled: true, BaseURL: url, ModelID: "embed"})
+	mustServe(t, err)
+	creds, err := audiobookshelf.NewFamilyCredentialStore(conn, familyID, key)
+	mustServe(t, err)
+	_, err = creds.Save(ctx, userID, url, "example-abs-token", []string{url})
+	mustServe(t, err)
+	work, err := lib.CreateWork(ctx, userID, library.CreateWorkInput{Title: "An unfinished journey", Owned: true})
+	mustServe(t, err)
+	reflection := "The journey felt slow at first."
+	_, err = lib.UpsertUserState(ctx, userID, work.ID, library.UserStateInput{Reflection: &reflection})
+	mustServe(t, err)
+	return work.ID
+}
+
+func awaitStartupPass(t *testing.T, app *tenantServe, familyID, userID, workID, url string) {
+	t.Helper()
+	lease, err := app.pool.Acquire(familyID)
+	mustServe(t, err)
+	defer func() { mustServe(t, lease.Release()) }()
+	lib := library.NewStore(lease.DB, lease.CoversDir)
+	ctx := t.Context()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		rail, err := lib.GetDiscoverRail(ctx, userID)
+		mustServe(t, err)
+		if rail.Status == library.DiscoverStatusInsufficientHistory {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("startup did not refresh Discover: %+v", rail)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	work, err := lib.GetWork(ctx, userID, workID)
+	mustServe(t, err)
+	if work.EnrichmentError == "" {
+		t.Error("enrichment did not record the upstream failure")
+	}
+	if job := work.UserBook.ImpressionExtraction; job == nil || job.Status != library.ExtractionFailed {
+		t.Errorf("extractor did not process reflection: %+v", job)
+	}
+	vectors, err := lib.WorkEmbeddings(ctx, llm.EmbeddingSpaceID(url, "embed"), []string{workID})
+	mustServe(t, err)
+	if len(vectors) != 1 {
+		t.Errorf("embedding pass saved %d vectors, want 1", len(vectors))
+	}
+	var synced string
+	mustServe(t, lease.DB.QueryRowContext(ctx, "SELECT last_sync_at FROM audiobookshelf_connections WHERE user_id = ?", userID).Scan(&synced))
+	if synced == "" {
+		t.Error("Audiobookshelf pass did not record a successful sync")
+	}
+}
+
+func awaitServeEvent(t *testing.T, event <-chan struct{}, message string) {
+	t.Helper()
+	select {
+	case <-event:
+	case <-time.After(5 * time.Second):
+		t.Fatal(message)
+	}
+}

@@ -8,19 +8,12 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
-	"time"
 
-	"github.com/jduncan-rva/onshelf/internal/api"
-	"github.com/jduncan-rva/onshelf/internal/audiobookshelf"
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
-	"github.com/jduncan-rva/onshelf/internal/discover"
 	"github.com/jduncan-rva/onshelf/internal/library"
 	"github.com/jduncan-rva/onshelf/internal/llm"
 	"github.com/jduncan-rva/onshelf/internal/metadata"
@@ -103,145 +96,6 @@ func loadMasterKey(getenv func(string) string) (*secretkey.MasterKey, error) {
 		dataDir = "./data"
 	}
 	return secretkey.LoadMasterKey(getenv, dataDir)
-}
-
-func runServe() {
-	masterKey, err := loadMasterKey(os.Getenv)
-	if err != nil {
-		log.Fatalf("load master key: %v", err)
-	}
-	trustedProxies, err := api.ParseTrustedProxies(os.Getenv("ONSHELF_TRUSTED_PROXIES"))
-	if err != nil {
-		log.Fatalf("configure ONSHELF_TRUSTED_PROXIES: %v", err)
-	}
-	addr := resolveListenAddr(os.Getenv)
-	cookieSecure := os.Getenv("ONSHELF_COOKIE_SECURE") == "1"
-	sso, err := ssoProviderFromEnv(os.Getenv)
-	if err != nil {
-		log.Fatalf("configure sso: %v", err)
-	}
-	if warning := cookieSecureWarning(cookieSecure, os.Getenv("ONSHELF_SSO_REDIRECT_URL")); warning != "" {
-		log.Print(warning)
-	}
-
-	dataDir, conn, authStore, libStore, resolver, closeDB := openStores()
-	defer closeDB()
-
-	owSvc, err := openwarnings.NewService(context.Background(), openwarnings.Config{
-		DB:              conn,
-		DataDir:         dataDir,
-		BaseURL:         os.Getenv("ONSHELF_OPENWARNINGS_BASE_URL"),
-		ContributeURL:   os.Getenv("ONSHELF_OPENWARNINGS_CONTRIBUTE_URL"),
-		ContributeToken: os.Getenv("ONSHELF_OPENWARNINGS_CONTRIBUTE_TOKEN"),
-		Disabled:        os.Getenv("ONSHELF_DISABLE_ENRICHMENT") == "1",
-	})
-	if err != nil {
-		closeDB()
-		log.Fatalf("init openwarnings: %v", err)
-	}
-	libStore.SetTaxonomyProvider(owSvc.Taxonomy)
-	libStore.SetOpenWarningsLookup(openWarningsLookupAdapter{svc: owSvc})
-	libStore.SetOpenWarningsContributionAvailable(owSvc.ContributionAvailable)
-	owSvc.Start()
-	defer func() { _ = owSvc.Close() }()
-
-	enricher := metadata.NewEnricher(libStore, resolver)
-	absSvc, err := audiobookshelf.NewService(audiobookshelf.Config{
-		DB:             conn,
-		Library:        libStore,
-		MasterKey:      masterKey,
-		AllowedURLsEnv: os.Getenv("ONSHELF_AUDIOBOOKSHELF_URLS"),
-		OnWorksSynced:  enricher.Notify,
-	})
-	if err != nil {
-		closeDB()
-		log.Fatalf("init audiobookshelf connector: %v", err)
-	}
-
-	llmStore, err := llm.NewStore(conn, masterKey)
-	if err != nil {
-		closeDB()
-		log.Fatalf("init llm settings: %v", err)
-	}
-
-	embeddingStore, err := llm.NewEmbeddingStore(conn, masterKey)
-	if err != nil {
-		closeDB()
-		log.Fatalf("init embedding settings: %v", err)
-	}
-	rerankerStore, err := llm.NewRerankerStore(conn, masterKey)
-	if err != nil {
-		closeDB()
-		log.Fatalf("init reranker settings: %v", err)
-	}
-	embeddingIndexer := llm.NewEmbeddingIndexer(libStore, embeddingStore)
-	discoverWorker := discover.NewWorker(libStore, llmStore, resolver)
-
-	extractor := llm.NewExtractor(libStore, llmStore)
-	extractor.OnTagsIndexed = embeddingIndexer.Notify
-	enricher.OnCatalogEnriched = func() {
-		extractor.Notify()
-		embeddingIndexer.Notify()
-	}
-
-	enricher.SeriesSettings = llmStore
-	enricher.Start()
-	defer enricher.Stop()
-
-	extractor.Start()
-	defer extractor.Stop()
-
-	embeddingIndexer.Start()
-	defer embeddingIndexer.Stop()
-
-	discoverWorker.Start()
-	defer discoverWorker.Stop()
-
-	absSvc.Start()
-	defer absSvc.Stop()
-
-	handler := api.NewServer(api.Config{
-		Auth:             authStore,
-		Library:          libStore,
-		Resolver:         resolver,
-		Enricher:         enricher,
-		Audiobookshelf:   absSvc,
-		OpenWarnings:     owSvc,
-		LLM:              llmStore,
-		Extractor:        extractor,
-		Embeddings:       embeddingStore,
-		Reranker:         rerankerStore,
-		EmbeddingIndexer: embeddingIndexer,
-		CookieSecure:     cookieSecure,
-		TrustedProxies:   trustedProxies,
-		SSO:              sso,
-		DiscoverNotify:   discoverWorker.Notify,
-		ReleaseChecker:   version.NewReleaseChecker(),
-	})
-	httpSrv := &http.Server{
-		Addr:              addr,
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       60 * time.Second,
-		// Must exceed the 90s LLM client timeout; long routes extend it per request.
-		WriteTimeout: 120 * time.Second,
-		IdleTimeout:  120 * time.Second,
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
-	go func() {
-		log.Printf("onshelf %s listening on %s (data: %s, enrichment: %v, sso: %v, sso access tokens: %v)", version.Version, addr, dataDir, resolver.Enabled(), sso != nil, sso.AccessTokensEnabled())
-		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("listen: %v", err)
-		}
-	}()
-
-	<-ctx.Done()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_ = httpSrv.Shutdown(shutdownCtx)
 }
 
 func runCheck(args []string) {
