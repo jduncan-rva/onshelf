@@ -1,5 +1,4 @@
 <script lang="ts" generics="T">
-  import type { Snippet } from 'svelte';
   import { api } from '../lib/api';
   import { confirmer, feedback } from '../lib/feedback.mjs';
   import { providerPayload } from '../lib/embeddings.mjs';
@@ -13,12 +12,10 @@
     idPrefix: string;
     note: string;
     testSummary: (result: T) => string;
-    extra?: Snippet<[{ saved: ProviderSettings | null; busy: boolean }]>;
   }
-  let { endpoint, heading, description, enableLabel, idPrefix, note, testSummary, extra }: Props = $props();
+  let { endpoint, heading, description, enableLabel, idPrefix, note, testSummary }: Props = $props();
 
   let settings = $state<ProviderSettings | null>(null);
-  let saved = $state<ProviderSettings | null>(null);
   let key = $state('');
   let busy = $state(false);
   let loadError = $state('');
@@ -28,7 +25,6 @@
 
   function apply(next: ProviderSettings) {
     settings = { ...next };
-    saved = next;
   }
   async function load() {
     loadError = '';
@@ -69,7 +65,7 @@
         <div><label for="{idPrefix}-model" class="field-label">Model ID</label><input id="{idPrefix}-model" class="input-field mt-1 w-full" bind:value={settings.model_id} disabled={busy} /></div>
         <div><label for="{idPrefix}-key" class="field-label">API key ({settings.api_key_set ? 'set' : 'not set'})</label><input id="{idPrefix}-key" type="password" autocomplete="new-password" class="input-field mt-1 w-full" bind:value={key} disabled={busy} placeholder={settings.api_key_set ? 'Leave blank to keep saved key' : 'Optional API key'} /></div>
         {#if saveError}<div role="alert" class="alert alert-error">Save failed: {saveError}</div>{/if}
-        <div class="flex flex-wrap gap-2"><button class="btn-primary" type="submit" disabled={busy}>Save settings</button><button class="btn-secondary" type="button" onclick={testConnection} disabled={busy}>Test connection</button>{@render extra?.({ saved, busy })}{#if settings.api_key_set}<button class="btn-destructive" type="button" onclick={clearKey} disabled={busy}>Clear key</button>{/if}</div>
+        <div class="flex flex-wrap gap-2"><button class="btn-primary" type="submit" disabled={busy}>Save settings</button><button class="btn-secondary" type="button" onclick={testConnection} disabled={busy}>Test connection</button>{#if settings.api_key_set}<button class="btn-destructive" type="button" onclick={clearKey} disabled={busy}>Clear key</button>{/if}</div>
         <p class="text-xs" style="color: var(--ink-muted);">{note}</p>
         {#if testError}<div role="alert" class="alert alert-error">Connection test failed: {testError}</div>{/if}
         {#if testResult}<p role="status" class="text-sm">{testResult}</p>{/if}

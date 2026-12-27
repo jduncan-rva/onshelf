@@ -23,10 +23,10 @@
   } from '../lib/audiobookshelf.mjs';
   import { mcpConfigSnippet, mcpEndpointURL } from '../lib/mcp.mjs';
   import { canResetMemberPassword, createResetPasswordSpec } from '../lib/passwords.mjs';
-  import { apiKeyCreatedLabel, apiKeyUsageLabel } from '../lib/settings.mjs';
+  import { apiKeyCreatedLabel, apiKeyUsageLabel, settingsPermissions } from '../lib/settings.mjs';
   import type { APIKey, AudiobookshelfStatus, OfflineSnapshot, ShellStatus, User } from '../lib/types';
 
-  type SettingsSection = 'personal' | 'data' | 'household';
+  type SettingsSection = 'personal' | 'data' | 'household' | 'instance';
 
   interface Props {
     user: User;
@@ -94,10 +94,12 @@
   const mcpURL = $derived(mcpEndpointURL(window.location.origin));
   const mcpSnippet = $derived(mcpConfigSnippet(window.location.origin, createdToken));
 
+  const permissions = $derived(settingsPermissions(user));
   const sections = $derived<{ id: SettingsSection; label: string; href: string }[]>([
     { id: 'personal', label: 'Personal', href: '/settings' },
     { id: 'data', label: 'Data / Import & Export', href: '/settings/data' },
-    ...(user.role === 'admin' ? [{ id: 'household' as const, label: 'Admin / Household', href: '/settings/household' }] : [])
+    ...(permissions.household ? [{ id: 'household' as const, label: 'Admin / Household', href: '/settings/household' }] : []),
+    ...(permissions.instance ? [{ id: 'instance' as const, label: 'Instance', href: '/settings/instance' }] : [])
   ]);
 
   function handleSectionClick(e: MouseEvent, next: SettingsSection) {
@@ -152,7 +154,7 @@
     if (section === 'personal') {
       void loadKeys();
       void loadAudiobookshelf();
-    } else if (section === 'household' && user.role === 'admin') {
+    } else if (section === 'household' && permissions.household) {
       void loadUsers();
     }
   });
@@ -321,7 +323,7 @@
       <div class="space-y-3"><button type="button" class="btn-secondary" disabled={tagBackfillBusy} onclick={backfillTags}>{tagBackfillBusy ? 'Queueing…' : 'Index missing tags'}</button>{#if tagBackfillError}<div role="alert" class="alert alert-error">{tagBackfillError}</div>{/if}{#if tagBackfillResult}<p role="status" class="text-sm">{tagBackfillResult}</p>{/if}</div>
     </section>
     <OpenWarningsSettings {user} />
-  {:else if section === 'household' && user.role === 'admin'}
+  {:else if section === 'household' && permissions.household}
     {#if usersError}
       <div role="alert" class="alert alert-error">{usersError}</div>
     {/if}
@@ -391,11 +393,17 @@
         </form>
       </div>
     </section>
-    <VersionSettings />
-    <LlmSettings />
-    <EmbeddingSettings />
-    <RerankerSettings />
+    <EmbeddingSettings mode="backfill" />
     <HouseholdSearchLinks />
+  {:else if section === 'instance' && permissions.instance}
+    <VersionSettings />
+    {#if permissions.providers}
+      <LlmSettings />
+      <EmbeddingSettings mode="provider" />
+      <RerankerSettings />
+    {:else}
+      <p class="text-sm" style="color: var(--ink-muted);">AI provider settings are unavailable without household admin access.</p>
+    {/if}
   {:else}
     {#if loadError}
       <div role="alert" class="alert alert-error">{loadError}</div>
