@@ -661,3 +661,119 @@ func TestPoolAdmissionDuringDropCannotRecreateStorage(t *testing.T) {
 		t.Fatalf("admission recreated dropped storage: %v", err)
 	}
 }
+
+type eviction struct {
+	id   string
+	conn *sql.DB
+}
+
+// recordEvictions installs an onEvict hook that takes its own lock and
+// re-enters the pool, proving the hook runs outside the pool's lock.
+func recordEvictions(p *Pool) func() []eviction {
+	var mu sync.Mutex
+	var got []eviction
+	p.SetOnEvict(func(id string, conn *sql.DB) {
+		mu.Lock()
+		defer mu.Unlock()
+		if err := p.Evict(id); err != nil && !errors.Is(err, ErrClosed) {
+			panic(err)
+		}
+		got = append(got, eviction{id, conn})
+	})
+	return func() []eviction {
+		mu.Lock()
+		defer mu.Unlock()
+		out := got
+		got = nil
+		return out
+	}
+}
+
+func wantEvictions(t *testing.T, got []eviction, want ...eviction) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("evictions = %v; want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("evictions = %v; want %v", got, want)
+		}
+	}
+}
+
+func TestPoolOnEvictReportsRemovedHandles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := newTestPool(t, dir, 1)
+	events := recordEvictions(p)
+
+	// LRU eviction while opening a replacement.
+	a := acquire(t, p, familyA)
+	release(t, a)
+	b := acquire(t, p, familyB)
+	wantEvictions(t, events(), eviction{familyA, a.DB})
+	release(t, b)
+
+	// Explicit Evict.
+	if err := p.Evict(familyB); err != nil {
+		t.Fatal(err)
+	}
+	wantEvictions(t, events(), eviction{familyB, b.DB})
+
+	// DropWith notifies before preDrop runs.
+	c := acquire(t, p, familyC)
+	release(t, c)
+	if err := p.DropWith(familyC, func() error {
+		wantEvictions(t, events(), eviction{familyC, c.DB})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantEvictions(t, events())
+
+	// LRU eviction still notifies when opening the replacement fails.
+	d := acquire(t, p, familyD)
+	release(t, d)
+	badDir := filepath.Join(dir, "families", familyA)
+	if err := os.WriteFile(filepath.Join(badDir, "onshelf.db"), []byte("not a sqlite database at all, just junk bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Acquire(familyA); err == nil {
+		t.Fatal("Acquire of corrupt family succeeded")
+	}
+	wantEvictions(t, events(), eviction{familyD, d.DB})
+
+	// Close notifies idle handles despite outstanding leases; the final
+	// release on the closed pool notifies the remaining handle.
+	idle := acquire(t, p, familyB)
+	release(t, idle)
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wantEvictions(t, events(), eviction{familyB, idle.DB})
+
+	q := newTestPool(t, t.TempDir(), 2)
+	qEvents := recordEvictions(q)
+	held := acquire(t, q, familyA)
+	idleQ := acquire(t, q, familyB)
+	release(t, idleQ)
+	if err := q.Close(); !errors.Is(err, ErrOutstanding) {
+		t.Fatalf("Close = %v; want ErrOutstanding", err)
+	}
+	wantEvictions(t, qEvents(), eviction{familyB, idleQ.DB})
+	release(t, held)
+	wantEvictions(t, qEvents(), eviction{familyA, held.DB})
+}
+
+func TestPoolSetOnEvictNilClearsHook(t *testing.T) {
+	t.Parallel()
+	p := newTestPool(t, t.TempDir(), 1)
+	events := recordEvictions(p)
+	p.SetOnEvict(nil)
+	a := acquire(t, p, familyA)
+	release(t, a)
+	if err := p.Evict(familyA); err != nil {
+		t.Fatal(err)
+	}
+	wantEvictions(t, events())
+}

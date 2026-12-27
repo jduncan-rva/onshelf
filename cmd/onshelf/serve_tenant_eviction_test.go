@@ -5,10 +5,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jduncan-rva/onshelf/internal/audiobookshelf"
 	"github.com/jduncan-rva/onshelf/internal/importer"
 	"github.com/jduncan-rva/onshelf/internal/tenant"
 )
@@ -72,7 +75,7 @@ func familyWorks(t *testing.T, f *tenantFixture, fam tenantFamily, forbidden ...
 
 func TestServeTenantIntegrationEviction(t *testing.T) {
 	t.Parallel()
-	f := newTenantFixture(t)
+	f := newTenantFixture(t, func(cfg *serveConfig) { cfg.poolCapacity = 1 })
 	const firstTitle, secondTitle = "First Eviction Sentinel", "Second Eviction Sentinel"
 	const importedTitle = "Imported During Overlap"
 	f.seedWork(f.first, firstTitle)
@@ -172,6 +175,104 @@ func TestServeTenantIntegrationEviction(t *testing.T) {
 		first := familyWorks(t, f, f.first, secondTitle)
 		if !strings.Contains(first, firstTitle) || !strings.Contains(first, importedTitle) || strings.Contains(first, secondTitle) {
 			t.Fatalf("first family works after reopen: %s", first)
+		}
+	}
+}
+
+func TestServeTenantMultiFamilyConcurrentNo503(t *testing.T) {
+	t.Parallel()
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/me" {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = io.WriteString(w, `{"id":"reader","mediaProgress":[]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"libraries":[]}`)
+	}))
+	// Registered after the fixture below so it runs first: unblock the pass,
+	// then close the upstream, before the app closes.
+	f := newTenantFixture(t, func(cfg *serveConfig) {
+		cfg.abs = audiobookshelf.Config{AllowedURLsEnv: upstream.URL, HTTPClient: upstream.Client()}
+	})
+	t.Cleanup(upstream.Close)
+	t.Cleanup(unblock)
+	f.seedWork(f.first, "Concurrent One")
+	f.seedWork(f.second, "Concurrent Two")
+
+	lease, err := f.app.pool.Acquire(f.first.ID)
+	mustServe(t, err)
+	creds, err := audiobookshelf.NewFamilyCredentialStore(lease.DB, f.first.ID, f.key)
+	if err == nil {
+		_, err = creds.Save(t.Context(), f.first.Admin.ID, upstream.URL, "example-abs-token", []string{upstream.URL})
+	}
+	mustServe(t, lease.Release())
+	mustServe(t, err)
+
+	// A real background pass is now parked inside the first family's poll.
+	f.app.coordinator.Wake(f.first.ID)
+	awaitServeEvent(t, entered, "background pass did not start")
+
+	var wg sync.WaitGroup
+	errs := make(chan string, 64)
+	for _, fam := range []tenantFamily{f.first, f.second} {
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range 10 {
+					req := f.newRequest(http.MethodGet, "/api/v1/works", nil, "", tenantCreds{cookie: fam.Admin.Cookie})
+					res, err := f.server.Client().Do(req)
+					if err != nil {
+						errs <- err.Error()
+						return
+					}
+					_, _ = io.Copy(io.Discard, res.Body)
+					_ = res.Body.Close()
+					if res.StatusCode != http.StatusOK {
+						errs <- res.Status
+						return
+					}
+				}
+			}()
+		}
+	}
+	wg.Wait()
+	unblock()
+	close(errs)
+	for e := range errs {
+		t.Errorf("request failed with pass active: %s", e)
+	}
+
+	// Both handles are live under the default capacity; switching families
+	// reuses each cached serveFamily.
+	la, err := f.app.pool.Acquire(f.first.ID)
+	mustServe(t, err)
+	t.Cleanup(func() { mustServe(t, la.Release()) })
+	lb, err := f.app.pool.Acquire(f.second.ID)
+	mustServe(t, err)
+	t.Cleanup(func() { mustServe(t, lb.Release()) })
+	var wantA, wantB *serveFamily
+	for range 3 {
+		a, err := f.app.families.forLease(f.first.ID, la)
+		mustServe(t, err)
+		b, err := f.app.families.forLease(f.second.ID, lb)
+		mustServe(t, err)
+		if wantA == nil {
+			wantA, wantB = a, b
+		}
+		if a != wantA || b != wantB || a == b {
+			t.Fatal("family switch did not reuse cached serveFamily instances")
 		}
 	}
 }

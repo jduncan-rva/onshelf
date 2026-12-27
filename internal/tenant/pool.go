@@ -58,6 +58,8 @@ type Pool struct {
 	closed    bool
 	handles   map[string]*handle
 	idle      list.List // oldest idle handle first
+	onEvict   func(familyID string, conn *sql.DB)
+	evicted   []*handle // removed handles awaiting onEvict, guarded by mu
 }
 
 type handle struct {
@@ -101,6 +103,33 @@ func NewPool(dataDir string, capacity int) (*Pool, error) {
 	return &Pool{root: root, capacity: capacity, handles: make(map[string]*handle), dropping: make(map[string]bool)}, nil
 }
 
+// SetOnEvict registers fn to be called with the family ID and connection of
+// every cached handle the pool removes (LRU eviction, Evict, Drop, Close, or
+// final release after Close), before DropWith runs preDrop. fn runs after the
+// handle mutex is released, so it may call Acquire, Evict or Close, but the
+// lifecycle lock may still be held by AcquireRegistered or DropWith: fn must
+// not call AcquireActive, AcquireRegistered, Drop or DropWith. Calls from
+// concurrent removals may run concurrently. A nil fn clears the hook.
+func (p *Pool) SetOnEvict(fn func(familyID string, conn *sql.DB)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.onEvict = fn
+}
+
+// unlock releases p.mu and then notifies onEvict of handles removed while
+// it was held.
+func (p *Pool) unlock() {
+	removed, fn := p.evicted, p.onEvict
+	p.evicted = nil
+	p.mu.Unlock()
+	if fn == nil {
+		return
+	}
+	for _, h := range removed {
+		fn(h.id, h.db)
+	}
+}
+
 // AcquireActive leases id only when registry reports it active; see
 // AcquireRegistered.
 func (p *Pool) AcquireActive(ctx context.Context, registry Registry, id string) (db.Family, *Lease, error) {
@@ -139,7 +168,7 @@ func (p *Pool) AcquireRegistered(ctx context.Context, registry Registry, id stri
 // handle is idle.
 func (p *Pool) Acquire(id string) (*Lease, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	defer p.unlock()
 	if p.closed {
 		return nil, ErrClosed
 	}
@@ -173,7 +202,7 @@ func (p *Pool) Acquire(id string) (*Lease, error) {
 // and succeeds if id is not currently cached.
 func (p *Pool) Evict(id string) error {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	defer p.unlock()
 	if p.closed {
 		return ErrClosed
 	}
@@ -225,7 +254,7 @@ func (p *Pool) DropWith(id string, preDrop func() error) error {
 // blocks raw Acquire until endDrop.
 func (p *Pool) beginDrop(id string) (string, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	defer p.unlock()
 	if p.closed {
 		return "", ErrClosed
 	}
@@ -329,7 +358,7 @@ func ensureDir(path string) error {
 
 func (p *Pool) release(h *handle) error {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	defer p.unlock()
 	h.refs--
 	if h.refs > 0 {
 		return nil
@@ -343,6 +372,7 @@ func (p *Pool) release(h *handle) error {
 
 func (p *Pool) remove(h *handle) error {
 	delete(p.handles, h.id)
+	p.evicted = append(p.evicted, h)
 	if h.idle != nil {
 		p.idle.Remove(h.idle)
 		h.idle = nil
@@ -357,7 +387,7 @@ func (p *Pool) remove(h *handle) error {
 // remain usable and close their handles when the final lease is released.
 func (p *Pool) Close() error {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	defer p.unlock()
 	p.closed = true
 	var errs []error
 	outstanding := 0
