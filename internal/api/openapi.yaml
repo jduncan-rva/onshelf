@@ -18,7 +18,12 @@ info:
     `onshelf:write` for the mutating tools and `onshelf:read` for the rest.
     Session cookies and API keys are family-scoped native tokens (see
     `securitySchemes`). A request whose target family cannot be leased returns
-    `503` with `Retry-After`.
+    `503` with `Retry-After`. Per-family admission caps default to 50 members,
+    100000 works and 4096 MiB of cached covers, configurable via
+    `ONSHELF_FAMILY_MAX_MEMBERS`, `ONSHELF_FAMILY_MAX_WORKS`, and
+    `ONSHELF_FAMILY_MAX_COVER_MIB`; zero disables the corresponding cap.
+    Caps do not prevent reads, edits, deletions or matching existing works.
+    Imports report work limit denials as per-row errors.
 servers:
   - url: /api/v1
 security:
@@ -1562,7 +1567,7 @@ paths:
   /api-keys:
     get:
       summary: List caller API keys
-      description: Session and API key callers only; OIDC access tokens are rejected with 403.
+      description: Session and API key callers only; OIDC access tokens are rejected with 403. The family member cap defaults to 50; 0 disables it.
       responses:
         "200": { description: API key list }
         "403": { description: Caller authenticated with an OIDC access token }
@@ -1595,7 +1600,7 @@ paths:
         "201": { description: User created }
         "400": { description: Invalid JSON body or invalid fields }
         "401": { description: Authentication required }
-        "403": { description: Admin access required, or the caller is an OIDC access token }
+        "403": { description: Admin access required, caller is an OIDC access token, or family member limit reached }
         "409": { description: Email already registered }
         "503": { $ref: "#/components/responses/TenantBusy" }
   /users/{id}/password:
@@ -2137,6 +2142,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/WorkDetail" }
         "401": { description: Authentication required }
+        "403": { description: Family work limit reached for a new work }
         "404": { description: Candidate missing or not the caller's }
   /up-next:
     get:
@@ -2356,6 +2362,7 @@ paths:
                 status_if_unset: { type: boolean, default: false }
       responses:
         "201": { description: Work detail }
+        "403": { description: Family work limit reached for a new work }
   /works/{id}:
     get:
       summary: Get visible work detail with editions, copies, caller state, and caller read runs
@@ -3205,6 +3212,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
         "401": { description: Authentication required }
+        "403": { description: Family work limit reached for a new work }
         "404":
           description: Series missing, has no caller-visible works, or volume position not found
           content:

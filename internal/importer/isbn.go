@@ -34,6 +34,7 @@ type ISBNSummary struct {
 	Errors            []string `json:"errors,omitempty"`
 	ErrorsOmitted     int      `json:"errors_omitted,omitempty"`
 	EnrichmentPending bool     `json:"-"`
+	WorkLimitDenied   bool     `json:"-"`
 }
 
 func (s *ISBNSummary) addError(msg string) {
@@ -203,6 +204,9 @@ func ImportISBNs(ctx context.Context, store *library.Store, userID, format strin
 
 func importOneISBN(ctx context.Context, store *library.Store, userID, copyFormat, isbn13 string, sum *ISBNSummary) error {
 	report := func(_ string, err error) {
+		if errors.Is(err, library.ErrWorkLimit) {
+			sum.WorkLimitDenied = true
+		}
 		sum.addError(fmt.Sprintf("%s: %v", isbn13, err))
 	}
 	// Pass empty userID so catalog matching never touches personal state; the copy seam owns TBR.

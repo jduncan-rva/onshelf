@@ -14,12 +14,15 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/tenant"
 )
 
+var errFamilyMemberLimit = errors.New("family member limit reached")
+
 // tenantAccounts coordinates password accounts between the control registry
 // and per-family databases. The two SQLite files never share a transaction, so
 // every cross-file step either commits its route last or compensates locally.
 type tenantAccounts struct {
-	control *db.Control
-	pool    *tenant.Pool
+	control    *db.Control
+	pool       *tenant.Pool
+	maxMembers int
 	// createMu serializes local user creation with orphan repair so a repair
 	// never deletes a concurrent creation that has not registered its route yet.
 	createMu sync.Mutex
@@ -147,6 +150,15 @@ func (a *tenantAccounts) CreateUser(ctx context.Context, conn *sql.DB, familyID,
 	}
 	a.createMu.Lock()
 	defer a.createMu.Unlock()
+	if a.maxMembers > 0 {
+		var count int
+		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&count); err != nil {
+			return nil, fmt.Errorf("count family users: %w", err)
+		}
+		if count >= a.maxMembers {
+			return nil, errFamilyMemberLimit
+		}
+	}
 	u, err := store.CreateUser(ctx, email, displayName, password, role)
 	if errors.Is(err, auth.ErrEmailTaken) {
 		if err := a.repairUnrouted(ctx, conn, familyID, email); err != nil {
