@@ -137,7 +137,7 @@
 
             <h2 id="cli">Command-line reference</h2>
             <p>The <code>onshelf</code> binary is a single executable. Running it with no subcommand is the same as <code>onshelf serve</code>. Every subcommand except <code>version</code> opens the instance under <code>ONSHELF_DATA_DIR</code>: the control registry at <code>control.db</code> and each family's database at <code>families/&lt;family_id&gt;/onshelf.db</code>. Run them as the same user and with the same environment as the server. Only <code>serve</code> requires the master key; offline utilities (<code>healthcheck</code>, <code>version</code>, <code>backup</code>, <code>check</code>, <code>import</code>, <code>export</code>, <code>user</code>) do not. Commands that take <code>--user</code> match the account by email, ignoring case.</p>
-            <p>Commands that act on one family's database (<code>check</code>, <code>import</code>, <code>export</code>, <code>user</code>) accept <code>--family &lt;family_id&gt;</code>. If exactly one family is registered, it is used by default. If several are registered, omitting <code>--family</code> is an error that lists the family IDs, and an unknown ID is an error.</p>
+            <p><code>--family &lt;family_id&gt;</code> (32 lowercase hex characters) is a per-command flag on <code>check</code>, <code>user create</code>, <code>user set-password</code>, <code>import</code>, <code>export</code>, and <code>backup</code>. Flags come before positional arguments. When it is omitted, OnShelf auto-selects the family if exactly one is registered. It is an error when zero or several families are registered, and an empty, invalid, or unknown ID is an error.</p>
             <p>Stop the server (or any other process writing to the data directory) before running <code>user create</code> or <code>user set-password</code> on a live instance. Those commands write the family database and the control registry directly, so a running server can race them.</p>
 
             <h3 id="cmd-serve">serve</h3>
@@ -149,7 +149,7 @@
             <p>Probes <code>/api/v1/health</code> (defaulting to loopback for <code>ONSHELF_ADDR</code> / <code>PORT</code>) and exits 0 only when the server replies HTTP 200 with JSON <code>status: "ok"</code>. Used directly by the container <code>HEALTHCHECK</code> and Quadlet <code>HealthCmd</code>.</p>
 
             <h3 id="cmd-backup">backup</h3>
-            <pre><code>onshelf backup [--output &lt;dir&gt;] [--family &lt;family_id&gt;] [&lt;dir&gt;]</code></pre>
+            <pre><code>onshelf backup [--family &lt;family_id&gt;] [--output &lt;dir&gt;] [&lt;dir&gt;]</code></pre>
             <p>Writes a new backup directory, named by <code>--output</code> or the positional argument (not both). The directory must not already exist.</p>
             <ul>
               <li><strong>Default:</strong> <code>control.db</code> plus every registered family database (<code>families/&lt;family_id&gt;/onshelf.db</code>). This is a full-instance backup.</li>
@@ -158,7 +158,7 @@
             <p>Each database is written with SQLite <code>VACUUM INTO</code>, so each file is WAL-consistent on its own. The files are not captured atomically together. For a coordinated backup of the whole instance, stop the server (or other writers) first. Covers, the external master key and any other key material are never copied; keep database and master-key backups separate. Files are written with mode <code>0600</code>. Missing source databases are refused, and existing destinations are never overwritten.</p>
 
             <h3 id="cmd-check">check</h3>
-            <pre><code>onshelf check [--user email] &lt;isbn-or-title&gt;</code></pre>
+            <pre><code>onshelf check [--family &lt;family_id&gt;] [--user email] &lt;isbn-or-title&gt;</code></pre>
             <p>Runs the bookstore check from the terminal and prints the verdict as JSON. If an OpenWarnings dataset is installed, the check opens it read-only to add content warnings. It never downloads or syncs anything.</p>
             <ul>
               <li><code>--user email</code>: the account whose reading status and copies are used. If omitted, the first user in the database is used.</li>
@@ -166,9 +166,9 @@
             </ul>
 
             <h3 id="cmd-import">import</h3>
-            <pre><code>onshelf import storygraph --user email file.csv
-onshelf import goodreads --user email file.csv
-onshelf import isbns --user email [--format paperback|hardcover] file.txt</code></pre>
+            <pre><code>onshelf import storygraph [--family &lt;family_id&gt;] --user email file.csv
+onshelf import goodreads [--family &lt;family_id&gt;] --user email file.csv
+onshelf import isbns [--family &lt;family_id&gt;] --user email [--format paperback|hardcover] file.txt</code></pre>
             <p>Imports a file into one user's library and prints a JSON summary. Imports are idempotent. Exactly one file argument is required.</p>
             <ul>
               <li><code>--user email</code> (required): the account that receives the books.</li>
@@ -177,8 +177,8 @@ onshelf import isbns --user email [--format paperback|hardcover] file.txt</code>
             <p>File formats and what each import keeps are covered in <a href="/docs/import-export/">Importing, Exporting &amp; Backups</a>.</p>
 
             <h3 id="cmd-export">export</h3>
-            <pre><code>onshelf export storygraph --user email [--output path]
-onshelf export json --user email [--output path]</code></pre>
+            <pre><code>onshelf export storygraph [--family &lt;family_id&gt;] --user email [--output path]
+onshelf export json [--family &lt;family_id&gt;] --user email [--output path]</code></pre>
             <p>Exports one user's library: <code>storygraph</code> writes a StoryGraph-compatible CSV and <code>json</code> writes a full JSON backup. Both include only your household's own content warnings, and the JSON backup also includes dismissals. OpenWarnings dataset entries are never exported.</p>
             <ul>
               <li><code>--user email</code> (required): the account to export.</li>
@@ -186,17 +186,19 @@ onshelf export json --user email [--output path]</code></pre>
             </ul>
 
             <h3 id="cmd-user-create">user create</h3>
-            <pre><code>onshelf user create --email you@example.com --name "Your Name" [--role member]</code></pre>
+            <pre><code>onshelf user create [--family &lt;family_id&gt;] --email you@example.com --name "Your Name" [--role member] [--instance-admin]</code></pre>
             <p>Creates a local account and prints it as JSON. This is how you create the first admin. On a terminal it prompts twice for the password with hidden input; when standard input is piped it reads the first line.</p>
             <ul>
               <li><code>--email</code>: the sign-in email.</li>
               <li><code>--name</code>: the display name.</li>
               <li><code>--password</code>: deprecated. Still accepted for compatibility, but prints a warning on standard error because arguments are visible in shell history and process listings. Passwords must be at least 8 characters.</li>
-              <li><code>--role</code>: <code>admin</code> or <code>member</code> (default <code>member</code>).</li>
+              <li><code>--role</code>: <code>admin</code> or <code>member</code> (default <code>member</code>). This is the family role only.</li>
+              <li><code>--instance-admin</code>: a boolean that also grants the instance-admin role in <code>control.db</code>. It is independent of <code>--role</code> and works even when <code>ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES=0</code>.</li>
+              <li><code>--family</code>: see the rules above. Needed when zero or several families are registered.</li>
             </ul>
 
             <h3 id="cmd-user-set-password">user set-password</h3>
-            <pre><code>onshelf user set-password --email you@example.com</code></pre>
+            <pre><code>onshelf user set-password [--family &lt;family_id&gt;] --email you@example.com</code></pre>
             <p>Resets a user's password, for example when no admin can sign in. On a terminal it prompts twice with hidden input; when standard input is piped it reads the first line. Every session for that user is revoked; API keys and SSO links are untouched.</p>
             <ul>
               <li><code>--email</code> (required): the account to update.</li>

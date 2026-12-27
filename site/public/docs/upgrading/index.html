@@ -242,7 +242,7 @@ sudo systemctl start onshelf.service
               <li>Remove stale WAL sidecar files for <code>control.db</code> and every family database so they cannot replay onto the restored snapshots:
                 <pre class="code-block"><code>rm -f /srv/onshelf/data/control.db-wal /srv/onshelf/data/control.db-shm /srv/onshelf/data/families/*/onshelf.db-wal /srv/onshelf/data/families/*/onshelf.db-shm</code></pre>
               </li>
-              <li>Copy <code>control.db</code> and each family's <code>onshelf.db</code> from the pre-upgrade backup directory back to its original path under <code>/srv/onshelf/data</code>. Restore them all from the same backup run. Keep your matching external master key in place; see <a class="inline-link" href="#master-key-cutover">Master-key cutover</a> (historical) if rolling back across that cutover.
+              <li>Copy <code>control.db</code> and each <code>families/&lt;family_id&gt;/onshelf.db</code> from the pre-upgrade backup directory back to the same path under <code>/srv/onshelf/data</code>. Restore them all from the same backup run. Keep your matching external master key in place; see <a class="inline-link" href="#master-key-cutover">Master-key cutover</a> (historical) if rolling back across that cutover.
                 <pre class="code-block"><code>cp -p /srv/onshelf/data/pre-upgrade-YYYY-MM-DD/control.db /srv/onshelf/data/control.db</code></pre>
               </li>
               <li>Switch your container tag (<code>ghcr.io/jduncan-rva/onshelf:&lt;PREVIOUS_VERSION&gt;</code>) or binary back to the previous version.</li>
