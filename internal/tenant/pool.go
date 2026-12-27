@@ -104,9 +104,11 @@ func NewPool(dataDir string, capacity int) (*Pool, error) {
 
 // SetOnEvict registers fn to be called with the family ID and connection of
 // every cached handle the pool removes (LRU eviction, Evict, Drop, Close, or
-// final release after Close). fn runs after the pool's lock is released, so it
-// may re-enter the pool; calls from concurrent removals may run concurrently.
-// A nil fn clears the hook.
+// final release after Close), before DropWith runs preDrop. fn runs after the
+// handle mutex is released, so it may call Acquire, Evict or Close, but the
+// lifecycle lock may still be held by AcquireActive or DropWith: fn must not
+// call AcquireActive, Drop or DropWith. Calls from concurrent removals may run
+// concurrently. A nil fn clears the hook.
 func (p *Pool) SetOnEvict(fn func(familyID string, conn *sql.DB)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
