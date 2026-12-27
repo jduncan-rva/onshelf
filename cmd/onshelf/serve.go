@@ -159,7 +159,7 @@ func newTenantServe(ctx context.Context, dataDir string, key *secretkey.MasterKe
 		return nil, fmt.Errorf("init openwarnings: %w", err)
 	}
 
-	families := &serveFamilies{key: key, metadata: cfg.metadata, abs: cfg.abs, warnings: app.warnings}
+	families := &serveFamilies{control: app.control, key: key, metadata: cfg.metadata, abs: cfg.abs, warnings: app.warnings}
 	app.coordinator, err = tenant.StartCoordinator(ctx, tenant.CoordinatorConfig{
 		Pool: app.pool, Families: app.activeFamilies, Pass: families.runOnce,
 		Workers: 1, Interval: 30 * time.Second, Logger: slog.Default(),
@@ -238,6 +238,7 @@ func (a *tenantServe) Close() error {
 // Cache only the current pool handle's dependencies to share ABS user locks
 // across concurrent requests and the pass. Callers must hold their own lease.
 type serveFamilies struct {
+	control  *db.Control
 	key      *secretkey.MasterKey
 	metadata metadata.Config
 	abs      audiobookshelf.Config
@@ -283,6 +284,16 @@ func (f *serveFamilies) build(id string, lease *tenant.Lease) (*serveFamily, err
 	lib.SetTaxonomyProvider(f.warnings.Taxonomy)
 	lib.SetOpenWarningsLookup(openWarningsLookupAdapter{svc: f.warnings})
 	lib.SetOpenWarningsContributionAvailable(f.warnings.ContributionAvailable)
+
+	admin, err := f.control.FamilyHasInstanceAdmin(context.Background(), id)
+	if err != nil {
+		return nil, err
+	}
+	if !admin {
+		if err := llm.DisableProviders(context.Background(), lease.DB); err != nil {
+			return nil, fmt.Errorf("disable providers for family without instance admin: %w", err)
+		}
+	}
 
 	settings, err := llm.NewFamilyStore(lease.DB, id, f.key)
 	if err != nil {
