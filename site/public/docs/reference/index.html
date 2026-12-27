@@ -100,7 +100,7 @@
                 <tr><th scope="col">Variable</th><th scope="col">Default</th><th scope="col">Purpose</th></tr>
               </thead>
               <tbody>
-                <tr><td><code>ONSHELF_DATA_DIR</code></td><td><code>./data</code></td><td>Directory holding <code>onshelf.db</code> and the <code>covers/</code> cache. Used by every subcommand, so CLI commands must see the same value as the server.</td></tr>
+                <tr><td><code>ONSHELF_DATA_DIR</code></td><td><code>./data</code></td><td>Directory holding <code>control.db</code> and, per family, <code>families/&lt;family_id&gt;/onshelf.db</code> and its <code>covers/</code> cache. Used by every subcommand, so CLI commands must see the same value as the server.</td></tr>
                 <tr><td><code>ONSHELF_MASTER_KEY_FILE</code></td><td>unset (required alternative)</td><td>Path to a file containing exactly 32 raw bytes, located outside <code>ONSHELF_DATA_DIR</code>. Required for <code>onshelf serve</code> unless <code>ONSHELF_MASTER_KEY_BASE64</code> is set; setting both stops <code>serve</code> at startup. Not required by offline CLI subcommands.</td></tr>
                 <tr><td><code>ONSHELF_MASTER_KEY_BASE64</code></td><td>unset (required alternative)</td><td>Standard Base64 encoding of exactly 32 bytes. Required for <code>onshelf serve</code> unless <code>ONSHELF_MASTER_KEY_FILE</code> is set; setting both stops <code>serve</code> at startup. Not required by offline CLI subcommands.</td></tr>
                 <tr><td><code>ONSHELF_ADDR</code></td><td><code>:8085</code></td><td>Listen address for <code>onshelf serve</code>, in Go <code>host:port</code> form. Overrides <code>PORT</code> when both are set.</td></tr>
@@ -136,7 +136,9 @@
             </table>
 
             <h2 id="cli">Command-line reference</h2>
-            <p>The <code>onshelf</code> binary is a single executable. Running it with no subcommand is the same as <code>onshelf serve</code>. Every subcommand except <code>version</code> opens the database in <code>ONSHELF_DATA_DIR</code>, so run them as the same user and with the same environment as the server. Only <code>serve</code> requires the master key; offline utilities (<code>healthcheck</code>, <code>version</code>, <code>backup</code>, <code>check</code>, <code>import</code>, <code>export</code>, <code>user</code>) do not. Commands that take <code>--user</code> match the account by email, ignoring case.</p>
+            <p>The <code>onshelf</code> binary is a single executable. Running it with no subcommand is the same as <code>onshelf serve</code>. Every subcommand except <code>version</code> opens the instance under <code>ONSHELF_DATA_DIR</code>: the control registry at <code>control.db</code> and each family's database at <code>families/&lt;family_id&gt;/onshelf.db</code>. Run them as the same user and with the same environment as the server. Only <code>serve</code> requires the master key; offline utilities (<code>healthcheck</code>, <code>version</code>, <code>backup</code>, <code>check</code>, <code>import</code>, <code>export</code>, <code>user</code>) do not. Commands that take <code>--user</code> match the account by email, ignoring case.</p>
+            <p>Commands that act on one family's database (<code>check</code>, <code>import</code>, <code>export</code>, <code>user</code>) accept <code>--family &lt;family_id&gt;</code>. If exactly one family is registered, it is used by default. If several are registered, omitting <code>--family</code> is an error that lists the family IDs, and an unknown ID is an error.</p>
+            <p>Stop the server (or any other process writing to the data directory) before running <code>user create</code> or <code>user set-password</code> on a live instance. Those commands write the family database and the control registry directly, so a running server can race them.</p>
 
             <h3 id="cmd-serve">serve</h3>
             <pre><code>onshelf serve</code></pre>
@@ -147,8 +149,13 @@
             <p>Probes <code>/api/v1/health</code> (defaulting to loopback for <code>ONSHELF_ADDR</code> / <code>PORT</code>) and exits 0 only when the server replies HTTP 200 with JSON <code>status: "ok"</code>. Used directly by the container <code>HEALTHCHECK</code> and Quadlet <code>HealthCmd</code>.</p>
 
             <h3 id="cmd-backup">backup</h3>
-            <pre><code>onshelf backup [--output &lt;path&gt;] [&lt;path&gt;]</code></pre>
-            <p>Takes a hot, WAL-consistent SQLite snapshot of <code>$ONSHELF_DATA_DIR/onshelf.db</code> via <code>VACUUM INTO</code> with mode <code>0600</code>. Does not copy the external master key; keep database and master-key backups separate. Refuses missing source databases and existing destination files.</p>
+            <pre><code>onshelf backup [--output &lt;dir&gt;] [--family &lt;family_id&gt;] [&lt;dir&gt;]</code></pre>
+            <p>Writes a new backup directory, named by <code>--output</code> or the positional argument (not both). The directory must not already exist.</p>
+            <ul>
+              <li><strong>Default:</strong> <code>control.db</code> plus every registered family database (<code>families/&lt;family_id&gt;/onshelf.db</code>). This is a full-instance backup.</li>
+              <li><strong><code>--family &lt;family_id&gt;</code>:</strong> only that family's database. <code>control.db</code> is omitted, so this is a targeted snapshot and not a full-instance backup.</li>
+            </ul>
+            <p>Each database is written with SQLite <code>VACUUM INTO</code>, so each file is WAL-consistent on its own. The files are not captured atomically together. For a coordinated backup of the whole instance, stop the server (or other writers) first. Covers, the external master key and any other key material are never copied; keep database and master-key backups separate. Files are written with mode <code>0600</code>. Missing source databases are refused, and existing destinations are never overwritten.</p>
 
             <h3 id="cmd-check">check</h3>
             <pre><code>onshelf check [--user email] &lt;isbn-or-title&gt;</code></pre>
