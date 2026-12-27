@@ -8,6 +8,8 @@
   import ImportView from './ImportView.svelte';
   import PasswordSettings from './PasswordSettings.svelte';
   import VersionSettings from './VersionSettings.svelte';
+  import FamiliesSettings from './FamiliesSettings.svelte';
+  import InstanceAdminsSettings from './InstanceAdminsSettings.svelte';
   import Skeleton from './Skeleton.svelte';
   import { api } from '../lib/api';
   import { confirmer, feedback } from '../lib/feedback.mjs';
@@ -21,6 +23,7 @@
     statusLine,
     tokenPlaceholder
   } from '../lib/audiobookshelf.mjs';
+  import { canManageInstanceAdmins } from '../lib/instanceAdmins.mjs';
   import { mcpConfigSnippet, mcpEndpointURL } from '../lib/mcp.mjs';
   import { canResetMemberPassword, createResetPasswordSpec } from '../lib/passwords.mjs';
   import {
@@ -105,6 +108,17 @@
   const mcpSnippet = $derived(mcpConfigSnippet(window.location.origin, createdToken));
 
   const permissions = $derived(settingsPermissions(user));
+  let grantsRevision = $state(0);
+
+  // Family writes bump the grants revision; caller-family or self-revoke changes reload so the session re-bootstraps.
+  function handleFamilyChanged(refreshSession: boolean) {
+    grantsRevision += 1;
+    if (refreshSession) window.location.reload();
+  }
+
+  function handleSelfRevoke() {
+    window.location.reload();
+  }
   const sections = $derived<{ id: SettingsSection; label: string; href: string }[]>([
     { id: 'personal', label: 'Personal', href: '/settings' },
     { id: 'data', label: 'Data / Import & Export', href: '/settings/data' },
@@ -418,6 +432,10 @@
     <HouseholdSearchLinks />
   {:else if section === 'instance' && permissions.instance}
     <VersionSettings />
+    <FamiliesSettings {user} onChanged={handleFamilyChanged} />
+    {#if canManageInstanceAdmins(user)}
+      <InstanceAdminsSettings {user} revision={grantsRevision} onSelfRevoke={handleSelfRevoke} />
+    {/if}
     {#if permissions.providers}
       <LlmSettings />
       <EmbeddingSettings mode="provider" />

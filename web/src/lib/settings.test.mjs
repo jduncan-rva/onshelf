@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { canManageInstanceAdmins } from './instanceAdmins.mjs';
 import {
   apiKeyCreatedLabel,
   apiKeyUsageLabel,
@@ -118,4 +119,35 @@ test('SettingsView wires family context, role selector, reset-on-success, and ex
     settings,
     /buildCreateUserPayload\(\{ email: newEmail, displayName: newName, password: newPass, role: newRole \}\)[\s\S]*?newRole = DEFAULT_HOUSEHOLD_ROLE;[\s\S]*?catch \(err\) \{\s*error =/
   );
+});
+
+test('Instance placement mounts family and grant panels only inside the guarded Instance branch', () => {
+  const settings = readSrc('components/SettingsView.svelte');
+  const branch = settings.indexOf("{:else if section === 'instance' && permissions.instance}");
+  const providers = settings.indexOf('{#if permissions.providers}', branch);
+  assert.ok(branch > 0 && providers > branch, 'Instance branch not found');
+  const body = settings.slice(branch, providers);
+  assert.match(body, /<VersionSettings \/>/);
+  assert.match(body, /<FamiliesSettings \{user\} onChanged=\{handleFamilyChanged\} \/>/);
+  assert.match(body, /\{#if canManageInstanceAdmins\(user\)\}\s*<InstanceAdminsSettings \{user\} revision=\{grantsRevision\} onSelfRevoke=\{handleSelfRevoke\} \/>/);
+  assert.equal(settings.match(/<FamiliesSettings/g).length, 1);
+  assert.equal(settings.match(/<InstanceAdminsSettings/g).length, 1);
+});
+
+test('instance admin grant gate requires both flags to be strictly true and keeps the provider gate unchanged', () => {
+  const settings = readSrc('components/SettingsView.svelte');
+  assert.match(settings, /import \{ canManageInstanceAdmins \} from '\.\.\/lib\/instanceAdmins\.mjs';/);
+  assert.match(settings, /\{:else if section === 'instance' && permissions\.instance\}[\s\S]*?\{#if permissions\.providers\}\s*<LlmSettings \/>/);
+  assert.equal(settingsPermissions({ role: 'admin', is_instance_admin: true }).providers, true);
+  assert.equal(settingsPermissions({ role: 'member', is_instance_admin: true }).providers, false);
+  assert.equal(canManageInstanceAdmins({ is_instance_admin: true, allow_instance_admin_roles: true }), true);
+  assert.equal(canManageInstanceAdmins({ is_instance_admin: true, allow_instance_admin_roles: 'true' }), false);
+  assert.equal(canManageInstanceAdmins({ is_instance_admin: true, allow_instance_admin_roles: false }), false);
+});
+
+test('family changes bump the grants revision and reload only for caller-family or self-revoke changes', () => {
+  const settings = readSrc('components/SettingsView.svelte');
+  assert.match(settings, /let grantsRevision = \$state\(0\);/);
+  assert.match(settings, /function handleFamilyChanged\(refreshSession: boolean\) \{\s*grantsRevision \+= 1;\s*if \(refreshSession\) window\.location\.reload\(\);\s*\}/);
+  assert.match(settings, /function handleSelfRevoke\(\) \{\s*window\.location\.reload\(\);\s*\}/);
 });
