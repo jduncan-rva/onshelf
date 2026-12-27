@@ -23,10 +23,18 @@
   } from '../lib/audiobookshelf.mjs';
   import { mcpConfigSnippet, mcpEndpointURL } from '../lib/mcp.mjs';
   import { canResetMemberPassword, createResetPasswordSpec } from '../lib/passwords.mjs';
-  import { apiKeyCreatedLabel, apiKeyUsageLabel } from '../lib/settings.mjs';
+  import {
+    apiKeyCreatedLabel,
+    apiKeyUsageLabel,
+    buildCreateUserPayload,
+    DEFAULT_HOUSEHOLD_ROLE,
+    familyNameLabel,
+    HOUSEHOLD_ROLE_OPTIONS,
+    settingsPermissions
+  } from '../lib/settings.mjs';
   import type { APIKey, AudiobookshelfStatus, OfflineSnapshot, ShellStatus, User } from '../lib/types';
 
-  type SettingsSection = 'personal' | 'data' | 'household';
+  type SettingsSection = 'personal' | 'data' | 'household' | 'instance';
 
   interface Props {
     user: User;
@@ -60,6 +68,7 @@
   let newEmail = $state('');
   let newName = $state('');
   let newPass = $state('');
+  let newRole = $state<'member' | 'admin'>(DEFAULT_HOUSEHOLD_ROLE);
   let error = $state('');
   let backfillBusy = $state(false);
   let backfillError = $state('');
@@ -91,13 +100,16 @@
   let abBusy = $state(false);
   let abError = $state('');
 
+  const familyName = $derived(familyNameLabel(user.family_name));
   const mcpURL = $derived(mcpEndpointURL(window.location.origin));
   const mcpSnippet = $derived(mcpConfigSnippet(window.location.origin, createdToken));
 
+  const permissions = $derived(settingsPermissions(user));
   const sections = $derived<{ id: SettingsSection; label: string; href: string }[]>([
     { id: 'personal', label: 'Personal', href: '/settings' },
     { id: 'data', label: 'Data / Import & Export', href: '/settings/data' },
-    ...(user.role === 'admin' ? [{ id: 'household' as const, label: 'Admin / Household', href: '/settings/household' }] : [])
+    ...(permissions.household ? [{ id: 'household' as const, label: 'Admin / Household', href: '/settings/household' }] : []),
+    ...(permissions.instance ? [{ id: 'instance' as const, label: 'Instance', href: '/settings/instance' }] : [])
   ]);
 
   function handleSectionClick(e: MouseEvent, next: SettingsSection) {
@@ -152,7 +164,7 @@
     if (section === 'personal') {
       void loadKeys();
       void loadAudiobookshelf();
-    } else if (section === 'household' && user.role === 'admin') {
+    } else if (section === 'household' && permissions.household) {
       void loadUsers();
     }
   });
@@ -253,11 +265,14 @@
     try {
       await api('/api/v1/users', {
         method: 'POST',
-        body: JSON.stringify({ email: newEmail, display_name: newName, password: newPass, role: 'member' })
+        body: JSON.stringify(
+          buildCreateUserPayload({ email: newEmail, displayName: newName, password: newPass, role: newRole })
+        )
       });
       newEmail = '';
       newName = '';
       newPass = '';
+      newRole = DEFAULT_HOUSEHOLD_ROLE;
       feedback.success('Household member added');
       await loadUsers();
     } catch (err) {
@@ -284,7 +299,7 @@
     <div>
       <h1 class="page-title sr-only md:not-sr-only">Settings</h1>
       <p class="text-sm md:mt-1" style="color: var(--ink-muted);">
-        Signed in as <strong style="color: var(--ink);">{user.display_name}</strong> ({user.email}) · <span class="font-mono-meta text-xs">{user.role}</span>
+        Signed in as <strong style="color: var(--ink);">{user.display_name}</strong> ({user.email}){#if familyName} · {familyName}{/if} · <span class="font-mono-meta text-xs">{user.role}</span>
       </p>
     </div>
 
@@ -321,7 +336,7 @@
       <div class="space-y-3"><button type="button" class="btn-secondary" disabled={tagBackfillBusy} onclick={backfillTags}>{tagBackfillBusy ? 'Queueing…' : 'Index missing tags'}</button>{#if tagBackfillError}<div role="alert" class="alert alert-error">{tagBackfillError}</div>{/if}{#if tagBackfillResult}<p role="status" class="text-sm">{tagBackfillResult}</p>{/if}</div>
     </section>
     <OpenWarningsSettings {user} />
-  {:else if section === 'household' && user.role === 'admin'}
+  {:else if section === 'household' && permissions.household}
     {#if usersError}
       <div role="alert" class="alert alert-error">{usersError}</div>
     {/if}
@@ -373,7 +388,7 @@
 
         <form onsubmit={createUser} class="space-y-3 border-t pt-5" style="border-color: var(--border);">
           <h3 class="subsection-heading">Add a household member</h3>
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label for="member-name" class="field-label">Name</label>
               <input id="member-name" type="text" required bind:value={newName} placeholder="Display name" class="input-field mt-1 w-full" />
@@ -386,16 +401,30 @@
               <label for="member-password" class="field-label">Password</label>
               <input id="member-password" type="password" required minlength="8" bind:value={newPass} placeholder="At least 8 characters" class="input-field mt-1 w-full" />
             </div>
+            <div>
+              <label for="member-role" class="field-label">Role</label>
+              <select id="member-role" bind:value={newRole} class="input-field mt-1 w-full">
+                {#each HOUSEHOLD_ROLE_OPTIONS as option (option.value)}
+                  <option value={option.value}>{option.label}</option>
+                {/each}
+              </select>
+            </div>
           </div>
           <button type="submit" class="btn-primary">Add member</button>
         </form>
       </div>
     </section>
-    <VersionSettings />
-    <LlmSettings />
-    <EmbeddingSettings />
-    <RerankerSettings />
+    <EmbeddingSettings mode="backfill" />
     <HouseholdSearchLinks />
+  {:else if section === 'instance' && permissions.instance}
+    <VersionSettings />
+    {#if permissions.providers}
+      <LlmSettings />
+      <EmbeddingSettings mode="provider" />
+      <RerankerSettings />
+    {:else}
+      <p class="text-sm" style="color: var(--ink-muted);">AI provider settings are unavailable without household admin access.</p>
+    {/if}
   {:else}
     {#if loadError}
       <div role="alert" class="alert alert-error">{loadError}</div>

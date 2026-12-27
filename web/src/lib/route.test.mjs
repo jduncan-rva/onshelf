@@ -4,6 +4,7 @@ import {
   CATALOG_MODES,
   DEFAULT_SHELF_FILTERS,
   PRIMARY_NAV_ITEMS,
+  SETTINGS_SECTIONS,
   SHELF_FORMAT_FILTERS,
   SHELF_OWNERSHIP_FILTERS,
   SHELF_PROVIDER_FILTERS,
@@ -194,10 +195,13 @@ test('parseRoute and formatRoute round-trip every primary view', () => {
 });
 
 test('parseRoute and formatRoute round-trip all settings sections and enforce admin fallback', () => {
+  assert.deepEqual(SETTINGS_SECTIONS, ['personal', 'data', 'household', 'instance']);
+
   const sections = [
     { path: '/settings', section: 'personal' },
     { path: '/settings/data', section: 'data' },
-    { path: '/settings/household', section: 'household' }
+    { path: '/settings/household', section: 'household' },
+    { path: '/settings/instance', section: 'instance' }
   ];
 
   for (const s of sections) {
@@ -212,12 +216,42 @@ test('parseRoute and formatRoute round-trip all settings sections and enforce ad
   assert.equal(household.settingsSection, 'household');
   assert.equal(formatRoute(household), '/settings/household?book=wrk_42');
 
-  // Admins keep household; non-admins fall back to Personal, preserving ?book.
+  // Household stays family-admin-only, independent of instance admin status.
   assert.equal(enforceRouteAccess(household, true), household);
-  const enforced = enforceRouteAccess(household, false);
-  assert.equal(enforced.settingsSection, 'personal');
-  assert.equal(enforced.book, 'wrk_42');
-  assert.equal(formatRoute(enforced), '/settings?book=wrk_42');
+  assert.equal(enforceRouteAccess(household, true, false), household);
+  assert.equal(enforceRouteAccess(household, true, true), household);
+  for (const isInstanceAdmin of [undefined, false, true]) {
+    const enforced = enforceRouteAccess(household, false, isInstanceAdmin);
+    assert.equal(enforced.settingsSection, 'personal');
+    assert.equal(enforced.book, 'wrk_42');
+    assert.equal(formatRoute(enforced), '/settings?book=wrk_42');
+  }
+
+  const instance = parseRoute({ pathname: '/settings/instance', search: '?book=wrk_99' });
+  assert.equal(instance.settingsSection, 'instance');
+  assert.equal(formatRoute(instance), '/settings/instance?book=wrk_99');
+
+  // Instance strictly requires is_instance_admin === true, independent of family role.
+  assert.equal(enforceRouteAccess(instance, false, true), instance);
+  assert.equal(enforceRouteAccess(instance, true, true), instance);
+  for (const [isAdmin, isInstanceAdmin] of [
+    [true, false],
+    [false, false],
+    [true, undefined],
+    [false, undefined],
+    [true, null],
+    [true, 1],
+    [true, 'true']
+  ]) {
+    const enforced = enforceRouteAccess(instance, isAdmin, isInstanceAdmin);
+    assert.equal(enforced.settingsSection, 'personal');
+    assert.equal(enforced.book, 'wrk_99');
+    assert.equal(formatRoute(enforced), '/settings?book=wrk_99');
+  }
+  const omittedFlag = enforceRouteAccess(instance, true);
+  assert.equal(omittedFlag.settingsSection, 'personal');
+  assert.equal(omittedFlag.book, 'wrk_99');
+  assert.equal(formatRoute(omittedFlag), '/settings?book=wrk_99');
 });
 
 test('parseRoute and formatRoute round-trip author detail routes', () => {
@@ -487,7 +521,8 @@ test('?book works on top of any view and round-trips cleanly', () => {
     '/stats?book=wrk_6',
     '/settings?book=wrk_7',
     '/settings/data?book=wrk_8',
-    '/settings/household?book=wrk_9'
+    '/settings/household?book=wrk_9',
+    '/settings/instance?book=wrk_10'
   ];
 
   for (const href of urls) {
@@ -509,6 +544,7 @@ test('invalid and unknown paths, enum values, trailing slashes, and stray params
   // Trailing slashes normalize cleanly.
   assert.equal(parseRoute({ pathname: '/series/', search: '' }).view, 'series');
   assert.equal(parseRoute({ pathname: '/settings/data/', search: '' }).settingsSection, 'data');
+  assert.equal(parseRoute({ pathname: '/settings/instance/', search: '' }).settingsSection, 'instance');
 
   // Invalid filter/sort values and unknown query params drop cleanly.
   const messy = parseRoute({
@@ -553,6 +589,7 @@ test('viewLabel and viewTitle produce consistent titles for every view and setti
     [{ view: 'settings', settingsSection: 'personal' }, 'Settings', 'Settings · OnShelf'],
     [{ view: 'settings', settingsSection: 'data' }, 'Import & Export', 'Import & Export · OnShelf'],
     [{ view: 'settings', settingsSection: 'household' }, 'Household', 'Household · OnShelf'],
+    [{ view: 'settings', settingsSection: 'instance' }, 'Instance', 'Instance · OnShelf'],
     [null, 'Reading', 'Reading · OnShelf']
   ];
 
