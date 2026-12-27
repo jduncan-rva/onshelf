@@ -286,3 +286,52 @@ func TestLegacyOwnerlessCopyDoesNotConferOwnership(t *testing.T) {
 		}
 	}
 }
+
+func TestDeleteWorkQueueCompaction(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, alice, bob := audiobookFixture(t)
+	create := func(user, title string) string {
+		t.Helper()
+		w, err := s.CreateWork(ctx, user, CreateWorkInput{Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w.ID
+	}
+	queued, second, third := create(alice, "Queued"), create(alice, "Second"), create(alice, "Third")
+	unqueued := create(alice, "Unqueued")
+	bobQueued := create(bob, "Bob queued")
+	for _, id := range []string{queued, second, third} {
+		if err := s.AddToUpNext(ctx, alice, id, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.AddToUpNext(ctx, bob, bobQueued, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Pre-existing gap for alice: positions 1, 5, 7.
+	if _, err := s.db.ExecContext(ctx, `UPDATE user_up_next SET position = CASE work_id WHEN ? THEN 5 WHEN ? THEN 7 ELSE position END WHERE user_id = ?`, second, third, alice); err != nil {
+		t.Fatal(err)
+	}
+	before := rollbackQueue(t, s, alice)
+
+	if err := s.DeleteWork(ctx, alice, unqueued); err != nil {
+		t.Fatal(err)
+	}
+	if after := rollbackQueue(t, s, alice); !reflect.DeepEqual(after, before) {
+		t.Fatalf("unqueued delete changed queue: before=%+v after=%+v", before, after)
+	}
+
+	if err := s.DeleteWork(ctx, alice, queued); err != nil {
+		t.Fatal(err)
+	}
+	got := rollbackQueue(t, s, alice)
+	if len(got) != 2 || got[0].work != second || got[0].position != 1 || got[1].work != third || got[1].position != 2 {
+		t.Fatalf("queued delete did not compact alice's queue: %+v", got)
+	}
+	bobRows := rollbackQueue(t, s, bob)
+	if len(bobRows) != 1 || bobRows[0].work != bobQueued || bobRows[0].position != 1 {
+		t.Fatalf("other user's queue changed: %+v", bobRows)
+	}
+}
