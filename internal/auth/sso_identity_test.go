@@ -93,7 +93,7 @@ func TestResolveSSOIdentityLinksExistingAccountOnce(t *testing.T) {
 	if err != nil || *linked != *member {
 		t.Fatalf("link = %+v (err=%v), want %+v", linked, err, member)
 	}
-	if u, err := store.AuthenticatePassword(ctx, "member@example.test", "password456"); err != nil || *u != *member {
+	if u, _, _, err := store.LoginPassword(ctx, "member@example.test", "password456"); err != nil || *u != *member {
 		t.Fatalf("password login after linking: %+v %v", u, err)
 	}
 
@@ -169,7 +169,7 @@ func TestResolveSSOIdentityProvisionsAndKeepsMapping(t *testing.T) {
 	if want.ID, want.CreatedAt = created.ID, created.CreatedAt; *created != want {
 		t.Fatalf("provisioned %+v, want %+v", created, want)
 	}
-	if _, err := store.AuthenticatePassword(ctx, "reader@example.test", ""); !errors.Is(err, ErrInvalidCreds) {
+	if _, _, _, err := store.LoginPassword(ctx, "reader@example.test", ""); !errors.Is(err, ErrInvalidCreds) {
 		t.Fatalf("sso-only user accepted an empty password: %v", err)
 	}
 
@@ -185,7 +185,7 @@ func TestResolveSSOIdentityProvisionsAndKeepsMapping(t *testing.T) {
 	other := ssoReader
 	other.Provider = "other-idp"
 	wantSSONotPermitted(t, store, "cross-namespace subject", other, SSOPolicy{AllowEmailLinking: true})
-	if got, err := store.AuthenticatePassword(ctx, "admin@example.test", "password123"); err != nil || *got != *admin {
+	if got, _, _, err := store.LoginPassword(ctx, "admin@example.test", "password123"); err != nil || *got != *admin {
 		t.Fatalf("admin changed: %+v %v", got, err)
 	}
 }
@@ -329,7 +329,7 @@ func TestSSOIdentityLinkPreservesAccount(t *testing.T) {
 	if got, err := store.LinkedSSOUser(ctx, "", padded.Subject); err != nil || got != nil {
 		t.Fatalf("blank provider lookup = %+v (err=%v), want nil", got, err)
 	}
-	if u, err := store.AuthenticatePassword(ctx, member.Email, "password456"); err != nil || *u != *member {
+	if u, _, _, err := store.LoginPassword(ctx, member.Email, "password456"); err != nil || *u != *member {
 		t.Fatalf("password after link = %+v (err=%v)", u, err)
 	}
 }
