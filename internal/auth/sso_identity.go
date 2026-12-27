@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jduncan-rva/onshelf/internal/db"
 )
@@ -88,10 +89,76 @@ const linkedSSOUserQuery = `
 	WHERE i.provider = ? AND i.subject = ?
 `
 
-// linkedSSOUser returns the local user already linked to provider+subject,
+// LinkedSSOUser returns the local user already linked to provider+subject,
 // or nil when there is no link. It never links or provisions.
-func (s *Store) linkedSSOUser(ctx context.Context, provider, subject string) (*User, error) {
+func (s *Store) LinkedSSOUser(ctx context.Context, provider, subject string) (*User, error) {
+	if strings.TrimSpace(provider) == "" || strings.TrimSpace(subject) == "" {
+		return nil, nil
+	}
 	return scanSSOUser(s.db.QueryRowContext(ctx, linkedSSOUserQuery, provider, subject))
+}
+
+// LinkSSOIdentity links an unmapped provider+subject to an already existing
+// local user identified by expectedUserID and normalized verified email. It
+// requires policy.AllowEmailLinking, never provisions a user, and leaves the
+// target user row (password, role, display name) untouched.
+func (s *Store) LinkSSOIdentity(ctx context.Context, id SSOIdentity, expectedUserID string, policy SSOPolicy) (*User, error) {
+	if !policy.AllowEmailLinking {
+		return nil, fmt.Errorf("%w: email linking is not enabled", ErrSSONotPermitted)
+	}
+	email := strings.ToLower(strings.TrimSpace(id.Email))
+	if strings.TrimSpace(id.Provider) == "" || strings.TrimSpace(id.Subject) == "" || email == "" || strings.TrimSpace(expectedUserID) == "" {
+		return nil, fmt.Errorf("%w: incomplete identity for account linking", ErrSSONotPermitted)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin sso link: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	u, err := s.linkSSOIdentityTx(ctx, tx, id, expectedUserID, email, policy)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit sso link: %w", err)
+	}
+	return u, nil
+}
+
+func (s *Store) linkSSOIdentityTx(ctx context.Context, tx *sql.Tx, id SSOIdentity, expectedUserID, email string, policy SSOPolicy) (*User, error) {
+	existing, err := scanSSOUser(tx.QueryRowContext(ctx, linkedSSOUserQuery, id.Provider, id.Subject))
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		return nil, fmt.Errorf("%w: identity is already linked locally", ErrSSONotPermitted)
+	}
+	u, err := scanSSOUser(tx.QueryRowContext(ctx, `
+		SELECT id, email, display_name, role, created_at, password_hash != ''
+		FROM users WHERE id = ? AND email = ?
+	`, expectedUserID, email))
+	if err != nil {
+		return nil, err
+	}
+	if u == nil {
+		return nil, fmt.Errorf("%w: no matching local account for verified email", ErrSSONotPermitted)
+	}
+	if err := s.linkSSOUserTx(ctx, tx, id, u.ID, policy); err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+// DeleteSSOIdentity removes one exact local SSO link. Used to roll back a
+// local link when committing the matching global control route fails.
+func (s *Store) DeleteSSOIdentity(ctx context.Context, provider, subject, userID string) error {
+	if _, err := s.db.ExecContext(ctx, `
+		DELETE FROM sso_identities WHERE provider = ? AND subject = ? AND user_id = ?
+	`, provider, subject, userID); err != nil {
+		return fmt.Errorf("delete sso identity: %w", err)
+	}
+	return nil
 }
 
 func scanSSOUser(row *sql.Row) (*User, error) {
