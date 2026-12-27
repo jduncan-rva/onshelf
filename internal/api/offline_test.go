@@ -62,13 +62,32 @@ func TestOfflineSnapshotCookieSession(t *testing.T) {
 	request("", "", http.StatusUnauthorized)
 	request("", key, http.StatusUnauthorized)
 	request("invalid", key, http.StatusUnauthorized)
+
+	statusReq := httptest.NewRequest("GET", "/api/v1/auth/status", nil)
+	statusReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: token})
+	statusRec := httptest.NewRecorder()
+	srv.ServeHTTP(statusRec, statusReq)
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("auth/status = %d: %s", statusRec.Code, statusRec.Body.String())
+	}
+	var status struct {
+		Authenticated bool        `json:"authenticated"`
+		User          userPayload `json:"user"`
+	}
+	if err := json.Unmarshal(statusRec.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if !status.Authenticated || status.User.FamilyID != standaloneFamilyID || status.User.ID != u.ID {
+		t.Fatalf("standalone auth/status user = %+v, want family_id=%q id=%q", status.User, standaloneFamilyID, u.ID)
+	}
+
 	before := time.Now().UnixMilli()
 	rec := request(token, key, http.StatusOK)
 	var snapshot offlineSnapshot
 	if err := json.Unmarshal(rec.Body.Bytes(), &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.UserID != u.ID || snapshot.SessionExpiresAt != expiry.UnixMilli() || snapshot.SyncedAt < before || snapshot.SyncedAt > time.Now().UnixMilli() || snapshot.Works == nil || len(snapshot.Works) != 0 {
+	if snapshot.FamilyID != status.User.FamilyID || snapshot.UserID != status.User.ID || snapshot.SessionExpiresAt != expiry.UnixMilli() || snapshot.SyncedAt < before || snapshot.SyncedAt > time.Now().UnixMilli() || snapshot.Works == nil || len(snapshot.Works) != 0 {
 		t.Fatalf("snapshot: %+v", snapshot)
 	}
 	if strings.Contains(rec.Body.String(), u.Email) || strings.Contains(rec.Body.String(), token) {
@@ -83,7 +102,7 @@ func TestOfflineSnapshotCookieSession(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.UserID != u.ID || len(snapshot.Works) != 1 || snapshot.Works[0].ID != book.ID || snapshot.Works[0].Verdict != "not_owned_tbr" {
+	if snapshot.FamilyID != status.User.FamilyID || snapshot.UserID != status.User.ID || len(snapshot.Works) != 1 || snapshot.Works[0].ID != book.ID || snapshot.Works[0].Verdict != "not_owned_tbr" {
 		t.Fatalf("cookie snapshot with another user's bearer key: %+v", snapshot)
 	}
 	if snapshot.Works[0].OwnedFormats == nil || len(snapshot.Works[0].OwnedFormats) != 0 || snapshot.Works[0].AudiobookshelfURL != "" {
@@ -304,5 +323,96 @@ func TestOfflineSnapshotContentWarnings(t *testing.T) {
 	}
 	if gotUnmatched := byID[unmatched.ID]; gotUnmatched.ContentWarningStatus != library.ContentWarningStatusUnreviewed || len(gotUnmatched.ContentWarnings) != 0 {
 		t.Fatalf("unmatched = %+v", gotUnmatched)
+	}
+}
+
+func TestOfflineSnapshotRoutedFamilies(t *testing.T) {
+	t.Parallel()
+	f := newRouterFixture(t, nil)
+
+	alice := f.signIn("/api/v1/auth/setup", "alice@example.test", "password123", "Alice")
+	famA := f.me(alice).FamilyID
+	famB := f.addFamily("Bob Family", "bob@example.test", "password123")
+	bob := f.signIn("/api/v1/auth/login", "bob@example.test", "password123", "")
+
+	f.want(http.StatusCreated, "POST", "/api/v1/users", alice, map[string]string{
+		"email": "carol@example.test", "display_name": "Carol", "password": "password123", "role": "member",
+	})
+	carol := f.signIn("/api/v1/auth/login", "carol@example.test", "password123", "")
+
+	aliceKey := f.apiKey(alice)
+	bobKey := f.apiKey(bob)
+	carolKey := f.apiKey(carol)
+
+	createWork := func(a reqAuth, title string) string {
+		t.Helper()
+		var out struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(f.want(http.StatusCreated, "POST", "/api/v1/works", a, map[string]any{
+			"title": title, "status": "tbr",
+		}), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.ID
+	}
+	aliceWork := createWork(alice, "Alice Book")
+	carolWork := createWork(carol, "Carol Book")
+	bobWork := createWork(bob, "Bob Book")
+
+	authStatusUser := func(a reqAuth) userJSON {
+		t.Helper()
+		var status struct {
+			Authenticated bool      `json:"authenticated"`
+			User          *userJSON `json:"user"`
+		}
+		if err := json.Unmarshal(f.want(http.StatusOK, "GET", "/api/v1/auth/status", a, nil), &status); err != nil {
+			t.Fatal(err)
+		}
+		if !status.Authenticated || status.User == nil {
+			t.Fatalf("auth/status = %+v, want authenticated user", status)
+		}
+		return *status.User
+	}
+
+	// Valid bearer keys without a valid session cookie must stay rejected.
+	f.want(http.StatusUnauthorized, "GET", "/api/v1/offline-snapshot", reqAuth{bearer: bobKey}, nil)
+	f.want(http.StatusUnauthorized, "GET", "/api/v1/offline-snapshot", reqAuth{
+		cookie: &http.Cookie{Name: auth.SessionCookieName, Value: "f." + famA + "." + forgedSecret(32)},
+		bearer: bobKey,
+	}, nil)
+
+	for _, tc := range []struct {
+		name       string
+		session    reqAuth
+		conflict   string
+		wantFamily string
+		wantWork   string
+	}{
+		{"family A admin with family B bearer", alice, bobKey, famA, aliceWork},
+		{"family A admin with same-family member bearer", alice, carolKey, famA, aliceWork},
+		{"family A member with family A admin bearer", carol, aliceKey, famA, carolWork},
+		{"family B admin with family A bearer", bob, aliceKey, famB, bobWork},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantUser := authStatusUser(tc.session)
+			if wantUser.FamilyID != tc.wantFamily || wantUser.FamilyID == "" || wantUser.FamilyID == standaloneFamilyID {
+				t.Fatalf("auth/status user = %+v, want routed family %q", wantUser, tc.wantFamily)
+			}
+			res, body := f.do("GET", "/api/v1/offline-snapshot", reqAuth{cookie: tc.session.cookie, bearer: tc.conflict}, nil)
+			if res.StatusCode != http.StatusOK || res.Header.Get("Cache-Control") != "no-store" {
+				t.Fatalf("code=%d cache=%q body=%s", res.StatusCode, res.Header.Get("Cache-Control"), body)
+			}
+			var snap offlineSnapshot
+			if err := json.Unmarshal(body, &snap); err != nil {
+				t.Fatal(err)
+			}
+			if snap.FamilyID != wantUser.FamilyID || snap.UserID != wantUser.ID {
+				t.Fatalf("snapshot identity=(%q,%q), want auth/status (%q,%q)", snap.FamilyID, snap.UserID, wantUser.FamilyID, wantUser.ID)
+			}
+			if len(snap.Works) != 1 || snap.Works[0].ID != tc.wantWork {
+				t.Fatalf("snapshot works = %+v, want only %q", snap.Works, tc.wantWork)
+			}
+		})
 	}
 }
