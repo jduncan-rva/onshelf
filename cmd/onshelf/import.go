@@ -137,10 +137,6 @@ func importFile(ctx context.Context, fn importFunc, authStore *auth.Store, store
 }
 
 func importISBNFile(ctx context.Context, authStore *auth.Store, store *library.Store, email, format, path string, out io.Writer) error {
-	normalizedFormat, err := importer.NormalizeISBNImportFormat(format)
-	if err != nil {
-		return err
-	}
 	user, err := resolveUser(ctx, authStore, email)
 	if err != nil {
 		return err
@@ -150,7 +146,7 @@ func importISBNFile(ctx context.Context, authStore *auth.Store, store *library.S
 		return err
 	}
 	defer f.Close()
-	sum, err := importer.ImportISBNs(ctx, store, user.ID, normalizedFormat, f)
+	sum, err := importer.ImportISBNs(ctx, store, user.ID, format, f)
 	if err != nil {
 		return err
 	}
