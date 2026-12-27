@@ -594,3 +594,43 @@ func testOfflineCheckOpenWarningsAndNoLegacyFallback(t *testing.T, bin string) {
 		t.Fatalf("household_openwarnings_settings was unexpectedly modified: %q", householdDir)
 	}
 }
+
+func TestCreateUserDeletingFamily(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir, ids := newOfflineFixture(t, 1)
+	control, err := db.OpenControl(filepath.Join(dir, "control.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := control.MarkFamilyDeleting(ctx, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := control.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, admin := range []bool{false, true} {
+		_, err := executeUserCreate(ctx, dir, createUserOptions{Family: &ids[0], Email: fmt.Sprintf("user-%t@example.com", admin), Name: "User", Password: "password123", PasswordFlagSet: true, Role: "member", InstanceAdmin: admin}, strings.NewReader(""), &bytes.Buffer{})
+		if !errors.Is(err, db.ErrFamilyTransition) {
+			t.Fatalf("create admin=%t: %v", admin, err)
+		}
+	}
+	for path, queries := range map[string][]string{
+		filepath.Join(dir, "families", ids[0], "onshelf.db"): {"SELECT count(*) FROM users"},
+		filepath.Join(dir, "control.db"):                     {"SELECT count(*) FROM email_routes", "SELECT count(*) FROM instance_admins"},
+	} {
+		conn, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, query := range queries {
+			var count int
+			if err := conn.QueryRow(query).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("%s: count=%d err=%v", query, count, err)
+			}
+		}
+		if err := conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

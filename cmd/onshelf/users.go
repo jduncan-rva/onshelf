@@ -115,6 +115,13 @@ func setUserPassword(ctx context.Context, store *auth.Store, email string, stdin
 // publishes its global email route (and optional instance-admin grant) in one
 // control.db transaction. Pre-existing local accounts are never deleted.
 func createFamilyUser(ctx context.Context, control *db.Control, conn *sql.DB, familyID string, opts createUserOptions, stdin io.Reader, stderr io.Writer) (*auth.User, error) {
+	family, err := control.Family(ctx, familyID)
+	if err != nil {
+		return nil, err
+	}
+	if family.Status == db.FamilyDeleting {
+		return nil, db.ErrFamilyTransition
+	}
 	store, err := auth.NewFamilyStore(conn, familyID)
 	if err != nil {
 		return nil, err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -717,5 +718,31 @@ func TestControlFamilyHasInstanceAdmin(t *testing.T) {
 	}
 	if has(f.ID) || !has(other.ID) {
 		t.Fatal("revoked family still reports an instance admin")
+	}
+}
+
+func TestControlPublishAccountDeletingFamily(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := openControlTest(t, filepath.Join(t.TempDir(), "control.db"))
+	fam, err := c.CreateFamily(ctx, "family", FamilyActive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.MarkFamilyDeleting(ctx, fam.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, admin := range []bool{false, true} {
+		email := fmt.Sprintf("user-%t@example.com", admin)
+		userID := fmt.Sprintf("user-%t", admin)
+		if err := c.PublishAccount(ctx, email, fam.ID, userID, admin); !errors.Is(err, ErrFamilyTransition) {
+			t.Fatalf("publish admin=%t: %v", admin, err)
+		}
+		if _, err := c.LookupEmail(ctx, email); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("route admin=%t: %v", admin, err)
+		}
+		if ok, err := c.IsInstanceAdmin(ctx, fam.ID, userID); err != nil || ok {
+			t.Fatalf("grant admin=%t: %v, %v", admin, ok, err)
+		}
 	}
 }
