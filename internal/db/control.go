@@ -231,19 +231,25 @@ func (c *Control) ListFamilies(ctx context.Context) ([]Family, error) {
 // PublishBootstrap publishes the first initialized family with its owner's
 // email route and instance-admin grant.
 func (c *Control) PublishBootstrap(ctx context.Context, familyID, name, email, userID string) (Family, error) {
-	return c.publish(ctx, true, familyID, name, email, userID)
+	return c.publish(ctx, true, true, familyID, name, email, userID)
 }
 
 // PublishFamily publishes an additional initialized active family and its
 // initial admin's normalized email route without an instance-admin grant.
 // A duplicate route returns ErrRouteConflict and publishes nothing.
 func (c *Control) PublishFamily(ctx context.Context, familyID, name, email, userID string) (Family, error) {
-	return c.publish(ctx, false, familyID, name, email, userID)
+	return c.publish(ctx, false, false, familyID, name, email, userID)
+}
+
+// PublishFamilyWithInstanceAdmin publishes an active family, its initial
+// admin's email route, and that user's instance-admin grant atomically.
+func (c *Control) PublishFamilyWithInstanceAdmin(ctx context.Context, familyID, name, email, userID string) (Family, error) {
+	return c.publish(ctx, false, true, familyID, name, email, userID)
 }
 
 // publish starts with a write so concurrent SQLite connections serialize the
 // bootstrap emptiness test and the insert without a read-to-write lock upgrade.
-func (c *Control) publish(ctx context.Context, bootstrap bool, familyID, name, email, userID string) (Family, error) {
+func (c *Control) publish(ctx context.Context, bootstrap, instanceAdmin bool, familyID, name, email, userID string) (Family, error) {
 	if err := controlNonempty(familyID, name, email, userID); err != nil {
 		return Family{}, err
 	}
@@ -262,7 +268,7 @@ func (c *Control) publish(ctx context.Context, bootstrap bool, familyID, name, e
 		if err := insertEmailRoute(ctx, tx, email, familyID, userID); err != nil {
 			return fmt.Errorf("register owner email: %w", err)
 		}
-		if !bootstrap {
+		if !instanceAdmin {
 			return nil
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO instance_admins (family_id, user_id) VALUES (?, ?)`, familyID, userID)
@@ -397,6 +403,40 @@ func (c *Control) LookupSSO(ctx context.Context, issuer, subject string) (Contro
 		return r, fmt.Errorf("lookup SSO: %w", err)
 	}
 	return r, nil
+}
+
+// InstanceAdminGrant identifies a control-plane grant and its optional email route.
+type InstanceAdminGrant struct {
+	FamilyID   string  `json:"family_id"`
+	FamilyName string  `json:"family_name"`
+	UserID     string  `json:"user_id"`
+	Email      *string `json:"email"`
+}
+
+// ListInstanceAdmins lists all current grants from the control registry,
+// independent of family status. For multiple routes it uses the first email
+// in lexical order.
+func (c *Control) ListInstanceAdmins(ctx context.Context) ([]InstanceAdminGrant, error) {
+	rows, err := c.db.QueryContext(ctx, `SELECT a.family_id, f.name, a.user_id,
+		(SELECT MIN(e.email) FROM email_routes e WHERE e.family_id = a.family_id AND e.user_id = a.user_id)
+		FROM instance_admins a JOIN families f ON f.id = a.family_id
+		ORDER BY a.family_id, a.user_id`)
+	if err != nil {
+		return nil, fmt.Errorf("list instance admins: %w", err)
+	}
+	defer rows.Close()
+	grants := []InstanceAdminGrant{}
+	for rows.Next() {
+		var grant InstanceAdminGrant
+		if err := rows.Scan(&grant.FamilyID, &grant.FamilyName, &grant.UserID, &grant.Email); err != nil {
+			return nil, fmt.Errorf("scan instance admin: %w", err)
+		}
+		grants = append(grants, grant)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list instance admins: %w", err)
+	}
+	return grants, nil
 }
 
 // SetInstanceAdmin grants or revokes a grant for a non-deleting family. A
