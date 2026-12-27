@@ -478,7 +478,6 @@ func (f *serveFamilies) runOnce(ctx context.Context, id string, lease *tenant.Le
 	embeddings := llm.NewEmbeddingIndexer(family.Library, family.Embeddings)
 	defer embeddings.Stop()
 	discoverer := discover.NewWorker(family.Library, family.LLM, family.resolver)
-	defer discoverer.Stop()
 
 	enricher.RunOnce(ctx)
 	extractor.RunOnce(ctx)

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"log"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -19,7 +18,6 @@ import (
 )
 
 const (
-	discoverInterval        = time.Hour
 	discoverDBTimeout       = 5 * time.Second
 	discoverSuggestionCount = 12
 	discoverUserTimeout     = 3 * time.Minute
@@ -44,75 +42,26 @@ type suggestion struct {
 	Reason string `json:"reason"`
 }
 
-// Worker periodically refreshes due users' Discover rails in the background.
-// It wakes at startup, on Notify, and on an hourly tick.
+// Worker refreshes due users' Discover rails. It holds no goroutine or
+// lifecycle state: the tenant coordinator calls RunOnce on each scheduling
+// pass, and api.Config.DiscoverNotify (wired in tenant_router.go) requests an
+// early pass after a user asks for a refresh.
 type Worker struct {
 	lib      *library.Store
 	settings *llm.Store
 	resolver *metadata.Resolver
-	wake     chan struct{}
-	ctx      context.Context
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
 	// userTimeout bounds one user's LLM call plus Open Library verification.
 	userTimeout time.Duration
 }
 
-// NewWorker constructs a Discover background worker.
+// NewWorker constructs a Discover worker.
 func NewWorker(lib *library.Store, settings *llm.Store, resolver *metadata.Resolver) *Worker {
-	ctx, cancel := context.WithCancel(context.Background())
 	return &Worker{
 		lib:         lib,
 		settings:    settings,
 		resolver:    resolver,
-		wake:        make(chan struct{}, 1),
-		ctx:         ctx,
-		cancel:      cancel,
 		userTimeout: discoverUserTimeout,
 	}
-}
-
-func (w *Worker) Start() {
-	w.wg.Add(1)
-	go w.loop()
-}
-
-func (w *Worker) Stop() {
-	w.cancel()
-	w.wg.Wait()
-}
-
-// Notify wakes the worker without blocking; it is safe on a nil Worker.
-func (w *Worker) Notify() {
-	if w == nil {
-		return
-	}
-	select {
-	case w.wake <- struct{}{}:
-	default:
-	}
-}
-
-func (w *Worker) loop() {
-	defer w.wg.Done()
-	ticker := time.NewTicker(discoverInterval)
-	defer ticker.Stop()
-	w.ProcessPending()
-	for {
-		select {
-		case <-w.ctx.Done():
-			return
-		case <-w.wake:
-			w.ProcessPending()
-		case <-ticker.C:
-			w.ProcessPending()
-		}
-	}
-}
-
-// ProcessPending refreshes every user currently due for Discover regeneration.
-func (w *Worker) ProcessPending() {
-	w.RunOnce(w.ctx)
 }
 
 // RunOnce refreshes every user currently due for Discover regeneration using ctx.

@@ -284,7 +284,7 @@ func TestWorkerVerifiesAndFiltersCandidates(t *testing.T) {
 	}
 	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}})
 	worker := NewWorker(env.lib, env.settings, resolver)
-	worker.ProcessPending()
+	worker.RunOnce(ctx)
 
 	if llmCalls.Load() != 1 {
 		t.Fatalf("llm calls = %d, want 1", llmCalls.Load())
@@ -385,7 +385,7 @@ func TestWorkerLowHistoryAndUnavailablePaths(t *testing.T) {
 	})
 	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: olOK.URL, HTTPClient: &http.Client{}})
 	worker := NewWorker(env.lib, env.settings, resolver)
-	worker.ProcessPending()
+	worker.RunOnce(ctx)
 
 	if status, _ := env.discoverState(t, env.bobID); status != library.DiscoverStatusInsufficientHistory {
 		t.Fatalf("bob status = %q, want insufficient_history", status)
@@ -404,7 +404,7 @@ func TestWorkerLowHistoryAndUnavailablePaths(t *testing.T) {
 	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
 		t.Fatal(err)
 	}
-	NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{Disabled: true})).ProcessPending()
+	NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{Disabled: true})).RunOnce(ctx)
 	assertCachedKept("resolver disabled")
 	if llmCalls.Load() != 0 {
 		t.Fatalf("expected 0 llm calls when resolver disabled, got %d", llmCalls.Load())
@@ -414,7 +414,7 @@ func TestWorkerLowHistoryAndUnavailablePaths(t *testing.T) {
 	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
 		t.Fatal(err)
 	}
-	worker.ProcessPending()
+	worker.RunOnce(ctx)
 	assertCachedKept("llm 401")
 	if _, lastErr := env.discoverState(t, env.aliceID); strings.Contains(lastErr, "sk-secret-leak") || !strings.Contains(lastErr, "rejected the API key") {
 		t.Fatalf("unexpected llm 401 error: %q", lastErr)
@@ -433,7 +433,7 @@ func TestWorkerLowHistoryAndUnavailablePaths(t *testing.T) {
 	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
 		t.Fatal(err)
 	}
-	worker.ProcessPending()
+	worker.RunOnce(ctx)
 	assertCachedKept("empty suggestions")
 
 	// 5. Open Library returns HTTP 500 during verification: unavailable, NOT empty ready.
@@ -453,7 +453,7 @@ func TestWorkerLowHistoryAndUnavailablePaths(t *testing.T) {
 	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
 		t.Fatal(err)
 	}
-	NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olErrSrv.URL, HTTPClient: &http.Client{}})).ProcessPending()
+	NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olErrSrv.URL, HTTPClient: &http.Client{}})).RunOnce(ctx)
 	assertCachedKept("ol 500")
 
 	// 6. Undecryptable LLM API key: unavailable, keeps cache.
@@ -463,49 +463,8 @@ func TestWorkerLowHistoryAndUnavailablePaths(t *testing.T) {
 	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
 		t.Fatal(err)
 	}
-	worker.ProcessPending()
+	worker.RunOnce(ctx)
 	assertCachedKept("undecryptable key")
-}
-
-func TestWorkerLifecycleAndNilNotify(t *testing.T) {
-	t.Parallel()
-	var nilWorker *Worker
-	nilWorker.Notify()
-
-	ctx := context.Background()
-	env := newTestEnv(t)
-	done := make(chan struct{}, 1)
-	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeLLMJSON(w, `{"suggestions":[{"title":"Fresh Pick","author":"Fresh Author","reason":"Matches mood"}]}`)
-		select {
-		case done <- struct{}{}:
-		default:
-		}
-	}))
-	t.Cleanup(llmSrv.Close)
-	olSrv := mockOLServer(t, map[string][]map[string]any{
-		"Fresh Pick Fresh Author": {{"key": "/works/OL55W", "title": "Fresh Pick", "author_name": []string{"Fresh Author"}}},
-	})
-	env.seedHistory(t, env.aliceID, 6)
-	if err := env.lib.SetDiscoverStatus(ctx, env.bobID, library.DiscoverStatusInsufficientHistory, "", 0, library.DiscoverRequest{}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.settings.Save(ctx, llm.Update{
-		Enabled: true, BaseURL: llmSrv.URL + "/v1", ModelID: "m",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	worker := NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}}))
-	worker.Start()
-	defer worker.Stop()
-
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for startup discover run")
-	}
-	worker.Notify()
 }
 
 func TestMatchOpenLibraryVariants(t *testing.T) {
@@ -583,7 +542,7 @@ func TestWorkerPartialAndLoggedFailures(t *testing.T) {
 	// 1. One failing OL lookup with another verified -> ready with survivor; error logged without body/secrets.
 	llmBody = `{"suggestions":[{"title":"Broken Pick","author":"Good Author","reason":"Fails"},{"title":"Good Pick","author":"Good Author","reason":"Survives"}]}`
 	logBuf.Reset()
-	worker.ProcessPending()
+	worker.RunOnce(ctx)
 	rail, err := env.lib.GetDiscoverRail(ctx, env.aliceID)
 	if err != nil {
 		t.Fatal(err)
@@ -602,7 +561,7 @@ func TestWorkerPartialAndLoggedFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	logBuf.Reset()
-	worker.ProcessPending()
+	worker.RunOnce(ctx)
 	rail, err = env.lib.GetDiscoverRail(ctx, env.aliceID)
 	if err != nil {
 		t.Fatal(err)
@@ -622,7 +581,7 @@ func TestWorkerPartialAndLoggedFailures(t *testing.T) {
 	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
 		t.Fatal(err)
 	}
-	worker.ProcessPending()
+	worker.RunOnce(ctx)
 	rail, err = env.lib.GetDiscoverRail(ctx, env.aliceID)
 	if err != nil {
 		t.Fatal(err)
@@ -643,7 +602,7 @@ func TestWorkerPartialAndLoggedFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	logBuf.Reset()
-	worker.ProcessPending()
+	worker.RunOnce(ctx)
 	if status, _ := env.discoverState(t, env.aliceID); status != library.DiscoverStatusUnavailable {
 		t.Fatalf("llm 401 status = %q, want unavailable", status)
 	}
@@ -683,7 +642,7 @@ func TestWorkerBoundsSuggestionsAndReason(t *testing.T) {
 	if _, err := env.settings.Save(ctx, llm.Update{Enabled: true, BaseURL: llmSrv.URL + "/v1", ModelID: "m"}); err != nil {
 		t.Fatal(err)
 	}
-	NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}})).ProcessPending()
+	NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}})).RunOnce(ctx)
 	if got := searches.Load(); got > discoverSuggestionCount {
 		t.Fatalf("searches = %d, want <= %d", got, discoverSuggestionCount)
 	}
@@ -721,13 +680,13 @@ func TestWorkerUserTimeoutKeepsCandidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker := NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}}))
-	worker.ProcessPending()
+	worker.RunOnce(ctx)
 	hang.Store(true)
 	worker.userTimeout = 100 * time.Millisecond
 	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
 		t.Fatal(err)
 	}
-	worker.ProcessPending()
+	worker.RunOnce(ctx)
 	rail, err := env.lib.GetDiscoverRail(ctx, env.aliceID)
 	if err != nil {
 		t.Fatal(err)
@@ -826,7 +785,7 @@ func TestDiscoverPreservesCacheOnSearchErrorWithOnlyExcludedMatches(t *testing.T
 	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
 		t.Fatalf("request refresh 1: %v", err)
 	}
-	worker.ProcessPending()
+	worker.RunOnce(ctx)
 	rail, err := env.lib.GetDiscoverRail(ctx, env.aliceID)
 	if err != nil {
 		t.Fatalf("get rail 1: %v", err)
@@ -848,7 +807,7 @@ func TestDiscoverPreservesCacheOnSearchErrorWithOnlyExcludedMatches(t *testing.T
 	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
 		t.Fatalf("request refresh 2: %v", err)
 	}
-	worker.ProcessPending()
+	worker.RunOnce(ctx)
 	rail, err = env.lib.GetDiscoverRail(ctx, env.aliceID)
 	if err != nil {
 		t.Fatalf("get rail 2: %v", err)
@@ -868,7 +827,7 @@ func TestDiscoverPreservesCacheOnSearchErrorWithOnlyExcludedMatches(t *testing.T
 	if err := env.lib.RequestDiscoverRefresh(ctx, env.aliceID); err != nil {
 		t.Fatalf("request refresh 3: %v", err)
 	}
-	worker.ProcessPending()
+	worker.RunOnce(ctx)
 	rail, err = env.lib.GetDiscoverRail(ctx, env.aliceID)
 	if err != nil {
 		t.Fatalf("get rail 3: %v", err)
@@ -996,7 +955,7 @@ func TestWorkerMidGenerationRefreshSurvivesSuccess(t *testing.T) {
 			worker := NewWorker(env.lib, env.settings, metadata.NewResolver(metadata.Config{OpenLibraryBase: olSrv.URL, HTTPClient: &http.Client{}}))
 
 			// Run 1 finishes with First Run Pick, but mid-generation refresh must stay pending and due.
-			worker.ProcessPending()
+			worker.RunOnce(ctx)
 			rail, err := env.lib.GetDiscoverRail(ctx, env.aliceID)
 			if err != nil {
 				t.Fatal(err)
@@ -1009,7 +968,7 @@ func TestWorkerMidGenerationRefreshSurvivesSuccess(t *testing.T) {
 			}
 
 			// Run 2 reads the newer profile (mood "hopeful") and fulfills the refresh.
-			worker.ProcessPending()
+			worker.RunOnce(ctx)
 			if call.Load() != 2 {
 				t.Fatalf("llm calls = %d, want 2", call.Load())
 			}
@@ -1124,7 +1083,7 @@ func TestWorkerMidGenerationRefreshSurvivesStatusOnlyPaths(t *testing.T) {
 			}
 
 			// Run 1 fails/times out/falls back, but preserves cache, generated_at, and the newer pending refresh.
-			worker.ProcessPending()
+			worker.RunOnce(ctx)
 			rail, err := env.lib.GetDiscoverRail(ctx, env.aliceID)
 			if err != nil {
 				t.Fatal(err)
@@ -1142,7 +1101,7 @@ func TestWorkerMidGenerationRefreshSurvivesStatusOnlyPaths(t *testing.T) {
 
 			// Run 2 fulfills the newer refresh using the updated profile.
 			worker.userTimeout = discoverUserTimeout
-			worker.ProcessPending()
+			worker.RunOnce(ctx)
 			if llmCall.Load() != 2 {
 				t.Fatalf("run 2 (%s): calls=%d, want 2", mode, llmCall.Load())
 			}
