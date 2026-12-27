@@ -15,7 +15,6 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
 	"github.com/jduncan-rva/onshelf/internal/library"
-	"github.com/jduncan-rva/onshelf/internal/llm"
 	"github.com/jduncan-rva/onshelf/internal/metadata"
 	"github.com/jduncan-rva/onshelf/internal/openwarnings"
 	"github.com/jduncan-rva/onshelf/internal/secretkey"
@@ -180,7 +179,6 @@ func executeCheck(ctx context.Context, dataDir string, opts checkOptions) (*libr
 		return nil, err
 	}
 	libStore := library.NewStore(h.DB, h.Family.CoversDir)
-	libStore.SetLLMEnabledLookup(llm.EnabledTx)
 	resolver := metadata.NewResolver(metadata.Config{
 		GoogleBooksKey: os.Getenv("ONSHELF_GOOGLE_BOOKS_KEY"),
 		HardcoverToken: os.Getenv("ONSHELF_HARDCOVER_TOKEN"),
