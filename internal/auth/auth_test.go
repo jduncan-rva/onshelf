@@ -45,10 +45,10 @@ func TestSetupAuthSessionsAndAPIKeys(t *testing.T) {
 		t.Fatalf("expected ErrAlreadySetUp, got %v", err)
 	}
 
-	if _, err := store.AuthenticatePassword(ctx, "alex@example.com", "wrong"); !errors.Is(err, ErrInvalidCreds) {
+	if _, _, _, err := store.LoginPassword(ctx, "alex@example.com", "wrong"); !errors.Is(err, ErrInvalidCreds) {
 		t.Fatalf("expected ErrInvalidCreds, got %v", err)
 	}
-	u, err := store.AuthenticatePassword(ctx, "ALEX@EXAMPLE.COM", "correct horse battery")
+	u, _, _, err := store.LoginPassword(ctx, "ALEX@EXAMPLE.COM", "correct horse battery")
 	if err != nil || u.ID != admin.ID {
 		t.Fatalf("auth password failed: user=%v err=%v", u, err)
 	}
@@ -284,7 +284,7 @@ func TestChangePassword(t *testing.T) {
 	}
 	checkSession(keep, nil)
 	checkSession(other, nil)
-	if _, err := store.AuthenticatePassword(ctx, admin.Email, "password123"); err != nil {
+	if _, _, _, err := store.LoginPassword(ctx, admin.Email, "password123"); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.ChangePassword(ctx, admin.ID, "password123", "new password", keep); err != nil {
@@ -295,10 +295,10 @@ func TestChangePassword(t *testing.T) {
 	if u, err := store.AuthenticateAPIKey(ctx, key); err != nil || !u.HasPassword {
 		t.Fatalf("key user=%v err=%v", u, err)
 	}
-	if u, err := store.AuthenticatePassword(ctx, admin.Email, "new password"); err != nil || !u.HasPassword {
+	if u, _, _, err := store.LoginPassword(ctx, admin.Email, "new password"); err != nil || !u.HasPassword {
 		t.Fatalf("new login user=%v err=%v", u, err)
 	}
-	if _, err := store.AuthenticatePassword(ctx, admin.Email, "password123"); !errors.Is(err, ErrInvalidCreds) {
+	if _, _, _, err := store.LoginPassword(ctx, admin.Email, "password123"); !errors.Is(err, ErrInvalidCreds) {
 		t.Fatalf("old login: %v", err)
 	}
 	if err := store.SetPassword(ctx, "missing", "new password"); !errors.Is(err, ErrNotFound) {
@@ -330,7 +330,8 @@ func TestChangePasswordConcurrentReset(t *testing.T) {
 	if err := store.ChangePassword(ctx, admin.ID, "password123", "stale password", ""); !errors.Is(err, ErrPasswordChanged) {
 		t.Fatalf("concurrent reset: got %v, want %v", err, ErrPasswordChanged)
 	}
-	if _, err := store.AuthenticatePassword(ctx, admin.Email, "reset password"); err != nil {
+	store.comparePassword = bcrypt.CompareHashAndPassword
+	if _, _, _, err := store.LoginPassword(ctx, admin.Email, "reset password"); err != nil {
 		t.Fatalf("newer password lost: %v", err)
 	}
 	if _, err := store.AuthenticateSession(ctx, newerSession); err != nil {
@@ -452,10 +453,10 @@ func TestPasswordUpdateRollsBackWhenRevocationFails(t *testing.T) {
 			if err := op.run(store, admin.ID, keep); err == nil || !strings.Contains(err.Error(), "injected revoke failure") {
 				t.Fatalf("update with failing revocation: %v", err)
 			}
-			if _, err := store.AuthenticatePassword(ctx, admin.Email, "password123"); err != nil {
+			if _, _, _, err := store.LoginPassword(ctx, admin.Email, "password123"); err != nil {
 				t.Fatalf("old password lost after failed update: %v", err)
 			}
-			if _, err := store.AuthenticatePassword(ctx, admin.Email, op.newPass); !errors.Is(err, ErrInvalidCreds) {
+			if _, _, _, err := store.LoginPassword(ctx, admin.Email, op.newPass); !errors.Is(err, ErrInvalidCreds) {
 				t.Fatalf("new password applied despite failure: %v", err)
 			}
 			checkSessions(t, store, map[string]error{keep: nil, other: nil, memberTok: nil})
@@ -466,10 +467,10 @@ func TestPasswordUpdateRollsBackWhenRevocationFails(t *testing.T) {
 			if err := op.run(store, admin.ID, keep); err != nil {
 				t.Fatalf("retry: %v", err)
 			}
-			if _, err := store.AuthenticatePassword(ctx, admin.Email, op.newPass); err != nil {
+			if _, _, _, err := store.LoginPassword(ctx, admin.Email, op.newPass); err != nil {
 				t.Fatalf("new password after retry: %v", err)
 			}
-			if _, err := store.AuthenticatePassword(ctx, admin.Email, "password123"); !errors.Is(err, ErrInvalidCreds) {
+			if _, _, _, err := store.LoginPassword(ctx, admin.Email, "password123"); !errors.Is(err, ErrInvalidCreds) {
 				t.Fatalf("old password after retry: %v", err)
 			}
 			wantKeep := error(ErrUnauthorized)
@@ -504,7 +505,7 @@ func TestLoginPasswordComparesWhenNoLocalHash(t *testing.T) {
 	}
 	for _, email := range []string{"nobody@example.test", member.Email} {
 		before := len(compared)
-		if _, err := store.AuthenticatePassword(ctx, email, "password123"); !errors.Is(err, ErrInvalidCreds) {
+		if _, _, _, err := store.LoginPassword(ctx, email, "password123"); !errors.Is(err, ErrInvalidCreds) {
 			t.Fatalf("%s: err=%v, want ErrInvalidCreds", email, err)
 		}
 		if len(compared) != before+1 || string(compared[before]) != dummyHash() {

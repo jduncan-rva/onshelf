@@ -194,11 +194,6 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) AuthenticatePassword(ctx context.Context, email, password string) (*User, error) {
-	u, _, err := s.verifyPassword(ctx, email, password, nil)
-	return u, err
-}
-
 // LoginPassword verifies local credentials and creates a session only if the
 // verified password hash is still current when the session row is inserted.
 func (s *Store) LoginPassword(ctx context.Context, email, password string) (*User, string, time.Time, error) {

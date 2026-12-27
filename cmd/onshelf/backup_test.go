@@ -316,8 +316,8 @@ func testOfflineBackupFull(t *testing.T) {
 
 	res, err := runOfflineBackup(context.Background(), fx.dataDir, backupOptions{DestDir: dest})
 	mustOK(t, err)
-	if !reflect.DeepEqual(res.FamilyIDs, []string{fx.fam1, fx.fam2}) {
-		t.Fatalf("FamilyIDs=%v, want [%s %s]", res.FamilyIDs, fx.fam1, fx.fam2)
+	if res.FamilyCount != 2 {
+		t.Fatalf("FamilyCount=%d, want 2", res.FamilyCount)
 	}
 	wantTree := map[string]os.FileMode{
 		".":                                   0o700,
@@ -362,8 +362,8 @@ func testOfflineBackupTargeted(t *testing.T) {
 
 	res, err := runOfflineBackup(context.Background(), fx.dataDir, backupOptions{DestDir: dest, Family: &fx.fam1})
 	mustOK(t, err)
-	if !reflect.DeepEqual(res.FamilyIDs, []string{fx.fam1}) {
-		t.Fatalf("FamilyIDs=%v, want [%s]", res.FamilyIDs, fx.fam1)
+	if res.FamilyCount != 1 {
+		t.Fatalf("FamilyCount=%d, want 1", res.FamilyCount)
 	}
 	wantTree := map[string]os.FileMode{
 		".":                                   0o700,
@@ -383,7 +383,7 @@ func testOfflineBackupZeroFamilies(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "zero-families")
 
 	res, err := runOfflineBackup(context.Background(), dir, backupOptions{DestDir: dest})
-	if err != nil || len(res.FamilyIDs) != 0 {
+	if err != nil || res.FamilyCount != 0 {
 		t.Fatalf("zero families backup: res=%+v err=%v", res, err)
 	}
 	wantTree := map[string]os.FileMode{".": 0o700, "control.db": 0o600}

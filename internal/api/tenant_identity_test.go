@@ -162,7 +162,7 @@ func TestTenantIdentityBrowserSSOLinkingAndKnownIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire famA: %v", err)
 	}
-	if u, err := auth.NewStore(lease.DB).AuthenticatePassword(ctx, f.famA.member.Email, "member-pass-456"); err != nil || *u != *f.famA.member {
+	if u, _, _, err := auth.NewStore(lease.DB).LoginPassword(ctx, f.famA.member.Email, "member-pass-456"); err != nil || *u != *f.famA.member {
 		t.Fatalf("password after link = %+v (err=%v)", u, err)
 	}
 	_ = lease.Release()
@@ -260,7 +260,7 @@ func TestTenantIdentityBrowserSSOConcurrentLinks(t *testing.T) {
 	// Concurrent links of two different subjects for Bob's email allow exactly
 	// one winner and leave zero partial routes for the loser.
 	subs := [2]string{"bob-race-a", "bob-race-b"}
-	errs := runConcurrentResolve(f.router, ctx, allowLink, []auth.SSOIdentity{
+	_, errs := runConcurrentResolve(f.router, ctx, allowLink, []auth.SSOIdentity{
 		{Provider: idp, Subject: subs[0], Email: f.famB.admin.Email, DisplayName: "Bob A"},
 		{Provider: idp, Subject: subs[1], Email: f.famB.admin.Email, DisplayName: "Bob B"},
 	})
@@ -276,21 +276,44 @@ func TestTenantIdentityBrowserSSOConcurrentLinks(t *testing.T) {
 	}
 
 	// Concurrent links of the SAME subject targeting two different families
-	// must not move the identity or leave a link in the losing family.
+	// must not move the identity or leave a link in the losing family. When the
+	// scheduler serializes the attempts, the later one finds the committed route
+	// and resolves to it (an existing route wins over email), so every success
+	// must resolve to the single routed family's user.
 	famC := f.createFamily("Family C", "carol@example.test", "carol-pass-123", "", "")
-	errs = runConcurrentResolve(f.router, ctx, allowLink, []auth.SSOIdentity{
+	results, errs := runConcurrentResolve(f.router, ctx, allowLink, []auth.SSOIdentity{
 		{Provider: idp, Subject: "shared-sub", Email: f.famA.admin.Email, DisplayName: "Alice"},
 		{Provider: idp, Subject: "shared-sub", Email: famC.admin.Email, DisplayName: "Carol"},
 	})
-	sharedWinner := expectOneWinner(t, "same-subject cross-family race", errs)
-	wantFam := []string{f.famA.id, famC.id}[sharedWinner]
-	loseFam := []string{famC.id, f.famA.id}[sharedWinner]
 	route, err := f.control.LookupSSO(ctx, idp, "shared-sub")
-	if err != nil || route.FamilyID != wantFam {
-		t.Fatalf("shared-sub route = %+v (err=%v), want family %s", route, err, wantFam)
+	if err != nil {
+		t.Fatalf("shared-sub route missing: %v (errs=%v)", err, errs)
 	}
-	if f.countLocalSSO(loseFam) != 0 {
-		t.Fatalf("losing family %s got partial link", loseFam)
+	families := map[string]*auth.User{f.famA.id: f.famA.admin, famC.id: famC.admin}
+	wantUser, ok := families[route.FamilyID]
+	if !ok || route.UserID != wantUser.ID {
+		t.Fatalf("shared-sub route = %+v, want famA admin or famC admin", route)
+	}
+	successes := 0
+	for i, err := range errs {
+		if err != nil {
+			if !errors.Is(err, auth.ErrSSONotPermitted) {
+				t.Fatalf("same-subject cross-family race[%d]: got %v, want ErrSSONotPermitted", i, err)
+			}
+			continue
+		}
+		successes++
+		if results[i].FamilyID != route.FamilyID || results[i].User == nil || results[i].User.ID != wantUser.ID {
+			t.Fatalf("same-subject cross-family race[%d] = %+v, want routed family %s user %s", i, results[i], route.FamilyID, wantUser.ID)
+		}
+	}
+	if successes == 0 {
+		t.Fatalf("same-subject cross-family race: no winner: %v", errs)
+	}
+	for fam := range families {
+		if fam != route.FamilyID && f.countLocalSSO(fam) != 0 {
+			t.Fatalf("losing family %s got partial link", fam)
+		}
 	}
 }
 
@@ -330,7 +353,8 @@ func TestTenantIdentityBrowserSSOPartialStateFailsClosed(t *testing.T) {
 	}
 }
 
-func runConcurrentResolve(r *TenantIdentityRouter, ctx context.Context, policy auth.SSOPolicy, ids []auth.SSOIdentity) []error {
+func runConcurrentResolve(r *TenantIdentityRouter, ctx context.Context, policy auth.SSOPolicy, ids []auth.SSOIdentity) ([]TenantSSOIdentity, []error) {
+	results := make([]TenantSSOIdentity, len(ids))
 	errs := make([]error, len(ids))
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -339,12 +363,12 @@ func runConcurrentResolve(r *TenantIdentityRouter, ctx context.Context, policy a
 		go func(idx int, identity auth.SSOIdentity) {
 			defer wg.Done()
 			<-start
-			_, errs[idx] = r.ResolveBrowserSSO(ctx, identity, policy)
+			results[idx], errs[idx] = r.ResolveBrowserSSO(ctx, identity, policy)
 		}(i, id)
 	}
 	close(start)
 	wg.Wait()
-	return errs
+	return results, errs
 }
 
 func expectOneWinner(t *testing.T, label string, errs []error) int {

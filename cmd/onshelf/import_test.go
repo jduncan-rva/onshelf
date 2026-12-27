@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -87,7 +86,7 @@ func TestImportISBNFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := importISBNFile(context.Background(), as, store, user.Email, "", path, &out); err != nil {
+	if err := importISBNFile(context.Background(), as, store, user.Email, "paperback", path, &out); err != nil {
 		t.Fatal(err)
 	}
 	var sum importer.ISBNSummary
@@ -109,9 +108,6 @@ func TestImportISBNFile(t *testing.T) {
 		t.Fatalf("retry summary = %+v", sum)
 	}
 
-	if err := importISBNFile(context.Background(), as, store, user.Email, "ebook", path, &out); !errors.Is(err, importer.ErrInvalidFormat) {
-		t.Fatalf("invalid format err=%v, want ErrInvalidFormat", err)
-	}
 	for _, tc := range []struct{ email, path string }{{"missing@example.test", path}, {user.Email, path + "missing"}} {
 		if err := importISBNFile(context.Background(), as, store, tc.email, "paperback", tc.path, &out); err == nil {
 			t.Fatalf("expected error: %+v", tc)

@@ -588,3 +588,44 @@ func TestOpenWarningsContributionLookupErrorPropagates(t *testing.T) {
 		t.Fatalf("validate: result=%+v err=%v", validated, err)
 	}
 }
+
+func TestOpenWarningsContributionRepeatedLocalIDRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	rel := makeRelease(t, "1.0.0", func(conn *sql.DB) {
+		seedBook(t, conn, "ow-3", "Repeat Check", "Some Author", "has_warnings", [2]string{"isbn13", "9780000000003"})
+	})
+	env := newOverlayEnv(t, rel)
+
+	w, err := env.store.CreateWork(ctx, env.alice, library.CreateWorkInput{
+		Title:   "Repeat Check",
+		Authors: []string{"Some Author"},
+		ISBN:    "9780000000003",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unmappedID := seedRawWarning(t, env.conn, w.ID, "", "Found family betrayal", "", "minor", "Third act twist", "manual", "")
+	canonicalID := seedRawWarning(t, env.conn, w.ID, "death.parent", "Death of a parent", "death", "moderate", "Off-page mention", "manual", "")
+
+	for name, localID := range map[string]string{
+		"unmapped":  unmappedID,
+		"canonical": canonicalID,
+	} {
+		out, err := env.store.ValidateOpenWarningsContribution(ctx, env.alice, w.ID, library.OpenWarningsContributionInput{
+			CC0Confirmed:        true,
+			OriginalObservation: true,
+			Warnings: []library.OpenWarningsContributionWarningInput{
+				{LocalID: localID, Severity: "minor"},
+				{LocalID: localID, Severity: "minor"},
+			},
+		})
+		if !errors.Is(err, library.ErrInvalidInput) {
+			t.Fatalf("%s: repeated local_id: expected ErrInvalidInput, got %v", name, err)
+		}
+		if out != nil {
+			t.Fatalf("%s: repeated local_id: expected nil payload, got %+v", name, out)
+		}
+	}
+}

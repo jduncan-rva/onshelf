@@ -82,7 +82,7 @@ func TestPasswordRoutes(t *testing.T) {
 	request("GET", "auth/me", "", other, "", 401)
 	request("PUT", "auth/password", `{"new_password":"second password"}`, caller, "", 403)
 	me(caller, "", true)
-	if _, err := store.AuthenticatePassword(ctx, member.Email, "first password"); err != nil {
+	if _, _, _, err := store.LoginPassword(ctx, member.Email, "first password"); err != nil {
 		t.Fatal(err)
 	}
 
