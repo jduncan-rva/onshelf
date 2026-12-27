@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -92,4 +94,49 @@ func TestServeLimitsFamilyWiring(t *testing.T) {
 	if !strings.Contains(body.Body.String(), "family work limit reached") {
 		t.Fatalf("work denial: %s", body.Body)
 	}
+}
+
+// Each family fills its own member and work budgets; denials leave counts
+// unchanged and never consume the other family's budget. Cover enforcement is
+// covered by the internal/metadata budget tests (cover denial is not an HTTP error).
+func TestServeTenantIntegrationQuotas(t *testing.T) {
+	t.Parallel()
+	f := newTenantFixture(t, func(cfg *serveConfig) {
+		cfg.router.MaxFamilyMembers = 2
+		cfg.familyMaxWorks = 2
+	})
+	workCount := func(fam tenantFamily) int {
+		body := f.expect(http.StatusOK, http.MethodGet, "/api/v1/works", nil, tenantCreds{cookie: fam.Admin.Cookie})
+		var payload struct {
+			Works []json.RawMessage `json:"works"`
+		}
+		mustServe(t, json.Unmarshal(body, &payload))
+		return len(payload.Works)
+	}
+	deny := func(fam tenantFamily, path string, payload map[string]string, want string) {
+		t.Helper()
+		res, body := f.request(http.MethodPost, path, payload, tenantCreds{cookie: fam.Admin.Cookie})
+		if res.StatusCode != http.StatusForbidden || !strings.Contains(string(body), want) {
+			t.Fatalf("%s %s: got %d %s, want 403 containing %q", fam.ID, path, res.StatusCode, body, want)
+		}
+	}
+	for i, fam := range []tenantFamily{f.first, f.second} {
+		creds := tenantCreds{cookie: fam.Admin.Cookie}
+		f.expect(http.StatusCreated, http.MethodPost, "/api/v1/users", map[string]string{
+			"email": fmt.Sprintf("member%d@example.test", i), "display_name": "Member", "password": tenantTestPassword,
+		}, creds)
+		deny(fam, "/api/v1/users", map[string]string{
+			"email": fmt.Sprintf("extra%d@example.test", i), "display_name": "Extra", "password": tenantTestPassword,
+		}, "family member limit reached")
+		assertUserCount(t, f, fam, 2)
+
+		for _, title := range []string{"One", "Two"} {
+			f.expect(http.StatusCreated, http.MethodPost, "/api/v1/works", map[string]string{"title": title}, creds)
+		}
+		deny(fam, "/api/v1/works", map[string]string{"title": "Three"}, "family work limit reached")
+		if got := workCount(fam); got != 2 {
+			t.Fatalf("family %s works = %d after denial, want 2", fam.ID, got)
+		}
+	}
+	assertUserCount(t, f, f.first, 2)
 }
