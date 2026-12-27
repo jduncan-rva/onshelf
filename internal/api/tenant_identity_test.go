@@ -325,7 +325,7 @@ func TestTenantIdentityBrowserSSOPartialStateFailsClosed(t *testing.T) {
 	allowLink := auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true}
 
 	// Control route without a local link fails closed (no email fallback).
-	if err := f.control.RegisterSSO(ctx, idp, "control-only", f.famA.id, f.famA.admin.ID); err != nil {
+	if err := f.control.WithSSORoute(ctx, idp, "control-only", f.famA.id, f.famA.admin.ID, nil); err != nil {
 		t.Fatalf("register control-only: %v", err)
 	}
 	if _, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: idp, Subject: "control-only", Email: f.famA.admin.Email}, allowLink); !errors.Is(err, auth.ErrSSONotPermitted) {
@@ -455,7 +455,7 @@ func TestTenantIdentityOIDCAccessTokenDriftFailsClosed(t *testing.T) {
 	iss := f.idp.srv.URL
 
 	// Control route without a local link fails closed.
-	if err := f.control.RegisterSSO(ctx, iss, "missing-local", f.famA.id, f.famA.admin.ID); err != nil {
+	if err := f.control.WithSSORoute(ctx, iss, "missing-local", f.famA.id, f.famA.admin.ID, nil); err != nil {
 		t.Fatalf("register missing-local: %v", err)
 	}
 	if _, err := f.router.AuthenticateAccessToken(ctx, f.idp.mint(t, "missing-local", "onshelf:read", nil)); !errors.Is(err, auth.ErrInvalidAccessToken) {
@@ -463,7 +463,7 @@ func TestTenantIdentityOIDCAccessTokenDriftFailsClosed(t *testing.T) {
 	}
 
 	// Local link pointing to a different user than control.db fails closed.
-	if err := f.control.RegisterSSO(ctx, iss, "wrong-user", f.famA.id, f.famA.admin.ID); err != nil {
+	if err := f.control.WithSSORoute(ctx, iss, "wrong-user", f.famA.id, f.famA.admin.ID, nil); err != nil {
 		t.Fatalf("register wrong-user: %v", err)
 	}
 	f.execFamily(f.famA.id, `INSERT INTO sso_identities (provider, subject, user_id, created_at) VALUES (?, ?, ?, 1)`, iss, "wrong-user", f.famA.member.ID)

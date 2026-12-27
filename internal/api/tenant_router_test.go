@@ -203,7 +203,7 @@ func (f *routerFixture) linkSSO(familyID string, u userJSON, provider, subject s
 	if _, err := auth.NewStore(lease.DB).LinkSSOIdentity(ctx, id, u.ID, auth.SSOPolicy{AllowEmailLinking: true}); err != nil {
 		f.t.Fatalf("link local sso: %v", err)
 	}
-	if err := f.control.RegisterSSO(ctx, provider, subject, familyID, u.ID); err != nil {
+	if err := f.control.WithSSORoute(ctx, provider, subject, familyID, u.ID, nil); err != nil {
 		f.t.Fatalf("register sso route: %v", err)
 	}
 }
