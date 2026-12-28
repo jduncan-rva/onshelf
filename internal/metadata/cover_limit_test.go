@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -143,13 +144,37 @@ func TestCoverPartialWriteCleansUp(t *testing.T) {
 	}
 }
 
-func TestCoverBudgetIgnoresTemporaryFiles(t *testing.T) {
+func TestCoverBudgetCountsTemporaryFiles(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, coverTempPrefix+"abandoned"), testPNG, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkCoverBudget(dir, "cover.png", 0); err != nil {
-		t.Fatalf("temporary file charged to budget: %v", err)
+	if err := checkCoverBudget(dir, "cover.png", 0); !errors.Is(err, ErrCoverLimit) {
+		t.Fatalf("temporary file should count toward budget: %v", err)
+	}
+}
+
+func TestCoverRemovesStaleTemps(t *testing.T) {
+	t.Parallel()
+	for _, limit := range []int64{0, int64(len(testPNG))} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			res, _ := olServer(t, nil)
+			res.cfg.MaxCoverBytes = limit
+			dir := res.cfg.CoversDir
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			stale := filepath.Join(dir, coverTempPrefix+"abandoned")
+			if err := os.WriteFile(stale, testPNG, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := res.DownloadCover(context.Background(), "new", res.cfg.OpenLibraryBase+"/cover.png"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("stale file remains: %v", err)
+			}
+		})
 	}
 }
