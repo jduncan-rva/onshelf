@@ -6,7 +6,19 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/library"
 )
 
+// titleMatch ranks how a candidate title matched the requested title.
+// Higher values are stronger; exact always outranks a subtitle-stripped match.
+type titleMatch int
+
+const (
+	titleNoMatch titleMatch = iota
+	titleSubtitleMatch
+	titleExactMatch
+)
+
 // MatchOpenLibrary selects the best Open Library work with a matching title and author.
+// Title quality dominates: a subtitle-stripped match is only chosen when no candidate
+// matches exactly. Cover/ISBN score breaks ties within the same match quality.
 func MatchOpenLibrary(wantTitle, wantAuthor string, results []library.CandidateBook) (library.CandidateBook, bool) {
 	wantFull := normalizeMatchTitle(wantTitle)
 	wantBase := normalizeMatchTitle(stripSubtitle(wantTitle))
@@ -15,31 +27,38 @@ func MatchOpenLibrary(wantTitle, wantAuthor string, results []library.CandidateB
 		return library.CandidateBook{}, false
 	}
 	var best library.CandidateBook
-	found := false
+	bestMatch := titleNoMatch
 	for _, cb := range results {
 		if cb.Source != "openlibrary" || strings.TrimSpace(cb.OpenLibraryWorkKey) == "" {
 			continue
 		}
-		if !titlesMatch(wantFull, wantBase, cb.Title) || !hasAuthor(cb.Authors, na) {
+		m := matchTitle(wantFull, wantBase, cb.Title)
+		if m == titleNoMatch || !hasAuthor(cb.Authors, na) {
 			continue
 		}
-		if !found || candidateScore(cb) > candidateScore(best) {
-			best = cb
-			found = true
+		if m > bestMatch || (m == bestMatch && candidateScore(cb) > candidateScore(best)) {
+			best, bestMatch = cb, m
 		}
 	}
-	return best, found
+	return best, bestMatch != titleNoMatch
 }
 
 func titlesMatch(wantFull, wantBase, gotTitle string) bool {
+	return matchTitle(wantFull, wantBase, gotTitle) != titleNoMatch
+}
+
+func matchTitle(wantFull, wantBase, gotTitle string) titleMatch {
 	gotFull := normalizeMatchTitle(gotTitle)
 	if gotFull == "" {
-		return false
+		return titleNoMatch
 	}
-	if gotFull == wantFull || gotFull == wantBase {
-		return true
+	if gotFull == wantFull {
+		return titleExactMatch
 	}
-	return normalizeMatchTitle(stripSubtitle(gotTitle)) == wantFull
+	if gotFull == wantBase || normalizeMatchTitle(stripSubtitle(gotTitle)) == wantFull {
+		return titleSubtitleMatch
+	}
+	return titleNoMatch
 }
 
 func stripSubtitle(raw string) string {
