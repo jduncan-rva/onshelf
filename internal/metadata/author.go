@@ -83,12 +83,14 @@ func (r *Resolver) LookupAuthor(ctx context.Context, name, olKey string) (*libra
 }
 
 func (r *Resolver) finalizeAuthorLookup(name string, state authorLookupState) (*library.CandidateAuthor, error) {
+	var partialErr error
 	if len(state.failures) > 0 {
 		joined := r.redact(fmt.Errorf("author lookup %q: %w", name, errors.Join(state.failures...)))
 		if !state.matched {
 			return nil, joined
 		}
 		log.Printf("metadata: partial failure: %v", joined)
+		partialErr = joined
 	}
 	if !state.matched {
 		return nil, nil
@@ -96,7 +98,7 @@ func (r *Resolver) finalizeAuthorLookup(name string, state authorLookupState) (*
 	state.cand.WikipediaURL = sanitizeExternalURL(state.cand.WikipediaURL)
 	state.cand.WebsiteURL = sanitizeExternalURL(state.cand.WebsiteURL)
 	state.cand.PhotoURL = sanitizeExternalURL(state.cand.PhotoURL)
-	return state.cand, nil
+	return state.cand, partialErr
 }
 
 type openLibraryAuthorProfile struct {

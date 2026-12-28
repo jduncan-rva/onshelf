@@ -389,8 +389,8 @@ func TestLookupAuthorPartialFailuresLoggedAndDataRetained(t *testing.T) {
 			WikipediaBase:   srv.URL,
 		})
 		cand, err := res.LookupAuthor(context.Background(), "Frank Herbert", "OL79034A")
-		if err != nil || cand == nil {
-			t.Fatalf("LookupAuthor = (%+v, %v), want candidate", cand, err)
+		if err == nil || cand == nil {
+			t.Fatalf("LookupAuthor = (%+v, %v), want candidate and error", cand, err)
 		}
 		if cand.WebsiteURL != "https://official.example.com" {
 			t.Fatalf("expected Wikidata P856 website to override OL, got %q", cand.WebsiteURL)
@@ -436,8 +436,8 @@ func TestLookupAuthorPartialFailuresLoggedAndDataRetained(t *testing.T) {
 			HardcoverToken:  secret,
 		})
 		cand, err := res.LookupAuthor(context.Background(), "Surviving Author", "")
-		if err != nil || cand == nil {
-			t.Fatalf("LookupAuthor = (%+v, %v), want candidate", cand, err)
+		if err == nil || cand == nil {
+			t.Fatalf("LookupAuthor = (%+v, %v), want candidate and error", cand, err)
 		}
 		if cand.Bio != "Survived via Wikipedia." || cand.Source != "" {
 			t.Fatalf("unexpected surviving candidate: %+v", cand)
