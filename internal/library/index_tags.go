@@ -468,3 +468,25 @@ func (s *Store) FailWorkIndexTags(ctx context.Context, job WorkIndexJob, msg str
 	}
 	return tx.Commit()
 }
+
+// projectDisabledTagIndexing presents a stored pending tag-index job as failed
+// while LLM features are disabled. The stored row is left untouched so
+// re-enabling still auto-indexes the work.
+func (s *Store) projectDisabledTagIndexing(ctx context.Context, d *WorkDetail) error {
+	if d.IndexTagsStatus != "pending" {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("begin llm enabled read: %w", err)
+	}
+	defer tx.Rollback()
+	enabled, err := s.llmEnabledTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		d.IndexTagsStatus, d.IndexTagsError = "failed", ExtractionDisabledError
+	}
+	return nil
+}
