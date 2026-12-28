@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestIsBlockedProviderAddr(t *testing.T) {
@@ -148,5 +151,41 @@ func TestClientsAllowLoopbackMockServers(t *testing.T) {
 	}
 	if _, err := NewRerankClient(RerankerConfig{BaseURL: base, ModelID: "m"}).Rerank(context.Background(), "q", []string{"doc"}); err != nil {
 		t.Errorf("rerank loopback failed: %v", err)
+	}
+}
+
+func TestClientsShareTransportAndReuseConnection(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	t.Cleanup(srv.Close)
+	clients := []*http.Client{noRedirectClient(time.Second), noRedirectClient(2 * time.Second)}
+	if clients[0].Transport != clients[1].Transport {
+		t.Fatal("clients do not share a transport")
+	}
+	for i, client := range clients {
+		var reused bool
+		ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused },
+		})
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.Copy(io.Discard, resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := resp.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 && !reused {
+			t.Fatal("second client did not reuse the first client's connection")
+		}
 	}
 }

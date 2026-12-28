@@ -159,10 +159,8 @@ func checkProviderDialAddr(_, address string, _ syscall.RawConn) error {
 	return nil
 }
 
-// noRedirectClient never follows redirects (which could leak the key), ignores
-// proxy env vars so the dialed address is the real destination, and refuses
-// link-local/cloud-metadata addresses at dial time.
-func noRedirectClient(timeout time.Duration) *http.Client {
+// providerTransport shares guarded keep-alive connections across provider clients.
+var providerTransport = func() *http.Transport {
 	dialer := &net.Dialer{
 		Timeout:   30 * time.Second,
 		KeepAlive: 30 * time.Second,
@@ -171,9 +169,15 @@ func noRedirectClient(timeout time.Duration) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.DialContext = dialer.DialContext
+	return transport
+}()
+
+// noRedirectClient never follows redirects (which could leak the key), ignores
+// proxy env vars, and refuses link-local addresses at dial time.
+func noRedirectClient(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: transport,
+		Transport: providerTransport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
