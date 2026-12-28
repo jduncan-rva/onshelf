@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -477,4 +478,43 @@ func hasOverrideKey(keys []string, key string) bool {
 		}
 	}
 	return false
+}
+
+func TestGetWorkProjectsPendingTagIndexingWhileLLMDisabled(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	alice, err := auth.NewStore(conn).SetupAdmin(ctx, "alice@test.test", "Alice", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(conn, filepath.Join(dir, "covers"))
+	enabled := true
+	s.SetLLMEnabledLookup(func(context.Context, *sql.Tx) (bool, error) { return enabled, nil })
+	w, err := s.CreateWork(ctx, alice.ID, CreateWorkInput{Title: "Queued Book", Owned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, err := s.GetWork(ctx, alice.ID, w.ID); err != nil || d.IndexTagsStatus != "pending" || d.IndexTagsError != "" {
+		t.Fatalf("enabled: status=%q err=%q, %v", d.IndexTagsStatus, d.IndexTagsError, err)
+	}
+	enabled = false
+	d, err := s.GetWork(ctx, alice.ID, w.ID)
+	if err != nil || d.IndexTagsStatus != "failed" || d.IndexTagsError != ExtractionDisabledError {
+		t.Fatalf("disabled: status=%q err=%q, %v", d.IndexTagsStatus, d.IndexTagsError, err)
+	}
+	var status string
+	var attempts int
+	if err := conn.QueryRowContext(ctx, `SELECT index_tags_status, index_tags_attempts FROM works WHERE id = ?`, w.ID).Scan(&status, &attempts); err != nil || status != "pending" || attempts != 0 {
+		t.Fatalf("stored row status=%q attempts=%d, %v", status, attempts, err)
+	}
+	enabled = true
+	if d, err := s.GetWork(ctx, alice.ID, w.ID); err != nil || d.IndexTagsStatus != "pending" {
+		t.Fatalf("re-enabled: status=%q, %v", d.IndexTagsStatus, err)
+	}
 }

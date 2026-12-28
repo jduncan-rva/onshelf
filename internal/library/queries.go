@@ -136,6 +136,9 @@ func (s *Store) getWork(ctx context.Context, userID, workID string, family bool)
 	}
 	d.HasCover = coverPath != ""
 	d.MetadataOverrides = decodeStringSlice(overridesJSON)
+	if err := s.projectDisabledTagIndexing(ctx, &d); err != nil {
+		return nil, err
+	}
 
 	if err := s.hydrateCatalogBatch(ctx, []string{d.ID}, map[string]*WorkSummary{d.ID: &d.WorkSummary}); err != nil {
 		return nil, err
