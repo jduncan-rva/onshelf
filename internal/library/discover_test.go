@@ -725,6 +725,74 @@ func TestDiscoverProfileCapPrioritizesSignalAndKeepsExclusions(t *testing.T) {
 	}
 }
 
+func TestDiscoverImpressionFieldsRankAheadWithinGroup(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, _, aliceID, _, _ := newDiscoverTestEnv(t)
+
+	ptr := func(v string) *string { return &v }
+	create := func(title, status string, imp *Impression) {
+		t.Helper()
+		w, err := store.CreateWork(ctx, aliceID, CreateWorkInput{
+			Title: title, Authors: []string{"Author"}, OpenLibraryWorkKey: "/works/" + title, Status: status,
+		})
+		if err != nil {
+			t.Fatalf("create %s: %v", title, err)
+		}
+		if imp != nil {
+			if _, err := store.UpsertUserState(ctx, aliceID, w.ID, UserStateInput{Impression: imp}); err != nil {
+				t.Fatalf("impression %s: %v", title, err)
+			}
+		}
+	}
+	empty := func() *Impression {
+		return &Impression{Moods: []string{}, Worked: []string{}, Dragged: []string{}}
+	}
+	// Titles sort after "Aa Plain", so only the impression signal can lift them.
+	withMoods := empty()
+	withMoods.Moods = []string{"reflective"}
+	withPace := empty()
+	withPace.Pace = ptr("slow")
+	withWorked := empty()
+	withWorked.Worked = []string{"plot"}
+	withDragged := empty()
+	withDragged.Dragged = []string{"pacing"}
+	withKeep := empty()
+	withKeep.Keep = ptr("reread")
+	withDNF := empty()
+	withDNF.DNFReason = ptr("pacing")
+
+	create("Aa Plain", "read", nil)
+	create("Zz Moods", "read", withMoods)
+	create("Zz Pace", "read", withPace)
+	create("Zz Worked", "read", withWorked)
+	create("Zz Dragged", "read", withDragged)
+	create("Zz Keep", "read", withKeep)
+	create("Zz DNF", "dnf", withDNF)
+
+	profile, err := store.GetDiscoverProfile(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("profile: %v", err)
+	}
+	pos := map[string]int{}
+	for i, b := range profile.Books {
+		pos[b.Title] = i
+	}
+	plain, ok := pos["Aa Plain"]
+	if !ok {
+		t.Fatalf("plain book missing from profile")
+	}
+	for _, title := range []string{"Zz Moods", "Zz Pace", "Zz Worked", "Zz Dragged", "Zz Keep", "Zz DNF"} {
+		i, ok := pos[title]
+		if !ok {
+			t.Fatalf("%s missing from profile", title)
+		}
+		if i > plain {
+			t.Fatalf("%s at %d should rank ahead of plain read book at %d", title, i, plain)
+		}
+	}
+}
+
 func TestDiscoverReplaceIfAnyPreservesStateWhenAllExcluded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

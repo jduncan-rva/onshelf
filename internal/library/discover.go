@@ -263,49 +263,53 @@ func (s *Store) GetDiscoverProfile(ctx context.Context, userID string) (*Discove
 	if err := tx.QueryRowContext(ctx, discoverHistoryCountSQL("?"), userID, userID).Scan(&profile.HistoryCount); err != nil {
 		return nil, fmt.Errorf("count discover history: %w", err)
 	}
+	// The impression fields are projected once in the CTE; the ORDER BY and the
+	// select list both read those columns instead of repeating the JSON paths.
 	rows, err := tx.QueryContext(ctx, `
-		SELECT w.title,
+		WITH profile AS (
+			SELECT w.id AS work_id, w.title, w.sort_title,
+				COALESCE(w.genres_json, '[]') AS genres,
+				COALESCE(ub.status, 'none') AS status,
+				ub.rating,
+				COALESCE(rr.last_finished_at, '') AS finished_at,
+				COALESCE(rr.read_count, 0) AS read_count,
+				COALESCE(json_extract(ub.impression_json, '$.moods'), '[]') AS moods,
+				COALESCE(json_extract(ub.impression_json, '$.pace'), '') AS pace,
+				COALESCE(json_extract(ub.impression_json, '$.worked'), '[]') AS worked,
+				COALESCE(json_extract(ub.impression_json, '$.dragged'), '[]') AS dragged,
+				COALESCE(json_extract(ub.impression_json, '$.dnf_reason'), '') AS dnf_reason,
+				COALESCE(json_extract(ub.impression_json, '$.keep'), '') AS keep
+			FROM works w
+			LEFT JOIN user_books ub ON ub.work_id = w.id AND ub.user_id = ?
+			LEFT JOIN (
+				SELECT work_id, COUNT(*) AS read_count, MAX(finished_at) AS last_finished_at
+				FROM read_runs
+				WHERE user_id = ? AND status = 'finished'
+				GROUP BY work_id
+			) rr ON rr.work_id = w.id
+			WHERE `+discoverLibraryWork+`
+		)
+		SELECT title,
 			COALESCE((SELECT json_group_array(name) FROM (
 				SELECT a.name FROM work_authors wa JOIN authors a ON a.id = wa.author_id
-				WHERE wa.work_id = w.id ORDER BY wa.position
+				WHERE wa.work_id = profile.work_id ORDER BY wa.position
 			)), '[]'),
-			COALESCE(w.genres_json, '[]'),
-			COALESCE(ub.status, 'none'),
-			ub.rating,
-			COALESCE(rr.last_finished_at, ''),
-			COALESCE(rr.read_count, 0),
-			COALESCE(json_extract(ub.impression_json, '$.moods'), '[]'),
-			COALESCE(json_extract(ub.impression_json, '$.pace'), ''),
-			COALESCE(json_extract(ub.impression_json, '$.worked'), '[]'),
-			COALESCE(json_extract(ub.impression_json, '$.dragged'), '[]'),
-			COALESCE(json_extract(ub.impression_json, '$.dnf_reason'), ''),
-			COALESCE(json_extract(ub.impression_json, '$.keep'), '')
-		FROM works w
-		LEFT JOIN user_books ub ON ub.work_id = w.id AND ub.user_id = ?
-		LEFT JOIN (
-			SELECT work_id, COUNT(*) AS read_count, MAX(finished_at) AS last_finished_at
-			FROM read_runs
-			WHERE user_id = ? AND status = 'finished'
-			GROUP BY work_id
-		) rr ON rr.work_id = w.id
-		WHERE `+discoverLibraryWork+`
+			genres, status, rating, finished_at, read_count,
+			moods, pace, worked, dragged, dnf_reason, keep
+		FROM profile
 		ORDER BY
 			CASE
-				WHEN COALESCE(ub.status, 'none') IN ('read', 'dnf') OR ub.rating IS NOT NULL OR COALESCE(rr.read_count, 0) > 0 THEN 0
-				WHEN COALESCE(ub.status, 'none') = 'reading' THEN 1
+				WHEN status IN ('read', 'dnf') OR rating IS NOT NULL OR read_count > 0 THEN 0
+				WHEN status = 'reading' THEN 1
 				ELSE 2
 			END ASC,
 			CASE WHEN
-				COALESCE(json_extract(ub.impression_json, '$.moods'), '[]') != '[]'
-				OR COALESCE(json_extract(ub.impression_json, '$.pace'), '') != ''
-				OR COALESCE(json_extract(ub.impression_json, '$.worked'), '[]') != '[]'
-				OR COALESCE(json_extract(ub.impression_json, '$.dragged'), '[]') != '[]'
-				OR COALESCE(json_extract(ub.impression_json, '$.dnf_reason'), '') != ''
-				OR COALESCE(json_extract(ub.impression_json, '$.keep'), '') != ''
+				moods != '[]' OR pace != '' OR worked != '[]' OR dragged != '[]'
+				OR dnf_reason != '' OR keep != ''
 			THEN 0 ELSE 1 END ASC,
-			COALESCE(rr.last_finished_at, '') DESC,
-			COALESCE(ub.rating, 0) DESC,
-			w.sort_title ASC
+			finished_at DESC,
+			COALESCE(rating, 0) DESC,
+			sort_title ASC
 		LIMIT ?
 	`, userID, userID, userID, userID, userID, userID, DiscoverProfileMaxBooks)
 	if err != nil {
