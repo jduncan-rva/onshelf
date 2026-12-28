@@ -2,6 +2,7 @@ package openwarnings
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"testing"
@@ -33,15 +34,43 @@ func (f *fakeStateStore) RecordInstalled(_ context.Context, m *Manifest, dir str
 	if f.installErr != nil {
 		return f.installErr
 	}
+	counts, err := json.Marshal(m.Counts)
+	if err != nil {
+		return err
+	}
+	gz, _ := m.artifact(artifactSQLiteGz)
+	tax, _ := m.artifact(artifactTaxonomy)
+	notice, _ := m.artifact(artifactNotice)
+	now := time.Now().UnixMilli()
 	f.state.ActiveDir = dir
 	f.state.Version = m.Version
+	f.state.SchemaVersion = m.SchemaVersion
 	f.state.TaxonomyVersion = m.TaxonomyVersion
+	f.state.GeneratedAt = m.GeneratedAt
+	f.state.ContributeURL = m.ContributeURL
+	f.state.SQLiteSHA = gz.SHA256
+	f.state.TaxonomySHA = tax.SHA256
+	f.state.NoticeSHA = notice.SHA256
+	f.state.CountsJSON = string(counts)
 	f.state.LastError = ""
+	f.state.LastCheckedAt = now
+	f.state.LastSyncedAt = now
 	return nil
 }
-func (f *fakeStateStore) ClearInstalled(_ context.Context, msg string) error {
+func (f *fakeStateStore) ClearInstalled(_ context.Context, expectedDir, msg string) error {
+	if expectedDir == "" || f.state.ActiveDir != expectedDir {
+		return nil
+	}
 	f.state.ActiveDir = ""
 	f.state.Version = ""
+	f.state.SchemaVersion = ""
+	f.state.TaxonomyVersion = ""
+	f.state.GeneratedAt = ""
+	f.state.ContributeURL = ""
+	f.state.SQLiteSHA = ""
+	f.state.TaxonomySHA = ""
+	f.state.NoticeSHA = ""
+	f.state.CountsJSON = "{}"
 	f.state.LastError = msg
 	return nil
 }

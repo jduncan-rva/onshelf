@@ -78,6 +78,6 @@ func (s *controlStateStore) RecordInstalled(ctx context.Context, m *Manifest, di
 	})
 }
 
-func (s *controlStateStore) ClearInstalled(ctx context.Context, lastError string) error {
-	return s.control.ClearOpenWarningsInstalled(ctx, lastError)
+func (s *controlStateStore) ClearInstalled(ctx context.Context, expectedDir, lastError string) error {
+	return s.control.ClearOpenWarningsInstalled(ctx, expectedDir, lastError)
 }
