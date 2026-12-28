@@ -1,5 +1,4 @@
 export interface User {
-  family_id: string;
   id: string;
   email: string;
   display_name: string;

@@ -134,7 +134,16 @@
             <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
               {#if editingId === family.id}
                 <label class="sr-only" for={`family-name-${family.id}`}>Family name</label>
-                <input id={`family-name-${family.id}`} class="input-field min-w-0 flex-1" bind:value={editName} disabled={busy} />
+                <input
+                  id={`family-name-${family.id}`}
+                  class="input-field min-w-0 flex-1"
+                  bind:value={editName}
+                  disabled={busy}
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter') { e.preventDefault(); void saveRename(family); }
+                    else if (e.key === 'Escape') { e.preventDefault(); editingId = ''; setRowError(family.id, ''); }
+                  }}
+                />
                 <button type="button" class="btn-primary" disabled={busy} onclick={() => saveRename(family)}>{busy ? 'Saving…' : 'Save'}</button>
                 <button type="button" class="btn-quiet" disabled={busy} onclick={() => { editingId = ''; setRowError(family.id, ''); }}>Cancel</button>
               {:else}
@@ -174,24 +183,24 @@
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
           <label for="new-family-name" class="field-label">Family name</label>
-          <input id="new-family-name" class="input-field" bind:value={form.name} disabled={creating} />
+          <input id="new-family-name" class="input-field mt-1 w-full" bind:value={form.name} disabled={creating} />
         </div>
         <div>
           <label for="new-family-display" class="field-label">Admin display name</label>
-          <input id="new-family-display" class="input-field" autocomplete="off" bind:value={form.display_name} disabled={creating} />
+          <input id="new-family-display" class="input-field mt-1 w-full" autocomplete="off" bind:value={form.display_name} disabled={creating} />
         </div>
         <div>
           <label for="new-family-email" class="field-label">Admin email</label>
-          <input id="new-family-email" type="email" class="input-field" autocomplete="off" bind:value={form.email} disabled={creating} />
+          <input id="new-family-email" type="email" class="input-field mt-1 w-full" autocomplete="off" bind:value={form.email} disabled={creating} />
         </div>
         <div>
           <label for="new-family-password" class="field-label">Admin password</label>
-          <input id="new-family-password" type="password" class="input-field" autocomplete="new-password" bind:value={form.password} disabled={creating} />
+          <input id="new-family-password" type="password" class="input-field mt-1 w-full" autocomplete="new-password" bind:value={form.password} disabled={creating} />
         </div>
         {#if allowRoles}
           <div>
             <label for="new-family-role" class="field-label">Role</label>
-            <select id="new-family-role" class="input-field" bind:value={form.role} disabled={creating}>
+            <select id="new-family-role" class="input-field mt-1 w-full" bind:value={form.role} disabled={creating}>
               {#each FAMILY_ROLES as r}<option value={r.value}>{r.label}</option>{/each}
             </select>
           </div>
