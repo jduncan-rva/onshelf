@@ -45,7 +45,16 @@ func TestAuditConfigEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ow, err := openwarnings.NewService(ctx, openwarnings.Config{DB: conn, DataDir: dir, Disabled: true})
+	control, err := db.OpenControl(filepath.Join(dir, "control.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = control.Close() })
+	owState, err := openwarnings.NewControlStateStore(control)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ow, err := openwarnings.NewService(ctx, openwarnings.Config{StateStore: owState, DataDir: dir, Disabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}

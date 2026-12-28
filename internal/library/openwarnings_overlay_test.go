@@ -296,10 +296,19 @@ func newOverlayEnv(t *testing.T, initial *testRelease) overlayEnv {
 	srv := httptest.NewServer(m)
 	t.Cleanup(srv.Close)
 
+	control, err := db.OpenControl(filepath.Join(dir, "control.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = control.Close() })
+	owState, err := openwarnings.NewControlStateStore(control)
+	if err != nil {
+		t.Fatal(err)
+	}
 	svc, err := openwarnings.NewService(context.Background(), openwarnings.Config{
-		DB:      conn,
-		DataDir: dir,
-		BaseURL: srv.URL + "/",
+		StateStore: owState,
+		DataDir:    dir,
+		BaseURL:    srv.URL + "/",
 	})
 	if err != nil {
 		t.Fatal(err)

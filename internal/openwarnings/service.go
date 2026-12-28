@@ -49,7 +49,6 @@ var (
 
 // Config configures the OpenWarnings service.
 type Config struct {
-	DB         *sql.DB
 	StateStore StateStore
 	DataDir    string
 	// BaseURL overrides DefaultBaseURL (ONSHELF_OPENWARNINGS_BASE_URL) for self-hosted mirrors.
@@ -127,8 +126,8 @@ type Service struct {
 // NewService validates the configuration and loads any installed dataset read-only. It makes no
 // network calls; a dataset that fails to load is logged, cleared and replaced by the embedded taxonomy.
 func NewService(ctx context.Context, cfg Config) (*Service, error) {
-	if (cfg.DB == nil && cfg.StateStore == nil) || cfg.DataDir == "" {
-		return nil, errors.New("openwarnings: DB and DataDir are required")
+	if cfg.StateStore == nil || cfg.DataDir == "" {
+		return nil, errors.New("openwarnings: StateStore and DataDir are required")
 	}
 	custom := cfg.BaseURL != "" && cfg.BaseURL != DefaultBaseURL
 	raw := DefaultBaseURL
@@ -153,9 +152,6 @@ func NewService(ctx context.Context, cfg Config) (*Service, error) {
 	releases := filepath.Join(cfg.DataDir, "openwarnings", "releases")
 	if err := os.MkdirAll(releases, 0o700); err != nil {
 		return nil, fmt.Errorf("openwarnings: create releases dir: %w", err)
-	}
-	if cfg.StateStore == nil {
-		cfg.StateStore = &sqliteStateStore{db: cfg.DB}
 	}
 	svcCtx, cancel := context.WithCancel(context.Background())
 	s := &Service{

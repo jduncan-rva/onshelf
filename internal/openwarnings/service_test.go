@@ -181,24 +181,29 @@ func newMirror(t *testing.T, rel *release) (*mirror, *httptest.Server) {
 }
 
 type fixture struct {
-	db      *sql.DB
+	control *db.Control
+	state   StateStore
 	dataDir string
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	dataDir := t.TempDir()
-	conn, err := db.Open(filepath.Join(dataDir, "onshelf.db"))
+	control, err := db.OpenControl(filepath.Join(dataDir, "control.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = conn.Close() })
-	return &fixture{db: conn, dataDir: dataDir}
+	t.Cleanup(func() { _ = control.Close() })
+	state, err := NewControlStateStore(control)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &fixture{control: control, state: state, dataDir: dataDir}
 }
 
 func (f *fixture) service(t *testing.T, cfg Config) *Service {
 	t.Helper()
-	cfg.DB, cfg.DataDir = f.db, f.dataDir
+	cfg.StateStore, cfg.DataDir = f.state, f.dataDir
 	s, err := NewService(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -451,7 +456,7 @@ func TestCrossOriginRedirectPolicy(t *testing.T) {
 	origin := redirectTo(tlsSrv.URL)
 	u, _ := url.Parse(origin.URL)
 	u.User = url.UserPassword("reader", "s3cret")
-	if _, err := NewService(context.Background(), Config{DB: f.db, DataDir: f.dataDir, BaseURL: u.String() + "/?token=hidden"}); err == nil ||
+	if _, err := NewService(context.Background(), Config{StateStore: f.state, DataDir: f.dataDir, BaseURL: u.String() + "/?token=hidden"}); err == nil ||
 		strings.Contains(err.Error(), "hidden") || strings.Contains(err.Error(), "s3cret") {
 		t.Fatalf("query base URL accepted or leaked: %v", err)
 	}
@@ -522,7 +527,7 @@ func TestAddressGuards(t *testing.T) {
 		t.Fatalf("mirror client reached link-local: %v", err)
 	}
 	for _, raw := range []string{"http://169.254.169.254/latest/", "http://[fe80::1]/", "ftp://mirror.lan/", "http://0.0.0.0/"} {
-		if _, err := NewService(context.Background(), Config{DB: newFixture(t).db, DataDir: t.TempDir(), BaseURL: raw}); err == nil {
+		if _, err := NewService(context.Background(), Config{StateStore: newFixture(t).state, DataDir: t.TempDir(), BaseURL: raw}); err == nil {
 			t.Errorf("NewService accepted base URL %s", raw)
 		}
 	}

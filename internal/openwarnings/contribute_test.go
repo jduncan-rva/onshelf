@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jduncan-rva/onshelf/internal/db"
 	"github.com/jduncan-rva/onshelf/internal/version"
 )
 
@@ -34,7 +35,10 @@ func validContributionPayload() ContributionPayload {
 
 func seedManifestContributeURL(t *testing.T, f *fixture, rawURL string) {
 	t.Helper()
-	if _, err := f.db.Exec(`UPDATE household_openwarnings_settings SET contribute_url = ? WHERE id = 1`, rawURL); err != nil {
+	if err := f.control.RecordOpenWarningsInstalled(context.Background(), db.ControlOpenWarnings{
+		ContributeURL: rawURL,
+		CountsJSON:    "{}",
+	}); err != nil {
 		t.Fatalf("seed manifest contribute_url: %v", err)
 	}
 }
@@ -51,13 +55,13 @@ func TestContributeStartupValidation(t *testing.T) {
 
 	for _, token := range []string{"secret-token", "  secret-token  "} {
 		_, err := NewService(context.Background(), Config{
-			DB: f.db, DataDir: f.dataDir, ContributeToken: token,
+			StateStore: f.state, DataDir: f.dataDir, ContributeToken: token,
 		})
 		if err == nil || strings.Contains(err.Error(), "secret-token") {
 			t.Fatalf("ContributeToken without ContributeURL err = %v", err)
 		}
 		_, err = NewService(context.Background(), Config{
-			DB: f.db, DataDir: f.dataDir, ContributeURL: "   ", ContributeToken: token,
+			StateStore: f.state, DataDir: f.dataDir, ContributeURL: "   ", ContributeToken: token,
 		})
 		if err == nil || strings.Contains(err.Error(), "secret-token") {
 			t.Fatalf("ContributeToken with blank ContributeURL err = %v", err)
@@ -79,7 +83,7 @@ func TestContributeStartupValidation(t *testing.T) {
 	}
 	for _, raw := range badURLs {
 		_, err := NewService(context.Background(), Config{
-			DB: f.db, DataDir: f.dataDir, ContributeURL: raw,
+			StateStore: f.state, DataDir: f.dataDir, ContributeURL: raw,
 		})
 		if err == nil {
 			t.Errorf("NewService accepted invalid ContributeURL %q", raw)
