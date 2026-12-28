@@ -225,7 +225,6 @@ type tenantServe struct {
 	pool        *tenant.Pool
 	warnings    *openwarnings.Service
 	coordinator *tenant.Coordinator
-	families    *serveFamilies
 	router      *api.TenantRouter
 
 	requests sync.RWMutex
@@ -253,7 +252,6 @@ func newTenantServe(ctx context.Context, dataDir string, key *secretkey.MasterKe
 	}
 
 	families := &serveFamilies{control: app.control, key: key, maxWorks: cfg.familyMaxWorks, metadata: cfg.metadata, abs: cfg.abs, warnings: app.warnings}
-	app.families = families
 	app.pool.SetOnEvict(families.evict)
 	app.coordinator, err = tenant.StartCoordinator(ctx, tenant.CoordinatorConfig{
 		Pool: app.pool, Registry: app.control, Families: app.activeFamilies, Pass: families.runOnce,
