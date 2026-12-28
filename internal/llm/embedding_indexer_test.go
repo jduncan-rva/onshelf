@@ -602,3 +602,107 @@ func TestEmbeddingIndexerCursorSkipsWorkMadeDueBehindIt(t *testing.T) {
 		t.Fatalf("next wake requests = %v, want one extra request for the edited work", got[n/embeddingBatch:])
 	}
 }
+
+func TestEmbeddingIndexerOutageAfterPartialSplit(t *testing.T) {
+	t.Parallel()
+	const (
+		half    = embeddingBatch / 2
+		quarter = half / 2
+		n       = embeddingBatch + 5
+	)
+	// Poison sits in the right half's second quarter ([12..15]) so the outage on
+	// request 4 hits [8..11] after [0..7] has already been committed.
+	reject := rejectingProvider(fmt.Sprintf("Work %03d", half+quarter+2))
+	var mu sync.Mutex
+	var got [][]string
+	f := newIndexerFixture(t, n, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body struct {
+			Input []string `json:"input"`
+		}
+		_ = json.Unmarshal(raw, &body)
+		mu.Lock()
+		got = append(got, body.Input)
+		reqNum := len(got)
+		mu.Unlock()
+		if reqNum >= 4 {
+			http.Error(w, "overloaded", http.StatusServiceUnavailable)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		reject(w, r)
+	})
+	ctx := context.Background()
+	beforeMs := time.Now().UnixMilli()
+
+	f.x.RunOnce(ctx)
+
+	mu.Lock()
+	requests := append([][]string(nil), got...)
+	mu.Unlock()
+	wantRanges := [][2]int{{0, embeddingBatch}, {0, half}, {half, embeddingBatch}, {half, half + quarter}}
+	assertRequestRanges(t, requests, wantRanges)
+
+	// Sub-batch [0..half) committed before the outage stays stored and usable.
+	if saved := f.rowCount(t, `vector IS NOT NULL AND error = '' AND attempts = 0`); saved != half {
+		t.Fatalf("persisted vectors = %d, want %d", saved, half)
+	}
+	if total := f.rowCount(t, `1=1`); total != half+quarter {
+		t.Fatalf("total rows = %d, want %d", total, half+quarter)
+	}
+	vecs, err := f.lib.WorkEmbeddings(ctx, f.spaceID, f.ids[:half])
+	if err != nil || len(vecs) != half {
+		t.Fatalf("saved WorkEmbeddings = %d, %v; want %d", len(vecs), err, half)
+	}
+	for i, id := range f.ids[:half] {
+		v := vecs[id]
+		if len(v) != 2 || v[0] <= 0 || v[1] <= 0 {
+			t.Fatalf("saved vector for work %d (%s) = %v, want normalized 2-dim vector", i, id, v)
+		}
+		if normSq := v[0]*v[0] + v[1]*v[1]; normSq < 0.99 || normSq > 1.01 {
+			t.Fatalf("saved vector for work %d (%s) norm^2 = %f, want ~1", i, id, normSq)
+		}
+	}
+
+	// Only the attempted failing sub-batch [half..half+quarter) gets retry backoff.
+	for i := half; i < half+quarter; i++ {
+		var msg string
+		var attempts int
+		var nextAt int64
+		if err := f.conn.QueryRow(`SELECT error, attempts, next_at FROM work_embeddings WHERE work_id = ? AND vector IS NULL`, f.ids[i]).Scan(&msg, &attempts, &nextAt); err != nil {
+			t.Fatalf("work %d failure row: %v", i, err)
+		}
+		if attempts != 1 || nextAt <= beforeMs || !strings.Contains(msg, "HTTP 503") || strings.Contains(msg, "overloaded") {
+			t.Fatalf("work %d failure row = %q attempts=%d next_at=%d (before=%d)", i, msg, attempts, nextAt, beforeMs)
+		}
+	}
+
+	// Unattempted sibling [half+quarter..embeddingBatch) and later batch [embeddingBatch..n) stay due.
+	due, err := f.lib.ListWorkEmbeddingJobs(ctx, f.spaceID, 0)
+	if err != nil || len(due) != n-(half+quarter) {
+		t.Fatalf("due jobs = %d, %v; want %d", len(due), err, n-(half+quarter))
+	}
+	for i, j := range due {
+		if j.WorkID != f.ids[half+quarter+i] {
+			t.Fatalf("due job %d = %s, want %s", i, j.WorkID, f.ids[half+quarter+i])
+		}
+	}
+}
+
+func assertRequestRanges(t *testing.T, got [][]string, want [][2]int) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("requests = %d, want %d", len(got), len(want))
+	}
+	for i, r := range want {
+		if len(got[i]) != r[1]-r[0] {
+			t.Fatalf("request %d has %d inputs, want %d", i, len(got[i]), r[1]-r[0])
+		}
+		for j, text := range got[i] {
+			prefix := fmt.Sprintf("Title: Work %03d", r[0]+j)
+			if !strings.HasPrefix(text, prefix) {
+				t.Fatalf("request %d input %d = %q, want prefix %q", i, j, text, prefix)
+			}
+		}
+	}
+}
