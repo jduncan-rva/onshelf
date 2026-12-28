@@ -214,6 +214,11 @@ func TestRerankedSearchRESTAndMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	get(space) // warm the cache
+	saveReranker(false)
+	preHybrid := get(space).titles() // pre-rerank order with embeddings still on
+	if _, err := reranker.Save(ctx, llm.RerankerUpdate{Enabled: true, BaseURL: rerankSrv.URL + "/v1", ModelID: "qwen3-reranker"}); err != nil {
+		t.Fatal(err)
+	}
 	reverseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Documents []string }
 		_ = json.NewDecoder(r.Body).Decode(&in)
@@ -238,7 +243,7 @@ func TestRerankedSearchRESTAndMCP(t *testing.T) {
 	}
 	saveEndpoint(reverseSrv.URL)
 	for _, p := range []rerankPage{get(space), mcpSearch(map[string]any{"q": "space"})} {
-		if !*p.Reranked || slices.Equal(p.titles(), want) {
+		if !*p.Reranked || !slices.Equal(p.titles(), preHybrid) || slices.Equal(p.titles(), want) {
 			t.Fatalf("new endpoint should reorder away from the old scores: %+v", p)
 		}
 	}
@@ -250,7 +255,7 @@ func TestRerankedSearchRESTAndMCP(t *testing.T) {
 	t.Cleanup(failSrv.Close)
 	saveEndpoint(failSrv.URL)
 	for _, p := range []rerankPage{get(space), mcpSearch(map[string]any{"q": "space"})} {
-		if *p.Reranked || p.SearchMode != "degraded" || p.SearchWarning == nil || strings.Contains(*p.SearchWarning, "secret") {
+		if *p.Reranked || p.SearchMode != "degraded" || p.SearchWarning == nil || strings.Contains(*p.SearchWarning, "secret") || !slices.Equal(p.titles(), preHybrid) {
 			t.Fatalf("failing new endpoint = %+v", p)
 		}
 	}

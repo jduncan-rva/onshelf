@@ -183,6 +183,9 @@ func TestQueryRerankerEndpointChangeInvalidatesCache(t *testing.T) {
 	if _, err := q.Rerank(ctx, "q", cands); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := q.Rerank(ctx, "q2", cands); err != nil {
+		t.Fatal(err)
+	}
 	failB.Store(true)
 	save(srvB.URL + "/v1/")
 	if _, err := q.Rerank(ctx, "q2", cands); err == nil || strings.Contains(err.Error(), "secret") {
