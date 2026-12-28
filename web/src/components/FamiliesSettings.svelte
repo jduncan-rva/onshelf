@@ -140,6 +140,7 @@
                   bind:value={editName}
                   disabled={busy}
                   onkeydown={(e) => {
+                    if (e.isComposing || e.keyCode === 229) return;
                     if (e.key === 'Enter') { e.preventDefault(); void saveRename(family); }
                     else if (e.key === 'Escape') { e.preventDefault(); editingId = ''; setRowError(family.id, ''); }
                   }}
