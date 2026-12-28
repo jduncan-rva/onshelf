@@ -217,7 +217,7 @@ func TestTenantLoginRejectsInactiveFamiliesAndRecovers(t *testing.T) {
 	wantMsg := wrongErr.Error()
 
 	// Add a second active instance-admin family so the bootstrap family may be suspended.
-	famB, err := f.control.CreateFamily(ctx, "Family B", db.FamilyActive)
+	famB, err := publishTestFamily(ctx, f.control, "Family B")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestTenantLoginRejectsInactiveFamiliesAndRecovers(t *testing.T) {
 	if err := f.control.UpdateFamily(ctx, owner.FamilyID, "", db.FamilySuspended); err != nil {
 		t.Fatal(err)
 	}
-	famC, err := f.control.CreateFamily(ctx, "Family C", db.FamilyActive)
+	famC, err := publishTestFamily(ctx, f.control, "Family C")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +328,7 @@ func TestFamilyLimitTenantAccountsCreateUserKeepsRoutesAndRowsConsistent(t *test
 
 	// An email routed to another family is a global duplicate; the local row
 	// created before the conflict must not survive.
-	other, err := f.control.CreateFamily(ctx, "Other", "active")
+	other, err := publishTestFamily(ctx, f.control, "Other")
 	if err != nil {
 		t.Fatal(err)
 	}

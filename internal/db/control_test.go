@@ -10,7 +10,17 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 )
+
+// insertTestFamily writes a family row directly so tests can create families
+// without routes or grants.
+func insertTestFamily(ctx context.Context, c *Control, name, status string) (Family, error) {
+	now := time.Now().UnixMilli()
+	f := Family{NewID(), name, status, now, now}
+	_, err := c.db.ExecContext(ctx, `INSERT INTO families (id, name, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`, f.ID, f.Name, f.Status, f.CreatedAt, f.UpdatedAt)
+	return f, err
+}
 
 func TestControlPersistence(t *testing.T) {
 	t.Parallel()
@@ -20,7 +30,7 @@ func TestControlPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := c.CreateFamily(ctx, "House", "active")
+	f, err := insertTestFamily(ctx, c, "House", "active")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +65,7 @@ func TestControlPersistence(t *testing.T) {
 	if err != nil || got.Name != "Home" || got.Status != "suspended" || got.CreatedAt != f.CreatedAt || got.UpdatedAt < f.UpdatedAt {
 		t.Fatalf("family: %+v %v", got, err)
 	}
-	other, err := c.CreateFamily(ctx, "Other", "active")
+	other, err := insertTestFamily(ctx, c, "Other", "active")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,11 +113,11 @@ func TestControlCompetingRegistrations(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = b.Close() })
-	f, err := a.CreateFamily(ctx, "house", "active")
+	f, err := insertTestFamily(ctx, a, "house", "active")
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := a.CreateFamily(ctx, "other", "active")
+	other, err := insertTestFamily(ctx, a, "other", "active")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +180,7 @@ func TestControlValidationAndHouseholdIndependence(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = household.Close() })
-	f, err := c.CreateFamily(ctx, "House", "active")
+	f, err := insertTestFamily(ctx, c, "House", "active")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,8 +244,6 @@ func TestControlValidationAndHouseholdIndependence(t *testing.T) {
 		t.Fatalf("control state: %+v %v", got, err)
 	}
 	invalid := []func() error{
-		func() error { _, err := c.CreateFamily(ctx, " ", "active"); return err },
-		func() error { _, err := c.CreateFamily(ctx, "name", ""); return err },
 		func() error { return c.UpdateFamily(ctx, f.ID, "name", " ") },
 		func() error { return c.RegisterEmail(ctx, " \t", f.ID, "u") },
 		func() error { return c.RegisterEmail(ctx, "a", f.ID, "") },
@@ -407,7 +415,7 @@ func TestControlRouteWriter(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "control.db")
 	c, reader := openControlTest(t, path), openControlTest(t, path)
-	f, err := c.CreateFamily(ctx, "House", "active")
+	f, err := insertTestFamily(ctx, c, "House", "active")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -491,11 +499,11 @@ func TestControlCLIAccountPublication(t *testing.T) {
 	t.Run("route and optional grant", func(t *testing.T) {
 		t.Parallel()
 		c := openControlTest(t, filepath.Join(t.TempDir(), "control.db"))
-		famA, err := c.CreateFamily(ctx, "A", "active")
+		famA, err := insertTestFamily(ctx, c, "A", "active")
 		if err != nil {
 			t.Fatal(err)
 		}
-		famB, err := c.CreateFamily(ctx, "B", "active")
+		famB, err := insertTestFamily(ctx, c, "B", "active")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -545,7 +553,7 @@ func TestControlCLIAccountPublication(t *testing.T) {
 	t.Run("atomic rollback on grant failure", func(t *testing.T) {
 		t.Parallel()
 		c := openControlTest(t, filepath.Join(t.TempDir(), "control.db"))
-		fam, err := c.CreateFamily(ctx, "A", "active")
+		fam, err := insertTestFamily(ctx, c, "A", "active")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -701,7 +709,7 @@ func TestControlFamilyHasInstanceAdmin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := c.CreateFamily(ctx, "Other", "active")
+	other, err := insertTestFamily(ctx, c, "Other", "active")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -732,7 +740,7 @@ func TestControlPublishAccountDeletingFamily(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	c := openControlTest(t, filepath.Join(t.TempDir(), "control.db"))
-	fam, err := c.CreateFamily(ctx, "family", FamilyActive)
+	fam, err := insertTestFamily(ctx, c, "family", FamilyActive)
 	if err != nil {
 		t.Fatal(err)
 	}

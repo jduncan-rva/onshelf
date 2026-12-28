@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,13 @@ import (
 )
 
 const tenantSetup = `{"email":"admin@example.test","display_name":"Admin","password":"password123"}`
+
+// publishTestFamily publishes an active family under a unique owner email so
+// fixtures never collide on routes.
+func publishTestFamily(ctx context.Context, c *db.Control, name string) (db.Family, error) {
+	id := db.NewID()
+	return c.PublishFamily(ctx, id, name, id+"@example.test", "owner-"+id)
+}
 
 func serveTestKey(t *testing.T) *secretkey.MasterKey {
 	t.Helper()
@@ -280,7 +288,7 @@ func TestServeFamilyProviderGuard(t *testing.T) {
 
 	bootstrap, err := control.PublishBootstrap(ctx, db.NewID(), "House", "owner@example.test", "owner")
 	mustServe(t, err)
-	orphan, err := control.CreateFamily(ctx, "Orphan", "active")
+	orphan, err := publishTestFamily(ctx, control, "Orphan")
 	mustServe(t, err)
 	for _, id := range []string{bootstrap.ID, orphan.ID} {
 		lease, err := pool.Acquire(id)
@@ -437,9 +445,9 @@ func TestServeFamiliesCacheEviction(t *testing.T) {
 	mustServe(t, err)
 	families := &serveFamilies{control: control, key: serveTestKey(t), warnings: warnings, wake: func(string) {}}
 	pool.SetOnEvict(families.evict)
-	a, err := control.CreateFamily(ctx, "A", "active")
+	a, err := publishTestFamily(ctx, control, "A")
 	mustServe(t, err)
-	b, err := control.CreateFamily(ctx, "B", "active")
+	b, err := publishTestFamily(ctx, control, "B")
 	mustServe(t, err)
 
 	acquire := func(id string) (*tenant.Lease, func()) {

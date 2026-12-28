@@ -381,7 +381,7 @@ func TestServeTenantCachedProviderAuthorityGuard(t *testing.T) {
 
 		famA, err := control.PublishBootstrap(ctx, db.NewID(), "Family A", "a@example.test", "a-admin")
 		mustServe(t, err)
-		famB, err := control.CreateFamily(ctx, "Family B", db.FamilyActive)
+		famB, err := publishTestFamily(ctx, control, "Family B")
 		mustServe(t, err)
 		mustServe(t, control.SetInstanceAdmin(ctx, famB.ID, "b-admin", true))
 
@@ -443,7 +443,7 @@ func TestServeTenantCachedProviderAuthorityGuard(t *testing.T) {
 
 		famA, err := control.PublishBootstrap(ctx, db.NewID(), "Family A", "a@example.test", "a-admin")
 		mustServe(t, err)
-		famB, err := control.CreateFamily(ctx, "Family B", db.FamilyActive)
+		famB, err := publishTestFamily(ctx, control, "Family B")
 		mustServe(t, err)
 		mustServe(t, control.SetInstanceAdmin(ctx, famB.ID, "b-admin", true))
 
