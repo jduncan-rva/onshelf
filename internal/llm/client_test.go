@@ -285,3 +285,50 @@ func TestTestAcceptsOnlyExactOKPayload(t *testing.T) {
 		})
 	}
 }
+
+func TestInterruptedBodyIsUnreachableOnce(t *testing.T) {
+	t.Parallel()
+	const secret = "sk-very-secret"
+	const sentinel = "PARTIAL-BODY-SENTINEL"
+	// Headers promise 1000 bytes, then the connection drops after a partial body.
+	srv, calls := mockLLM(t, func(_ int, _ map[string]any, w http.ResponseWriter) {
+		conn, buf, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n" +
+			`{"choices":[{"message":{"content":"` + sentinel)
+		_ = buf.Flush()
+	})
+	req := Request{System: "s", User: "u", SchemaName: "x", Schema: map[string]any{"type": "object"}}
+	client := NewClient(Config{BaseURL: srv.URL + "/v1", ModelID: "m", apiKey: secret})
+
+	for name, call := range map[string]func() error{
+		"complete": func() error {
+			res, err := client.Complete(context.Background(), req)
+			if err == nil {
+				t.Errorf("complete accepted partial result %+v", res)
+			}
+			return err
+		},
+		"test": func() error {
+			_, err := client.Test(context.Background())
+			return err
+		},
+	} {
+		*calls = nil
+		err := call()
+		var llmErr *Error
+		if !errors.As(err, &llmErr) || llmErr.Kind != KindUnreachable {
+			t.Fatalf("%s: err = %v, want KindUnreachable", name, err)
+		}
+		if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), sentinel) {
+			t.Fatalf("%s: error leaked upstream detail: %q", name, err)
+		}
+		if len(*calls) != 1 || formatOf((*calls)[0]) != FormatJSONSchema {
+			t.Fatalf("%s: calls = %+v, want exactly one json_schema request", name, *calls)
+		}
+	}
+}
