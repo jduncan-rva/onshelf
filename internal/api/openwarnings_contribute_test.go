@@ -139,8 +139,20 @@ func newOWContributeFixture(t *testing.T, opts owContributeOpts) *owContributeFi
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
+	control, err := db.OpenControl(filepath.Join(dir, "control.db"))
+	if err != nil {
+		t.Fatalf("open control db: %v", err)
+	}
+	t.Cleanup(func() { _ = control.Close() })
+	owState, err := openwarnings.NewControlStateStore(control)
+	if err != nil {
+		t.Fatalf("new openwarnings state store: %v", err)
+	}
 	if opts.manifestURL != "" {
-		if _, err := conn.Exec(`UPDATE household_openwarnings_settings SET contribute_url = ? WHERE id = 1`, opts.manifestURL); err != nil {
+		if err := control.RecordOpenWarningsInstalled(t.Context(), db.ControlOpenWarnings{
+			ContributeURL: opts.manifestURL,
+			CountsJSON:    "{}",
+		}); err != nil {
 			t.Fatalf("seed manifest contribute_url: %v", err)
 		}
 	}
@@ -153,7 +165,7 @@ func newOWContributeFixture(t *testing.T, opts owContributeOpts) *owContributeFi
 			cURL = intakeSrv.URL
 		}
 		svc, err = openwarnings.NewService(t.Context(), openwarnings.Config{
-			DB:              conn,
+			StateStore:      owState,
 			DataDir:         dir,
 			ContributeURL:   cURL,
 			ContributeToken: opts.contributeToken,

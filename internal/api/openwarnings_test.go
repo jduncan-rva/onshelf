@@ -184,8 +184,17 @@ func newOWFixture(t *testing.T, disabled bool, withService bool) *owFixture {
 	libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
 	var svc *openwarnings.Service
 	if withService {
+		control, err := db.OpenControl(filepath.Join(dir, "control.db"))
+		if err != nil {
+			t.Fatalf("open control db: %v", err)
+		}
+		t.Cleanup(func() { _ = control.Close() })
+		owState, err := openwarnings.NewControlStateStore(control)
+		if err != nil {
+			t.Fatalf("new openwarnings state store: %v", err)
+		}
 		svc, err = openwarnings.NewService(t.Context(), openwarnings.Config{
-			DB:         conn,
+			StateStore: owState,
 			DataDir:    dir,
 			BaseURL:    ms.URL + "/",
 			Disabled:   disabled,
