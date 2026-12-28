@@ -32,10 +32,6 @@ func (s *Server) wake(ctx context.Context, kind WorkerKind) {
 		return
 	}
 	switch kind {
-	case WorkerEnricher:
-		if s.cfg.Enricher != nil {
-			s.cfg.Enricher.Notify()
-		}
 	case WorkerExtractor:
 		s.cfg.Extractor.Notify()
 	case WorkerEmbeddingIndexer:

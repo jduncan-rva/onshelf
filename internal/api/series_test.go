@@ -22,7 +22,7 @@ type seriesTestFixture struct {
 	t           *testing.T
 	conn        *sql.DB
 	lib         *library.Store
-	srv         *Server
+	srv         http.Handler
 	aliceID     string
 	aliceKey    string
 	bobID       string
@@ -31,7 +31,7 @@ type seriesTestFixture struct {
 	bobSeries   string
 }
 
-func newSeriesTestFixture(t *testing.T, resolver *metadata.Resolver, enricher *metadata.Enricher) *seriesTestFixture {
+func newSeriesTestFixture(t *testing.T, resolver *metadata.Resolver) *seriesTestFixture {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -47,7 +47,6 @@ func newSeriesTestFixture(t *testing.T, resolver *metadata.Resolver, enricher *m
 		Auth:     authStore,
 		Library:  libStore,
 		Resolver: resolver,
-		Enricher: enricher,
 	})
 
 	alice, err := authStore.SetupAdmin(ctx, "alice@example.test", "Alice", "password123")
@@ -144,7 +143,7 @@ func TestSeriesEnrichDisabledAndVisibility(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := newSeriesTestFixture(t, tc.resolver, nil)
+			f := newSeriesTestFixture(t, tc.resolver)
 
 			if _, err := f.conn.Exec(
 				`UPDATE series SET bibliography_status = 'ready', bibliography_attempts = 2, bibliography_error = 'prev', bibliography_generation = 7 WHERE id = ?`,
@@ -217,12 +216,11 @@ func TestSeriesEnrichEnabledQueuesAndNotifies(t *testing.T) {
 		HTTPClient:      upstream.Client(),
 	})
 	enricher := metadata.NewEnricher(libStore, resolver)
-	srv := NewServer(Config{
+	srv := enricherWakes(t, NewServer(Config{
 		Auth:     authStore,
 		Library:  libStore,
 		Resolver: resolver,
-		Enricher: enricher,
-	})
+	}), enricher)
 
 	ctx := context.Background()
 	alice, err := authStore.SetupAdmin(ctx, "alice@example.test", "Alice", "password123")
@@ -263,11 +261,9 @@ func TestSeriesEnrichEnabledQueuesAndNotifies(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	enricher.Start()
-	t.Cleanup(enricher.Stop)
+	// Process startupWork up front so the enricher is parked waiting on a wake.
+	enricher.RunOnce(ctx)
 
-	// Wait for the startup processOnce pass to finish processing startupWork so
-	// the enricher loop is parked waiting on wake/ticker rather than startup work.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var status string
@@ -293,8 +289,8 @@ func TestSeriesEnrichEnabledQueuesAndNotifies(t *testing.T) {
 		t.Fatalf("unknown enrich = %d: %s, want 404", rec.Code, rec.Body.String())
 	}
 
-	// Queue a probe work directly in the store (without calling Notify) so only
-	// the series enrich handler's Notify call can wake the enricher before its 30s ticker.
+	// Queue a probe work directly in the store so only
+	// the series enrich handler's Notify call can wake the enricher.
 	if _, err := libStore.CreateWork(ctx, alice.ID, library.CreateWorkInput{
 		Title:   "Wake Probe",
 		Authors: []string{"Probe Author"},
@@ -326,14 +322,14 @@ func TestSeriesEnrichEnabledQueuesAndNotifies(t *testing.T) {
 	select {
 	case <-probeHit:
 	case <-time.After(5 * time.Second):
-		t.Fatalf("series enrich did not wake enricher before ticker")
+		t.Fatalf("series enrich did not wake enricher")
 	}
 }
 
 func TestSeriesWishlistAndMissingVolumes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newSeriesTestFixture(t, nil, nil)
+	f := newSeriesTestFixture(t, nil)
 
 	// Add position 3 so position 2 is an interior gap and position 4 is trailing.
 	pos3 := 3.0

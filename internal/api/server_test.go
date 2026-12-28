@@ -1078,7 +1078,7 @@ func TestAPIEnrichmentRequeueWakesEnricher(t *testing.T) {
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
 	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: upstream.URL, GoogleBooksBase: upstream.URL, HTTPClient: upstream.Client()})
 	enricher := metadata.NewEnricher(lib, resolver)
-	srv := NewServer(Config{Auth: auth.NewStore(conn), Library: lib, Resolver: resolver, Enricher: enricher})
+	srv := enricherWakes(t, NewServer(Config{Auth: auth.NewStore(conn), Library: lib, Resolver: resolver}), enricher)
 
 	do := func(method, path, contentType, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -1135,8 +1135,7 @@ func TestAPIEnrichmentRequeueWakesEnricher(t *testing.T) {
 		}
 		t.Fatal("work never completed enrichment")
 	}
-	enricher.Start()
-	t.Cleanup(enricher.Stop)
+	enricher.RunOnce(t.Context())
 	waitForHit("/isbn/9780441172719.json")
 	waitComplete()
 
@@ -1657,4 +1656,37 @@ func TestLongRoutesExtendDeadlines(t *testing.T) {
 			t.Errorf("%s %s: write deadline %v not beyond default", c.method, c.path, time.Until(rec.write))
 		}
 	}
+}
+
+// enricherWakes drives enricher.RunOnce for the test on every
+// WorkerEnricher wake bound to the request context, mirroring the tenant coordinator.
+func enricherWakes(t *testing.T, h http.Handler, enricher *metadata.Enricher) http.Handler {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	wake := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+				enricher.RunOnce(ctx)
+			}
+		}
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	bind := WorkerWakeFunc(func(kind WorkerKind) {
+		if kind != WorkerEnricher {
+			return
+		}
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(WithWorkerWake(r.Context(), bind)))
+	})
 }

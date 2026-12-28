@@ -31,7 +31,7 @@ type enrichWorkFixture struct {
 	conn     *sql.DB
 	lib      *library.Store
 	enricher *metadata.Enricher
-	srv      *Server
+	srv      http.Handler
 	cookie   *http.Cookie
 	userID   string
 
@@ -111,7 +111,6 @@ func newEnrichWorkFixture(t *testing.T) *enrichWorkFixture {
 		Auth:     auth.NewStore(conn),
 		Library:  f.lib,
 		Resolver: resolver,
-		Enricher: f.enricher,
 	})
 
 	setupReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", strings.NewReader(`{"email":"alex@example.test","display_name":"Alex Reader","password":"password123"}`))
@@ -135,8 +134,7 @@ func newEnrichWorkFixture(t *testing.T) *enrichWorkFixture {
 }
 
 func (f *enrichWorkFixture) startEnricher() {
-	f.enricher.Start()
-	f.t.Cleanup(f.enricher.Stop)
+	f.srv = enricherWakes(f.t, f.srv, f.enricher)
 }
 
 func (f *enrichWorkFixture) postEnrich(workID string, cookie *http.Cookie) *httptest.ResponseRecorder {

@@ -205,7 +205,7 @@ func TestEnricherProcessOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e.processOnce()
+		e.RunOnce(context.Background())
 		if slices.Contains(*hits, "/search.json") {
 			t.Fatal("title search must not run when ISBN exists")
 		}
@@ -311,7 +311,7 @@ func TestEnricherProcessOnce(t *testing.T) {
 		if err := store.QueueEnrichment(ctx, user, w.ID); err != nil {
 			t.Fatal(err)
 		}
-		e.processOnce()
+		e.RunOnce(context.Background())
 		got, err := store.GetWork(ctx, user, w.ID)
 		if err != nil || got.Title != "Manual Title" || got.EnrichmentStatus != "complete" {
 			t.Fatalf("got %+v err=%v", got, err)
@@ -325,8 +325,9 @@ func TestEnricherProcessOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e.Stop()
-		e.processOnce()
+		stopped, cancel := context.WithCancel(context.Background())
+		cancel()
+		e.RunOnce(stopped)
 		got, _ := store.GetWork(ctx, user, w.ID)
 		if got.EnrichmentStatus != "pending" || len(*hits) != 0 {
 			t.Fatalf("stopped enricher touched work: %+v hits=%v", got, *hits)
@@ -351,7 +352,7 @@ func TestEnricherFailureKeepsSourceCover(t *testing.T) {
 	if _, err := conn.ExecContext(ctx, `UPDATE works SET cover_source_url = ? WHERE id = ?`, e.resolver.cfg.OpenLibraryBase+"/cover.png", w.ID); err != nil {
 		t.Fatal(err)
 	}
-	e.processOnce()
+	e.RunOnce(context.Background())
 	got, err := store.GetWork(ctx, user, w.ID)
 	if err != nil || got.EnrichmentStatus != "failed" || !strings.Contains(got.EnrichmentError, "upstream 404") || !got.HasCover {
 		t.Fatalf("got %+v err=%v", got, err)
@@ -387,7 +388,7 @@ func TestEnricherAbortsBatchOnSnapshotFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, hits := olServer(t, nil)
-	NewEnricher(store, res).processOnce()
+	NewEnricher(store, res).RunOnce(context.Background())
 	if len(*hits) != 0 {
 		t.Fatalf("unexpected upstream hits %v", *hits)
 	}
@@ -422,13 +423,13 @@ func TestEnricherPersistsUnresolvedOutageAsFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	NewEnricher(store, res).processOnce()
+	NewEnricher(store, res).RunOnce(context.Background())
 	got, err := store.GetWork(ctx, user.ID, w.ID)
 	if err != nil || got.EnrichmentStatus != "failed" || !strings.Contains(got.EnrichmentError, "upstream 503") || strings.Contains(got.EnrichmentError, key) {
 		t.Fatalf("got status=%q error=%q err=%v", got.EnrichmentStatus, got.EnrichmentError, err)
 	}
 	// The failed work waits on backoff, so the next pass stays polite.
-	NewEnricher(store, res).processOnce()
+	NewEnricher(store, res).RunOnce(context.Background())
 	if n := olHits.Load(); n != 1 {
 		t.Fatalf("open library hits = %d, want 1 during backoff", n)
 	}
@@ -469,23 +470,24 @@ func TestEnricherTimeoutAndStop(t *testing.T) {
 			e.resolver.cfg.OpenLibraryBase = srv.URL
 			if shutdown {
 				e.workTimeout = 15 * time.Second
-				e.Start()
-				t.Cleanup(e.Stop)
+				runCtx, cancel := context.WithCancel(context.Background())
+				t.Cleanup(cancel)
+				done := make(chan struct{})
+				go func() { e.RunOnce(runCtx); close(done) }()
 				select {
 				case <-started:
 				case <-time.After(5 * time.Second):
 					t.Fatal("slow lookup never started")
 				}
-				stopped := make(chan struct{})
-				go func() { e.Stop(); close(stopped) }()
+				cancel()
 				select {
-				case <-stopped:
+				case <-done:
 				case <-time.After(3 * time.Second):
-					t.Fatal("Stop did not cancel active lookup")
+					t.Fatal("cancel did not stop active lookup")
 				}
 			} else {
 				e.workTimeout = time.Second
-				e.processOnce()
+				e.RunOnce(context.Background())
 			}
 			for _, tc := range []struct{ id, status string }{{first.ID, "failed"}, {second.ID, "complete"}} {
 				want := tc.status
@@ -528,6 +530,7 @@ func TestEnricherReclaimsUncommittedCovers(t *testing.T) {
 			if _, err := os.Stat(path); err != nil {
 				t.Fatal(err)
 			}
+			persistCtx, cancelPersist := context.Background(), func() {}
 			switch outcome {
 			case "stale":
 				err = store.QueueEnrichment(ctx, user, w.ID)
@@ -542,12 +545,13 @@ func TestEnricherReclaimsUncommittedCovers(t *testing.T) {
 				_, err = conn.Exec(`CREATE TRIGGER reject_cover BEFORE UPDATE OF cover_path ON works
 					BEGIN SELECT RAISE(ABORT, 'cover write rejected'); END`)
 			case "shutdown":
-				e.Stop()
+				persistCtx, cancelPersist = context.WithCancel(persistCtx)
+				cancelPersist()
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			e.persistResult(p, nil, file, "")
+			e.persistResultContext(persistCtx, p, nil, file, "")
 			if outcome == "committed" {
 				got, err := store.GetCoverPath(ctx, user, w.ID)
 				if err != nil || got != path {
@@ -593,6 +597,8 @@ func TestEnricherReclaimsUncommittedAuthorPhoto(t *testing.T) {
 
 	photoPath := filepath.Join(cfg.CoversDir, "author-"+pending[0].ID+".png")
 	var photoWritten bool
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
 	next := e.resolver.coverClient.Transport
 	e.resolver.coverClient.Transport = coverTestTransport(func(req *http.Request) (*http.Response, error) {
 		resp, err := next.RoundTrip(req)
@@ -607,13 +613,13 @@ func TestEnricherReclaimsUncommittedAuthorPhoto(t *testing.T) {
 				if _, err := os.Stat(photoPath); err == nil {
 					photoWritten = true
 				}
-				e.Stop()
+				cancelRun()
 			},
 		}
 		return resp, nil
 	})
 
-	e.enrichAuthor(pending[0])
+	e.enrichAuthorContext(runCtx, pending[0])
 
 	if !photoWritten {
 		t.Fatalf("expected author photo %s to be written before shutdown cancel", photoPath)
@@ -653,7 +659,7 @@ func TestEnricherPartialAuthorLookupFailsWithRetry(t *testing.T) {
 	}
 	pending[0].OpenLibraryAuthorKey = "OL1A"
 
-	e.enrichAuthor(pending[0])
+	e.enrichAuthorContext(context.Background(), pending[0])
 
 	var status, bio string
 	var nextAt int64
@@ -665,21 +671,19 @@ func TestEnricherPartialAuthorLookupFailsWithRetry(t *testing.T) {
 	}
 }
 
-func TestEnricherNotifiesTagIndexerAfterCommit(t *testing.T) {
+func TestEnricherPersistsPartialResults(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	e, store, user, _ := enricherFixture(t, map[string]string{
 		"/isbn/9780441172719.json": `{"title":"Dune"}`,
 	})
-	notified := 0
-	e.OnCatalogEnriched = func() { notified++ }
 	ok, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Dune", ISBN: "9780441172719"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.processOnce()
-	if got, err := store.GetWork(ctx, user, ok.ID); err != nil || got.EnrichmentStatus != "complete" || notified != 1 {
-		t.Fatalf("after success: status=%q notified=%d err=%v", got.EnrichmentStatus, notified, err)
+	e.RunOnce(ctx)
+	if got, err := store.GetWork(ctx, user, ok.ID); err != nil || got.EnrichmentStatus != "complete" {
+		t.Fatalf("after success: status=%q err=%v", got.EnrichmentStatus, err)
 	}
 
 	// A failed lookup commits a failure but brings no new metadata to index.
@@ -690,12 +694,12 @@ func TestEnricherNotifiesTagIndexerAfterCommit(t *testing.T) {
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("pending=%+v err=%v", pending, err)
 	}
-	e.persistResult(pending[0], nil, "", "upstream 503")
-	if got, err := store.GetWork(ctx, user, ok.ID); err != nil || got.EnrichmentStatus != "failed" || notified != 1 {
-		t.Fatalf("after failure: status=%q notified=%d err=%v", got.EnrichmentStatus, notified, err)
+	e.persistResultContext(ctx, pending[0], nil, "", "upstream 503")
+	if got, err := store.GetWork(ctx, user, ok.ID); err != nil || got.EnrichmentStatus != "failed" {
+		t.Fatalf("after failure: status=%q err=%v", got.EnrichmentStatus, err)
 	}
 
-	// A failed run that adds catalog metadata still wakes the callback.
+	// A failed run that adds catalog metadata still commits.
 	nextPending := func() library.PendingWork {
 		t.Helper()
 		if err := store.QueueEnrichment(ctx, user, ok.ID); err != nil {
@@ -709,19 +713,16 @@ func TestEnricherNotifiesTagIndexerAfterCommit(t *testing.T) {
 	}
 	year := 1965
 	cand := &library.CandidateBook{Title: "Dune", FirstPublishedYear: &year}
-	e.persistResult(nextPending(), cand, "", "hardcover 503")
+	e.persistResultContext(ctx, nextPending(), cand, "", "hardcover 503")
 	got, err := store.GetWork(ctx, user, ok.ID)
-	if err != nil || got.EnrichmentStatus != "failed" || got.FirstPublishedYear == nil || *got.FirstPublishedYear != year || notified != 2 {
-		t.Fatalf("after partial candidate: got=%+v notified=%d err=%v", got, notified, err)
+	if err != nil || got.EnrichmentStatus != "failed" || got.FirstPublishedYear == nil || *got.FirstPublishedYear != year {
+		t.Fatalf("after partial candidate: got=%+v err=%v", got, err)
 	}
 
-	// The same candidate on a subsequent attempt does not wake the indexer.
-	e.persistResult(nextPending(), cand, "", "hardcover 503")
-	if notified != 2 {
-		t.Fatalf("after unchanged partial candidate: notified=%d, want 2", notified)
-	}
+	// The same candidate on a subsequent attempt is idempotent.
+	e.persistResultContext(ctx, nextPending(), cand, "", "hardcover 503")
 
-	// A failed run that commits a cover still wakes the callback.
+	// A failed run that commits a cover still commits.
 	coverWork, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Cover Only"})
 	if err != nil {
 		t.Fatal(err)
@@ -736,13 +737,13 @@ func TestEnricherNotifiesTagIndexerAfterCommit(t *testing.T) {
 	if coverFile == "" {
 		t.Fatal("cover download failed")
 	}
-	e.persistResult(pCover, nil, coverFile, "hardcover 503")
+	e.persistResultContext(ctx, pCover, nil, coverFile, "hardcover 503")
 	got, err = store.GetWork(ctx, user, coverWork.ID)
-	if err != nil || got.EnrichmentStatus != "failed" || !got.HasCover || notified != 3 {
-		t.Fatalf("after partial cover: got=%+v notified=%d err=%v", got, notified, err)
+	if err != nil || got.EnrichmentStatus != "failed" || !got.HasCover {
+		t.Fatalf("after partial cover: got=%+v err=%v", got, err)
 	}
 
-	// A stale generation does not commit, wake the callback, or leave its cover behind.
+	// A stale generation does not commit or leave its cover behind.
 	staleWork, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Stale Work"})
 	if err != nil {
 		t.Fatal(err)
@@ -760,10 +761,10 @@ func TestEnricherNotifiesTagIndexerAfterCommit(t *testing.T) {
 	if err := store.QueueEnrichment(ctx, user, staleWork.ID); err != nil {
 		t.Fatal(err)
 	}
-	e.persistResult(stale, &library.CandidateBook{Title: "Stale"}, staleFile, "hardcover 503")
+	e.persistResultContext(ctx, stale, &library.CandidateBook{Title: "Stale"}, staleFile, "hardcover 503")
 	got, err = store.GetWork(ctx, user, staleWork.ID)
-	if err != nil || got.EnrichmentStatus != "pending" || got.Title != "Stale Work" || got.HasCover || notified != 3 {
-		t.Fatalf("after stale partial: got=%+v notified=%d err=%v", got, notified, err)
+	if err != nil || got.EnrichmentStatus != "pending" || got.Title != "Stale Work" || got.HasCover {
+		t.Fatalf("after stale partial: got=%+v err=%v", got, err)
 	}
 	stalePath := filepath.Join(e.resolver.cfg.CoversDir, staleFile)
 	if _, err := os.Stat(stalePath); !errors.Is(err, os.ErrNotExist) {
@@ -859,7 +860,7 @@ func TestEnricherIndependentItemBudgets(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.workTimeout = 300 * time.Millisecond
-	e.processOnce()
+	e.RunOnce(context.Background())
 
 	// Every slow work spends its own full budget, then records a genuine timeout.
 	if d := slow(); len(d) != len(slowIDs) || slices.Min(d) < e.workTimeout/2 {
@@ -900,17 +901,12 @@ func TestEnricherAssetTimeoutIsNotLookupFailure(t *testing.T) {
 	if _, err := conn.Exec(`UPDATE works SET cover_source_url = ? WHERE id = ?`, srvURL+"/hang", w.ID); err != nil {
 		t.Fatal(err)
 	}
-	var notified atomic.Int32
-	e.OnCatalogEnriched = func() { notified.Add(1) }
 	e.workTimeout = 300 * time.Millisecond
-	e.processOnce()
+	e.RunOnce(context.Background())
 
 	got, err := store.GetWork(ctx, user, w.ID)
 	if err != nil || got.EnrichmentStatus != "complete" || got.EnrichmentError != "" || got.HasCover {
 		t.Fatalf("work %+v err=%v", got, err)
-	}
-	if notified.Load() != 1 {
-		t.Fatalf("OnCatalogEnriched calls = %d, want 1", notified.Load())
 	}
 	var attempts int
 	if err := conn.QueryRow(`SELECT enrichment_attempts FROM works WHERE id = ?`, w.ID).Scan(&attempts); err != nil || attempts != 0 {
@@ -938,7 +934,7 @@ func TestEnricherLogsFailedAssetDownloads(t *testing.T) {
 	if _, err := conn.Exec(`UPDATE works SET cover_source_url = ? WHERE id = ?`, srvURL+"/hangup?token="+secret+"#frag", w.ID); err != nil {
 		t.Fatal(err)
 	}
-	e.processOnce()
+	e.RunOnce(context.Background())
 
 	// Best-effort: both entities still complete without an asset.
 	if got, err := store.GetWork(ctx, user, w.ID); err != nil || got.EnrichmentStatus != "complete" || got.HasCover {
@@ -1030,7 +1026,7 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e.processOnce()
+		e.RunOnce(context.Background())
 
 		if !sawTitleQuery.Load() || hits.Load()-seriesHits.Load() != 2 {
 			t.Fatalf("sawTitleQuery=%v work hits=%d, want true and 2 (ISBN miss + title fallback)", sawTitleQuery.Load(), hits.Load()-seriesHits.Load())
@@ -1087,7 +1083,7 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e.processOnce()
+		e.RunOnce(context.Background())
 
 		if workHits := hits.Load() - seriesHits.Load(); workHits != 1 {
 			t.Fatalf("hardcover work hits = %d, want 1", workHits)
@@ -1143,7 +1139,7 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		e.processOnce()
+		e.RunOnce(context.Background())
 
 		gotLocked, err := store.GetWork(ctx, user, locked.ID)
 		if err != nil {
@@ -1185,7 +1181,7 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 				if _, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Dune", Authors: []string{"Frank Herbert"}}); err != nil {
 					t.Fatal(err)
 				}
-				e.processOnce()
+				e.RunOnce(context.Background())
 				if hits.Load() != 0 {
 					t.Fatalf("hardcover hits = %d, want 0", hits.Load())
 				}
@@ -1208,7 +1204,7 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		eWithCand.processOnce()
+		eWithCand.RunOnce(context.Background())
 		got1, err := store1.GetWork(ctx, user1, w1.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -1227,7 +1223,7 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		eNoCand.processOnce()
+		eNoCand.RunOnce(context.Background())
 		got2, err := store2.GetWork(ctx, user2, w2.ID)
 		if err != nil || got2.EnrichmentStatus != "failed" || got2.EnrichmentError == "" || strings.Contains(got2.EnrichmentError, token) {
 			t.Fatalf("without candidate: status=%q err=%q getErr=%v", got2.EnrichmentStatus, got2.EnrichmentError, err)
@@ -1254,7 +1250,7 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e.processOnce()
+		e.RunOnce(context.Background())
 		got, err := store.GetWork(ctx, user, w.ID)
 		if err != nil {
 			t.Fatal(err)

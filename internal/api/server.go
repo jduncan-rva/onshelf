@@ -39,7 +39,6 @@ type Config struct {
 	Auth           *auth.Store
 	Library        *library.Store
 	Resolver       *metadata.Resolver
-	Enricher       *metadata.Enricher
 	Audiobookshelf *audiobookshelf.Service
 	OpenWarnings   *openwarnings.Service
 	LLM            *llm.Store

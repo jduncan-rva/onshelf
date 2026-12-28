@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/library"
@@ -25,71 +24,22 @@ const (
 	persistTimeout   = 5 * time.Second
 )
 
-// Enricher runs a background loop enriching pending works, authors, and series.
+// Enricher enriches pending works, authors, and series.
 type Enricher struct {
 	store       *library.Store
 	resolver    *Resolver
-	wake        chan struct{}
-	ctx         context.Context
-	cancel      context.CancelFunc
-	wg          sync.WaitGroup
 	workTimeout time.Duration
 	auditLogger *slog.Logger
-	// OnCatalogEnriched, when set before Start, is called after an enrichment
-	// succeeds, changes catalog data, or queues a newly eligible work for tags.
-	OnCatalogEnriched func()
-	// SeriesSettings, when set before Start, supplies household LLM settings for series fallback.
+	// SeriesSettings, when set supplies household LLM settings for series fallback.
 	SeriesSettings *llm.Store
 }
 
 func NewEnricher(store *library.Store, resolver *Resolver) *Enricher {
-	ctx, cancel := context.WithCancel(context.Background())
 	return &Enricher{
-		ctx:         ctx,
-		cancel:      cancel,
 		workTimeout: 8 * time.Second,
 		auditLogger: slog.New(slog.NewJSONHandler(os.Stderr, nil)),
 		store:       store,
 		resolver:    resolver,
-		wake:        make(chan struct{}, 1),
-	}
-}
-
-func (e *Enricher) Start() {
-	if e.resolver == nil || !e.resolver.Enabled() {
-		return
-	}
-	e.wg.Add(1)
-	go e.loop()
-}
-
-func (e *Enricher) Stop() {
-	e.cancel()
-	e.wg.Wait()
-}
-
-func (e *Enricher) Notify() {
-	select {
-	case e.wake <- struct{}{}:
-	default:
-	}
-}
-
-func (e *Enricher) loop() {
-	defer e.wg.Done()
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-
-	e.processOnce()
-	for {
-		select {
-		case <-e.ctx.Done():
-			return
-		case <-e.wake:
-			e.processOnce()
-		case <-ticker.C:
-			e.processOnce()
-		}
 	}
 }
 
@@ -109,10 +59,6 @@ func (e *Enricher) queueHardcoverBackfill(parent context.Context) {
 	if n > 0 {
 		log.Printf("enricher: queued %d work(s) for hardcover series backfill", n)
 	}
-}
-
-func (e *Enricher) processOnce() {
-	e.RunOnce(e.ctx)
 }
 
 // RunOnce processes one batch of pending enrichment using the caller context.
@@ -156,8 +102,6 @@ func listPending[T any](parent context.Context, list func(context.Context, int) 
 	defer cancel()
 	return list(ctx, enrichPhaseLimit)
 }
-
-func (e *Enricher) enrichAuthor(p library.PendingAuthor) { e.enrichAuthorContext(e.ctx, p) }
 
 func (e *Enricher) enrichAuthorContext(ctx context.Context, p library.PendingAuthor) {
 	networkCtx, cancel := context.WithTimeout(ctx, e.workTimeout)
@@ -205,19 +149,12 @@ func (e *Enricher) enrichWork(ctx context.Context, p library.PendingWork) {
 }
 
 // Persist even when the network deadline expired, but never record shutdown as a failure.
-func (e *Enricher) persistResult(p library.PendingWork, cand *library.CandidateBook, coverFile, lookupErr string) {
-	e.persistResultContext(e.ctx, p, cand, coverFile, lookupErr)
-}
-
 func (e *Enricher) persistResultContext(ctx context.Context, p library.PendingWork, cand *library.CandidateBook, coverFile, lookupErr string) {
 	dbCtx, cancel := context.WithTimeout(ctx, persistTimeout)
 	defer cancel()
-	committed, notifyIndexer, err := e.store.ApplyEnrichment(dbCtx, p, cand, coverFile, lookupErr)
+	committed, _, err := e.store.ApplyEnrichment(dbCtx, p, cand, coverFile, lookupErr)
 	if err != nil && ctx.Err() == nil {
 		log.Printf("enricher: apply failed for %s: %v", p.ID, err)
-	}
-	if notifyIndexer && e.OnCatalogEnriched != nil {
-		e.OnCatalogEnriched()
 	}
 	if !committed && coverFile != "" {
 		if err := os.Remove(filepath.Join(e.resolver.cfg.CoversDir, coverFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
