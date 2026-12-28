@@ -465,6 +465,9 @@ func TestContributeNoRedirectAndErrorMapping(t *testing.T) {
 			{"201 bad issue_url js", http.StatusCreated, "", `{"status":"issue_opened","issue_url":"javascript:alert(1)"}`, ContributeErrUpstream, 0, 0},
 			{"201 bad pr_url userinfo", http.StatusCreated, "", `{"status":"pr_opened","pr_url":"https://u:p@github.com/x"}`, ContributeErrUpstream, 0, 0},
 			{"201 invalid json", http.StatusCreated, "", `{not json ` + token, ContributeErrUpstream, 0, 0},
+			{"201 null body", http.StatusCreated, "", `null`, ContributeErrUpstream, 0, 0},
+			{"201 empty object", http.StatusCreated, "", `{}`, ContributeErrUpstream, 0, 0},
+			{"201 blank status", http.StatusCreated, "", `{"status":"  "}`, ContributeErrUpstream, 0, 0},
 			{"201 oversize body", http.StatusCreated, "", strings.Repeat("x", maxContributionResponseBytes+10), ContributeErrUpstream, 0, 0},
 		}
 		for _, tc := range cases {
