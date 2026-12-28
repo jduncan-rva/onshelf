@@ -72,7 +72,7 @@ func newTenantIdentityFixture(t *testing.T, capacity int, withOIDC bool) *tenant
 func (f *tenantIdentityFixture) createFamily(name, adminEmail, adminPass, memberEmail, memberPass string) tenantIdentityFamily {
 	f.t.Helper()
 	ctx := context.Background()
-	fam, err := f.control.CreateFamily(ctx, name, "active")
+	fam, err := publishTestFamily(ctx, f.control, name)
 	if err != nil {
 		f.t.Fatalf("create family %s: %v", name, err)
 	}

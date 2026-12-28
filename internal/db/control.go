@@ -77,21 +77,6 @@ func settableFamilyStatus(status string) error {
 	return nil
 }
 
-func (c *Control) CreateFamily(ctx context.Context, name, status string) (Family, error) {
-	if err := controlNonempty(name); err != nil {
-		return Family{}, err
-	}
-	if err := settableFamilyStatus(status); err != nil {
-		return Family{}, err
-	}
-	now := time.Now().UnixMilli()
-	f := Family{NewID(), name, status, now, now}
-	_, err := c.db.ExecContext(ctx, `INSERT INTO families (id, name, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`, f.ID, f.Name, f.Status, f.CreatedAt, f.UpdatedAt)
-	if err != nil {
-		return Family{}, fmt.Errorf("create family: %w", err)
-	}
-	return f, nil
-}
 func (c *Control) Family(ctx context.Context, id string) (Family, error) {
 	var f Family
 	err := c.db.QueryRowContext(ctx, `SELECT id, name, status, created_at, updated_at FROM families WHERE id = ?`, id).Scan(&f.ID, &f.Name, &f.Status, &f.CreatedAt, &f.UpdatedAt)

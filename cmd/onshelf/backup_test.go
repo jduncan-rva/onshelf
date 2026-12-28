@@ -250,9 +250,9 @@ func newLiveBackupFixture(t *testing.T) backupFixture {
 	mustOK(t, err)
 	t.Cleanup(func() { _ = ctrl.Close() })
 
-	f1, err := ctrl.CreateFamily(ctx, "Alpha", "active")
+	f1, err := publishTestFamily(ctx, ctrl, "Alpha")
 	mustOK(t, err)
-	f2, err := ctrl.CreateFamily(ctx, "Beta", "active")
+	f2, err := publishTestFamily(ctx, ctrl, "Beta")
 	mustOK(t, err)
 	holdReadTx(t, controlPath, `SELECT COUNT(*) FROM email_routes`)
 	mustOK(t, ctrl.RegisterEmail(ctx, "wal-route@example.test", f1.ID, "user-1"))

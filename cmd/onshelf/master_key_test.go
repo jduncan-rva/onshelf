@@ -256,7 +256,7 @@ func seedLiveDataDir(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	fam, err := control.CreateFamily(ctx, "Live Household", "active")
+	fam, err := publishTestFamily(ctx, control, "Live Household")
 	if err != nil {
 		t.Fatal(err)
 	}

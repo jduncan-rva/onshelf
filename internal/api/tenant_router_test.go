@@ -161,12 +161,19 @@ func (f *routerFixture) apiKey(a reqAuth) string {
 	return out.Token
 }
 
+// publishTestFamily publishes an active family under a unique owner email so
+// fixtures never collide on routes.
+func publishTestFamily(ctx context.Context, c *db.Control, name string) (db.Family, error) {
+	id := db.NewID()
+	return c.PublishFamily(ctx, id, name, id+"@example.test", "owner-"+id)
+}
+
 // addFamily registers a second family with a local admin that holds no
 // instance grant.
 func (f *routerFixture) addFamily(name, email, password string) string {
 	f.t.Helper()
 	ctx := context.Background()
-	fam, err := f.control.CreateFamily(ctx, name, "active")
+	fam, err := publishTestFamily(ctx, f.control, name)
 	if err != nil {
 		f.t.Fatalf("create family: %v", err)
 	}
@@ -401,7 +408,7 @@ func TestTenantRouterRejectsInactiveFamily(t *testing.T) {
 	key := f.apiKey(alice)
 	u := f.me(alice)
 	// Keep an active instance-admin family so suspending the bootstrap family passes the control guard.
-	other, err := f.control.CreateFamily(context.Background(), "Other", "active")
+	other, err := publishTestFamily(context.Background(), f.control, "Other")
 	if err != nil {
 		t.Fatal(err)
 	}

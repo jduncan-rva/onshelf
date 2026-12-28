@@ -25,7 +25,7 @@ func TestCheckCLIJSONOwnershipAndPrivacy(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	fam, err := control.CreateFamily(ctx, "Household", "active")
+	fam, err := publishTestFamily(ctx, control, "Household")
 	if err != nil {
 		t.Fatal(err)
 	}

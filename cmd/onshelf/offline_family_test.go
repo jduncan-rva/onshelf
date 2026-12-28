@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,20 +11,31 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/db"
 )
 
+// newOfflineFixture writes route-less family rows, so offline tests see no
+// control routes or grants unless they add them.
 func newOfflineFixture(t *testing.T, families int) (string, []string) {
 	t.Helper()
 	dir := t.TempDir()
-	c, err := db.OpenControl(filepath.Join(dir, "control.db"))
+	controlPath := filepath.Join(dir, "control.db")
+	c, err := db.OpenControl(controlPath)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	control, err := sql.Open("sqlite", controlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
 	var ids []string
 	for i := 0; i < families; i++ {
-		f, err := c.CreateFamily(context.Background(), "fam", "active")
-		if err != nil {
+		id := db.NewID()
+		if _, err := control.Exec(`INSERT INTO families (id, name, status, created_at, updated_at) VALUES (?, 'fam', 'active', 1, 1)`, id); err != nil {
 			t.Fatal(err)
 		}
-		fdir := filepath.Join(dir, "families", f.ID)
+		fdir := filepath.Join(dir, "families", id)
 		if err := os.MkdirAll(filepath.Join(fdir, "covers"), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -32,10 +44,7 @@ func newOfflineFixture(t *testing.T, families int) (string, []string) {
 			t.Fatal(err)
 		}
 		_ = conn.Close()
-		ids = append(ids, f.ID)
-	}
-	if err := c.Close(); err != nil {
-		t.Fatal(err)
+		ids = append(ids, id)
 	}
 	return dir, ids
 }
