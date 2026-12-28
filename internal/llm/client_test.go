@@ -238,3 +238,50 @@ func TestCompleteFallbackNonModelRejection(t *testing.T) {
 		})
 	}
 }
+
+func TestTestAcceptsOnlyExactOKPayload(t *testing.T) {
+	t.Parallel()
+	const schemaRejected = "schema rejected"
+	cases := map[string]struct {
+		content string
+		// fallback: the json_schema attempt is rejected, so the payload comes from json_object.
+		fallback bool
+		wantOK   bool
+	}{
+		"strict ok":             {content: `{"ok":true}`, wantOK: true},
+		"fallback ok":           {content: "```json\n{\"ok\":true}\n```", fallback: true, wantOK: true},
+		"empty object":          {content: `{}`},
+		"ok false":              {content: `{"ok":false}`},
+		"string ok":             {content: `{"ok":"true"}`},
+		"extra key":             {content: `{"ok":true,"extra":1}`},
+		"empty object fallback": {content: `{}`, fallback: true},
+		"ok false fallback":     {content: `{"ok":false}`, fallback: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv, _ := mockLLM(t, func(n int, _ map[string]any, w http.ResponseWriter) {
+				if tc.fallback && n == 1 {
+					http.Error(w, schemaRejected, http.StatusBadRequest)
+					return
+				}
+				reply(w, tc.content)
+			})
+			format, err := NewClient(Config{BaseURL: srv.URL + "/v1", ModelID: "m"}).Test(context.Background())
+			if !tc.wantOK {
+				var llmErr *Error
+				if !errors.As(err, &llmErr) || llmErr.Kind != KindBadResponse {
+					t.Fatalf("err = %v, want KindBadResponse", err)
+				}
+				return
+			}
+			wantFormat := FormatJSONSchema
+			if tc.fallback {
+				wantFormat = FormatJSONObject
+			}
+			if err != nil || format != wantFormat {
+				t.Fatalf("test = %q, %v; want %q", format, err, wantFormat)
+			}
+		})
+	}
+}

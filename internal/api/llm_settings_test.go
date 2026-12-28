@@ -373,3 +373,51 @@ func TestHouseholdProviderSettingsRequireInstanceAdminInTenant(t *testing.T) {
 		}
 	}
 }
+
+func TestHouseholdLLMTestRejectsNonOKPayload(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "api.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	store, err := llm.NewStore(conn, testMasterKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(Config{
+		Auth:    auth.NewStore(conn),
+		Library: library.NewStore(conn, filepath.Join(dir, "covers")),
+		LLM:     store,
+	})
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": `{}`}}}})
+	}))
+	t.Cleanup(mock.Close)
+
+	do := func(method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+	setup := do(http.MethodPost, "/api/v1/auth/setup", `{"email":"admin@example.test","display_name":"Admin","password":"password123"}`, nil)
+	if setup.Code != http.StatusCreated {
+		t.Fatalf("setup: %d %s", setup.Code, setup.Body.String())
+	}
+	admin := setup.Result().Cookies()[0]
+	if r := do(http.MethodPut, "/api/v1/household/llm", `{"enabled":true,"base_url":"`+mock.URL+`/v1","model_id":"m"}`, admin); r.Code != http.StatusOK {
+		t.Fatalf("save: %d %s", r.Code, r.Body.String())
+	}
+	r := do(http.MethodPost, "/api/v1/household/llm/test", "", admin)
+	if r.Code != http.StatusBadGateway || !strings.Contains(r.Body.String(), `"code":"bad_response"`) {
+		t.Fatalf("test with {} = %d %s, want 502 bad_response", r.Code, r.Body.String())
+	}
+}

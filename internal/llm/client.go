@@ -108,6 +108,7 @@ func (c *Client) Complete(ctx context.Context, req Request) (Result, error) {
 }
 
 // Test sends a tiny structured request and reports the response format that worked.
+// Success requires the exact connection-test payload {"ok": true}, whichever format produced it.
 func (c *Client) Test(ctx context.Context) (string, error) {
 	res, err := c.Complete(ctx, Request{
 		System:     "You are a connection test. Reply with a JSON object.",
@@ -120,7 +121,24 @@ func (c *Client) Test(ctx context.Context) (string, error) {
 			"additionalProperties": false,
 		},
 	})
-	return res.Format, err
+	if err != nil {
+		return "", err
+	}
+	if !isConnectionTestPayload(res.Content) {
+		return "", newError(KindBadResponse, `llm response was not the connection test payload {"ok": true}`)
+	}
+	return res.Format, nil
+}
+
+// isConnectionTestPayload reports whether content is exactly an object whose only
+// key is "ok" with boolean value true.
+func isConnectionTestPayload(content json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(content, &fields); err != nil || len(fields) != 1 {
+		return false
+	}
+	var ok bool
+	return json.Unmarshal(fields["ok"], &ok) == nil && ok
 }
 
 func (c *Client) post(ctx context.Context, req Request, format string) (string, error) {
