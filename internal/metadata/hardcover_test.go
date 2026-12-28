@@ -413,7 +413,7 @@ func TestEnricherHardcoverFallbackPreservesNullPageCount(t *testing.T) {
 				}
 			}
 
-			e.processOnce()
+			e.RunOnce(context.Background())
 			if !sawFallback.Load() {
 				t.Fatal("expected Hardcover fallback lookup to run")
 			}
@@ -427,7 +427,7 @@ func TestEnricherHardcoverFallbackPreservesNullPageCount(t *testing.T) {
 			if err := store.QueueEnrichment(ctx, user, w.ID); err != nil {
 				t.Fatal(err)
 			}
-			e.processOnce()
+			e.RunOnce(context.Background())
 			got, err = store.GetWork(ctx, user, w.ID)
 			if err != nil {
 				t.Fatal(err)

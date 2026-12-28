@@ -327,7 +327,7 @@ func cancelAfterFirstWork(t *testing.T, conn *sql.DB) (context.Context, context.
 	}
 }
 
-func newCanceledImportTestServer(t *testing.T) (*Server, *sql.DB, *http.Cookie, func()) {
+func newCanceledImportTestServer(t *testing.T) (http.Handler, *sql.DB, *http.Cookie, func()) {
 	t.Helper()
 	dir := t.TempDir()
 	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
@@ -351,7 +351,7 @@ func newCanceledImportTestServer(t *testing.T) (*Server, *sql.DB, *http.Cookie, 
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
 	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: upstream.URL, GoogleBooksBase: upstream.URL, HTTPClient: upstream.Client()})
 	enricher := metadata.NewEnricher(lib, resolver)
-	srv := NewServer(Config{Auth: auth.NewStore(conn), Library: lib, Resolver: resolver, Enricher: enricher})
+	srv := enricherWakes(t, NewServer(Config{Auth: auth.NewStore(conn), Library: lib, Resolver: resolver}), enricher)
 
 	setup := httptest.NewRequest("POST", "/api/v1/auth/setup", strings.NewReader(`{"email":"admin@example.test","display_name":"Admin","password":"password123"}`))
 	setup.Header.Set("Content-Type", "application/json")
@@ -360,8 +360,6 @@ func newCanceledImportTestServer(t *testing.T) (*Server, *sql.DB, *http.Cookie, 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
 	}
-	enricher.Start()
-	t.Cleanup(enricher.Stop)
 
 	waitForHit := func() {
 		t.Helper()

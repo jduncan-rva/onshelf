@@ -20,8 +20,6 @@ const (
 	maxSeriesProposals = 20
 )
 
-func (e *Enricher) processSeries() { e.processSeriesContext(e.ctx) }
-
 func (e *Enricher) processSeriesContext(ctx context.Context) {
 	pending, err := listPending(ctx, e.store.ListPendingSeriesEnrichment)
 	if err != nil {

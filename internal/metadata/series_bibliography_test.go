@@ -44,7 +44,6 @@ func seriesFixture(t *testing.T, resolver *Resolver) (*Enricher, *sql.DB, string
 		t.Fatal(err)
 	}
 	e := NewEnricher(store, resolver)
-	t.Cleanup(e.Stop)
 	return e, conn, work.Series[0].ID, dir, user.ID
 }
 
@@ -113,7 +112,7 @@ func TestHardcoverSeriesPersistsOnlyReleasedMainLineVolumes(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.processSeries()
+	e.processSeriesContext(context.Background())
 	assertSeriesVolumes(t, conn, id, want...)
 
 	bob, err := auth.NewStore(conn).CreateUser(ctx, "bob@example.test", "Bob", "password123", "member")
@@ -126,7 +125,7 @@ func TestHardcoverSeriesPersistsOnlyReleasedMainLineVolumes(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.processSeries()
+	e.processSeriesContext(context.Background())
 	if lookups.Load() != 1 {
 		t.Fatalf("Hardcover lookups = %d, want 1 (ready series must not requeue after private membership)", lookups.Load())
 	}
@@ -145,7 +144,7 @@ func TestHardcoverSeriesPersistsOnlyReleasedMainLineVolumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	fail.Store(true)
-	e.processSeries()
+	e.processSeriesContext(context.Background())
 	var status, message string
 	var attempts int
 	var next int64
@@ -162,7 +161,7 @@ func TestHardcoverSeriesPersistsOnlyReleasedMainLineVolumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	fail.Store(false)
-	e.processSeries()
+	e.processSeriesContext(context.Background())
 	if err := conn.QueryRow(`SELECT bibliography_status FROM series WHERE id = ?`, id).Scan(&status); err != nil || status != "ready" {
 		t.Fatalf("retry status = %q, err = %v", status, err)
 	}
@@ -239,7 +238,7 @@ func TestSeriesLLMProposalsRequireOpenLibraryVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.SeriesSettings = settings
-	e.processSeries()
+	e.processSeriesContext(context.Background())
 	assertSeriesVolumes(t, conn, id,
 		storedSeriesVolume{1, "The Beginning", "", "", "/works/OL1W"},
 		storedSeriesVolume{2, "The Sequel: An Adventure", "9780316229265", "", "/works/OL2W"},
@@ -280,13 +279,8 @@ func TestDisabledEnricherLeavesSeriesPending(t *testing.T) {
 	e, conn, id, _, _ := seriesFixture(t, NewResolver(Config{
 		Disabled: true, HardcoverToken: "test-token", HardcoverURL: srv.URL, HTTPClient: srv.Client(),
 	}))
-	// Start must not run the loop even with a pending series and valid provider.
-	// Cancel on a short deadline so a regression cannot strand the test.
-	ctx, cancel := context.WithTimeout(e.ctx, time.Second)
-	defer cancel()
-	e.ctx = ctx
-	e.Start()
-	e.wg.Wait()
+	// RunOnce must not process a pending series when enrichment is disabled.
+	e.RunOnce(context.Background())
 	var status string
 	if err := conn.QueryRow(`SELECT bibliography_status FROM series WHERE id = ?`, id).Scan(&status); err != nil || status != "pending" {
 		t.Fatalf("disabled series status = %q, err = %v", status, err)
