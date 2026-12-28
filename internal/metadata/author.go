@@ -24,9 +24,8 @@ var skippedAuthorLinkHosts = []string{
 type authorMergeMode uint8
 
 const (
-	mergeFillMissing       authorMergeMode = iota // Open Library, Hardcover: fill empty fields including Source.
-	mergeVerifiedOverride                         // Wikidata-verified profile: non-empty profile/URL fields override OL; Source unchanged.
-	mergeFillWithoutSource                        // Unverified direct Wikipedia fallback: fill empty fields; Source unchanged.
+	mergeFillMissing      authorMergeMode = iota // Open Library, unverified Wikipedia, Hardcover: fill empty fields.
+	mergeVerifiedOverride                        // Wikidata-verified profile: non-empty profile/URL fields override OL.
 )
 
 type authorLookupState struct {
@@ -57,7 +56,7 @@ func (r *Resolver) LookupAuthor(ctx context.Context, name, olKey string) (*libra
 		return nil, nil
 	}
 
-	state := authorLookupState{cand: &library.CandidateAuthor{Name: trimmedName}}
+	state := authorLookupState{cand: &library.CandidateAuthor{}}
 
 	// Stage 1: Open Library author lookup.
 	olCand, err := r.lookupOpenLibraryAuthor(ctx, trimmedName, trimmedKey)
@@ -70,7 +69,7 @@ func (r *Resolver) LookupAuthor(ctx context.Context, name, olKey string) (*libra
 		state.apply("wikidata/wikipedia", wikiCand, err, mergeVerifiedOverride)
 	} else if trimmedName != "" && (state.cand.Bio == "" || state.cand.PhotoURL == "") {
 		wpCand, err := r.lookupWikipediaSummary(ctx, trimmedName)
-		state.apply("wikipedia", wpCand, err, mergeFillWithoutSource)
+		state.apply("wikipedia", wpCand, err, mergeFillMissing)
 	}
 
 	// Stage 3: Optional Hardcover author lookup fills missing bio or headshot.
@@ -102,7 +101,6 @@ func (r *Resolver) finalizeAuthorLookup(name string, state authorLookupState) (*
 }
 
 type openLibraryAuthorProfile struct {
-	Name      string `json:"name"`
 	Bio       any    `json:"bio"`
 	BirthDate string `json:"birth_date"`
 	DeathDate string `json:"death_date"`
@@ -158,13 +156,11 @@ func (r *Resolver) resolveOpenLibraryAuthorKey(ctx context.Context, base, name s
 
 func mapOpenLibraryAuthor(olKey string, raw openLibraryAuthorProfile) *library.CandidateAuthor {
 	cand := &library.CandidateAuthor{
-		Name:                 strings.TrimSpace(raw.Name),
 		OpenLibraryAuthorKey: olKey,
 		Bio:                  extractOLDescription(raw.Bio),
 		BirthDate:            strings.TrimSpace(raw.BirthDate),
 		DeathDate:            strings.TrimSpace(raw.DeathDate),
 		WikidataID:           strings.TrimSpace(raw.RemoteIDs.Wikidata),
-		Source:               "openlibrary",
 	}
 	for _, id := range raw.Photos {
 		if id > 0 {
@@ -216,7 +212,6 @@ func (r *Resolver) lookupWikidataAndWikipedia(ctx context.Context, wikidataID st
 	cand := &library.CandidateAuthor{
 		WikidataID: wikidataID,
 		WebsiteURL: extractWikidataWebsite(ent.Claims["P856"]),
-		Source:     "wikidata",
 	}
 	var wpErr error
 	if title := strings.TrimSpace(ent.Sitelinks.Enwiki.Title); title != "" {
@@ -225,7 +220,6 @@ func (r *Resolver) lookupWikidataAndWikipedia(ctx context.Context, wikidataID st
 			wpErr = fmt.Errorf("wikipedia: %w", err)
 		} else if wp != nil {
 			mergeAuthorCandidate(cand, wp, mergeVerifiedOverride)
-			cand.Source = "wikipedia"
 		}
 	}
 	if !hasAuthorContent(cand) {
@@ -282,7 +276,6 @@ func (r *Resolver) lookupWikipediaSummary(ctx context.Context, title string) (*l
 		ShortDescription: strings.TrimSpace(raw.Description),
 		Bio:              strings.TrimSpace(raw.Extract),
 		WikipediaURL:     sanitizeExternalURL(raw.ContentURLs.Mobile.Page),
-		Source:           "wikipedia",
 	}
 	if cand.WikipediaURL == "" {
 		cand.WikipediaURL = sanitizeExternalURL(raw.ContentURLs.Desktop.Page)
@@ -341,9 +334,7 @@ func (r *Resolver) lookupHardcoverAuthor(ctx context.Context, name string) (*lib
 		return nil, nil
 	}
 	cand := &library.CandidateAuthor{
-		Name:   strings.TrimSpace(a.Name),
-		Bio:    strings.TrimSpace(a.Bio),
-		Source: "hardcover",
+		Bio: strings.TrimSpace(a.Bio),
 	}
 	if a.Image != nil {
 		cand.PhotoURL = sanitizeExternalURL(a.Image.URL)
@@ -362,9 +353,6 @@ func mergeAuthorCandidate(dst, src *library.CandidateAuthor, mode authorMergeMod
 	mergeStringField(&dst.WikidataID, src.WikidataID, false)
 	mergeStringField(&dst.WikipediaURL, src.WikipediaURL, override)
 	mergeStringField(&dst.WebsiteURL, src.WebsiteURL, override)
-	if mode == mergeFillMissing {
-		mergeStringField(&dst.Source, src.Source, false)
-	}
 }
 
 func mergeStringField(dst *string, src string, override bool) {
