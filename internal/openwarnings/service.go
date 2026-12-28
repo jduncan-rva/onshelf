@@ -177,7 +177,7 @@ func (s *Service) loadInstalled(ctx context.Context) error {
 	ds, err := s.openRelease(r.ActiveDir, r.Version, r.TaxonomyVersion)
 	if err != nil {
 		log.Printf("openwarnings: installed dataset %s unusable, using embedded taxonomy: %v", r.ActiveDir, err)
-		return s.state.ClearInstalled(ctx, "installed dataset failed to load: "+err.Error())
+		return s.state.ClearInstalled(ctx, r.ActiveDir, "installed dataset failed to load: "+err.Error())
 	}
 	s.active = ds
 	return nil
@@ -320,8 +320,14 @@ func (s *Service) sync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if s.isCurrent(r, m) {
-		return s.recordChecked("")
+	if activeDir, taxVersion := s.activeRelease(); activeDir == releaseName(m) {
+		if taxVersion != m.TaxonomyVersion {
+			return fmt.Errorf("%s version %q does not match manifest %q", artifactTaxonomy, taxVersion, m.TaxonomyVersion)
+		}
+		if stateMatchesManifest(r, m, activeDir) {
+			return s.recordChecked("")
+		}
+		return s.state.RecordInstalled(ctx, m, activeDir)
 	}
 	ds, err := s.install(ctx, m, raw)
 	if err != nil {
@@ -334,15 +340,27 @@ func (s *Service) sync(ctx context.Context) error {
 	return nil
 }
 
-func (s *Service) isCurrent(r State, m *Manifest) bool {
+func (s *Service) activeRelease() (dir, taxonomyVersion string) {
 	s.mu.RLock()
-	loaded := s.active != nil && s.active.dir == r.ActiveDir
-	s.mu.RUnlock()
+	defer s.mu.RUnlock()
+	if s.active == nil {
+		return "", ""
+	}
+	return s.active.dir, s.active.tax.Version
+}
+
+func stateMatchesManifest(r State, m *Manifest, dir string) bool {
 	gz, _ := m.artifact(artifactSQLiteGz)
 	tax, _ := m.artifact(artifactTaxonomy)
 	notice, _ := m.artifact(artifactNotice)
-	return loaded && r.Version == m.Version && r.SQLiteSHA == gz.SHA256 &&
-		r.TaxonomySHA == tax.SHA256 && r.NoticeSHA == notice.SHA256
+	if r.ActiveDir != dir || r.Version != m.Version || r.SchemaVersion != m.SchemaVersion ||
+		r.TaxonomyVersion != m.TaxonomyVersion || r.GeneratedAt != m.GeneratedAt ||
+		r.ContributeURL != m.ContributeURL || r.SQLiteSHA != gz.SHA256 ||
+		r.TaxonomySHA != tax.SHA256 || r.NoticeSHA != notice.SHA256 {
+		return false
+	}
+	var counts Counts
+	return json.Unmarshal([]byte(r.CountsJSON), &counts) == nil && counts == m.Counts
 }
 
 // install downloads and verifies every artifact into a staging directory, then renames it into
@@ -396,13 +414,7 @@ func releaseName(m *Manifest) string {
 }
 
 func (s *Service) promote(stage, name string, m *Manifest) (*dataset, error) {
-	s.mu.RLock()
-	activeDir := ""
-	if s.active != nil {
-		activeDir = s.active.dir
-	}
-	s.mu.RUnlock()
-	if name == activeDir {
+	if activeDir, _ := s.activeRelease(); name == activeDir {
 		return nil, fmt.Errorf("release %s is already active", name)
 	}
 	final := filepath.Join(s.releases, name)

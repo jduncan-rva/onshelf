@@ -153,7 +153,14 @@ func TestControlOpenWarningsPersistenceAndIndependentUpdates(t *testing.T) {
 		t.Fatalf("reloaded state mismatch: %+v", reloaded)
 	}
 
-	if err := store.ClearInstalled(ctx, "corrupt dataset"); err != nil {
+	if err := store.ClearInstalled(ctx, "1.0.0-superseded", "stale load error"); err != nil {
+		t.Fatalf("stale clear installed: %v", err)
+	}
+	if unchanged, err := store.Load(ctx); err != nil || unchanged != reloaded {
+		t.Fatalf("stale clear mutated state: got %+v, want %+v (err=%v)", unchanged, reloaded, err)
+	}
+
+	if err := store.ClearInstalled(ctx, "1.2.3-deadbeefcafe", "corrupt dataset"); err != nil {
 		t.Fatalf("clear installed: %v", err)
 	}
 	cleared, err := store.Load(ctx)
@@ -240,5 +247,183 @@ func TestControlOpenWarningsServiceReload(t *testing.T) {
 	}
 	if !after.Enabled || !after.Installed || after.Version != "1.0.0" || after.LastSyncedAt != st.LastSyncedAt || after.LastError == "" {
 		t.Fatalf("last-good status mismatch after failed sync: %+v", after)
+	}
+}
+
+type staleLoadStore struct {
+	StateStore
+	stale State
+}
+
+func (s staleLoadStore) Load(context.Context) (State, error) { return s.stale, nil }
+
+func assertNoArtifactRedownload(t *testing.T, mir *mirror, wantManifestHits int) {
+	t.Helper()
+	if mir.count(artifactManifest) != wantManifestHits ||
+		mir.count(artifactSQLiteGz) != 1 ||
+		mir.count(artifactTaxonomy) != 1 ||
+		mir.count(artifactNotice) != 1 {
+		t.Fatalf("unexpected mirror hits (want manifest=%d, artifacts=1): %v", wantManifestHits, mir.hits)
+	}
+}
+
+func TestStaleStartupClearPreservesNewerRelease(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	mir, srv := newMirror(t, newRelease(t, "1.0.0"))
+	svc := f.service(t, Config{BaseURL: srv.URL})
+	if err := svc.SyncNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	v1State, err := f.state.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mir.publish(newRelease(t, "2.0.0"))
+	if err := svc.SyncNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	v2State, err := f.state.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate another process (e.g. onshelf check) loading v1's active_dir just before serve
+	// promoted v2 and pruned v1 from disk.
+	staleSvc, err := NewService(ctx, Config{
+		DataDir:    f.dataDir,
+		StateStore: staleLoadStore{StateStore: f.state, stale: v1State},
+		Disabled:   true,
+	})
+	if err != nil {
+		t.Fatalf("startup with superseded release failed: %v", err)
+	}
+	t.Cleanup(func() { _ = staleSvc.Close() })
+
+	if after, err := f.state.Load(ctx); err != nil || after != v2State {
+		t.Fatalf("stale clear modified newer release: got %+v, want %+v (err=%v)", after, v2State, err)
+	}
+	if st := status(t, svc); !st.Installed || st.Version != "2.0.0" || st.LastError != "" {
+		t.Fatalf("active service status degraded: %+v", st)
+	}
+}
+
+func TestSyncReconcilesContributeURLWithoutRedownload(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	rel := newRelease(t, "1.0.0")
+	rel.manifest.ContributeURL = "https://intake-a.example/v1"
+	mir, srv := newMirror(t, rel)
+	svc := f.service(t, Config{BaseURL: srv.URL})
+	if err := svc.SyncNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	checkTarget := func(wantURL string, wantAvail bool) {
+		t.Helper()
+		st := status(t, svc)
+		if st.ContributeURL != wantURL || st.CustomContributeURL || st.LastError != "" {
+			t.Fatalf("status = %+v, want contribute_url=%q", st, wantURL)
+		}
+		persisted, err := f.state.Load(ctx)
+		if err != nil || persisted.ContributeURL != wantURL {
+			t.Fatalf("persisted contribute_url = %q (err=%v), want %q", persisted.ContributeURL, err, wantURL)
+		}
+		ep, custom, err := svc.ContributionEndpoint(ctx)
+		if err != nil || ep != wantURL || custom {
+			t.Fatalf("ContributionEndpoint = (%q, %v, %v), want (%q, false, nil)", ep, custom, err, wantURL)
+		}
+		avail, err := svc.ContributionAvailable(ctx)
+		if err != nil || avail != wantAvail {
+			t.Fatalf("ContributionAvailable = (%v, %v), want (%v, nil)", avail, err, wantAvail)
+		}
+	}
+	checkTarget("https://intake-a.example/v1", true)
+
+	updated := *rel
+	updated.manifest.ContributeURL = "https://intake-b.example/v2"
+	mir.publish(&updated)
+	if err := svc.SyncNow(ctx); err != nil {
+		t.Fatalf("sync changed contribute_url: %v", err)
+	}
+	assertNoArtifactRedownload(t, mir, 2)
+	checkTarget("https://intake-b.example/v2", true)
+
+	removed := *rel
+	removed.manifest.ContributeURL = ""
+	mir.publish(&removed)
+	if err := svc.SyncNow(ctx); err != nil {
+		t.Fatalf("sync removed contribute_url: %v", err)
+	}
+	assertNoArtifactRedownload(t, mir, 3)
+	checkTarget("", false)
+
+	// Operator ContributeURL override continues to take precedence over persisted manifest state.
+	override := f.service(t, Config{BaseURL: srv.URL, ContributeURL: "https://operator.example/intake"})
+	if st := status(t, override); st.ContributeURL != "https://operator.example/intake" || !st.CustomContributeURL {
+		t.Fatalf("override status = %+v", st)
+	}
+	if ep, custom, err := override.ContributionEndpoint(ctx); err != nil || ep != "https://operator.example/intake" || !custom {
+		t.Fatalf("override endpoint = (%q, %v, %v)", ep, custom, err)
+	}
+	if avail, err := override.ContributionAvailable(ctx); err != nil || !avail {
+		t.Fatalf("override available = (%v, %v)", avail, err)
+	}
+}
+
+func TestSyncRestoresClearedStateUnderLiveRelease(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	rel := newRelease(t, "1.0.0")
+	mir, srv := newMirror(t, rel)
+	svc := f.service(t, Config{BaseURL: srv.URL})
+	if err := svc.SyncNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	installed, err := f.state.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.state.ClearInstalled(ctx, installed.ActiveDir, "cleared externally"); err != nil {
+		t.Fatal(err)
+	}
+	if st := status(t, svc); !st.Installed || st.Version != "" || st.Counts != (Counts{}) || st.LastError == "" {
+		t.Fatalf("expected cleared metadata under live release, got %+v", st)
+	}
+
+	if err := svc.SyncNow(ctx); err != nil {
+		t.Fatalf("sync after clear failed: %v", err)
+	}
+	assertNoArtifactRedownload(t, mir, 2)
+
+	restored, err := f.state.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.ActiveDir != installed.ActiveDir || restored.Version != "1.0.0" ||
+		restored.ContributeURL != rel.manifest.ContributeURL || restored.CountsJSON != installed.CountsJSON ||
+		restored.LastError != "" {
+		t.Fatalf("restored state mismatch: got %+v, want active=%s", restored, installed.ActiveDir)
+	}
+	if st := status(t, svc); !st.Installed || st.Version != "1.0.0" || st.Counts != rel.manifest.Counts ||
+		st.ContributeURL != rel.manifest.ContributeURL || st.LastError != "" {
+		t.Fatalf("restored status mismatch: %+v", st)
+	}
+	if got := activeMetaVersion(t, svc); got != "1.0.0" {
+		t.Fatalf("active dataset version = %q, want 1.0.0", got)
+	}
+
+	// Once persisted state fully matches the manifest, a subsequent sync short-circuits to RecordChecked.
+	if err := svc.SyncNow(ctx); err != nil {
+		t.Fatalf("subsequent matching sync failed: %v", err)
+	}
+	assertNoArtifactRedownload(t, mir, 3)
+	if after, err := f.state.Load(ctx); err != nil || after.LastSyncedAt != restored.LastSyncedAt {
+		t.Fatalf("matching sync unexpectedly rewrote install metadata: got %+v, want LastSyncedAt=%d (err=%v)", after, restored.LastSyncedAt, err)
 	}
 }

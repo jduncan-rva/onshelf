@@ -481,7 +481,17 @@ func TestControlOpenWarningsMutations(t *testing.T) {
 	if err != nil || enabled != want {
 		t.Fatalf("enabled: %+v, %v; want %+v", enabled, err, want)
 	}
-	if err := c.ClearOpenWarningsInstalled(ctx, "release missing"); err != nil {
+	// Stale or empty expectedDir must leave newer installed metadata, last_error and updated_at intact.
+	for _, stale := range []string{"older-release", ""} {
+		if err := c.ClearOpenWarningsInstalled(ctx, stale, "stale error"); err != nil {
+			t.Fatalf("stale clear %q: %v", stale, err)
+		}
+		unchanged, err := c.OpenWarnings(ctx)
+		if err != nil || unchanged != enabled {
+			t.Fatalf("stale clear %q mutated state: got %+v, want %+v (err=%v)", stale, unchanged, enabled, err)
+		}
+	}
+	if err := c.ClearOpenWarningsInstalled(ctx, "release", "release missing"); err != nil {
 		t.Fatal(err)
 	}
 	cleared, err := c.OpenWarnings(ctx)
@@ -489,6 +499,12 @@ func TestControlOpenWarningsMutations(t *testing.T) {
 		LastCheckedAt: checked.LastCheckedAt, LastSyncedAt: installed.LastSyncedAt, UpdatedAt: cleared.UpdatedAt}
 	if err != nil || cleared != want {
 		t.Fatalf("cleared: %+v, %v; want %+v", cleared, err, want)
+	}
+	if err := c.ClearOpenWarningsInstalled(ctx, "release", "second error"); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := c.OpenWarnings(ctx); err != nil || after != cleared {
+		t.Fatalf("repeat clear mutated already-cleared state: got %+v, want %+v (err=%v)", after, cleared, err)
 	}
 }
 

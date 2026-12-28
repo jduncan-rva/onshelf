@@ -8,7 +8,7 @@ type StateStore interface {
 	SetEnabled(context.Context, bool) error
 	RecordChecked(context.Context, string) error
 	RecordInstalled(context.Context, *Manifest, string) error
-	ClearInstalled(context.Context, string) error
+	ClearInstalled(ctx context.Context, expectedDir, lastError string) error
 }
 
 // State contains the persisted settings and installed release metadata.

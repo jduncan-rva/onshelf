@@ -485,10 +485,18 @@ func (c *Control) RecordOpenWarningsInstalled(ctx context.Context, s ControlOpen
 		s.SQLiteSHA256, s.TaxonomySHA256, s.NoticeSHA256, s.CountsJSON, now, now, now)
 }
 
-func (c *Control) ClearOpenWarningsInstalled(ctx context.Context, lastError string) error {
-	return c.updateOpenWarnings(ctx, `UPDATE openwarnings_state SET active_dir = '', installed_version = '', schema_version = '',
+// ClearOpenWarningsInstalled clears installed release metadata and records lastError only while
+// active_dir still matches expectedDir. If a newer release has superseded expectedDir, the row is
+// left unchanged (including last_error) and nil is returned.
+func (c *Control) ClearOpenWarningsInstalled(ctx context.Context, expectedDir, lastError string) error {
+	_, err := c.db.ExecContext(ctx, `UPDATE openwarnings_state SET active_dir = '', installed_version = '', schema_version = '',
 		taxonomy_version = '', generated_at = '', contribute_url = '', sqlite_sha256 = '', taxonomy_sha256 = '', notice_sha256 = '',
-		counts_json = '{}', last_error = ?, updated_at = ? WHERE id = 1`, lastError, time.Now().UnixMilli())
+		counts_json = '{}', last_error = ?, updated_at = ? WHERE id = 1 AND active_dir = ? AND active_dir <> ''`,
+		lastError, time.Now().UnixMilli(), expectedDir)
+	if err != nil {
+		return fmt.Errorf("clear OpenWarnings state: %w", err)
+	}
+	return nil
 }
 
 func (c *Control) updateOpenWarnings(ctx context.Context, query string, args ...any) error {
