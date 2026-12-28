@@ -1336,11 +1336,7 @@ func TestEnricherHardcoverBackfillStartup(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				e.Start()
-				e.Stop()
-				if !tc.nilResolver && tc.token == "" && !tc.disabled {
-					e.queueHardcoverBackfill()
-				}
+				e.RunOnce(ctx)
 
 				var status string
 				var checked int
@@ -1385,8 +1381,7 @@ func TestEnricherHardcoverBackfillStartup(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e.queueHardcoverBackfill()
-		e.processOnce()
+		e.RunOnce(ctx)
 		got, err := store.GetWork(ctx, user, w.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -1397,7 +1392,7 @@ func TestEnricherHardcoverBackfillStartup(t *testing.T) {
 		if _, err := conn.Exec(`UPDATE works SET enrichment_next_at = 1 WHERE id = ?`, w.ID); err != nil {
 			t.Fatal(err)
 		}
-		e.processOnce()
+		e.RunOnce(ctx)
 		got, err = store.GetWork(ctx, user, w.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -1445,21 +1440,7 @@ func TestEnricherHardcoverBackfillStartup(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		done1 := make(chan struct{}, 1)
-		e1.OnCatalogEnriched = func() {
-			select {
-			case done1 <- struct{}{}:
-			default:
-			}
-		}
-		e1.Start()
-		select {
-		case <-done1:
-		case <-time.After(5 * time.Second):
-			e1.Stop()
-			t.Fatal("first startup backfill did not enrich eligible work")
-		}
-		e1.Stop()
+		e1.RunOnce(ctx)
 
 		got, err := store.GetWork(ctx, user, eligible.ID)
 		if err != nil {
@@ -1490,38 +1471,7 @@ func TestEnricherHardcoverBackfillStartup(t *testing.T) {
 		}
 		hitsAfterFirst := hcHits.Load()
 
-		sentinelSeen := make(chan struct{}, 1)
-		sentinelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/search.json" && strings.Contains(r.URL.Query().Get("q"), "Sentinel") {
-				select {
-				case sentinelSeen <- struct{}{}:
-				default:
-				}
-			}
-			_, _ = w.Write([]byte(`{"docs":[]}`))
-		}))
-		t.Cleanup(sentinelSrv.Close)
-
-		res2 := NewResolver(Config{
-			OpenLibraryBase: sentinelSrv.URL,
-			GoogleBooksBase: sentinelSrv.URL,
-			HardcoverURL:    srv.URL,
-			HardcoverToken:  token,
-			CoversDir:       e1.resolver.cfg.CoversDir,
-			HTTPClient:      sentinelSrv.Client(),
-		})
-		if _, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Sentinel"}); err != nil {
-			t.Fatal(err)
-		}
-		e2 := NewEnricher(store, res2)
-		e2.Start()
-		select {
-		case <-sentinelSeen:
-		case <-time.After(5 * time.Second):
-			e2.Stop()
-			t.Fatal("second startup enricher did not reach processOnce")
-		}
-		e2.Stop()
+		e1.RunOnce(ctx)
 
 		var genAfterSecond int64
 		if err := conn.QueryRow(`SELECT enrichment_generation FROM works WHERE id = ?`, eligible.ID).Scan(&genAfterSecond); err != nil {

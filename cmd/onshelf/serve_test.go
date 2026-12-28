@@ -488,3 +488,83 @@ func TestServeFamiliesCacheEviction(t *testing.T) {
 		t.Fatalf("stale entries retained after eviction: %d", len(families.entries))
 	}
 }
+
+func TestServeTenantHardcoverBackfill(t *testing.T) {
+	t.Parallel()
+	dir, key := t.TempDir(), serveTestKey(t)
+	first := startTenantTest(t, dir, key, serveConfig{openWarnings: openwarnings.Config{Disabled: true}})
+	user, cookie := tenantAdmin(t, first)
+	familyID, _ := auth.SessionFamilyID(cookie.Value)
+	mustServe(t, first.Close())
+
+	conn, err := db.Open(filepath.Join(dir, "families", familyID, "onshelf.db"))
+	mustServe(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	lib := library.NewStore(conn, "")
+	ctx := t.Context()
+	work, err := lib.CreateWork(ctx, user.ID, library.CreateWorkInput{Title: "Dune", Authors: []string{"Frank Herbert"}, EnrichmentStatus: "complete"})
+	mustServe(t, err)
+
+	sentinel := make(chan struct{}, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/search.json":
+			if strings.Contains(r.URL.Query().Get("q"), "Sentinel") {
+				select {
+				case sentinel <- struct{}{}:
+				default:
+				}
+			}
+			_, _ = io.WriteString(w, `{"docs":[{"title":"Dune","author_name":["Frank Herbert"]}]}`)
+		case r.URL.Path == "/hardcover":
+			var req struct{ Query string }
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if strings.HasPrefix(req.Query, "query SeriesBibliography") {
+				_, _ = io.WriteString(w, `{"data":{"series":[]}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"data":{"books":[{"id":42,"title":"Dune","book_series":[{"position":1,"series":{"name":"Dune"}}],"contributions":[{"author":{"name":"Frank Herbert"}}]}]}}`)
+		default:
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	app := startTenantTest(t, dir, key, serveConfig{
+		metadata: metadata.Config{
+			OpenLibraryBase: upstream.URL, GoogleBooksBase: upstream.URL,
+			HardcoverURL: upstream.URL + "/hardcover", HardcoverToken: "hc-token", HTTPClient: upstream.Client(),
+		},
+		openWarnings: openwarnings.Config{Disabled: true},
+	})
+
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		got, err := lib.GetWork(ctx, user.ID, work.ID)
+		mustServe(t, err)
+		if len(got.Series) == 1 && got.Series[0].Name == "Dune" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("tenant pass did not backfill series: %+v", got.Series)
+		}
+	}
+	var checked int
+	var gen int64
+	query := `SELECT hardcover_series_checked, enrichment_generation FROM works WHERE id = ?`
+	mustServe(t, conn.QueryRowContext(ctx, query, work.ID).Scan(&checked, &gen))
+	if checked != 1 {
+		t.Fatalf("hardcover_series_checked = %d, want 1", checked)
+	}
+
+	// A later pass (proved by the sentinel lookup) must not requeue the checked work.
+	_, err = conn.ExecContext(ctx, `DELETE FROM work_series WHERE work_id = ?`, work.ID)
+	mustServe(t, err)
+	_, err = lib.CreateWork(ctx, user.ID, library.CreateWorkInput{Title: "Sentinel"})
+	mustServe(t, err)
+	app.coordinator.Wake(familyID)
+	awaitServeEvent(t, sentinel, "second pass did not run")
+	var genAfter int64
+	mustServe(t, conn.QueryRowContext(ctx, query, work.ID).Scan(&checked, &genAfter))
+	if genAfter != gen {
+		t.Fatalf("checked work requeued: generation %d -> %d", gen, genAfter)
+	}
+}
