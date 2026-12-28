@@ -180,6 +180,13 @@ export async function loadInstanceAdminGrants({ user, request }) {
   }
 }
 
+/** Convert a completed grants load into the list state displayed by settings. */
+export function instanceAdminGrantsState(result) {
+  return result.ok
+    ? { grants: result.grants, error: '' }
+    : { grants: null, error: result.error?.message ?? 'Could not load instance admin grants.' };
+}
+
 /** Load caller's own family members only for gated family-admin callers. */
 export async function loadOwnFamilyMembers({ user, request }) {
   if (!canListOwnFamilyMembers(user)) {
@@ -240,8 +247,7 @@ export function createRevokeGrantSpec({
   userId,
   accountLabel,
   onSelfRevoke,
-  onSuccess,
-  onError
+  onSuccess
 }) {
   const self = isSelfGrant(user, familyId, userId);
   const label = nonEmpty(accountLabel) || nonEmpty(userId);
@@ -262,10 +268,9 @@ export function createRevokeGrantSpec({
         onSelfRevoke
       });
       if (!result.ok) {
-        onError?.(result.error);
         throw new Error(result.error.message);
       }
-      onSuccess?.(result);
+      await onSuccess?.(result);
     }
   };
 }
