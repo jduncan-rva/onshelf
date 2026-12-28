@@ -227,8 +227,37 @@ func TestExtractorRecordsDisabledAndDecryptOutcomes(t *testing.T) {
 	}
 	ext := NewExtractor(lib, settings)
 	ext.OnTagsIndexed = func() { wakes++ }
-	ext.ProcessPending()
-	check("disabled", "disabled")
+	for range 2 {
+		ext.RunOnce(ctx)
+		status, msg, attempts, nextAt := tagOutcomeState(t, conn, w.ID)
+		if status != "pending" || msg != "" || attempts != 0 || nextAt != 0 || wakes != 0 {
+			t.Fatalf("disabled tag state = %q %q attempts=%d next=%d wakes=%d", status, msg, attempts, nextAt, wakes)
+		}
+	}
+	d, err := lib.GetWork(ctx, user.ID, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := d.UserBook.ImpressionExtraction; e == nil || e.Status != library.ExtractionFailed || e.Error != library.ExtractionDisabledError {
+		t.Fatalf("disabled impression state = %+v", e)
+	}
+
+	srv, _ := mockLLM(t, func(_ int, _ map[string]any, w http.ResponseWriter) {
+		reply(w, `{"tags":["cold war"]}`)
+	})
+	if _, err := settings.Save(ctx, Update{Enabled: true, BaseURL: srv.URL + "/v1", ModelID: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	ext.RunOnce(ctx)
+	status, msg, attempts, _ := tagOutcomeState(t, conn, w.ID)
+	if status != "complete" || msg != "" || attempts != 0 || wakes != 1 {
+		t.Fatalf("re-enabled tag state = %q %q attempts=%d wakes=%d", status, msg, attempts, wakes)
+	}
+	got, err := lib.GetWork(ctx, user.ID, w.ID)
+	if err != nil || !reflect.DeepEqual(got.IndexTags, []string{"cold war"}) {
+		t.Fatalf("re-enabled tags = %v err=%v", got.IndexTags, err)
+	}
+	wakes = 0
 
 	// A different master key cannot decrypt the stored credential.
 	if _, err := settings.Save(ctx, Update{Enabled: true, BaseURL: "http://127.0.0.1:1/v1", ModelID: "m", APIKey: ptr("sk-secret-key")}); err != nil {

@@ -20,24 +20,31 @@ Do not repeat the title, author name, series name, or broad genres already liste
 // explicit pending jobs are drained; due failed jobs retry automatically.
 func (e *Extractor) processTagIndexing(ctx context.Context) {
 	for pass := 0; pass < extractionPasses && ctx.Err() == nil; pass++ {
-		client, failure, err := e.client(ctx)
-		if err != nil {
-			if ctx.Err() == nil {
-				log.Printf("tag indexer: load llm settings: %v", err)
-			}
-			return
-		}
-		jobs, err := e.lib.ListPendingWorkTagIndexing(ctx, extractionBatch, client != nil)
-		if err != nil {
-			if ctx.Err() == nil {
-				log.Printf("tag indexer: list pending: %v", err)
-			}
-			return
-		}
-		if len(jobs) == 0 || !e.processTagBatch(ctx, client, failure, jobs) {
+		if !e.processTagPass(ctx) {
 			return
 		}
 	}
+}
+
+func (e *Extractor) processTagPass(ctx context.Context) bool {
+	client, failure, err := e.client(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("tag indexer: load llm settings: %v", err)
+		}
+		return false
+	}
+	if client == nil && failure == library.ExtractionDisabledError {
+		return false
+	}
+	jobs, err := e.lib.ListPendingWorkTagIndexing(ctx, extractionBatch, client != nil)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("tag indexer: list pending: %v", err)
+		}
+		return false
+	}
+	return len(jobs) != 0 && e.processTagBatch(ctx, client, failure, jobs)
 }
 
 func (e *Extractor) processTagBatch(ctx context.Context, client *Client, failure string, jobs []library.WorkIndexJob) bool {
