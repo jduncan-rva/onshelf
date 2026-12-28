@@ -207,4 +207,56 @@ func TestRerankedSearchRESTAndMCP(t *testing.T) {
 	if n := rerankCalls.Load() - before; n != 0 {
 		t.Fatalf("non-relevance queries made %d rerank calls", n)
 	}
+
+	// Switching endpoints (same model) never serves the old provider's cached scores.
+	mode.Store("ok")
+	if _, err := reranker.Save(ctx, llm.RerankerUpdate{Enabled: true, BaseURL: rerankSrv.URL + "/v1", ModelID: "qwen3-reranker"}); err != nil {
+		t.Fatal(err)
+	}
+	get(space) // warm the cache
+	saveReranker(false)
+	preHybrid := get(space).titles() // pre-rerank order with embeddings still on
+	if _, err := reranker.Save(ctx, llm.RerankerUpdate{Enabled: true, BaseURL: rerankSrv.URL + "/v1", ModelID: "qwen3-reranker"}); err != nil {
+		t.Fatal(err)
+	}
+	reverseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Documents []string }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		type result struct {
+			Index int     `json:"index"`
+			Score float64 `json:"relevance_score"`
+		}
+		var out struct {
+			Results []result `json:"results"`
+		}
+		for i := range in.Documents {
+			out.Results = append(out.Results, result{i, float64(len(in.Documents) - i)})
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	t.Cleanup(reverseSrv.Close)
+	saveEndpoint := func(base string) {
+		t.Helper()
+		if _, err := reranker.Save(ctx, llm.RerankerUpdate{Enabled: true, BaseURL: base + "/v1", ModelID: "qwen3-reranker"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saveEndpoint(reverseSrv.URL)
+	for _, p := range []rerankPage{get(space), mcpSearch(map[string]any{"q": "space"})} {
+		if !*p.Reranked || !slices.Equal(p.titles(), preHybrid) || slices.Equal(p.titles(), want) {
+			t.Fatalf("new endpoint should reorder away from the old scores: %+v", p)
+		}
+	}
+	saveEndpoint(rerankSrv.URL)
+	get(space) // warm again
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"sk-new-endpoint-secret"}`, http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(failSrv.Close)
+	saveEndpoint(failSrv.URL)
+	for _, p := range []rerankPage{get(space), mcpSearch(map[string]any{"q": "space"})} {
+		if *p.Reranked || p.SearchMode != "degraded" || p.SearchWarning == nil || strings.Contains(*p.SearchWarning, "secret") || !slices.Equal(p.titles(), preHybrid) {
+			t.Fatalf("failing new endpoint = %+v", p)
+		}
+	}
 }

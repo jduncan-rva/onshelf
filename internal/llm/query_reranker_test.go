@@ -114,3 +114,81 @@ func TestQueryRerankerCacheAndFailures(t *testing.T) {
 		t.Fatalf("disabled = %v", err)
 	}
 }
+
+func TestQueryRerankerEndpointChangeInvalidatesCache(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn, err := db.Open(filepath.Join(t.TempDir(), "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	var failB atomic.Bool
+	newSrv := func(reverse bool, fail *atomic.Bool) (*httptest.Server, *atomic.Int32) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			if fail != nil && fail.Load() {
+				http.Error(w, `{"error":"sk-endpoint-secret"}`, http.StatusServiceUnavailable)
+				return
+			}
+			var in struct{ Documents []string }
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			var out struct {
+				Results []map[string]any `json:"results"`
+			}
+			for i := range in.Documents {
+				s := float64(i)
+				if reverse {
+					s = -s
+				}
+				out.Results = append(out.Results, map[string]any{"index": i, "relevance_score": s})
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		}))
+		t.Cleanup(srv.Close)
+		return srv, &calls
+	}
+	srvA, callsA := newSrv(false, nil)
+	srvB, callsB := newSrv(true, &failB)
+	store, err := NewRerankerStore(conn, testMasterKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := NewQueryReranker(store)
+	cands := []library.RerankCandidate{{WorkID: "a", Text: "A"}, {WorkID: "b", Text: "B"}}
+	save := func(base string) {
+		t.Helper()
+		if _, err := store.Save(ctx, RerankerUpdate{Enabled: true, BaseURL: base, ModelID: "same-model"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(srvA.URL + "/v1")
+	for range 2 {
+		if s, err := q.Rerank(ctx, "q", cands); err != nil || !slices.Equal(s, []float64{0, 1}) {
+			t.Fatalf("endpoint A = %v, %v", s, err)
+		}
+	}
+	if callsA.Load() != 1 {
+		t.Fatalf("A calls = %d, want 1", callsA.Load())
+	}
+
+	save(srvB.URL + "/v1")
+	if s, err := q.Rerank(ctx, "q", cands); err != nil || callsB.Load() != 1 || !slices.Equal(s, []float64{0, -1}) {
+		t.Fatalf("endpoint B = %v, %v (calls %d)", s, err, callsB.Load())
+	}
+
+	// A warm cache for A must not mask a failing B.
+	save(srvA.URL + "/v1")
+	if _, err := q.Rerank(ctx, "q", cands); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Rerank(ctx, "q2", cands); err != nil {
+		t.Fatal(err)
+	}
+	failB.Store(true)
+	save(srvB.URL + "/v1/")
+	if _, err := q.Rerank(ctx, "q2", cands); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("failing B = %v", err)
+	}
+}

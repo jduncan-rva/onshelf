@@ -58,7 +58,7 @@ func (q *QueryReranker) Rerank(ctx context.Context, query string, cands []librar
 	if !cfg.Enabled || cfg.BaseURL == "" || cfg.ModelID == "" {
 		return nil, library.ErrRerankOff
 	}
-	key := rerankCacheKey(cfg.ModelID, query, cands)
+	key := rerankCacheKey(cfg.BaseURL, cfg.ModelID, query, cands)
 	if scores, ok := q.get(key); ok {
 		return scores, nil
 	}
@@ -84,13 +84,15 @@ func (q *QueryReranker) Rerank(ctx context.Context, query string, cands []librar
 	return nil, errors.New("reranker request failed")
 }
 
-// rerankCacheKey hashes the model, normalized query, and ordered candidates.
-func rerankCacheKey(modelID, query string, cands []library.RerankCandidate) string {
+// rerankCacheKey hashes the endpoint, model, normalized query, and ordered
+// candidates. Settings storage already normalizes BaseURL, so it is used as-is.
+func rerankCacheKey(baseURL, modelID, query string, cands []library.RerankCandidate) string {
 	h := sha256.New()
 	field := func(s string) {
 		h.Write([]byte(s))
 		h.Write([]byte{0})
 	}
+	field(baseURL)
 	field(modelID)
 	field(strings.ToLower(strings.Join(strings.Fields(query), " ")))
 	for _, c := range cands {
