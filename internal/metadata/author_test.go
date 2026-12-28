@@ -161,7 +161,7 @@ func captureLogOutput(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
-func TestLookupAuthorDirectWikipediaFallbackAndSourceProvenance(t *testing.T) {
+func TestLookupAuthorDirectWikipediaFallback(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -222,14 +222,14 @@ func TestLookupAuthorDirectWikipediaFallbackAndSourceProvenance(t *testing.T) {
 	if err != nil || cand == nil {
 		t.Fatalf("LookupAuthor(Ada Lovelace) = (%+v, %v), want candidate", cand, err)
 	}
-	if cand.Name != "Ada Lovelace" || cand.OpenLibraryAuthorKey != "OL555A" {
+	if cand.OpenLibraryAuthorKey != "OL555A" {
 		t.Fatalf("unexpected identity: %+v", cand)
 	}
 	if cand.Bio != "OL bio wins over unverified Wikipedia." {
 		t.Fatalf("expected OL bio to survive unverified Wikipedia, got %q", cand.Bio)
 	}
-	if cand.WebsiteURL != "https://ol.example.com" || cand.Source != "openlibrary" {
-		t.Fatalf("expected OL website and source preserved, got website=%q source=%q", cand.WebsiteURL, cand.Source)
+	if cand.WebsiteURL != "https://ol.example.com" {
+		t.Fatalf("expected OL website preserved, got website=%q", cand.WebsiteURL)
 	}
 	if cand.ShortDescription != "Mathematician" || cand.PhotoURL != "https://upload.wikimedia.org/ada.jpg" || cand.WikipediaURL != "https://en.wikipedia.org/wiki/Ada_Lovelace" {
 		t.Fatalf("expected unverified Wikipedia to fill missing fields, got %+v", cand)
@@ -244,9 +244,6 @@ func TestLookupAuthorDirectWikipediaFallbackAndSourceProvenance(t *testing.T) {
 	}
 	if direct.PhotoURL != "" {
 		t.Fatalf("expected unsafe photo URL sanitized away, got %q", direct.PhotoURL)
-	}
-	if direct.Source != "" {
-		t.Fatalf("expected existing empty source provenance on direct Wikipedia hit, got %q", direct.Source)
 	}
 }
 
@@ -294,7 +291,7 @@ func TestLookupAuthorHardcoverFillsRemainingGaps(t *testing.T) {
 	if err != nil || cand == nil {
 		t.Fatalf("LookupAuthor = (%+v, %v), want candidate", cand, err)
 	}
-	if cand.Bio != "Existing OL bio." || cand.PhotoURL != "https://cdn.example/partial.jpg" || cand.Source != "openlibrary" {
+	if cand.Bio != "Existing OL bio." || cand.PhotoURL != "https://cdn.example/partial.jpg" {
 		t.Fatalf("unexpected merged candidate: %+v", cand)
 	}
 }
@@ -395,8 +392,8 @@ func TestLookupAuthorPartialFailuresLoggedAndDataRetained(t *testing.T) {
 		if cand.WebsiteURL != "https://official.example.com" {
 			t.Fatalf("expected Wikidata P856 website to override OL, got %q", cand.WebsiteURL)
 		}
-		if cand.Bio != "OL bio" || cand.Source != "openlibrary" {
-			t.Fatalf("expected OL bio and source retained, got %+v", cand)
+		if cand.Bio != "OL bio" {
+			t.Fatalf("expected OL bio retained, got %+v", cand)
 		}
 		logText := logs.String()
 		if !strings.Contains(logText, "wikidata/wikipedia") || !strings.Contains(logText, "wikipedia") || !strings.Contains(logText, "500") {
@@ -439,7 +436,7 @@ func TestLookupAuthorPartialFailuresLoggedAndDataRetained(t *testing.T) {
 		if err == nil || cand == nil {
 			t.Fatalf("LookupAuthor = (%+v, %v), want candidate and error", cand, err)
 		}
-		if cand.Bio != "Survived via Wikipedia." || cand.Source != "" {
+		if cand.Bio != "Survived via Wikipedia." {
 			t.Fatalf("unexpected surviving candidate: %+v", cand)
 		}
 		logText := logs.String()

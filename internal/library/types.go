@@ -287,7 +287,6 @@ type AuthorDetail struct {
 
 // CandidateAuthor is an upstream author profile gathered by metadata providers.
 type CandidateAuthor struct {
-	Name                 string `json:"name,omitempty"`
 	OpenLibraryAuthorKey string `json:"openlibrary_author_key,omitempty"`
 	Bio                  string `json:"bio,omitempty"`
 	ShortDescription     string `json:"short_description,omitempty"`
@@ -297,7 +296,6 @@ type CandidateAuthor struct {
 	WikidataID           string `json:"wikidata_id,omitempty"`
 	WikipediaURL         string `json:"wikipedia_url,omitempty"`
 	WebsiteURL           string `json:"website_url,omitempty"`
-	Source               string `json:"source,omitempty"`
 }
 
 // PendingAuthor holds the minimal author snapshot needed by the metadata enricher.
