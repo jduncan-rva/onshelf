@@ -83,10 +83,35 @@ func (r *Resolver) saveCover(name string, data []byte) (string, error) {
 			return "", err
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+	if err := writeCover(dir, name, data, (*os.File).Write); err != nil {
 		return "", err
 	}
 	return name, nil
+}
+
+const coverTempPrefix = ".cover-tmp-"
+
+func writeCover(dir, name string, data []byte, write func(*os.File, []byte) (int, error)) error {
+	f, err := os.CreateTemp(dir, coverTempPrefix)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err := f.Chmod(0o644); err != nil {
+		f.Close()
+		return err
+	}
+	n, err := write(f, data)
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), filepath.Join(dir, name))
 }
 
 // The cache is flat; credit only the exact file the write will replace.
@@ -103,7 +128,7 @@ func checkCoverBudget(dir, name string, remaining int64) error {
 		if entry.Name() == name && !regular {
 			return fmt.Errorf("cover destination %q is not a regular file", name)
 		}
-		if entry.Name() == name || !regular {
+		if entry.Name() == name || strings.HasPrefix(entry.Name(), coverTempPrefix) || !regular {
 			continue
 		}
 		info, err := entry.Info()
