@@ -630,6 +630,41 @@ func TestEnricherReclaimsUncommittedAuthorPhoto(t *testing.T) {
 	}
 }
 
+func TestEnricherPartialAuthorLookupFailsWithRetry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e, store, user, _ := enricherFixture(t, map[string]string{
+		"/authors/OL1A.json": `{"name":"Frank Herbert","bio":"Author of Dune.","remote_ids":{"wikidata":"Q7934"}}`,
+		"/w/api.php":         `not json`,
+	})
+	cfg := &e.resolver.cfg
+	cfg.WikipediaBase, cfg.WikidataBase = cfg.OpenLibraryBase, cfg.OpenLibraryBase
+	if _, err := store.CreateWork(ctx, user, library.CreateWorkInput{Title: "Dune", Authors: []string{"Frank Herbert"}}); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.Open(filepath.Join(filepath.Dir(cfg.CoversDir), "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	pending, err := store.ListPendingAuthorEnrichment(ctx, 1)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending=%+v err=%v", pending, err)
+	}
+	pending[0].OpenLibraryAuthorKey = "OL1A"
+
+	e.enrichAuthor(pending[0])
+
+	var status, bio string
+	var nextAt int64
+	if err := conn.QueryRow(`SELECT enrichment_status, bio, enrichment_next_at FROM authors WHERE name = ?`, "Frank Herbert").Scan(&status, &bio, &nextAt); err != nil {
+		t.Fatal(err)
+	}
+	if status != "failed" || bio != "Author of Dune." || nextAt == 0 {
+		t.Fatalf("status=%q bio=%q next_at=%d, want failed with bio kept and retry scheduled", status, bio, nextAt)
+	}
+}
+
 func TestEnricherNotifiesTagIndexerAfterCommit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
