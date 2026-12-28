@@ -1,4 +1,5 @@
 export interface User {
+  family_id: string;
   id: string;
   email: string;
   display_name: string;
@@ -453,7 +454,7 @@ export interface OfflineWork {
 }
 
 /** GET /api/v1/offline-snapshot; times are Unix milliseconds. */
-export interface OfflineSnapshot { user_id: string; session_expires_at: number; synced_at: number; works: OfflineWork[]; }
+export interface OfflineSnapshot { family_id: string; user_id: string; session_expires_at: number; synced_at: number; works: OfflineWork[]; }
 
 export interface OfflineMatch { query: string; kind: 'isbn' | 'asin' | 'short_link' | 'text'; matches: OfflineWork[]; asin?: string; notice?: string; }
 

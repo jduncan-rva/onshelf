@@ -24,7 +24,6 @@
     BOOTSTRAP_TIMEOUT_MS,
     FOCUS_REFRESH_MS,
     ONLINE_REFRESH_MS,
-    adoptUser,
     bootstrap,
     createSnapshotStore,
     offlineStorageChanged,
@@ -308,7 +307,7 @@
     resetTransient();
     ssoRedirecting = false;
     user = null;
-    snapshot = store.current();
+    snapshot = null;
     mode = 'signed_out';
     route = defaultRoute() as Route;
     if (window.location.pathname !== '/' && window.location.pathname !== '/shelf' || window.location.search !== '') {
@@ -352,7 +351,6 @@
     addPrefill = null;
     addReturnFocus = null;
     syncError = '';
-    syncBusy = false;
   }
 
   function handleSignedOut(r: { status: AuthStatus | null; pending?: boolean }) {
@@ -407,7 +405,6 @@
         mode = 'online';
         authNotice = '';
         retryable = false;
-            void syncSnapshot();
       } else if (r.mode === 'offline') {
         user = null;
         snapshot = r.snapshot;
@@ -422,22 +419,23 @@
     } finally {
       initializing = false;
     }
+    if (mode === 'online') void syncSnapshot();
   }
 
   async function syncSnapshot() {
-    if (mode !== 'online' || !user) return;
+    if (initializing || mode !== 'online' || !user) return;
     if (syncBusy) {
       syncAgain = true;
       return;
     }
     syncBusy = true;
     try {
-      const r = await refreshSnapshot(store, () => api<OfflineSnapshot>('/api/v1/offline-snapshot'), user.id);
+      const r = await refreshSnapshot(store, () => api<OfflineSnapshot>('/api/v1/offline-snapshot'), user);
       if (r === 'saved') syncError = '';
     } catch (err) {
       syncError = err instanceof Error ? err.message : 'Offline sync failed';
     } finally {
-      snapshot = store.current();
+      if (mode === 'online') snapshot = store.current();
       syncBusy = false;
       if (syncAgain) {
         syncAgain = false;
@@ -455,9 +453,9 @@
   function onStorage(e: StorageEvent) {
     if (!offlineStorageChanged(e)) return;
     store.forget();
-    const mine = mode === 'online' ? user?.id : mode === 'offline' ? snapshot?.user_id : undefined;
+    if (mode !== 'online' && mode !== 'offline') return;
     snapshot = store.current();
-    if (mine && snapshot?.user_id !== mine) void init();
+    if (!snapshot) void init();
   }
 
   $effect(() => {
@@ -534,13 +532,12 @@
     clearSSOGuards(sessionStorage, localStorage);
     ssoError = '';
     ssoRedirecting = false;
-    adoptUser(store, u.id);
+    snapshot = store.adoptUser(u);
     user = u;
     needsSetup = false;
     mode = 'online';
     authNotice = '';
     retryable = false;
-    snapshot = store.current();
     bump();
   }
 
