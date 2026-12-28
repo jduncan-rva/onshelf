@@ -1,7 +1,6 @@
 package importer
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -155,18 +154,6 @@ func parseISBNListStream(r io.Reader) ([]string, []string, int, error) {
 		}
 		p.addRune(rn)
 	}
-}
-
-// ParseISBNList strips a UTF-8 BOM, splits on newlines/whitespace/commas/semicolons,
-// unwraps quoted and Excel ="..." tokens, normalizes via library.NormalizeISBN, and
-// deduplicates valid ISBN-13 values and invalid tokens while preserving order.
-// Invalid tokens beyond MaxSummaryInvalid are capped.
-func ParseISBNList(raw []byte) (valid []string, invalid []string) {
-	valid, invalid, _, err := parseISBNListStream(bytes.NewReader(raw))
-	if err != nil {
-		return nil, []string{}
-	}
-	return valid, invalid
 }
 
 // ImportISBNs idempotently imports bare ISBN-10/13 values as caller-owned copies.

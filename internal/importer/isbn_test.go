@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"path/filepath"
@@ -60,22 +61,32 @@ func TestNormalizeISBNImportFormat(t *testing.T) {
 	}
 }
 
-func TestParseISBNList(t *testing.T) {
+func TestISBNListStreamParsing(t *testing.T) {
 	t.Parallel()
 	raw := append([]byte{0xEF, 0xBB, 0xBF}, []byte("\"ISBN\";\"Title\"\r\n=\"978-0-441-17271-9\", 0441172717\n'9780553293357'  \"\" =\"\" ISBN\tnot-an-isbn; bad\nbad\n")...)
-	valid, invalid := ParseISBNList(raw)
+	valid, invalid, omitted, err := parseISBNListStream(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
 	wantValid := []string{"9780441172719", "9780553293357"}
 	wantInvalid := []string{"ISBN", "Title", "not-an-isbn", "bad"}
 	if !reflect.DeepEqual(valid, wantValid) {
 		t.Fatalf("valid = %v, want %v", valid, wantValid)
 	}
-	if !reflect.DeepEqual(invalid, wantInvalid) {
-		t.Fatalf("invalid = %v, want %v", invalid, wantInvalid)
+	if !reflect.DeepEqual(invalid, wantInvalid) || omitted != 0 {
+		t.Fatalf("invalid = %v omitted=%d, want %v", invalid, omitted, wantInvalid)
 	}
 
-	validEmpty, invalidEmpty := ParseISBNList([]byte("  ,;\n"))
+	validEmpty, invalidEmpty, _, err := parseISBNListStream(strings.NewReader("  ,;\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(validEmpty) != 0 || invalidEmpty == nil || len(invalidEmpty) != 0 {
 		t.Fatalf("empty input: valid=%v invalid=%#v", validEmpty, invalidEmpty)
+	}
+
+	if _, _, _, err := parseISBNListStream(strings.NewReader(strings.Repeat("x ", MaxISBNTokens+1))); !errors.Is(err, ErrTooManyISBNs) {
+		t.Fatalf("token overflow err=%v, want ErrTooManyISBNs", err)
 	}
 }
 
