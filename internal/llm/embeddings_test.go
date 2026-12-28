@@ -1,9 +1,11 @@
 package llm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -175,5 +177,44 @@ func TestEmbeddingClientInputRejectionClassification(t *testing.T) {
 				t.Fatalf("got %+v, want kind %s rejected %v status %d", err, tc.kind, tc.rejected, tc.status)
 			}
 		})
+	}
+}
+
+// writeOversized streams a body that starts with a complete, valid JSON prefix,
+// pads past limit bytes, then appends a sentinel and closes the JSON document.
+// The whole reply is valid JSON, so only the response byte cap can reject it.
+func writeOversized(w http.ResponseWriter, prefix string, limit int64, sentinel string) {
+	_, _ = io.WriteString(w, prefix)
+	chunk := bytes.Repeat([]byte("a"), 64<<10)
+	for written := int64(len(prefix)); written <= limit; written += int64(len(chunk)) {
+		if _, err := w.Write(chunk); err != nil {
+			return
+		}
+	}
+	_, _ = io.WriteString(w, sentinel+`"}`)
+}
+
+func TestEmbeddingClientOversizedResponse(t *testing.T) {
+	t.Parallel()
+	const secret = "sk-embed-oversize-secret"
+	const sentinel = "UPSTREAM-BODY-SENTINEL"
+	prefix := `{"object":"list","data":[{"object":"embedding","index":0,"embedding":[1,0]},{"object":"embedding","index":1,"embedding":[0,1]}],"padding":"`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeOversized(w, prefix, maxEmbeddingResponse, sentinel)
+	}))
+	t.Cleanup(srv.Close)
+
+	vecs, err := NewEmbeddingClient(EmbeddingConfig{BaseURL: srv.URL, ModelID: "m", apiKey: secret}).Embed(context.Background(), []string{"a", "b"})
+	e, ok := errors.AsType[*Error](err)
+	if !ok || e.Kind != KindUpstream {
+		t.Fatalf("err = %v, want KindUpstream *Error", err)
+	}
+	if vecs != nil {
+		t.Fatalf("oversized reply returned vectors: %v", vecs)
+	}
+	for _, leak := range []string{secret, sentinel} {
+		if strings.Contains(err.Error(), leak) {
+			t.Fatalf("error leaked %q: %v", leak, err)
+		}
 	}
 }

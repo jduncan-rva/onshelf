@@ -83,3 +83,28 @@ func TestRerankClient(t *testing.T) {
 		t.Fatal("unconfigured must fail")
 	}
 }
+
+func TestRerankClientOversizedResponse(t *testing.T) {
+	t.Parallel()
+	const secret = "sk-rerank-oversize-secret"
+	const sentinel = "UPSTREAM-BODY-SENTINEL"
+	prefix := `{"results":[{"index":0,"relevance_score":1},{"index":1,"relevance_score":0.5}],"padding":"`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeOversized(w, prefix, maxRerankResponse, sentinel)
+	}))
+	t.Cleanup(srv.Close)
+
+	scores, err := NewRerankClient(RerankerConfig{BaseURL: srv.URL, ModelID: "m", apiKey: secret}).Rerank(context.Background(), "q", []string{"a", "b"})
+	e, ok := errors.AsType[*Error](err)
+	if !ok || e.Kind != KindUpstream {
+		t.Fatalf("err = %v, want KindUpstream *Error", err)
+	}
+	if scores != nil {
+		t.Fatalf("oversized reply returned scores: %v", scores)
+	}
+	for _, leak := range []string{secret, sentinel} {
+		if strings.Contains(err.Error(), leak) {
+			t.Fatalf("error leaked %q: %v", leak, err)
+		}
+	}
+}
