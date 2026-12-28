@@ -437,6 +437,13 @@ func parseContributionResponse(resp *http.Response, token string) (ContributionR
 			Message:    "OpenWarnings intake returned invalid JSON",
 		}
 	}
+	if strings.TrimSpace(res.Status) == "" {
+		return ContributionResult{}, &ContributeError{
+			Kind:       ContributeErrUpstream,
+			StatusCode: resp.StatusCode,
+			Message:    "OpenWarnings intake response missing status",
+		}
+	}
 	if err := validateResultURL("pr_url", res.PRURL); err != nil {
 		return ContributionResult{}, err
 	}
