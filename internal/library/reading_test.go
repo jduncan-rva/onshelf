@@ -849,6 +849,53 @@ func TestStatusOnlyChangeCleansImpressionFields(t *testing.T) {
 		want := base()
 		assertImpression(t, s, user, id, want)
 	})
+
+	// Read-run reconciliation changes status through the same trigger path; a
+	// stale dnf_reason must not survive leaving dnf.
+	seedDNFRun := func(t *testing.T, s *Store, user string) (string, string) {
+		t.Helper()
+		imp := base()
+		imp.DNFReason = &reason
+		id := seed(t, s, user, "DNF Run", dnf, imp)
+		run, err := s.AddReadRun(ctx, user, id, ReadRunInput{Status: "dnf", Source: manual})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id, run.ID
+	}
+	assertLeftDNFCleared := func(t *testing.T, s *Store, user, id string) {
+		t.Helper()
+		d, err := s.GetWork(ctx, user, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.UserBook.Status == dnf {
+			t.Fatalf("status = %q, want left dnf", d.UserBook.Status)
+		}
+		assertImpression(t, s, user, id, base())
+		rating := 4.0
+		if _, err := s.UpsertUserState(ctx, user, id, UserStateInput{Rating: &rating}); err != nil {
+			t.Fatalf("rating-only upsert after leaving dnf: %v", err)
+		}
+	}
+
+	t.Run("update dnf run off dnf clears dnf_reason", func(t *testing.T) {
+		s, user := catalogFixture(t)
+		id, runID := seedDNFRun(t, s, user)
+		if _, err := s.UpdateReadRun(ctx, user, runID, ReadRunPatch{Status: "finished"}); err != nil {
+			t.Fatal(err)
+		}
+		assertLeftDNFCleared(t, s, user, id)
+	})
+
+	t.Run("delete dnf run clears dnf_reason", func(t *testing.T) {
+		s, user := catalogFixture(t)
+		id, runID := seedDNFRun(t, s, user)
+		if err := s.DeleteReadRun(ctx, user, runID); err != nil {
+			t.Fatal(err)
+		}
+		assertLeftDNFCleared(t, s, user, id)
+	})
 }
 
 func TestUserBookDetailAndEditParity(t *testing.T) {
