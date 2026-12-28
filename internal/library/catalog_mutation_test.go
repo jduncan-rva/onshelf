@@ -118,9 +118,9 @@ func TestCatalogManualRelationshipsRefreshSearch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	matched, by, err := store.FindWorkByMatch(ctx, "", "", "", work.Title, "Newwriter")
-	if err != nil || matched != work.ID || by != "title_author" {
-		t.Fatalf("new author match = %q by %q, err=%v", matched, by, err)
+	match, err := findWorkByMatch(ctx, store.db, "", "", "", "", work.Title, "Newwriter")
+	if err != nil || match.workID != work.ID || match.by != "title_author" {
+		t.Fatalf("new author match = %q by %q, err=%v", match.workID, match.by, err)
 	}
 	for _, query := range []string{"Oldwriter", "Oldseries", "Newwriter", "Newseries"} {
 		works, total, err := store.ListWorks(ctx, user, ListFilter{Query: query})

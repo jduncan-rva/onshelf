@@ -531,7 +531,7 @@ func (s *Store) resolveASINCheck(ctx context.Context, userID, asin, text string,
 // resolveISBNCheck tries the caller's visible local catalog first, then falls
 // back to the upstream resolver so a paperback scan matches an owned hardcover.
 func (s *Store) resolveISBNCheck(ctx context.Context, userID, i10, i13 string, resolver Resolver, res *CheckResult) (*WorkDetail, string, error) {
-	workID, by, err := s.FindWorkByMatch(ctx, i10, i13, "", "", "")
+	workID, by, err := s.FindWorkByISBN(ctx, i10, i13)
 	if err != nil {
 		return nil, "", err
 	}
