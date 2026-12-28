@@ -1,0 +1,421 @@
+{
+  "short_link_notice": "Short links (like a.co) are not expanded, and Amazon or Kindle pages are never fetched. Enter the book title, a full product link with an ASIN, or the ASIN instead.",
+  "cases": [
+    {
+      "name": "empty whitespace",
+      "input": "   \n\t  ",
+      "kind": "text",
+      "isbn13": "",
+      "asin": "",
+      "text": ""
+    },
+    {
+      "name": "plain title",
+      "input": "The Left Hand of Darkness",
+      "kind": "text",
+      "isbn13": "",
+      "asin": "",
+      "text": "The Left Hand of Darkness"
+    },
+    {
+      "name": "ten-letter word starting with B is text not ASIN",
+      "input": "BOOKKEEPER",
+      "kind": "text",
+      "isbn13": "",
+      "asin": "",
+      "text": "BOOKKEEPER"
+    },
+    {
+      "name": "near-ASIN hyphenated string stays text",
+      "input": "B00ABC-234",
+      "kind": "text",
+      "isbn13": "",
+      "asin": "",
+      "text": "B00ABC-234"
+    },
+    {
+      "name": "bare 11-char B-string stays text",
+      "input": "B0123456789",
+      "kind": "text",
+      "isbn13": "",
+      "asin": "",
+      "text": "B0123456789"
+    },
+    {
+      "name": "invalid ISBN-13 checksum stays text",
+      "input": "9780441172710",
+      "kind": "text",
+      "isbn13": "",
+      "asin": "",
+      "text": "9780441172710"
+    },
+    {
+      "name": "non-amazon url stays text",
+      "input": "https://example.com/books/dune",
+      "kind": "text",
+      "isbn13": "",
+      "asin": "",
+      "text": "https://example.com/books/dune"
+    },
+    {
+      "name": "spoofed amazon domain stays text",
+      "input": "https://amazon.evil.com/dp/B08GB58KD5",
+      "kind": "text",
+      "isbn13": "",
+      "asin": "",
+      "text": "https://amazon.evil.com/dp/B08GB58KD5"
+    },
+    {
+      "name": "notamazon domain stays text",
+      "input": "https://notamazon.com/dp/B08GB58KD5",
+      "kind": "text",
+      "isbn13": "",
+      "asin": "",
+      "text": "https://notamazon.com/dp/B08GB58KD5"
+    },
+    {
+      "name": "three-label spoofed suffix stays text",
+      "input": "https://amazon.com.evil.org/dp/B08GB58KD5",
+      "kind": "text",
+      "isbn13": "",
+      "asin": "",
+      "text": "https://amazon.com.evil.org/dp/B08GB58KD5"
+    },
+    {
+      "name": "bare ISBN-10",
+      "input": "0-441-17271-7",
+      "kind": "isbn",
+      "isbn13": "9780441172719",
+      "asin": "",
+      "text": ""
+    },
+    {
+      "name": "bare ISBN-10 with lowercase x check digit",
+      "input": "080442957x",
+      "kind": "isbn",
+      "isbn13": "9780804429573",
+      "asin": "",
+      "text": ""
+    },
+    {
+      "name": "bare ISBN-13",
+      "input": "978-0-441-17271-9",
+      "kind": "isbn",
+      "isbn13": "9780441172719",
+      "asin": "",
+      "text": ""
+    },
+    {
+      "name": "bare kindle ASIN trimmed and uppercased",
+      "input": "  b08gb58kd5  ",
+      "kind": "asin",
+      "isbn13": "",
+      "asin": "B08GB58KD5",
+      "text": ""
+    },
+    {
+      "name": "amazon dp URL with ISBN-10 and slug",
+      "input": "https://www.amazon.com/Dune-Frank-Herbert/dp/0441172717/ref=tmm_pap_swatch_0",
+      "kind": "isbn",
+      "isbn13": "9780441172719",
+      "asin": "",
+      "text": "Dune Frank Herbert"
+    },
+    {
+      "name": "amazon dp URL with ASIN and ebook slug",
+      "input": "https://www.amazon.com/Project-Hail-Mary-Andy-Weir-ebook/dp/B08GB58KD5/ref=sr_1_1?crid=123",
+      "kind": "kindle_link",
+      "isbn13": "",
+      "asin": "B08GB58KD5",
+      "text": "Project Hail Mary Andy Weir"
+    },
+    {
+      "name": "amazon dp URL with localized prefix and percent-encoded slug",
+      "input": "https://www.amazon.de/-/en/The-Way-of-Kings%3A-Book-One-ebook/dp/B003P2WO5E",
+      "kind": "kindle_link",
+      "isbn13": "",
+      "asin": "B003P2WO5E",
+      "text": "The Way of Kings: Book One"
+    },
+    {
+      "name": "amazon dp URL ignoring ref segment as slug",
+      "input": "https://www.amazon.com/b/ref=amb_link/dp/B00B7NPRY8",
+      "kind": "kindle_link",
+      "isbn13": "",
+      "asin": "B00B7NPRY8",
+      "text": ""
+    },
+    {
+      "name": "amazon jp URL with smile subdomain",
+      "input": "https://smile.amazon.co.jp/dp/B08GB58KD5",
+      "kind": "kindle_link",
+      "isbn13": "",
+      "asin": "B08GB58KD5",
+      "text": ""
+    },
+    {
+      "name": "schemeless amazon dp URL",
+      "input": "www.amazon.com.au/dp/B08GB58KD5",
+      "kind": "kindle_link",
+      "isbn13": "",
+      "asin": "B08GB58KD5",
+      "text": ""
+    },
+    {
+      "name": "amazon gp product URL with ISBN-10",
+      "input": "https://www.amazon.com/gp/product/0441172717",
+      "kind": "isbn",
+      "isbn13": "9780441172719",
+      "asin": "",
+      "text": ""
+    },
+    {
+      "name": "amazon uk gp product URL with ASIN",
+      "input": "https://www.amazon.co.uk/gp/product/b08gb58kd5/ref=ppx_yo_dt_b_d_asin",
+      "kind": "kindle_link",
+      "isbn13": "",
+      "asin": "B08GB58KD5",
+      "text": ""
+    },
+    {
+      "name": "amazon gp product glance URL with ASIN",
+      "input": "https://www.amazon.com/gp/product/glance/B00B7NPRY8",
+      "kind": "kindle_link",
+      "isbn13": "",
+      "asin": "B00B7NPRY8",
+      "text": ""
+    },
+    {
+      "name": "amazon gp product glance URL with slug",
+      "input": "https://www.amazon.com/Dune-Frank-Herbert/gp/product/glance/B00B7NPRY8",
+      "kind": "kindle_link",
+      "isbn13": "",
+      "asin": "B00B7NPRY8",
+      "text": "Dune Frank Herbert"
+    },
+    {
+      "name": "amazon mobile gp aw d URL",
+      "input": "https://m.amazon.com/gp/aw/d/B08GB58KD5?psc=1",
+      "kind": "kindle_link",
+      "isbn13": "",
+      "asin": "B08GB58KD5",
+      "text": ""
+    },
+    {
+      "name": "schemeless amazon exec obidos ASIN URL",
+      "input": "amazon.com/exec/obidos/ASIN/B00B7NPRY8",
+      "kind": "kindle_link",
+      "isbn13": "",
+      "asin": "B00B7NPRY8",
+      "text": ""
+    },
+    {
+      "name": "amazon o ASIN URL",
+      "input": "https://www.amazon.com/o/ASIN/b00b7npry8",
+      "kind": "kindle_link",
+      "isbn13": "",
+      "asin": "B00B7NPRY8",
+      "text": ""
+    },
+    {
+      "name": "amazon product URL with ASIN",
+      "input": "https://www.amazon.com/product/B00B7NPRY8",
+      "kind": "kindle_link",
+      "isbn13": "",
+      "asin": "B00B7NPRY8",
+      "text": ""
+    },
+    {
+      "name": "amazon product URL with ISBN-10",
+      "input": "https://www.amazon.com/product/0441172717",
+      "kind": "isbn",
+      "isbn13": "9780441172719",
+      "asin": "",
+      "text": ""
+    },
+    {
+      "name": "amazon product non-ID segment before dp URL",
+      "input": "https://www.amazon.com/product/Dune-Frank-Herbert/dp/B00B7NPRY8",
+      "kind": "kindle_link",
+      "isbn13": "",
+      "asin": "B00B7NPRY8",
+      "text": "Dune Frank Herbert"
+    },
+    {
+      "name": "read.amazon.com asin query param",
+      "input": "https://read.amazon.com/?asin=B08GB58KD5",
+      "kind": "kindle_link",
+      "isbn13": "",
+      "asin": "B08GB58KD5",
+      "text": ""
+    },
+    {
+      "name": "read.amazon.co.uk kshare with uppercase ASIN param",
+      "input": "https://read.amazon.co.uk/kp/kshare?ref=foo&ASIN=b08gb58kd5&id=xyz",
+      "kind": "kindle_link",
+      "isbn13": "",
+      "asin": "B08GB58KD5",
+      "text": ""
+    },
+    {
+      "name": "amazon query asin param with ISBN-10",
+      "input": "https://www.amazon.com/gp/reader?asin=0441172717",
+      "kind": "isbn",
+      "isbn13": "9780441172719",
+      "asin": "",
+      "text": ""
+    },
+    {
+      "name": "kindle URI scheme",
+      "input": "kindle://book?action=open&asin=B00B7NPRY8",
+      "kind": "kindle_link",
+      "isbn13": "",
+      "asin": "B00B7NPRY8",
+      "text": ""
+    },
+    {
+      "name": "ISBN wins over ASIN across multiple links",
+      "input": "https://www.amazon.com/dp/B00B7NPRY8 https://www.amazon.com/dp/0441172717",
+      "kind": "isbn",
+      "isbn13": "9780441172719",
+      "asin": "",
+      "text": ""
+    },
+    {
+      "name": "single URL with path ISBN and query ASIN prefers ISBN",
+      "input": "https://www.amazon.com/dp/0441172717?asin=B00B7NPRY8",
+      "kind": "isbn",
+      "isbn13": "9780441172719",
+      "asin": "",
+      "text": ""
+    },
+    {
+      "name": "multiline kindle share with a.co short link",
+      "input": "Check out this book: \"Project Hail Mary\" by Andy Weir\nhttps://a.co/d/0abc1234",
+      "kind": "kindle_share",
+      "isbn13": "",
+      "asin": "",
+      "text": "Project Hail Mary by Andy Weir"
+    },
+    {
+      "name": "multiline kindle share with boilerplate before and after",
+      "input": "I think you might like this book – \"The Hobbit\" by J. R. R. Tolkien.\n\nStart reading it for free: https://amzn.eu/d/xyz123",
+      "kind": "kindle_share",
+      "isbn13": "",
+      "asin": "",
+      "text": "The Hobbit by J. R. R. Tolkien"
+    },
+    {
+      "name": "multiline kindle share with amazon ASIN URL prefers share text over slug",
+      "input": "I'm reading \"Project Hail Mary\" by Andy Weir. Check it out on Amazon!\nhttps://www.amazon.com/Hail-Mary-Novel-ebook/dp/B08GB58KD5/ref=cm_sw_r_kb_dp_123",
+      "kind": "kindle_link",
+      "isbn13": "",
+      "asin": "B08GB58KD5",
+      "text": "Project Hail Mary by Andy Weir"
+    },
+    {
+      "name": "multiline kindle share with enjoy phrase and read.amazon link",
+      "input": "I think you'll enjoy this book: \"Dune\" by Frank Herbert\nRead a free sample: https://read.amazon.com/kp/kshare?asin=B00B7NPRY8",
+      "kind": "kindle_link",
+      "isbn13": "",
+      "asin": "B00B7NPRY8",
+      "text": "Dune by Frank Herbert"
+    },
+    {
+      "name": "kindle share with browser-stripped newline before https",
+      "input": "Check out this book: \"Project Hail Mary\" by Andy Weirhttps://a.co/d/0abc1234",
+      "kind": "kindle_share",
+      "isbn13": "",
+      "asin": "",
+      "text": "Project Hail Mary by Andy Weir"
+    },
+    {
+      "name": "kindle share with browser-stripped newline before kindle URI",
+      "input": "\"Dune\" by Frank Herbertkindle://book?action=open&asin=B00B7NPRY8",
+      "kind": "kindle_link",
+      "isbn13": "",
+      "asin": "B00B7NPRY8",
+      "text": "Dune by Frank Herbert"
+    },
+    {
+      "name": "bare a.co short link",
+      "input": "https://a.co/d/0AbC1234",
+      "kind": "short_link",
+      "isbn13": "",
+      "asin": "",
+      "text": ""
+    },
+    {
+      "name": "schemeless a.co short link",
+      "input": "a.co/d/0AbC1234",
+      "kind": "short_link",
+      "isbn13": "",
+      "asin": "",
+      "text": ""
+    },
+    {
+      "name": "amzn.to short link",
+      "input": "https://amzn.to/3abc123",
+      "kind": "short_link",
+      "isbn13": "",
+      "asin": "",
+      "text": ""
+    },
+    {
+      "name": "amzn.eu short link",
+      "input": "https://amzn.eu/d/abc123",
+      "kind": "short_link",
+      "isbn13": "",
+      "asin": "",
+      "text": ""
+    },
+    {
+      "name": "amzn.asia short link",
+      "input": "https://amzn.asia/d/abc123",
+      "kind": "short_link",
+      "isbn13": "",
+      "asin": "",
+      "text": ""
+    },
+    {
+      "name": "amzn.com short link",
+      "input": "https://amzn.com/d/abc123",
+      "kind": "short_link",
+      "isbn13": "",
+      "asin": "",
+      "text": ""
+    },
+    {
+      "name": "amzn.in short link",
+      "input": "https://amzn.in/d/abc123",
+      "kind": "short_link",
+      "isbn13": "",
+      "asin": "",
+      "text": ""
+    },
+    {
+      "name": "schemeless z.cn short link",
+      "input": "z.cn/d/abc123",
+      "kind": "short_link",
+      "isbn13": "",
+      "asin": "",
+      "text": ""
+    },
+    {
+      "name": "boilerplate-only share with a.co becomes short_link",
+      "input": "Start reading this book for free:\nhttps://a.co/d/0abc1234",
+      "kind": "short_link",
+      "isbn13": "",
+      "asin": "",
+      "text": ""
+    },
+    {
+      "name": "amazon URL without ASIN or slug becomes short_link notice",
+      "input": "https://www.amazon.com/s?k=dune",
+      "kind": "short_link",
+      "isbn13": "",
+      "asin": "",
+      "text": ""
+    }
+  ]
+}

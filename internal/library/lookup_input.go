@@ -33,10 +33,22 @@ var (
 	// Branch 1 matches scheme-prefixed URLs anywhere (including when browsers
 	// strip newlines right before https:// or kindle://). Branch 2 matches
 	// schemeless Amazon/Kindle/short-link URLs only at a start/delimiter boundary.
-	embeddedURLRe = regexp.MustCompile(`(?im)((?:https?|kindle)://[^\s<>"']+)|(?:^|[\s(<"'])((?:(?:www|smile|m|read)\.)?(?:amazon\.(?:[a-z]{2,3}|(?:co|com)\.[a-z]{2})|a\.co|amzn\.(?:to|eu|asia|com))/\S*)`)
+	embeddedURLRe = regexp.MustCompile(`(?im)((?:https?|kindle)://[^\s<>"']+)|(?:^|[\s(<"'])((?:(?:www|smile|m|read)\.)?(?:amazon\.(?:[a-z]{2,3}|(?:co|com)\.[a-z]{2})|a\.co|amzn\.(?:to|eu|asia|com|in)|z\.cn)/\S*)`)
+
+	productPathPrefixes = [][]string{
+		{"gp", "product", "glance"},
+		{"exec", "obidos", "asin"},
+		{"gp", "aw", "d"},
+		{"gp", "product"},
+		{"o", "asin"},
+		{"dp"},
+		{"product"},
+	}
 
 	sharePrefixes = []string{
 		"i think you might like this book",
+		"i think you'll enjoy this book",
+		"i think you’ll enjoy this book",
 		"check out this book on kindle",
 		"check out this book on amazon",
 		"check out this book",
@@ -44,6 +56,7 @@ var (
 		"start reading it for free",
 		"start reading for free",
 		"start reading",
+		"read a free sample",
 		"read a sample of",
 		"i'm reading",
 		"i’m reading",
@@ -85,8 +98,9 @@ var (
 	}
 
 	genericSlugSegments = map[string]bool{
-		"gp": true, "s": true, "stores": true, "d": true,
-		"aw": true, "product": true, "ref": true,
+		"b": true, "d": true, "dp": true, "s": true, "gp": true,
+		"aw": true, "product": true, "exec": true, "obidos": true,
+		"stores": true, "kindle": true, "ref": true,
 		"en": true, "de": true, "fr": true, "es": true,
 		"it": true, "jp": true, "uk": true, "ca": true,
 	}
@@ -247,19 +261,10 @@ func classifyLink(rawURL string) parsedLink {
 
 func classifyAmazonURL(u *url.URL) parsedLink {
 	out := parsedLink{matched: true}
-	id, slug := extractAmazonPathID(u.Path)
-	if id != "" {
-		if i10, i13, ok := NormalizeISBN(id); ok {
-			out.isbn10 = i10
-			out.isbn13 = i13
-		} else if asin, ok := NormalizeASIN(id); ok {
-			out.asin = asin
-		}
-	}
-	if out.asin == "" && out.isbn13 == "" {
-		if asin, ok := NormalizeASIN(queryParamFold(u.Query(), "asin")); ok {
-			out.asin = asin
-		}
+	var id, slug string
+	id, out.isbn10, out.isbn13, out.asin, slug = extractAmazonPathID(u.Path)
+	if out.isbn13 == "" && out.asin == "" {
+		out.isbn10, out.isbn13, out.asin, _ = classifyCode(queryParamFold(u.Query(), "asin"))
 	}
 	if cleaned := cleanURLSlug(slug, id); cleaned != "" {
 		out.slug = cleaned
@@ -267,7 +272,17 @@ func classifyAmazonURL(u *url.URL) parsedLink {
 	return out
 }
 
-func extractAmazonPathID(path string) (id, slug string) {
+func classifyCode(id string) (isbn10, isbn13, asin string, ok bool) {
+	if i10, i13, valid := NormalizeISBN(id); valid {
+		return i10, i13, "", true
+	}
+	if a, valid := NormalizeASIN(id); valid {
+		return "", "", a, true
+	}
+	return "", "", "", false
+}
+
+func extractAmazonPathID(path string) (id, isbn10, isbn13, asin, slug string) {
 	var segs []string
 	for _, s := range strings.Split(path, "/") {
 		if s != "" {
@@ -275,18 +290,36 @@ func extractAmazonPathID(path string) (id, slug string) {
 		}
 	}
 	for i := 0; i < len(segs); i++ {
-		low := strings.ToLower(segs[i])
-		if low == "dp" && i+1 < len(segs) {
-			return segs[i+1], prevSegment(segs, i)
+		cand, ok := matchProductPathID(segs, i)
+		if !ok {
+			continue
 		}
-		if low == "gp" && i+2 < len(segs) && strings.ToLower(segs[i+1]) == "product" {
-			return segs[i+2], prevSegment(segs, i)
-		}
-		if low == "gp" && i+3 < len(segs) && strings.ToLower(segs[i+1]) == "aw" && strings.ToLower(segs[i+2]) == "d" {
-			return segs[i+3], prevSegment(segs, i)
+		if i10, i13, a, valid := classifyCode(cand); valid {
+			return cand, i10, i13, a, prevSegment(segs, i)
 		}
 	}
-	return "", ""
+	return "", "", "", "", ""
+}
+
+func matchProductPathID(segs []string, i int) (string, bool) {
+	for _, prefix := range productPathPrefixes {
+		if matchSegPrefix(segs, i, prefix) {
+			return segs[i+len(prefix)], true
+		}
+	}
+	return "", false
+}
+
+func matchSegPrefix(segs []string, i int, prefix []string) bool {
+	if i+len(prefix) >= len(segs) {
+		return false
+	}
+	for j, want := range prefix {
+		if !strings.EqualFold(segs[i+j], want) {
+			return false
+		}
+	}
+	return true
 }
 
 func prevSegment(segs []string, idx int) string {
@@ -308,7 +341,7 @@ func queryParamFold(q url.Values, key string) string {
 func isShortLinkHost(host string) bool {
 	h := strings.TrimPrefix(host, "www.")
 	switch h {
-	case "a.co", "amzn.to", "amzn.eu", "amzn.asia", "amzn.com":
+	case "a.co", "amzn.to", "amzn.eu", "amzn.asia", "amzn.com", "amzn.in", "z.cn":
 		return true
 	default:
 		return false
@@ -353,7 +386,7 @@ func cleanURLSlug(raw, rawID string) string {
 		return ""
 	}
 	lowRaw := strings.ToLower(raw)
-	if genericSlugSegments[lowRaw] || strings.EqualFold(raw, rawID) {
+	if genericSlugSegments[lowRaw] || strings.HasPrefix(lowRaw, "ref=") || strings.EqualFold(raw, rawID) {
 		return ""
 	}
 	decoded, err := url.PathUnescape(raw)
