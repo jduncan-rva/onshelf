@@ -1287,7 +1287,13 @@ components:
             metadata_overrides:
               type: array
               items: { type: string }
-            index_tags_status: { type: string }
+            index_tags_status:
+              type: string
+              description: >-
+                Tag indexing state. While LLM features are disabled, a stored
+                pending job is projected as failed with index_tags_error
+                "LLM features are disabled"; the stored job is unchanged and
+                re-enabling LLM features resumes indexing.
             index_tags_error: { type: string }
             enrichment_error: { type: string }
             editions:
