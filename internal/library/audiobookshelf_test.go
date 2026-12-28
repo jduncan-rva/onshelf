@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -287,6 +288,7 @@ func assertUpdateAudiobookProgress(t *testing.T, s *Store, alice string) {
 	if err := s.AddToUpNext(ctx, alice, workID, nil); err != nil {
 		t.Fatalf("add up next: %v", err)
 	}
+	editionBefore := runEditionID(t, s, origRunID)
 	durUpdated := 4200
 	ok, err := s.UpdateAudiobookRunProgress(ctx, alice, AudiobookRunInput{
 		SourceKey:       "k_reading",
@@ -296,6 +298,9 @@ func assertUpdateAudiobookProgress(t *testing.T, s *Store, alice string) {
 	})
 	if err != nil || !ok {
 		t.Fatalf("same-status update: ok=%v err=%v", ok, err)
+	}
+	if got := runEditionID(t, s, origRunID); got != editionBefore {
+		t.Fatalf("progress update changed run edition_id: %v -> %v", editionBefore, got)
 	}
 	assertUpNextIDs(t, s, alice, workID)
 
@@ -312,6 +317,15 @@ func assertUpdateAudiobookProgress(t *testing.T, s *Store, alice string) {
 	}
 	assertUpNextIDs(t, s, alice)
 	assertFinishedRunInPlace(t, s, alice, workID, origRunID, "2026-01-05T00:00:00Z", durUpdated)
+}
+
+func runEditionID(t *testing.T, s *Store, runID string) sql.NullString {
+	t.Helper()
+	var edition sql.NullString
+	if err := s.db.QueryRowContext(context.Background(), `SELECT edition_id FROM read_runs WHERE id = ?`, runID).Scan(&edition); err != nil {
+		t.Fatalf("read run edition: %v", err)
+	}
+	return edition
 }
 
 func mustFindSingleRunWork(t *testing.T, s *Store, userID, query string) (string, string) {

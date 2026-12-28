@@ -66,7 +66,7 @@ func (s *Store) ListAudiobookRunSnapshots(ctx context.Context, userID string) (m
 }
 
 // audiobookRunLookupSQL repeats the idx_read_runs_source_key predicate so SQLite can use the partial unique index.
-const audiobookRunLookupSQL = `SELECT work_id, id, edition_id, status FROM read_runs
+const audiobookRunLookupSQL = `SELECT work_id, id, status FROM read_runs
 		WHERE user_id = ? AND source = 'audiobookshelf' AND source_key = ? AND source_key != ''`
 
 func (s *Store) UpdateAudiobookRunProgress(ctx context.Context, userID string, in AudiobookRunInput) (bool, error) {
@@ -83,8 +83,7 @@ func (s *Store) UpdateAudiobookRunProgress(ctx context.Context, userID string, i
 	defer tx.Rollback()
 
 	var workID, runID, previousStatus string
-	var editionID sql.NullString
-	err = tx.QueryRowContext(ctx, audiobookRunLookupSQL, userID, in.SourceKey).Scan(&workID, &runID, &editionID, &previousStatus)
+	err = tx.QueryRowContext(ctx, audiobookRunLookupSQL, userID, in.SourceKey).Scan(&workID, &runID, &previousStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -124,7 +123,7 @@ func (s *Store) UpsertAudiobookRun(ctx context.Context, userID string, in Audiob
 	now := s.now().UTC()
 	var workID, runID, previousStatus string
 	var editionID sql.NullString
-	err = tx.QueryRowContext(ctx, audiobookRunLookupSQL, userID, in.SourceKey).Scan(&workID, &runID, &editionID, &previousStatus)
+	err = tx.QueryRowContext(ctx, audiobookRunLookupSQL, userID, in.SourceKey).Scan(&workID, &runID, &previousStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		var ed string
 		workID, ed, _, err = s.matchOrCreateWorkTx(ctx, tx, CreateWorkInput{
