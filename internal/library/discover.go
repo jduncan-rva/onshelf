@@ -422,13 +422,25 @@ func (ex *discoverExclusions) add(olKey, normKey, isbn10, isbn13 string) {
 	markNonEmpty(ex.isbn13s, isbn13)
 }
 
+// discoverWorkIdentity is the single identity rule for a Discover recommendation:
+// the trimmed Open Library work key plus the normalized title and primary author.
+// Candidate filtering and dismissal both derive identity here so they cannot drift.
+func discoverWorkIdentity(olKey, title string, authors []string) (string, string) {
+	primaryAuthor := ""
+	if len(authors) > 0 {
+		primaryAuthor = authors[0]
+	}
+	return strings.TrimSpace(olKey), WorkNormalizedKey(title, primaryAuthor)
+}
+
 func normalizeDiscoverCandidate(c DiscoverCandidate) (DiscoverCandidate, string, bool) {
 	c.Title = strings.TrimSpace(c.Title)
 	if c.Title == "" {
 		return c, "", false
 	}
 	c.Authors = decodeStringSlice(encodeStringSlice(c.Authors))
-	c.OpenLibraryWorkKey = strings.TrimSpace(c.OpenLibraryWorkKey)
+	var normKey string
+	c.OpenLibraryWorkKey, normKey = discoverWorkIdentity(c.OpenLibraryWorkKey, c.Title, c.Authors)
 	c.CoverURL = strings.TrimSpace(c.CoverURL)
 	c.Reason = strings.TrimSpace(c.Reason)
 	c.ISBN10 = strings.TrimSpace(c.ISBN10)
@@ -438,11 +450,7 @@ func normalizeDiscoverCandidate(c DiscoverCandidate) (DiscoverCandidate, string,
 	} else if i10, i13, ok := NormalizeISBN(c.ISBN10); ok {
 		c.ISBN10, c.ISBN13 = i10, i13
 	}
-	primaryAuthor := ""
-	if len(c.Authors) > 0 {
-		primaryAuthor = c.Authors[0]
-	}
-	return c, WorkNormalizedKey(c.Title, primaryAuthor), true
+	return c, normKey, true
 }
 
 func filterDiscoverCandidates(candidates []DiscoverCandidate, ex *discoverExclusions) []DiscoverCandidate {
@@ -601,13 +609,7 @@ func (s *Store) DismissDiscoverCandidate(ctx context.Context, userID, candidateI
 	if _, err := tx.ExecContext(ctx, `DELETE FROM discover_candidates WHERE id = ? AND user_id = ?`, candidateID, userID); err != nil {
 		return fmt.Errorf("delete discover candidate: %w", err)
 	}
-	authors := decodeStringSlice(authorsRaw)
-	primaryAuthor := ""
-	if len(authors) > 0 {
-		primaryAuthor = authors[0]
-	}
-	normKey := WorkNormalizedKey(title, primaryAuthor)
-	olKey = strings.TrimSpace(olKey)
+	olKey, normKey := discoverWorkIdentity(olKey, title, decodeStringSlice(authorsRaw))
 	if olKey != "" || normKey != "" {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO discover_dismissals (id, user_id, openlibrary_work_key, normalized_key, created_at)

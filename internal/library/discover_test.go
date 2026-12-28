@@ -1199,3 +1199,52 @@ func TestDiscoverHistoryCountParity(t *testing.T) {
 	assertDiscoverDue(t, store, aliceID, true)
 	assertDiscoverDue(t, store, bobID, false)
 }
+
+func TestDiscoverDismissalIdentityIgnoresMessyFieldsAcrossRefresh(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, _, aliceID, bobID, _ := newDiscoverTestEnv(t)
+
+	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
+		{Title: "  THE   Messy Title  ", Authors: []string{"  PAT   Author "}, OpenLibraryWorkKey: "  /works/OLMESSY  ", Reason: "seed"},
+	}, 0, DiscoverRequest{}); err != nil {
+		t.Fatalf("seed messy candidate: %v", err)
+	}
+	seeded, err := store.GetDiscoverRail(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("get seeded rail: %v", err)
+	}
+	if len(seeded.Candidates) != 1 {
+		t.Fatalf("seeded candidates = %+v, want 1", seeded.Candidates)
+	}
+	if err := store.DismissDiscoverCandidate(ctx, aliceID, seeded.Candidates[0].ID); err != nil {
+		t.Fatalf("dismiss messy candidate: %v", err)
+	}
+
+	// Refresh with the same recommendation in clean, differently-cased form plus a fresh pick.
+	refresh := []DiscoverCandidate{
+		{Title: "messy title", Authors: []string{"pat author"}, OpenLibraryWorkKey: "/works/OLMESSY"},
+		{Title: "Fresh Pick", Authors: []string{"New Author"}, OpenLibraryWorkKey: "/works/OLFRESH"},
+	}
+	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, refresh, 0, DiscoverRequest{}); err != nil {
+		t.Fatalf("alice refresh: %v", err)
+	}
+	aliceRail, err := store.GetDiscoverRail(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("get alice rail: %v", err)
+	}
+	if len(aliceRail.Candidates) != 1 || aliceRail.Candidates[0].Title != "Fresh Pick" {
+		t.Fatalf("alice rail after refresh = %+v, want only Fresh Pick", aliceRail.Candidates)
+	}
+
+	if err := store.ReplaceDiscoverCandidates(ctx, bobID, refresh, 0, DiscoverRequest{}); err != nil {
+		t.Fatalf("bob refresh: %v", err)
+	}
+	bobRail, err := store.GetDiscoverRail(ctx, bobID)
+	if err != nil {
+		t.Fatalf("get bob rail: %v", err)
+	}
+	if len(bobRail.Candidates) != 2 {
+		t.Fatalf("bob rail after refresh = %+v, want both candidates", bobRail.Candidates)
+	}
+}
