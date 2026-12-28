@@ -227,8 +227,8 @@ components:
       additionalProperties: false
       required: [name, email, display_name, password]
       description: >-
-        Creates a family and its initial `admin` account. Family creation never
-        grants the instance admin role; grants are managed only via
+        Creates a family and its initial `admin` account. By default family
+        creation grants no instance admin role. Later grants are managed via
         `PUT`/`DELETE /families/{id}/instance-admins/{user_id}` when
         `ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES=1`.
       properties:
@@ -236,6 +236,34 @@ components:
         email: { type: string }
         display_name: { type: string }
         password: { type: string, description: At least 8 and at most 72 bytes }
+        instance_admin:
+          type: boolean
+          default: false
+          description: >-
+            When `true`, the initial admin also receives the instance admin
+            grant, published atomically with the family and its email route.
+            Requires `ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES=1`; otherwise the
+            request is refused with `403` before anything is created. Omit it
+            or send `false` for no grant; `null` is rejected with `400`.
+    InstanceAdminGrant:
+      type: object
+      required: [family_id, family_name, user_id, email]
+      description: >-
+        One control-registry instance admin grant. Comes only from the control
+        registry and discloses no other member, catalog, or storage data.
+      properties:
+        family_id:
+          type: string
+          description: Family ID (32 lowercase hexadecimal characters).
+        family_name: { type: string }
+        user_id:
+          type: string
+          description: Account ID of the grant holder in that family.
+        email:
+          type: [string, "null"]
+          description: >-
+            Routed login email of the holder (the lexically first when several
+            are routed), or `null` when the holder has no email route.
     FamilyUpdate:
       type: object
       additionalProperties: false
@@ -1711,7 +1739,10 @@ paths:
         account and email route, and returns the new `Family` with `201`. No
         session cookie is issued. Requires the instance admin grant and rejects
         cross-origin requests. The email must not already be routed to another
-        family (`409`).
+        family (`409`). With `instance_admin: true`, the initial admin is also
+        granted the instance admin role atomically; when
+        `ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES` is off (default), that request is
+        refused with `403` after authorization and creates nothing.
       requestBody:
         required: true
         content:
@@ -1725,9 +1756,33 @@ paths:
               schema: { $ref: "#/components/schemas/Family" }
         "400": { description: Invalid JSON body or invalid fields }
         "401": { description: "Authentication required, or the credential is invalid or revoked" }
-        "403": { description: "Instance admin grant required, the caller is an OIDC access token, or cross-origin request" }
+        "403": { description: "Instance admin grant required, the caller is an OIDC access token, cross-origin request, or `instance_admin: true` while instance admin role management is disabled" }
         "409": { description: "Email already routed to a family, or a family lifecycle conflict" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+  /families/instance-admins:
+    get:
+      summary: List instance admin grants (instance admin grant)
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      description: >-
+        Returns every current instance admin grant as an array of
+        `InstanceAdminGrant` (empty when none), ordered by family ID then user
+        ID. Reads only the control registry and never opens a listed family's
+        storage, so grants in `suspended` or not-yet-opened families are
+        included. Available regardless of
+        `ONSHELF_ALLOW_INSTANCE_ADMIN_ROLES`. Requires the instance admin
+        grant; a valid OIDC access token receives `403`.
+      responses:
+        "200":
+          description: Array of instance admin grants
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/InstanceAdminGrant" }
+        "401": { description: "Authentication required, or the credential is invalid or revoked" }
+        "403": { description: "Instance admin grant required, or the caller is an OIDC access token" }
   /families/{id}:
     parameters:
       - name: id

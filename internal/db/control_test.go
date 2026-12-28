@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -750,5 +751,76 @@ func TestControlPublishAccountDeletingFamily(t *testing.T) {
 		if ok, err := c.IsInstanceAdmin(ctx, fam.ID, userID); err != nil || ok {
 			t.Fatalf("grant admin=%t: %v, %v", admin, ok, err)
 		}
+	}
+}
+
+func TestControlListInstanceAdmins(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := openControlTest(t, filepath.Join(t.TempDir(), "control.db"))
+	if got, err := c.ListInstanceAdmins(ctx); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("empty listing: %#v, %v", got, err)
+	}
+	// Only control.db exists. The families reuse a user ID, but each has its
+	// own route. The unrouted admin must not inherit a route from either.
+	if _, err := c.PublishBootstrap(ctx, "z", "First", "z@example.com", "shared"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.PublishFamilyWithInstanceAdmin(ctx, "a", "Second", "second@example.com", "shared"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RegisterEmail(ctx, "alias@example.com", "a", "shared"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetInstanceAdmin(ctx, "a", "missing", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.UpdateFamily(ctx, "a", "Renamed", FamilySuspended); err != nil {
+		t.Fatal(err)
+	}
+
+	alias, first := "alias@example.com", "z@example.com"
+	want := []InstanceAdminGrant{
+		{FamilyID: "a", FamilyName: "Renamed", UserID: "missing"},
+		{FamilyID: "a", FamilyName: "Renamed", UserID: "shared", Email: &alias},
+		{FamilyID: "z", FamilyName: "First", UserID: "shared", Email: &first},
+	}
+	got, err := c.ListInstanceAdmins(ctx)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("listing mismatch: %+v, %v", got, err)
+	}
+}
+
+func TestControlPublishFamilyWithInstanceAdmin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := openControlTest(t, filepath.Join(t.TempDir(), "control.db"))
+	if _, err := c.PublishBootstrap(ctx, "a", "First", "first@example.com", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.Exec(`CREATE TRIGGER reject_family_grant BEFORE INSERT ON instance_admins
+		WHEN NEW.user_id = 'rejected' BEGIN SELECT RAISE(ABORT, 'grant failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := c.PublishFamilyWithInstanceAdmin(ctx, "b", "Second", "second@example.com", "rejected"); err == nil || f != (Family{}) {
+		t.Fatalf("failed publication: %+v, %v", f, err)
+	}
+	if _, err := c.Family(ctx, "b"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("failed publication family lookup: %v", err)
+	}
+	if _, err := c.LookupEmail(ctx, "second@example.com"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("failed publication email lookup: %v", err)
+	}
+	if ok, err := c.IsInstanceAdmin(ctx, "b", "rejected"); err != nil || ok {
+		t.Fatalf("failed publication grant: %v, %v", ok, err)
+	}
+	if f, err := c.PublishFamilyWithInstanceAdmin(ctx, "b", "Second", " Second@Example.com ", "owner"); err != nil || f.ID != "b" || f.Status != FamilyActive {
+		t.Fatalf("publish with grant: %+v, %v", f, err)
+	}
+	if route, err := c.LookupEmail(ctx, "second@example.com"); err != nil || route != (ControlRoute{"b", "owner"}) {
+		t.Fatalf("route: %+v, %v", route, err)
+	}
+	if ok, err := c.IsInstanceAdmin(ctx, "b", "owner"); err != nil || !ok {
+		t.Fatalf("owner grant: %v, %v", ok, err)
 	}
 }

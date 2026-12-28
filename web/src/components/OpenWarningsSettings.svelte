@@ -53,7 +53,7 @@
   let actionError = $state('');
   let busy = $state(false);
 
-  const isAdmin = $derived(canManageOpenWarnings(user));
+  const canManage = $derived(canManageOpenWarnings(user));
   const statusLine = $derived(openWarningsStatusLabel(status));
   const mirrorLabel = $derived(status ? customBaseUrlLabel(status.custom_base_url) : '');
   const generatedAt = $derived(status ? formatOpenWarningsTimestamp(status.generated_at) : '');
@@ -74,7 +74,7 @@
   void load();
 
   async function toggleEnabled(e: Event) {
-    if (!status || !isAdmin || busy) return;
+    if (!status || !canManage || busy) return;
     const input = e.currentTarget as HTMLInputElement;
     const nextEnabled = input.checked;
     busy = true;
@@ -228,7 +228,7 @@
         </div>
       {/if}
 
-      {#if isAdmin}
+      {#if canManage}
         <div class="flex flex-wrap items-center justify-between gap-3 border-t pt-4" style="border-color: var(--border);">
           <label class="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm" style="color: var(--ink);">
             <input

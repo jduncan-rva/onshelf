@@ -53,7 +53,7 @@
 
   type PrimaryView = 'reading' | 'catalog' | 'tbr' | 'shelf' | 'scan' | 'stats';
   type CatalogView = 'shelf' | 'series' | 'authors';
-  type SettingsSection = 'personal' | 'data' | 'household';
+  type SettingsSection = 'personal' | 'data' | 'household' | 'instance';
 
   interface Route {
     view: PrimaryView | 'settings';
@@ -270,10 +270,11 @@
     }
   }
 
-  // Non-admins cannot stay on /settings/household (matches AccountMenu).
+  // Non-family-admins cannot stay on /settings/household and non-instance-admins
+  // cannot stay on /settings/instance (matches AccountMenu).
   $effect(() => {
     if (mode !== 'online' || !user) return;
-    const allowed = enforceRouteAccess(route, user.role === 'admin') as Route;
+    const allowed = enforceRouteAccess(route, user.role === 'admin', user.is_instance_admin === true) as Route;
     if (allowed !== route) commitRoute(allowed, 'replace');
   });
 

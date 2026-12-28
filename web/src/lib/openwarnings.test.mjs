@@ -12,19 +12,25 @@ import {
   taxonomySourceLabel
 } from './openwarnings.mjs';
 
-test('admin visibility helpers restrict OpenWarnings controls to admins and disable refresh appropriately', () => {
-  const admin = { role: 'admin' };
-  const member = { role: 'member' };
+test('OpenWarnings controls require strict instance admin, not family admin or member grants', () => {
+  const instanceAdmin = { role: 'member', is_instance_admin: true };
+  const familyAdmin = { role: 'admin', is_instance_admin: false };
+  const familyAdminMissingGrant = { role: 'admin' };
+  const member = { role: 'member', is_instance_admin: false };
 
-  assert.equal(canManageOpenWarnings(admin), true);
+  assert.equal(canManageOpenWarnings(instanceAdmin), true);
+  assert.equal(canManageOpenWarnings(familyAdmin), false);
+  assert.equal(canManageOpenWarnings(familyAdminMissingGrant), false);
   assert.equal(canManageOpenWarnings(member), false);
+  assert.equal(canManageOpenWarnings({ is_instance_admin: 'true' }), false);
   assert.equal(canManageOpenWarnings(null), false);
 
-  assert.equal(canRefreshOpenWarnings({ syncing: false, enrichment_disabled: false }, admin, false), true);
+  assert.equal(canRefreshOpenWarnings({ syncing: false, enrichment_disabled: false }, instanceAdmin, false), true);
+  assert.equal(canRefreshOpenWarnings({ syncing: false, enrichment_disabled: false }, familyAdmin, false), false);
   assert.equal(canRefreshOpenWarnings({ syncing: false, enrichment_disabled: false }, member, false), false);
-  assert.equal(canRefreshOpenWarnings({ syncing: true, enrichment_disabled: false }, admin, false), false);
-  assert.equal(canRefreshOpenWarnings({ syncing: false, enrichment_disabled: true }, admin, false), false);
-  assert.equal(canRefreshOpenWarnings({ syncing: false, enrichment_disabled: false }, admin, true), false);
+  assert.equal(canRefreshOpenWarnings({ syncing: true, enrichment_disabled: false }, instanceAdmin, false), false);
+  assert.equal(canRefreshOpenWarnings({ syncing: false, enrichment_disabled: true }, instanceAdmin, false), false);
+  assert.equal(canRefreshOpenWarnings({ syncing: false, enrichment_disabled: false }, instanceAdmin, true), false);
 });
 
 test('status, taxonomy source, count, timestamp, and mirror formatters handle normal and missing values', () => {
