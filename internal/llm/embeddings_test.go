@@ -180,27 +180,27 @@ func TestEmbeddingClientInputRejectionClassification(t *testing.T) {
 	}
 }
 
-// writeOversized streams a body that starts with a complete, valid JSON prefix,
-// pads past limit bytes, then appends a sentinel and closes the JSON document.
-// The whole reply is valid JSON, so only the response byte cap can reject it.
-func writeOversized(w http.ResponseWriter, prefix string, limit int64, sentinel string) {
-	_, _ = io.WriteString(w, prefix)
-	chunk := bytes.Repeat([]byte("a"), 64<<10)
-	for written := int64(len(prefix)); written <= limit; written += int64(len(chunk)) {
+// writeOversized sends body (a complete, valid JSON document) followed by
+// trailing JSON whitespace until the reply exceeds limit bytes. Only the byte
+// cap can reject it: the document decodes cleanly, and any sentinel inside body
+// lies within the bytes the client reads.
+func writeOversized(w http.ResponseWriter, body string, limit int64) {
+	_, _ = io.WriteString(w, body)
+	chunk := bytes.Repeat([]byte(" "), 64<<10)
+	for written := int64(len(body)); written <= limit; written += int64(len(chunk)) {
 		if _, err := w.Write(chunk); err != nil {
 			return
 		}
 	}
-	_, _ = io.WriteString(w, sentinel+`"}`)
 }
 
 func TestEmbeddingClientOversizedResponse(t *testing.T) {
 	t.Parallel()
 	const secret = "sk-embed-oversize-secret"
 	const sentinel = "UPSTREAM-BODY-SENTINEL"
-	prefix := `{"object":"list","data":[{"object":"embedding","index":0,"embedding":[1,0]},{"object":"embedding","index":1,"embedding":[0,1]}],"padding":"`
+	body := `{"object":"list","debug":"` + sentinel + `","data":[{"object":"embedding","index":0,"embedding":[1,0]},{"object":"embedding","index":1,"embedding":[0,1]}]}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeOversized(w, prefix, maxEmbeddingResponse, sentinel)
+		writeOversized(w, body, maxEmbeddingResponse)
 	}))
 	t.Cleanup(srv.Close)
 

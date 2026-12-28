@@ -88,9 +88,9 @@ func TestRerankClientOversizedResponse(t *testing.T) {
 	t.Parallel()
 	const secret = "sk-rerank-oversize-secret"
 	const sentinel = "UPSTREAM-BODY-SENTINEL"
-	prefix := `{"results":[{"index":0,"relevance_score":1},{"index":1,"relevance_score":0.5}],"padding":"`
+	body := `{"debug":"` + sentinel + `","results":[{"index":0,"relevance_score":1},{"index":1,"relevance_score":0.5}]}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeOversized(w, prefix, maxRerankResponse, sentinel)
+		writeOversized(w, body, maxRerankResponse)
 	}))
 	t.Cleanup(srv.Close)
 
