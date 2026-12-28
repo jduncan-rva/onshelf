@@ -58,8 +58,8 @@ type UpdateWorkInput struct {
 	IndexTags          *[]string `json:"index_tags"`
 }
 
-func (s *Store) FindWorkByMatch(ctx context.Context, isbn10, isbn13, olWorkKey, title, primaryAuthor string) (workID string, matchedBy string, err error) {
-	match, err := findWorkByMatch(ctx, s.db, isbn10, isbn13, "", olWorkKey, title, primaryAuthor)
+func (s *Store) FindWorkByISBN(ctx context.Context, isbn10, isbn13 string) (workID string, matchedBy string, err error) {
+	match, err := findWorkByMatch(ctx, s.db, isbn10, isbn13, "", "", "", "")
 	return match.workID, match.by, err
 }
 
