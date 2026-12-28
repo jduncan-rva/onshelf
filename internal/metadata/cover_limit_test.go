@@ -114,3 +114,42 @@ func TestEnrichCoverFamilyBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestCoverPartialWriteCleansUp(t *testing.T) {
+	t.Parallel()
+	res, _ := olServer(t, nil)
+	res.cfg.MaxCoverBytes = int64(len(testPNG))
+	dir := res.cfg.CoversDir
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeErr := errors.New("disk full")
+	err := writeCover(dir, "failed.png", testPNG, func(f *os.File, data []byte) (int, error) {
+		n, err := f.Write(data[:len(data)/2])
+		if err != nil {
+			return n, err
+		}
+		return n, writeErr
+	})
+	if !errors.Is(err, writeErr) {
+		t.Fatalf("partial write: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("partial write left cache files: %v, err=%v", entries, err)
+	}
+	if _, err := res.DownloadCover(context.Background(), "success", res.cfg.OpenLibraryBase+"/cover.png"); err != nil {
+		t.Fatalf("download after failed write: %v", err)
+	}
+}
+
+func TestCoverBudgetIgnoresTemporaryFiles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, coverTempPrefix+"abandoned"), testPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCoverBudget(dir, "cover.png", 0); err != nil {
+		t.Fatalf("temporary file charged to budget: %v", err)
+	}
+}
