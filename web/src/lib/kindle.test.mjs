@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import {
   SHORT_LINK_NOTICE,
@@ -7,6 +8,7 @@ import {
   isKindleProvider,
   isValidKindleASIN,
   kindleLinkUrl,
+  isbnForms,
   normalizeKindleASIN,
   parseLookupInput,
   validateKindleASIN
@@ -183,6 +185,33 @@ test('parseLookupInput classifies ISBNs, ASINs, Amazon/Kindle links, share snipp
     assert.deepEqual(parseLookupInput('   '), {
       raw: '', kind: 'text', isbn: '', asin: '', text: '', notice: ''
     });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+const corpus = JSON.parse(
+  readFileSync(new URL('../../../internal/library/testdata/lookup_input_cases.json', import.meta.url), 'utf8')
+);
+
+test('SHORT_LINK_NOTICE matches the shared lookup corpus', () => {
+  assert.equal(SHORT_LINK_NOTICE, corpus.short_link_notice);
+});
+
+test('parseLookupInput conforms to the shared lookup corpus without network access', () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = () => {
+    throw new Error('parseLookupInput must never issue network requests');
+  };
+  try {
+    for (const c of corpus.cases) {
+      const got = parseLookupInput(c.input);
+      assert.equal(got.kind, c.kind, `${c.name}: kind`);
+      assert.equal(got.isbn ? isbnForms(got.isbn).find((f) => f.length === 13) : '', c.isbn13, `${c.name}: isbn13`);
+      assert.equal(got.asin, c.asin, `${c.name}: asin`);
+      assert.equal(got.text, c.text, `${c.name}: text`);
+      assert.equal(got.notice, c.kind === 'short_link' ? corpus.short_link_notice : '', `${c.name}: notice`);
+    }
   } finally {
     globalThis.fetch = originalFetch;
   }

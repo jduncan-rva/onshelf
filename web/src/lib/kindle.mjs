@@ -7,18 +7,18 @@ import { safeExternalUrl } from './format.mjs';
 
 const KINDLE_ASIN_RE = /^B[0-9A-Z]{9}$/;
 const AMAZON_HOST_RE = /^(?:[a-z0-9-]+\.)*amazon\.(?:[a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})$/;
-const AMAZON_SHORT_HOST_RE = /^(?:a\.co|amzn\.to|amzn\.eu|amzn\.asia|amzn\.in|z\.cn)$/;
+const AMAZON_SHORT_HOST_RE = /^(?:a\.co|amzn\.com|amzn\.to|amzn\.eu|amzn\.asia|amzn\.in|z\.cn)$/;
 const FULL_URL_RE = /(?:https?:\/\/|kindle:\/\/)[^\s<>]+/gi;
-const BARE_AMAZON_URL_RE = /(?:^|[\s(])((?:(?:[a-z0-9-]+\.)*amazon\.(?:[a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})|(?:a\.co|amzn\.to|amzn\.eu|amzn\.asia|amzn\.in|z\.cn))\/[^\s<>]*)/gi;
+const BARE_AMAZON_URL_RE = /(?:^|[\s(])((?:(?:[a-z0-9-]+\.)*amazon\.(?:[a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})|(?:a\.co|amzn\.com|amzn\.to|amzn\.eu|amzn\.asia|amzn\.in|z\.cn))\/[^\s<>]*)/gi;
 const AMAZON_PATH_CODE_RE = /\/(?:dp|gp\/product\/glance|gp\/product|gp\/aw\/d|exec\/obidos\/ASIN|o\/ASIN|product)\/([0-9A-Za-z]{10})(?:\/|$)/i;
 const IGNORED_SLUG_SEGMENTS = new Set(['b', 'd', 's', 'gp', 'en', 'product', 'kindle', 'exec', 'obidos', 'aw', 'stores', 'dp']);
 const TRAILING_FORMAT_RE = /(?:[-_\s]+(?:ebook|kindle[-_\s]+edition|kindle|hardcover|paperback|audiobook|mass[-_\s]+market[-_\s]+paperback))+$/i;
 
-const LEADING_BOILERPLATE_RE = /^(?:(?:i think you(?:'|’)ll (?:really )?(?:enjoy|like) this book|i just (?:started|finished) reading|currently reading|check out (?:this book|this title)(?: on (?:amazon|kindle))?|take a look at this book(?: on (?:amazon|kindle))?|found this on (?:amazon|kindle)|read (?:a free sample|this book|it)(?: now| here| on kindle| for free)?|start reading (?:this book|it)(?: for free)?|get (?:this book|your copy)|shared from kindle)[:\s\-–—]*)+/i;
-const TRAILING_BOILERPLATE_RE = /(?:[\s.,;:\-–—]*(?:start reading(?: (?:this book|it))?(?: for free)?|read (?:a free sample|it for free|more on kindle|on kindle)|view on amazon|available on (?:amazon|kindle)|get it on (?:amazon|kindle)|get (?:this book|a sample)(?: here| now)?|read a sample|on kindle|via kindle|from kindle|sent from my kindle|shared from kindle)[\s.:!?\-–—]*)+$/i;
+const LEADING_BOILERPLATE_RE = /^(?:(?:i think you(?:(?:'|’)ll| might| may| will) (?:really )?(?:enjoy|like) this book|i just (?:started|finished) reading|i(?:'|’)m (?:currently )?reading|currently reading|check out (?:this book|this title)(?: on (?:amazon|kindle))?|take a look at this book(?: on (?:amazon|kindle))?|found this on (?:amazon|kindle)|read (?:a free sample|this book|it)(?: now| here| on kindle| for free)?|start reading (?:this book|it)(?: for free)?|get (?:this book|your copy)|shared from kindle)[:\s\-–—]*)+/i;
+const TRAILING_BOILERPLATE_RE = /(?:[\s.,;:\-–—]*(?:check it out(?: on (?:amazon|kindle))?|start reading(?: (?:this book|it))?(?: for free)?|read (?:a free sample|it for free|more on kindle|on kindle)|view on amazon|available on (?:amazon|kindle)|get it on (?:amazon|kindle)|get (?:this book|a sample)(?: here| now)?|read a sample|on kindle|via kindle|from kindle|sent from my kindle|shared from kindle)[\s.:!?\-–—]*)+$/i;
 
 export const SHORT_LINK_NOTICE =
-  'OnShelf does not open or expand short links like a.co. Paste the book title, full Amazon or Kindle URL, or Kindle ASIN instead.';
+  'Short links (like a.co) are not expanded, and Amazon or Kindle pages are never fetched. Enter the book title, a full product link with an ASIN, or the ASIN instead.';
 
 export function isbn10Check(nine) {
   let sum = 0;
@@ -206,14 +206,12 @@ export function parseLookupInput(raw) {
   const asin = found.find((f) => f.asin)?.asin ?? '';
   const isbn = found.find((f) => f.isbn)?.isbn ?? '';
   const slug = found.find((f) => f.slug)?.slug ?? '';
-  const hasShort = found.some((f) => f.short);
   const text = cleanShareText(rest) || slug;
 
-  if (asin) return { ...base, kind: 'kindle_link', asin, text };
   if (isbn) return { ...base, kind: 'isbn', isbn, text };
+  if (asin) return { ...base, kind: 'kindle_link', asin, text };
   if (text) return { ...base, kind: 'kindle_share', text };
-  if (hasShort) return { ...base, kind: 'short_link', notice: SHORT_LINK_NOTICE };
-  return { ...base, text: trimmed };
+  return { ...base, kind: 'short_link', notice: SHORT_LINK_NOTICE };
 }
 
 /**
