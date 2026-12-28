@@ -100,7 +100,7 @@ test('User interface declares the four required family identity fields', () => {
   const match = types.match(/export interface User \{[\s\S]*?\n\}/);
   assert.ok(match, 'User interface not found');
   const body = match[0];
-  assert.match(body, /^\s*family_id:\s*string;/m);
+  assert.equal(body.match(/^\s*family_id:\s*string;/gm)?.length, 1, 'User must declare family_id exactly once');
   assert.match(body, /^\s*family_name:\s*string;/m);
   assert.match(body, /^\s*is_instance_admin:\s*boolean;/m);
   assert.match(body, /^\s*allow_instance_admin_roles:\s*boolean;/m);
