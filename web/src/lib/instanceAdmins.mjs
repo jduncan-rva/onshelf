@@ -241,7 +241,7 @@ export function createRevokeGrantSpec({
   accountLabel,
   onSelfRevoke,
   onSuccess,
-  onError
+  onRefreshError
 }) {
   const self = isSelfGrant(user, familyId, userId);
   const label = nonEmpty(accountLabel) || nonEmpty(userId);
@@ -262,10 +262,13 @@ export function createRevokeGrantSpec({
         onSelfRevoke
       });
       if (!result.ok) {
-        onError?.(result.error);
         throw new Error(result.error.message);
       }
-      onSuccess?.(result);
+      try {
+        await onSuccess?.(result);
+      } catch (err) {
+        onRefreshError?.(err);
+      }
     }
   };
 }

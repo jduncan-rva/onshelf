@@ -257,7 +257,6 @@ test('last-admin 409 is surfaced as a non-retryable policy refusal and blocks co
 
   const confirmer = createConfirm();
   let selfRevoked = false;
-  let capturedError = null;
   let succeeded = false;
 
   confirmer.ask(
@@ -273,9 +272,6 @@ test('last-admin 409 is surfaced as a non-retryable policy refusal and blocks co
       onSelfRevoke: () => {
         selfRevoked = true;
       },
-      onError: (err) => {
-        capturedError = err;
-      },
       onSuccess: () => {
         succeeded = true;
       }
@@ -286,8 +282,6 @@ test('last-admin 409 is surfaced as a non-retryable policy refusal and blocks co
   assert.equal(ok, false);
   assert.equal(selfRevoked, false);
   assert.equal(succeeded, false);
-  assert.equal(capturedError.kind, 'policy');
-  assert.equal(capturedError.retryable, false);
   assert.ok(confirmer.current(), 'dialog stays open on policy refusal');
   assert.match(confirmer.current().error, /policy refusal/i);
 });
@@ -302,8 +296,43 @@ test('InstanceAdminsSettings keeps strict gate, revision reload, no cross-family
   assert.match(src, /canListOwnFamilyMembers\(user\)/);
   assert.match(src, /const _rev = revision;/);
   assert.match(src, /confirmer\.ask\(/);
+  assert.doesNotMatch(src, /onError:\s*\(err\)/);
+  assert.match(src, /actionError = result\.error/);
   assert.doesNotMatch(src, /window\.confirm/);
   assert.doesNotMatch(src, /\/families\/[^/]+\/users/);
   assert.match(src, /Member selection is unavailable without household admin access/);
   assert.equal(OWN_FAMILY_USERS_PATH, '/api/v1/users');
+});
+
+
+test('confirmation remains busy until post-revoke refresh completes', async () => {
+  const confirmer = createConfirm();
+  let finishRefresh;
+  const refresh = new Promise((resolve) => { finishRefresh = resolve; });
+  confirmer.ask(createRevokeGrantSpec({
+    user: familyAdminCaller, request: async () => {}, familyId: 'fam-1', userId: 'u-2',
+    onSuccess: () => refresh
+  }));
+  const completion = confirmer.confirm();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(confirmer.current().busy, true);
+  confirmer.cancel();
+  assert.ok(confirmer.current());
+  finishRefresh();
+  assert.equal(await completion, true);
+  assert.equal(confirmer.current(), null);
+});
+
+test('refresh failure after revoke closes confirmation and reports refresh separately', async () => {
+  const confirmer = createConfirm();
+  const failure = new Error('refresh failed');
+  let reported;
+  confirmer.ask(createRevokeGrantSpec({
+    user: familyAdminCaller, request: async () => {}, familyId: 'fam-1', userId: 'u-2',
+    onSuccess: async () => { throw failure; },
+    onRefreshError: (err) => { reported = err; }
+  }));
+  assert.equal(await confirmer.confirm(), true);
+  assert.equal(confirmer.current(), null);
+  assert.equal(reported, failure);
 });

@@ -166,8 +166,9 @@
           grants = (grants ?? []).filter((g) => grantKey(g.family_id, g.user_id) !== key);
           onSelfRevoke();
         },
-        onError: (err) => {
-          actionError = err.message;
+        onRefreshError: () => {
+          grants = null;
+          grantsError = 'Access was revoked, but current grants could not be refreshed.';
         },
         onSuccess: async (result) => {
           if (result.selfRevoked) return;
