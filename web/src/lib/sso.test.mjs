@@ -53,6 +53,7 @@ const networkErr = () => Object.assign(new Error('offline'), { name: 'NetworkErr
 function validSnapshot() {
   const now = Date.now();
   return {
+    family_id: 'standalone',
     user_id: 'u1',
     session_expires_at: now + 60_000,
     synced_at: now,
@@ -424,7 +425,7 @@ test('explicit offline sign-out sets suppression before offline storage mutation
     store,
     storage: localStorage,
     postLogout: async () => {},
-    fetchStatus: async () => ({ ...eligibleStatus(), authenticated: true, user: { id: 'u1' } })
+    fetchStatus: async () => ({ ...eligibleStatus(), authenticated: true, user: { id: 'u1', family_id: 'standalone' } })
   });
   assert.equal(onlineBoot.mode, 'online');
   clearSSOGuards(onlineSession, localStorage);

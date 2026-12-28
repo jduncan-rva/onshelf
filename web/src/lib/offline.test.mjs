@@ -6,7 +6,6 @@ import {
   LEGACY_SNAPSHOT_KEY,
   LOGOUT_PENDING_KEY,
   SNAPSHOT_KEY,
-  adoptUser,
   bootstrap,
   createSnapshotStore,
   isConnectivityFailure,
@@ -33,6 +32,7 @@ function memoryStorage() {
 }
 
 const NOW = 1_700_000_000_000;
+const USER = { family_id: 'standalone', id: 'u1' };
 
 function work(over) {
   return {
@@ -51,7 +51,7 @@ function work(over) {
 }
 
 function snapshot(over = {}) {
-  return { user_id: 'u1', session_expires_at: NOW + 60_000, synced_at: NOW - 1000, works: [], ...over };
+  return { family_id: USER.family_id, user_id: USER.id, session_expires_at: NOW + 60_000, synced_at: NOW - 1000, works: [], ...over };
 }
 
 const offlineErr = Object.assign(new Error('offline'), { name: 'NetworkError' });
@@ -116,14 +116,15 @@ test('snapshot store purges expired, corrupt and other-account snapshots', () =>
   const store = createSnapshotStore({ storage, now: () => now });
   assert.equal(store.current(), null);
 
-  assert.equal(store.commit(store.begin(), snapshot(), 'u1'), true);
-  assert.equal(createSnapshotStore({ storage, now: () => now }).current().user_id, 'u1');
+  assert.equal(store.commit(store.begin(), snapshot(), USER), true);
+  assert.equal(createSnapshotStore({ storage, now: () => now }).current().user_id, USER.id);
 
-  adoptUser(store, 'u2');
+  store.adoptUser({ ...USER, id: 'u2' });
   assert.equal(store.current(), null, 'account switch clears');
   assert.equal(storage.getItem(SNAPSHOT_KEY), null);
 
-  store.commit(store.begin(), snapshot(), 'u1');
+  store.adoptUser(USER);
+  store.commit(store.begin(), snapshot(), USER);
   now = NOW + 60_000;
   assert.equal(store.current(), null, 'expiry clears memory');
   assert.equal(storage.getItem(SNAPSHOT_KEY), null, 'expiry clears storage');
@@ -137,16 +138,17 @@ test('refreshSnapshot replaces only on a complete matching-user response', async
   const storage = memoryStorage();
   const store = createSnapshotStore({ storage, now: () => NOW });
   const first = snapshot({ works: [work()] });
-  assert.equal(await refreshSnapshot(store, async () => first, 'u1'), 'saved');
+  assert.equal(await refreshSnapshot(store, async () => first, USER), 'saved');
 
-  await assert.rejects(refreshSnapshot(store, async () => snapshot({ user_id: 'u2' }), 'u1'), /not for this account/);
-  await assert.rejects(refreshSnapshot(store, async () => ({ ...first, works: [{ id: 'x' }] }), 'u1'), /incomplete/);
-  await assert.rejects(refreshSnapshot(store, async () => snapshot({ session_expires_at: NOW }), 'u1'), /incomplete/);
-  await assert.rejects(refreshSnapshot(store, async () => { throw offlineErr; }, 'u1'), /offline/);
+  await assert.rejects(refreshSnapshot(store, async () => snapshot({ user_id: 'u2' }), USER));
+  await assert.rejects(refreshSnapshot(store, async () => snapshot({ family_id: 'another-family' }), USER));
+  await assert.rejects(refreshSnapshot(store, async () => ({ ...first, works: [{ id: 'x' }] }), USER), /incomplete/);
+  await assert.rejects(refreshSnapshot(store, async () => snapshot({ session_expires_at: NOW }), USER), /incomplete/);
+  await assert.rejects(refreshSnapshot(store, async () => { throw offlineErr; }, USER), /offline/);
   assert.equal(store.current(), first, 'failed refreshes keep the previous snapshot');
   assert.equal(JSON.parse(storage.getItem(SNAPSHOT_KEY)).works.length, 1);
 
-  assert.equal(await refreshSnapshot(store, async () => { throw httpErr(401); }, 'u1'), 'unauthorized');
+  assert.equal(await refreshSnapshot(store, async () => { throw httpErr(401); }, USER), 'unauthorized');
   assert.equal(store.current(), null);
 });
 
@@ -154,13 +156,13 @@ test('a refresh that resolves after invalidation cannot repopulate', async () =>
   const storage = memoryStorage();
   const store = createSnapshotStore({ storage, now: () => NOW });
   let resolve;
-  const pending = refreshSnapshot(store, () => new Promise((r) => { resolve = r; }), 'u1');
+  const pending = refreshSnapshot(store, () => new Promise((r) => { resolve = r; }), USER);
   store.clear();
   resolve(snapshot());
   assert.equal(await pending, 'superseded');
   assert.equal(storage.getItem(SNAPSHOT_KEY), null);
 
-  const again = refreshSnapshot(store, () => new Promise((r) => { resolve = r; }), 'u1');
+  const again = refreshSnapshot(store, () => new Promise((r) => { resolve = r; }), USER);
   storage.setItem(LOGOUT_PENDING_KEY, '1');
   resolve(snapshot());
   assert.equal(await again, 'superseded', 'pending logout blocks writes');
@@ -170,7 +172,7 @@ test('a refresh that resolves after invalidation cannot repopulate', async () =>
 test('offline sign-out clears immediately and keeps a pending marker until the server is reached', async () => {
   const storage = memoryStorage();
   const store = createSnapshotStore({ storage, now: () => NOW });
-  store.commit(store.begin(), snapshot(), 'u1');
+  store.commit(store.begin(), snapshot(), USER);
 
   const out = await signOut({ store, storage, postLogout: async () => { throw offlineErr; } });
   assert.deepEqual(out, { pending: true });
@@ -182,7 +184,7 @@ test('offline sign-out clears immediately and keeps a pending marker until the s
   let statusCalls = 0;
   const fetchStatus = async () => {
     statusCalls += 1;
-    return { authenticated: true, user: { id: 'u1' } };
+    return { authenticated: true, user: USER };
   };
   const blocked = await bootstrap({ store, storage, fetchStatus, postLogout: async () => { throw offlineErr; } });
   assert.deepEqual(blocked, { mode: 'signed_out', status: null, pending: true });
@@ -206,24 +208,25 @@ test('bootstrap restores the snapshot only when the server is unreachable', asyn
   const storage = memoryStorage();
   const store = createSnapshotStore({ storage, now: () => NOW });
   const postLogout = async () => assert.fail('no logout pending');
-  store.commit(store.begin(), snapshot(), 'u1');
+  store.commit(store.begin(), snapshot(), USER);
 
   for (const err of [offlineErr, Object.assign(new Error('t'), { name: 'TimeoutError' }), new TypeError('Failed to fetch'), httpErr(503)]) {
     const r = await bootstrap({ store, storage, postLogout, fetchStatus: async () => { throw err; } });
     assert.equal(r.mode, 'offline', err.message);
-    assert.equal(r.snapshot.user_id, 'u1');
+    assert.equal(r.snapshot.user_id, USER.id);
   }
   await assert.rejects(bootstrap({ store, storage, postLogout, fetchStatus: async () => { throw httpErr(400); } }), /400/);
 
-  const online = await bootstrap({ store, storage, postLogout, fetchStatus: async () => ({ authenticated: true, user: { id: 'u1' } }) });
+  const online = await bootstrap({ store, storage, postLogout, fetchStatus: async () => ({ authenticated: true, user: USER }) });
   assert.equal(online.mode, 'online');
   assert.notEqual(store.current(), null, 'same user keeps snapshot');
 
-  const switched = await bootstrap({ store, storage, postLogout, fetchStatus: async () => ({ authenticated: true, user: { id: 'u2' } }) });
+  const switched = await bootstrap({ store, storage, postLogout, fetchStatus: async () => ({ authenticated: true, user: { ...USER, id: 'u2' } }) });
   assert.equal(switched.mode, 'online');
   assert.equal(store.current(), null, 'account switch clears');
 
-  store.commit(store.begin(), snapshot(), 'u1');
+  store.adoptUser(USER);
+  store.commit(store.begin(), snapshot(), USER);
   const rejected = await bootstrap({ store, storage, postLogout, fetchStatus: async () => ({ authenticated: false, user: null }) });
   assert.equal(rejected.mode, 'signed_out');
   assert.equal(store.current(), null, 'authoritative unauthenticated status clears');
@@ -235,7 +238,7 @@ test('bootstrap restores the snapshot only when the server is unreachable', asyn
 test('cross-tab storage changes are detected and forget() rereads storage', () => {
   const storage = memoryStorage();
   const store = createSnapshotStore({ storage, now: () => NOW });
-  store.commit(store.begin(), snapshot(), 'u1');
+  store.commit(store.begin(), snapshot(), USER);
   assert.equal(offlineStorageChanged({ key: SNAPSHOT_KEY }), true);
   assert.equal(offlineStorageChanged({ key: LOGOUT_PENDING_KEY }), true);
   assert.equal(offlineStorageChanged({ key: null }), true);
@@ -244,7 +247,66 @@ test('cross-tab storage changes are detected and forget() rereads storage', () =
   const token = store.begin();
   store.forget();
   assert.equal(store.current(), null);
-  assert.equal(store.commit(token, snapshot(), 'u1'), false, 'in-flight refresh is superseded');
+  assert.equal(store.commit(token, snapshot(), USER), false, 'in-flight refresh is superseded');
+});
+
+test('cross-tab replacements are hidden until auth confirms their pair', async () => {
+  for (const foreign of [snapshot({ family_id: 'another-family' }), snapshot({ user_id: 'u2' })]) {
+    const storage = memoryStorage();
+    const store = createSnapshotStore({ storage, now: () => NOW });
+    const postLogout = async () => assert.fail('no logout pending');
+    const fetchStatus = async () => ({ authenticated: true, user: USER });
+    storage.setItem(SNAPSHOT_KEY, JSON.stringify(snapshot()));
+
+    assert.equal((await bootstrap({ store, storage, postLogout, fetchStatus })).mode, 'online');
+    assert.deepEqual(store.current(), snapshot());
+
+    const samePair = snapshot({ works: [work()] });
+    storage.setItem(SNAPSHOT_KEY, JSON.stringify(samePair));
+    store.forget();
+    assert.deepEqual(store.current(), samePair);
+
+    storage.setItem(SNAPSHOT_KEY, JSON.stringify(foreign));
+    store.forget();
+    assert.equal(store.current(), null);
+    assert.deepEqual(JSON.parse(storage.getItem(SNAPSHOT_KEY)), foreign);
+    assert.equal((await bootstrap({
+      store, storage, postLogout, fetchStatus: async () => { throw offlineErr; }
+    })).mode, 'unavailable');
+
+    assert.equal((await bootstrap({ store, storage, postLogout, fetchStatus })).mode, 'online');
+    assert.equal(store.current(), null);
+    assert.equal(storage.getItem(SNAPSHOT_KEY), null);
+  }
+});
+
+test('missing, empty and non-string family IDs are rejected and purged', () => {
+  const storage = memoryStorage();
+  for (const family_id of [undefined, '', 123]) {
+    const data = snapshot({ family_id });
+    assert.equal(validSnapshot(data, NOW), false);
+    storage.setItem(SNAPSHOT_KEY, JSON.stringify(data));
+    const store = createSnapshotStore({ storage, now: () => NOW });
+    assert.equal(store.current(), null);
+    assert.equal(storage.getItem(SNAPSHOT_KEY), null);
+  }
+});
+
+test('switching families invalidates a late refresh even without a prior snapshot', async () => {
+  const storage = memoryStorage();
+  const store = createSnapshotStore({ storage, now: () => NOW });
+  store.adoptUser(USER);
+  let resolve;
+  const pending = refreshSnapshot(store, () => new Promise((r) => { resolve = r; }), USER);
+  const next = { ...USER, family_id: 'another-family' };
+  assert.equal(store.adoptUser(next), null);
+  resolve(snapshot());
+  assert.equal(await pending, 'superseded');
+  assert.equal(store.current(), null);
+  assert.equal(storage.getItem(SNAPSHOT_KEY), null);
+  const replacement = snapshot({ family_id: next.family_id });
+  assert.equal(await refreshSnapshot(store, async () => replacement, next), 'saved');
+  assert.equal(store.current(), replacement);
 });
 
 test('isConnectivityFailure separates transport/5xx from rejected requests', () => {

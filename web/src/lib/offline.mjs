@@ -156,13 +156,18 @@ function validWork(w) {
   );
 }
 
-/** A complete, unexpired snapshot response, optionally for a specific user. */
-export function validSnapshot(data, now, userId) {
+function matchesUser(snapshot, user) {
+  return user && snapshot.family_id === user.family_id && snapshot.user_id === user.id;
+}
+
+/** A complete, unexpired snapshot response. */
+export function validSnapshot(data, now) {
   return Boolean(
     data &&
       typeof data.user_id === 'string' &&
       data.user_id !== '' &&
-      (userId === undefined || data.user_id === userId) &&
+      typeof data.family_id === 'string' &&
+      data.family_id !== '' &&
       Number.isFinite(data.session_expires_at) &&
       data.session_expires_at > now &&
       Number.isFinite(data.synced_at) &&
@@ -179,6 +184,7 @@ export function validSnapshot(data, now, userId) {
 export function createSnapshotStore({ storage, now = Date.now }) {
   let generation = 0;
   let memory;
+  let identity;
 
   function purgeLegacy() {
     if (storage.getItem(LEGACY_SNAPSHOT_KEY) !== null) {
@@ -203,9 +209,12 @@ export function createSnapshotStore({ storage, now = Date.now }) {
   const store = {
     /** The valid snapshot or null; purges an expired or corrupt one. */
     current() {
+      if (storage.getItem(LOGOUT_PENDING_KEY) !== null) return null;
       if (memory === undefined) memory = load();
       if (memory && memory.session_expires_at <= now()) store.clear();
-      return memory;
+      // A sibling tab may have switched accounts; only an authenticated
+      // status can confirm whether to adopt or remove its replacement.
+      return memory && (!identity || matchesUser(memory, identity)) ? memory : null;
     },
     clear() {
       generation += 1;
@@ -218,13 +227,29 @@ export function createSnapshotStore({ storage, now = Date.now }) {
       generation += 1;
       memory = undefined;
     },
+    /** Keep the last-known pair pinned if this tab starts offline. */
+    restoreOffline() {
+      const snapshot = store.current();
+      if (snapshot && !identity) {
+        identity = { family_id: snapshot.family_id, id: snapshot.user_id };
+      }
+      return snapshot;
+    },
+    /** Bind to the confirmed user even when there is no cached snapshot. */
+    adoptUser(user) {
+      generation += 1;
+      identity = { family_id: user.family_id, id: user.id };
+      memory = load();
+      if (memory && !matchesUser(memory, identity)) store.clear();
+      return store.current();
+    },
     begin() {
       return generation;
     },
     /** Atomically replace with a complete matching-user response; returns false when superseded. */
-    commit(token, data, userId) {
+    commit(token, data, user) {
       if (token !== generation || storage.getItem(LOGOUT_PENDING_KEY) !== null) return false;
-      if (!validSnapshot(data, now(), userId)) {
+      if (!validSnapshot(data, now()) || !matchesUser(data, user) || (identity && !matchesUser(data, identity))) {
         throw new Error('The offline snapshot response was incomplete or not for this account.');
       }
       storage.setItem(SNAPSHOT_KEY, JSON.stringify(data));
@@ -240,19 +265,20 @@ export function createSnapshotStore({ storage, now = Date.now }) {
  * other failures leave the previous snapshot untouched and are thrown.
  * Resolves 'saved', 'superseded' (invalidated meanwhile) or 'unauthorized'.
  */
-export async function refreshSnapshot(store, fetchSnapshot, userId) {
+export async function refreshSnapshot(store, fetchSnapshot, user) {
   const token = store.begin();
   let data;
   try {
     data = await fetchSnapshot();
   } catch (err) {
+    if (token !== store.begin()) return 'superseded';
     if (err && err.status === 401) {
       store.clear();
       return 'unauthorized';
     }
     throw err;
   }
-  return store.commit(token, data, userId) ? 'saved' : 'superseded';
+  return store.commit(token, data, user) ? 'saved' : 'superseded';
 }
 
 export function snapshotStale(snapshot, now, maxAgeMs) {
@@ -304,21 +330,15 @@ export async function bootstrap({ store, storage, fetchStatus, postLogout }) {
     status = await fetchStatus();
   } catch (err) {
     if (!isConnectivityFailure(err)) throw err;
-    const snapshot = store.current();
+    const snapshot = store.restoreOffline();
     return snapshot ? { mode: 'offline', snapshot } : { mode: 'unavailable', error: err };
   }
   if (!status.authenticated || !status.user) {
     store.clear();
     return { mode: 'signed_out', status };
   }
-  adoptUser(store, status.user.id);
+  store.adoptUser(status.user);
   return { mode: 'online', status };
-}
-
-/** Drops a snapshot that belongs to a different account than the signed-in one. */
-export function adoptUser(store, userId) {
-  const snapshot = store.current();
-  if (snapshot && snapshot.user_id !== userId) store.clear();
 }
 
 /* ---------- Local matching ---------- */
