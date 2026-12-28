@@ -78,6 +78,9 @@ func (r *Resolver) saveCover(name string, data []byte) (string, error) {
 	}
 	defer lockCoverDir(dir)()
 
+	if err := cleanCoverTemps(dir); err != nil {
+		return "", err
+	}
 	if r.cfg.MaxCoverBytes > 0 {
 		if err := checkCoverBudget(dir, name, r.cfg.MaxCoverBytes-int64(len(data))); err != nil {
 			return "", err
@@ -114,6 +117,22 @@ func writeCover(dir, name string, data []byte, write func(*os.File, []byte) (int
 	return os.Rename(f.Name(), filepath.Join(dir, name))
 }
 
+// cleanCoverTemps removes abandoned writes while the directory lock is held.
+func cleanCoverTemps(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("list cover cache: %w", err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), coverTempPrefix) && entry.Type().IsRegular() {
+			if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("remove stale cover temporary file %q: %w", entry.Name(), err)
+			}
+		}
+	}
+	return nil
+}
+
 // The cache is flat; credit only the exact file the write will replace.
 func checkCoverBudget(dir, name string, remaining int64) error {
 	if remaining < 0 {
@@ -128,7 +147,7 @@ func checkCoverBudget(dir, name string, remaining int64) error {
 		if entry.Name() == name && !regular {
 			return fmt.Errorf("cover destination %q is not a regular file", name)
 		}
-		if entry.Name() == name || strings.HasPrefix(entry.Name(), coverTempPrefix) || !regular {
+		if entry.Name() == name || !regular {
 			continue
 		}
 		info, err := entry.Info()
