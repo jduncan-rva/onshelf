@@ -12,6 +12,7 @@ import {
   hasRoutedEmail,
   INSTANCE_ADMINS_PATH,
   instanceAdminGrantPath,
+  instanceAdminGrantsState,
   isSelfGrant,
   loadInstanceAdminGrants,
   loadOwnFamilyMembers,
@@ -323,16 +324,23 @@ test('confirmation remains busy until post-revoke refresh completes', async () =
   assert.equal(confirmer.current(), null);
 });
 
-test('refresh failure after revoke closes confirmation and reports refresh separately', async () => {
+test('failed grants GET after successful revoke reports list error and closes confirmation', async () => {
   const confirmer = createConfirm();
-  const failure = new Error('refresh failed');
-  let reported;
+  const calls = [];
+  const request = async (path, init) => {
+    calls.push({ path, method: init?.method ?? 'GET' });
+    if (!init) throw new Error('grants unavailable');
+  };
+  let listState;
   confirmer.ask(createRevokeGrantSpec({
-    user: familyAdminCaller, request: async () => {}, familyId: 'fam-1', userId: 'u-2',
-    onSuccess: async () => { throw failure; },
-    onRefreshError: (err) => { reported = err; }
+    user: familyAdminCaller, request, familyId: 'fam-1', userId: 'u-2',
+    onSuccess: async () => {
+      const result = await loadInstanceAdminGrants({ user: familyAdminCaller, request });
+      listState = instanceAdminGrantsState(result);
+    }
   }));
   assert.equal(await confirmer.confirm(), true);
   assert.equal(confirmer.current(), null);
-  assert.equal(reported, failure);
+  assert.deepEqual(listState, { grants: null, error: 'grants unavailable' });
+  assert.deepEqual(calls.map((call) => call.method), ['DELETE', 'GET']);
 });

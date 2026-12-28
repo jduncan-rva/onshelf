@@ -11,6 +11,7 @@
     grantKey,
     hasRoutedEmail,
     isSelfGrant,
+    instanceAdminGrantsState,
     loadInstanceAdminGrants,
     loadOwnFamilyMembers,
     matchOwnFamilyMembers
@@ -66,12 +67,9 @@
     if (seq !== grantsSeq || !allowed) return;
     grantsLoading = false;
     if (result.skipped) return;
-    if (result.ok) {
-      grants = result.grants;
-    } else {
-      grants = null;
-      grantsError = result.error?.message ?? 'Could not load instance admin grants.';
-    }
+    const state = instanceAdminGrantsState(result);
+    grants = state.grants;
+    grantsError = state.error;
   }
 
   async function refreshMembers(targetFamilyId: string) {
@@ -165,10 +163,6 @@
         onSelfRevoke: () => {
           grants = (grants ?? []).filter((g) => grantKey(g.family_id, g.user_id) !== key);
           onSelfRevoke();
-        },
-        onRefreshError: () => {
-          grants = null;
-          grantsError = 'Access was revoked, but current grants could not be refreshed.';
         },
         onSuccess: async (result) => {
           if (result.selfRevoked) return;
