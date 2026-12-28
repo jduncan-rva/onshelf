@@ -80,7 +80,6 @@ func (e *Enricher) loop() {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 
-	e.queueHardcoverBackfill()
 	e.processOnce()
 	for {
 		select {
@@ -94,15 +93,15 @@ func (e *Enricher) loop() {
 	}
 }
 
-func (e *Enricher) queueHardcoverBackfill() {
+func (e *Enricher) queueHardcoverBackfill(parent context.Context) {
 	if e.resolver.cfg.HardcoverToken == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(e.ctx, queueReadTimeout)
+	ctx, cancel := context.WithTimeout(parent, queueReadTimeout)
 	defer cancel()
 	n, err := e.store.QueueHardcoverSeriesBackfill(ctx)
 	if err != nil {
-		if e.ctx.Err() == nil {
+		if parent.Err() == nil {
 			log.Printf("enricher: queue hardcover series backfill failed: %v", e.resolver.redact(err))
 		}
 		return
@@ -121,6 +120,7 @@ func (e *Enricher) RunOnce(ctx context.Context) {
 	if e.resolver == nil || !e.resolver.Enabled() || ctx.Err() != nil {
 		return
 	}
+	e.queueHardcoverBackfill(ctx)
 	pending, err := listPending(ctx, e.store.ListPendingEnrichment)
 	if err != nil {
 		if ctx.Err() == nil {
