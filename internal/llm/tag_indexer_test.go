@@ -336,3 +336,72 @@ func TestExtractorTagCallbackOnlyAfterCommit(t *testing.T) {
 		t.Fatalf("committed apply woke %d times, want 1", wakes)
 	}
 }
+
+func TestExtractorTagRetryRecoversAfterProviderFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	settings, conn, dir := newTestStore(t)
+	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
+	lib.SetLLMEnabledLookup(EnabledTx)
+	user, err := auth.NewStore(conn).SetupAdmin(ctx, "r@example.test", "R", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Call 1 fails transiently; every later call succeeds.
+	srv, calls := mockLLM(t, func(n int, _ map[string]any, w http.ResponseWriter) {
+		if n == 1 {
+			http.Error(w, `{"error":"overloaded"}`, http.StatusServiceUnavailable)
+			return
+		}
+		reply(w, `{"tags":["Cold War","espionage"]}`)
+	})
+	if _, err := settings.Save(ctx, Update{Enabled: true, BaseURL: srv.URL + "/v1", ModelID: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	w, err := lib.CreateWork(ctx, user.ID, library.CreateWorkInput{Title: "T", Description: "d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ext := NewExtractor(lib, settings)
+
+	// Pass 1: the transient failure is recorded and a retry is scheduled.
+	before := time.Now().UnixMilli()
+	ext.ProcessPending()
+	if n := len(*calls); n != 1 {
+		t.Fatalf("pass 1 provider calls = %d, want 1", n)
+	}
+	status, msg, attempts, nextAt := tagOutcomeState(t, conn, w.ID)
+	if status != "failed" || msg == "" || attempts != 1 || nextAt <= before {
+		t.Fatalf("pass 1 state = status=%q error=%q attempts=%d next_at=%d, want failed with scheduled retry", status, msg, attempts, nextAt)
+	}
+
+	// Pass 2: the retry is not due yet, so the provider is not called and the failure stands.
+	ext.ProcessPending()
+	if n := len(*calls); n != 1 {
+		t.Fatalf("pass 2 provider calls = %d, want 1 (retry not due)", n)
+	}
+	status, msg, attempts, nextAt2 := tagOutcomeState(t, conn, w.ID)
+	if status != "failed" || msg == "" || attempts != 1 || nextAt2 != nextAt {
+		t.Fatalf("pass 2 state = status=%q error=%q attempts=%d next_at=%d, want unchanged failure", status, msg, attempts, nextAt2)
+	}
+
+	// Pass 3: make the retry due; the recovered provider tags the work and retry state clears.
+	if _, err := conn.ExecContext(ctx, `UPDATE works SET index_tags_next_at = ? WHERE id = ?`, time.Now().Add(-time.Minute).UnixMilli(), w.ID); err != nil {
+		t.Fatal(err)
+	}
+	ext.ProcessPending()
+	if n := len(*calls); n != 2 {
+		t.Fatalf("pass 3 provider calls = %d, want 2", n)
+	}
+	status, msg, attempts, nextAt = tagOutcomeState(t, conn, w.ID)
+	if status != "complete" || msg != "" || attempts != 0 || nextAt != 0 {
+		t.Fatalf("pass 3 state = status=%q error=%q attempts=%d next_at=%d, want complete with cleared retry state", status, msg, attempts, nextAt)
+	}
+	got, err := lib.GetWork(ctx, user.ID, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.IndexTags, []string{"cold war", "espionage"}) || got.IndexTagsError != "" {
+		t.Fatalf("recovered tags = %v error=%q", got.IndexTags, got.IndexTagsError)
+	}
+}
