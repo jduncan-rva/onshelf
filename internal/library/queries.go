@@ -566,11 +566,12 @@ func (s *Store) matchCandidate(ctx context.Context, userID string, cand *Candida
 	return detail, "work_" + match.by, err
 }
 
-// resolveTextCheck runs the visibility-filtered title/author search and
-// selects the top match. Only on a local miss does it ask the resolver's
-// catalog search, returning each candidate with its own Work-level verdict and
-// the first candidate as the initial choice. When attachASIN is non-empty, it
-// is attached onto every returned candidate.
+// resolveTextCheck runs the visibility-filtered title/author search and returns
+// the top local match's detail with match method "search". Only on a local miss
+// does it ask the resolver's catalog search, appending each candidate with its
+// own Work-level verdict to res.Candidates; CheckBook then selects the first
+// candidate's verdict, so the upstream path returns no detail. When attachASIN
+// is non-empty, it is attached onto every returned candidate.
 func (s *Store) resolveTextCheck(ctx context.Context, userID, q string, resolver Resolver, res *CheckResult, attachASIN string) (*WorkDetail, string, error) {
 	// Input with no searchable terms (e.g. "!!!") must not fall through to an
 	// unfiltered ListWorks or an upstream search: it is simply not in the library.
@@ -594,9 +595,7 @@ func (s *Store) resolveTextCheck(ctx context.Context, userID, q string, resolver
 		res.LookupError = err.Error()
 		return nil, "", nil
 	}
-	var first *WorkDetail
-	firstBy := ""
-	for i, cand := range found {
+	for _, cand := range found {
 		if attachASIN != "" {
 			cand.ASIN = attachASIN
 		}
@@ -609,14 +608,11 @@ func (s *Store) resolveTextCheck(ctx context.Context, userID, q string, resolver
 			return nil, "", err
 		}
 		res.Candidates = append(res.Candidates, cc)
-		if i == 0 {
-			first, firstBy = detail, by
-		}
 	}
 	if len(res.Candidates) > 0 {
 		res.Candidate = &res.Candidates[0].Candidate
 	}
-	return first, firstBy, nil
+	return nil, "", nil
 }
 
 func (s *Store) ListAuthors(ctx context.Context, userID string) ([]AuthorListItem, error) {
