@@ -484,3 +484,81 @@ exec "`+sha256sumPath+`" "$@"`)
 		}
 	})
 }
+
+func runJSONGet(t *testing.T, env []string, input string, keys ...string) (int, string, string) {
+	t.Helper()
+	return runManifestHelper(t, `printf '%s' "$1" | onshelf_json_get "${@:2}"`, env, append([]string{input}, keys...)...)
+}
+
+func TestReleaseManifestJSONGet(t *testing.T) {
+	t.Parallel()
+	baseEnv := []string{"PATH=/usr/bin:/bin", "LC_ALL=en_US.UTF-8"}
+
+	t.Run("prints nested value", func(t *testing.T) {
+		t.Parallel()
+		input := `{"onshelf-image":{"image_ref":"ghcr.io/x@sha256:abc"}}`
+		code, stdout, stderr := runJSONGet(t, baseEnv, input, "onshelf-image", "image_ref")
+		if code != 0 {
+			t.Fatalf("onshelf_json_get failed code=%d stderr=%s", code, stderr)
+		}
+		if got := strings.TrimSpace(stdout); got != "ghcr.io/x@sha256:abc" {
+			t.Fatalf("got %q, want nested image_ref", got)
+		}
+	})
+
+	t.Run("fails loudly on missing, empty, or non-object fields", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name, input, want string
+			keys              []string
+		}{
+			{"missing leaf", `{"a":{}}`, "missing JSON field a.b", []string{"a", "b"}},
+			{"empty value", `{"a":""}`, "missing JSON field a", []string{"a"}},
+			{"non-object traversal", `{"a":"str"}`, "missing JSON field a.b", []string{"a", "b"}},
+		}
+		for _, tc := range cases {
+			code, _, stderr := runJSONGet(t, baseEnv, tc.input, tc.keys...)
+			if code == 0 || !strings.Contains(stderr, tc.want) {
+				t.Fatalf("%s: expected %q failure, got code=%d stderr=%s", tc.name, tc.want, code, stderr)
+			}
+		}
+	})
+
+	t.Run("honors custom PYTHON and defaults to python3", func(t *testing.T) {
+		t.Parallel()
+		realPython, err := exec.LookPath("python3")
+		if err != nil {
+			t.Skip("python3 not available")
+		}
+		dir := t.TempDir()
+		logPath := filepath.Join(dir, "python.log")
+		shimBody := `printf 'called\n' >> "` + logPath + `"
+exec "` + realPython + `" "$@"`
+
+		customShim := filepath.Join(dir, "custom-python")
+		writeShim(t, customShim, shimBody)
+		code, stdout, stderr := runJSONGet(t, append(baseEnv, "PYTHON="+customShim), `{"k":"v"}`, "k")
+		if code != 0 || strings.TrimSpace(stdout) != "v" {
+			t.Fatalf("custom PYTHON failed code=%d stdout=%q stderr=%s", code, stdout, stderr)
+		}
+		if logBytes, err := os.ReadFile(logPath); err != nil || !strings.Contains(string(logBytes), "called") {
+			t.Fatalf("custom PYTHON shim was not invoked: log=%q err=%v", logBytes, err)
+		}
+
+		binDir := filepath.Join(dir, "bin")
+		if err := os.Mkdir(binDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeShim(t, filepath.Join(binDir, "python3"), shimBody)
+		if err := os.Remove(logPath); err != nil {
+			t.Fatal(err)
+		}
+		code, stdout, stderr = runJSONGet(t, []string{"PATH=" + binDir + ":/usr/bin:/bin"}, `{"k":"v"}`, "k")
+		if code != 0 || strings.TrimSpace(stdout) != "v" {
+			t.Fatalf("default python3 failed code=%d stdout=%q stderr=%s", code, stdout, stderr)
+		}
+		if logBytes, err := os.ReadFile(logPath); err != nil || !strings.Contains(string(logBytes), "called") {
+			t.Fatalf("default python3 shim was not invoked: log=%q err=%v", logBytes, err)
+		}
+	})
+}

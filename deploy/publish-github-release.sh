@@ -27,18 +27,6 @@ fail() {
   exit 1
 }
 
-json_get() {
-  "$PYTHON" -c '
-import json, sys
-v = json.load(sys.stdin)
-for k in sys.argv[1:]:
-    v = v.get(k) if isinstance(v, dict) else None
-if v is None or v == "":
-    sys.exit("missing JSON field " + ".".join(sys.argv[1:]))
-print(v)
-' "$@"
-}
-
 gh_curl() {
   curl -sS \
     -H "Accept: application/vnd.github+json" \
@@ -94,12 +82,12 @@ fi
 if [ ! -s "$PUBLISHER_FILE" ]; then
   fail "GitHub publisher file missing or empty at $PUBLISHER_FILE"
 fi
-GITHUB_TOKEN="$(json_get token < "$PUBLISHER_FILE")" || fail "GitHub publisher file missing token"
+GITHUB_TOKEN="$(onshelf_json_get token < "$PUBLISHER_FILE")" || fail "GitHub publisher file missing token"
 case "$GITHUB_TOKEN" in
   *[![:space:]]*) ;;
   *) fail "GitHub publisher token is blank" ;;
 esac
-GITHUB_REPO="${ONSHELF_GITHUB_REPO:-$(json_get repository < "$PUBLISHER_FILE" || true)}"
+GITHUB_REPO="${ONSHELF_GITHUB_REPO:-$(onshelf_json_get repository < "$PUBLISHER_FILE" || true)}"
 case "$GITHUB_REPO" in
   *[![:space:]]*) ;;
   *) fail "GitHub publisher file missing repository" ;;
@@ -115,9 +103,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-bin_path="$(printf '%s' "$WEDGWOOD_RELEASE_OUTPUTS" | json_get onshelf-binaries download_path)" \
+bin_path="$(printf '%s' "$WEDGWOOD_RELEASE_OUTPUTS" | onshelf_json_get onshelf-binaries download_path)" \
   || fail "invalid WEDGWOOD_RELEASE_OUTPUTS: missing onshelf-binaries.download_path"
-bin_sha="$(printf '%s' "$WEDGWOOD_RELEASE_OUTPUTS" | json_get onshelf-binaries sha256)" \
+bin_sha="$(printf '%s' "$WEDGWOOD_RELEASE_OUTPUTS" | onshelf_json_get onshelf-binaries sha256)" \
   || fail "invalid WEDGWOOD_RELEASE_OUTPUTS: missing onshelf-binaries.sha256"
 
 bundle_file="${work_dir}/onshelf-binaries.tar.gz"
@@ -139,8 +127,8 @@ tar -C "$bundle_dir" -xzf "$bundle_file"
 if [ ! -s "${bundle_dir}/metadata.json" ]; then
   fail "metadata.json missing from binaries bundle"
 fi
-VERSION="$(json_get version < "${bundle_dir}/metadata.json")" || fail "metadata.json has no version"
-COMMIT="$(json_get commit < "${bundle_dir}/metadata.json")" || fail "metadata.json has no commit"
+VERSION="$(onshelf_json_get version < "${bundle_dir}/metadata.json")" || fail "metadata.json has no version"
+COMMIT="$(onshelf_json_get commit < "${bundle_dir}/metadata.json")" || fail "metadata.json has no commit"
 
 # Extract both darwin binaries before invoking sign-notarize once.
 for arch in amd64 arm64; do
@@ -203,7 +191,7 @@ else
   fail "lookup release ${VERSION} failed: HTTP ${http_code} $(cat "$RELEASE_FILE")"
 fi
 
-RELEASE_ID="$(json_get id < "$RELEASE_FILE")" || fail "release response has no id: $(cat "$RELEASE_FILE")"
+RELEASE_ID="$(onshelf_json_get id < "$RELEASE_FILE")" || fail "release response has no id: $(cat "$RELEASE_FILE")"
 
 manifest_archives="$(onshelf_manifest_archives "$sums")" || fail "failed to read SHA256SUMS"
 while IFS= read -r name; do
