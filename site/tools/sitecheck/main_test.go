@@ -212,6 +212,100 @@ body {
 				`assets/site.css: forbidden term "wedgwood"`,
 			},
 		},
+		{
+			name: "flags pure black and white before nested rules and at-rules without selector false positives",
+			files: map[string]string{
+				"assets/site.css": `
+.card {
+  color: #000;
+  &:hover {
+    background: oklch(0.982 0.006 84);
+  }
+  @media (min-width: 600px) {
+    border-color: #fff;
+    &:not(.white) {
+      outline-color: oklch(0.280 0.016 140);
+    }
+  }
+  background: black;
+}
+.trailing {
+  color: oklch(0.5 0.1 200);
+  &:focus { outline-color: white }
+}
+@supports (color: white) {
+  .pill:is(:hover, .black) {
+    color: #123456;
+  }
+}
+@media (min-width: 600px) {
+  .item:hover {
+    color: #123456;
+  }
+}`,
+			},
+			wantCount: 4,
+			wantParts: []string{
+				"#000",
+				"#fff",
+				"black",
+				"white",
+			},
+		},
+		{
+			name: "bare less-than with quotes in HTML text does not skip later checks",
+			files: map[string]string{
+				"index.html": `<!doctype html>
+<html><body>
+  <p>Requires curl < 8 and doesn't fail</p>
+  <p>Also x < "y" and <= 'z'</p>
+  <p>And x<y and isn't closed</p>
+  <script src="https://cdn.example.com/app.js"></script>
+  <a href="/missing" title="1 > 0">Broken</a>
+  <div id="after" style="color: #fff">Hi</div>
+  <a href="#after">Valid anchor</a>
+  <a href="#absent">Broken anchor</a>
+  <img src="https://cdn.example.com/x.png" alt="">
+</body></html>`,
+			},
+			wantCount: 5,
+			wantParts: []string{
+				"external script request in <script>: https://cdn.example.com/app.js",
+				"broken internal target: /missing",
+				"forbidden pure black/white color in CSS: #fff",
+				"broken internal anchor: #absent",
+				"external media request in <img>: https://cdn.example.com/x.png",
+			},
+		},
+		{
+			name: "preserves trailing slash on unquoted attributes while parsing self-closing tags",
+			files: map[string]string{
+				"favicon.svg": `<svg xmlns="http://www.w3.org/2000/svg"></svg>`,
+				"index.html": `<!doctype html>
+<html><body>
+  <a href=/>Home</a>
+  <img src=/favicon.svg/>
+  <img src=/favicon.svg alt="ok"/>
+  <img src="/favicon.svg"/>
+  <img src="/favicon.svg" />
+  <br/>
+</body></html>`,
+			},
+			wantCount: 1,
+			wantParts: []string{
+				"broken internal target: /favicon.svg/",
+			},
+		},
+		{
+			name: "flags broken unquoted root link when index.html is missing",
+			files: map[string]string{
+				"docs/index.html": `<!doctype html><html><body><a href=/>Home</a></body></html>`,
+			},
+			wantCount: 1,
+			wantParts: []string{
+				"broken internal target: /",
+			},
+		},
 	}
 
 	for _, tc := range cases {
