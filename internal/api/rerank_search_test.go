@@ -170,7 +170,7 @@ func TestRerankedSearchRESTAndMCP(t *testing.T) {
 	if _, err := embeddings.Save(ctx, llm.EmbeddingUpdate{Enabled: true, BaseURL: embedSrv.URL + "/v1", ModelID: "concepts"}); err != nil {
 		t.Fatal(err)
 	}
-	llm.NewEmbeddingIndexer(lib, embeddings).ProcessPending()
+	llm.NewEmbeddingIndexer(lib, embeddings).RunOnce(ctx)
 	before := rerankCalls.Load()
 	want := []string{"Ender's Game", "Leviathan Wakes", "Space Wizards"}
 	var paged []string

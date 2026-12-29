@@ -42,16 +42,12 @@ type Config struct {
 	Audiobookshelf *audiobookshelf.Service
 	OpenWarnings   *openwarnings.Service
 	LLM            *llm.Store
-	// Extractor is the impression-extraction worker; nil only skips the immediate wake.
-	Extractor *llm.Extractor
 	// Embeddings is the household embedding provider settings store.
 	Embeddings *llm.EmbeddingStore
 	// Reranker is the household reranker provider settings store.
-	Reranker *llm.RerankerStore
-	// EmbeddingIndexer is the catalog embedding worker; nil only skips the immediate wake.
-	EmbeddingIndexer *llm.EmbeddingIndexer
-	CookieSecure     bool
-	TrustedProxies   []netip.Prefix
+	Reranker       *llm.RerankerStore
+	CookieSecure   bool
+	TrustedProxies []netip.Prefix
 	// DiscoverNotify wakes the Discover worker after a refresh request; nil skips the wake.
 	DiscoverNotify func()
 	// ReleaseChecker runs explicit live checks against GitHub's latest public release; nil disables checks (503) while GET still returns running build info.

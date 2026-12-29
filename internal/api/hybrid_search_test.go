@@ -100,7 +100,7 @@ func TestHybridSearchRESTAndMCP(t *testing.T) {
 	if _, err := embeddings.Save(ctx, llm.EmbeddingUpdate{Enabled: true, BaseURL: upstream.URL + "/v1", ModelID: "concepts"}); err != nil {
 		t.Fatal(err)
 	}
-	llm.NewEmbeddingIndexer(lib, embeddings).ProcessPending()
+	llm.NewEmbeddingIndexer(lib, embeddings).RunOnce(ctx)
 	indexed := calls.Load()
 
 	get := func(query url.Values) searchPage {

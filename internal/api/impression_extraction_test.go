@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,13 +22,24 @@ import (
 
 type extractionFixture struct {
 	*mcpFixture
-	conn     *sql.DB
-	settings *llm.Store
-	llmURL   string
+	conn      *sql.DB
+	settings  *llm.Store
+	extractor *llm.Extractor
+	llmURL    string
+	wakeMu    sync.Mutex
+	wakes     []WorkerKind
 }
 
-// newExtractionFixture runs a live extractor against an LLM that never answers,
-// so any save that waited on extraction would hang.
+func (f *extractionFixture) takeWakes() []WorkerKind {
+	f.wakeMu.Lock()
+	defer f.wakeMu.Unlock()
+	out := f.wakes
+	f.wakes = nil
+	return out
+}
+
+// newExtractionFixture wires an Extractor and wake-recording hook against an LLM
+// that never answers, so any save that waited on extraction would hang.
 func newExtractionFixture(t *testing.T) *extractionFixture {
 	t.Helper()
 	dir := t.TempDir()
@@ -40,19 +53,31 @@ func newExtractionFixture(t *testing.T) *extractionFixture {
 		t.Fatal(err)
 	}
 	hang := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body) // lets the server notice the worker's cancel on Stop
+		_, _ = io.Copy(io.Discard, r.Body) // lets the server notice request cancelation
 		<-r.Context().Done()
 	}))
 	t.Cleanup(hang.Close)
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
 	lib.SetLLMEnabledLookup(llm.EnabledTx)
-	extractor := llm.NewExtractor(lib, settings)
-	hs := httptest.NewServer(NewServer(Config{Auth: auth.NewStore(conn), Library: lib, LLM: settings, Extractor: extractor}))
+	f := &extractionFixture{
+		mcpFixture: &mcpFixture{t: t, conn: conn},
+		conn:       conn,
+		settings:   settings,
+		extractor:  llm.NewExtractor(lib, settings),
+		llmURL:     hang.URL,
+	}
+	srv := NewServer(Config{Auth: auth.NewStore(conn), Library: lib, LLM: settings})
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := WithWorkerWake(r.Context(), func(kind WorkerKind) {
+			f.wakeMu.Lock()
+			f.wakes = append(f.wakes, kind)
+			f.wakeMu.Unlock()
+		})
+		srv.ServeHTTP(w, r.WithContext(ctx))
+	}))
 	t.Cleanup(hs.Close)
-	extractor.Start()
-	t.Cleanup(extractor.Stop)
+	f.url = hs.URL
 
-	f := &mcpFixture{t: t, url: hs.URL, conn: conn}
 	res, body := f.rest("POST", "/api/v1/auth/setup", nil, map[string]string{"email": "alex@example.test", "display_name": "Alex Reader", "password": "password123"})
 	if res.StatusCode != http.StatusCreated {
 		t.Fatalf("setup = %d: %s", res.StatusCode, body)
@@ -69,7 +94,7 @@ func newExtractionFixture(t *testing.T) *extractionFixture {
 	f.memberKey = f.createKey(res.Cookies()[0])
 	f.workA = f.createWork(map[string]any{"title": "Work A", "status": "read"})
 	f.workB = f.createWork(map[string]any{"title": "Work B", "status": "read"})
-	return &extractionFixture{mcpFixture: f, conn: conn, settings: settings, llmURL: hang.URL}
+	return f
 }
 
 func (f *extractionFixture) setEnabled(enabled bool) {
@@ -131,17 +156,32 @@ func TestImpressionExtractionEnqueuesWithoutBlockingSaves(t *testing.T) {
 	f := newExtractionFixture(t)
 	const admin = "alex@example.test"
 	f.setEnabled(true)
+	f.takeWakes()
 
 	start := time.Now()
 	res, body := f.rest("PUT", "/api/v1/works/"+f.workA+"/user-state", f.adminCookie, map[string]any{"reflection": "Loved the ending"})
 	if res.StatusCode != http.StatusOK || time.Since(start) > 5*time.Second {
 		t.Fatalf("REST save = %d after %s: %s", res.StatusCode, time.Since(start), body)
 	}
+	if w := f.takeWakes(); !slices.Contains(w, WorkerExtractor) {
+		t.Fatalf("REST save wakes = %v, want %v", w, WorkerExtractor)
+	}
 	var ub library.UserBook
 	_ = json.Unmarshal(body, &ub)
 	if ub.ImpressionExtraction == nil || ub.ImpressionExtraction.Status != library.ExtractionPending {
 		t.Fatalf("REST response extraction %+v", ub.ImpressionExtraction)
 	}
+	// Run a pass concurrently against the hanging LLM to prove saves do not wait on it.
+	runCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.extractor.RunOnce(runCtx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 	if w := f.restWork(f.adminKey, f.workA); w.UserBook.ImpressionExtraction == nil || w.UserBook.ImpressionExtraction.Status != library.ExtractionPending {
 		t.Fatalf("GET work extraction %+v", w.UserBook.ImpressionExtraction)
 	}
@@ -154,9 +194,13 @@ func TestImpressionExtractionEnqueuesWithoutBlockingSaves(t *testing.T) {
 	}
 
 	var mcpBook library.UserBook
+	f.takeWakes()
 	f.ok(f.adminKey, "set_reading_status", map[string]any{"work_id": f.workB, "status": "read", "reflection": "Via MCP"}, &mcpBook)
 	if mcpBook.ImpressionExtraction == nil || mcpBook.ImpressionExtraction.Status != library.ExtractionPending {
 		t.Fatalf("MCP extraction %+v", mcpBook.ImpressionExtraction)
+	}
+	if w := f.takeWakes(); !slices.Contains(w, WorkerExtractor) {
+		t.Fatalf("MCP save wakes = %v, want %v", w, WorkerExtractor)
 	}
 
 	goodreads := "Title,Author,Exclusive Shelf,My Review\nGR Book,Writer,read,Great fun\n"
@@ -238,25 +282,18 @@ func TestMCPSetReadingStatusWakesExtractor(t *testing.T) {
 	t.Cleanup(fail.Close)
 	f.llmURL = fail.URL
 	f.setEnabled(true)
+	f.takeWakes()
 
 	var ub library.UserBook
 	f.ok(f.adminKey, "set_reading_status", map[string]any{"work_id": f.workB, "status": "read", "reflection": "Via MCP"}, &ub)
 	if ub.ImpressionExtraction == nil || ub.ImpressionExtraction.Status != library.ExtractionPending {
 		t.Fatalf("MCP extraction %+v", ub.ImpressionExtraction)
 	}
-	// Startup and the one-minute ticker cannot run in this window, so only the save's wake can drain the job.
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		st, _ := f.job(admin, f.workB)
-		if st == library.ExtractionFailed {
-			return
-		}
-		if st != library.ExtractionPending {
-			t.Fatalf("extraction status %q, want failed", st)
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("MCP save left extraction pending; worker was not woken")
-		}
-		time.Sleep(20 * time.Millisecond)
+	if w := f.takeWakes(); !slices.Contains(w, WorkerExtractor) {
+		t.Fatalf("MCP save wakes = %v, want %v", w, WorkerExtractor)
+	}
+	f.extractor.RunOnce(t.Context())
+	if st, _ := f.job(admin, f.workB); st != library.ExtractionFailed {
+		t.Fatalf("extraction status %q, want failed", st)
 	}
 }
