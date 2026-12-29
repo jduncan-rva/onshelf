@@ -133,11 +133,7 @@ func (c *ReleaseChecker) fetchLatest(ctx context.Context) (string, error) {
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		msg := "could not reach GitHub releases"
-		if errors.Is(err, context.DeadlineExceeded) {
-			msg = "GitHub release check timed out"
-		}
-		return "", &UpstreamError{Message: msg, Cause: err}
+		return "", upstreamIOError(err, "could not reach GitHub releases")
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -146,7 +142,7 @@ func (c *ReleaseChecker) fetchLatest(ctx context.Context) (string, error) {
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxReleaseBodyBytes+1))
 	if err != nil {
-		return "", &UpstreamError{Message: "failed to read GitHub release response", Cause: err}
+		return "", upstreamIOError(err, "failed to read GitHub release response")
 	}
 	if int64(len(raw)) > maxReleaseBodyBytes {
 		return "", &UpstreamError{Message: "GitHub release response exceeded size limit"}
@@ -161,4 +157,12 @@ func (c *ReleaseChecker) fetchLatest(ctx context.Context) (string, error) {
 		return "", &UpstreamError{Message: "GitHub release response missing tag_name"}
 	}
 	return release.TagName, nil
+}
+
+func upstreamIOError(err error, fallback string) *UpstreamError {
+	msg := fallback
+	if errors.Is(err, context.DeadlineExceeded) {
+		msg = "GitHub release check timed out"
+	}
+	return &UpstreamError{Message: msg, Cause: err}
 }

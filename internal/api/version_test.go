@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -231,6 +232,103 @@ func TestHouseholdVersionAPI(t *testing.T) {
 		postRec := doVersionReq(srv, http.MethodPost, "/api/v1/household/version/check", adminCookie)
 		if postRec.Code != http.StatusServiceUnavailable || !strings.Contains(postRec.Body.String(), `"error"`) {
 			t.Fatalf("nil checker POST: %d %s", postRec.Code, postRec.Body.String())
+		}
+	})
+
+	t.Run("stalled upstream before and after headers returns redacted 502 and recovers", func(t *testing.T) {
+		t.Parallel()
+		const (
+			clientTimeout = 100 * time.Millisecond
+			maxDuration   = 2 * time.Second
+			partialSecret = "partial-secret-tag-value"
+		)
+		for _, tc := range []struct {
+			name         string
+			afterHeaders bool
+		}{
+			{name: "before headers", afterHeaders: false},
+			{name: "after headers", afterHeaders: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				release := make(chan struct{})
+				var hits atomic.Int32
+				gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if hits.Add(1) == 1 {
+						if tc.afterHeaders {
+							w.Header().Set("Content-Type", "application/json")
+							w.WriteHeader(http.StatusOK)
+							_, _ = w.Write([]byte(`{"tag_name":"` + partialSecret))
+							if f, ok := w.(http.Flusher); ok {
+								f.Flush()
+							}
+						}
+						select {
+						case <-r.Context().Done():
+						case <-release:
+						}
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"tag_name":"v2026.12.24-newsha"}`))
+				}))
+				t.Cleanup(gh.Close)
+				t.Cleanup(func() { close(release) })
+
+				client := &http.Client{
+					Timeout: clientTimeout,
+					CheckRedirect: func(*http.Request, []*http.Request) error {
+						return http.ErrUseLastResponse
+					},
+				}
+				checker := version.NewReleaseCheckerForTest(gh.URL, client, func() version.Info {
+					return version.Info{Version: "v2026.12.01-oldsha", Commit: "oldsha", BuildTime: "2026-12-01T00:00:00Z"}
+				})
+				srv, adminCookie, _ := newVersionTestServer(t, checker)
+
+				start := time.Now()
+				rec := doVersionReq(srv, http.MethodPost, "/api/v1/household/version/check", adminCookie)
+				elapsed := time.Since(start)
+
+				if elapsed >= maxDuration {
+					t.Fatalf("stalled POST took %v, want < %v", elapsed, maxDuration)
+				}
+				if rec.Code != http.StatusBadGateway {
+					t.Fatalf("stalled POST = %d %s, want 502", rec.Code, rec.Body.String())
+				}
+				var errBody map[string]string
+				if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil || errBody["error"] == "" {
+					t.Fatalf("expected error JSON, got %s", rec.Body.String())
+				}
+				if errBody["error"] != "GitHub release check timed out" {
+					t.Fatalf("502 error = %q, want %q", errBody["error"], "GitHub release check timed out")
+				}
+				if strings.Contains(rec.Body.String(), gh.URL) || strings.Contains(rec.Body.String(), partialSecret) {
+					t.Fatalf("502 leaked upstream details: %s", rec.Body.String())
+				}
+				if strings.Contains(rec.Body.String(), `"tag"`) || strings.Contains(rec.Body.String(), `"update_available"`) {
+					t.Fatalf("502 included release result fields: %s", rec.Body.String())
+				}
+				if hits.Load() != 1 {
+					t.Fatalf("upstream hits after stall = %d, want 1", hits.Load())
+				}
+
+				rec2 := doVersionReq(srv, http.MethodPost, "/api/v1/household/version/check", adminCookie)
+				if rec2.Code != http.StatusOK {
+					t.Fatalf("subsequent healthy POST = %d %s, want 200", rec2.Code, rec2.Body.String())
+				}
+				var got version.ReleaseCheckResult
+				if err := json.Unmarshal(rec2.Body.Bytes(), &got); err != nil {
+					t.Fatalf("decode healthy POST: %v", err)
+				}
+				wantURL := "https://github.com/jduncan-rva/onshelf/releases/tag/v2026.12.24-newsha"
+				if got.Tag != "v2026.12.24-newsha" || got.URL != wantURL || !got.UpdateAvailable {
+					t.Fatalf("subsequent healthy POST payload = %+v", got)
+				}
+				if hits.Load() != 2 {
+					t.Fatalf("upstream hits after recovery = %d, want 2", hits.Load())
+				}
+			})
 		}
 	})
 }
