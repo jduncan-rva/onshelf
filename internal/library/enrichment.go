@@ -332,7 +332,7 @@ func (s *Store) applyEnrichmentResultTx(ctx context.Context, tx *sql.Tx, pending
 	}
 	// An unchanged partial result may queue a newly eligible, unindexed work,
 	// but must not supersede any existing tag indexing job.
-	return s.queueEligibleWorkTagIndexingTx(ctx, tx, workID, changed)
+	return s.maybeQueueWorkTagIndexingTx(ctx, tx, workID, changed)
 }
 
 // scheduleNextEnrichmentTx records the retry/revisit schedule after a claimed run.

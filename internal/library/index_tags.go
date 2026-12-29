@@ -118,15 +118,11 @@ func (s *Store) editIndexTagsTx(ctx context.Context, tx *sql.Tx, workID string, 
 	return err
 }
 
-func (s *Store) maybeQueueWorkTagIndexingTx(ctx context.Context, tx *sql.Tx, workID string, refresh bool) error {
-	return s.queueEligibleWorkTagIndexingTx(ctx, tx, workID, refresh)
-}
-
-// queueEligibleWorkTagIndexingTx queues an unlocked work for automatic tag indexing
+// maybeQueueWorkTagIndexingTx queues an unlocked work for automatic tag indexing
 // while an LLM provider is enabled. Without refresh only never-indexed works are
 // queued; refresh requeues regardless of prior tags or status so new catalog
 // metadata replaces automatic tags and supersedes any in-flight job.
-func (s *Store) queueEligibleWorkTagIndexingTx(ctx context.Context, tx *sql.Tx, workID string, refresh bool) error {
+func (s *Store) maybeQueueWorkTagIndexingTx(ctx context.Context, tx *sql.Tx, workID string, refresh bool) error {
 	enabled, err := s.llmEnabledTx(ctx, tx)
 	if err != nil || !enabled {
 		return err
