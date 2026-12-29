@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -26,7 +27,12 @@ func defaultHealthURL(getenv func(string) string) (string, error) {
 	case "", "0.0.0.0", "::", "[::]":
 		host = "127.0.0.1"
 	}
-	return fmt.Sprintf("http://%s/api/v1/health", net.JoinHostPort(host, port)), nil
+	u := url.URL{
+		Scheme: "http",
+		Host:   net.JoinHostPort(host, port),
+		Path:   "/api/v1/health",
+	}
+	return u.String(), nil
 }
 
 func checkHealth(ctx context.Context, client *http.Client, targetURL string) error {
