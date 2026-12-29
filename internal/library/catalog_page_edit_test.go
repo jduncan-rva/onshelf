@@ -60,7 +60,7 @@ func assertEnrichmentKeepsPages(t *testing.T, s *Store, user, workID string, wan
 	t.Helper()
 	ctx := context.Background()
 	enrichmentPages := want + 111
-	if committed, _, err := s.ApplyEnrichment(ctx, queuedSnapshot(t, s, workID), &CandidateBook{PageCount: &enrichmentPages}, "", ""); !committed || err != nil {
+	if committed, err := s.ApplyEnrichment(ctx, queuedSnapshot(t, s, workID), &CandidateBook{PageCount: &enrichmentPages}, "", ""); !committed || err != nil {
 		t.Fatalf("ApplyEnrichment committed=%v err=%v", committed, err)
 	}
 	got, err := s.GetWork(ctx, user, workID)

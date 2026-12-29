@@ -586,7 +586,7 @@ func TestStoryGraphImportSignalsEnrichment(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, p := range pending {
-			if ok, _, err := store.ApplyEnrichment(ctx, p, &library.CandidateBook{Description: "Desc"}, "c.png", ""); !ok || err != nil {
+			if ok, err := store.ApplyEnrichment(ctx, p, &library.CandidateBook{Description: "Desc"}, "c.png", ""); !ok || err != nil {
 				t.Fatal(ok, err)
 			}
 		}
