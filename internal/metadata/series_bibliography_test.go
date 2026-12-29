@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -285,4 +286,301 @@ func TestDisabledEnricherLeavesSeriesPending(t *testing.T) {
 	if err := conn.QueryRow(`SELECT bibliography_status FROM series WHERE id = ?`, id).Scan(&status); err != nil || status != "pending" {
 		t.Fatalf("disabled series status = %q, err = %v", status, err)
 	}
+}
+
+func enableSeriesLLM(t *testing.T, conn *sql.DB, baseURL, apiKey string) *llm.Store {
+	t.Helper()
+	masterKey, err := secretkey.NewMasterKey(bytes.Repeat([]byte{2}, secretkey.Size))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := llm.NewStore(conn, masterKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upd := llm.Update{Enabled: true, BaseURL: baseURL, ModelID: "test-model"}
+	if apiKey != "" {
+		upd.APIKey = &apiKey
+	}
+	if _, err := settings.Save(context.Background(), upd); err != nil {
+		t.Fatal(err)
+	}
+	return settings
+}
+
+func seedPriorSeriesVolume(t *testing.T, e *Enricher, id string) storedSeriesVolume {
+	t.Helper()
+	ctx := context.Background()
+	pending, err := e.store.ListPendingSeriesEnrichment(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range pending {
+		if p.ID != id {
+			continue
+		}
+		ok, err := e.store.ApplySeriesEnrichment(ctx, p, []library.SeriesVolume{
+			{Position: 1, Title: "Prior Volume", HardcoverBookID: "10"},
+		}, nil)
+		if err != nil || !ok {
+			t.Fatalf("seed ApplySeriesEnrichment = %v, %v", ok, err)
+		}
+		if err := e.store.QueueSeriesEnrichment(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		return storedSeriesVolume{position: 1, title: "Prior Volume", hardcoverID: "10"}
+	}
+	t.Fatalf("pending series %s not found", id)
+	return storedSeriesVolume{}
+}
+
+func assertSeriesFailed(t *testing.T, conn *sql.DB, id string, secrets ...string) {
+	t.Helper()
+	var status, message string
+	var attempts int
+	var next int64
+	err := conn.QueryRow(`SELECT bibliography_status, bibliography_attempts, bibliography_next_at, bibliography_error
+		FROM series WHERE id = ?`, id).Scan(&status, &attempts, &next, &message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != "failed" || attempts != 1 || next <= time.Now().UnixMilli() || message == "" {
+		t.Fatalf("unexpected retry state (status=%q, attempts=%d, next=%d, err=%q)", status, attempts, next, message)
+	}
+	for _, secret := range secrets {
+		if secret != "" && strings.Contains(message, secret) {
+			t.Fatalf("bibliography_error leaked secret %q: %q", secret, message)
+		}
+	}
+}
+
+func assertSeriesStatus(t *testing.T, conn *sql.DB, id, want string) {
+	t.Helper()
+	var status, message string
+	if err := conn.QueryRow(`SELECT bibliography_status, bibliography_error FROM series WHERE id = ?`, id).Scan(&status, &message); err != nil {
+		t.Fatal(err)
+	}
+	if status != want || message != "" {
+		t.Fatalf("series status = %q, error = %q; want %q, empty", status, message, want)
+	}
+}
+
+func TestSeriesBibliographyHardcoverErrorsPreemptLLM(t *testing.T) {
+	t.Parallel()
+	const hcToken = "test-hardcover-preempt-secret"
+	const llmKey = "sk-llm-preempt-secret"
+	cases := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"missing_series", http.StatusOK, `{"data":{}}`},
+		{"null_series", http.StatusOK, `{"data":{"series":null}}`},
+		{"graphql_error", http.StatusOK, fmt.Sprintf(`{"errors":[{"message":"boom for %s"}]}`, hcToken)},
+		{"http_503", http.StatusServiceUnavailable, fmt.Sprintf(`upstream unavailable for %s`, hcToken)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var llmCalls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/chat/completions" {
+					llmCalls.Add(1)
+					http.Error(w, "LLM must not be called", http.StatusInternalServerError)
+					return
+				}
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			t.Cleanup(srv.Close)
+			e, conn, id, _, _ := seriesFixture(t, NewResolver(Config{
+				HardcoverURL: srv.URL + "/graphql", HardcoverToken: hcToken, HTTPClient: srv.Client(),
+			}))
+			prior := seedPriorSeriesVolume(t, e, id)
+			e.SeriesSettings = enableSeriesLLM(t, conn, srv.URL+"/v1", llmKey)
+			e.processSeriesContext(context.Background())
+			if llmCalls.Load() != 0 {
+				t.Fatalf("LLM calls = %d, want 0", llmCalls.Load())
+			}
+			assertSeriesFailed(t, conn, id, hcToken, llmKey)
+			assertSeriesVolumes(t, conn, id, prior)
+		})
+	}
+}
+
+func TestSeriesBibliographyHardcoverNegativeMatchesDoNotPersist(t *testing.T) {
+	t.Parallel()
+	const hcToken = "test-hardcover-anchor-token"
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			"position_mismatch",
+			`{"data":{"series":[{"name":"Example Saga","book_series":[
+				{"position":2,"book":{"id":1,"title":"The Beginning","release_year":2015,"contributions":[{"author":{"name":"A. Writer"}}]}}
+			]}]}}`,
+		},
+		{
+			"title_mismatch",
+			`{"data":{"series":[{"name":"Example Saga","book_series":[
+				{"position":1,"book":{"id":1,"title":"Different Title","release_year":2015,"contributions":[{"author":{"name":"A. Writer"}}]}}
+			]}]}}`,
+		},
+		{
+			"author_mismatch",
+			`{"data":{"series":[{"name":"Example Saga","book_series":[
+				{"position":1,"book":{"id":1,"title":"The Beginning","release_year":2015,"contributions":[{"author":{"name":"Other Author"}}]}}
+			]}]}}`,
+		},
+		{
+			"ambiguous_same_name",
+			`{"data":{"series":[
+				{"name":"Example Saga","book_series":[
+					{"position":1,"book":{"id":1,"title":"The Beginning","release_year":2015,"contributions":[{"author":{"name":"A. Writer"}}]}}
+				]},
+				{"name":"Example Saga","book_series":[
+					{"position":1,"book":{"id":2,"title":"The Beginning","release_year":2015,"contributions":[{"author":{"name":"A. Writer"}}]}}
+				]}
+			]}}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var hcCalls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hcCalls.Add(1)
+				fmt.Fprint(w, tc.body)
+			}))
+			t.Cleanup(srv.Close)
+			// Leave SeriesSettings nil to isolate negative Hardcover matches from LLM fallback.
+			e, conn, id, _, _ := seriesFixture(t, NewResolver(Config{
+				HardcoverURL: srv.URL + "/graphql", HardcoverToken: hcToken, HTTPClient: srv.Client(),
+			}))
+			e.processSeriesContext(context.Background())
+			if hcCalls.Load() != 1 {
+				t.Fatalf("Hardcover calls = %d, want 1", hcCalls.Load())
+			}
+			assertSeriesStatus(t, conn, id, "empty")
+			assertSeriesVolumes(t, conn, id)
+		})
+	}
+}
+
+func TestSeriesBibliographyLLMFailureAndVerificationErrors(t *testing.T) {
+	t.Parallel()
+	const llmKey = "sk-test-series-llm-secret"
+	cases := []struct {
+		name         string
+		llmStatus    int
+		llmBody      string
+		wantOLCalls  int32
+		olSecondFail bool
+	}{
+		{"llm_http_401", http.StatusUnauthorized, fmt.Sprintf(`{"error":"bad key %s"}`, llmKey), 0, false},
+		{"llm_http_500", http.StatusInternalServerError, fmt.Sprintf(`{"error":"server boom %s"}`, llmKey), 0, false},
+		{"malformed_volumes", http.StatusOK, `{"choices":[{"message":{"content":"{\"volumes\":\"not-an-array\"}"}}]}`, 0, false},
+		{"null_volumes", http.StatusOK, `{"choices":[{"message":{"content":"{\"volumes\":null}"}}]}`, 0, false},
+		{
+			"openlibrary_error_after_verified_candidate",
+			http.StatusOK,
+			fmt.Sprintf(`{"choices":[{"message":{"content":%q}}]}`, `{"volumes":[{"position":1,"title":"The Beginning","author":"A. Writer"},{"position":2,"title":"The Sequel","author":"A. Writer"}]}`),
+			2,
+			true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var olCalls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/chat/completions" {
+					if r.Header.Get("Authorization") != "Bearer "+llmKey {
+						t.Error("missing LLM authorization header")
+					}
+					w.WriteHeader(tc.llmStatus)
+					fmt.Fprint(w, tc.llmBody)
+					return
+				}
+				olCalls.Add(1)
+				if tc.olSecondFail && r.URL.Query().Get("q") == "The Sequel A. Writer" {
+					http.Error(w, "openlibrary unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				fmt.Fprint(w, `{"docs":[{"key":"/works/OL1W","title":"The Beginning","author_name":["A. Writer"],"first_publish_year":2015}]}`)
+			}))
+			t.Cleanup(srv.Close)
+			e, conn, id, _, _ := seriesFixture(t, NewResolver(Config{OpenLibraryBase: srv.URL, HTTPClient: srv.Client()}))
+			prior := seedPriorSeriesVolume(t, e, id)
+			e.SeriesSettings = enableSeriesLLM(t, conn, srv.URL+"/v1", llmKey)
+			e.processSeriesContext(context.Background())
+			if olCalls.Load() != tc.wantOLCalls {
+				t.Fatalf("Open Library calls = %d, want %d", olCalls.Load(), tc.wantOLCalls)
+			}
+			assertSeriesFailed(t, conn, id, llmKey)
+			assertSeriesVolumes(t, conn, id, prior)
+		})
+	}
+}
+
+func TestSeriesBibliographyVerificationLimitsAndDeduplication(t *testing.T) {
+	t.Parallel()
+	totalProposals := maxSeriesProposals + 2
+	proposals := make([]seriesProposal, totalProposals)
+	byQuery := make(map[string]string, maxSeriesProposals)
+	var want []storedSeriesVolume
+	for i := 1; i <= totalProposals; i++ {
+		title := fmt.Sprintf("Volume %02d", i)
+		proposals[i-1] = seriesProposal{Title: title, Author: "A. Writer", Position: float64(i)}
+		if i > maxSeriesProposals {
+			continue
+		}
+		q := title + " A. Writer"
+		switch i {
+		case 1:
+			byQuery[q] = fmt.Sprintf(`{"docs":[{"key":"/works/OL1W","title":%q,"author_name":["A. Writer"],"first_publish_year":2015}]}`, title)
+			want = append(want, storedSeriesVolume{position: 1, title: title, openLibKey: "/works/OL1W"})
+		case 2:
+			byQuery[q] = fmt.Sprintf(`{"docs":[{"key":"/works/OL1W","title":%q,"author_name":["A. Writer"],"first_publish_year":2015}]}`, title)
+		case 3:
+			byQuery[q] = fmt.Sprintf(`{"docs":[{"key":"/works/OL3W","title":%q,"author_name":["A. Writer"]}]}`, title)
+		default:
+			key := fmt.Sprintf("/works/OL%dW", i)
+			byQuery[q] = fmt.Sprintf(`{"docs":[{"key":%q,"title":%q,"author_name":["A. Writer"],"first_publish_year":2016}]}`, key, title)
+			want = append(want, storedSeriesVolume{position: i, title: title, openLibKey: key})
+		}
+	}
+	contentBytes, err := json.Marshal(map[string]any{"volumes": proposals})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var queries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/chat/completions" {
+			fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, string(contentBytes))
+			return
+		}
+		q := r.URL.Query().Get("q")
+		mu.Lock()
+		queries = append(queries, q)
+		mu.Unlock()
+		body, ok := byQuery[q]
+		if !ok {
+			t.Errorf("unexpected Open Library query: %q", q)
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	e, conn, id, _, _ := seriesFixture(t, NewResolver(Config{OpenLibraryBase: srv.URL, HTTPClient: srv.Client()}))
+	e.SeriesSettings = enableSeriesLLM(t, conn, srv.URL+"/v1", "")
+	e.processSeriesContext(context.Background())
+	if len(queries) != maxSeriesProposals {
+		t.Fatalf("Open Library queries = %d, want %d (%v)", len(queries), maxSeriesProposals, queries)
+	}
+	assertSeriesStatus(t, conn, id, "ready")
+	assertSeriesVolumes(t, conn, id, want...)
 }
