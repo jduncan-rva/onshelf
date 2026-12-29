@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"html"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -581,6 +582,68 @@ func TestInstallScriptSignalsStopAndCleanUp(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(installDir, "onshelf")); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("installer created binary after %s, err=%v", tc.signal, err)
+			}
+		})
+	}
+}
+
+const unixInstallCommand = "curl -fsSL https://onshelf.cc/install.sh | sh"
+
+// unixStartupBlock returns the unescaped Unix quick-install code block from a page.
+func unixStartupBlock(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	const open, closing = `<pre class="code-block"><code>`, `</code></pre>`
+	rest := string(raw)
+	for {
+		i := strings.Index(rest, open)
+		if i < 0 {
+			t.Fatalf("%s: no Unix install code block containing %q", path, unixInstallCommand)
+		}
+		rest = rest[i+len(open):]
+		j := strings.Index(rest, closing)
+		if j < 0 {
+			t.Fatalf("%s: unterminated code block", path)
+		}
+		block := html.UnescapeString(rest[:j])
+		if strings.Contains(block, unixInstallCommand) {
+			return block
+		}
+		rest = rest[j+len(closing):]
+	}
+}
+
+func TestUnixQuickInstallDocsSetMasterKeyWithoutOverwrite(t *testing.T) {
+	t.Parallel()
+
+	pages := []string{
+		"../../public/index.html",
+		"../../public/docs/self-hosting/index.html",
+	}
+	for _, page := range pages {
+		t.Run(page, func(t *testing.T) {
+			t.Parallel()
+
+			block := unixStartupBlock(t, page)
+			if !strings.Contains(block, "ONSHELF_MASTER_KEY_FILE=") {
+				t.Fatalf("startup block must set ONSHELF_MASTER_KEY_FILE:\n%s", block)
+			}
+
+			keyLines := 0
+			for _, line := range strings.Split(block, "\n") {
+				if !strings.Contains(line, "openssl rand") {
+					continue
+				}
+				keyLines++
+				if !strings.Contains(line, "[ -e ") || !strings.Contains(line, " || ") {
+					t.Fatalf("master key creation must be guarded by an existence check so it never overwrites:\n%s", line)
+				}
+			}
+			if keyLines == 0 {
+				t.Fatalf("startup block must create the default master key when absent:\n%s", block)
 			}
 		})
 	}
