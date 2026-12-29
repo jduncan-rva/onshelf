@@ -47,6 +47,9 @@ func runExport(args []string) {
 	output := fs.String("output", "", "output file (default stdout)")
 	family := familyFlag(fs)
 	_ = fs.Parse(args[1:])
+	if fs.NArg() != 0 {
+		log.Fatal(exportUsage)
+	}
 	if *userEmail == "" {
 		log.Fatal(exportUsage)
 	}

@@ -455,3 +455,24 @@ func TestOfflineImportExportSingleFamilyDefault(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }
+
+// TestExportRejectsStrayPositional guards against a positional before --output silently dropping the
+// output path and writing to stdout.
+func TestExportRejectsStrayPositional(t *testing.T) {
+	t.Parallel()
+	bin := onshelfBinary(t)
+	dir := t.TempDir()
+	out := filepath.Join(dir, "export.json")
+	cmd := exec.Command(bin, "export", "json", "stray", "--user", "alice@example.test", "--output", out)
+	cmd.Env = cliEnv("ONSHELF_DATA_DIR=" + dir)
+	stdout, err := cmd.Output()
+	if err == nil {
+		t.Fatal("want usage failure for stray positional")
+	}
+	if len(stdout) != 0 {
+		t.Fatalf("stdout should be empty, got %q", stdout)
+	}
+	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+		t.Fatalf("output file should not exist, stat err=%v", statErr)
+	}
+}
