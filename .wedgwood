@@ -4,10 +4,22 @@
   "path_images": {
     "web": "@default/wedgwood/stack-node:latest"
   },
+  "agents": {
+    "pre_done_checks": [
+      {
+        "name": "gofmt",
+        "paths": ["**/*.go"],
+        "command": "make fmt-check"
+      }
+    ]
+  },
   "defaults": {
     "image": "@default/wedgwood/stack-go:latest",
+    "node_selector": { "os": "linux", "runtime": "podman" },
     "timeout_minutes": 20,
     "build_env": {
+      "GOMODCACHE": "/go/pkg/mod",
+      "GOCACHE": "/go/cache",
       "NPM_CONFIG_CACHE": "/cache/npm"
     },
     "build_caches": [
@@ -16,42 +28,70 @@
       { "name": "npm", "mount_path": "/cache/npm" }
     ]
   },
+  "cache_warmups": [
+    {
+      "name": "go",
+      "caches": ["gomod", "gobuild"],
+      "command": "go mod download && go build -p 2 ./..."
+    },
+    {
+      "name": "npm",
+      "image": "@default/wedgwood/stack-node:latest",
+      "caches": ["npm"],
+      "command": "cd web && npm ci --no-audit --no-fund"
+    }
+  ],
   "ci": {
     "checks": [
       {
         "name": "go",
-        "paths": ["cmd/**", "internal/**", "deploy/**", "web/embed.go", "go.mod", "go.sum", "Makefile", ".wedgwood"],
+        "paths": ["cmd/**", "internal/**", "deploy/**", "web/embed.go", "go.mod", "go.sum", "Makefile"],
+        "build_caches": [
+          { "name": "gomod", "mount_path": "/go/pkg/mod" },
+          { "name": "gobuild", "mount_path": "/go/cache" }
+        ],
+        "build_env": {
+          "GOMODCACHE": "/go/pkg/mod",
+          "GOCACHE": "/go/cache"
+        },
         "resources": { "cpu": 4, "memory_mb": 3072 },
-        "command": "make test-go"
-      },
-      {
-        "name": "site",
-        "paths": ["site/**"],
-        "resources": { "cpu": 2, "memory_mb": 1024 },
-        "command": "cd site && test -z \"$(gofmt -l .)\" && go vet ./... && go test ./... && go run ./tools/sitecheck public"
+        "command": "make test-go && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/onshelf"
       },
       {
         "name": "web",
         "paths": ["web/**"],
         "image": "@default/wedgwood/stack-node:latest",
+        "build_caches": [
+          { "name": "npm", "mount_path": "/cache/npm" }
+        ],
+        "build_env": {
+          "NPM_CONFIG_CACHE": "/cache/npm"
+        },
         "resources": { "cpu": 2, "memory_mb": 2048 },
         "command": "cd web && npm ci --no-audit --no-fund && npm test && npm run build"
       },
       {
-        "name": "build",
-        "paths": ["cmd/**", "internal/**", "web/**", "Makefile", "deploy/build-stamp.sh", "go.mod", "go.sum"],
-        "resources": { "cpu": 4, "memory_mb": 2048 },
-        "command": "out=$(mktemp -d) && trap 'rm -rf \"$out\"' EXIT && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o \"$out/onshelf\" ./cmd/onshelf"
+        "name": "site",
+        "paths": ["site/**"],
+        "build_caches": [
+          { "name": "gobuild", "mount_path": "/go/cache" }
+        ],
+        "build_env": {
+          "GOCACHE": "/go/cache"
+        },
+        "resources": { "cpu": 2, "memory_mb": 1024 },
+        "command": "cd site && test -z \"$(gofmt -l .)\" && go vet ./... && go test ./... && go run ./tools/sitecheck public"
       }
     ],
     "builds": [
       {
         "name": "image",
-        "paths": ["cmd/**", "internal/**", "web/**", "deploy/Containerfile", "deploy/build-stamp.sh", "deploy/build-image.sh", "go.mod", "go.sum", ".wedgwood"],
+        "paths": ["cmd/**", "internal/**", "web/**", "deploy/Containerfile", "deploy/build-stamp.sh", "deploy/build-image.sh", "go.mod", "go.sum"],
         "image": "@default/wedgwood/stack-buildah:latest",
-        "node_selector": { "os": "linux", "arch": "amd64" },
         "container_build": true,
         "oci_push": ["default"],
+        "build_caches": [],
+        "build_env": {},
         "resources": { "cpu": 4, "memory_mb": 4096 },
         "outputs": {
           "onshelf-image": {
@@ -63,10 +103,7 @@
       },
       {
         "name": "binaries",
-        "paths": ["cmd/**", "internal/**", "web/**", "deploy/Containerfile", "deploy/build-stamp.sh", "deploy/build-binaries.sh", "go.mod", "go.sum", ".wedgwood"],
-        "image": "@default/wedgwood/stack-buildah:latest",
-        "node_selector": { "os": "linux", "arch": "amd64" },
-        "container_build": true,
+        "paths": ["cmd/**", "internal/**", "web/**", "deploy/build-stamp.sh", "deploy/build-binaries.sh", "go.mod", "go.sum"],
         "resources": { "cpu": 4, "memory_mb": 4096 },
         "outputs": {
           "onshelf-binaries": {
@@ -78,52 +115,64 @@
       },
       {
         "name": "site-bundle",
-        "paths": ["site/**"],
-        "image": "@default/wedgwood/stack-go:latest",
-        "resources": { "cpu": 2, "memory_mb": 1024 },
+        "paths": ["site/public/**"],
+        "image": "@default/wedgwood/stack-base:latest",
+        "build_caches": [],
+        "build_env": {},
+        "resources": { "cpu": 1, "memory_mb": 512 },
         "outputs": {
           "site-bundle": {
             "kind": "file",
             "path": "dist/onshelf-site.tar.gz"
           }
         },
-        "command": "./site/build.sh"
+        "command": "mkdir -p dist && tar -C site/public -czf dist/onshelf-site.tar.gz ."
       }
     ]
   },
-  "cache_warmups": [
-    {
-      "name": "go",
-      "caches": ["gomod", "gobuild"],
-      "node_selector": { "os": "linux", "runtime": "podman" },
-      "command": "go mod download && go build -p 2 ./..."
-    },
-    {
-      "name": "npm",
-      "image": "@default/wedgwood/stack-node:latest",
-      "caches": ["npm"],
-      "node_selector": { "os": "linux", "runtime": "podman" },
-      "command": "cd web && npm ci --no-audit --no-fund"
-    }
-  ],
   "environments": {
     "dev": {
-      "kind": "podman",
-      "target": "apps",
       "url": "https://onshelf-dev.duncanfamily.cc",
-      "image": "@default/wedgwood/stack-go:latest",
-      "node_selector": { "os": "linux", "arch": "amd64" },
+      "image": "@default/wedgwood/stack-base:latest",
+      "build_caches": [],
+      "build_env": {},
       "timeout_minutes": 10,
       "triggers": ["ci"],
-      "paths": ["cmd/**", "internal/**", "web/**", "deploy/**", "go.mod", "go.sum"],
+      "paths": ["cmd/**", "internal/**", "web/**", "deploy/Containerfile", "deploy/build-stamp.sh", "deploy/build-image.sh", "deploy/onshelf-dev.container", "go.mod", "go.sum"],
       "uses": ["onshelf-image"],
-      "bindings": { "secrets": ["deploy-ssh-key"] },
       "steps": [
         {
           "name": "deploy",
-          "action": "deploy",
-          "secrets": ["deploy-ssh-key"],
-          "command": "./deploy/deploy.sh dev"
+          "type": "podman_quadlet",
+          "publisher": "apps",
+          "with": {
+            "scope": "system",
+            "unit": "onshelf-dev.service",
+            "output": "onshelf-image",
+            "container": "deploy/onshelf-dev.container",
+            "health_url": "http://127.0.0.1:8090/api/v1/health",
+            "health_timeout": "30s"
+          }
+        }
+      ]
+    },
+    "site": {
+      "kind": "podman",
+      "target": "cloudflare-pages",
+      "url": "https://onshelf.cc",
+      "image": "@default/wedgwood/stack-node:latest",
+      "build_caches": [],
+      "build_env": {},
+      "timeout_minutes": 10,
+      "triggers": ["ci"],
+      "paths": ["site/public/**"],
+      "uses": ["site-bundle"],
+      "bindings": { "secrets": ["onshelf-cloudflare"] },
+      "steps": [
+        {
+          "name": "deploy",
+          "secrets": ["onshelf-cloudflare"],
+          "command": "./site/deploy.sh"
         }
       ]
     },
@@ -131,55 +180,42 @@
       "kind": "podman",
       "target": "github",
       "url": "https://github.com/jduncan-rva/onshelf/releases",
-      "image": "@default/wedgwood/stack-buildah:latest",
-      "node_selector": { "os": "linux", "arch": "amd64" },
-      "timeout_minutes": 15,
+      "build_caches": [],
+      "build_env": {},
       "promotes_from": [{ "environment": "dev" }],
       "triggers": ["manual"],
-      "uses": ["onshelf-image", "onshelf-binaries"],
       "bindings": {
         "oci_push": ["onshelf-ghcr"],
-        "secrets": ["onshelf-github-release-token", "apple-dev-id-cert", "apple-asc-api"]
+        "secrets": ["onshelf-github-release-token"],
+        "store_publishers": [
+          { "kind": "apple_dev_id", "name": "brandcast-dev-id" },
+          { "kind": "apple_asc", "name": "brandcast-apple" }
+        ]
       },
       "steps": [
         {
-          "name": "publish",
-          "action": "deploy",
+          "name": "ghcr",
+          "uses": ["onshelf-image"],
+          "image": "@default/wedgwood/stack-buildah:latest",
           "container_build": true,
+          "timeout_minutes": 15,
           "oci_push": ["onshelf-ghcr"],
-          "secrets": ["onshelf-github-release-token"],
-          "command": "./deploy/publish-github-release.sh"
+          "retry": { "max_retries": 2, "initial_delay_seconds": 10, "max_delay_seconds": 60 },
+          "command": "./deploy/publish-ghcr.sh"
         },
         {
-          "name": "sign-macos",
-          "depends_on": ["publish"],
+          "name": "github-release",
+          "uses": ["onshelf-binaries"],
           "image": "",
           "shell": "bash",
           "node_selector": { "os": "macos", "arch": "arm64", "xcode": "true" },
-          "build_env": {},
-          "build_caches": [],
           "timeout_minutes": 45,
-          "secrets": ["onshelf-github-release-token", "apple-dev-id-cert", "apple-asc-api"],
-          "command": "./deploy/sign-macos-release.sh"
-        }
-      ]
-    },
-    "site": {
-      "kind": "podman",
-      "target": "apps",
-      "url": "https://onshelf.cc",
-      "image": "@default/wedgwood/stack-node:latest",
-      "timeout_minutes": 10,
-      "triggers": ["ci"],
-      "paths": ["site/**"],
-      "uses": ["site-bundle"],
-      "bindings": { "secrets": ["onshelf-cloudflare"] },
-      "steps": [
-        {
-          "name": "deploy",
-          "action": "deploy",
-          "secrets": ["onshelf-cloudflare"],
-          "command": "./site/deploy.sh"
+          "secrets": ["onshelf-github-release-token"],
+          "store_publishers": [
+            { "kind": "apple_dev_id", "name": "brandcast-dev-id" },
+            { "kind": "apple_asc", "name": "brandcast-apple" }
+          ],
+          "command": "./deploy/publish-github-release.sh"
         }
       ]
     }

@@ -69,7 +69,7 @@ cd site && test -z "$(gofmt -l .)" && go vet ./... && go test ./... && go run ./
 - **Root / build command:** none (static output, no build step)
 - **Build output directory:** `site/public`
 
-The `.wedgwood` `site` environment (`https://onshelf.cc`, triggered by CI on `site/**` changes, bound only to the `onshelf-cloudflare` secret) runs `site/deploy.sh`. The script reads `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` lines from `$WEDGWOOD_SECRETS_DIR/onshelf-cloudflare` (default `/run/secrets`), fails if the file or either key is missing or empty, and runs pinned `wrangler pages deploy site/public --project-name onshelf --branch main` with a temporary `XDG_CONFIG_HOME`.
+The `.wedgwood` `site` environment (`https://onshelf.cc`, triggered by CI on `site/public/**` changes, bound only to the `onshelf-cloudflare` secret) runs `site/deploy.sh`. The script reads `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` lines from `$WEDGWOOD_SECRETS_DIR/onshelf-cloudflare` (default `/run/secrets`), fails if the file or either key is missing or empty, and runs `wrangler` from `PATH` (preinstalled in `stack-node`) with `pages deploy <dir> --project-name onshelf --branch main` and a temporary `XDG_CONFIG_HOME`.
 
 Operator prerequisites:
 

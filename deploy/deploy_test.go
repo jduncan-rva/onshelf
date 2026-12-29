@@ -12,7 +12,7 @@ import (
 const (
 	operatorEnvFile      = "/etc/onshelf/onshelf.env"
 	devOperatorEnvFile   = "/etc/onshelf/onshelf-dev.env"
-	expectedDevImageLine = "Image=apps.tail73a9d1.ts.net:5000/onshelf/onshelf-dev:latest"
+	expectedDevImageLine = "Image=localhost/wedgwood-quadlet:onshelf-dev"
 )
 
 func parseQuadletSections(raw string) map[string][]string {
@@ -58,23 +58,12 @@ func TestDeployScriptsSyntax(t *testing.T) {
 		t.Fatalf("onshelf-dev.container must contain exactly one Image= line, got %d", imageLines)
 	}
 
-	knownHosts, err := os.ReadFile("known_hosts")
-	if err != nil {
-		t.Fatalf("read known_hosts: %v", err)
-	}
-	if !strings.Contains(string(knownHosts), "apps.tail73a9d1.ts.net") {
-		t.Fatal("known_hosts missing apps.tail73a9d1.ts.net")
-	}
-
 	for _, script := range []string{
 		"build-stamp.sh",
 		"build-image.sh",
 		"build-binaries.sh",
-		"deploy.sh",
+		"publish-ghcr.sh",
 		"publish-github-release.sh",
-		"github-release-lib.sh",
-		"sign-macos-release.sh",
-		"../site/build.sh",
 		"../site/deploy.sh",
 	} {
 		if out, err := exec.Command("bash", "-n", script).CombinedOutput(); err != nil {

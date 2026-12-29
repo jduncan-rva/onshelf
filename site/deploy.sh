@@ -5,7 +5,10 @@
 # $WEDGWOOD_SECRETS_DIR/onshelf-cloudflare (default /run/secrets).
 set -euo pipefail
 
-WRANGLER_VERSION="4.177.0"
+if ! command -v wrangler >/dev/null 2>&1; then
+  echo "deploy: wrangler not found on PATH" >&2
+  exit 1
+fi
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 secret_file="${WEDGWOOD_SECRETS_DIR:-/run/secrets}/onshelf-cloudflare"
@@ -89,7 +92,7 @@ fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/pages/projects/$
 ' "$CLOUDFLARE_ACCOUNT_ID" onshelf)"
 if [[ "$project_status" == "missing" ]]; then
   echo "deploy: creating Cloudflare Pages project onshelf" >&2
-  npx --yes "wrangler@$WRANGLER_VERSION" pages project create onshelf --production-branch main
+  wrangler pages project create onshelf --production-branch main
 fi
 
-npx --yes "wrangler@$WRANGLER_VERSION" pages deploy "$deploy_dir" --project-name onshelf --branch main
+wrangler pages deploy "$deploy_dir" --project-name onshelf --branch main

@@ -41,9 +41,6 @@ buildah build \
   --build-arg "BUILD_TIME=${BUILD_TIME}" \
   --build-arg "NODE_IMAGE=${REGISTRY}/wedgwood/stack-node:latest" \
   --build-arg "GO_IMAGE=${REGISTRY}/wedgwood/stack-go:latest" \
-  --volume /go/pkg/mod:/go/pkg/mod \
-  --volume /go/cache:/go/cache \
-  --volume /cache/npm:/cache/npm \
   .
 
 digest_args=()

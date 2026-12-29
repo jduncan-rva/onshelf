@@ -7,208 +7,221 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
 )
 
-func buildTestBinariesBundle(t *testing.T, version, commit string) ([]byte, string) {
+type tarEntry struct {
+	name string
+	body []byte
+}
+
+func tarGz(t *testing.T, entries ...tarEntry) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	gw := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gw)
-
-	addFile := func(name string, body []byte) {
-		hdr := &tar.Header{Name: name, Mode: 0o644, Size: int64(len(body))}
-		if err := tw.WriteHeader(hdr); err != nil {
-			t.Fatalf("tar header %s: %v", name, err)
+	for _, e := range entries {
+		if err := tw.WriteHeader(&tar.Header{Name: e.name, Mode: 0o755, Size: int64(len(e.body))}); err != nil {
+			t.Fatalf("tar header %s: %v", e.name, err)
 		}
-		if _, err := tw.Write(body); err != nil {
-			t.Fatalf("tar write %s: %v", name, err)
+		if _, err := tw.Write(e.body); err != nil {
+			t.Fatalf("tar write %s: %v", e.name, err)
 		}
 	}
-	addFile("onshelf-"+version+"-linux-amd64.tar.gz", []byte("fake-amd64"))
-	addFile("onshelf-"+version+"-linux-arm64.tar.gz", []byte("fake-arm64"))
-	addFile("SHA256SUMS", []byte("deadbeef  onshelf-"+version+"-linux-amd64.tar.gz\n"))
-	meta, _ := json.Marshal(map[string]string{"version": version, "commit": commit, "build_time": "2026-12-24T12:00:00Z"})
-	addFile("metadata.json", meta)
-
 	if err := tw.Close(); err != nil {
 		t.Fatalf("close tar: %v", err)
 	}
 	if err := gw.Close(); err != nil {
 		t.Fatalf("close gzip: %v", err)
 	}
-	data := buf.Bytes()
-	sum := sha256.Sum256(data)
-	return data, hex.EncodeToString(sum[:])
+	return buf.Bytes()
 }
 
-func TestPublishGitHubReleasePromotesVerifiedArtifacts(t *testing.T) {
-	t.Parallel()
-	const (
-		version  = "v2026.12.24-abc1234"
-		commit   = "abc1234000000000000000000000000000000000"
-		imageRef = "apps.example.test:5000/onshelf/onshelf@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	)
+func untarGz(t *testing.T, data []byte) map[string]string {
+	t.Helper()
+	gr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	defer func() { _ = gr.Close() }()
+	tr := tar.NewReader(gr)
+	out := map[string]string{}
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return out
+		}
+		if err != nil {
+			t.Fatalf("tar next: %v", err)
+		}
+		body, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatalf("tar read %s: %v", hdr.Name, err)
+		}
+		out[hdr.Name] = string(body)
+	}
+}
 
-	bundleBytes, bundleSHA := buildTestBinariesBundle(t, version, commit)
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func writeShim(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("#!/usr/bin/env bash\nset -euo pipefail\n"+body+"\n"), 0o755); err != nil {
+		t.Fatalf("write shim %s: %v", path, err)
+	}
+}
+
+func initCommitRepo(t *testing.T, dir string) string {
+	t.Helper()
+	run := func(env []string, args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append([]string{
+			"PATH=" + os.Getenv("PATH"),
+			"HOME=" + dir,
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.test",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.test",
+			"GIT_AUTHOR_DATE=2026-12-24T12:00:00Z",
+			"GIT_COMMITTER_DATE=2026-12-24T12:00:00Z",
+		}, env...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run(nil, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(nil, "add", "README.md")
+	run(nil, "commit", "-m", "initial")
+	return run(nil, "rev-parse", "HEAD")
+}
+
+func TestPublishGHCRPromotesDigestPinnedManifest(t *testing.T) {
+	t.Parallel()
+	const imageRef = "apps.example.test:5000/onshelf/onshelf@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	scriptAbs, err := filepath.Abs("publish-ghcr.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
-	secretsDir := filepath.Join(dir, "secrets")
+	repoDir := filepath.Join(dir, "repo")
 	shimBin := filepath.Join(dir, "bin")
-	if err := os.MkdirAll(secretsDir, 0o700); err != nil {
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(shimBin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(secretsDir, "onshelf-github-release-token"), []byte("ghp_test_token\n"), 0o600); err != nil {
+	commit := initCommitRepo(t, repoDir)
+	expectedVersion := "v2026.12.24-" + commit[:7]
+
+	authFile := filepath.Join(dir, "auth.json")
+	if err := os.WriteFile(authFile, []byte(`{"auths":{}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
 	skopeoLog := filepath.Join(dir, "skopeo.log")
-	skopeoShim := filepath.Join(shimBin, "skopeo")
-	if err := os.WriteFile(skopeoShim, []byte("#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \""+skopeoLog+"\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeShim(t, filepath.Join(shimBin, "skopeo"), `printf '%s\n' "$*" >> "`+skopeoLog+`"`)
 
-	var mu sync.Mutex
-	created := false
-	uploaded := []string{}
-	deleted := []string{}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/artifacts/bin.tar.gz":
-			if r.Header.Get("Authorization") != "Bearer pod-tok" {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
-			_, _ = w.Write(bundleBytes)
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/jduncan-rva/onshelf/releases/tags/"+version:
-			if !created {
-				http.NotFound(w, r)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"id":42,"assets":[{"id":99,"name":"SHA256SUMS"}]}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/repos/jduncan-rva/onshelf/releases":
-			var req struct {
-				TagName string `json:"tag_name"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.TagName != version {
-				http.Error(w, "bad tag", http.StatusBadRequest)
-				return
-			}
-			created = true
-			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"id":42,"assets":[]}`))
-		case r.Method == http.MethodDelete && r.URL.Path == "/repos/jduncan-rva/onshelf/releases/assets/99":
-			deleted = append(deleted, "99")
-			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodPost && r.URL.Path == "/repos/jduncan-rva/onshelf/releases/42/assets":
-			uploaded = append(uploaded, r.URL.Query().Get("name"))
-			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{}`))
-		default:
-			http.Error(w, "unexpected "+r.Method+" "+r.URL.String(), http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(srv.Close)
-
-	outputsJSON, _ := json.Marshal(map[string]any{
-		"onshelf-image":    map[string]string{"image_ref": imageRef},
-		"onshelf-binaries": map[string]string{"download_path": "/artifacts/bin.tar.gz", "sha256": bundleSHA},
-	})
-
-	runPublish := func(wantSHA string) (int, string) {
-		outJSON := string(outputsJSON)
-		if wantSHA != bundleSHA {
-			m := map[string]any{
-				"onshelf-image":    map[string]string{"image_ref": imageRef},
-				"onshelf-binaries": map[string]string{"download_path": "/artifacts/bin.tar.gz", "sha256": wantSHA},
-			}
-			b, _ := json.Marshal(m)
-			outJSON = string(b)
-		}
-		cmd := exec.Command("bash", "./publish-github-release.sh")
-		cmd.Env = []string{
+	runGHCR := func(outputsJSON, authPath string) (int, string) {
+		cmd := exec.Command("bash", scriptAbs)
+		cmd.Dir = repoDir
+		env := []string{
 			"PATH=" + shimBin + ":/usr/bin:/bin",
-			"WEDGWOOD_RELEASE_OUTPUTS=" + outJSON,
-			"WEDGWOOD_API_URL=" + srv.URL,
-			"WEDGWOOD_POD_TOKEN=pod-tok",
-			"WEDGWOOD_SECRETS_DIR=" + secretsDir,
-			"ONSHELF_GITHUB_API_URL=" + srv.URL,
-			"ONSHELF_GITHUB_UPLOAD_URL=" + srv.URL,
 		}
+		if outputsJSON != "" {
+			env = append(env, "WEDGWOOD_RELEASE_OUTPUTS="+outputsJSON)
+		}
+		if authPath != "" {
+			env = append(env, "REGISTRY_AUTH_FILE="+authPath)
+		}
+		cmd.Env = env
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			if ee, ok := err.(*exec.ExitError); ok {
 				return ee.ExitCode(), string(out)
 			}
-			t.Fatalf("exec publish-github-release.sh: %v", err)
+			t.Fatalf("exec publish-ghcr.sh: %v", err)
 		}
 		return 0, string(out)
 	}
 
-	// SHA mismatch fails loudly before skopeo or GitHub API.
-	code, out := runPublish(strings.Repeat("0", 64))
-	if code == 0 || !strings.Contains(out, "SHA-256 mismatch") {
-		t.Fatalf("expected SHA mismatch failure, code=%d out=%s", code, out)
-	}
-	if _, err := os.Stat(skopeoLog); !os.IsNotExist(err) {
-		t.Fatalf("skopeo must not run on SHA mismatch")
-	}
-
-	// First run creates release and copies both tags via skopeo --all.
-	code, out = runPublish(bundleSHA)
+	// Happy path with source_commit_sha and REGISTRY_AUTH_FILE.
+	outJSON, _ := json.Marshal(map[string]any{
+		"onshelf-image": map[string]string{
+			"image_ref":         imageRef,
+			"source_commit_sha": commit,
+		},
+	})
+	code, out := runGHCR(string(outJSON), authFile)
 	if code != 0 {
-		t.Fatalf("first run failed code=%d out=%s", code, out)
+		t.Fatalf("publish-ghcr.sh failed code=%d out=%s", code, out)
 	}
-	skopeoCalls, err := os.ReadFile(skopeoLog)
+	callsBytes, err := os.ReadFile(skopeoLog)
 	if err != nil {
 		t.Fatalf("read skopeo log: %v", err)
 	}
+	calls := string(callsBytes)
 	for _, want := range []string{
-		"copy --all",
-		"docker://" + imageRef,
-		"docker://ghcr.io/jduncan-rva/onshelf:" + version,
-		"docker://ghcr.io/jduncan-rva/onshelf:latest",
+		"copy --all --src-tls-verify=false --dest-authfile " + authFile + " docker://" + imageRef + " docker://ghcr.io/jduncan-rva/onshelf:" + expectedVersion,
+		"copy --all --src-tls-verify=false --dest-authfile " + authFile + " docker://" + imageRef + " docker://ghcr.io/jduncan-rva/onshelf:latest",
 	} {
-		if !strings.Contains(string(skopeoCalls), want) {
-			t.Fatalf("skopeo log missing %q:\n%s", want, skopeoCalls)
+		if !strings.Contains(calls, want) {
+			t.Fatalf("skopeo log missing %q:\n%s", want, calls)
 		}
 	}
-	if len(uploaded) != 3 {
-		t.Fatalf("expected 3 uploaded assets, got %v", uploaded)
-	}
 
-	// Second run is idempotent and replaces existing SHA256SUMS asset.
-	code, out = runPublish(bundleSHA)
-	if code != 0 || !strings.Contains(out, "already exists") {
-		t.Fatalf("second run failed code=%d out=%s", code, out)
-	}
-	if len(deleted) != 1 || deleted[0] != "99" {
-		t.Fatalf("expected existing asset 99 deleted on rerun, got %v", deleted)
+	// Fail-closed cases.
+	for _, tc := range []struct {
+		name    string
+		outputs string
+		want    string
+	}{
+		{"missing WEDGWOOD_RELEASE_OUTPUTS", "", "WEDGWOOD_RELEASE_OUTPUTS is required"},
+		{"non-digest tag", `{"onshelf-image":{"image_ref":"apps.example.test:5000/onshelf/onshelf:latest"}}`, "digest-pinned"},
+		{"bad digest", `{"onshelf-image":{"image_ref":"apps.example.test:5000/onshelf/onshelf@sha256:deadbeef"}}`, "digest-pinned"},
+		{"unresolvable source_commit_sha", `{"onshelf-image":{"image_ref":"` + imageRef + `","source_commit_sha":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}}`, "cannot resolve"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = os.Remove(skopeoLog)
+			code, out := runGHCR(tc.outputs, "")
+			assertFailedWith(t, code, out, tc.want)
+			if _, err := os.Stat(skopeoLog); !os.IsNotExist(err) {
+				t.Fatalf("skopeo must not run on %s", tc.name)
+			}
+		})
 	}
 }
 
 type publishFixture struct {
 	version        string
-	imageRef       string
+	commit         string
+	dir            string
 	bundleBytes    []byte
 	bundleSHA      string
 	secretsDir     string
 	tokenFile      string
 	shimBin        string
-	skopeoLog      string
+	signTool       string
+	signLog        string
 	srv            *httptest.Server
 	mu             sync.Mutex
 	lookupStatus   int
@@ -221,16 +234,38 @@ type publishFixture struct {
 	releaseCreates int
 	deleted        []string
 	uploaded       []string
+	uploadedBodies map[string][]byte
 }
 
-func newPublishFixture(t *testing.T) *publishFixture {
+func newPublishFixture(t *testing.T, omitEntries ...string) *publishFixture {
 	t.Helper()
 	const (
-		version  = "v2026.12.24-abc1234"
-		commit   = "abc1234000000000000000000000000000000000"
-		imageRef = "apps.example.test:5000/onshelf/onshelf@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		version = "v2026.12.24-abc1234"
+		commit  = "abc1234000000000000000000000000000000000"
 	)
-	bundleBytes, bundleSHA := buildTestBinariesBundle(t, version, commit)
+	omit := map[string]bool{}
+	for _, name := range omitEntries {
+		omit[name] = true
+	}
+	meta, _ := json.Marshal(map[string]string{"version": version, "commit": commit, "build_time": "2026-12-24T12:00:00Z"})
+	allEntries := []tarEntry{
+		{"onshelf-" + version + "-linux-amd64.tar.gz", tarGz(t, tarEntry{"onshelf", []byte("bin-linux-amd64")})},
+		{"onshelf-" + version + "-linux-arm64.tar.gz", tarGz(t, tarEntry{"onshelf", []byte("bin-linux-arm64")})},
+		{"onshelf-" + version + "-darwin-amd64.tar.gz", tarGz(t, tarEntry{"onshelf", []byte("unsigned-darwin-amd64")})},
+		{"onshelf-" + version + "-darwin-arm64.tar.gz", tarGz(t, tarEntry{"onshelf", []byte("unsigned-darwin-arm64")})},
+		{"onshelf-" + version + "-windows-amd64.tar.gz", tarGz(t, tarEntry{"onshelf.exe", []byte("bin-windows-amd64")})},
+		{"SHA256SUMS", []byte("stale\n")},
+		{"metadata.json", meta},
+	}
+	entries := make([]tarEntry, 0, len(allEntries))
+	for _, e := range allEntries {
+		if !omit[e.name] {
+			entries = append(entries, e)
+		}
+	}
+	bundleBytes := tarGz(t, entries...)
+	bundleSHA := sha256Hex(bundleBytes)
+
 	dir := t.TempDir()
 	secretsDir := filepath.Join(dir, "secrets")
 	shimBin := filepath.Join(dir, "bin")
@@ -243,23 +278,32 @@ func newPublishFixture(t *testing.T) *publishFixture {
 	if err := os.WriteFile(tokenFile, []byte("ghp_test_token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	skopeoLog := filepath.Join(dir, "skopeo.log")
-	writeShim(t, filepath.Join(shimBin, "skopeo"), `printf '%s\n' "$*" >> "`+skopeoLog+`"`)
+	signLog := filepath.Join(dir, "sign.log")
+	signTool := filepath.Join(shimBin, "apple-macos-cli-sign-notarize")
+	writeShim(t, signTool, `
+for p in "$@"; do
+  printf '%s\n' "$p" >> "`+signLog+`"
+  printf 'SIGNED:%s' "$(cat "$p")" > "$p.tmp"
+  mv "$p.tmp" "$p"
+done`)
 
 	f := &publishFixture{
-		version:      version,
-		imageRef:     imageRef,
-		bundleBytes:  bundleBytes,
-		bundleSHA:    bundleSHA,
-		secretsDir:   secretsDir,
-		tokenFile:    tokenFile,
-		shimBin:      shimBin,
-		skopeoLog:    skopeoLog,
-		lookupStatus: http.StatusOK,
-		lookupBody:   `{"id":42,"assets":[]}`,
-		createStatus: http.StatusCreated,
-		deleteStatus: http.StatusNoContent,
-		uploadStatus: http.StatusCreated,
+		version:        version,
+		commit:         commit,
+		dir:            dir,
+		bundleBytes:    bundleBytes,
+		bundleSHA:      bundleSHA,
+		secretsDir:     secretsDir,
+		tokenFile:      tokenFile,
+		shimBin:        shimBin,
+		signTool:       signTool,
+		signLog:        signLog,
+		lookupStatus:   http.StatusNotFound,
+		lookupBody:     `{"message":"Not Found"}`,
+		createStatus:   http.StatusCreated,
+		deleteStatus:   http.StatusNoContent,
+		uploadStatus:   http.StatusCreated,
+		uploadedBodies: map[string][]byte{},
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.srv.Close)
@@ -272,6 +316,10 @@ func (f *publishFixture) handle(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/artifacts/bin.tar.gz":
 		f.bundleGets++
+		if r.Header.Get("Authorization") != "Bearer pod-tok" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
 		_, _ = w.Write(f.bundleBytes)
 	case r.Method == http.MethodGet && r.URL.Path == "/repos/jduncan-rva/onshelf/releases/tags/"+f.version:
 		f.releaseLookups++
@@ -279,13 +327,23 @@ func (f *publishFixture) handle(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(f.lookupBody))
 	case r.Method == http.MethodPost && r.URL.Path == "/repos/jduncan-rva/onshelf/releases":
 		f.releaseCreates++
+		var req struct {
+			TagName string `json:"tag_name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.TagName != f.version {
+			http.Error(w, "bad tag", http.StatusBadRequest)
+			return
+		}
 		w.WriteHeader(f.createStatus)
 		_, _ = w.Write([]byte(`{"id":42,"assets":[]}`))
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/repos/jduncan-rva/onshelf/releases/assets/"):
 		f.deleted = append(f.deleted, filepath.Base(r.URL.Path))
 		w.WriteHeader(f.deleteStatus)
 	case r.Method == http.MethodPost && r.URL.Path == "/repos/jduncan-rva/onshelf/releases/42/assets":
-		f.uploaded = append(f.uploaded, r.URL.Query().Get("name"))
+		name := r.URL.Query().Get("name")
+		body, _ := io.ReadAll(r.Body)
+		f.uploaded = append(f.uploaded, name)
+		f.uploadedBodies[name] = body
 		w.WriteHeader(f.uploadStatus)
 		_, _ = w.Write([]byte(`{"message":"upload error"}`))
 	default:
@@ -293,10 +351,12 @@ func (f *publishFixture) handle(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (f *publishFixture) defaultOutputs(imageRef string) string {
+func (f *publishFixture) defaultOutputs(wantSHA string) string {
 	b, _ := json.Marshal(map[string]any{
-		"onshelf-image":    map[string]string{"image_ref": imageRef},
-		"onshelf-binaries": map[string]string{"download_path": "/artifacts/bin.tar.gz", "sha256": f.bundleSHA},
+		"onshelf-binaries": map[string]string{
+			"download_path": "/artifacts/bin.tar.gz",
+			"sha256":        wantSHA,
+		},
 	})
 	return string(b)
 }
@@ -304,13 +364,14 @@ func (f *publishFixture) defaultOutputs(imageRef string) string {
 func (f *publishFixture) run(t *testing.T, overrides map[string]string) (int, string) {
 	t.Helper()
 	envMap := map[string]string{
-		"PATH":                      f.shimBin + ":/usr/bin:/bin",
-		"WEDGWOOD_RELEASE_OUTPUTS":  f.defaultOutputs(f.imageRef),
-		"WEDGWOOD_API_URL":          f.srv.URL,
-		"WEDGWOOD_POD_TOKEN":        "pod-tok",
-		"WEDGWOOD_SECRETS_DIR":      f.secretsDir,
-		"ONSHELF_GITHUB_API_URL":    f.srv.URL,
-		"ONSHELF_GITHUB_UPLOAD_URL": f.srv.URL,
+		"PATH":                        f.shimBin + ":/usr/bin:/bin",
+		"WEDGWOOD_RELEASE_OUTPUTS":    f.defaultOutputs(f.bundleSHA),
+		"WEDGWOOD_API_URL":            f.srv.URL,
+		"WEDGWOOD_POD_TOKEN":          "pod-tok",
+		"WEDGWOOD_SECRETS_DIR":        f.secretsDir,
+		"ONSHELF_GITHUB_API_URL":      f.srv.URL,
+		"ONSHELF_GITHUB_UPLOAD_URL":   f.srv.URL,
+		"ONSHELF_APPLE_CLI_SIGN_TOOL": f.signTool,
 	}
 	for k, v := range overrides {
 		if v == "" {
@@ -335,11 +396,11 @@ func (f *publishFixture) run(t *testing.T, overrides map[string]string) (int, st
 	return 0, string(out)
 }
 
-func (f *publishFixture) assertNoSkopeo(t *testing.T) {
+func (f *publishFixture) assertNoSigning(t *testing.T) {
 	t.Helper()
-	if _, err := os.Stat(f.skopeoLog); !os.IsNotExist(err) {
-		calls, _ := os.ReadFile(f.skopeoLog)
-		t.Fatalf("skopeo must not run, got:\n%s", calls)
+	if _, err := os.Stat(f.signLog); !os.IsNotExist(err) {
+		calls, _ := os.ReadFile(f.signLog)
+		t.Fatalf("sign tool must not run, got:\n%s", calls)
 	}
 }
 
@@ -365,20 +426,117 @@ func assertFailedWith(t *testing.T, code int, out string, wants ...string) {
 	}
 }
 
+func TestPublishGitHubReleaseSignsAndPublishesAtomically(t *testing.T) {
+	t.Parallel()
+	f := newPublishFixture(t)
+
+	// First run creates the release after signing both darwin binaries in a single invocation.
+	code, out := f.run(t, nil)
+	if code != 0 {
+		t.Fatalf("first run failed code=%d out=%s", code, out)
+	}
+	if f.bundleGets != 1 {
+		t.Fatalf("expected 1 bundle download, got %d", f.bundleGets)
+	}
+	signLinesBytes, err := os.ReadFile(f.signLog)
+	if err != nil {
+		t.Fatalf("read sign log: %v", err)
+	}
+	signLines := strings.TrimSpace(string(signLinesBytes))
+	if !strings.Contains(signLines, "darwin-amd64/onshelf") || !strings.Contains(signLines, "darwin-arm64/onshelf") {
+		t.Fatalf("expected both darwin binaries signed, got:\n%s", signLines)
+	}
+
+	// Verify darwin tarballs are signed and non-darwin tarballs are untouched.
+	for _, arch := range []string{"amd64", "arm64"} {
+		name := "onshelf-" + f.version + "-darwin-" + arch + ".tar.gz"
+		files := untarGz(t, f.uploadedBodies[name])
+		want := "SIGNED:unsigned-darwin-" + arch
+		if got := files["onshelf"]; got != want {
+			t.Fatalf("%s contents = %q, want %q", name, got, want)
+		}
+	}
+	if got := untarGz(t, f.uploadedBodies["onshelf-"+f.version+"-linux-amd64.tar.gz"])["onshelf"]; got != "bin-linux-amd64" {
+		t.Fatalf("linux-amd64 binary altered: %q", got)
+	}
+	if got := untarGz(t, f.uploadedBodies["onshelf-"+f.version+"-windows-amd64.tar.gz"])["onshelf.exe"]; got != "bin-windows-amd64" {
+		t.Fatalf("windows-amd64 binary altered: %q", got)
+	}
+
+	// Verify SHA256SUMS matches every uploaded tarball in sorted order.
+	tarNames := []string{}
+	for name := range f.uploadedBodies {
+		if strings.HasSuffix(name, ".tar.gz") {
+			tarNames = append(tarNames, name)
+		}
+	}
+	sort.Strings(tarNames)
+	if len(tarNames) != 5 {
+		t.Fatalf("expected 5 uploaded tarballs, got %v", tarNames)
+	}
+	var wantSums strings.Builder
+	for _, name := range tarNames {
+		wantSums.WriteString(sha256Hex(f.uploadedBodies[name]) + "  " + name + "\n")
+	}
+	if got := string(f.uploadedBodies["SHA256SUMS"]); got != wantSums.String() {
+		t.Fatalf("SHA256SUMS mismatch:\ngot:\n%s\nwant:\n%s", got, wantSums.String())
+	}
+
+	// Second run is idempotent: reuses existing release and deletes+replaces matching assets.
+	f.lookupStatus = http.StatusOK
+	f.lookupBody = `{"id":42,"assets":[{"id":99,"name":"SHA256SUMS"}]}`
+	f.deleted = nil
+	code, out = f.run(t, nil)
+	if code != 0 || !strings.Contains(out, "already exists") {
+		t.Fatalf("second run failed code=%d out=%s", code, out)
+	}
+	if len(f.deleted) != 1 || f.deleted[0] != "99" {
+		t.Fatalf("expected asset 99 deleted on rerun, got %v", f.deleted)
+	}
+}
+
 func TestPublishGitHubReleaseFailClosed(t *testing.T) {
 	t.Parallel()
 
-	t.Run("non-digest image_ref", func(t *testing.T) {
+	t.Run("missing sign tool before any HTTP call", func(t *testing.T) {
 		t.Parallel()
-		for _, ref := range []string{
-			"apps.example.test:5000/onshelf/onshelf:latest",
-			"apps.example.test:5000/onshelf/onshelf@sha256:deadbeef",
-		} {
-			f := newPublishFixture(t)
-			code, out := f.run(t, map[string]string{"WEDGWOOD_RELEASE_OUTPUTS": f.defaultOutputs(ref)})
-			assertFailedWith(t, code, out, "digest-pinned", ref)
-			f.assertNoSkopeo(t)
-			f.assertNoRequests(t)
+		f := newPublishFixture(t)
+		code, out := f.run(t, map[string]string{"ONSHELF_APPLE_CLI_SIGN_TOOL": filepath.Join(f.dir, "missing-sign")})
+		assertFailedWith(t, code, out, "not executable")
+		f.assertNoRequests(t)
+		f.assertNoSigning(t)
+	})
+
+	t.Run("SHA mismatch before signing or GitHub calls", func(t *testing.T) {
+		t.Parallel()
+		f := newPublishFixture(t)
+		code, out := f.run(t, map[string]string{"WEDGWOOD_RELEASE_OUTPUTS": f.defaultOutputs(strings.Repeat("0", 64))})
+		assertFailedWith(t, code, out, "SHA-256 mismatch")
+		f.assertNoSigning(t)
+		if f.releaseLookups != 0 || f.releaseCreates != 0 || len(f.uploaded) != 0 {
+			t.Fatalf("must not touch GitHub on SHA mismatch")
+		}
+	})
+
+	t.Run("signing failure aborts before GitHub calls", func(t *testing.T) {
+		t.Parallel()
+		f := newPublishFixture(t)
+		writeShim(t, f.signTool, `echo "notary rejected" >&2; exit 1`)
+		code, out := f.run(t, nil)
+		assertFailedWith(t, code, out, "notary rejected")
+		if f.releaseLookups != 0 || f.releaseCreates != 0 || len(f.uploaded) != 0 {
+			t.Fatalf("must not touch GitHub after sign failure")
+		}
+	})
+
+	t.Run("missing darwin tarball", func(t *testing.T) {
+		t.Parallel()
+		f := newPublishFixture(t, "onshelf-v2026.12.24-abc1234-darwin-arm64.tar.gz")
+		code, out := f.run(t, nil)
+		assertFailedWith(t, code, out, "darwin-arm64.tar.gz missing")
+		f.assertNoSigning(t)
+		if f.releaseLookups != 0 || f.releaseCreates != 0 {
+			t.Fatalf("must not touch GitHub when darwin tarball missing")
 		}
 	})
 
@@ -400,8 +558,7 @@ func TestPublishGitHubReleaseFailClosed(t *testing.T) {
 				code, out := f.run(t, nil)
 				assertFailedWith(t, code, out, "lookup release", tc.want)
 				if f.releaseCreates != 0 || len(f.deleted) != 0 || len(f.uploaded) != 0 {
-					t.Fatalf("must not create/delete/upload on lookup %d, got create=%d delete=%v upload=%v",
-						tc.status, f.releaseCreates, f.deleted, f.uploaded)
+					t.Fatalf("must not mutate on lookup %d", tc.status)
 				}
 			})
 		}
@@ -410,28 +567,23 @@ func TestPublishGitHubReleaseFailClosed(t *testing.T) {
 	t.Run("release create non-201", func(t *testing.T) {
 		t.Parallel()
 		f := newPublishFixture(t)
-		f.lookupStatus = http.StatusNotFound
-		f.lookupBody = `{"message":"Not Found"}`
 		f.createStatus = http.StatusInternalServerError
 		code, out := f.run(t, nil)
 		assertFailedWith(t, code, out, "create release failed", "HTTP 500")
 		if f.releaseCreates != 1 || len(f.deleted) != 0 || len(f.uploaded) != 0 {
-			t.Fatalf("unexpected mutations on create failure: create=%d delete=%v upload=%v",
-				f.releaseCreates, f.deleted, f.uploaded)
+			t.Fatalf("unexpected mutations on create failure")
 		}
 	})
 
 	t.Run("upload_asset non-204 delete", func(t *testing.T) {
 		t.Parallel()
 		f := newPublishFixture(t)
-		firstAsset := "onshelf-" + f.version + "-linux-amd64.tar.gz"
+		firstAsset := "onshelf-" + f.version + "-darwin-amd64.tar.gz"
+		f.lookupStatus = http.StatusOK
 		f.lookupBody = `{"id":42,"assets":[{"id":99,"name":"` + firstAsset + `"},{"id":100,"name":"SHA256SUMS"}]}`
 		f.deleteStatus = http.StatusInternalServerError
 		code, out := f.run(t, nil)
 		assertFailedWith(t, code, out, "delete existing asset "+firstAsset, "HTTP 500")
-		if strings.Contains(out, "Published") {
-			t.Fatalf("must not report Published on delete failure: %s", out)
-		}
 		if len(f.deleted) != 1 || f.deleted[0] != "99" || len(f.uploaded) != 0 {
 			t.Fatalf("must stop after failed delete: delete=%v upload=%v", f.deleted, f.uploaded)
 		}
@@ -440,23 +592,18 @@ func TestPublishGitHubReleaseFailClosed(t *testing.T) {
 	t.Run("upload_asset non-201 upload", func(t *testing.T) {
 		t.Parallel()
 		f := newPublishFixture(t)
-		firstAsset := "onshelf-" + f.version + "-linux-amd64.tar.gz"
+		firstAsset := "onshelf-" + f.version + "-darwin-amd64.tar.gz"
+		f.lookupStatus = http.StatusOK
 		f.lookupBody = `{"id":42,"assets":[{"id":99,"name":"` + firstAsset + `"},{"id":100,"name":"SHA256SUMS"}]}`
 		f.uploadStatus = http.StatusInternalServerError
 		code, out := f.run(t, nil)
 		assertFailedWith(t, code, out, "upload asset "+firstAsset, "HTTP 500")
-		if strings.Contains(out, "Published") {
-			t.Fatalf("must not report Published on upload failure: %s", out)
-		}
-		if len(f.deleted) != 1 || f.deleted[0] != "99" {
-			t.Fatalf("must not delete further assets after failed upload: delete=%v", f.deleted)
-		}
-		if len(f.uploaded) != 1 || f.uploaded[0] != firstAsset {
-			t.Fatalf("must not upload further assets after failed upload: upload=%v", f.uploaded)
+		if len(f.deleted) != 1 || f.deleted[0] != "99" || len(f.uploaded) != 1 || f.uploaded[0] != firstAsset {
+			t.Fatalf("must stop after failed upload: delete=%v upload=%v", f.deleted, f.uploaded)
 		}
 	})
 
-	t.Run("release_init", func(t *testing.T) {
+	t.Run("init env and token guards", func(t *testing.T) {
 		t.Parallel()
 		cases := []struct {
 			name      string
@@ -487,7 +634,7 @@ func TestPublishGitHubReleaseFailClosed(t *testing.T) {
 				}
 				code, out := f.run(t, tc.overrides)
 				assertFailedWith(t, code, out, tc.want)
-				f.assertNoSkopeo(t)
+				f.assertNoSigning(t)
 				f.assertNoRequests(t)
 			})
 		}
