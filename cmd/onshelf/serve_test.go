@@ -100,6 +100,7 @@ func TestServeTenantSetupRestart(t *testing.T) {
 	dir, key := t.TempDir(), serveTestKey(t)
 	cfg := serveConfig{
 		router:       api.TenantRouterConfig{CookieSecure: true},
+		poolCapacity: defaultTenantPoolCapacity,
 		metadata:     metadata.Config{Disabled: true},
 		openWarnings: openwarnings.Config{Disabled: true},
 	}
@@ -149,12 +150,22 @@ func TestServeTenantPoolCapacity(t *testing.T) {
 	_, cookie := tenantAdmin(t, app)
 	tenantRequest(t, app, http.StatusOK, "GET", "/works", "", cookie)
 	mustServe(t, app.Close())
+
+	for _, capacity := range []int{0, -1} {
+		_, err := newTenantServe(t.Context(), t.TempDir(), serveTestKey(t), serveConfig{
+			poolCapacity: capacity,
+			openWarnings: openwarnings.Config{Disabled: true},
+		})
+		if err == nil {
+			t.Fatalf("newTenantServe accepted non-positive poolCapacity %d", capacity)
+		}
+	}
 }
 
 func TestServeTenantPassesAndWake(t *testing.T) {
 	t.Parallel()
 	dir, key := t.TempDir(), serveTestKey(t)
-	first := startTenantTest(t, dir, key, serveConfig{openWarnings: openwarnings.Config{Disabled: true}})
+	first := startTenantTest(t, dir, key, serveConfig{poolCapacity: defaultTenantPoolCapacity, openWarnings: openwarnings.Config{Disabled: true}})
 	user, cookie := tenantAdmin(t, first)
 	familyID, _ := auth.SessionFamilyID(cookie.Value)
 	mustServe(t, first.Close())
@@ -187,6 +198,7 @@ func TestServeTenantPassesAndWake(t *testing.T) {
 	t.Cleanup(upstream.Close)
 	workID := seedTenantWork(t, dir, key, familyID, user.ID, upstream.URL)
 	app := startTenantTest(t, dir, key, serveConfig{
+		poolCapacity: defaultTenantPoolCapacity,
 		metadata:     metadata.Config{OpenLibraryBase: upstream.URL, HTTPClient: upstream.Client()},
 		openWarnings: openwarnings.Config{Disabled: true},
 		abs:          audiobookshelf.Config{AllowedURLsEnv: upstream.URL, HTTPClient: upstream.Client()},
@@ -427,9 +439,6 @@ func TestPoolCapacityFromEnv(t *testing.T) {
 			t.Fatalf("%q: want error naming var, got %v", raw, err)
 		}
 	}
-	if poolCapacity(serveConfig{}) != 8 || poolCapacity(serveConfig{poolCapacity: 1}) != 1 {
-		t.Fatal("poolCapacity default/explicit mismatch")
-	}
 }
 
 func TestServeFamiliesCacheEviction(t *testing.T) {
@@ -492,7 +501,7 @@ func TestServeFamiliesCacheEviction(t *testing.T) {
 func TestServeTenantHardcoverBackfill(t *testing.T) {
 	t.Parallel()
 	dir, key := t.TempDir(), serveTestKey(t)
-	first := startTenantTest(t, dir, key, serveConfig{openWarnings: openwarnings.Config{Disabled: true}})
+	first := startTenantTest(t, dir, key, serveConfig{poolCapacity: defaultTenantPoolCapacity, openWarnings: openwarnings.Config{Disabled: true}})
 	user, cookie := tenantAdmin(t, first)
 	familyID, _ := auth.SessionFamilyID(cookie.Value)
 	mustServe(t, first.Close())
@@ -530,6 +539,7 @@ func TestServeTenantHardcoverBackfill(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 	app := startTenantTest(t, dir, key, serveConfig{
+		poolCapacity: defaultTenantPoolCapacity,
 		metadata: metadata.Config{
 			OpenLibraryBase: upstream.URL, GoogleBooksBase: upstream.URL,
 			HardcoverURL: upstream.URL + "/hardcover", HardcoverToken: "hc-token", HTTPClient: upstream.Client(),

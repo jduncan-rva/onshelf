@@ -62,6 +62,7 @@ type tenantFixture struct {
 func newTenantFixture(t *testing.T, configure ...func(*serveConfig)) *tenantFixture {
 	t.Helper()
 	cfg := serveConfig{
+		poolCapacity: defaultTenantPoolCapacity,
 		metadata:     metadata.Config{Disabled: true},
 		openWarnings: openwarnings.Config{Disabled: true},
 	}

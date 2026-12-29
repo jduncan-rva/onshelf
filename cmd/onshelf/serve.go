@@ -135,15 +135,6 @@ func strictBoolFromEnv(getenv func(string) string, name string) (bool, error) {
 	}
 }
 
-// poolCapacity returns the configured pool capacity, defaulting zero-valued
-// direct struct literals to the default.
-func poolCapacity(cfg serveConfig) int {
-	if cfg.poolCapacity == 0 {
-		return defaultTenantPoolCapacity
-	}
-	return cfg.poolCapacity
-}
-
 // poolCapacityFromEnv reads ONSHELF_TENANT_POOL_CAPACITY: a strictly positive
 // integer, defaulting when blank.
 func poolCapacityFromEnv(getenv func(string) string) (int, error) {
@@ -244,7 +235,7 @@ func newTenantServe(ctx context.Context, dataDir string, key *secretkey.MasterKe
 	if app.control, err = db.OpenControl(filepath.Join(dataDir, "control.db")); err != nil {
 		return nil, err
 	}
-	if app.pool, err = tenant.NewPool(dataDir, poolCapacity(cfg)); err != nil {
+	if app.pool, err = tenant.NewPool(dataDir, cfg.poolCapacity); err != nil {
 		return nil, err
 	}
 	if app.warnings, err = serveWarnings(ctx, app.control, dataDir, cfg.openWarnings); err != nil {
