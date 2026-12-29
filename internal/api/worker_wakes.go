@@ -24,17 +24,9 @@ func WithWorkerWake(ctx context.Context, fn WorkerWakeFunc) context.Context {
 	return context.WithValue(ctx, workerWakeKey{}, fn)
 }
 
-// wake routes a wake through the request-context hook, falling back to the configured
-// single-family worker when no hook is bound.
+// wake routes a wake through the request-context hook; unbound requests are ignored.
 func (s *Server) wake(ctx context.Context, kind WorkerKind) {
 	if fn, ok := ctx.Value(workerWakeKey{}).(WorkerWakeFunc); ok && fn != nil {
 		fn(kind)
-		return
-	}
-	switch kind {
-	case WorkerExtractor:
-		s.cfg.Extractor.Notify()
-	case WorkerEmbeddingIndexer:
-		s.cfg.EmbeddingIndexer.Notify()
 	}
 }

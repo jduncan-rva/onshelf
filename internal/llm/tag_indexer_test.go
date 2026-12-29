@@ -76,7 +76,7 @@ func TestExtractorIndexesWorkTags(t *testing.T) {
 	}
 
 	ext := NewExtractor(lib, settings)
-	ext.ProcessPending()
+	ext.RunOnce(ctx)
 
 	got, err := lib.GetWork(ctx, admin.ID, work.ID)
 	if err != nil {
@@ -89,7 +89,7 @@ func TestExtractorIndexesWorkTags(t *testing.T) {
 		t.Fatalf("unexpected prompt payload: %+v", sawPrompt)
 	}
 
-	// Simulate a legacy unindexed work created before LLM was enabled: ProcessPending auto-backfills it.
+	// Simulate a legacy unindexed work created before LLM was enabled: RunOnce auto-backfills it.
 	legacy, err := lib.CreateWork(ctx, admin.ID, library.CreateWorkInput{
 		Title:       "Legacy Novel",
 		Description: "An old sea voyage.",
@@ -101,7 +101,7 @@ func TestExtractorIndexesWorkTags(t *testing.T) {
 	if _, err := conn.ExecContext(ctx, `UPDATE works SET index_tags_status = '', index_tags_json = '[]' WHERE id = ?`, legacy.ID); err != nil {
 		t.Fatal(err)
 	}
-	ext.ProcessPending()
+	ext.RunOnce(ctx)
 	gotLegacy, err := lib.GetWork(ctx, admin.ID, legacy.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -156,10 +156,8 @@ func TestExtractorRecordsTagIndexFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 			ext := NewExtractor(lib, settings)
-			wakes := 0
-			ext.OnTagsIndexed = func() { wakes++ }
 			before := time.Now().UnixMilli()
-			ext.ProcessPending()
+			ext.RunOnce(ctx)
 
 			status, msg, attempts, nextAt := tagOutcomeState(t, conn, w.ID)
 			if status != "failed" || !strings.Contains(msg, tc.want) || strings.Contains(msg, secret) || strings.Contains(msg, upstream) {
@@ -167,9 +165,6 @@ func TestExtractorRecordsTagIndexFailures(t *testing.T) {
 			}
 			if attempts != 1 || nextAt <= before {
 				t.Fatalf("retry state attempts=%d next_at=%d (before=%d), want scheduled retry", attempts, nextAt, before)
-			}
-			if wakes != 0 {
-				t.Fatalf("OnTagsIndexed ran %d times on failure", wakes)
 			}
 		})
 	}
@@ -196,7 +191,6 @@ func TestExtractorRecordsDisabledAndDecryptOutcomes(t *testing.T) {
 	if _, err := lib.UpsertUserState(ctx, user.ID, w.ID, library.UserStateInput{Reflection: &reflection}); err != nil {
 		t.Fatal(err)
 	}
-	wakes := 0
 	check := func(label, want string) {
 		t.Helper()
 		status, msg, attempts, nextAt := tagOutcomeState(t, conn, w.ID)
@@ -210,8 +204,8 @@ func TestExtractorRecordsDisabledAndDecryptOutcomes(t *testing.T) {
 		if e := d.UserBook.ImpressionExtraction; e == nil || e.Status != library.ExtractionFailed || !strings.Contains(e.Error, want) {
 			t.Fatalf("%s impression state = %+v", label, e)
 		}
-		if strings.Contains(msg, "sk-secret") || wakes != 0 {
-			t.Fatalf("%s leaked secret or woke (%d)", label, wakes)
+		if strings.Contains(msg, "sk-secret") {
+			t.Fatalf("%s leaked secret", label)
 		}
 	}
 
@@ -226,12 +220,11 @@ func TestExtractorRecordsDisabledAndDecryptOutcomes(t *testing.T) {
 		t.Fatal(err)
 	}
 	ext := NewExtractor(lib, settings)
-	ext.OnTagsIndexed = func() { wakes++ }
 	for range 2 {
 		ext.RunOnce(ctx)
 		status, msg, attempts, nextAt := tagOutcomeState(t, conn, w.ID)
-		if status != "pending" || msg != "" || attempts != 0 || nextAt != 0 || wakes != 0 {
-			t.Fatalf("disabled tag state = %q %q attempts=%d next=%d wakes=%d", status, msg, attempts, nextAt, wakes)
+		if status != "pending" || msg != "" || attempts != 0 || nextAt != 0 {
+			t.Fatalf("disabled tag state = %q %q attempts=%d next=%d", status, msg, attempts, nextAt)
 		}
 	}
 	d, err := lib.GetWork(ctx, user.ID, w.ID)
@@ -250,14 +243,13 @@ func TestExtractorRecordsDisabledAndDecryptOutcomes(t *testing.T) {
 	}
 	ext.RunOnce(ctx)
 	status, msg, attempts, _ := tagOutcomeState(t, conn, w.ID)
-	if status != "complete" || msg != "" || attempts != 0 || wakes != 1 {
-		t.Fatalf("re-enabled tag state = %q %q attempts=%d wakes=%d", status, msg, attempts, wakes)
+	if status != "complete" || msg != "" || attempts != 0 {
+		t.Fatalf("re-enabled tag state = %q %q attempts=%d", status, msg, attempts)
 	}
 	got, err := lib.GetWork(ctx, user.ID, w.ID)
 	if err != nil || !reflect.DeepEqual(got.IndexTags, []string{"cold war"}) {
 		t.Fatalf("re-enabled tags = %v err=%v", got.IndexTags, err)
 	}
-	wakes = 0
 
 	// A different master key cannot decrypt the stored credential.
 	if _, err := settings.Save(ctx, Update{Enabled: true, BaseURL: "http://127.0.0.1:1/v1", ModelID: "m", APIKey: ptr("sk-secret-key")}); err != nil {
@@ -274,12 +266,11 @@ func TestExtractorRecordsDisabledAndDecryptOutcomes(t *testing.T) {
 		t.Fatal(err)
 	}
 	ext = NewExtractor(lib, wrongKey)
-	ext.OnTagsIndexed = func() { wakes++ }
-	ext.ProcessPending()
+	ext.RunOnce(ctx)
 	check("decrypt", ErrDecrypt.Error())
 }
 
-func TestExtractorTagCallbackOnlyAfterCommit(t *testing.T) {
+func TestExtractorSkipsTagApplyAfterManualOverride(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	settings, conn, dir := newTestStore(t)
@@ -289,7 +280,6 @@ func TestExtractorTagCallbackOnlyAfterCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ext *Extractor
 	var overrideID string
 	srv, _ := mockLLM(t, func(_ int, _ map[string]any, w http.ResponseWriter) {
 		if overrideID != "" { // manual edit lands while the LLM call is in flight
@@ -303,19 +293,14 @@ func TestExtractorTagCallbackOnlyAfterCommit(t *testing.T) {
 	if _, err := settings.Save(ctx, Update{Enabled: true, BaseURL: srv.URL + "/v1", ModelID: "m"}); err != nil {
 		t.Fatal(err)
 	}
-	ext = NewExtractor(lib, settings)
-	wakes := 0
-	ext.OnTagsIndexed = func() { wakes++ }
+	ext := NewExtractor(lib, settings)
 
 	w, err := lib.CreateWork(ctx, user.ID, library.CreateWorkInput{Title: "Skipped", Description: "d"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	overrideID = w.ID
-	ext.ProcessPending()
-	if wakes != 0 {
-		t.Fatalf("skipped apply woke %d times", wakes)
-	}
+	ext.RunOnce(ctx)
 	if got, err := lib.GetWork(ctx, user.ID, w.ID); err != nil || !reflect.DeepEqual(got.IndexTags, []string{"manual"}) {
 		t.Fatalf("manual tags = %v err=%v", got.IndexTags, err)
 	}
@@ -325,15 +310,9 @@ func TestExtractorTagCallbackOnlyAfterCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ext.OnTagsIndexed = func() {
-		wakes++
-		if got, err := lib.GetWork(ctx, user.ID, w2.ID); err != nil || !reflect.DeepEqual(got.IndexTags, []string{"cold war"}) {
-			t.Errorf("callback saw tags %v err=%v", got.IndexTags, err)
-		}
-	}
-	ext.ProcessPending()
-	if wakes != 1 {
-		t.Fatalf("committed apply woke %d times, want 1", wakes)
+	ext.RunOnce(ctx)
+	if got, err := lib.GetWork(ctx, user.ID, w2.ID); err != nil || !reflect.DeepEqual(got.IndexTags, []string{"cold war"}) {
+		t.Fatalf("committed tags = %v err=%v", got.IndexTags, err)
 	}
 }
 
@@ -366,7 +345,7 @@ func TestExtractorTagRetryRecoversAfterProviderFailure(t *testing.T) {
 
 	// Pass 1: the transient failure is recorded and a retry is scheduled.
 	before := time.Now().UnixMilli()
-	ext.ProcessPending()
+	ext.RunOnce(ctx)
 	if n := len(*calls); n != 1 {
 		t.Fatalf("pass 1 provider calls = %d, want 1", n)
 	}
@@ -376,7 +355,7 @@ func TestExtractorTagRetryRecoversAfterProviderFailure(t *testing.T) {
 	}
 
 	// Pass 2: the retry is not due yet, so the provider is not called and the failure stands.
-	ext.ProcessPending()
+	ext.RunOnce(ctx)
 	if n := len(*calls); n != 1 {
 		t.Fatalf("pass 2 provider calls = %d, want 1 (retry not due)", n)
 	}
@@ -389,7 +368,7 @@ func TestExtractorTagRetryRecoversAfterProviderFailure(t *testing.T) {
 	if _, err := conn.ExecContext(ctx, `UPDATE works SET index_tags_next_at = ? WHERE id = ?`, time.Now().Add(-time.Minute).UnixMilli(), w.ID); err != nil {
 		t.Fatal(err)
 	}
-	ext.ProcessPending()
+	ext.RunOnce(ctx)
 	if n := len(*calls); n != 2 {
 		t.Fatalf("pass 3 provider calls = %d, want 2", n)
 	}

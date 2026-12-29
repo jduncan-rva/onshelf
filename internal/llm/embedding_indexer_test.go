@@ -104,14 +104,14 @@ func TestEmbeddingIndexerCatalogOnlyHashSkipModelChangeAndBackoff(t *testing.T) 
 	x := NewEmbeddingIndexer(lib, settings)
 
 	// Disabled: no provider calls.
-	x.ProcessPending()
+	x.RunOnce(ctx)
 	if b := takeBatches(); len(b) != 0 {
 		t.Fatalf("disabled indexer called provider: %v", b)
 	}
 
 	save(true, srv.URL, "m1", nil)
 	m1Space := EmbeddingSpaceID(srv.URL, "m1")
-	x.ProcessPending()
+	x.RunOnce(ctx)
 	b := takeBatches()
 	if len(b) != 1 || len(b[0]) != 2 {
 		t.Fatalf("first pass batches = %v", b)
@@ -139,14 +139,14 @@ func TestEmbeddingIndexerCatalogOnlyHashSkipModelChangeAndBackoff(t *testing.T) 
 	if _, err := lib.UpsertUserState(ctx, admin.ID, w1.ID, library.UserStateInput{Reflection: &reflection2}); err != nil {
 		t.Fatal(err)
 	}
-	x.ProcessPending()
+	x.RunOnce(ctx)
 	if b := takeBatches(); len(b) != 0 {
 		t.Fatalf("unchanged works re-embedded: %v", b)
 	}
 
 	// Catalog metadata change re-embeds only that work.
 	describe(w1.ID, "A diplomat on Gethen.")
-	x.ProcessPending()
+	x.RunOnce(ctx)
 	if b := takeBatches(); len(b) != 1 || len(b[0]) != 1 || !strings.Contains(b[0][0], "A diplomat on Gethen.") {
 		t.Fatalf("metadata change batches = %v", b)
 	}
@@ -154,7 +154,7 @@ func TestEmbeddingIndexerCatalogOnlyHashSkipModelChangeAndBackoff(t *testing.T) 
 	// Model change re-embeds everything under the new space.
 	save(true, srv.URL, "m2", nil)
 	m2Space := EmbeddingSpaceID(srv.URL, "m2")
-	x.ProcessPending()
+	x.RunOnce(ctx)
 	if b := takeBatches(); len(b) != 1 || len(b[0]) != 2 {
 		t.Fatalf("model change batches = %v", b)
 	}
@@ -165,7 +165,7 @@ func TestEmbeddingIndexerCatalogOnlyHashSkipModelChangeAndBackoff(t *testing.T) 
 	// API key rotation alone does not re-embed unchanged works.
 	newKey := "sk-rotated-key"
 	save(true, srv.URL, "m2", &newKey)
-	x.ProcessPending()
+	x.RunOnce(ctx)
 	if b := takeBatches(); len(b) != 0 {
 		t.Fatalf("api key change re-embedded works: %v", b)
 	}
@@ -174,7 +174,7 @@ func TestEmbeddingIndexerCatalogOnlyHashSkipModelChangeAndBackoff(t *testing.T) 
 	altURL := srv.URL + "/alt"
 	altSpace := EmbeddingSpaceID(altURL, "m2")
 	save(true, altURL, "m2", nil)
-	x.ProcessPending()
+	x.RunOnce(ctx)
 	if b := takeBatches(); len(b) != 1 || len(b[0]) != 2 {
 		t.Fatalf("base_url change batches = %v", b)
 	}
@@ -189,7 +189,7 @@ func TestEmbeddingIndexerCatalogOnlyHashSkipModelChangeAndBackoff(t *testing.T) 
 	if _, err := conn.Exec(`UPDATE work_embeddings SET model_id = ? WHERE work_id = ?`, "m2", w1.ID); err != nil {
 		t.Fatal(err)
 	}
-	x.ProcessPending()
+	x.RunOnce(ctx)
 	if b := takeBatches(); len(b) != 1 || len(b[0]) != 1 {
 		t.Fatalf("legacy bare model_id row batches = %v", b)
 	}
@@ -202,7 +202,7 @@ func TestEmbeddingIndexerCatalogOnlyHashSkipModelChangeAndBackoff(t *testing.T) 
 	fail = true
 	mu.Unlock()
 	describe(w2.ID, "Time travel to antebellum Maryland.")
-	x.ProcessPending()
+	x.RunOnce(ctx)
 	if b := takeBatches(); len(b) != 1 {
 		t.Fatalf("failing batches = %v", b)
 	}
@@ -215,7 +215,7 @@ func TestEmbeddingIndexerCatalogOnlyHashSkipModelChangeAndBackoff(t *testing.T) 
 	if attempts != 1 || nextAt == 0 || !strings.Contains(msg, "HTTP 503") || strings.Contains(msg, "overloaded") {
 		t.Fatalf("failure row = %q attempts=%d next=%d", msg, attempts, nextAt)
 	}
-	x.ProcessPending()
+	x.RunOnce(ctx)
 	if b := takeBatches(); len(b) != 0 {
 		t.Fatalf("backoff ignored: %v", b)
 	}
@@ -223,7 +223,7 @@ func TestEmbeddingIndexerCatalogOnlyHashSkipModelChangeAndBackoff(t *testing.T) 
 	// Disabling stops indexing even with changed works.
 	save(false, altURL, "m2", nil)
 	describe(w1.ID, "Yet another synopsis.")
-	x.ProcessPending()
+	x.RunOnce(ctx)
 	if b := takeBatches(); len(b) != 0 {
 		t.Fatalf("disabled indexer called provider: %v", b)
 	}
@@ -238,8 +238,8 @@ type indexerFixture struct {
 }
 
 // newIndexerFixture creates n fresh due works titled "Work 000"... and an
-// enabled indexer pointed at handler. Cleanups run Stop, server close, then DB
-// close, so nothing outlives the database.
+// enabled indexer pointed at handler. Cleanups close the server, then DB,
+// so nothing outlives the database.
 func newIndexerFixture(t *testing.T, n int, handler http.HandlerFunc) *indexerFixture {
 	t.Helper()
 	ctx := context.Background()
@@ -271,7 +271,6 @@ func newIndexerFixture(t *testing.T, n int, handler http.HandlerFunc) *indexerFi
 	}
 	spaceID := EmbeddingSpaceID(srv.URL, "m")
 	f := &indexerFixture{conn: conn, lib: lib, x: NewEmbeddingIndexer(lib, settings), spaceID: spaceID}
-	t.Cleanup(f.x.Stop)
 	jobs, err := lib.ListWorkEmbeddingJobs(ctx, spaceID, 0)
 	if err != nil || len(jobs) != n {
 		t.Fatalf("due jobs = %d, %v; want %d", len(jobs), err, n)
@@ -356,7 +355,7 @@ func TestEmbeddingIndexerDrainsAllDueBatchesInOneWake(t *testing.T) {
 	h, requests := recordingProvider(0)
 	f := newIndexerFixture(t, n, h)
 
-	f.x.ProcessPending()
+	f.x.RunOnce(context.Background())
 
 	wantBatchTitles(t, requests(), 0, n)
 	if got := f.rowCount(t, `vector IS NOT NULL AND error = '' AND attempts = 0`); got != n {
@@ -375,7 +374,7 @@ func TestEmbeddingIndexerStopsWakeAtFirstFailedBatch(t *testing.T) {
 	f := newIndexerFixture(t, n, h)
 	ctx := context.Background()
 
-	f.x.ProcessPending()
+	f.x.RunOnce(ctx)
 
 	// Batch 1 saved, batch 2 failed, batches 3 and 4 never sent.
 	wantBatchTitles(t, requests(), 0, 2*embeddingBatch)
@@ -404,63 +403,17 @@ func TestEmbeddingIndexerStopsWakeAtFirstFailedBatch(t *testing.T) {
 	}
 }
 
-func TestEmbeddingIndexerStopCancelsInFlightRequestWithoutFailureRows(t *testing.T) {
-	t.Parallel()
-	const n = 3
-	entered := make(chan struct{}, 1)
-	canceled := make(chan struct{}, 1)
-	release := make(chan struct{})
-	f := newIndexerFixture(t, n, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body) // lets the server notice the client disconnect
-		entered <- struct{}{}
-		select {
-		case <-r.Context().Done():
-			canceled <- struct{}{}
-		case <-release:
-		}
-	})
-	// Registered after the fixture's cleanups, so it runs first and lets
-	// srv.Close return even if the test fails before cancellation.
-	t.Cleanup(func() { close(release) })
-
-	f.x.Start()
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("provider never received the embedding request")
-	}
-
-	stopped := make(chan struct{})
-	go func() { f.x.Stop(); close(stopped) }()
-	select {
-	case <-stopped:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Stop did not join the worker")
-	}
-	select {
-	case <-canceled:
-	case <-time.After(10 * time.Second):
-		t.Fatal("provider never observed request cancellation")
-	}
-
-	if got := f.rowCount(t, `1=1`); got != 0 {
-		t.Fatalf("embedding rows after shutdown = %d, want none", got)
-	}
-	jobs, err := f.lib.ListWorkEmbeddingJobs(context.Background(), f.spaceID, 0)
-	if err != nil || len(jobs) != n {
-		t.Fatalf("due jobs after shutdown = %d, %v; want %d", len(jobs), err, n)
-	}
-}
-
 func TestEmbeddingIndexerRunOnceCancellation(t *testing.T) {
 	t.Parallel()
 	entered := make(chan struct{}, 1)
+	canceled := make(chan struct{}, 1)
 	release := make(chan struct{})
 	f := newIndexerFixture(t, 1, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		entered <- struct{}{}
 		select {
 		case <-r.Context().Done():
+			canceled <- struct{}{}
 		case <-release:
 		}
 	})
@@ -482,13 +435,18 @@ func TestEmbeddingIndexerRunOnceCancellation(t *testing.T) {
 	select {
 	case <-entered:
 	case <-time.After(10 * time.Second):
-		t.Fatal("RunOnce did not call provider without Start")
+		t.Fatal("RunOnce did not call provider")
 	}
 	cancel()
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("RunOnce did not return after cancellation")
+	}
+	select {
+	case <-canceled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("provider never observed request cancellation")
 	}
 	if got := f.rowCount(t, `1=1`); got != 0 {
 		t.Fatalf("embedding rows after cancellation = %d, want none", got)

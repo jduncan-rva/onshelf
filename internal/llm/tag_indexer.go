@@ -69,17 +69,13 @@ func (e *Extractor) recordTagIndex(ctx context.Context, job library.WorkIndexJob
 	dbCtx, cancel := context.WithTimeout(ctx, extractionDBTime)
 	defer cancel()
 	var err error
-	committed := false
 	if failure != "" {
 		err = e.lib.FailWorkIndexTags(dbCtx, job, failure)
 	} else {
-		committed, err = e.lib.ApplyWorkIndexTags(dbCtx, job, tags)
+		_, err = e.lib.ApplyWorkIndexTags(dbCtx, job, tags)
 	}
 	if err != nil && ctx.Err() == nil {
 		log.Printf("tag indexer: record %s: %v", job.WorkID, err)
-	}
-	if committed && e.OnTagsIndexed != nil {
-		e.OnTagsIndexed()
 	}
 }
 

@@ -53,7 +53,7 @@ func TestExtractorAppliesValidatedImpression(t *testing.T) {
 	}
 
 	x := NewExtractor(lib, settings)
-	x.ProcessPending()
+	x.RunOnce(ctx)
 	if impCount != 2 {
 		t.Fatalf("impression calls = %d, want 2", impCount)
 	}
@@ -123,7 +123,7 @@ func TestExtractorRecordsRedactedFailures(t *testing.T) {
 		return d.UserBook.ImpressionExtraction
 	}
 	x := NewExtractor(lib, settings)
-	x.ProcessPending()
+	x.RunOnce(ctx)
 	if e := status(); e.Status != library.ExtractionFailed || !strings.Contains(e.Error, "rejected the API key") || strings.Contains(e.Error, "sk-secret") {
 		t.Fatalf("auth failure %+v", e)
 	}
@@ -135,7 +135,7 @@ func TestExtractorRecordsRedactedFailures(t *testing.T) {
 	if _, err := settings.Save(ctx, Update{Enabled: false, BaseURL: srv.URL + "/v1", ModelID: "m"}); err != nil {
 		t.Fatal(err)
 	}
-	x.ProcessPending()
+	x.RunOnce(ctx)
 	if e := status(); e.Status != library.ExtractionFailed || !strings.Contains(e.Error, "disabled") {
 		t.Fatalf("disabled %+v", e)
 	}
@@ -176,7 +176,7 @@ func TestExtractorRunOnceCancelAbortsExtraction(t *testing.T) {
 	if _, err := lib.UpsertUserState(context.Background(), userID, workID, library.UserStateInput{Reflection: &reflection}); err != nil {
 		t.Fatal(err)
 	}
-	x.RunOnce(ctx) // Start() never called
+	x.RunOnce(ctx)
 	if len(*calls) != 1 {
 		t.Fatalf("llm calls = %d, want 1 (tag phase skipped after cancel)", len(*calls))
 	}

@@ -471,9 +471,7 @@ func (f *serveFamilies) runOnce(ctx context.Context, id string, lease *tenant.Le
 	enricher := metadata.NewEnricher(family.Library, family.resolver)
 	enricher.SeriesSettings = family.LLM
 	extractor := llm.NewExtractor(family.Library, family.LLM)
-	defer extractor.Stop()
 	embeddings := llm.NewEmbeddingIndexer(family.Library, family.Embeddings)
-	defer embeddings.Stop()
 	discoverer := discover.NewWorker(family.Library, family.LLM, family.resolver)
 
 	enricher.RunOnce(ctx)

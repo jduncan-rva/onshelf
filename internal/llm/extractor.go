@@ -6,17 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"sync"
 	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/library"
 )
 
 const (
-	extractionBatch    = 5
-	extractionPasses   = 20 // batches per wake; the ticker resumes any remainder
-	extractionInterval = time.Minute
-	extractionDBTime   = 5 * time.Second
+	extractionBatch  = 5
+	extractionPasses = 20 // batches per pass; the next pass resumes any remainder
+	extractionDBTime = 5 * time.Second
 )
 
 const extractionSystemPrompt = `You turn one reader's private reflection on a book into a structured impression.
@@ -28,70 +26,19 @@ worked and dragged: up to 3 facets each that the reader praised or criticized; n
 dnf_reason: only when disposition is dnf, otherwise null.
 keep: reread, one_and_done, or unhaul only when the reader says so, otherwise null; never reread when disposition is dnf.`
 
-// Extractor is the background impression-extraction worker. It wakes at
-// startup, on Notify, and periodically, draining pending jobs in bounded batches.
+// Extractor runs impression extraction and catalog tag indexing in bounded batches.
 type Extractor struct {
 	lib      *library.Store
 	settings *Store
-	wake     chan struct{}
-	ctx      context.Context
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
-	interval time.Duration
-	// OnTagsIndexed, when set before Start, is called after LLM index tags are
-	// committed for a work; it must not block.
-	OnTagsIndexed func()
 }
 
 func NewExtractor(lib *library.Store, settings *Store) *Extractor {
-	ctx, cancel := context.WithCancel(context.Background())
-	return &Extractor{lib: lib, settings: settings, wake: make(chan struct{}, 1), ctx: ctx, cancel: cancel, interval: extractionInterval}
+	return &Extractor{lib: lib, settings: settings}
 }
-
-func (e *Extractor) Start() {
-	e.wg.Add(1)
-	go e.loop()
-}
-
-func (e *Extractor) Stop() {
-	e.cancel()
-	e.wg.Wait()
-}
-
-// Notify wakes the worker without blocking; it is safe on a nil Extractor.
-func (e *Extractor) Notify() {
-	if e == nil {
-		return
-	}
-	select {
-	case e.wake <- struct{}{}:
-	default:
-	}
-}
-
-func (e *Extractor) loop() {
-	defer e.wg.Done()
-	ticker := time.NewTicker(e.interval)
-	defer ticker.Stop()
-	e.ProcessPending()
-	for {
-		select {
-		case <-e.ctx.Done():
-			return
-		case <-e.wake:
-			e.ProcessPending()
-		case <-ticker.C:
-			e.ProcessPending()
-		}
-	}
-}
-
-// ProcessPending runs RunOnce under the worker's own lifetime context.
-func (e *Extractor) ProcessPending() { e.RunOnce(e.ctx) }
 
 // RunOnce drains pending impression-extraction and catalog tag-indexing jobs in
 // bounded batches until none remain, the pass cap is reached, or ctx is done.
-// It works without Start; cancellation aborts promptly without recording failures.
+// Cancellation aborts promptly without recording failures.
 func (e *Extractor) RunOnce(ctx context.Context) {
 	for pass := 0; pass < extractionPasses && ctx.Err() == nil; pass++ {
 		jobs, err := e.lib.ListPendingExtractions(ctx, extractionBatch)

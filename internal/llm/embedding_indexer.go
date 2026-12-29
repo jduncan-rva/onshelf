@@ -4,85 +4,31 @@ import (
 	"context"
 	"errors"
 	"log"
-	"sync"
 	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/library"
 )
 
 const (
-	embeddingBatch    = 16
-	embeddingPasses   = 64 // batches per wake; the ticker resumes any remainder
-	embeddingInterval = 5 * time.Minute
-	embeddingDBTime   = 10 * time.Second
+	embeddingBatch  = 16
+	embeddingPasses = 64 // batches per pass; the next pass resumes any remainder
+	embeddingDBTime = 10 * time.Second
 )
 
-// EmbeddingIndexer is the background catalog embedding worker. It wakes at
-// startup, on Notify (settings save, backfill, enrichment and index-tag
-// commits), and periodically; it embeds only catalog text for works whose
-// content hash or embedding space changed, and stops a wake on the first failed batch so
-// an unavailable provider is not hammered (failed works back off per work).
+// EmbeddingIndexer embeds catalog text for works whose content hash or
+// embedding space changed. It stops a pass on the first failed batch so an
+// unavailable provider is not hammered (failed works back off per work).
 type EmbeddingIndexer struct {
 	lib      *library.Store
 	settings *EmbeddingStore
-	wake     chan struct{}
-	ctx      context.Context
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
-	interval time.Duration
 }
 
 func NewEmbeddingIndexer(lib *library.Store, settings *EmbeddingStore) *EmbeddingIndexer {
-	ctx, cancel := context.WithCancel(context.Background())
-	return &EmbeddingIndexer{lib: lib, settings: settings, wake: make(chan struct{}, 1), ctx: ctx, cancel: cancel, interval: embeddingInterval}
-}
-
-func (x *EmbeddingIndexer) Start() {
-	x.wg.Add(1)
-	go x.loop()
-}
-
-func (x *EmbeddingIndexer) Stop() {
-	x.cancel()
-	x.wg.Wait()
-}
-
-// Notify wakes the worker without blocking; it is safe on a nil indexer.
-func (x *EmbeddingIndexer) Notify() {
-	if x == nil {
-		return
-	}
-	select {
-	case x.wake <- struct{}{}:
-	default:
-	}
-}
-
-func (x *EmbeddingIndexer) loop() {
-	defer x.wg.Done()
-	ticker := time.NewTicker(x.interval)
-	defer ticker.Stop()
-	x.ProcessPending()
-	for {
-		select {
-		case <-x.ctx.Done():
-			return
-		case <-x.wake:
-			x.ProcessPending()
-		case <-ticker.C:
-			x.ProcessPending()
-		}
-	}
-}
-
-// ProcessPending embeds due works in bounded batches until none remain, a
-// batch fails, the pass cap is reached, or the worker stops. It does nothing
-// while embeddings are disabled or unconfigured.
-func (x *EmbeddingIndexer) ProcessPending() {
-	x.RunOnce(x.ctx)
+	return &EmbeddingIndexer{lib: lib, settings: settings}
 }
 
 // RunOnce embeds due works synchronously until drained, canceled, or a batch fails.
+// It does nothing while embeddings are disabled or unconfigured.
 func (x *EmbeddingIndexer) RunOnce(ctx context.Context) {
 	client := x.enabledClient(ctx)
 	if client == nil {
@@ -120,7 +66,7 @@ func (x *EmbeddingIndexer) enabledClient(ctx context.Context) *EmbeddingClient {
 	return NewEmbeddingClient(cfg)
 }
 
-// logf logs unless the worker is shutting down.
+// logf logs unless ctx is done.
 func (x *EmbeddingIndexer) logf(ctx context.Context, format string, args ...any) {
 	if ctx.Err() == nil {
 		log.Printf("embedding indexer: "+format, args...)
