@@ -36,26 +36,34 @@ function networkError(init: RequestInit, err: unknown): NetworkError {
   );
 }
 
+async function responseText(res: Response, init: RequestInit): Promise<string> {
+  try {
+    return await res.text();
+  } catch (err) {
+    if (res.status !== 401) throw networkError(init, err);
+    return '';
+  }
+}
+
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
   let res: Response;
-  let text: string;
   try {
     res = await fetch(path, {
       ...init,
       headers,
       credentials: 'same-origin'
     });
-    if (res.status === 204) {
-      return undefined as T;
-    }
-    text = await res.text();
   } catch (err) {
     throw networkError(init, err);
   }
+  if (res.status === 204) {
+    return undefined as T;
+  }
+  const text = await responseText(res, init);
   let data: unknown = null;
   if (text) {
     try {
