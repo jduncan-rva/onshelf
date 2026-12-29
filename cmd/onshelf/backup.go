@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jduncan-rva/onshelf/internal/db"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -147,10 +149,15 @@ func resolveBackupSources(ctx context.Context, dataDir string, family *string) (
 	if err := checkControlSource(dataDir); err != nil {
 		return "", nil, err
 	}
-	families, err := openOfflineFamilies(dataDir)
+	base, err := resolveOfflineBase(dataDir)
 	if err != nil {
 		return "", nil, err
 	}
+	control, err := db.OpenExistingControl(filepath.Join(base, "control.db"))
+	if err != nil {
+		return "", nil, fmt.Errorf("control registry: %w", err)
+	}
+	families := &offlineFamilies{Control: control, root: filepath.Join(base, "families")}
 	defer func() { _ = families.Close() }()
 
 	controlPath := filepath.Join(filepath.Dir(families.root), "control.db")

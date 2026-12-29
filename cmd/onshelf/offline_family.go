@@ -30,16 +30,9 @@ type offlineFamily struct {
 
 // openOfflineFamilies opens the existing control registry under dataDir.
 func openOfflineFamilies(dataDir string) (*offlineFamilies, error) {
-	if dataDir == "" {
-		return nil, errors.New("data directory must not be empty")
-	}
-	abs, err := filepath.Abs(dataDir)
+	base, err := resolveOfflineBase(dataDir)
 	if err != nil {
-		return nil, fmt.Errorf("locate data directory: %w", err)
-	}
-	base, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return nil, fmt.Errorf("resolve data directory: %w", err)
+		return nil, err
 	}
 	controlPath := filepath.Join(base, "control.db")
 	if err := requireExisting(controlPath, false); err != nil {
@@ -50,6 +43,21 @@ func openOfflineFamilies(dataDir string) (*offlineFamilies, error) {
 		return nil, err
 	}
 	return &offlineFamilies{Control: control, root: filepath.Join(base, "families")}, nil
+}
+
+func resolveOfflineBase(dataDir string) (string, error) {
+	if dataDir == "" {
+		return "", errors.New("data directory must not be empty")
+	}
+	abs, err := filepath.Abs(dataDir)
+	if err != nil {
+		return "", fmt.Errorf("locate data directory: %w", err)
+	}
+	base, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("resolve data directory: %w", err)
+	}
+	return base, nil
 }
 
 func (o *offlineFamilies) Close() error { return o.Control.Close() }
