@@ -296,22 +296,12 @@
     });
     bindTabKeys(viewBtns, activateView);
 
-    // Keep screenshots in sync when global header toggle or OS preference changes
+    // Keep screenshots in sync with effective theme changes announced by site.js
     window.addEventListener("onshelf-theme-change", function (ev) {
       if (ev.detail && (ev.detail.theme === "light" || ev.detail.theme === "dark")) {
         applyTourTheme(ev.detail.theme);
       }
     });
-    if (window.matchMedia) {
-      var mq = window.matchMedia("(prefers-color-scheme: dark)");
-      if (mq.addEventListener) {
-        mq.addEventListener("change", function () {
-          if (!document.documentElement.dataset.theme) {
-            applyTourTheme(mq.matches ? "dark" : "light");
-          }
-        });
-      }
-    }
 
     applyTourTheme(currentTheme);
   }
