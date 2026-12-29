@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,8 @@ func TestDefaultHealthURL(t *testing.T) {
 		{name: "ipv6_wildcard_maps_loopback", env: map[string]string{"ONSHELF_ADDR": "[::]:8089"}, want: "http://127.0.0.1:8089/api/v1/health"},
 		{name: "port_env_fallback", env: map[string]string{"PORT": "10000"}, want: "http://127.0.0.1:10000/api/v1/health"},
 		{name: "onshelf_addr_beats_port", env: map[string]string{"ONSHELF_ADDR": "127.0.0.2:9001", "PORT": "10000"}, want: "http://127.0.0.2:9001/api/v1/health"},
+		{name: "hostname_preserved", env: map[string]string{"ONSHELF_ADDR": "localhost:8089"}, want: "http://localhost:8089/api/v1/health"},
+		{name: "unscoped_ipv6_preserved", env: map[string]string{"ONSHELF_ADDR": "[::1]:8089"}, want: "http://[::1]:8089/api/v1/health"},
 		{name: "invalid_addr_fails", env: map[string]string{"ONSHELF_ADDR": "no-port"}, wantErr: true},
 	}
 	for _, tc := range cases {
@@ -66,6 +69,77 @@ func TestDefaultHealthURL(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Fatalf("defaultHealthURL()=%q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDefaultHealthURLScopedIPv6(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		addr     string
+		wantURL  string
+		wantHost string
+		wantPort string
+	}{
+		{
+			name:     "link_local_eth0",
+			addr:     "[fe80::1%eth0]:8080",
+			wantURL:  "http://[fe80::1%25eth0]:8080/api/v1/health",
+			wantHost: "fe80::1%eth0",
+			wantPort: "8080",
+		},
+		{
+			name:     "link_local_numeric_zone",
+			addr:     "[fe80::1%25]:8080",
+			wantURL:  "http://[fe80::1%2525]:8080/api/v1/health",
+			wantHost: "fe80::1%25",
+			wantPort: "8080",
+		},
+		{
+			name:     "link_local_vlan_zone",
+			addr:     "[fe80::abcd%eth0.100]:9090",
+			wantURL:  "http://[fe80::abcd%25eth0.100]:9090/api/v1/health",
+			wantHost: "fe80::abcd%eth0.100",
+			wantPort: "9090",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := defaultHealthURL(func(k string) string {
+				if k == "ONSHELF_ADDR" {
+					return tc.addr
+				}
+				return ""
+			})
+			if err != nil {
+				t.Fatalf("defaultHealthURL(%q) unexpected error: %v", tc.addr, err)
+			}
+			if got != tc.wantURL {
+				t.Fatalf("defaultHealthURL(%q)=%q, want %q", tc.addr, got, tc.wantURL)
+			}
+			parsed, err := url.Parse(got)
+			if err != nil {
+				t.Fatalf("url.Parse(%q) failed: %v", got, err)
+			}
+			if parsed.Hostname() != tc.wantHost {
+				t.Fatalf("parsed.Hostname()=%q, want %q", parsed.Hostname(), tc.wantHost)
+			}
+			if parsed.Port() != tc.wantPort {
+				t.Fatalf("parsed.Port()=%q, want %q", parsed.Port(), tc.wantPort)
+			}
+			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, got, nil)
+			if err != nil {
+				t.Fatalf("http.NewRequestWithContext(%q) failed: %v", got, err)
+			}
+			if req.URL.Hostname() != tc.wantHost {
+				t.Fatalf("req.URL.Hostname()=%q, want %q", req.URL.Hostname(), tc.wantHost)
+			}
+			if req.URL.Port() != tc.wantPort {
+				t.Fatalf("req.URL.Port()=%q, want %q", req.URL.Port(), tc.wantPort)
 			}
 		})
 	}
