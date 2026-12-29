@@ -85,7 +85,7 @@ func (s *Server) handleBackfillEmbeddings(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusConflict, "enable embeddings before backfilling")
 		return
 	}
-	if _, err := s.cfg.Library.ResetWorkEmbeddingFailures(r.Context()); err != nil {
+	if err := s.cfg.Library.ResetWorkEmbeddingFailures(r.Context()); err != nil {
 		writeEmbeddingErr(w, err)
 		return
 	}

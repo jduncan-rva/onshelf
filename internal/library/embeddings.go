@@ -285,14 +285,12 @@ func upsertEmbeddingTx(ctx context.Context, tx *sql.Tx, job EmbeddingJob, modelI
 }
 
 // ResetWorkEmbeddingFailures clears every recorded embedding failure (including
-// given-up works) so the indexer retries them immediately; it returns how many were reset.
-func (s *Store) ResetWorkEmbeddingFailures(ctx context.Context) (int, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM work_embeddings WHERE vector IS NULL`)
-	if err != nil {
-		return 0, fmt.Errorf("reset work embedding failures: %w", err)
+// given-up works) so the indexer retries them immediately.
+func (s *Store) ResetWorkEmbeddingFailures(ctx context.Context) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM work_embeddings WHERE vector IS NULL`); err != nil {
+		return fmt.Errorf("reset work embedding failures: %w", err)
 	}
-	n, err := res.RowsAffected()
-	return int(n), err
+	return nil
 }
 
 // WorkEmbeddings loads the stored L2-normalized vectors for the given works

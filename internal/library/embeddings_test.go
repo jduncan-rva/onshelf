@@ -73,8 +73,8 @@ func TestWorkEmbeddingRetryBackoffGiveUpAndReset(t *testing.T) {
 	if jobs, err := store.ListWorkEmbeddingJobs(ctx, "other", 0); err != nil || len(jobs) != 1 {
 		t.Fatalf("new model jobs = %d, %v", len(jobs), err)
 	}
-	if n, err := store.ResetWorkEmbeddingFailures(ctx); err != nil || n != 1 {
-		t.Fatalf("reset = %d, %v", n, err)
+	if err := store.ResetWorkEmbeddingFailures(ctx); err != nil {
+		t.Fatalf("reset = %v", err)
 	}
 	jobs = pending()
 	if len(jobs) != 1 {
