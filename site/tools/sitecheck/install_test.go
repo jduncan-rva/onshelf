@@ -146,7 +146,7 @@ func (f *installFixture) runInstall(installDir, pathEnv, signalName string) (str
 }
 
 func (f *installFixture) runShell(script, pathEnv string) (string, error) {
-	cmd := exec.Command("sh", "-eu", "-c", script)
+	cmd := exec.Command("sh", "-c", script)
 	cmd.Env = []string{
 		"HOME=" + f.home,
 		"TMPDIR=" + f.tmpRoot,
@@ -155,6 +155,26 @@ func (f *installFixture) runShell(script, pathEnv string) (string, error) {
 	}
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+func assertOnlyKeyEntries(t *testing.T, keyDir string, want []string) {
+	t.Helper()
+	entries, err := os.ReadDir(keyDir)
+	if err != nil {
+		t.Fatalf("readdir %s: %v", keyDir, err)
+	}
+	if len(entries) != len(want) {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("key dir entries = %v, want %v", names, want)
+	}
+	for i, name := range want {
+		if entries[i].Name() != name {
+			t.Fatalf("key dir entry[%d] = %q, want %q", i, entries[i].Name(), name)
+		}
+	}
 }
 
 func (f *installFixture) assertTmpCleaned(t *testing.T) {
@@ -342,6 +362,7 @@ func TestInstallScriptStartupAndKeyReuse(t *testing.T) {
 		t.Fatalf("unexpected launched EXE %q", kv["EXE"])
 	}
 	firstKey := assertPrivateMasterKey(t, f.home, kv["DATA"], kv["KEY"])
+	assertOnlyKeyEntries(t, filepath.Dir(keyPath), []string{"master.key"})
 
 	if err := os.Remove(f.launchRecord); err != nil {
 		t.Fatalf("remove launch record: %v", err)
@@ -351,9 +372,113 @@ func TestInstallScriptStartupAndKeyReuse(t *testing.T) {
 	}
 	kv = parseKV(t, f.launchRecord)
 	secondKey := assertPrivateMasterKey(t, f.home, kv["DATA"], kv["KEY"])
+	assertOnlyKeyEntries(t, filepath.Dir(keyPath), []string{"master.key"})
 	if !bytes.Equal(firstKey, secondKey) {
 		t.Fatalf("startup block overwrote existing valid master key")
 	}
+}
+
+func TestInstallScriptProvisioningFailureDoesNotLaunch(t *testing.T) {
+	t.Parallel()
+
+	t.Run("openssl failure", func(t *testing.T) {
+		t.Parallel()
+
+		f := newInstallFixture(t, hostArchiveName(t, "v0.0.1-test"), false)
+		installDir := filepath.Join(f.root, "bin")
+		out, err := f.runInstall(installDir, installDir+":"+f.basePath, "")
+		if err != nil {
+			t.Fatalf("install.sh failed: %v\n%s", err, out)
+		}
+		_, block := extractStartupBlock(t, out)
+
+		failBin := filepath.Join(f.root, "fail-bin")
+		if err := os.MkdirAll(failBin, 0o755); err != nil {
+			t.Fatalf("mkdir failBin: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(failBin, "openssl"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatalf("write failing openssl stub: %v", err)
+		}
+
+		pathEnv := failBin + ":" + installDir + ":" + f.basePath
+		if runOut, err := f.runShell(block, pathEnv); err == nil {
+			t.Fatalf("expected startup block to fail when openssl fails:\n%s", runOut)
+		}
+		if _, err := os.Stat(f.launchRecord); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("onshelf must not launch after openssl failure, err=%v", err)
+		}
+		assertOnlyKeyEntries(t, filepath.Join(f.home, ".config", "onshelf"), nil)
+	})
+
+	t.Run("mkdir failure", func(t *testing.T) {
+		t.Parallel()
+
+		f := newInstallFixture(t, hostArchiveName(t, "v0.0.1-test"), false)
+		installDir := filepath.Join(f.root, "bin")
+		out, err := f.runInstall(installDir, installDir+":"+f.basePath, "")
+		if err != nil {
+			t.Fatalf("install.sh failed: %v\n%s", err, out)
+		}
+		_, block := extractStartupBlock(t, out)
+
+		if err := os.WriteFile(filepath.Join(f.home, ".config"), []byte("not a dir"), 0o600); err != nil {
+			t.Fatalf("write blocking .config file: %v", err)
+		}
+
+		pathEnv := installDir + ":" + f.basePath
+		if runOut, err := f.runShell(block, pathEnv); err == nil {
+			t.Fatalf("expected startup block to fail when mkdir fails:\n%s", runOut)
+		}
+		if _, err := os.Stat(f.launchRecord); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("onshelf must not launch after mkdir failure, err=%v", err)
+		}
+	})
+}
+
+func TestInstallScriptNoClobberRace(t *testing.T) {
+	t.Parallel()
+
+	f := newInstallFixture(t, hostArchiveName(t, "v0.0.1-test"), false)
+	installDir := filepath.Join(f.root, "bin")
+	out, err := f.runInstall(installDir, installDir+":"+f.basePath, "")
+	if err != nil {
+		t.Fatalf("install.sh failed: %v\n%s", err, out)
+	}
+	_, block := extractStartupBlock(t, out)
+
+	winner := bytes.Repeat([]byte{0x5a}, 32)
+	raceBin := filepath.Join(f.root, "race-bin")
+	if err := os.MkdirAll(raceBin, 0o755); err != nil {
+		t.Fatalf("mkdir raceBin: %v", err)
+	}
+	opensslStub := `#!/bin/sh
+set -eu
+out=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -out) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+winner="$HOME/.config/onshelf/master.key"
+printf 'ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ' > "$winner"
+chmod 600 "$winner"
+printf 'YYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY' > "$out"
+`
+	if err := os.WriteFile(filepath.Join(raceBin, "openssl"), []byte(opensslStub), 0o755); err != nil {
+		t.Fatalf("write racing openssl stub: %v", err)
+	}
+
+	pathEnv := raceBin + ":" + installDir + ":" + f.basePath
+	if runOut, err := f.runShell(block, pathEnv); err != nil {
+		t.Fatalf("startup block failed on concurrent key creation: %v\n%s", err, runOut)
+	}
+	kv := parseKV(t, f.launchRecord)
+	gotKey := assertPrivateMasterKey(t, f.home, kv["DATA"], kv["KEY"])
+	if !bytes.Equal(gotKey, winner) {
+		t.Fatalf("master key overwritten during concurrent creation: got %x, want %x", gotKey, winner)
+	}
+	assertOnlyKeyEntries(t, filepath.Dir(kv["KEY"]), []string{"master.key"})
 }
 
 func TestInstallScriptOffPathQuotedExecutable(t *testing.T) {

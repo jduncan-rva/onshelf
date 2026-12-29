@@ -134,14 +134,32 @@ case ":${PATH:-}:" in
 esac
 
 printf 'Start OnShelf with:\n'
+printf '  (\n'
+printf '    umask 077 &&\n'
 # shellcheck disable=SC2016
-printf '  mkdir -p "$HOME/.config/onshelf" && chmod 700 "$HOME/.config/onshelf"\n'
+printf '    mkdir -p "$HOME/.config/onshelf" &&\n'
 # shellcheck disable=SC2016
-printf '  if [ ! -e "$HOME/.config/onshelf/master.key" ] && [ ! -L "$HOME/.config/onshelf/master.key" ]; then\n'
+printf '    chmod 700 "$HOME/.config/onshelf" &&\n'
 # shellcheck disable=SC2016
-printf '    (umask 077 && openssl rand -out "$HOME/.config/onshelf/master.key" 32 && chmod 600 "$HOME/.config/onshelf/master.key")\n'
+printf '    key="$HOME/.config/onshelf/master.key" &&\n'
 # shellcheck disable=SC2016
-printf '  fi\n'
+printf '    if [ ! -e "$key" ] && [ ! -L "$key" ]; then\n'
+# shellcheck disable=SC2016
+printf '      tmp="$(mktemp "$key.XXXXXX")" &&\n'
+# shellcheck disable=SC2016
+printf "      trap 'rm -f \"\$tmp\"' EXIT &&\n"
+# shellcheck disable=SC2016
+printf "      trap 'trap - EXIT; rm -f \"\$tmp\"; exit 130' INT &&\n"
+# shellcheck disable=SC2016
+printf "      trap 'trap - EXIT; rm -f \"\$tmp\"; exit 143' TERM &&\n"
+# shellcheck disable=SC2016
+printf '      openssl rand -out "$tmp" 32 &&\n'
+# shellcheck disable=SC2016
+printf '      chmod 600 "$tmp" &&\n'
+# shellcheck disable=SC2016
+printf '      { ln "$tmp" "$key" 2>/dev/null || [ -e "$key" ] || [ -L "$key" ]; }\n'
+printf '    fi\n'
+printf '  ) &&\n'
 # shellcheck disable=SC2016
 printf '  ONSHELF_DATA_DIR="$HOME/.onshelf" ONSHELF_MASTER_KEY_FILE="$HOME/.config/onshelf/master.key" %s\n' "$run_cmd"
 printf 'Then open http://localhost:8085 in your browser.\n'
