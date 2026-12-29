@@ -599,7 +599,13 @@
                 <div class="stack-sm">
                   <pre class="code-block"><code># macOS &amp; Linux
 curl -fsSL https://onshelf.cc/install.sh | sh
-ONSHELF_DATA_DIR="$HOME/.onshelf" onshelf</code></pre>
+(
+  umask 077 &amp;&amp;
+  mkdir -p "$HOME/.config/onshelf" &amp;&amp;
+  chmod 700 "$HOME/.config/onshelf" &amp;&amp;
+  { [ -e "$HOME/.config/onshelf/master.key" ] || [ -L "$HOME/.config/onshelf/master.key" ] || openssl rand -out "$HOME/.config/onshelf/master.key" 32; }
+) &amp;&amp;
+ONSHELF_DATA_DIR="$HOME/.onshelf" ONSHELF_MASTER_KEY_FILE="$HOME/.config/onshelf/master.key" "$HOME/.local/bin/onshelf"</code></pre>
                   <pre class="code-block"><code># Windows (PowerShell)
 irm https://onshelf.cc/install.ps1 | iex
 $env:ONSHELF_DATA_DIR = "$env:LOCALAPPDATA\OnShelf"; onshelf</code></pre>

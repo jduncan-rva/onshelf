@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestReleaseCheckerLiveHeadersAndNoCache(t *testing.T) {
@@ -213,5 +214,105 @@ func TestReleaseCheckerUnreachable(t *testing.T) {
 	}
 	if strings.Contains(upErr.Message, srv.URL) {
 		t.Fatalf("client message leaked upstream URL: %q", upErr.Message)
+	}
+}
+
+func TestReleaseCheckerStalledUpstream(t *testing.T) {
+	t.Parallel()
+
+	const (
+		clientTimeout = 100 * time.Millisecond
+		maxDuration   = 2 * time.Second
+		partialSecret = "partial-secret-tag-value"
+	)
+
+	tests := []struct {
+		name         string
+		afterHeaders bool
+	}{
+		{name: "stall before headers", afterHeaders: false},
+		{name: "stall after headers", afterHeaders: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			release := make(chan struct{})
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if hits.Add(1) == 1 {
+					if tc.afterHeaders {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusOK)
+						_, _ = w.Write([]byte(`{"tag_name":"` + partialSecret))
+						if f, ok := w.(http.Flusher); ok {
+							f.Flush()
+						}
+					}
+					select {
+					case <-r.Context().Done():
+					case <-release:
+					}
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"tag_name":"v2026.12.24-newsha"}`))
+			}))
+			t.Cleanup(srv.Close)
+			t.Cleanup(func() { close(release) })
+
+			client := &http.Client{
+				Timeout: clientTimeout,
+				CheckRedirect: func(*http.Request, []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
+			}
+			checker := NewReleaseCheckerForTest(srv.URL, client, func() Info {
+				return Info{Version: "v2026.12.01-oldsha", Commit: "oldsha", BuildTime: "2026-12-01T00:00:00Z"}
+			})
+
+			start := time.Now()
+			res, err := checker.Check(context.Background())
+			elapsed := time.Since(start)
+
+			if elapsed >= maxDuration {
+				t.Fatalf("stalled check took %v, want < %v", elapsed, maxDuration)
+			}
+			if res != (ReleaseCheckResult{}) {
+				t.Fatalf("expected zero ReleaseCheckResult on stall, got %+v", res)
+			}
+			if err == nil {
+				t.Fatal("expected error on stalled upstream, got nil")
+			}
+			var upErr *UpstreamError
+			if !errors.As(err, &upErr) {
+				t.Fatalf("expected *UpstreamError, got %T: %v", err, err)
+			}
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expected context.DeadlineExceeded in error chain, got %T: %v", err, err)
+			}
+			if upErr.Message != "GitHub release check timed out" {
+				t.Fatalf("UpstreamError.Message = %q, want %q (cause: %v)", upErr.Message, "GitHub release check timed out", upErr.Cause)
+			}
+			if strings.Contains(upErr.Message, srv.URL) || strings.Contains(upErr.Message, partialSecret) {
+				t.Fatalf("UpstreamError.Message leaked upstream details: %q", upErr.Message)
+			}
+			if hits.Load() != 1 {
+				t.Fatalf("upstream hits after stall = %d, want 1", hits.Load())
+			}
+
+			got, err := checker.Check(context.Background())
+			if err != nil {
+				t.Fatalf("subsequent healthy Check error: %v", err)
+			}
+			wantURL := "https://github.com/jduncan-rva/onshelf/releases/tag/v2026.12.24-newsha"
+			if got.Tag != "v2026.12.24-newsha" || got.URL != wantURL || !got.UpdateAvailable {
+				t.Fatalf("subsequent healthy result = %+v", got)
+			}
+			if hits.Load() != 2 {
+				t.Fatalf("upstream hits after recovery = %d, want 2", hits.Load())
+			}
+		})
 	}
 }
