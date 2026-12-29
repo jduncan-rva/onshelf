@@ -32,6 +32,7 @@ const (
 	pollInterval  = time.Hour
 	syncTimeout   = 15 * time.Minute
 	dbTimeout     = 5 * time.Second
+	stagingPrefix = ".staging-"
 )
 
 // requiredTables must exist in every installed OpenWarnings SQLite dataset.
@@ -123,8 +124,9 @@ type Service struct {
 	stopOnce  sync.Once
 }
 
-// NewService validates the configuration and loads any installed dataset read-only. It makes no
-// network calls; a dataset that fails to load is logged, cleared and replaced by the embedded taxonomy.
+// NewService validates the configuration, reclaims any leftover staging directories, and loads any
+// installed dataset read-only. It makes no network calls; a dataset that fails to load is logged,
+// cleared and replaced by the embedded taxonomy.
 func NewService(ctx context.Context, cfg Config) (*Service, error) {
 	if cfg.StateStore == nil || cfg.DataDir == "" {
 		return nil, errors.New("openwarnings: StateStore and DataDir are required")
@@ -153,6 +155,9 @@ func NewService(ctx context.Context, cfg Config) (*Service, error) {
 	if err := os.MkdirAll(releases, 0o700); err != nil {
 		return nil, fmt.Errorf("openwarnings: create releases dir: %w", err)
 	}
+	if err := cleanStagingDirs(releases); err != nil {
+		return nil, err
+	}
 	svcCtx, cancel := context.WithCancel(context.Background())
 	s := &Service{
 		state: cfg.StateStore, releases: releases, disabled: cfg.Disabled, custom: custom, contribute: contribute,
@@ -164,6 +169,23 @@ func NewService(ctx context.Context, cfg Config) (*Service, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+func cleanStagingDirs(releases string) error {
+	entries, err := os.ReadDir(releases)
+	if err != nil {
+		return fmt.Errorf("openwarnings: list releases dir %s: %w", releases, err)
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), stagingPrefix) {
+			continue
+		}
+		path := filepath.Join(releases, e.Name())
+		if err := os.RemoveAll(path); err != nil {
+			return fmt.Errorf("openwarnings: remove staging dir %s: %w", path, err)
+		}
+	}
+	return nil
 }
 
 func (s *Service) loadInstalled(ctx context.Context) error {
@@ -366,7 +388,7 @@ func stateMatchesManifest(r State, m *Manifest, dir string) bool {
 // install downloads and verifies every artifact into a staging directory, then renames it into
 // place. The active dataset is untouched until swap, so any failure leaves it intact.
 func (s *Service) install(ctx context.Context, m *Manifest, manifestRaw []byte) (*dataset, error) {
-	stage, err := os.MkdirTemp(s.releases, ".staging-")
+	stage, err := os.MkdirTemp(s.releases, stagingPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("create staging dir: %w", err)
 	}
@@ -448,7 +470,7 @@ func (s *Service) swap(ds *dataset) {
 		return
 	}
 	for _, e := range entries {
-		if e.Name() == ds.dir || strings.HasPrefix(e.Name(), ".staging-") {
+		if e.Name() == ds.dir || strings.HasPrefix(e.Name(), stagingPrefix) {
 			continue
 		}
 		if err := os.RemoveAll(filepath.Join(s.releases, e.Name())); err != nil {
