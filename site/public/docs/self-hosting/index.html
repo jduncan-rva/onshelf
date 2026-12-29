@@ -157,11 +157,13 @@ curl -fsS http://127.0.0.1:8089/api/v1/health</code></pre>
             <p>The fastest way to install the latest release binary—automatically detects your platform, downloads from GitHub Releases, and verifies the SHA-256 checksum:</p>
             <pre class="code-block"><code># macOS &amp; Linux (installs to ~/.local/bin)
 curl -fsSL https://onshelf.cc/install.sh | sh
-mkdir -p "$HOME/.config/onshelf"
-openssl rand -out "$HOME/.config/onshelf/master.key" 32 &amp;&amp; chmod 600 "$HOME/.config/onshelf/master.key"
-ONSHELF_DATA_DIR="$HOME/.onshelf" \
-ONSHELF_MASTER_KEY_FILE="$HOME/.config/onshelf/master.key" \
-onshelf</code></pre>
+(
+  umask 077 &amp;&amp;
+  mkdir -p "$HOME/.config/onshelf" &amp;&amp;
+  chmod 700 "$HOME/.config/onshelf" &amp;&amp;
+  { [ -e "$HOME/.config/onshelf/master.key" ] || [ -L "$HOME/.config/onshelf/master.key" ] || openssl rand -out "$HOME/.config/onshelf/master.key" 32; }
+) &amp;&amp;
+ONSHELF_DATA_DIR="$HOME/.onshelf" ONSHELF_MASTER_KEY_FILE="$HOME/.config/onshelf/master.key" "$HOME/.local/bin/onshelf"</code></pre>
             <pre class="code-block"><code># Windows PowerShell (installs to %LOCALAPPDATA%\Programs\OnShelf)
 irm https://onshelf.cc/install.ps1 | iex
 $bytes = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
