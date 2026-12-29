@@ -217,8 +217,7 @@ type publishFixture struct {
 	dir            string
 	bundleBytes    []byte
 	bundleSHA      string
-	secretsDir     string
-	tokenFile      string
+	pubFile        string
 	shimBin        string
 	signTool       string
 	signLog        string
@@ -267,15 +266,15 @@ func newPublishFixture(t *testing.T, omitEntries ...string) *publishFixture {
 	bundleSHA := sha256Hex(bundleBytes)
 
 	dir := t.TempDir()
-	secretsDir := filepath.Join(dir, "secrets")
+	pubDir := filepath.Join(dir, "publishers")
 	shimBin := filepath.Join(dir, "bin")
-	for _, d := range []string{secretsDir, shimBin} {
+	for _, d := range []string{pubDir, shimBin} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	tokenFile := filepath.Join(secretsDir, "onshelf-github-release-token")
-	if err := os.WriteFile(tokenFile, []byte("ghp_test_token\n"), 0o600); err != nil {
+	pubFile := filepath.Join(pubDir, "github-releases-onshelf.json")
+	if err := os.WriteFile(pubFile, []byte(`{"repository":"jduncan-rva/onshelf","token":"ghp_test_token"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	signLog := filepath.Join(dir, "sign.log")
@@ -293,8 +292,7 @@ done`)
 		dir:            dir,
 		bundleBytes:    bundleBytes,
 		bundleSHA:      bundleSHA,
-		secretsDir:     secretsDir,
-		tokenFile:      tokenFile,
+		pubFile:        pubFile,
 		shimBin:        shimBin,
 		signTool:       signTool,
 		signLog:        signLog,
@@ -364,14 +362,14 @@ func (f *publishFixture) defaultOutputs(wantSHA string) string {
 func (f *publishFixture) run(t *testing.T, overrides map[string]string) (int, string) {
 	t.Helper()
 	envMap := map[string]string{
-		"PATH":                        f.shimBin + ":/usr/bin:/bin",
-		"WEDGWOOD_RELEASE_OUTPUTS":    f.defaultOutputs(f.bundleSHA),
-		"WEDGWOOD_API_URL":            f.srv.URL,
-		"WEDGWOOD_POD_TOKEN":          "pod-tok",
-		"WEDGWOOD_SECRETS_DIR":        f.secretsDir,
-		"ONSHELF_GITHUB_API_URL":      f.srv.URL,
-		"ONSHELF_GITHUB_UPLOAD_URL":   f.srv.URL,
-		"ONSHELF_APPLE_CLI_SIGN_TOOL": f.signTool,
+		"PATH":                     f.shimBin + ":/usr/bin:/bin",
+		"WEDGWOOD_RELEASE_OUTPUTS": f.defaultOutputs(f.bundleSHA),
+		"WEDGWOOD_API_URL":         f.srv.URL,
+		"WEDGWOOD_POD_TOKEN":       "pod-tok",
+		"WEDGWOOD_STORE_PUBLISHER_GITHUB_RELEASES_ONSHELF_FILE": f.pubFile,
+		"ONSHELF_GITHUB_API_URL":                                f.srv.URL,
+		"ONSHELF_GITHUB_UPLOAD_URL":                             f.srv.URL,
+		"ONSHELF_APPLE_CLI_SIGN_TOOL":                           f.signTool,
 	}
 	for k, v := range overrides {
 		if v == "" {
@@ -603,32 +601,35 @@ func TestPublishGitHubReleaseFailClosed(t *testing.T) {
 		}
 	})
 
-	t.Run("init env and token guards", func(t *testing.T) {
+	t.Run("init env and publisher guards", func(t *testing.T) {
 		t.Parallel()
 		cases := []struct {
 			name      string
 			overrides map[string]string
-			token     *string
+			pubBody   *string
 			want      string
 		}{
 			{"missing WEDGWOOD_RELEASE_OUTPUTS", map[string]string{"WEDGWOOD_RELEASE_OUTPUTS": ""}, nil, "WEDGWOOD_RELEASE_OUTPUTS is required"},
 			{"missing WEDGWOOD_API_URL", map[string]string{"WEDGWOOD_API_URL": ""}, nil, "WEDGWOOD_API_URL and WEDGWOOD_POD_TOKEN are required"},
 			{"missing WEDGWOOD_POD_TOKEN", map[string]string{"WEDGWOOD_POD_TOKEN": ""}, nil, "WEDGWOOD_API_URL and WEDGWOOD_POD_TOKEN are required"},
-			{"missing token secret", nil, nil, "token secret missing or empty"},
-			{"empty token secret", nil, strPtr(""), "token secret missing or empty"},
-			{"newline-only token secret", nil, strPtr("\n"), "is blank"},
-			{"whitespace-only token secret", nil, strPtr("   \t\n"), "is blank"},
+			{"missing publisher env var", map[string]string{"WEDGWOOD_STORE_PUBLISHER_GITHUB_RELEASES_ONSHELF_FILE": ""}, nil, "WEDGWOOD_STORE_PUBLISHER_GITHUB_RELEASES_ONSHELF_FILE is required"},
+			{"missing publisher file", nil, nil, "publisher file missing or empty"},
+			{"empty publisher file", nil, strPtr(""), "publisher file missing or empty"},
+			{"missing token field", nil, strPtr(`{"repository":"jduncan-rva/onshelf"}`), "missing token"},
+			{"blank token", nil, strPtr(`{"repository":"jduncan-rva/onshelf","token":"   \t\n"}`), "token is blank"},
+			{"missing repository field", nil, strPtr(`{"token":"ghp_test_token"}`), "missing repository"},
+			{"blank repository", nil, strPtr(`{"repository":"   ","token":"ghp_test_token"}`), "missing repository"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				f := newPublishFixture(t)
-				if tc.name == "missing token secret" {
-					if err := os.Remove(f.tokenFile); err != nil {
+				if tc.name == "missing publisher file" {
+					if err := os.Remove(f.pubFile); err != nil {
 						t.Fatal(err)
 					}
-				} else if tc.token != nil {
-					if err := os.WriteFile(f.tokenFile, []byte(*tc.token), 0o600); err != nil {
+				} else if tc.pubBody != nil {
+					if err := os.WriteFile(f.pubFile, []byte(*tc.pubBody), 0o600); err != nil {
 						t.Fatal(err)
 					}
 				}

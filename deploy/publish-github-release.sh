@@ -10,10 +10,9 @@
 # Stock macOS only: bash 3.2, BSD tar, shasum, curl, /usr/bin/python3.
 set -euo pipefail
 
-GITHUB_REPO="${ONSHELF_GITHUB_REPO:-jduncan-rva/onshelf}"
 GITHUB_API="${ONSHELF_GITHUB_API_URL:-https://api.github.com}"
 GITHUB_UPLOAD_API="${ONSHELF_GITHUB_UPLOAD_URL:-https://uploads.github.com}"
-SECRETS_DIR="${WEDGWOOD_SECRETS_DIR:-/run/secrets}"
+PUBLISHER_FILE="${ONSHELF_GITHUB_PUBLISHER_FILE:-${WEDGWOOD_STORE_PUBLISHER_GITHUB_RELEASES_ONSHELF_FILE:-}}"
 PYTHON="${ONSHELF_PYTHON:-/usr/bin/python3}"
 SIGN_TOOL="${ONSHELF_APPLE_CLI_SIGN_TOOL:-$HOME/.local/bin/apple-macos-cli-sign-notarize}"
 # Keep BSD tar from adding AppleDouble ._ entries to the repacked archives.
@@ -93,14 +92,21 @@ if [ -z "${WEDGWOOD_API_URL:-}" ] || [ -z "${WEDGWOOD_POD_TOKEN:-}" ]; then
   fail "WEDGWOOD_API_URL and WEDGWOOD_POD_TOKEN are required"
 fi
 
-token_file="${SECRETS_DIR}/onshelf-github-release-token"
-if [ ! -s "$token_file" ]; then
-  fail "GitHub token secret missing or empty at $token_file"
+if [ -z "$PUBLISHER_FILE" ]; then
+  fail "WEDGWOOD_STORE_PUBLISHER_GITHUB_RELEASES_ONSHELF_FILE is required"
 fi
-GITHUB_TOKEN="$(tr -d '\r\n' < "$token_file")"
+if [ ! -s "$PUBLISHER_FILE" ]; then
+  fail "GitHub publisher file missing or empty at $PUBLISHER_FILE"
+fi
+GITHUB_TOKEN="$(json_get token < "$PUBLISHER_FILE")" || fail "GitHub publisher file missing token"
 case "$GITHUB_TOKEN" in
   *[![:space:]]*) ;;
-  *) fail "GitHub token secret at $token_file is blank" ;;
+  *) fail "GitHub publisher token is blank" ;;
+esac
+GITHUB_REPO="${ONSHELF_GITHUB_REPO:-$(json_get repository < "$PUBLISHER_FILE" || true)}"
+case "$GITHUB_REPO" in
+  *[![:space:]]*) ;;
+  *) fail "GitHub publisher file missing repository" ;;
 esac
 
 if [ ! -x "$SIGN_TOOL" ]; then

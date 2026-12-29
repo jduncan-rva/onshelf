@@ -157,8 +157,6 @@
       ]
     },
     "site": {
-      "kind": "podman",
-      "target": "cloudflare-pages",
       "url": "https://onshelf.cc",
       "image": "@default/wedgwood/stack-node:latest",
       "build_caches": [],
@@ -167,12 +165,16 @@
       "triggers": ["ci"],
       "paths": ["site/public/**"],
       "uses": ["site-bundle"],
-      "bindings": { "secrets": ["onshelf-cloudflare"] },
       "steps": [
         {
           "name": "deploy",
-          "secrets": ["onshelf-cloudflare"],
-          "command": "./site/deploy.sh"
+          "type": "cloudflare_pages",
+          "publisher": "onshelf-cloudflare",
+          "with": {
+            "project": "onshelf",
+            "branch": "main",
+            "output": "site-bundle"
+          }
         }
       ]
     },
@@ -186,8 +188,8 @@
       "triggers": ["manual"],
       "bindings": {
         "oci_push": ["onshelf-ghcr"],
-        "secrets": ["onshelf-github-release-token"],
         "store_publishers": [
+          { "kind": "github_releases", "name": "onshelf" },
           { "kind": "apple_dev_id", "name": "brandcast-dev-id" },
           { "kind": "apple_asc", "name": "brandcast-apple" }
         ]
@@ -210,8 +212,8 @@
           "shell": "bash",
           "node_selector": { "os": "macos", "arch": "arm64", "xcode": "true" },
           "timeout_minutes": 45,
-          "secrets": ["onshelf-github-release-token"],
           "store_publishers": [
+            { "kind": "github_releases", "name": "onshelf" },
             { "kind": "apple_dev_id", "name": "brandcast-dev-id" },
             { "kind": "apple_asc", "name": "brandcast-apple" }
           ],

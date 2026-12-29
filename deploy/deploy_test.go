@@ -64,7 +64,6 @@ func TestDeployScriptsSyntax(t *testing.T) {
 		"build-binaries.sh",
 		"publish-ghcr.sh",
 		"publish-github-release.sh",
-		"../site/deploy.sh",
 	} {
 		if out, err := exec.Command("bash", "-n", script).CombinedOutput(); err != nil {
 			t.Fatalf("bash -n %s failed: %v\n%s", script, err, out)
