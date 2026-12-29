@@ -182,6 +182,43 @@ body {
 			},
 		},
 		{
+			name: "rejects static.onshelf.cc for non-media script, link, and CSS loads while allowing HTML media",
+			files: map[string]string{
+				"index.html": `<!doctype html>
+<html>
+<head>
+  <link rel="stylesheet" href="https://static.onshelf.cc/site.css">
+  <link rel="preload" as="font" href="https://static.onshelf.cc/fonts/figtree.woff2">
+  <link rel="preconnect" href="https://static.onshelf.cc/">
+  <script src="https://static.onshelf.cc/app.js"></script>
+</head>
+<body>
+  <img src="https://static.onshelf.cc/screenshots/catalog-light.png" alt="">
+  <picture>
+    <source srcset="https://static.onshelf.cc/screenshots/catalog-dark.png 2x">
+  </picture>
+  <video poster="https://static.onshelf.cc/screenshots/poster.png"></video>
+</body>
+</html>`,
+				"assets/site.css": `
+@import "https://static.onshelf.cc/import.css";
+@import url("https://static.onshelf.cc/reset.css");
+@font-face { src: url("https://static.onshelf.cc/fonts/literata.woff2"); }
+.hero { background-image: url("https://static.onshelf.cc/screenshots/bg.png"); }`,
+			},
+			wantCount: 8,
+			wantParts: []string{
+				"external resource request in <link>: https://static.onshelf.cc/site.css",
+				"external resource request in <link>: https://static.onshelf.cc/fonts/figtree.woff2",
+				"external resource request in <link>: https://static.onshelf.cc/",
+				"external script request in <script>: https://static.onshelf.cc/app.js",
+				"external CSS @import: https://static.onshelf.cc/import.css",
+				"external CSS url(): https://static.onshelf.cc/reset.css",
+				"external CSS url(): https://static.onshelf.cc/fonts/literata.woff2",
+				"external CSS url(): https://static.onshelf.cc/screenshots/bg.png",
+			},
+		},
+		{
 			name: "flags external video src and audio source media",
 			files: map[string]string{
 				"index.html": `<!doctype html>
