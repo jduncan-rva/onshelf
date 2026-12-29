@@ -208,29 +208,49 @@ func scanTags(src string) []htmlTag {
 		if start+1 >= len(src) {
 			break
 		}
-		next := src[start+1]
-		if next == '/' || next == '!' || next == '?' {
-			end := findTagEnd(src, start+1)
-			if end < 0 {
-				break
-			}
-			i = end + 1
+		if !isTagStart(src, start) {
+			i = start + 1
 			continue
 		}
 		end := findTagEnd(src, start+1)
 		if end < 0 {
 			break
 		}
-		if tag, ok := parseTagContent(src[start+1 : end]); ok {
-			tags = append(tags, tag)
+		next := src[start+1]
+		if next != '/' && next != '!' && next != '?' {
+			if tag, ok := parseTagContent(src[start+1 : end]); ok {
+				tags = append(tags, tag)
+			}
 		}
 		i = end + 1
 	}
 	return tags
 }
 
+func isTagStart(src string, start int) bool {
+	if start+1 >= len(src) {
+		return false
+	}
+	next := src[start+1]
+	if isASCIIAlpha(next) {
+		return true
+	}
+	if next == '/' || next == '?' {
+		return start+2 < len(src) && isASCIIAlpha(src[start+2])
+	}
+	if next == '!' {
+		return start+2 < len(src) && (isASCIIAlpha(src[start+2]) || src[start+2] == '[')
+	}
+	return false
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
 func findTagEnd(src string, start int) int {
 	var quote byte
+	expectQuote := false
 	for i := start; i < len(src); i++ {
 		c := src[i]
 		if quote != 0 {
@@ -239,19 +259,26 @@ func findTagEnd(src string, start int) int {
 			}
 			continue
 		}
-		if c == '"' || c == '\'' {
-			quote = c
-			continue
-		}
-		if c == '>' {
+		switch c {
+		case '>':
 			return i
+		case '=':
+			expectQuote = true
+		case '"', '\'':
+			if expectQuote {
+				quote = c
+			}
+			expectQuote = false
+		case ' ', '\t', '\r', '\n':
+		default:
+			expectQuote = false
 		}
 	}
 	return -1
 }
 
 func parseTagContent(raw string) (htmlTag, bool) {
-	raw = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), "/"))
+	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return htmlTag{}, false
 	}
@@ -260,6 +287,9 @@ func parseTagContent(raw string) (htmlTag, bool) {
 		return htmlTag{name: strings.ToLower(raw), attrs: map[string]string{}}, true
 	}
 	name := strings.ToLower(raw[:nameEnd])
+	if name == "" {
+		return htmlTag{}, false
+	}
 	attrs := make(map[string]string)
 	for _, m := range reAttr.FindAllStringSubmatch(raw[nameEnd:], -1) {
 		key := strings.ToLower(m[1])
@@ -445,17 +475,24 @@ func cssDeclarations(css string, isInline bool) []string {
 	var decls []string
 	var buf strings.Builder
 	depth := 0
+	flush := func() {
+		if s := strings.TrimSpace(buf.String()); s != "" {
+			decls = append(decls, s)
+		}
+		buf.Reset()
+	}
 	for i := 0; i < len(css); i++ {
 		switch css[i] {
 		case '{':
-			if depth > 0 {
-				buf.Reset()
-			}
+			buf.Reset()
 			depth++
+		case ';':
+			if depth > 0 {
+				flush()
+			}
 		case '}':
 			if depth > 0 {
-				decls = append(decls, splitNonEmpty(buf.String(), ';')...)
-				buf.Reset()
+				flush()
 				depth--
 			}
 		default:
