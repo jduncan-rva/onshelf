@@ -17,6 +17,8 @@ type uploadStaticFixture struct {
 	secretsDir string
 	scriptPath string
 	basePath   string
+	// failURL makes the curl stub exit 22 when it is the upload target.
+	failURL string
 }
 
 func uploadStaticNewFixture(t *testing.T) *uploadStaticFixture {
@@ -30,10 +32,15 @@ func uploadStaticNewFixture(t *testing.T) *uploadStaticFixture {
 
 	curlStub := `#!/bin/sh
 set -eu
+last=""
 for arg in "$@"; do
   printf '%s\n' "$arg" >> "$TEST_CURL_LOG"
+  last="$arg"
 done
 printf '%s\n' "---" >> "$TEST_CURL_LOG"
+if [ -n "${TEST_CURL_FAIL_URL:-}" ] && [ "$last" = "$TEST_CURL_FAIL_URL" ]; then
+  exit 22
+fi
 `
 	if err := os.WriteFile(filepath.Join(stubBin, "curl"), []byte(curlStub), 0o755); err != nil {
 		t.Fatalf("write curl stub: %v", err)
@@ -66,6 +73,9 @@ func uploadStaticRun(t *testing.T, fx *uploadStaticFixture, dir string, withCred
 		"HOME=" + fx.root,
 		"TEST_CURL_LOG=" + fx.curlLog,
 		"WEDGWOOD_SECRETS_DIR=" + fx.secretsDir,
+	}
+	if fx.failURL != "" {
+		env = append(env, "TEST_CURL_FAIL_URL="+fx.failURL)
 	}
 	if withCreds {
 		env = append(env,
@@ -238,4 +248,43 @@ func TestUploadStaticRejectsBadArgs(t *testing.T) {
 		t.Fatalf("missing trailing slash: got exit %d, want 2 (stderr: %s)", code, stderr)
 	}
 	uploadStaticAssertNoCurl(t, fx)
+}
+
+func TestUploadStaticStopsOnCurlFailure(t *testing.T) {
+	t.Parallel()
+
+	fx := uploadStaticNewFixture(t)
+	files := []string{"a.png", "b.png", "c.png", "d.png"}
+	var paths []string
+	for _, name := range files {
+		file := filepath.Join(fx.root, name)
+		if err := os.WriteFile(file, []byte("png"), 0o644); err != nil {
+			t.Fatalf("write file: %v", err)
+		}
+		paths = append(paths, file)
+	}
+	fx.failURL = "https://acct123.r2.cloudflarestorage.com/onshelf-static/screenshots/b.png"
+
+	stdout, stderr, code := uploadStaticRun(t, fx, "", true, append([]string{"screenshots/"}, paths...)...)
+	if code == 0 {
+		t.Fatalf("got exit 0, want nonzero when curl fails (stdout: %s, stderr: %s)", stdout, stderr)
+	}
+	wantStdout := "https://static.example.com/screenshots/a.png\n"
+	if stdout != wantStdout {
+		t.Fatalf("got stdout %q, want %q (failed object must not be printed)", stdout, wantStdout)
+	}
+
+	logBytes, err := os.ReadFile(fx.curlLog)
+	if err != nil {
+		t.Fatalf("read curl log: %v", err)
+	}
+	log := string(logBytes)
+	if !strings.Contains(log, fx.failURL) {
+		t.Fatalf("curl log missing failed upload %q:\n%s", fx.failURL, log)
+	}
+	for _, name := range []string{"c.png", "d.png"} {
+		if strings.Contains(log, name) {
+			t.Fatalf("curl invoked for %s after failure:\n%s", name, log)
+		}
+	}
 }
