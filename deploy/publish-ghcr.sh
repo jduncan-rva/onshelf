@@ -4,6 +4,8 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=deploy/release-manifest.sh
+source "$script_dir/release-manifest.sh"
 GITHUB_REPO="${ONSHELF_GITHUB_REPO:-jduncan-rva/onshelf}"
 GHCR_IMAGE="${ONSHELF_GHCR_IMAGE:-ghcr.io/${GITHUB_REPO}}"
 SRC_TLS_VERIFY="${ONSHELF_REGISTRY_TLS_VERIFY:-false}"
@@ -14,23 +16,11 @@ fail() {
   exit 1
 }
 
-json_get() {
-  "$PYTHON" -c '
-import json, sys
-v = json.load(sys.stdin)
-for k in sys.argv[1:]:
-    v = v.get(k) if isinstance(v, dict) else None
-if v is None or v == "":
-    sys.exit("missing JSON field " + ".".join(sys.argv[1:]))
-print(v)
-' "$@"
-}
-
 if [ -z "${WEDGWOOD_RELEASE_OUTPUTS:-}" ]; then
   fail "WEDGWOOD_RELEASE_OUTPUTS is required"
 fi
 
-IMAGE_REF="$(printf '%s' "$WEDGWOOD_RELEASE_OUTPUTS" | json_get onshelf-image image_ref)" \
+IMAGE_REF="$(printf '%s' "$WEDGWOOD_RELEASE_OUTPUTS" | onshelf_json_get onshelf-image image_ref)" \
   || fail "missing onshelf-image.image_ref in WEDGWOOD_RELEASE_OUTPUTS"
 
 if [[ ! "$IMAGE_REF" =~ @sha256:[0-9a-f]{64}$ ]]; then

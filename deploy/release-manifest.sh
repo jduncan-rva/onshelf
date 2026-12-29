@@ -73,3 +73,18 @@ onshelf_manifest_archives() {
     print substr($0, 67)
   }' "$manifest"
 }
+
+# Reads JSON on stdin and prints the value at the dotted key path.
+# Honors $PYTHON (defaults to python3). Fails with "missing JSON field <path>"
+# when a key is absent, a non-object is traversed, or the value is empty.
+onshelf_json_get() {
+  "${PYTHON:-python3}" -c '
+import json, sys
+v = json.load(sys.stdin)
+for k in sys.argv[1:]:
+    v = v.get(k) if isinstance(v, dict) else None
+if v is None or v == "":
+    sys.exit("missing JSON field " + ".".join(sys.argv[1:]))
+print(v)
+' "$@"
+}
