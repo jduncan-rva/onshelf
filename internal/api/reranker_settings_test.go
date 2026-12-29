@@ -27,7 +27,7 @@ func TestHouseholdRerankerSettingsAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := NewServer(Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, filepath.Join(dir, "covers")), Reranker: store})
+	srv := newTestServer(Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, filepath.Join(dir, "covers")), Reranker: store})
 
 	const secret = "sk-reranker-secret-never-echoed"
 	mode := "ok"
@@ -124,7 +124,7 @@ func TestHouseholdRerankerSettingsDecryptRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	newServer := func(rs *llm.RerankerStore) *Server {
-		return NewServer(Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, filepath.Join(dir, "covers")), Reranker: rs})
+		return newTestServer(Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, filepath.Join(dir, "covers")), Reranker: rs})
 	}
 	srv := newServer(store)
 

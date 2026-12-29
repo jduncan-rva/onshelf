@@ -92,7 +92,7 @@ func TestHSTSThroughServer(t *testing.T) {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	srv := NewServer(Config{
+	srv := newTestServer(Config{
 		Auth:         auth.NewStore(conn),
 		Library:      library.NewStore(conn, filepath.Join(dir, "covers")),
 		Resolver:     metadata.NewResolver(metadata.Config{Disabled: true}),

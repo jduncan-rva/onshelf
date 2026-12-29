@@ -22,7 +22,7 @@ func TestPooledWorkerWakes(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
-	srv := NewServer(Config{Auth: auth.NewStore(conn), Library: lib})
+	srv := newTestServer(Config{Auth: auth.NewStore(conn), Library: lib})
 
 	var mu sync.Mutex
 	var wakes []WorkerKind

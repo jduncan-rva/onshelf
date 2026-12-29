@@ -88,10 +88,6 @@ func newSharedState(trustedProxies []netip.Prefix) *sharedState {
 	}
 }
 
-func NewServer(cfg Config) *Server {
-	return newServer(cfg, newSharedState(cfg.TrustedProxies), newEndpointLimiter(), nil)
-}
-
 func newServer(cfg Config, shared *sharedState, limits *endpointLimiter, binding *familyBinding) *Server {
 	s := &Server{
 		cfg:         cfg,

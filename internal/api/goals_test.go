@@ -19,7 +19,7 @@ func TestGoalsAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	srv := NewServer(Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, filepath.Join(dir, "covers"))})
+	srv := newTestServer(Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, filepath.Join(dir, "covers"))})
 	setup := httptest.NewRecorder()
 	setupReq := httptest.NewRequest("POST", "/api/v1/auth/setup", strings.NewReader(`{"email":"a@example.test","display_name":"A","password":"password123"}`))
 	setupReq.Header.Set("Content-Type", "application/json")

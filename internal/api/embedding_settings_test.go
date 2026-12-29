@@ -31,7 +31,7 @@ func TestHouseholdEmbeddingSettingsAPI(t *testing.T) {
 	}
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
 	newServer := func(es *llm.EmbeddingStore) *Server {
-		return NewServer(Config{Auth: auth.NewStore(conn), Library: lib, Embeddings: es})
+		return newTestServer(Config{Auth: auth.NewStore(conn), Library: lib, Embeddings: es})
 	}
 	srv := newServer(store)
 
