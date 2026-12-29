@@ -138,15 +138,62 @@ func (s *Store) ListWorkEmbeddingJobs(ctx context.Context, modelID string, limit
 	return s.ListWorkEmbeddingJobsAfter(ctx, modelID, EmbeddingCursor{}, limit)
 }
 
+// CountWorkEmbeddingJobs returns the number of non-placeholder works needing
+// an embedding or a due retry under modelID without retaining rendered catalog
+// text or mutating stored embedding revisions.
+func (s *Store) CountWorkEmbeddingJobs(ctx context.Context, modelID string) (int, error) {
+	var count int
+	err := s.eachWorkEmbeddingCandidate(ctx, modelID, EmbeddingCursor{}, func(_ EmbeddingJob, c catalogFields, sameModel, retry bool, oldHash string) error {
+		if sameModel && !retry && contentHash(c.text(maxEmbeddingDescription)) == oldHash {
+			return nil
+		}
+		count++
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("count work embedding jobs: %w", err)
+	}
+	return count, nil
+}
+
 // ListWorkEmbeddingJobsAfter is ListWorkEmbeddingJobs starting strictly after
 // after. The zero cursor starts at the beginning.
 func (s *Store) ListWorkEmbeddingJobsAfter(ctx context.Context, modelID string, after EmbeddingCursor, limit int) ([]EmbeddingJob, error) {
+	var jobs, unchanged []EmbeddingJob
+	err := s.eachWorkEmbeddingCandidate(ctx, modelID, after, func(job EmbeddingJob, c catalogFields, sameModel, retry bool, oldHash string) error {
+		catalogText := c.text(maxEmbeddingDescription)
+		job.ContentHash = contentHash(catalogText)
+		if sameModel && job.ContentHash == oldHash && !retry {
+			unchanged = append(unchanged, job)
+			return nil
+		}
+		job.Text = catalogText
+		jobs = append(jobs, job)
+		if limit > 0 && len(jobs) >= limit {
+			return errStopRows
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list work embedding jobs: %w", err)
+	}
+	if err := s.syncEmbeddingRevisions(ctx, modelID, unchanged); err != nil {
+		return nil, fmt.Errorf("sync work embedding revisions: %w", err)
+	}
+	return jobs, nil
+}
+
+func (s *Store) eachWorkEmbeddingCandidate(
+	ctx context.Context,
+	modelID string,
+	after EmbeddingCursor,
+	fn func(job EmbeddingJob, c catalogFields, sameModel, retry bool, oldHash string) error,
+) error {
 	if after == (EmbeddingCursor{}) {
 		after.CreatedAt = math.MinInt64
 	}
 	now := s.now().UnixMilli()
-	var jobs, unchanged []EmbeddingJob
-	err := s.eachRow(ctx, `
+	return s.eachRow(ctx, `
 		SELECT w.id, w.created_at, w.embedding_rev, `+catalogTextColumns+`,
 			COALESCE(e.model_id = ?, 0), COALESCE(e.content_hash, ''),
 			COALESCE(e.vector IS NULL AND e.next_at > 0 AND e.next_at <= ?, 0)
@@ -170,26 +217,8 @@ func (s *Store) ListWorkEmbeddingJobsAfter(ctx context.Context, modelID string, 
 			return nil // placeholder works wait for enrichment
 		}
 		job.Cursor.WorkID = job.WorkID
-		catalogText := c.text(maxEmbeddingDescription)
-		job.ContentHash = contentHash(catalogText)
-		if sameModel && job.ContentHash == oldHash && !retry {
-			unchanged = append(unchanged, job)
-			return nil
-		}
-		job.Text = catalogText
-		jobs = append(jobs, job)
-		if limit > 0 && len(jobs) >= limit {
-			return errStopRows
-		}
-		return nil
+		return fn(job, c, sameModel, retry, oldHash)
 	})
-	if err != nil {
-		return nil, fmt.Errorf("list work embedding jobs: %w", err)
-	}
-	if err := s.syncEmbeddingRevisions(ctx, modelID, unchanged); err != nil {
-		return nil, fmt.Errorf("sync work embedding revisions: %w", err)
-	}
-	return jobs, nil
 }
 
 // Advance the revision without changing the existing vector or retry state.
