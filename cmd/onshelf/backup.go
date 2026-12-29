@@ -149,16 +149,9 @@ func resolveBackupSources(ctx context.Context, dataDir string, family *string) (
 	if err := checkControlSource(dataDir); err != nil {
 		return "", nil, err
 	}
-	if dataDir == "" {
-		return "", nil, errors.New("data directory must not be empty")
-	}
-	abs, err := filepath.Abs(dataDir)
+	base, err := resolveOfflineBase(dataDir)
 	if err != nil {
-		return "", nil, fmt.Errorf("locate data directory: %w", err)
-	}
-	base, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return "", nil, fmt.Errorf("resolve data directory: %w", err)
+		return "", nil, err
 	}
 	control, err := db.OpenExistingControl(filepath.Join(base, "control.db"))
 	if err != nil {
