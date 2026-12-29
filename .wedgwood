@@ -103,7 +103,7 @@
       },
       {
         "name": "binaries",
-        "paths": ["cmd/**", "internal/**", "web/**", "deploy/build-stamp.sh", "deploy/build-binaries.sh", "go.mod", "go.sum"],
+        "paths": ["cmd/**", "internal/**", "web/**", "deploy/build-stamp.sh", "deploy/release-manifest.sh", "deploy/build-binaries.sh", "go.mod", "go.sum"],
         "resources": { "cpu": 4, "memory_mb": 4096 },
         "outputs": {
           "onshelf-binaries": {

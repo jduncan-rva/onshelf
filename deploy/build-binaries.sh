@@ -9,14 +9,8 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
 # shellcheck source=deploy/build-stamp.sh
 source "$script_dir/build-stamp.sh" --canonical
-
-sha256_file() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print $1}'
-  else
-    shasum -a 256 "$1" | awk '{print $1}'
-  fi
-}
+# shellcheck source=deploy/release-manifest.sh
+source "$script_dir/release-manifest.sh"
 
 stage_dir="$(mktemp -d)"
 pkg_root="$(mktemp -d)"
@@ -47,15 +41,7 @@ for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; d
   tar -C "$pkg" -czf "${stage_dir}/onshelf-${VERSION}-${os}-${arch}.tar.gz" "$bin"
 done
 
-shopt -s nullglob
-tarballs=("${stage_dir}"/onshelf-*.tar.gz)
-if [ "${#tarballs[@]}" -eq 0 ]; then
-  echo "build-binaries.sh: no release tarballs produced" >&2
-  exit 1
-fi
-LC_ALL=C printf '%s\n' "${tarballs[@]}" | sort | while IFS= read -r tb; do
-  printf '%s  %s\n' "$(sha256_file "$tb")" "$(basename "$tb")"
-done > "${stage_dir}/SHA256SUMS"
+onshelf_write_sha256sums "$stage_dir"
 
 printf '{"version":"%s","commit":"%s","build_time":"%s"}\n' "$VERSION" "$COMMIT" "$BUILD_TIME" > "${stage_dir}/metadata.json"
 

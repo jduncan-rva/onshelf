@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -64,6 +65,7 @@ func TestDeployScriptsSyntax(t *testing.T) {
 		"build-binaries.sh",
 		"publish-ghcr.sh",
 		"publish-github-release.sh",
+		"release-manifest.sh",
 	} {
 		if out, err := exec.Command("bash", "-n", script).CombinedOutput(); err != nil {
 			t.Fatalf("bash -n %s failed: %v\n%s", script, err, out)
@@ -325,4 +327,160 @@ func TestDevQuadletOperatorEnvContract(t *testing.T) {
 	if !strings.Contains(string(readme), operatorEnvFile) || !strings.Contains(string(readme), "0600") {
 		t.Fatalf("README.md must document %s and mode 0600", operatorEnvFile)
 	}
+}
+
+func runManifestHelper(t *testing.T, script string, env []string, args ...string) (int, string, string) {
+	t.Helper()
+	helperAbs, err := filepath.Abs("release-manifest.sh")
+	if err != nil {
+		t.Fatalf("abs release-manifest.sh: %v", err)
+	}
+	cmd := exec.Command("bash", append([]string{"-c", "set -euo pipefail; source \"$1\"; shift; " + script, "--", helperAbs}, args...)...)
+	cmd.Env = env
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	if err == nil {
+		return 0, stdout.String(), stderr.String()
+	}
+	ee, ok := err.(*exec.ExitError)
+	if !ok {
+		t.Fatalf("exec release-manifest.sh: %v", err)
+	}
+	return ee.ExitCode(), stdout.String(), stderr.String()
+}
+
+func TestReleaseManifestHelper(t *testing.T) {
+	t.Parallel()
+	baseEnv := []string{"PATH=/usr/bin:/bin", "LC_ALL=en_US.UTF-8"}
+
+	t.Run("filters sorts and formats SHA256SUMS", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		archives := map[string][]byte{
+			"onshelf-a.tar.gz":                 []byte("lower-a"),
+			"onshelf-B.tar.gz":                 []byte("upper-b"),
+			"onshelf-v1.0-linux-amd64.tar.gz":  []byte("linux"),
+			"onshelf-v1.0-darwin-amd64.tar.gz": []byte("darwin"),
+		}
+		for name, body := range archives {
+			if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, ignored := range []string{"metadata.json", "other.tar.gz", "SHA256SUMS"} {
+			if err := os.WriteFile(filepath.Join(dir, ignored), []byte("ignore"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Mkdir(filepath.Join(dir, "onshelf-dir.tar.gz"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		sumsPath := filepath.Join(dir, "SHA256SUMS")
+		code, _, stderr := runManifestHelper(t, `onshelf_write_sha256sums "$1" "$2"`, baseEnv, dir, sumsPath)
+		if code != 0 {
+			t.Fatalf("onshelf_write_sha256sums failed code=%d stderr=%s", code, stderr)
+		}
+
+		// LC_ALL=C puts uppercase 'B' before lowercase 'a'.
+		wantOrder := []string{
+			"onshelf-B.tar.gz",
+			"onshelf-a.tar.gz",
+			"onshelf-v1.0-darwin-amd64.tar.gz",
+			"onshelf-v1.0-linux-amd64.tar.gz",
+		}
+		var wantSums strings.Builder
+		for _, name := range wantOrder {
+			wantSums.WriteString(sha256Hex(archives[name]) + "  " + name + "\n")
+		}
+		gotSums, err := os.ReadFile(sumsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(gotSums) != wantSums.String() {
+			t.Fatalf("SHA256SUMS mismatch:\ngot:\n%s\nwant:\n%s", gotSums, wantSums.String())
+		}
+
+		code, stdout, stderr := runManifestHelper(t, `onshelf_manifest_archives "$1"`, baseEnv, sumsPath)
+		if code != 0 {
+			t.Fatalf("onshelf_manifest_archives failed code=%d stderr=%s", code, stderr)
+		}
+		if got := stdout; got != strings.Join(wantOrder, "\n")+"\n" {
+			t.Fatalf("manifest archives mismatch:\ngot:\n%s\nwant:\n%s", got, strings.Join(wantOrder, "\n")+"\n")
+		}
+	})
+
+	t.Run("fails loudly when no archives exist", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "other.tar.gz"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sumsPath := filepath.Join(dir, "SHA256SUMS")
+		code, _, stderr := runManifestHelper(t, `onshelf_write_sha256sums "$1" "$2"`, baseEnv, dir, sumsPath)
+		if code == 0 || !strings.Contains(stderr, "no onshelf-*.tar.gz") {
+			t.Fatalf("expected failure for missing archives, got code=%d stderr=%s", code, stderr)
+		}
+		if _, err := os.Stat(sumsPath); !os.IsNotExist(err) {
+			t.Fatalf("must not create SHA256SUMS when no archives exist")
+		}
+	})
+
+	t.Run("falls back to shasum without sha256sum", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		binDir := filepath.Join(dir, "bin")
+		if err := os.Mkdir(binDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sha256sumPath, err := exec.LookPath("sha256sum")
+		if err != nil {
+			t.Skip("sha256sum not available to back shasum shim")
+		}
+		for _, tool := range []string{"awk", "basename", "bash", "sort", "mv", "rm"} {
+			src, err := exec.LookPath(tool)
+			if err != nil {
+				t.Fatalf("lookup %s: %v", tool, err)
+			}
+			if err := os.Symlink(src, filepath.Join(binDir, tool)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		shasumLog := filepath.Join(dir, "shasum.log")
+		writeShim(t, filepath.Join(binDir, "shasum"), `
+printf '%s\n' "$*" >> "`+shasumLog+`"
+[ "$1" = "-a" ] && [ "$2" = "256" ]
+shift 2
+exec "`+sha256sumPath+`" "$@"`)
+
+		sample := filepath.Join(dir, "onshelf-v1.0-darwin-arm64.tar.gz")
+		if err := os.WriteFile(sample, []byte("payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		code, stdout, stderr := runManifestHelper(t, `onshelf_sha256_file "$1"`, []string{"PATH=" + binDir}, sample)
+		if code != 0 {
+			t.Fatalf("onshelf_sha256_file failed code=%d stderr=%s", code, stderr)
+		}
+		if got := strings.TrimSpace(stdout); got != sha256Hex([]byte("payload")) {
+			t.Fatalf("digest mismatch: got %q, want %q", got, sha256Hex([]byte("payload")))
+		}
+		logBytes, err := os.ReadFile(shasumLog)
+		if err != nil || !strings.Contains(string(logBytes), "-a 256 ") {
+			t.Fatalf("expected shasum -a 256 fallback, log=%q err=%v", logBytes, err)
+		}
+	})
+
+	t.Run("rejects malformed manifest line", func(t *testing.T) {
+		t.Parallel()
+		manifest := filepath.Join(t.TempDir(), "SHA256SUMS")
+		if err := os.WriteFile(manifest, []byte("not-a-valid-line\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		code, _, stderr := runManifestHelper(t, `onshelf_manifest_archives "$1"`, baseEnv, manifest)
+		if code == 0 || !strings.Contains(stderr, "invalid SHA256SUMS line") {
+			t.Fatalf("expected invalid line error, got code=%d stderr=%s", code, stderr)
+		}
+	})
 }
