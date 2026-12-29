@@ -126,7 +126,8 @@
       coverEl.className = "cloth-cover " + s.coverClass;
       coverTitleEl.textContent = s.coverTitle;
       coverAuthorEl.textContent = s.coverAuthor;
-      audioIcon.hidden = !s.audio;
+      // SVG elements have no `hidden` IDL property, so toggle the attribute directly.
+      audioIcon.toggleAttribute("hidden", !s.audio);
       titleEl.textContent = s.title;
       authorEl.textContent = s.author;
       noteEl.textContent = s.note;
@@ -241,9 +242,10 @@
 
     if ("IntersectionObserver" in window) {
       var io = new IntersectionObserver(function (entries) {
-        inView = entries[0].isIntersecting;
+        // Batched entries arrive in order; the newest one reflects the current state.
+        inView = entries[entries.length - 1].isIntersecting;
         if (!inView) {
-          clearTimers();
+          settleCurrent();
         } else if (canAutoplay()) {
           scheduleNext(1800);
         }
