@@ -23,6 +23,10 @@ if [[ ! "$prefix" =~ ^([A-Za-z0-9._-]+/)+$ ]]; then
   echo "upload-static: key prefix must look like 'screenshots/' (safe segments, trailing slash): $prefix" >&2
   exit 2
 fi
+if [[ "/$prefix" == */./* || "/$prefix" == */../* ]]; then
+  echo "upload-static: key prefix must not contain '.' or '..' segments: $prefix" >&2
+  exit 2
+fi
 
 secret_file="${WEDGWOOD_SECRETS_DIR:-/run/secrets}/onshelf-cloudflare"
 
@@ -89,7 +93,7 @@ for file in "$@"; do
     echo "upload-static: not a regular file: $file" >&2
     exit 1
   fi
-  name="$(basename "$file")"
+  name="$(basename -- "$file")"
   if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ ]]; then
     echo "upload-static: file name must use only [A-Za-z0-9._-]: $name" >&2
     exit 1
