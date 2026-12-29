@@ -50,8 +50,10 @@ func buildSQLite(t *testing.T, version string, tables []string) []byte {
 			t.Fatal(err)
 		}
 	}
-	if _, err := conn.Exec(`INSERT INTO meta(key, value) VALUES ('version', ?)`, version); err != nil {
-		t.Fatal(err)
+	if version != "" { // an empty version leaves meta.version absent
+		if _, err := conn.Exec(`INSERT INTO meta(key, value) VALUES ('version', ?)`, version); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := conn.Exec(`INSERT INTO works(id) VALUES ('w1')`); err != nil {
 		t.Fatal(err)
@@ -119,6 +121,13 @@ func (r *release) replaceFile(name string, body []byte) {
 	r.setArtifact(name, func(a *Artifact) { a.SHA256, a.SizeBytes = sum(body), int64(len(body)) })
 }
 
+// replaceDB swaps the dataset body, keeping the gzip and uncompressed checksums and sizes valid.
+func replaceDB(t *testing.T, r *release, raw []byte) {
+	t.Helper()
+	r.replaceFile(artifactSQLiteGz, gz(t, raw))
+	r.setArtifact(artifactSQLite, func(a *Artifact) { a.SHA256, a.SizeBytes = sum(raw), int64(len(raw)) })
+}
+
 // mirror serves the current release and counts requests per path.
 type mirror struct {
 	mu   sync.Mutex
@@ -160,6 +169,11 @@ func (m *mirror) count(name string) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.hits[name]
+}
+
+// artifactRequests counts downloads of every release artifact, excluding the manifest.
+func (m *mirror) artifactRequests() int {
+	return m.count(artifactSQLiteGz) + m.count(artifactTaxonomy) + m.count(artifactNotice) + m.count(artifactSQLite)
 }
 
 func (m *mirror) total() int {
@@ -324,6 +338,26 @@ func TestSyncUpgradeSwapsAndPrunes(t *testing.T) {
 	}
 }
 
+// expectSyncRejected publishes rel and asserts the sync fails with ErrSyncFailed, records the reason
+// when given, and leaves the prior 1.0.0 dataset installed and readable.
+func expectSyncRejected(t *testing.T, f *fixture, s *Service, m *mirror, name string, rel *release, reason string) {
+	t.Helper()
+	m.publish(rel)
+	if err := s.SyncNow(context.Background()); !errors.Is(err, ErrSyncFailed) {
+		t.Fatalf("%s: err = %v", name, err)
+	}
+	st := status(t, s)
+	if !st.Installed || st.Version != "1.0.0" || st.LastError == "" || st.LastCheckedAt == "" || activeMetaVersion(t, s) != "1.0.0" {
+		t.Fatalf("%s: prior dataset not preserved: %+v", name, st)
+	}
+	if reason != "" && !strings.Contains(st.LastError, reason) {
+		t.Fatalf("%s: last error %q lacks reason %q", name, st.LastError, reason)
+	}
+	if dirs := releaseDirs(t, f); len(dirs) != 1 || !strings.HasPrefix(dirs[0], "1.0.0-") {
+		t.Fatalf("%s: release dirs = %v", name, dirs)
+	}
+}
+
 func TestSyncFailuresPreservePriorDataset(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -351,9 +385,7 @@ func TestSyncFailuresPreservePriorDataset(t *testing.T) {
 			r.setArtifact(artifactNotice, func(a *Artifact) { a.SizeBytes = maxNoticeBytes + 1 })
 		},
 		"missing table": func(t *testing.T, r *release) {
-			raw := buildSQLite(t, "9.9.9", []string{"meta", "domains", "taxonomy", "works"})
-			r.replaceFile(artifactSQLiteGz, gz(t, raw))
-			r.setArtifact(artifactSQLite, func(a *Artifact) { a.SHA256, a.SizeBytes = sum(raw), int64(len(raw)) })
+			replaceDB(t, r, buildSQLite(t, "9.9.9", []string{"meta", "domains", "taxonomy", "works"}))
 		},
 		"contribute http":        func(_ *testing.T, r *release) { r.manifest.ContributeURL = "http://example.org/contribute" },
 		"contribute query":       func(_ *testing.T, r *release) { r.manifest.ContributeURL = "https://example.org/contribute?key=val" },
@@ -370,18 +402,33 @@ func TestSyncFailuresPreservePriorDataset(t *testing.T) {
 	for name, mutate := range cases {
 		rel := newRelease(t, "9.9.9")
 		mutate(t, rel)
-		m.publish(rel)
-		err := s.SyncNow(context.Background())
-		if !errors.Is(err, ErrSyncFailed) {
-			t.Fatalf("%s: err = %v", name, err)
-		}
-		st := status(t, s)
-		if !st.Installed || st.Version != "1.0.0" || st.LastError == "" || st.LastCheckedAt == "" || activeMetaVersion(t, s) != "1.0.0" {
-			t.Fatalf("%s: prior dataset not preserved: %+v", name, st)
-		}
-		if dirs := releaseDirs(t, f); len(dirs) != 1 || !strings.HasPrefix(dirs[0], "1.0.0-") {
-			t.Fatalf("%s: release dirs = %v", name, dirs)
-		}
+		expectSyncRejected(t, f, s, m, name, rel, "")
+	}
+
+	wrongTax := newRelease(t, "9.9.9")
+	tax := *taxonomy.Embedded()
+	tax.Version = "tax-wrong"
+	taxRaw, err := json.Marshal(tax)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongTax.replaceFile(artifactTaxonomy, taxRaw)
+	missingMeta := newRelease(t, "9.9.9")
+	replaceDB(t, missingMeta, buildSQLite(t, "", requiredTables))
+	badMeta := newRelease(t, "9.9.9")
+	replaceDB(t, badMeta, buildSQLite(t, "0.0.1", requiredTables))
+	// Same release as the active 1.0.0 install, so only the taxonomy_version mismatch can fail.
+	sameRelease := newRelease(t, "1.0.0")
+	sameRelease.manifest.TaxonomyVersion = "tax-conflict"
+
+	expectSyncRejected(t, f, s, m, "taxonomy version", wrongTax, `taxonomy.json version "tax-wrong" does not match`)
+	expectSyncRejected(t, f, s, m, "meta version missing", missingMeta, "read meta version")
+	expectSyncRejected(t, f, s, m, "meta version mismatch", badMeta, `meta version "0.0.1" does not match`)
+	before := m.artifactRequests()
+	expectSyncRejected(t, f, s, m, "same release taxonomy conflict", sameRelease,
+		`taxonomy.json version "tax-1.0.0" does not match manifest "tax-conflict"`)
+	if after := m.artifactRequests(); after != before {
+		t.Fatalf("same release re-downloaded artifacts: %d -> %d", before, after)
 	}
 }
 
@@ -538,25 +585,63 @@ func TestAddressGuards(t *testing.T) {
 	}
 }
 
+// persistActiveDir records a persisted install pointing at an arbitrary release directory name.
+func persistActiveDir(name string) func(t *testing.T, f *fixture, _ string) {
+	return func(t *testing.T, f *fixture, _ string) {
+		t.Helper()
+		m := newRelease(t, "1.0.0").manifest
+		if err := f.state.RecordInstalled(context.Background(), &m, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// overwriteInstalled replaces an installed artifact with a zero-filled body of the given size.
+func overwriteInstalled(name string, size int64) func(t *testing.T, f *fixture, dir string) {
+	return func(t *testing.T, _ *fixture, dir string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), make([]byte, size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestUnloadableInstallFallsBackToEmbedded(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
-	_, srv := newMirror(t, newRelease(t, "1.0.0"))
-	s := f.service(t, Config{BaseURL: srv.URL})
-	if err := s.SyncNow(context.Background()); err != nil {
-		t.Fatal(err)
+	cases := map[string]struct {
+		reason string
+		mutate func(t *testing.T, f *fixture, dir string)
+	}{
+		"missing sqlite": {artifactSQLite, func(t *testing.T, _ *fixture, dir string) {
+			if err := os.Remove(filepath.Join(dir, artifactSQLite)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"taxonomy over cap": {artifactTaxonomy + " exceeds", overwriteInstalled(artifactTaxonomy, maxTaxonomyBytes+1)},
+		"notice over cap":   {artifactNotice + " exceeds", overwriteInstalled(artifactNotice, maxNoticeBytes+1)},
+		"path separator":    {"invalid release directory", persistActiveDir("escape/x")},
+		"parent traversal":  {"invalid release directory", persistActiveDir("../escape")},
+		"leading dot":       {"invalid release directory", persistActiveDir(".hidden")},
 	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	dirs := releaseDirs(t, f)
-	if err := os.Remove(filepath.Join(f.dataDir, "openwarnings", "releases", dirs[0], artifactSQLite)); err != nil {
-		t.Fatal(err)
-	}
-	reloaded := f.service(t, Config{BaseURL: srv.URL})
-	st := status(t, reloaded)
-	if st.Installed || st.Version != "" || st.TaxonomySource != "embedded" || !strings.Contains(st.LastError, "failed to load") ||
-		reloaded.Taxonomy() != taxonomy.Embedded() {
-		t.Fatalf("status = %+v", st)
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			_, srv := newMirror(t, newRelease(t, "1.0.0"))
+			s := f.service(t, Config{BaseURL: srv.URL})
+			if err := s.SyncNow(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			tc.mutate(t, f, filepath.Join(f.dataDir, "openwarnings", "releases", releaseDirs(t, f)[0]))
+
+			reloaded := f.service(t, Config{BaseURL: srv.URL})
+			st := status(t, reloaded)
+			if st.Installed || st.Version != "" || st.TaxonomySource != "embedded" || st.TaxonomyVersion != taxonomy.Embedded().Version ||
+				!strings.Contains(st.LastError, tc.reason) || reloaded.Taxonomy() != taxonomy.Embedded() {
+				t.Fatalf("status = %+v", st)
+			}
+		})
 	}
 }
