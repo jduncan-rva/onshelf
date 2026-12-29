@@ -21,7 +21,7 @@ func TestDiscoverREST(t *testing.T) {
 	dir := t.TempDir()
 	lib := library.NewStore(f.conn, filepath.Join(dir, "covers"))
 	var notified atomic.Int32
-	hs := httptest.NewServer(NewServer(Config{
+	hs := httptest.NewServer(newTestServer(Config{
 		Auth:           auth.NewStore(f.conn),
 		Library:        lib,
 		Resolver:       metadata.NewResolver(metadata.Config{Disabled: true}),

@@ -41,7 +41,7 @@ func TestOfflineSnapshotCookieSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
-	srv := NewServer(Config{Auth: users, Library: lib})
+	srv := newTestServer(Config{Auth: users, Library: lib})
 	request := func(cookie, bearer string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest("GET", "/api/v1/offline-snapshot", nil)
@@ -292,7 +292,7 @@ func TestOfflineSnapshotContentWarnings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv := NewServer(Config{Auth: users, Library: lib})
+	srv := newTestServer(Config{Auth: users, Library: lib})
 	req := httptest.NewRequest("GET", "/api/v1/offline-snapshot", nil)
 	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: token})
 	rec := httptest.NewRecorder()
