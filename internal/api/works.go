@@ -183,11 +183,8 @@ func (s *Server) handleCreateWork(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
-	if detail.EnrichmentStatus == "pending" {
-		s.wake(r.Context(), WorkerEnricher)
-	}
-	if detail.IndexTagsStatus == "pending" {
-		s.wake(r.Context(), WorkerExtractor)
+	if detail.EnrichmentStatus == "pending" || detail.IndexTagsStatus == "pending" {
+		s.wake(r.Context())
 	}
 	writeJSON(w, http.StatusCreated, detail)
 }
@@ -213,7 +210,7 @@ func (s *Server) handleUpdateWork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if detail.EnrichmentStatus == "pending" {
-		s.wake(r.Context(), WorkerEnricher)
+		s.wake(r.Context())
 	}
 	writeJSON(w, http.StatusOK, detail)
 }
@@ -231,7 +228,7 @@ func (s *Server) handleEnrichWork(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
-	s.wake(r.Context(), WorkerEnricher)
+	s.wake(r.Context())
 	writeJSON(w, http.StatusAccepted, map[string]bool{"queued": true})
 }
 

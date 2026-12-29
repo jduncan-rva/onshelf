@@ -48,8 +48,6 @@ type Config struct {
 	Reranker       *llm.RerankerStore
 	CookieSecure   bool
 	TrustedProxies []netip.Prefix
-	// DiscoverNotify wakes the Discover worker after a refresh request; nil skips the wake.
-	DiscoverNotify func()
 	// ReleaseChecker runs explicit live checks against GitHub's latest public release; nil disables checks (503) while GET still returns running build info.
 	ReleaseChecker *version.ReleaseChecker
 	// SSO is the optional single sign-on provider; nil disables SSO.

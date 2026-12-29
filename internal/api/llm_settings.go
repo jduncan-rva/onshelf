@@ -42,7 +42,7 @@ func (s *Server) handlePutLLMSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "settings.llm.update", "success", "")
 	if st.Enabled {
-		s.wake(r.Context(), WorkerExtractor)
+		s.wake(r.Context())
 	}
 	writeJSON(w, http.StatusOK, st)
 }

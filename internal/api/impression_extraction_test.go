@@ -8,9 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"slices"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,16 +25,11 @@ type extractionFixture struct {
 	settings  *llm.Store
 	extractor *llm.Extractor
 	llmURL    string
-	wakeMu    sync.Mutex
-	wakes     []WorkerKind
+	wakes     atomic.Int32
 }
 
-func (f *extractionFixture) takeWakes() []WorkerKind {
-	f.wakeMu.Lock()
-	defer f.wakeMu.Unlock()
-	out := f.wakes
-	f.wakes = nil
-	return out
+func (f *extractionFixture) takeWakes() int {
+	return int(f.wakes.Swap(0))
 }
 
 // newExtractionFixture wires an Extractor and wake-recording hook against an LLM
@@ -68,10 +62,8 @@ func newExtractionFixture(t *testing.T) *extractionFixture {
 	}
 	srv := NewServer(Config{Auth: auth.NewStore(conn), Library: lib, LLM: settings})
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := WithWorkerWake(r.Context(), func(kind WorkerKind) {
-			f.wakeMu.Lock()
-			f.wakes = append(f.wakes, kind)
-			f.wakeMu.Unlock()
+		ctx := WithWorkerWake(r.Context(), func() {
+			f.wakes.Add(1)
 		})
 		srv.ServeHTTP(w, r.WithContext(ctx))
 	}))
@@ -163,8 +155,8 @@ func TestImpressionExtractionEnqueuesWithoutBlockingSaves(t *testing.T) {
 	if res.StatusCode != http.StatusOK || time.Since(start) > 5*time.Second {
 		t.Fatalf("REST save = %d after %s: %s", res.StatusCode, time.Since(start), body)
 	}
-	if w := f.takeWakes(); !slices.Contains(w, WorkerExtractor) {
-		t.Fatalf("REST save wakes = %v, want %v", w, WorkerExtractor)
+	if w := f.takeWakes(); w != 1 {
+		t.Fatalf("REST save wakes = %d, want 1", w)
 	}
 	var ub library.UserBook
 	_ = json.Unmarshal(body, &ub)
@@ -199,8 +191,8 @@ func TestImpressionExtractionEnqueuesWithoutBlockingSaves(t *testing.T) {
 	if mcpBook.ImpressionExtraction == nil || mcpBook.ImpressionExtraction.Status != library.ExtractionPending {
 		t.Fatalf("MCP extraction %+v", mcpBook.ImpressionExtraction)
 	}
-	if w := f.takeWakes(); !slices.Contains(w, WorkerExtractor) {
-		t.Fatalf("MCP save wakes = %v, want %v", w, WorkerExtractor)
+	if w := f.takeWakes(); w != 1 {
+		t.Fatalf("MCP save wakes = %d, want 1", w)
 	}
 
 	goodreads := "Title,Author,Exclusive Shelf,My Review\nGR Book,Writer,read,Great fun\n"
@@ -245,6 +237,7 @@ func TestImpressionExtractRoutes(t *testing.T) {
 	}
 
 	f.setEnabled(true)
+	f.takeWakes()
 	if code, body := f.post(extract, nil, f.memberKey); code != http.StatusNotFound {
 		t.Fatalf("member re-extract of admin-only state = %d: %s", code, body)
 	}
@@ -254,11 +247,17 @@ func TestImpressionExtractRoutes(t *testing.T) {
 	if code != http.StatusAccepted || ub.ImpressionLocked || ub.Impression == nil || ub.ImpressionExtraction == nil || ub.ImpressionExtraction.Status != library.ExtractionPending {
 		t.Fatalf("re-extract = %d: %s", code, body)
 	}
+	if w := f.takeWakes(); w != 1 {
+		t.Fatalf("re-extract wakes = %d, want 1", w)
+	}
 
 	_, adminJob := f.job(admin, f.workA)
 	// Backfill is caller-scoped: Sam's unlocked reflection queues; Alex's (already pending) does not repeat.
 	if code, body := f.post(backfill, nil, f.memberKey); code != http.StatusAccepted || !strings.Contains(body, `"queued":1`) {
 		t.Fatalf("member backfill = %d: %s", code, body)
+	}
+	if w := f.takeWakes(); w != 1 {
+		t.Fatalf("backfill wakes = %d, want 1", w)
 	}
 	if st, gen := f.job(admin, f.workA); st != library.ExtractionPending || gen != adminJob {
 		t.Fatalf("member backfill touched admin job: %s %s", st, gen)
@@ -289,8 +288,8 @@ func TestMCPSetReadingStatusWakesExtractor(t *testing.T) {
 	if ub.ImpressionExtraction == nil || ub.ImpressionExtraction.Status != library.ExtractionPending {
 		t.Fatalf("MCP extraction %+v", ub.ImpressionExtraction)
 	}
-	if w := f.takeWakes(); !slices.Contains(w, WorkerExtractor) {
-		t.Fatalf("MCP save wakes = %v, want %v", w, WorkerExtractor)
+	if w := f.takeWakes(); w != 1 {
+		t.Fatalf("MCP save wakes = %d, want 1", w)
 	}
 	f.extractor.RunOnce(t.Context())
 	if st, _ := f.job(admin, f.workB); st != library.ExtractionFailed {

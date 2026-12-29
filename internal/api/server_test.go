@@ -1658,8 +1658,8 @@ func TestLongRoutesExtendDeadlines(t *testing.T) {
 	}
 }
 
-// enricherWakes drives enricher.RunOnce for the test on every
-// WorkerEnricher wake bound to the request context, mirroring the tenant coordinator.
+// enricherWakes drives enricher.RunOnce for the test on every request-context
+// wake, mirroring the tenant coordinator.
 func enricherWakes(t *testing.T, h http.Handler, enricher *metadata.Enricher) http.Handler {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1677,15 +1677,12 @@ func enricherWakes(t *testing.T, h http.Handler, enricher *metadata.Enricher) ht
 		}
 	}()
 	t.Cleanup(func() { cancel(); <-done })
-	bind := WorkerWakeFunc(func(kind WorkerKind) {
-		if kind != WorkerEnricher {
-			return
-		}
+	bind := func() {
 		select {
 		case wake <- struct{}{}:
 		default:
 		}
-	})
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.ServeHTTP(w, r.WithContext(WithWorkerWake(r.Context(), bind)))
 	})

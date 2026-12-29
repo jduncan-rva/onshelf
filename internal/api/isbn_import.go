@@ -30,7 +30,7 @@ func (s *Server) handleImportISBNs(w http.ResponseWriter, r *http.Request) {
 		s.auditWorkLimit(r, library.ErrWorkLimit)
 	}
 	if sum != nil && sum.EnrichmentPending {
-		s.wake(r.Context(), WorkerEnricher)
+		s.wake(r.Context())
 	}
 	if err != nil {
 		writeCSVImportError(w, err)
