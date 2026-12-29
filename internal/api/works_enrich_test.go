@@ -107,7 +107,7 @@ func newEnrichWorkFixture(t *testing.T) *enrichWorkFixture {
 		HTTPClient:      upstream.Client(),
 	})
 	f.enricher = metadata.NewEnricher(f.lib, resolver)
-	f.srv = NewServer(Config{
+	f.srv = newTestServer(Config{
 		Auth:     auth.NewStore(conn),
 		Library:  f.lib,
 		Resolver: resolver,

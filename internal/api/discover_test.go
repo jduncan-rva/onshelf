@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -21,11 +22,14 @@ func TestDiscoverREST(t *testing.T) {
 	dir := t.TempDir()
 	lib := library.NewStore(f.conn, filepath.Join(dir, "covers"))
 	var notified atomic.Int32
-	hs := httptest.NewServer(NewServer(Config{
-		Auth:           auth.NewStore(f.conn),
-		Library:        lib,
-		Resolver:       metadata.NewResolver(metadata.Config{Disabled: true}),
-		DiscoverNotify: func() { notified.Add(1) },
+	srv := newTestServer(Config{
+		Auth:     auth.NewStore(f.conn),
+		Library:  lib,
+		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
+	})
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := WithWorkerWake(r.Context(), func() { notified.Add(1) })
+		srv.ServeHTTP(w, r.WithContext(ctx))
 	}))
 	t.Cleanup(hs.Close)
 	f.url = hs.URL

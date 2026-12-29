@@ -24,7 +24,7 @@ func newVersionTestServer(t *testing.T, checker *version.ReleaseChecker) (*Serve
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
-	srv := NewServer(Config{
+	srv := newTestServer(Config{
 		Auth:           auth.NewStore(conn),
 		ReleaseChecker: checker,
 	})

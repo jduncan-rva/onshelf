@@ -44,8 +44,8 @@ type suggestion struct {
 
 // Worker refreshes due users' Discover rails. It holds no goroutine or
 // lifecycle state: the tenant coordinator calls RunOnce on each scheduling
-// pass, and api.Config.DiscoverNotify (wired in tenant_router.go) requests an
-// early pass after a user asks for a refresh.
+// pass, and the request-context wake hook (api.WithWorkerWake, bound in
+// tenant_router.go) requests an early pass after a user asks for a refresh.
 type Worker struct {
 	lib      *library.Store
 	settings *llm.Store

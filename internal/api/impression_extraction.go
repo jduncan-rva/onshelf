@@ -11,7 +11,7 @@ import (
 // wakeExtraction wakes the worker after a save that left an extraction pending.
 func (s *Server) wakeExtraction(ctx context.Context, ub *library.UserBook) {
 	if ub.ImpressionExtraction != nil && ub.ImpressionExtraction.Status == library.ExtractionPending {
-		s.wake(ctx, WorkerExtractor)
+		s.wake(ctx)
 	}
 }
 
@@ -47,7 +47,7 @@ func (s *Server) handleExtractImpression(w http.ResponseWriter, r *http.Request)
 		mapErr(w, err)
 		return
 	}
-	s.wake(r.Context(), WorkerExtractor)
+	s.wake(r.Context())
 	writeJSON(w, http.StatusAccepted, ub)
 }
 
@@ -64,7 +64,7 @@ func (s *Server) handleBackfillImpressions(w http.ResponseWriter, r *http.Reques
 		mapErr(w, err)
 		return
 	}
-	s.wake(r.Context(), WorkerExtractor)
+	s.wake(r.Context())
 	writeJSON(w, http.StatusAccepted, map[string]int{"queued": n})
 }
 
@@ -81,7 +81,7 @@ func (s *Server) handleIndexWorkTags(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
-	s.wake(r.Context(), WorkerExtractor)
+	s.wake(r.Context())
 	writeJSON(w, http.StatusAccepted, detail)
 }
 
@@ -98,7 +98,7 @@ func (s *Server) handleBackfillWorkTags(w http.ResponseWriter, r *http.Request) 
 		mapErr(w, err)
 		return
 	}
-	s.wake(r.Context(), WorkerExtractor)
+	s.wake(r.Context())
 	writeJSON(w, http.StatusAccepted, map[string]int{"queued": n})
 }
 

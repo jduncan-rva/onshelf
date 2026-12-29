@@ -16,9 +16,7 @@ func (s *Server) handleRefreshDiscover(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
-	if s.cfg.DiscoverNotify != nil {
-		s.cfg.DiscoverNotify()
-	}
+	s.wake(r.Context())
 	w.WriteHeader(http.StatusAccepted)
 }
 

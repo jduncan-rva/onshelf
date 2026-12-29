@@ -215,7 +215,7 @@ func newOWFixture(t *testing.T, disabled bool, withService bool) *owFixture {
 		t.Fatalf("new sso provider: %v", err)
 	}
 	authStore := auth.NewStore(conn)
-	hs := httptest.NewServer(NewServer(Config{
+	hs := httptest.NewServer(newTestServer(Config{
 		Auth:         authStore,
 		Library:      libStore,
 		Resolver:     metadata.NewResolver(metadata.Config{Disabled: true}),

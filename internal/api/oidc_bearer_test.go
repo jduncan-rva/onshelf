@@ -107,7 +107,7 @@ func newBearerFixture(t *testing.T) *bearerFixture {
 		t.Fatalf("new sso provider: %v", err)
 	}
 	store := auth.NewStore(conn)
-	hs := httptest.NewServer(NewServer(Config{
+	hs := httptest.NewServer(newTestServer(Config{
 		Auth:     store,
 		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
 		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),

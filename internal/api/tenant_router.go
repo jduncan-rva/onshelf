@@ -27,8 +27,9 @@ type TenantRouterConfig struct {
 	Control          *db.Control
 	Pool             *tenant.Pool
 	// Family builds one request's family-bound dependencies from its lease.
-	// The router sets Auth, the instance-wide fields below and wake hooks; the
-	// returned Config must not be used after the request returns.
+	// The router sets Auth, the instance-wide fields below, and the
+	// request-context wake hook; the returned Config must not be used after the
+	// request returns.
 	Family func(familyID string, lease *tenant.Lease) (Config, error)
 	// Wake schedules a coordinator pass for a family; nil skips wakes.
 	Wake func(familyID string)
@@ -227,13 +228,11 @@ func (t *TenantRouter) serveFamily(w http.ResponseWriter, r *http.Request, calle
 		return err
 	}
 	cfg = t.instanceConfig(cfg)
-	wake := t.wakeFamily(fam.ID)
-	cfg.DiscoverNotify = wake
 	s := newServer(cfg, t.base.sharedState, t.familyLimits(fam.ID), &familyBinding{
 		family: fam, control: t.cfg.Control, accounts: t.accounts, conn: lease.DB, grant: caller.grant,
 		allowInstanceAdminRoles: t.cfg.AllowInstanceAdminRoles,
 	})
-	ctx := WithWorkerWake(r.Context(), func(WorkerKind) { wake() })
+	ctx := WithWorkerWake(r.Context(), t.wakeFamily(fam.ID))
 	s.mux.ServeHTTP(w, withAuditFamily(r.WithContext(ctx), fam.ID))
 	return nil
 }

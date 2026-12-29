@@ -33,7 +33,7 @@ func TestAPINoStoreAndOpenAPIWithoutExplicitHeaders(t *testing.T) {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	srv := NewServer(Config{
+	srv := newTestServer(Config{
 		Auth:     auth.NewStore(conn),
 		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
 		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
@@ -86,7 +86,7 @@ func TestAPIRoundTrip(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
-	srv := NewServer(Config{
+	srv := newTestServer(Config{
 		Auth:     auth.NewStore(conn),
 		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
 		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
@@ -342,7 +342,7 @@ func TestAPILogoutDeleteSessionError(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
-	srv := NewServer(Config{
+	srv := newTestServer(Config{
 		Auth:     auth.NewStore(conn),
 		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
 		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
@@ -841,7 +841,7 @@ func runConcurrentAPISetup(t *testing.T, sameEmail bool) {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	hs := httptest.NewServer(NewServer(Config{
+	hs := httptest.NewServer(newTestServer(Config{
 		Auth:     auth.NewStore(conn),
 		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
 		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
@@ -1078,7 +1078,7 @@ func TestAPIEnrichmentRequeueWakesEnricher(t *testing.T) {
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
 	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: upstream.URL, GoogleBooksBase: upstream.URL, HTTPClient: upstream.Client()})
 	enricher := metadata.NewEnricher(lib, resolver)
-	srv := enricherWakes(t, NewServer(Config{Auth: auth.NewStore(conn), Library: lib, Resolver: resolver}), enricher)
+	srv := enricherWakes(t, newTestServer(Config{Auth: auth.NewStore(conn), Library: lib, Resolver: resolver}), enricher)
 
 	do := func(method, path, contentType, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -1348,7 +1348,7 @@ func TestAPICredentialLookupErrorsSurface(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	authStore := auth.NewStore(conn)
 	libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
-	srv := NewServer(Config{
+	srv := newTestServer(Config{
 		Auth:     authStore,
 		Library:  libStore,
 		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
@@ -1626,7 +1626,7 @@ func TestLongRoutesExtendDeadlines(t *testing.T) {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	srv := NewServer(Config{
+	srv := newTestServer(Config{
 		Auth:     auth.NewStore(conn),
 		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
 		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
@@ -1658,8 +1658,8 @@ func TestLongRoutesExtendDeadlines(t *testing.T) {
 	}
 }
 
-// enricherWakes drives enricher.RunOnce for the test on every
-// WorkerEnricher wake bound to the request context, mirroring the tenant coordinator.
+// enricherWakes drives enricher.RunOnce for the test on every request-context
+// wake, mirroring the tenant coordinator.
 func enricherWakes(t *testing.T, h http.Handler, enricher *metadata.Enricher) http.Handler {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1677,15 +1677,12 @@ func enricherWakes(t *testing.T, h http.Handler, enricher *metadata.Enricher) ht
 		}
 	}()
 	t.Cleanup(func() { cancel(); <-done })
-	bind := WorkerWakeFunc(func(kind WorkerKind) {
-		if kind != WorkerEnricher {
-			return
-		}
+	bind := func() {
 		select {
 		case wake <- struct{}{}:
 		default:
 		}
-	})
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.ServeHTTP(w, r.WithContext(WithWorkerWake(r.Context(), bind)))
 	})

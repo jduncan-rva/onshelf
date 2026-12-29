@@ -25,7 +25,7 @@ func TestExportRoutes(t *testing.T) {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	srv := NewServer(Config{
+	srv := newTestServer(Config{
 		Auth:     auth.NewStore(conn),
 		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
 		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
@@ -93,7 +93,7 @@ func newExportFixture(t *testing.T) exportFixture {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	authStore := auth.NewStore(conn)
-	srv := NewServer(Config{
+	srv := newTestServer(Config{
 		Auth:     authStore,
 		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
 		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
@@ -251,7 +251,7 @@ func TestExportOpenWarningsBoundaries(t *testing.T) {
 			},
 		},
 	}))
-	srv := NewServer(Config{
+	srv := newTestServer(Config{
 		Auth:     authStore,
 		Library:  lib,
 		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),

@@ -37,7 +37,7 @@ func (s *Server) handleEnrichAuthor(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
-	s.wake(r.Context(), WorkerEnricher)
+	s.wake(r.Context())
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
 }
 
@@ -88,7 +88,7 @@ func (s *Server) handleEnrichSeries(w http.ResponseWriter, r *http.Request) {
 		mapErr(w, err)
 		return
 	}
-	s.wake(r.Context(), WorkerEnricher)
+	s.wake(r.Context())
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
 }
 
