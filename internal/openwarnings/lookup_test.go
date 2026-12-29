@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jduncan-rva/onshelf/internal/openwarnings/taxonomy"
@@ -383,5 +385,76 @@ func TestLookupBatchAndLiveDatasetSwap(t *testing.T) {
 	if err != nil || got == nil || len(got.Warnings) != 1 || got.Warnings[0].Severity != "graphic" || !got.Warnings[0].Spoiler ||
 		!reflect.DeepEqual(got.Warnings[0].Sources, []string{"community"}) {
 		t.Fatalf("v2 lookup after swap = (%+v, %v)", got, err)
+	}
+}
+
+func TestLookupSourceNormalizationAndErrors(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, srv := newMirror(t, newDatasetRelease(t, "1.0.0", func(conn *sql.DB) {
+		mustExec(t, conn, `INSERT INTO works (id, media_type, title, creators_json, match_key, warning_status, updated_at) VALUES
+			('w-empty-sources', 'book', 'Empty Sources', '["Author"]', 'empty sources::author', 'has_warnings', '2026-01-01T00:00:00Z'),
+			('w-bad-sources', 'book', 'Bad Sources', '["Author"]', 'bad sources::author', 'has_warnings', '2026-01-02T00:00:00Z')`)
+		mustExec(t, conn, `INSERT INTO work_identifiers (work_id, namespace, value) VALUES
+			('w-empty-sources', 'isbn13', '9780000000101'),
+			('w-bad-sources', 'isbn13', '9780000000102')`)
+		mustExec(t, conn, `INSERT INTO work_warnings (work_id, warning_id, severity, spoiler, sources_json, last_updated_at) VALUES
+			('w-empty-sources', 'src-blank', 'minor', 0, '', '2026-01-01T00:00:00Z'),
+			('w-empty-sources', 'src-space', 'minor', 0, '   ' || char(9) || char(10) || '  ', '2026-01-01T00:00:00Z'),
+			('w-empty-sources', 'src-null', 'minor', 0, 'null', '2026-01-01T00:00:00Z'),
+			('w-bad-sources', 'src-corrupt', 'minor', 0, '{not-json', '2026-01-02T00:00:00Z')`)
+	}))
+	s := f.service(t, Config{BaseURL: srv.URL})
+	if err := s.SyncNow(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	okQuery := LookupQuery{ISBN13: "9780000000101"}
+	badQuery := LookupQuery{ISBN13: "9780000000102"}
+
+	// Blank, whitespace, and JSON null sources normalize to non-nil empty slices.
+	res, err := s.LookupBook(context.Background(), okQuery)
+	if err != nil || res == nil || len(res.Warnings) != 3 {
+		t.Fatalf("empty sources lookup = (%+v, %v), want 3 warnings", res, err)
+	}
+	for _, w := range res.Warnings {
+		if w.Sources == nil || len(w.Sources) != 0 {
+			t.Errorf("warning %s Sources = %#v, want non-nil empty slice", w.WarningID, w.Sources)
+		}
+	}
+
+	// Malformed sources fail with contextual decode error on LookupBook.
+	badRes, err := s.LookupBook(context.Background(), badQuery)
+	if err == nil || badRes != nil {
+		t.Fatalf("LookupBook corrupt sources = (%+v, %v), want (nil, error)", badRes, err)
+	}
+	for _, want := range []string{"decode sources", "w-bad-sources", "src-corrupt"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("LookupBook corrupt sources err = %q, want substring %q", err.Error(), want)
+		}
+	}
+
+	// Malformed sources after a valid earlier item fail the entire batch without partial results.
+	batch, err := s.LookupBooksBatch(context.Background(), []LookupQuery{okQuery, badQuery})
+	if err == nil || batch != nil {
+		t.Fatalf("LookupBooksBatch corrupt sources = (%+v, %v), want (nil, error)", batch, err)
+	}
+	for _, want := range []string{"decode sources", "w-bad-sources", "src-corrupt"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("LookupBooksBatch corrupt sources err = %q, want substring %q", err.Error(), want)
+		}
+	}
+
+	// Canceled context is preserved by both LookupBook and non-empty LookupBooksBatch.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	cRes, err := s.LookupBook(canceledCtx, okQuery)
+	if cRes != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("LookupBook canceled = (%+v, %v), want (nil, context.Canceled)", cRes, err)
+	}
+	cBatch, err := s.LookupBooksBatch(canceledCtx, []LookupQuery{okQuery})
+	if cBatch != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("LookupBooksBatch canceled = (%+v, %v), want (nil, context.Canceled)", cBatch, err)
 	}
 }
