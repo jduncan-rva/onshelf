@@ -36,6 +36,25 @@ test('credential 401 responses do not dispatch the unauthorized hook', async () 
   assert.equal(calls, 0);
 });
 
+test('401 body-read failures preserve the status and dispatch only for protected requests', async () => {
+  let calls = 0;
+  onUnauthorized(() => calls++);
+  globalThis.fetch = async () => ({
+    status: 401,
+    ok: false,
+    text: async () => { throw new Error('connection dropped'); }
+  });
+  for (const path of ['/api/v1/books', '/api/v1/auth/login', '/api/v1/auth/setup']) {
+    await assert.rejects(api(path), (err) => {
+      assert.ok(err instanceof APIError);
+      assert.ok(!(err instanceof NetworkError));
+      assert.equal(err.status, 401);
+      return true;
+    });
+    assert.equal(calls, 1);
+  }
+});
+
 test('non-401 HTTP errors retain the status and server message', async () => {
   let calls = 0;
   onUnauthorized(() => calls++);
