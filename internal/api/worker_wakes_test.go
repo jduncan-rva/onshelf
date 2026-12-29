@@ -34,7 +34,7 @@ func TestPooledWorkerWakes(t *testing.T) {
 		t.Fatal(err)
 	}
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
-	srv := NewServer(Config{
+	srv := newTestServer(Config{
 		Auth:       auth.NewStore(conn),
 		Library:    lib,
 		Resolver:   metadata.NewResolver(metadata.Config{}),

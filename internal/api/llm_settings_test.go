@@ -48,7 +48,7 @@ func TestHouseholdLLMSettingsAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := NewServer(Config{
+	srv := newTestServer(Config{
 		Auth:    auth.NewStore(conn),
 		Library: library.NewStore(conn, filepath.Join(dir, "covers")),
 		LLM:     store,
@@ -197,7 +197,7 @@ func TestHouseholdLLMDecryptRecovery(t *testing.T) {
 	authStore := auth.NewStore(conn)
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
 	newServer := func(s *llm.Store) *Server {
-		return NewServer(Config{Auth: authStore, Library: lib, LLM: s})
+		return newTestServer(Config{Auth: authStore, Library: lib, LLM: s})
 	}
 	srv := newServer(store)
 
@@ -386,7 +386,7 @@ func TestHouseholdLLMTestRejectsNonOKPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := NewServer(Config{
+	srv := newTestServer(Config{
 		Auth:    auth.NewStore(conn),
 		Library: library.NewStore(conn, filepath.Join(dir, "covers")),
 		LLM:     store,

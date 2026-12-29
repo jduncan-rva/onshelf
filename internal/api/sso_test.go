@@ -261,7 +261,7 @@ func (e *ssoEnv) newServer(discovery bool, policy auth.SSOPolicy) *Server {
 }
 
 func (e *ssoEnv) serverWith(provider *auth.SSOProvider) *Server {
-	return NewServer(Config{
+	return newTestServer(Config{
 		Auth:         e.store,
 		Library:      library.NewStore(e.conn, filepath.Join(e.t.TempDir(), "covers")),
 		Resolver:     metadata.NewResolver(metadata.Config{Disabled: true}),

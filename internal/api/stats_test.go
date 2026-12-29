@@ -40,7 +40,7 @@ func TestStatsAPIListening(t *testing.T) {
 	if _, err := store.UpsertUserState(t.Context(), user.ID, work.ID, library.UserStateInput{Rating: &rating}); err != nil {
 		t.Fatal(err)
 	}
-	srv := NewServer(Config{Auth: authStore, Library: store})
+	srv := newTestServer(Config{Auth: authStore, Library: store})
 	req := httptest.NewRequest("GET", "/api/v1/stats?year=2026", nil)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
@@ -145,7 +145,7 @@ func TestStatsAPIAvailableYears(t *testing.T) {
 	if _, err := conn.ExecContext(t.Context(), `INSERT INTO reading_goals(user_id, year, books, updated_at) VALUES (?, '2018', 3, 0)`, user.ID); err != nil {
 		t.Fatal(err)
 	}
-	srv := NewServer(Config{Auth: authStore, Library: library.NewStore(conn, filepath.Join(dir, "covers"))})
+	srv := newTestServer(Config{Auth: authStore, Library: library.NewStore(conn, filepath.Join(dir, "covers"))})
 	get := func(url string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", url, nil)
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -225,7 +225,7 @@ func TestStatsAPIDNFSummary(t *testing.T) {
 	setDNF(other.ID, work.ID)
 	setDNF(other.ID, statusOnly.ID)
 
-	srv := NewServer(Config{Auth: authStore, Library: store})
+	srv := newTestServer(Config{Auth: authStore, Library: store})
 	get := func(tok, year string) (int, string) {
 		t.Helper()
 		req := httptest.NewRequest("GET", "/api/v1/stats?year="+year, nil)
@@ -351,7 +351,7 @@ func TestStatsAPIUnownedTBR(t *testing.T) {
 	otherTBR2 := newWork(other.ID, "Other wishlist 2")
 	setStatus(other.ID, otherTBR2, "tbr")
 
-	srv := NewServer(Config{Auth: authStore, Library: store})
+	srv := newTestServer(Config{Auth: authStore, Library: store})
 	getSummary := func(tok, year string) map[string]json.RawMessage {
 		t.Helper()
 		req := httptest.NewRequest("GET", "/api/v1/stats?year="+year, nil)
@@ -452,7 +452,7 @@ func TestStatsAPIGenreTagRankingIsolation(t *testing.T) {
 	run(two.ID, w2, "2026-05-01")
 	run(two.ID, w2, "2025-01-01")
 
-	srv := NewServer(Config{Auth: authStore, Library: store})
+	srv := newTestServer(Config{Auth: authStore, Library: store})
 	type breakdown struct {
 		Genres map[string][]library.LabelCount `json:"genre_breakdown"`
 		Tags   map[string][]library.LabelCount `json:"tag_breakdown"`

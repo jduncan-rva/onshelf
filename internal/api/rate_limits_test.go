@@ -56,7 +56,7 @@ func newRateLimitTestEnv(t *testing.T) *rateLimitTestEnv {
 		t.Fatal(err)
 	}
 
-	srv := NewServer(Config{Auth: authStore, Library: libStore, Embeddings: embedStore})
+	srv := newTestServer(Config{Auth: authStore, Library: libStore, Embeddings: embedStore})
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 	e := &rateLimitTestEnv{
 		t:   t,
@@ -290,8 +290,8 @@ func TestEndpointLimiterBoundsAndIsolation(t *testing.T) {
 	}
 
 	// Separate Server instances do not share limiter state.
-	s1 := NewServer(Config{})
-	s2 := NewServer(Config{})
+	s1 := newTestServer(Config{})
+	s2 := newTestServer(Config{})
 	s1.rateLimits.now = func() time.Time { return now }
 	s2.rateLimits.now = func() time.Time { return now }
 	for range ratePolicies[rateClassDiscover].userLimit {

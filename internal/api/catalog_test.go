@@ -26,7 +26,7 @@ func TestCatalogRoutesAuthAndHouseholdVisibility(t *testing.T) {
 
 	authStore := auth.NewStore(conn)
 	libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
-	srv := NewServer(Config{Auth: authStore, Library: libStore})
+	srv := newTestServer(Config{Auth: authStore, Library: libStore})
 
 	alice, err := authStore.SetupAdmin(ctx, "alice@example.com", "Alice", "password123")
 	if err != nil {

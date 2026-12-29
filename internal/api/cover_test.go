@@ -31,7 +31,7 @@ func TestCoverRouteStorageError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := NewServer(Config{Auth: authStore, Library: library.NewStore(conn, dir)})
+	server := newTestServer(Config{Auth: authStore, Library: library.NewStore(conn, dir)})
 	check := func(want int) {
 		t.Helper()
 		res := httptest.NewRecorder()
@@ -88,7 +88,7 @@ func TestCoverRouteServingAndConfinement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := NewServer(Config{Auth: authStore, Library: libStore})
+	server := newTestServer(Config{Auth: authStore, Library: libStore})
 	get := func() *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/covers/"+work.ID, nil)
 		req.Header.Set("Authorization", "Bearer "+key)
@@ -137,7 +137,7 @@ func TestCreateWorkRejectsDisallowedCoverSourceURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := NewServer(Config{Auth: authStore, Library: library.NewStore(conn, filepath.Join(dir, "covers"))})
+	server := newTestServer(Config{Auth: authStore, Library: library.NewStore(conn, filepath.Join(dir, "covers"))})
 	post := func(coverURL string) int {
 		t.Helper()
 		body := `{"title":"Dune","cover_source_url":"` + coverURL + `"}`

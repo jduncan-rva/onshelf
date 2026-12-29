@@ -27,7 +27,7 @@ func TestRESTCrossOriginProtection(t *testing.T) {
 
 	authStore := auth.NewStore(conn)
 	libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
-	srv := NewServer(Config{
+	srv := newTestServer(Config{
 		Auth:     authStore,
 		Library:  libStore,
 		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
@@ -155,7 +155,7 @@ func TestRESTRequiresJSONContentType(t *testing.T) {
 
 	authStore := auth.NewStore(conn)
 	libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
-	srv := NewServer(Config{
+	srv := newTestServer(Config{
 		Auth:     authStore,
 		Library:  libStore,
 		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),

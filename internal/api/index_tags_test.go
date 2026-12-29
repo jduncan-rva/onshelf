@@ -66,7 +66,7 @@ func TestWorkTagIndexBackfillExcludesHiddenWork(t *testing.T) {
 	}
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
 	lib.SetLLMEnabledLookup(llm.EnabledTx)
-	hs := httptest.NewServer(NewServer(Config{Auth: auth.NewStore(conn), Library: lib, LLM: settings}))
+	hs := httptest.NewServer(newTestServer(Config{Auth: auth.NewStore(conn), Library: lib, LLM: settings}))
 	t.Cleanup(hs.Close)
 
 	f := &mcpFixture{t: t, url: hs.URL, conn: conn}

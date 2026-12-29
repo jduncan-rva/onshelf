@@ -67,7 +67,7 @@ func TestAuditConfigEvents(t *testing.T) {
 	t.Cleanup(abs.Stop)
 
 	var logs bytes.Buffer
-	s := NewServer(Config{
+	s := newTestServer(Config{
 		AuditLogger:    slog.New(slog.NewJSONHandler(&logs, nil)),
 		Auth:           authStore,
 		Library:        libStore,
