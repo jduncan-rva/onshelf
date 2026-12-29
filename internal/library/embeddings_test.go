@@ -292,3 +292,130 @@ func TestIdleEmbeddingPassSkipsCatalogReads(t *testing.T) {
 		t.Fatal("expected author text read on model change")
 	}
 }
+
+func TestCountWorkEmbeddingJobsMatchesPendingWithoutRevisionSync(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user, advance := clockStore(t)
+
+	create := func(title string, authors ...string) string {
+		t.Helper()
+		w, err := store.CreateWork(ctx, user, CreateWorkInput{Title: title, Authors: authors})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w.ID
+	}
+	save := func(model, workID string) {
+		t.Helper()
+		jobs, err := store.ListWorkEmbeddingJobs(ctx, model, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, j := range jobs {
+			if j.WorkID == workID {
+				if err := store.SaveWorkEmbeddings(ctx, model, []EmbeddingJob{j}, [][]float32{{1, 0}}); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+		}
+		t.Fatalf("work %s not found in pending jobs for %s", workID, model)
+	}
+	fail := func(workID string, times int) {
+		t.Helper()
+		for range times {
+			jobs, err := store.ListWorkEmbeddingJobs(ctx, "m", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var target []EmbeddingJob
+			for _, j := range jobs {
+				if j.WorkID == workID {
+					target = append(target, j)
+				}
+			}
+			if len(target) != 1 {
+				t.Fatalf("work %s not pending before failure", workID)
+			}
+			if err := store.FailWorkEmbeddings(ctx, "m", target, "boom"); err != nil {
+				t.Fatal(err)
+			}
+			if times > 1 {
+				advance(failureBackoff[len(failureBackoff)-1])
+			}
+		}
+	}
+
+	// Eligible works (4):
+	_ = create("Missing")
+	otherSpace := create("Other Space")
+	save("other", otherSpace)
+	changed := create("Changed Before")
+	save("m", changed)
+	givenUp := create("Given Up")
+	fail(givenUp, len(failureBackoff)+1)
+	dueRetry := create("Due Retry")
+	fail(dueRetry, 1)
+	advance(failureBackoff[0])
+
+	// Excluded works:
+	backedOff := create("Backed Off")
+	fail(backedOff, 1)
+	if _, err := store.db.ExecContext(ctx, `UPDATE works SET title = 'Changed After' WHERE id = ?`, changed); err != nil {
+		t.Fatal(err)
+	}
+	current := create("Current", "Ada")
+	save("m", current)
+	unchanged := create("Unchanged", "Grace")
+	save("m", unchanged)
+	if _, err := store.db.ExecContext(ctx, `UPDATE authors SET name = '  Grace  ' WHERE id IN (SELECT author_id FROM work_authors WHERE work_id = ?)`, unchanged); err != nil {
+		t.Fatal(err)
+	}
+	_ = create("ISBN 9780441172719")
+	blank := create("Placeholder")
+	if _, err := store.db.ExecContext(ctx, `UPDATE works SET title = '   ' WHERE id = ?`, blank); err != nil {
+		t.Fatal(err)
+	}
+
+	var workRev, embRevBefore int
+	if err := store.db.QueryRowContext(ctx, `SELECT w.embedding_rev, e.embedding_rev FROM works w JOIN work_embeddings e ON e.work_id = w.id WHERE w.id = ?`, unchanged).Scan(&workRev, &embRevBefore); err != nil {
+		t.Fatal(err)
+	}
+	if embRevBefore >= workRev {
+		t.Fatalf("expected stale embedding_rev before count: emb=%d work=%d", embRevBefore, workRev)
+	}
+
+	got, err := store.CountWorkEmbeddingJobs(ctx, "m")
+	if err != nil {
+		t.Fatalf("CountWorkEmbeddingJobs: %v", err)
+	}
+	if got != 4 {
+		t.Fatalf("CountWorkEmbeddingJobs = %d, want 4", got)
+	}
+
+	// Count must not mutate work_embeddings.embedding_rev.
+	var embRevAfterCount int
+	if err := store.db.QueryRowContext(ctx, `SELECT embedding_rev FROM work_embeddings WHERE work_id = ?`, unchanged).Scan(&embRevAfterCount); err != nil {
+		t.Fatal(err)
+	}
+	if embRevAfterCount != embRevBefore {
+		t.Fatalf("CountWorkEmbeddingJobs mutated embedding_rev: got %d, want %d", embRevAfterCount, embRevBefore)
+	}
+
+	// Matches ListWorkEmbeddingJobs exactly, which still syncs the unchanged revision.
+	jobs, err := store.ListWorkEmbeddingJobs(ctx, "m", 0)
+	if err != nil {
+		t.Fatalf("ListWorkEmbeddingJobs: %v", err)
+	}
+	if got != len(jobs) {
+		t.Fatalf("CountWorkEmbeddingJobs = %d, len(ListWorkEmbeddingJobs) = %d", got, len(jobs))
+	}
+	var embRevAfterList int
+	if err := store.db.QueryRowContext(ctx, `SELECT embedding_rev FROM work_embeddings WHERE work_id = ?`, unchanged).Scan(&embRevAfterList); err != nil {
+		t.Fatal(err)
+	}
+	if embRevAfterList != workRev {
+		t.Fatalf("ListWorkEmbeddingJobs did not sync embedding_rev: got %d, want %d", embRevAfterList, workRev)
+	}
+}

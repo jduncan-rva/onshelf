@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
@@ -200,5 +202,130 @@ func TestHouseholdEmbeddingSettingsAPI(t *testing.T) {
 	}
 	if r := do(broken, http.MethodPost, "/api/v1/household/embeddings/test", "", admin); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "save a new key") {
 		t.Fatalf("test with undecryptable key: %d %s", r.Code, r.Body.String())
+	}
+}
+
+func TestHouseholdEmbeddingBackfillQueuedCount(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "api.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	store, err := llm.NewEmbeddingStore(conn, testMasterKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
+	authStore := auth.NewStore(conn)
+	srv := newTestServer(Config{Auth: authStore, Library: lib, Embeddings: store})
+
+	var wakes atomic.Int32
+	do := func(method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		req = req.WithContext(WithWorkerWake(req.Context(), func() { wakes.Add(1) }))
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	setup := do(http.MethodPost, "/api/v1/auth/setup", `{"email":"admin@example.test","display_name":"Admin","password":"password123"}`, nil)
+	if setup.Code != http.StatusCreated {
+		t.Fatalf("setup: %d %s", setup.Code, setup.Body.String())
+	}
+	admin := setup.Result().Cookies()[0]
+	users, err := authStore.ListUsers(ctx)
+	if err != nil || len(users) == 0 {
+		t.Fatal(err)
+	}
+	userID := users[0].ID
+
+	const baseURL = "https://embed.example.test/v1"
+	const modelID = "embed-m"
+	if r := do(http.MethodPut, "/api/v1/household/embeddings", fmt.Sprintf(`{"enabled":true,"base_url":%q,"model_id":%q}`, baseURL, modelID), admin); r.Code != http.StatusOK {
+		t.Fatalf("PUT settings: %d %s", r.Code, r.Body.String())
+	}
+	wakes.Store(0)
+	space := llm.EmbeddingSpaceID(baseURL, modelID)
+
+	create := func(title string, authors ...string) string {
+		t.Helper()
+		w, err := lib.CreateWork(ctx, userID, library.CreateWorkInput{Title: title, Authors: authors, Owned: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w.ID
+	}
+	save := func(model, workID string) {
+		t.Helper()
+		jobs, err := lib.ListWorkEmbeddingJobs(ctx, model, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, j := range jobs {
+			if j.WorkID == workID {
+				if err := lib.SaveWorkEmbeddings(ctx, model, []library.EmbeddingJob{j}, [][]float32{{0.1, 0.2}}); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+		}
+		t.Fatalf("work %s not pending for %s", workID, model)
+	}
+
+	// More eligible works than one indexer batch (16): 17 missing + 1 other-space + 1 changed + 1 failed (reset) = 20.
+	const missingCount = 17
+	for i := range missingCount {
+		_ = create(fmt.Sprintf("Missing %d", i))
+	}
+	otherSpace := create("Other Space")
+	save(llm.EmbeddingSpaceID(baseURL, "other-m"), otherSpace)
+	changed := create("Changed Before")
+	save(space, changed)
+	if _, err := conn.ExecContext(ctx, `UPDATE works SET title = 'Changed After' WHERE id = ?`, changed); err != nil {
+		t.Fatal(err)
+	}
+	failed := create("Failed Work")
+	jobs, err := lib.ListWorkEmbeddingJobs(ctx, space, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range jobs {
+		if j.WorkID == failed {
+			if err := lib.FailWorkEmbeddings(ctx, space, []library.EmbeddingJob{j}, "provider down"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// Excluded works: placeholder ISBN, up-to-date vector, and whitespace-only edit.
+	_ = create("ISBN 9780441172719")
+	current := create("Current", "Ada")
+	save(space, current)
+	unchanged := create("Unchanged", "Grace")
+	save(space, unchanged)
+	if _, err := conn.ExecContext(ctx, `UPDATE authors SET name = '  Grace  ' WHERE id IN (SELECT author_id FROM work_authors WHERE work_id = ?)`, unchanged); err != nil {
+		t.Fatal(err)
+	}
+
+	r := do(http.MethodPost, "/api/v1/household/embeddings/backfill", "", admin)
+	const wantQueued = missingCount + 3
+	if r.Code != http.StatusAccepted || strings.TrimSpace(r.Body.String()) != fmt.Sprintf(`{"queued":%d}`, wantQueued) {
+		t.Fatalf("backfill: %d %s (want queued=%d)", r.Code, r.Body.String(), wantQueued)
+	}
+	if wakes.Load() != 1 {
+		t.Fatalf("backfill wake count = %d, want 1", wakes.Load())
+	}
+	var failureRows int
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM work_embeddings WHERE vector IS NULL`).Scan(&failureRows); err != nil || failureRows != 0 {
+		t.Fatalf("failure rows after backfill = %d, %v", failureRows, err)
 	}
 }

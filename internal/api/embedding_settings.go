@@ -89,13 +89,13 @@ func (s *Server) handleBackfillEmbeddings(w http.ResponseWriter, r *http.Request
 		writeEmbeddingErr(w, err)
 		return
 	}
-	jobs, err := s.cfg.Library.ListWorkEmbeddingJobs(r.Context(), llm.EmbeddingSpaceID(st.BaseURL, st.ModelID), 0)
+	queued, err := s.cfg.Library.CountWorkEmbeddingJobs(r.Context(), llm.EmbeddingSpaceID(st.BaseURL, st.ModelID))
 	if err != nil {
 		writeEmbeddingErr(w, err)
 		return
 	}
 	s.wake(r.Context())
-	writeJSON(w, http.StatusAccepted, map[string]int{"queued": len(jobs)})
+	writeJSON(w, http.StatusAccepted, map[string]int{"queued": queued})
 }
 
 func writeEmbeddingErr(w http.ResponseWriter, err error) {
