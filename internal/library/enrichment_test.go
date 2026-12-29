@@ -82,7 +82,7 @@ func TestEnrichmentGeneration(t *testing.T) {
 			}{
 				{cand, "stale.png", ""}, {nil, "", "stale lookup failure"}, {nil, "stale.png", "stale lookup failure"},
 			} {
-				if committed, _, err := store.ApplyEnrichment(ctx, old, result.candidate, result.cover, result.failure); committed || err != nil {
+				if committed, err := store.ApplyEnrichment(ctx, old, result.candidate, result.cover, result.failure); committed || err != nil {
 					t.Fatal(err)
 				}
 				after, err := store.GetWork(ctx, user, w.ID)
@@ -97,7 +97,7 @@ func TestEnrichmentGeneration(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if committed, _, err := store.ApplyEnrichment(ctx, fresh, &CandidateBook{Description: "Fresh", Authors: []string{"Freshwriter"}}, "", ""); !committed || err != nil {
+			if committed, err := store.ApplyEnrichment(ctx, fresh, &CandidateBook{Description: "Fresh", Authors: []string{"Freshwriter"}}, "", ""); !committed || err != nil {
 				t.Fatal(err)
 			}
 			after, err := store.GetWork(ctx, user, w.ID)
@@ -235,7 +235,7 @@ func TestApplyEnrichmentCoverAndDeletedTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := queuedSnapshot(t, store, w.ID)
-	if committed, _, err := store.ApplyEnrichment(ctx, snap, &CandidateBook{Description: "Upstream description"}, "nested/dir/cover.png", "partial lookup error"); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, snap, &CandidateBook{Description: "Upstream description"}, "nested/dir/cover.png", "partial lookup error"); !committed || err != nil {
 		t.Fatal(err)
 	}
 	var storedCover, status, enrichErr, desc string
@@ -252,7 +252,7 @@ func TestApplyEnrichmentCoverAndDeletedTarget(t *testing.T) {
 	}
 
 	// Non-pending existing work remains a no-op.
-	if committed, _, err := store.ApplyEnrichment(ctx, snap, &CandidateBook{Description: "Should ignore"}, "ignored.png", ""); committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, snap, &CandidateBook{Description: "Should ignore"}, "ignored.png", ""); committed || err != nil {
 		t.Fatalf("non-pending apply err=%v", err)
 	}
 	if err := store.db.QueryRowContext(ctx, `SELECT cover_path, enrichment_status FROM works WHERE id = ?`, w.ID).
@@ -267,10 +267,10 @@ func TestApplyEnrichmentCoverAndDeletedTarget(t *testing.T) {
 	if err := store.DeleteWork(ctx, user, w.ID); err != nil {
 		t.Fatal(err)
 	}
-	if committed, _, err := store.ApplyEnrichment(ctx, snap, &CandidateBook{Description: "Ghost"}, "ghost.png", ""); committed || !errors.Is(err, ErrNotFound) {
+	if committed, err := store.ApplyEnrichment(ctx, snap, &CandidateBook{Description: "Ghost"}, "ghost.png", ""); committed || !errors.Is(err, ErrNotFound) {
 		t.Fatalf("deleted work apply err=%v, want ErrNotFound", err)
 	}
-	if committed, _, err := store.ApplyEnrichment(ctx, PendingWork{ID: "unknown", Generation: 1}, nil, "", ""); committed || !errors.Is(err, ErrNotFound) {
+	if committed, err := store.ApplyEnrichment(ctx, PendingWork{ID: "unknown", Generation: 1}, nil, "", ""); committed || !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown work apply err=%v, want ErrNotFound", err)
 	}
 }
@@ -287,7 +287,7 @@ func TestQueueEnrichmentRecoveryAndNotFound(t *testing.T) {
 		t.Fatal(err)
 	}
 	initial := pendingSnapshot(t, store, w.ID)
-	if committed, _, err := store.ApplyEnrichment(ctx, initial, nil, "", "timeout"); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, initial, nil, "", "timeout"); !committed || err != nil {
 		t.Fatal(err)
 	}
 	if err := store.QueueEnrichment(ctx, user, w.ID); err != nil {
@@ -353,7 +353,7 @@ func TestEnrichmentFailureBackoffCapAndReset(t *testing.T) {
 	}
 	for i, wait := range failureBackoff {
 		p := pendingSnapshot(t, store, w.ID)
-		if committed, _, err := store.ApplyEnrichment(ctx, p, nil, "", "upstream 503"); !committed || err != nil {
+		if committed, err := store.ApplyEnrichment(ctx, p, nil, "", "upstream 503"); !committed || err != nil {
 			t.Fatalf("failure %d: committed=%v err=%v", i+1, committed, err)
 		}
 		if r := readEnrichRow(t, store, w.ID); r.status != "failed" || r.err != "upstream 503" || r.attempts != i+1 {
@@ -369,7 +369,7 @@ func TestEnrichmentFailureBackoffCapAndReset(t *testing.T) {
 		}
 	}
 	p := pendingSnapshot(t, store, w.ID)
-	if committed, _, err := store.ApplyEnrichment(ctx, p, nil, "", "upstream 503"); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, p, nil, "", "upstream 503"); !committed || err != nil {
 		t.Fatal(committed, err)
 	}
 	advance(365 * 24 * time.Hour)
@@ -385,7 +385,7 @@ func TestEnrichmentFailureBackoffCapAndReset(t *testing.T) {
 		t.Fatalf("explicit enrich row=%+v", r)
 	}
 	p = pendingSnapshot(t, store, w.ID)
-	if committed, _, err := store.ApplyEnrichment(ctx, p, nil, "", "upstream 503"); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, p, nil, "", "upstream 503"); !committed || err != nil {
 		t.Fatal(committed, err)
 	}
 	if r := readEnrichRow(t, store, w.ID); r.attempts != 1 || r.nextAt == 0 {
@@ -406,14 +406,14 @@ func TestEnrichmentRecoversAndKeepsOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := pendingSnapshot(t, store, w.ID)
-	if committed, _, err := store.ApplyEnrichment(ctx, p, nil, "", "timeout"); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, p, nil, "", "timeout"); !committed || err != nil {
 		t.Fatal(committed, err)
 	}
 	advance(failureBackoff[0])
 	p = pendingSnapshot(t, store, w.ID)
 	year := 1999
 	cand := &CandidateBook{Description: "Upstream", FirstPublishedYear: &year, Genres: []string{"Fantasy"}}
-	if committed, _, err := store.ApplyEnrichment(ctx, p, cand, "cover.png", ""); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, p, cand, "cover.png", ""); !committed || err != nil {
 		t.Fatal(committed, err)
 	}
 	r := readEnrichRow(t, store, w.ID)
@@ -436,7 +436,7 @@ func TestEnrichmentSparseRevisits(t *testing.T) {
 	}
 	for i, wait := range sparseRevisits {
 		p := pendingSnapshot(t, store, w.ID)
-		if committed, _, err := store.ApplyEnrichment(ctx, p, nil, "", ""); !committed || err != nil {
+		if committed, err := store.ApplyEnrichment(ctx, p, nil, "", ""); !committed || err != nil {
 			t.Fatal(committed, err)
 		}
 		if r := readEnrichRow(t, store, w.ID); r.status != "complete" || r.revisits != i+1 {
@@ -452,7 +452,7 @@ func TestEnrichmentSparseRevisits(t *testing.T) {
 		}
 	}
 	p := pendingSnapshot(t, store, w.ID)
-	if committed, _, err := store.ApplyEnrichment(ctx, p, nil, "", ""); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, p, nil, "", ""); !committed || err != nil {
 		t.Fatal(committed, err)
 	}
 	advance(365 * 24 * time.Hour)
@@ -466,12 +466,12 @@ func TestEnrichmentSparseRevisits(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := pendingSnapshot(t, store, w.ID)
-		if committed, _, err := store.ApplyEnrichment(ctx, p, nil, "filled.png", ""); !committed || err != nil {
+		if committed, err := store.ApplyEnrichment(ctx, p, nil, "filled.png", ""); !committed || err != nil {
 			t.Fatal(committed, err)
 		}
 		advance(sparseRevisits[0])
 		p = pendingSnapshot(t, store, w.ID)
-		if committed, _, err := store.ApplyEnrichment(ctx, p, &CandidateBook{Description: "Now filled"}, "", ""); !committed || err != nil {
+		if committed, err := store.ApplyEnrichment(ctx, p, &CandidateBook{Description: "Now filled"}, "", ""); !committed || err != nil {
 			t.Fatal(committed, err)
 		}
 		if r := readEnrichRow(t, store, w.ID); r.status != "complete" || r.nextAt != 0 {
@@ -485,7 +485,7 @@ func TestEnrichmentSparseRevisits(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := pendingSnapshot(t, store, w.ID)
-		if committed, _, err := store.ApplyEnrichment(ctx, p, nil, "locked.png", ""); !committed || err != nil {
+		if committed, err := store.ApplyEnrichment(ctx, p, nil, "locked.png", ""); !committed || err != nil {
 			t.Fatal(committed, err)
 		}
 		empty := ""
@@ -494,7 +494,7 @@ func TestEnrichmentSparseRevisits(t *testing.T) {
 		}
 		advance(sparseRevisits[0])
 		p = pendingSnapshot(t, store, w.ID)
-		if committed, _, err := store.ApplyEnrichment(ctx, p, &CandidateBook{Description: "Upstream"}, "", ""); !committed || err != nil {
+		if committed, err := store.ApplyEnrichment(ctx, p, &CandidateBook{Description: "Upstream"}, "", ""); !committed || err != nil {
 			t.Fatal(committed, err)
 		}
 		got, err := store.GetWork(ctx, user, w.ID)
@@ -552,7 +552,7 @@ func TestEnrichmentTargetsRequeuedEdition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if committed, _, err := store.ApplyEnrichment(ctx, lookup(w.ID, "9780441172719"), nil, "", ""); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, lookup(w.ID, "9780441172719"), nil, "", ""); !committed || err != nil {
 		t.Fatalf("initial apply committed=%v err=%v", committed, err)
 	}
 
@@ -561,12 +561,12 @@ func TestEnrichmentTargetsRequeuedEdition(t *testing.T) {
 	first := lookup(w.ID, "9780765326355")
 	attach("9780553293357")
 	second := lookup(w.ID, "9780553293357")
-	if committed, _, err := store.ApplyEnrichment(ctx, first, nil, "", ""); committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, first, nil, "", ""); committed || err != nil {
 		t.Fatalf("stale apply committed=%v err=%v", committed, err)
 	}
 
 	// A failed lookup retries the same target, and manual refresh keeps it.
-	if committed, _, err := store.ApplyEnrichment(ctx, second, nil, "", "upstream 503"); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, second, nil, "", "upstream 503"); !committed || err != nil {
 		t.Fatalf("failed apply committed=%v err=%v", committed, err)
 	}
 	advance(failureBackoff[0])
@@ -607,7 +607,7 @@ func TestEnrichmentFillsLookedUpEditionPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if committed, _, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, hard.ID), nil, "", "not found"); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, hard.ID), nil, "", "not found"); !committed || err != nil {
 		t.Fatalf("initial miss committed=%v err=%v", committed, err)
 	}
 	advance(time.Second)
@@ -615,7 +615,7 @@ func TestEnrichmentFillsLookedUpEditionPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	pages := 412
-	if committed, _, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, hard.ID), &CandidateBook{PageCount: &pages}, "", ""); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, hard.ID), &CandidateBook{PageCount: &pages}, "", ""); !committed || err != nil {
 		t.Fatalf("paperback apply committed=%v err=%v", committed, err)
 	}
 	if got := pagesOf(hard.ID, "9780765326355"); got != int64(412) {
@@ -633,7 +633,7 @@ func TestEnrichmentFillsLookedUpEditionPages(t *testing.T) {
 	if p.EditionID == "" || p.ISBN13 != "" || p.ISBN10 != "" {
 		t.Fatalf("no-ISBN snapshot = %+v", p)
 	}
-	if committed, _, err := store.ApplyEnrichment(ctx, p, &CandidateBook{PageCount: &pages}, "", ""); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, p, &CandidateBook{PageCount: &pages}, "", ""); !committed || err != nil {
 		t.Fatalf("no-ISBN apply committed=%v err=%v", committed, err)
 	}
 	if got := pagesOf(bare.ID, ""); got != int64(412) {
@@ -651,7 +651,7 @@ func TestEnrichmentReplacesOnlyPlaceholderTitle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if committed, _, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, ph.ID), &CandidateBook{
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, ph.ID), &CandidateBook{
 		Title:   "The Dune",
 		Authors: []string{"Frank Herbert"},
 	}, "", ""); !committed || err != nil {
@@ -685,7 +685,7 @@ func TestEnrichmentReplacesOnlyPlaceholderTitle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if committed, _, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, emptyCand.ID), &CandidateBook{Title: "   "}, "", ""); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, emptyCand.ID), &CandidateBook{Title: "   "}, "", ""); !committed || err != nil {
 		t.Fatalf("empty candidate apply committed=%v err=%v", committed, err)
 	}
 	if got, err := store.GetWork(ctx, user, emptyCand.ID); err != nil || got.Title != ISBNPlaceholderTitle("9780553293357") {
@@ -701,7 +701,7 @@ func TestEnrichmentReplacesOnlyPlaceholderTitle(t *testing.T) {
 	if _, err := store.UpdateWork(ctx, user, locked.ID, UpdateWorkInput{Title: &lockedTitle}); err != nil {
 		t.Fatal(err)
 	}
-	if committed, _, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, locked.ID), &CandidateBook{Title: "The Catcher in the Rye"}, "", ""); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, locked.ID), &CandidateBook{Title: "The Catcher in the Rye"}, "", ""); !committed || err != nil {
 		t.Fatalf("locked apply committed=%v err=%v", committed, err)
 	}
 	if got, err := store.GetWork(ctx, user, locked.ID); err != nil || got.Title != lockedTitle {
@@ -714,7 +714,7 @@ func TestEnrichmentReplacesOnlyPlaceholderTitle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if committed, _, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, w.ID), &CandidateBook{Title: "Wrong Upstream Title"}, "", ""); !committed || err != nil {
+		if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, w.ID), &CandidateBook{Title: "Wrong Upstream Title"}, "", ""); !committed || err != nil {
 			t.Fatalf("real title apply committed=%v err=%v", committed, err)
 		}
 		if got, err := store.GetWork(ctx, user, w.ID); err != nil || got.Title != realTitle {
@@ -727,7 +727,7 @@ func TestEnrichmentReplacesOnlyPlaceholderTitle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if committed, _, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, noAuthor.ID), &CandidateBook{Title: "The Hobbit"}, "", ""); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, noAuthor.ID), &CandidateBook{Title: "The Hobbit"}, "", ""); !committed || err != nil {
 		t.Fatalf("no-author apply committed=%v err=%v", committed, err)
 	}
 	if err := store.db.QueryRow(`SELECT sort_title, normalized_key FROM works WHERE id = ?`, noAuthor.ID).Scan(&sortTitle, &normKey); err != nil {
@@ -750,7 +750,7 @@ func TestApplyEnrichmentRollsBackFailedCommit(t *testing.T) {
 	if _, err := store.db.ExecContext(ctx, "ALTER TABLE works_fts RENAME TO broken_works_fts"); err != nil {
 		t.Fatal(err)
 	}
-	committed, _, err := store.ApplyEnrichment(ctx, snap, &CandidateBook{Description: "Lost"}, "", "")
+	committed, err := store.ApplyEnrichment(ctx, snap, &CandidateBook{Description: "Lost"}, "", "")
 	if committed || err == nil {
 		t.Fatalf("committed=%v err=%v, want failure", committed, err)
 	}
@@ -802,7 +802,7 @@ func TestQueueHardcoverSeriesBackfill(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if committed, _, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, w.ID), nil, "", ""); !committed || err != nil {
+		if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, w.ID), nil, "", ""); !committed || err != nil {
 			t.Fatalf("complete committed=%v err=%v", committed, err)
 		}
 		if sql != "" {
@@ -850,7 +850,7 @@ func TestQueueHardcoverSeriesBackfill(t *testing.T) {
 	if n, err := store.QueueHardcoverSeriesBackfill(ctx); n != 0 || err != nil {
 		t.Fatalf("second backfill n=%d err=%v, want 0", n, err)
 	}
-	if committed, _, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, eligible), nil, "", ""); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, eligible), nil, "", ""); !committed || err != nil {
 		t.Fatalf("requeued apply committed=%v err=%v", committed, err)
 	}
 	if n, err := store.QueueHardcoverSeriesBackfill(ctx); n != 0 || err != nil {
@@ -891,7 +891,7 @@ func TestApplyEnrichmentPartialCandidateQueuesAndRefreshesTagIndexing(t *testing
 		t.Fatalf("placeholder initial index_tags_status = %q, want empty", st)
 	}
 	cand := &CandidateBook{Title: "Dune", Authors: []string{"Frank Herbert"}, Description: "Desert planet.", Genres: []string{"Adventure"}}
-	if committed, _, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, ph.ID), cand, "", "hardcover 503"); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, ph.ID), cand, "", "hardcover 503"); !committed || err != nil {
 		t.Fatalf("partial placeholder apply committed=%v err=%v", committed, err)
 	}
 	assertFailedRetry(t, store, ph.ID, "hardcover 503", 1, wantNextAt)
@@ -910,8 +910,8 @@ func TestApplyEnrichmentPartialCandidateQueuesAndRefreshesTagIndexing(t *testing
 	// including when the candidate supplies the same normalized genres.
 	_, revBefore := readTagIndexState(t, store, ph.ID)
 	advance(failureBackoff[0])
-	if committed, notify, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, ph.ID), cand, "", "hardcover 503"); !committed || notify || err != nil {
-		t.Fatalf("unchanged retry committed=%v notify=%v err=%v", committed, notify, err)
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, ph.ID), cand, "", "hardcover 503"); !committed || err != nil {
+		t.Fatalf("unchanged retry committed=%v err=%v", committed, err)
 	}
 	assertFailedRetry(t, store, ph.ID, "hardcover 503", 2, store.now().Add(failureBackoff[1]).UnixMilli())
 	if st, rev := readTagIndexState(t, store, ph.ID); st != "complete" || rev != revBefore {
@@ -923,7 +923,7 @@ func TestApplyEnrichmentPartialCandidateQueuesAndRefreshesTagIndexing(t *testing
 	if err := store.QueueEnrichment(ctx, user, ph.ID); err != nil {
 		t.Fatal(err)
 	}
-	if committed, _, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, ph.ID), &CandidateBook{Genres: []string{"Science Fiction"}}, "", "hardcover timeout"); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, ph.ID), &CandidateBook{Genres: []string{"Science Fiction"}}, "", "hardcover timeout"); !committed || err != nil {
 		t.Fatalf("refresh apply committed=%v err=%v", committed, err)
 	}
 	assertFailedRetry(t, store, ph.ID, "hardcover timeout", 1, wantNextAt)
@@ -935,7 +935,7 @@ func TestApplyEnrichmentPartialCandidateQueuesAndRefreshesTagIndexing(t *testing
 	if err := store.QueueEnrichment(ctx, user, ph.ID); err != nil {
 		t.Fatal(err)
 	}
-	if committed, _, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, ph.ID), &CandidateBook{SeriesName: "Dune"}, "", "hardcover timeout"); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, ph.ID), &CandidateBook{SeriesName: "Dune"}, "", "hardcover timeout"); !committed || err != nil {
 		t.Fatalf("supersede apply committed=%v err=%v", committed, err)
 	}
 	if committed, err := store.ApplyWorkIndexTags(ctx, staleJob, []string{"stale tag"}); committed || err != nil {
@@ -950,7 +950,7 @@ func TestApplyEnrichmentPartialCandidateQueuesAndRefreshesTagIndexing(t *testing
 	if err := store.QueueEnrichment(ctx, user, ph.ID); err != nil {
 		t.Fatal(err)
 	}
-	if committed, _, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, ph.ID), &CandidateBook{Description: "Updated"}, "", "hardcover 503"); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, ph.ID), &CandidateBook{Description: "Updated"}, "", "hardcover 503"); !committed || err != nil {
 		t.Fatalf("locked partial apply committed=%v err=%v", committed, err)
 	}
 	if jobs, err := store.ListPendingWorkTagIndexing(ctx, 10, false); err != nil || len(jobs) != 0 {
@@ -987,7 +987,7 @@ func TestApplyEnrichmentPartialCoverTagIndexingHandoff(t *testing.T) {
 	enableLLM(t, store, true)
 
 	// Cover-only partial failure queues the unindexed work and preserves failed retry outcome.
-	if committed, _, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, unindexed.ID), nil, "unindexed.png", "hardcover 503"); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, unindexed.ID), nil, "unindexed.png", "hardcover 503"); !committed || err != nil {
 		t.Fatalf("cover-only unindexed apply committed=%v err=%v", committed, err)
 	}
 	assertFailedRetry(t, store, unindexed.ID, "hardcover 503", 1, wantNextAt)
@@ -996,7 +996,7 @@ func TestApplyEnrichmentPartialCoverTagIndexingHandoff(t *testing.T) {
 	}
 
 	// A newly persisted cover also refreshes an already-indexed work.
-	if committed, _, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, indexed.ID), nil, "indexed.png", "hardcover 503"); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, indexed.ID), nil, "indexed.png", "hardcover 503"); !committed || err != nil {
 		t.Fatalf("cover-only indexed apply committed=%v err=%v", committed, err)
 	}
 	assertFailedRetry(t, store, indexed.ID, "hardcover 503", 1, wantNextAt)
@@ -1031,7 +1031,7 @@ func TestApplyEnrichmentNoHandoffOnDataFreeStaleOrRolledBack(t *testing.T) {
 	enableLLM(t, store, true)
 
 	// Data-free failure preserves retry scheduling without queueing tag indexing.
-	if committed, _, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, noData.ID), nil, "", "upstream 503"); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, noData.ID), nil, "", "upstream 503"); !committed || err != nil {
 		t.Fatalf("no-data failure committed=%v err=%v", committed, err)
 	}
 	assertFailedRetry(t, store, noData.ID, "upstream 503", 1, wantNextAt)
@@ -1040,7 +1040,7 @@ func TestApplyEnrichmentNoHandoffOnDataFreeStaleOrRolledBack(t *testing.T) {
 	}
 
 	// Stale generation partial result does not commit or queue tag indexing.
-	if committed, _, err := store.ApplyEnrichment(ctx, oldSnap, &CandidateBook{Description: "Stale"}, "stale.png", "hardcover 503"); committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, oldSnap, &CandidateBook{Description: "Stale"}, "stale.png", "hardcover 503"); committed || err != nil {
 		t.Fatalf("stale partial apply committed=%v err=%v, want no-op", committed, err)
 	}
 	if st, _ := readTagIndexState(t, store, staleWork.ID); st != "" {
@@ -1048,7 +1048,7 @@ func TestApplyEnrichmentNoHandoffOnDataFreeStaleOrRolledBack(t *testing.T) {
 	}
 
 	// Data-free success still queues eligible unindexed work (existing success behavior).
-	if committed, _, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, successWork.ID), nil, "", ""); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, pendingSnapshot(t, store, successWork.ID), nil, "", ""); !committed || err != nil {
 		t.Fatalf("data-free success committed=%v err=%v", committed, err)
 	}
 	if st, _ := readTagIndexState(t, store, successWork.ID); st != "pending" {
@@ -1064,7 +1064,7 @@ func TestApplyEnrichmentNoHandoffOnDataFreeStaleOrRolledBack(t *testing.T) {
 	if _, err := store.db.ExecContext(ctx, "ALTER TABLE works_fts RENAME TO broken_works_fts"); err != nil {
 		t.Fatal(err)
 	}
-	if committed, _, err := store.ApplyEnrichment(ctx, rbSnap, &CandidateBook{Title: "Foundation", Description: "Lost"}, "", "hardcover 503"); committed || err == nil {
+	if committed, err := store.ApplyEnrichment(ctx, rbSnap, &CandidateBook{Title: "Foundation", Description: "Lost"}, "", "hardcover 503"); committed || err == nil {
 		t.Fatalf("rolled-back partial apply committed=%v err=%v, want error", committed, err)
 	}
 	if r := readEnrichRow(t, store, rbWork.ID); r.status != "pending" || r.attempts != 0 {

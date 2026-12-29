@@ -243,7 +243,7 @@ func TestEnricherProcessOnce(t *testing.T) {
 		if err != nil || len(pending) != 1 || pending[0].ID != w.ID {
 			t.Fatalf("pending=%+v err=%v", pending, err)
 		}
-		if committed, _, err := store.ApplyEnrichment(ctx, pending[0], cand, "", errStr); !committed || err != nil {
+		if committed, err := store.ApplyEnrichment(ctx, pending[0], cand, "", errStr); !committed || err != nil {
 			t.Fatal(err)
 		}
 		got, _ := store.GetWork(ctx, user, w.ID)

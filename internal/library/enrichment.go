@@ -252,27 +252,26 @@ func (s *Store) requeueEnrichmentTx(ctx context.Context, tx *sql.Tx, workID, edi
 }
 
 // ApplyEnrichment merges fetched metadata into a work without overwriting locked manual overrides.
-// It reports whether the matching pending generation committed and whether to wake the tag indexer.
-func (s *Store) ApplyEnrichment(ctx context.Context, pending PendingWork, cand *CandidateBook, coverFile string, enrichErr string) (committed, notifyIndexer bool, err error) {
+// It reports whether the matching pending generation committed.
+func (s *Store) ApplyEnrichment(ctx context.Context, pending PendingWork, cand *CandidateBook, coverFile string, enrichErr string) (committed bool, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
 	defer tx.Rollback()
 
 	now := s.now()
 	claim, claimed, err := claimEnrichmentTx(ctx, tx, pending, enrichErr, now)
 	if err != nil || !claimed {
-		return false, false, err
+		return false, err
 	}
-	notify, err := s.applyEnrichmentResultTx(ctx, tx, pending, claim, cand, coverFile, enrichErr, now)
-	if err != nil {
-		return false, false, err
+	if err := s.applyEnrichmentResultTx(ctx, tx, pending, claim, cand, coverFile, enrichErr, now); err != nil {
+		return false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return false, false, err
+		return false, err
 	}
-	return true, notify, nil
+	return true, nil
 }
 
 // enrichmentClaim holds the retry and revisit counters of a claimed pending generation.
@@ -311,7 +310,7 @@ func claimEnrichmentTx(ctx context.Context, tx *sql.Tx, pending PendingWork, enr
 }
 
 // applyEnrichmentResultTx applies a claimed run's catalog data, schedule, and tag-queue handoff.
-func (s *Store) applyEnrichmentResultTx(ctx context.Context, tx *sql.Tx, pending PendingWork, claim enrichmentClaim, cand *CandidateBook, coverFile, enrichErr string, now time.Time) (bool, error) {
+func (s *Store) applyEnrichmentResultTx(ctx context.Context, tx *sql.Tx, pending PendingWork, claim enrichmentClaim, cand *CandidateBook, coverFile, enrichErr string, now time.Time) error {
 	workID := pending.ID
 	hasData := cand != nil || coverFile != ""
 	var changed bool
@@ -319,22 +318,21 @@ func (s *Store) applyEnrichmentResultTx(ctx context.Context, tx *sql.Tx, pending
 		var err error
 		changed, err = s.applyCatalogEnrichmentTx(ctx, tx, workID, pending.EditionID, cand, coverFile)
 		if err != nil {
-			return false, err
+			return err
 		}
 	}
 	if err := scheduleNextEnrichmentTx(ctx, tx, workID, now, claim.attempts, claim.revisits, enrichErr); err != nil {
-		return false, err
+		return err
 	}
 	if enrichErr == "" {
-		return true, s.maybeQueueWorkTagIndexingTx(ctx, tx, workID, cand != nil)
+		return s.maybeQueueWorkTagIndexingTx(ctx, tx, workID, cand != nil)
 	}
 	if !hasData {
-		return false, nil
+		return nil
 	}
 	// An unchanged partial result may queue a newly eligible, unindexed work,
 	// but must not supersede any existing tag indexing job.
-	queued, err := s.queueEligibleWorkTagIndexingTx(ctx, tx, workID, changed)
-	return changed || queued, err
+	return s.queueEligibleWorkTagIndexingTx(ctx, tx, workID, changed)
 }
 
 // scheduleNextEnrichmentTx records the retry/revisit schedule after a claimed run.

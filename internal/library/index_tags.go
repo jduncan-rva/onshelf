@@ -119,18 +119,17 @@ func (s *Store) editIndexTagsTx(ctx context.Context, tx *sql.Tx, workID string, 
 }
 
 func (s *Store) maybeQueueWorkTagIndexingTx(ctx context.Context, tx *sql.Tx, workID string, refresh bool) error {
-	_, err := s.queueEligibleWorkTagIndexingTx(ctx, tx, workID, refresh)
-	return err
+	return s.queueEligibleWorkTagIndexingTx(ctx, tx, workID, refresh)
 }
 
 // queueEligibleWorkTagIndexingTx queues an unlocked work for automatic tag indexing
 // while an LLM provider is enabled. Without refresh only never-indexed works are
 // queued; refresh requeues regardless of prior tags or status so new catalog
 // metadata replaces automatic tags and supersedes any in-flight job.
-func (s *Store) queueEligibleWorkTagIndexingTx(ctx context.Context, tx *sql.Tx, workID string, refresh bool) (bool, error) {
+func (s *Store) queueEligibleWorkTagIndexingTx(ctx context.Context, tx *sql.Tx, workID string, refresh bool) error {
 	enabled, err := s.llmEnabledTx(ctx, tx)
 	if err != nil || !enabled {
-		return false, err
+		return err
 	}
 	var title, tagsJSON, status, overridesJSON string
 	err = tx.QueryRowContext(ctx, `
@@ -138,19 +137,19 @@ func (s *Store) queueEligibleWorkTagIndexingTx(ctx context.Context, tx *sql.Tx, 
 		FROM works WHERE id = ?
 	`, workID).Scan(&title, &tagsJSON, &status, &overridesJSON)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("load work for tag indexing: %w", err)
+		return fmt.Errorf("load work for tag indexing: %w", err)
 	}
 	unindexed := status == "" && len(decodeStringSlice(tagsJSON)) == 0
 	if !(unindexed || refresh) || !autoIndexable(title, overridesJSON) {
-		return false, nil
+		return nil
 	}
 	if err := s.queueTagIndexingIDsTx(ctx, tx, []string{workID}); err != nil {
-		return false, fmt.Errorf("queue work tag indexing: %w", err)
+		return fmt.Errorf("queue work tag indexing: %w", err)
 	}
-	return true, nil
+	return nil
 }
 
 func hasOverride(overridesJSON, key string) bool {

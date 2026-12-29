@@ -41,7 +41,7 @@ func TestCatalogNewEditionPageOverride(t *testing.T) {
 		t.Fatalf("new edition override: %+v, err=%v", work, err)
 	}
 	other := 250
-	if committed, _, err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, work.ID), &CandidateBook{PageCount: &other}, "", ""); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, work.ID), &CandidateBook{PageCount: &other}, "", ""); !committed || err != nil {
 		t.Fatal(err)
 	}
 	work, err = store.GetWork(ctx, user, work.ID)
@@ -83,7 +83,7 @@ func assertEnrichmentRelationships(t *testing.T, store *Store, user, title, auth
 	}
 	pos := 2.5
 	candidate := &CandidateBook{Authors: []string{"Enriched author"}, SeriesName: "Enriched series", SeriesPosition: &pos}
-	if committed, _, err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, work.ID), candidate, "", ""); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, work.ID), candidate, "", ""); !committed || err != nil {
 		t.Fatal(err)
 	}
 	work, err = store.GetWork(ctx, user, work.ID)
@@ -147,7 +147,7 @@ func TestCatalogEnrichmentRollsBackFailedRelationship(t *testing.T) {
 		t.Fatal(err)
 	}
 	candidate := &CandidateBook{Authors: []string{"Candidate writer"}, SeriesName: "Candidate series"}
-	if committed, _, err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, work.ID), candidate, "", ""); committed || err == nil {
+	if committed, err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, work.ID), candidate, "", ""); committed || err == nil {
 		t.Fatal("expected series insert error")
 	}
 	work, err = store.GetWork(ctx, user, work.ID)
@@ -166,7 +166,7 @@ func TestCatalogGenresEnrichmentAndLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	// First enrichment fills genres even when a series is also attached in the same pass.
-	if committed, _, err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, unlocked.ID), &CandidateBook{
+	if committed, err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, unlocked.ID), &CandidateBook{
 		SeriesName: "Saga",
 		Genres:     []string{"  Sci-Fi ", "sci-fi", "Adventure"},
 	}, "", ""); !committed || err != nil {
@@ -177,7 +177,7 @@ func TestCatalogGenresEnrichmentAndLock(t *testing.T) {
 		t.Fatalf("first enrichment genres = %+v, err=%v", unlocked, err)
 	}
 	// Unlocked work gets genres replaced on refresh.
-	if committed, _, err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, unlocked.ID), &CandidateBook{
+	if committed, err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, unlocked.ID), &CandidateBook{
 		Genres: []string{"Space Opera", "Classic"},
 	}, "", ""); !committed || err != nil {
 		t.Fatal(err)
@@ -199,7 +199,7 @@ func TestCatalogGenresEnrichmentAndLock(t *testing.T) {
 	if err != nil || !slices.Equal(unlocked.Genres, []string{"Weird Fiction"}) || !slices.Contains(unlocked.MetadataOverrides, "genres") {
 		t.Fatalf("manual genres patch: %+v err=%v", unlocked, err)
 	}
-	if committed, _, err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, unlocked.ID), &CandidateBook{
+	if committed, err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, unlocked.ID), &CandidateBook{
 		Genres: []string{"Romance"},
 	}, "", ""); !committed || err != nil {
 		t.Fatal(err)
@@ -215,7 +215,7 @@ func TestCatalogGenresEnrichmentAndLock(t *testing.T) {
 	if err != nil || unlocked.Genres == nil || len(unlocked.Genres) != 0 {
 		t.Fatalf("clear genres patch: %+v err=%v", unlocked, err)
 	}
-	if committed, _, err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, unlocked.ID), &CandidateBook{
+	if committed, err := store.ApplyEnrichment(ctx, queuedSnapshot(t, store, unlocked.ID), &CandidateBook{
 		Genres: []string{"Mystery"},
 	}, "", ""); !committed || err != nil {
 		t.Fatal(err)
@@ -623,7 +623,7 @@ func TestUpdateWorkDuplicateISBNRollsBack(t *testing.T) {
 func settle(t *testing.T, store *Store, workID string) enrichRow {
 	t.Helper()
 	p := pendingSnapshot(t, store, workID)
-	if committed, _, err := store.ApplyEnrichment(context.Background(), p, &CandidateBook{Description: "Desc"}, "c.png", ""); !committed || err != nil {
+	if committed, err := store.ApplyEnrichment(context.Background(), p, &CandidateBook{Description: "Desc"}, "c.png", ""); !committed || err != nil {
 		t.Fatal(committed, err)
 	}
 	return readEnrichRow(t, store, workID)

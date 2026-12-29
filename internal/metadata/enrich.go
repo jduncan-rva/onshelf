@@ -152,7 +152,7 @@ func (e *Enricher) enrichWork(ctx context.Context, p library.PendingWork) {
 func (e *Enricher) persistResultContext(ctx context.Context, p library.PendingWork, cand *library.CandidateBook, coverFile, lookupErr string) {
 	dbCtx, cancel := context.WithTimeout(ctx, persistTimeout)
 	defer cancel()
-	committed, _, err := e.store.ApplyEnrichment(dbCtx, p, cand, coverFile, lookupErr)
+	committed, err := e.store.ApplyEnrichment(dbCtx, p, cand, coverFile, lookupErr)
 	if err != nil && ctx.Err() == nil {
 		log.Printf("enricher: apply failed for %s: %v", p.ID, err)
 	}
