@@ -351,3 +351,136 @@ func TestCoordinatorAdmissionOnEveryPass(t *testing.T) {
 		t.Errorf("routine admission skips logged: %s", log.String())
 	}
 }
+
+func TestCoordinatorSweepRecoversAfterListError(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := newTestPool(t, dir, 1)
+	reg := &fakeRegistry{statuses: map[string]string{familyA: db.FamilyActive, familyB: db.FamilyActive}}
+
+	var calls atomic.Int32
+	secondSweep := make(chan struct{})
+	releaseSecond := make(chan struct{})
+	type passResult struct {
+		id  string
+		err error
+	}
+	passed := make(chan passResult, 4)
+
+	var log bytes.Buffer
+	var logMu sync.Mutex
+	logger := slog.New(slog.NewTextHandler(writerFunc(func(b []byte) (int, error) {
+		logMu.Lock()
+		defer logMu.Unlock()
+		return log.Write(b)
+	}), nil))
+
+	var seenMu sync.Mutex
+	seen := map[string]int{}
+
+	listErr := errors.New("secret transient list failure")
+	c, err := StartCoordinator(context.Background(), CoordinatorConfig{
+		Pool:     p,
+		Registry: reg,
+		Families: func(ctx context.Context) ([]string, error) {
+			switch calls.Add(1) {
+			case 1:
+				// Return an admitted family alongside the error so ignoring err is detectable.
+				return []string{familyA}, listErr
+			case 2:
+				close(secondSweep)
+				select {
+				case <-releaseSecond:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return []string{familyB}, nil
+		},
+		Pass: func(ctx context.Context, id string, lease *Lease) error {
+			seenMu.Lock()
+			seen[id]++
+			seenMu.Unlock()
+			var pingErr error
+			if lease == nil || lease.DB == nil {
+				pingErr = errors.New("nil lease DB")
+			} else {
+				pingErr = lease.DB.PingContext(ctx)
+			}
+			select {
+			case passed <- passResult{id: id, err: pingErr}:
+			case <-ctx.Done():
+			}
+			return pingErr
+		},
+		Workers:  1,
+		Interval: 10 * time.Millisecond,
+		Logger:   logger,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Stop)
+
+	select {
+	case <-secondSweep:
+	case <-time.After(time.Minute):
+		t.Fatal("timed out waiting for second sweep tick after list error")
+	}
+
+	c.mu.Lock()
+	queuedCount, stateCount := len(c.queue), len(c.state)
+	c.mu.Unlock()
+	if queuedCount != 0 || stateCount != 0 {
+		t.Fatalf("errored listing left scheduled work: queue=%d state=%d", queuedCount, stateCount)
+	}
+	select {
+	case got := <-passed:
+		t.Fatalf("errored listing ran pass for %s (err=%v)", got.id, got.err)
+	default:
+	}
+
+	close(releaseSecond)
+
+	var got passResult
+	select {
+	case got = <-passed:
+	case <-time.After(time.Minute):
+		t.Fatal("timed out waiting for pass after listing recovered")
+	}
+	c.Stop()
+
+	assertSweepRecoveryResults(t, dir, got.id, got.err, seen, &seenMu, &log, &logMu)
+}
+
+func assertSweepRecoveryResults(t *testing.T, dir, gotID string, gotErr error, seen map[string]int, seenMu *sync.Mutex, log *bytes.Buffer, logMu *sync.Mutex) {
+	t.Helper()
+	if gotID != familyB {
+		t.Errorf("first recovered pass family = %q; want %q", gotID, familyB)
+	}
+	if gotErr != nil {
+		t.Errorf("recovered pass lease ping failed: %v", gotErr)
+	}
+	seenMu.Lock()
+	familyARuns := seen[familyA]
+	familyBRuns := seen[familyB]
+	seenMu.Unlock()
+	if familyARuns != 0 {
+		t.Errorf("errored family %s ran %d times; want 0", familyA, familyARuns)
+	}
+	if familyBRuns < 1 {
+		t.Errorf("recovered family %s ran %d times; want >= 1", familyB, familyBRuns)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "families", familyA)); !os.IsNotExist(err) {
+		t.Errorf("storage created for errored family %s: %v", familyA, err)
+	}
+	logMu.Lock()
+	out := log.String()
+	logMu.Unlock()
+	if !strings.Contains(out, "level=ERROR") {
+		t.Errorf("expected error log for failed family listing, got: %q", out)
+	}
+	if strings.Contains(out, "secret") {
+		t.Errorf("log leaked list error text: %q", out)
+	}
+}
