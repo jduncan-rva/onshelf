@@ -479,6 +479,10 @@ func TestPublishGitHubReleaseSignsAndPublishesAtomically(t *testing.T) {
 	if got := string(f.uploadedBodies["SHA256SUMS"]); got != wantSums.String() {
 		t.Fatalf("SHA256SUMS mismatch:\ngot:\n%s\nwant:\n%s", got, wantSums.String())
 	}
+	wantUploaded := append(append([]string(nil), tarNames...), "SHA256SUMS")
+	if strings.Join(f.uploaded, "\n") != strings.Join(wantUploaded, "\n") {
+		t.Fatalf("uploaded assets mismatch:\ngot:  %v\nwant: %v", f.uploaded, wantUploaded)
+	}
 
 	// Second run is idempotent: reuses existing release and deletes+replaces matching assets.
 	f.lookupStatus = http.StatusOK

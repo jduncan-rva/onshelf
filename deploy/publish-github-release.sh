@@ -10,6 +10,10 @@
 # Stock macOS only: bash 3.2, BSD tar, shasum, curl, /usr/bin/python3.
 set -euo pipefail
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=deploy/release-manifest.sh
+source "$script_dir/release-manifest.sh"
+
 GITHUB_API="${ONSHELF_GITHUB_API_URL:-https://api.github.com}"
 GITHUB_UPLOAD_API="${ONSHELF_GITHUB_UPLOAD_URL:-https://uploads.github.com}"
 PUBLISHER_FILE="${ONSHELF_GITHUB_PUBLISHER_FILE:-${WEDGWOOD_STORE_PUBLISHER_GITHUB_RELEASES_ONSHELF_FILE:-}}"
@@ -33,14 +37,6 @@ if v is None or v == "":
     sys.exit("missing JSON field " + ".".join(sys.argv[1:]))
 print(v)
 ' "$@"
-}
-
-sha256_file() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print $1}'
-  else
-    shasum -a 256 "$1" | awk '{print $1}'
-  fi
 }
 
 gh_curl() {
@@ -134,7 +130,7 @@ curl -fsS \
   -o "$bundle_file" \
   "${WEDGWOOD_API_URL}${bin_path}"
 
-actual_sha="$(sha256_file "$bundle_file")"
+actual_sha="$(onshelf_sha256_file "$bundle_file")"
 if [ "$actual_sha" != "$bin_sha" ]; then
   fail "onshelf-binaries SHA-256 mismatch (got ${actual_sha}, want ${bin_sha})"
 fi
@@ -172,17 +168,7 @@ done
 
 # Recompute SHA256SUMS over all tarballs in sorted order.
 sums="${bundle_dir}/SHA256SUMS"
-: > "$sums"
-sorted_tarballs="$(cd "$bundle_dir" && LC_ALL=C ls -1 onshelf-*.tar.gz 2>/dev/null || true)"
-if [ -z "$sorted_tarballs" ]; then
-  fail "no onshelf-*.tar.gz files found in bundle"
-fi
-while IFS= read -r name; do
-  [ -n "$name" ] || continue
-  printf '%s  %s\n' "$(sha256_file "${bundle_dir}/${name}")" "$name" >> "$sums"
-done <<EOF
-$sorted_tarballs
-EOF
+onshelf_write_sha256sums "$bundle_dir" "$sums" || fail "failed to write SHA256SUMS"
 
 RELEASE_FILE="${work_dir}/gh-resp.json"
 http_code="$(gh_curl -o "$RELEASE_FILE" -w '%{http_code}' "${GITHUB_API}/repos/${GITHUB_REPO}/releases/tags/${VERSION}")"
@@ -219,11 +205,12 @@ fi
 
 RELEASE_ID="$(json_get id < "$RELEASE_FILE")" || fail "release response has no id: $(cat "$RELEASE_FILE")"
 
+manifest_archives="$(onshelf_manifest_archives "$sums")" || fail "failed to read SHA256SUMS"
 while IFS= read -r name; do
   [ -n "$name" ] || continue
   upload_asset "${bundle_dir}/${name}"
 done <<EOF
-$sorted_tarballs
+$manifest_archives
 EOF
 upload_asset "$sums"
 
