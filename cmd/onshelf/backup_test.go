@@ -550,3 +550,21 @@ func sortedKeys(m map[string]os.FileMode) []string {
 	sort.Strings(keys)
 	return keys
 }
+
+func TestOfflineBackupUninitializedControl(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "control.db")
+	mustOK(t, os.WriteFile(path, nil, 0600))
+	dest := filepath.Join(t.TempDir(), "backup")
+	_, err := runOfflineBackup(context.Background(), dir, backupOptions{DestDir: dest})
+	if err == nil || !strings.Contains(err.Error(), "uninitialized") {
+		t.Fatalf("expected uninitialized registry error, got %v", err)
+	}
+	data, err := os.ReadFile(path)
+	mustOK(t, err)
+	if len(data) != 0 {
+		t.Fatalf("source changed: %d bytes", len(data))
+	}
+	assertNoDestOrStaging(t, filepath.Dir(dest), dest)
+}

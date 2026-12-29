@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,6 +34,33 @@ func OpenControl(path string) (*Control, error) {
 		return nil, fmt.Errorf("initialize control: %w", err)
 	}
 	return &Control{db}, nil
+}
+
+// OpenExistingControl opens an initialized registry without applying setup or
+// changing its journal mode. It is intended for read-only offline inspection.
+func OpenExistingControl(path string) (*Control, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve control registry: %w", err)
+	}
+	uri := (&url.URL{Scheme: "file", Path: filepath.ToSlash(absolute), RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}).String()
+	conn, err := sql.Open("sqlite", uri)
+	if err != nil {
+		return nil, fmt.Errorf("open existing control: %w", err)
+	}
+	conn.SetMaxOpenConns(1)
+	for _, table := range []string{"families", "email_routes", "sso_routes", "instance_admins", "openwarnings_state"} {
+		var exists bool
+		if err := conn.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)`, table).Scan(&exists); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("validate control registry: %w", err)
+		}
+		if !exists {
+			_ = conn.Close()
+			return nil, fmt.Errorf("control registry is uninitialized: missing table %s", table)
+		}
+	}
+	return &Control{conn}, nil
 }
 
 type Control struct{ db *sql.DB }
