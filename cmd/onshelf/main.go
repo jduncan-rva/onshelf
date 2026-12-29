@@ -139,7 +139,7 @@ func parseCheckArgs(args []string, stderr io.Writer) (checkOptions, error) {
 	if err := fs.Parse(args); err != nil {
 		return checkOptions{}, err
 	}
-	if fs.NArg() == 0 {
+	if fs.NArg() != 1 {
 		return checkOptions{}, errors.New("usage: onshelf check [--family id] [--user email] <isbn-asin-url-or-title>")
 	}
 	return checkOptions{
@@ -162,9 +162,32 @@ func runCheck(args []string) {
 	if err != nil {
 		log.Fatal(err)
 	}
-	enc := json.NewEncoder(os.Stdout)
+	if err := writeCheckResult(os.Stdout, res); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// writeJSONResult encodes v as indented JSON to w, returning any encode or write error.
+func writeJSONResult(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
-	_ = enc.Encode(res)
+	return enc.Encode(v)
+}
+
+func writeCheckResult(w io.Writer, res *library.CheckResult) error {
+	if err := writeJSONResult(w, res); err != nil {
+		return fmt.Errorf("write check result: %w", err)
+	}
+	return nil
+}
+
+// writeUserCreateResult reports a failed result write after the account already exists. The account
+// is intentionally not rolled back, so the message says so.
+func writeUserCreateResult(w io.Writer, u *auth.User) error {
+	if err := writeJSONResult(w, u); err != nil {
+		return fmt.Errorf("user %s was created, but writing the JSON result failed (account not rolled back): %w", u.Email, err)
+	}
+	return nil
 }
 
 func executeCheck(ctx context.Context, dataDir string, opts checkOptions) (*library.CheckResult, error) {
@@ -273,9 +296,9 @@ func runUserCreate(args []string) {
 	if err != nil {
 		log.Fatal(err)
 	}
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	_ = enc.Encode(u)
+	if err := writeUserCreateResult(os.Stdout, u); err != nil {
+		log.Fatal(err)
+	}
 }
 
 func executeUserCreate(ctx context.Context, dataDir string, opts createUserOptions, stdin io.Reader, stderr io.Writer) (*auth.User, error) {

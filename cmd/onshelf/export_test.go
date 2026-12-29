@@ -455,3 +455,33 @@ func TestOfflineImportExportSingleFamilyDefault(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }
+
+// TestExportRejectsStrayPositional guards against a positional before --output: flag parsing stops at
+// the stray argument, so without the guard --output would be ignored and the export written to stdout.
+func TestExportRejectsStrayPositional(t *testing.T) {
+	t.Parallel()
+	bin := onshelfBinary(t)
+	dir, ids := newOfflineFixture(t, 1)
+	conn, err := db.Open(filepath.Join(dir, "families", ids[0], "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := auth.NewStore(conn).CreateUser(context.Background(), "reader@example.test", "Reader", "password123", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+
+	out := filepath.Join(dir, "export.json")
+	cmd := exec.Command(bin, "export", "json", "--user", "reader@example.test", "stray", "--output", out)
+	cmd.Env = cliEnv("ONSHELF_DATA_DIR=" + dir)
+	stdout, err := cmd.Output()
+	if err == nil {
+		t.Fatal("want usage failure for stray positional")
+	}
+	if len(stdout) != 0 {
+		t.Fatalf("stdout should be empty, got %q", stdout)
+	}
+	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+		t.Fatalf("output file should not exist, stat err=%v", statErr)
+	}
+}

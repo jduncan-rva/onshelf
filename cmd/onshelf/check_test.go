@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -186,4 +187,26 @@ func TestCheckCLIJSONOwnershipAndPrivacy(t *testing.T) {
 			t.Fatalf("CLI short link = %+v", shortChk)
 		}
 	})
+}
+
+func TestParseCheckArgsRequiresExactlyOneQuery(t *testing.T) {
+	t.Parallel()
+	var stderr bytes.Buffer
+	opts, err := parseCheckArgs([]string{"--user", "alice@example.test", "9780441478125"}, &stderr)
+	if err != nil || opts.Query != "9780441478125" {
+		t.Fatalf("single query: opts=%+v err=%v", opts, err)
+	}
+	for _, args := range [][]string{{}, {"9780441478125", "9780807083697"}} {
+		if _, err := parseCheckArgs(args, &stderr); err == nil {
+			t.Fatalf("args %q: want usage error", args)
+		}
+	}
+}
+
+func TestWriteCheckResultReportsWriteFailure(t *testing.T) {
+	t.Parallel()
+	err := writeCheckResult(failingWriter{}, &library.CheckResult{})
+	if !errors.Is(err, errStdoutClosed) {
+		t.Fatalf("want stdout write error, got %v", err)
+	}
 }

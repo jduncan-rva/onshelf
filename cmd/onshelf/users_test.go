@@ -634,3 +634,11 @@ func TestCreateUserDeletingFamily(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteUserCreateResultNamesCreatedAccount(t *testing.T) {
+	t.Parallel()
+	err := writeUserCreateResult(failingWriter{}, &auth.User{Email: "alice@example.test"})
+	if !errors.Is(err, errStdoutClosed) || !strings.Contains(err.Error(), "user alice@example.test was created") {
+		t.Fatalf("want created-account write error, got %v", err)
+	}
+}
