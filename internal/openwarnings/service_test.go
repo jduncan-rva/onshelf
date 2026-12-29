@@ -171,6 +171,11 @@ func (m *mirror) count(name string) int {
 	return m.hits[name]
 }
 
+// artifactRequests counts downloads of every release artifact, excluding the manifest.
+func (m *mirror) artifactRequests() int {
+	return m.count(artifactSQLiteGz) + m.count(artifactTaxonomy) + m.count(artifactNotice) + m.count(artifactSQLite)
+}
+
 func (m *mirror) total() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -416,10 +421,15 @@ func TestSyncFailuresPreservePriorDataset(t *testing.T) {
 	sameRelease := newRelease(t, "1.0.0")
 	sameRelease.manifest.TaxonomyVersion = "tax-conflict"
 
-	expectSyncRejected(t, f, s, m, "taxonomy version", wrongTax, artifactTaxonomy+" version")
+	expectSyncRejected(t, f, s, m, "taxonomy version", wrongTax, `taxonomy.json version "tax-wrong" does not match`)
 	expectSyncRejected(t, f, s, m, "meta version missing", missingMeta, "read meta version")
-	expectSyncRejected(t, f, s, m, "meta version mismatch", badMeta, "meta version")
-	expectSyncRejected(t, f, s, m, "same release taxonomy conflict", sameRelease, artifactTaxonomy+" version")
+	expectSyncRejected(t, f, s, m, "meta version mismatch", badMeta, `meta version "0.0.1" does not match`)
+	before := m.artifactRequests()
+	expectSyncRejected(t, f, s, m, "same release taxonomy conflict", sameRelease,
+		`taxonomy.json version "tax-1.0.0" does not match manifest "tax-conflict"`)
+	if after := m.artifactRequests(); after != before {
+		t.Fatalf("same release re-downloaded artifacts: %d -> %d", before, after)
+	}
 }
 
 func TestDisabledAndPausedMakeNoRequests(t *testing.T) {
