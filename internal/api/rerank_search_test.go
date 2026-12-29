@@ -100,7 +100,7 @@ func TestRerankedSearchRESTAndMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hs := httptest.NewServer(NewServer(Config{Auth: auth.NewStore(conn), Library: lib, Embeddings: embeddings, Reranker: reranker}))
+	hs := httptest.NewServer(newTestServer(Config{Auth: auth.NewStore(conn), Library: lib, Embeddings: embeddings, Reranker: reranker}))
 	t.Cleanup(hs.Close)
 	f := &mcpFixture{t: t, url: hs.URL, conn: conn}
 	res, body := f.rest("POST", "/api/v1/auth/setup", nil, map[string]string{"email": "alex@example.test", "display_name": "Alex Reader", "password": "password123"})

@@ -66,7 +66,7 @@ func newExtractionFixture(t *testing.T) *extractionFixture {
 		extractor:  llm.NewExtractor(lib, settings),
 		llmURL:     hang.URL,
 	}
-	srv := NewServer(Config{Auth: auth.NewStore(conn), Library: lib, LLM: settings})
+	srv := newTestServer(Config{Auth: auth.NewStore(conn), Library: lib, LLM: settings})
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := WithWorkerWake(r.Context(), func(kind WorkerKind) {
 			f.wakeMu.Lock()

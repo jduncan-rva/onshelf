@@ -30,7 +30,7 @@ func TestImportISBNsEndpoint(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	authStore := auth.NewStore(conn)
 	libStore := library.NewStore(conn, dir)
-	srv := NewServer(Config{Auth: authStore, Library: libStore})
+	srv := newTestServer(Config{Auth: authStore, Library: libStore})
 
 	setup := httptest.NewRequest("POST", "/api/v1/auth/setup", strings.NewReader(`{"email":"admin@example.test","display_name":"Admin","password":"password123"}`))
 	setup.Header.Set("Content-Type", "application/json")
@@ -201,7 +201,7 @@ func TestImportISBNsTokenLimit400(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	srv := NewServer(Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, dir)})
+	srv := newTestServer(Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, dir)})
 	setup := httptest.NewRequest("POST", "/api/v1/auth/setup", strings.NewReader(`{"email":"isbnlim@example.test","display_name":"ISBN","password":"password123"}`))
 	setup.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()

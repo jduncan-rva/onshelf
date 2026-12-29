@@ -35,7 +35,7 @@ func newLimitsEnv(t *testing.T) *limitsEnv {
 	if _, err := e.store.SetupAdmin(t.Context(), "admin@example.test", "Admin", "admin password"); err != nil {
 		t.Fatal(err)
 	}
-	e.srv = NewServer(Config{Auth: e.store})
+	e.srv = newTestServer(Config{Auth: e.store})
 	e.srv.authLimits.now = func() time.Time { return e.now }
 	return e
 }

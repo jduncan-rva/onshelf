@@ -23,7 +23,7 @@ func TestSecurityAudit(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	var logs bytes.Buffer
-	s := NewServer(Config{Auth: auth.NewStore(conn), AuditLogger: slog.New(slog.NewJSONHandler(&logs, nil))})
+	s := newTestServer(Config{Auth: auth.NewStore(conn), AuditLogger: slog.New(slog.NewJSONHandler(&logs, nil))})
 	request := func(method, path, body string, cookie *http.Cookie, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, "/api/v1/"+path, strings.NewReader(body))
@@ -117,7 +117,7 @@ func TestAuditRejectedOIDCToken(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	var logs bytes.Buffer
-	s := NewServer(Config{Auth: auth.NewStore(conn), SSO: provider, AuditLogger: slog.New(slog.NewJSONHandler(&logs, nil))})
+	s := newTestServer(Config{Auth: auth.NewStore(conn), SSO: provider, AuditLogger: slog.New(slog.NewJSONHandler(&logs, nil))})
 	for _, path := range []string{"/api/v1/auth/me", "/api/v1/mcp"} {
 		r := httptest.NewRequest("GET", path, nil)
 		r.Header.Set("Authorization", "Bearer secret-invalid-token")
