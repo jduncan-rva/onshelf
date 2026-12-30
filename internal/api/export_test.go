@@ -25,8 +25,9 @@ func TestExportRoutes(t *testing.T) {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
+	store := auth.NewStore(conn)
 	srv := newTestServer(Config{
-		Auth:     auth.NewStore(conn),
+		Auth:     store,
 		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
 		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
 	})
@@ -36,13 +37,11 @@ func TestExportRoutes(t *testing.T) {
 		return rec
 	}
 
-	setup := httptest.NewRequest("POST", "/api/v1/auth/setup", bytes.NewBufferString(`{"email":"e@example.test","display_name":"E","password":"password123"}`))
-	setup.Header.Set("Content-Type", "application/json")
-	setupRec := serve(setup)
-	if setupRec.Code != http.StatusCreated {
-		t.Fatalf("setup = %d", setupRec.Code)
+	admin, err := store.SetupAdmin(t.Context(), "e@example.test", "E", "password123")
+	if err != nil {
+		t.Fatalf("setup admin: %v", err)
 	}
-	cookie := setupRec.Result().Cookies()[0]
+	cookie := sessionCookieFor(t, store, admin.ID)
 
 	create := httptest.NewRequest("POST", "/api/v1/works", bytes.NewBufferString(`{"title":"Exported Book","authors":["Ex Author"],"owned":true,"status":"tbr"}`))
 	create.Header.Set("Content-Type", "application/json")

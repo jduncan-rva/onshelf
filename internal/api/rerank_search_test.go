@@ -103,11 +103,12 @@ func TestRerankedSearchRESTAndMCP(t *testing.T) {
 	hs := httptest.NewServer(newTestServer(Config{Auth: auth.NewStore(conn), Library: lib, Embeddings: embeddings, Reranker: reranker}))
 	t.Cleanup(hs.Close)
 	f := &mcpFixture{t: t, url: hs.URL, conn: conn}
-	res, body := f.rest("POST", "/api/v1/auth/setup", nil, map[string]string{"email": "alex@example.test", "display_name": "Alex Reader", "password": "password123"})
-	if res.StatusCode != http.StatusCreated {
-		t.Fatalf("setup = %d: %s", res.StatusCode, body)
+	store := auth.NewStore(conn)
+	admin, err := store.SetupAdmin(t.Context(), "alex@example.test", "Alex Reader", "password123")
+	if err != nil {
+		t.Fatalf("setup admin: %v", err)
 	}
-	f.adminCookie = res.Cookies()[0]
+	f.adminCookie = sessionCookieFor(t, store, admin.ID)
 	key := f.createKey(f.adminCookie)
 	f.createWork(map[string]any{"title": "Space Wizards", "description": "Magic among the stars.", "owned": true})
 	f.createWork(map[string]any{"title": "Leviathan Wakes", "description": "A space opera.", "isbn": "9780316129084", "owned": true})

@@ -47,36 +47,25 @@ func newOwnedFormatsFixture(t *testing.T) *ownedFormatsFixture {
 	t.Cleanup(hs.Close)
 	base := &mcpFixture{t: t, url: hs.URL}
 
-	res, body := base.rest("POST", "/api/v1/auth/setup", nil, map[string]string{
-		"email": "alex@example.test", "display_name": "Alex Reader", "password": "password123",
-	})
-	if res.StatusCode != http.StatusCreated {
-		t.Fatalf("setup = %d: %s", res.StatusCode, body)
+	store := auth.NewStore(conn)
+	admin, err := store.SetupAdmin(t.Context(), "alex@example.test", "Alex Reader", "password123")
+	if err != nil {
+		t.Fatalf("setup admin: %v", err)
 	}
-	base.adminCookie = res.Cookies()[0]
-	var setupOut struct {
-		User auth.User `json:"user"`
+	member, err := store.CreateUser(t.Context(), "sam@example.test", "Sam", "password123", "member")
+	if err != nil {
+		t.Fatalf("create member: %v", err)
 	}
-	_ = json.Unmarshal(body, &setupOut)
+	base.adminCookie = sessionCookieFor(t, store, admin.ID)
 	base.adminKey = base.createKey(base.adminCookie)
-
-	if res, body := base.rest("POST", "/api/v1/users", base.adminCookie, map[string]string{
-		"email": "sam@example.test", "display_name": "Sam", "password": "password123",
-	}); res.StatusCode != http.StatusCreated {
-		t.Fatalf("create member = %d: %s", res.StatusCode, body)
-	}
-	res, body = base.rest("POST", "/api/v1/auth/login", nil, map[string]string{"email": "sam@example.test", "password": "password123"})
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("member login = %d: %s", res.StatusCode, body)
-	}
-	base.memberKey = base.createKey(res.Cookies()[0])
+	base.memberKey = base.createKey(sessionCookieFor(t, store, member.ID))
 
 	const absServer = "https://abs.example.test/books"
 	ctx := t.Context()
 	if _, err := conn.ExecContext(ctx, `
 		INSERT INTO audiobookshelf_connections (user_id, server_url, encrypted_token, last_sync_at, last_error, created_at, updated_at)
 		VALUES (?, ?, X'01', NULL, '', 1000, 1000)
-	`, setupOut.User.ID, absServer); err != nil {
+	`, admin.ID, absServer); err != nil {
 		t.Fatal(err)
 	}
 
@@ -123,11 +112,11 @@ func newOwnedFormatsFixture(t *testing.T) *ownedFormatsFixture {
 	if _, err := conn.ExecContext(ctx, `
 		INSERT INTO copies (id, work_id, format, quantity, owner_user_id, lent_to, notes, acquired_at, source, audiobookshelf_url, created_at, updated_at)
 		VALUES ('copy_unknown', ?, 'vinyl', 1, ?, '', '', '', 'manual', '', 1000, 1000)
-	`, f.unknownID, setupOut.User.ID); err != nil {
+	`, f.unknownID, admin.ID); err != nil {
 		t.Fatal(err)
 	}
 	// Reconcile two managed audiobook links for audioLinkID (li_a must win lexicographically over li_z).
-	if _, err := lib.ReconcileAudiobookInventory(ctx, setupOut.User.ID, absServer, []library.AudiobookInventoryItem{
+	if _, err := lib.ReconcileAudiobookInventory(ctx, admin.ID, absServer, []library.AudiobookInventoryItem{
 		{Title: "Audio Linked Book", Author: "Author Two", ISBN: "9780807083697", ItemURL: absServer + "/item/li_z"},
 		{Title: "Audio Linked Book", Author: "Author Two", ISBN: "9780807083697", ItemURL: absServer + "/item/li_a"},
 		{Title: "Dual Format Book", Author: "Author Four", ISBN: "9780547773742", ItemURL: absServer + "/item/li_dual"},

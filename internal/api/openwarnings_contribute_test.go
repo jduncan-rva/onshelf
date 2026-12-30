@@ -198,25 +198,17 @@ func newOWContributeFixture(t *testing.T, opts owContributeOpts) *owContributeFi
 	t.Cleanup(hs.Close)
 
 	base := &mcpFixture{t: t, url: hs.URL, conn: conn}
-	res, body := base.rest("POST", "/api/v1/auth/setup", nil, map[string]string{
-		"email": "alex@example.test", "display_name": "Alex Reader", "password": "password123",
-	})
-	if res.StatusCode != http.StatusCreated {
-		t.Fatalf("setup = %d: %s", res.StatusCode, body)
+	admin, err := authStore.SetupAdmin(t.Context(), "alex@example.test", "Alex Reader", "password123")
+	if err != nil {
+		t.Fatalf("setup admin: %v", err)
 	}
-	adminCookie := res.Cookies()[0]
+	member, err := authStore.CreateUser(t.Context(), "sam@example.test", "Sam", "password123", "member")
+	if err != nil {
+		t.Fatalf("create member: %v", err)
+	}
+	adminCookie := sessionCookieFor(t, authStore, admin.ID)
 	adminKey := base.createKey(adminCookie)
-
-	if res, body := base.rest("POST", "/api/v1/users", adminCookie, map[string]string{
-		"email": "sam@example.test", "display_name": "Sam", "password": "password123",
-	}); res.StatusCode != http.StatusCreated {
-		t.Fatalf("create member = %d: %s", res.StatusCode, body)
-	}
-	res, body = base.rest("POST", "/api/v1/auth/login", nil, map[string]string{"email": "sam@example.test", "password": "password123"})
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("member login = %d: %s", res.StatusCode, body)
-	}
-	memberKey := base.createKey(res.Cookies()[0])
+	memberKey := base.createKey(sessionCookieFor(t, authStore, member.ID))
 
 	adminLink := auth.SSOIdentity{Provider: idp.srv.URL, Subject: "alex-sub", Email: "alex@example.test", DisplayName: "Alex Reader", Role: "admin"}
 	adminUser, err := authStore.ResolveSSOIdentity(t.Context(), adminLink, auth.SSOPolicy{AllowEmailLinking: true})

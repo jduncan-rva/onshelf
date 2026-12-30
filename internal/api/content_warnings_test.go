@@ -448,21 +448,18 @@ func TestOpenWarningsOverlayParityDismissalsAndRefresh(t *testing.T) {
 	t.Cleanup(hs.Close)
 	f := &mcpFixture{t: t, url: hs.URL, conn: conn}
 
-	res, body := f.rest("POST", "/api/v1/auth/setup", nil, map[string]string{
-		"email": "alex@example.test", "display_name": "Alex", "password": "password123",
-	})
-	if res.StatusCode != http.StatusCreated {
-		t.Fatalf("setup = %d: %s", res.StatusCode, body)
+	store := auth.NewStore(conn)
+	admin, err := store.SetupAdmin(t.Context(), "alex@example.test", "Alex", "password123")
+	if err != nil {
+		t.Fatalf("setup admin: %v", err)
 	}
-	f.adminCookie = res.Cookies()[0]
+	member, err := store.CreateUser(t.Context(), "sam@example.test", "Sam", "password123", "member")
+	if err != nil {
+		t.Fatalf("create member: %v", err)
+	}
+	f.adminCookie = sessionCookieFor(t, store, admin.ID)
 	f.adminKey = f.createKey(f.adminCookie)
-	if res, body := f.rest("POST", "/api/v1/users", f.adminCookie, map[string]string{
-		"email": "sam@example.test", "display_name": "Sam", "password": "password123",
-	}); res.StatusCode != http.StatusCreated {
-		t.Fatalf("create member = %d: %s", res.StatusCode, body)
-	}
-	res, body = f.rest("POST", "/api/v1/auth/login", nil, map[string]string{"email": "sam@example.test", "password": "password123"})
-	f.memberKey = f.createKey(res.Cookies()[0])
+	f.memberKey = f.createKey(sessionCookieFor(t, store, member.ID))
 
 	f.workA = f.createWork(map[string]any{
 		"title": "Left Hand", "authors": []string{"Ursula K. Le Guin"},
@@ -549,7 +546,7 @@ func TestOpenWarningsOverlayParityDismissalsAndRefresh(t *testing.T) {
 	}
 
 	// Dismiss violence.gore (idempotent 201).
-	res, body = f.restAs(f.adminKey, "POST", "/api/v1/works/"+f.workA+"/content-warnings/dismissals", map[string]any{"warning_id": "violence.gore", "label": "Gore"})
+	res, body := f.restAs(f.adminKey, "POST", "/api/v1/works/"+f.workA+"/content-warnings/dismissals", map[string]any{"warning_id": "violence.gore", "label": "Gore"})
 	if res.StatusCode != http.StatusCreated {
 		t.Fatalf("POST dismiss = %d: %s", res.StatusCode, body)
 	}
