@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -395,12 +396,12 @@ func TestServeTenantCachedProviderAuthorityGuard(t *testing.T) {
 		seedEnabledProviders(t, leaseA.DB)
 		seedEnabledProviders(t, leaseB.DB)
 
-		gotA, err := families.forLease(famA.ID, leaseA)
+		gotA, err := families.forLease(t.Context(), famA.ID, leaseA)
 		mustServe(t, err)
 		assertProviderDBEnabled(t, "family A initial", leaseA.DB, 1)
 		assertProviderConfigsEnabled(t, "family A initial", gotA, true)
 
-		gotB, err := families.forLease(famB.ID, leaseB)
+		gotB, err := families.forLease(t.Context(), famB.ID, leaseB)
 		mustServe(t, err)
 		if e := families.entries[famB.ID]; e.conn != leaseB.DB {
 			t.Fatalf("expected family B to be cached in serveFamilies")
@@ -411,7 +412,7 @@ func TestServeTenantCachedProviderAuthorityGuard(t *testing.T) {
 		// Revoke family B's last instance-admin grant while its handle stays cached.
 		mustServe(t, control.SetInstanceAdmin(ctx, famB.ID, "b-admin", false))
 
-		gotBAfter, err := families.forLease(famB.ID, leaseB)
+		gotBAfter, err := families.forLease(t.Context(), famB.ID, leaseB)
 		mustServe(t, err)
 		if gotBAfter != gotB {
 			t.Fatalf("expected cached serveFamily reuse on leaseB")
@@ -424,11 +425,18 @@ func TestServeTenantCachedProviderAuthorityGuard(t *testing.T) {
 		assertProviderDBEnabled(t, "family B stale write", leaseB.DB, 1)
 		assertProviderConfigsEnabled(t, "family B after stale write", gotBAfter, false)
 
-		// Family A kept its instance admin and stays unaffected.
-		gotAAfter, err := families.forLease(famA.ID, leaseA)
+		assertProviderCacheIsolation(t, families, famA.ID, leaseA, famB.ID, leaseB)
+
+		gotBAfter, err = families.forLease(ctx, famB.ID, leaseB)
 		mustServe(t, err)
+		if gotBAfter != gotB {
+			t.Fatal("expected cached family reuse after cancelled enforcement")
+		}
+		assertProviderDBEnabled(t, "family B after stale write cleanup", leaseB.DB, 0)
+
+		// Family A kept its instance admin and stays unaffected.
 		assertProviderDBEnabled(t, "family A unaffected", leaseA.DB, 1)
-		assertProviderConfigsEnabled(t, "family A unaffected", gotAAfter, true)
+		assertProviderConfigsEnabled(t, "family A unaffected", gotA, true)
 	})
 
 	t.Run("cached forLease returns errors instead of cached family", func(t *testing.T) {
@@ -450,14 +458,14 @@ func TestServeTenantCachedProviderAuthorityGuard(t *testing.T) {
 		connB, err := db.Open(filepath.Join(dir, "b.db"))
 		mustServe(t, err)
 		leaseB := &tenant.Lease{DB: connB, CoversDir: filepath.Join(dir, "covers-b")}
-		if _, err := families.forLease(famB.ID, leaseB); err != nil {
+		if _, err := families.forLease(t.Context(), famB.ID, leaseB); err != nil {
 			t.Fatalf("initial forLease: %v", err)
 		}
 
 		// Revoke grant and close leaseB.DB so DisableProviders fails on the cached path.
 		mustServe(t, control.SetInstanceAdmin(ctx, famB.ID, "b-admin", false))
 		mustServe(t, connB.Close())
-		if fam, err := families.forLease(famB.ID, leaseB); err == nil || fam != nil {
+		if fam, err := families.forLease(t.Context(), famB.ID, leaseB); err == nil || fam != nil {
 			t.Fatalf("forLease with failing DisableProviders: got (%v, %v), want (nil, error)", fam, err)
 		}
 
@@ -466,11 +474,11 @@ func TestServeTenantCachedProviderAuthorityGuard(t *testing.T) {
 		mustServe(t, err)
 		t.Cleanup(func() { _ = connA.Close() })
 		leaseA := &tenant.Lease{DB: connA, CoversDir: filepath.Join(dir, "covers-a")}
-		if _, err := families.forLease(famA.ID, leaseA); err != nil {
+		if _, err := families.forLease(t.Context(), famA.ID, leaseA); err != nil {
 			t.Fatalf("initial forLease A: %v", err)
 		}
 		mustServe(t, control.Close())
-		if fam, err := families.forLease(famA.ID, leaseA); err == nil || fam != nil {
+		if fam, err := families.forLease(t.Context(), famA.ID, leaseA); err == nil || fam != nil {
 			t.Fatalf("forLease with failing FamilyHasInstanceAdmin: got (%v, %v), want (nil, error)", fam, err)
 		}
 	})
@@ -512,4 +520,53 @@ func TestServeTenantCachedProviderAuthorityGuard(t *testing.T) {
 		expectRetryCapacity(t, f, http.StatusConflict, http.MethodDelete, firstGrantPath, nil, owner)
 		assertHTTPProvidersEnabled(t, f, "family A after rejected revoke", owner, true)
 	})
+}
+
+// Hold B's only DB connection to park enforcement without blocking the
+// registry. A's lease must still get through the cache before B is released.
+func assertProviderCacheIsolation(t *testing.T, families *serveFamilies, a string, leaseA *tenant.Lease, b string, leaseB *tenant.Lease) {
+	t.Helper()
+	held, err := leaseB.DB.Conn(t.Context())
+	mustServe(t, err)
+	defer func() { mustServe(t, held.Close()) }()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	waitCount := leaseB.DB.Stats().WaitCount
+	blocked := make(chan error, 1)
+	go func() {
+		_, err := families.requestConfig(ctx, b, leaseB)
+		blocked <- err
+	}()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for leaseB.DB.Stats().WaitCount == waitCount {
+		select {
+		case err := <-blocked:
+			t.Fatalf("family B returned before waiting for its connection: %v", err)
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal("family B did not wait for its connection")
+		}
+	}
+	other := make(chan error, 1)
+	go func() {
+		_, err := families.requestConfig(ctx, a, leaseA)
+		other <- err
+	}()
+	select {
+	case err := <-other:
+		mustServe(t, err)
+	case <-ctx.Done():
+		t.Fatal("family A cache path was blocked by family B enforcement")
+	}
+
+	cancel()
+	select {
+	case err := <-blocked:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("family B enforcement returned %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("family B enforcement did not return after cancellation")
+	}
 }

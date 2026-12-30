@@ -3,7 +3,11 @@ package llm
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/jduncan-rva/onshelf/internal/db"
 )
 
 func TestDisableProviders(t *testing.T) {
@@ -38,6 +42,30 @@ func TestDisableProviders(t *testing.T) {
 		if enabled != 0 || got != want {
 			t.Fatalf("%s: enabled=%d row=%q", table, enabled, got)
 		}
+	}
+}
+
+func TestDisableProvidersCleanWhileWriterActive(t *testing.T) {
+	t.Parallel()
+	_, conn, dir := newTestStore(t)
+	writer, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := writer.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := writer.ExecContext(context.Background(), `ROLLBACK`); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := DisableProviders(ctx, conn); err != nil {
+		t.Fatalf("clean providers with SQLite write lock held: %v", err)
 	}
 }
 

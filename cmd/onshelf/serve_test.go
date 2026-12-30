@@ -309,7 +309,7 @@ func TestServeFamilyProviderGuard(t *testing.T) {
 			_, err = lease.DB.ExecContext(ctx, `INSERT INTO `+table+` (id, enabled, base_url, model_id, updated_at) VALUES (1, 1, 'https://p.example', 'm', 1)`)
 			mustServe(t, err)
 		}
-		_, err = families.build(id, lease)
+		_, err = families.forLease(ctx, id, lease)
 		mustServe(t, err)
 		want := 1
 		if id == orphan.ID {
@@ -468,9 +468,9 @@ func TestServeFamiliesCacheEviction(t *testing.T) {
 		return lease, release
 	}
 	lease, releaseA := acquire(a.ID)
-	first, err := families.forLease(a.ID, lease)
+	first, err := families.forLease(t.Context(), a.ID, lease)
 	mustServe(t, err)
-	again, err := families.forLease(a.ID, lease)
+	again, err := families.forLease(t.Context(), a.ID, lease)
 	mustServe(t, err)
 	if first != again {
 		t.Fatal("expected cached family reuse")
@@ -482,12 +482,12 @@ func TestServeFamiliesCacheEviction(t *testing.T) {
 	if _, ok := families.entries[a.ID]; ok {
 		t.Fatal("evicted family still cached")
 	}
-	_, err = families.forLease(b.ID, lb)
+	_, err = families.forLease(t.Context(), b.ID, lb)
 	mustServe(t, err)
 	releaseB()
 
 	la, _ := acquire(a.ID) // reopen A; evicts B
-	fresh, err := families.forLease(a.ID, la)
+	fresh, err := families.forLease(t.Context(), a.ID, la)
 	mustServe(t, err)
 	families.evict(a.ID, oldConn) // delayed callback for the stale handle
 	if e := families.entries[a.ID]; e.family != fresh || e.conn != la.DB {

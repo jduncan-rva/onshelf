@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -14,7 +15,7 @@ func TestFamilyLimitMembersAndWorks(t *testing.T) {
 	t.Parallel()
 	f := newRouterFixture(t, nil)
 	f.router.accounts.maxMembers = 2
-	f.router.cfg.Family = func(_ string, lease *tenant.Lease) (Config, error) {
+	f.router.cfg.Family = func(_ context.Context, _ string, lease *tenant.Lease) (Config, error) {
 		lib := library.NewStore(lease.DB, lease.CoversDir)
 		lib.SetMaxWorks(1)
 		return Config{Library: lib}, nil
