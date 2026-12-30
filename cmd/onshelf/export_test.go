@@ -213,6 +213,20 @@ func TestPublishExportOverwritePreservesMode(t *testing.T) {
 	}
 }
 
+func TestPublishExportNearNameMaxBasename(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	base := strings.Repeat("a", 250) + ".json" // 255 bytes, the filesystem NAME_MAX on Linux
+	output := filepath.Join(dir, base)
+	if err := publishExport(output, writeCheckingTempMode(t, "fresh", 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(output); err != nil || string(got) != "fresh" {
+		t.Fatalf("output = %q, err = %v; want %q", got, err, "fresh")
+	}
+	assertOnlyFiles(t, dir, base)
+}
+
 func TestPublishExportIgnoresStalePIDTempFile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

@@ -78,14 +78,15 @@ func exportFile(ctx context.Context, kind string, write exportFunc, authStore *a
 }
 
 // openExportTemp creates an exclusively named sibling temp file using mode (filtered by the process umask).
+// The temp name has a fixed length independent of path's basename so near-NAME_MAX destinations still fit.
 func openExportTemp(path string, mode os.FileMode) (*os.File, error) {
-	dir, base := filepath.Dir(path), filepath.Base(path)
+	dir := filepath.Dir(path)
 	var raw [8]byte
 	for range 100 {
 		if _, err := rand.Read(raw[:]); err != nil {
 			return nil, err
 		}
-		tmpPath := filepath.Join(dir, fmt.Sprintf(".%s.%x.tmp", base, raw))
+		tmpPath := filepath.Join(dir, fmt.Sprintf(".onshelf-export.%x.tmp", raw))
 		f, err := os.OpenFile(tmpPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, mode)
 		if errors.Is(err, os.ErrExist) {
 			continue
