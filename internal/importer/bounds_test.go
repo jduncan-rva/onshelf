@@ -422,9 +422,22 @@ func (c *countingSeeker) Seek(o int64, w int) (int64, error) {
 
 func TestBoundedReaderReadOnce(t *testing.T) {
 	t.Parallel()
-	_, store, userID := importFixture(t)
-	data := "Title,Authors\n" + strings.Repeat(",Writer\n", 100)
+	// Larger than the in-memory threshold, so a spool would copy to a temp file.
+	data := "Title,Authors\n" + strings.Repeat(",Writer\n", 100) + strings.Repeat("\n", maxInMemoryImportBytes)
 	cs := &countingSeeker{r: strings.NewReader(data)}
+	got, cleanup, err := openBoundedReader(BoundedReader{Reader: cs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if got != io.Reader(cs) {
+		t.Fatalf("reader = %T, want the marked reader passed through uncopied", got)
+	}
+	if cs.read != 0 || cs.seeks != 0 {
+		t.Fatalf("read=%d seeks=%d before parsing, want 0", cs.read, cs.seeks)
+	}
+
+	_, store, userID := importFixture(t)
 	if _, err := ImportStoryGraphCSV(context.Background(), store, userID, BoundedReader{Reader: cs}); err != nil {
 		t.Fatal(err)
 	}
