@@ -472,8 +472,6 @@ func TestExportsExcludeUnmodifiedOpenWarningsDatasetRows(t *testing.T) {
 
 	store.SetOpenWarningsLookup(exportOWStub{
 		result: &library.OpenWarningsResult{
-			WorkID:        "ow-work",
-			MatchedBy:     "isbn13",
 			WarningStatus: "has_warnings",
 			Warnings: []library.OpenWarningsRolledUpWarning{
 				{WarningID: "ow.gore", Label: "Dataset Gore", Domain: "Violence", Severity: "graphic", Sources: []string{"btw"}},

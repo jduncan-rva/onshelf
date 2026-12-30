@@ -22,8 +22,6 @@ type OpenWarningsQuery struct {
 
 // OpenWarningsResult is a matched book record returned by an OpenWarningsLookup.
 type OpenWarningsResult struct {
-	WorkID        string
-	MatchedBy     string
 	WarningStatus string
 	Warnings      []OpenWarningsRolledUpWarning
 }
