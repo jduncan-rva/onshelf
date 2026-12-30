@@ -20,7 +20,6 @@ const (
 
 // LookupInput is the local-only classification of a Scan & Check or lookup query.
 type LookupInput struct {
-	Raw    string
 	Kind   string
 	ISBN10 string
 	ISBN13 string
@@ -112,7 +111,6 @@ type parsedLink struct {
 	isbn13  string
 	asin    string
 	slug    string
-	isShort bool
 }
 
 // ParseLookupInput classifies a raw Scan & Check or catalog lookup query locally,
@@ -123,15 +121,15 @@ func ParseLookupInput(raw string) LookupInput {
 		return LookupInput{Kind: LookupKindText}
 	}
 	if i10, i13, ok := NormalizeISBN(trimmed); ok {
-		return LookupInput{Raw: trimmed, Kind: LookupKindISBN, ISBN10: i10, ISBN13: i13}
+		return LookupInput{Kind: LookupKindISBN, ISBN10: i10, ISBN13: i13}
 	}
 	if asin, ok := NormalizeASIN(trimmed); ok {
-		return LookupInput{Raw: trimmed, Kind: LookupKindASIN, ASIN: asin}
+		return LookupInput{Kind: LookupKindASIN, ASIN: asin}
 	}
 
 	link, remainder, stripped := extractAmazonKindleLinks(trimmed)
 	if !stripped {
-		return LookupInput{Raw: trimmed, Kind: LookupKindText, Text: trimmed}
+		return LookupInput{Kind: LookupKindText, Text: trimmed}
 	}
 
 	shareText := cleanShareText(remainder)
@@ -142,7 +140,6 @@ func ParseLookupInput(raw string) LookupInput {
 
 	if link.isbn13 != "" {
 		return LookupInput{
-			Raw:    trimmed,
 			Kind:   LookupKindISBN,
 			ISBN10: link.isbn10,
 			ISBN13: link.isbn13,
@@ -151,7 +148,6 @@ func ParseLookupInput(raw string) LookupInput {
 	}
 	if link.asin != "" {
 		return LookupInput{
-			Raw:  trimmed,
 			Kind: LookupKindKindleLink,
 			ASIN: link.asin,
 			Text: text,
@@ -159,13 +155,11 @@ func ParseLookupInput(raw string) LookupInput {
 	}
 	if text != "" {
 		return LookupInput{
-			Raw:  trimmed,
 			Kind: LookupKindKindleShare,
 			Text: text,
 		}
 	}
 	return LookupInput{
-		Raw:    trimmed,
 		Kind:   LookupKindShortLink,
 		Notice: ShortLinkNotice,
 	}
@@ -185,7 +179,7 @@ func extractAmazonKindleLinks(input string) (parsedLink, string, bool) {
 	stripped := false
 
 	for _, m := range matches {
-		start, end := matchTokenSpan(input, m)
+		start, end := matchTokenSpan(m)
 		token := strings.TrimRight(input[start:end], ".,;:)<>\"']")
 		if token == "" {
 			continue
@@ -207,7 +201,7 @@ func extractAmazonKindleLinks(input string) (parsedLink, string, bool) {
 	return best, b.String(), true
 }
 
-func matchTokenSpan(input string, m []int) (int, int) {
+func matchTokenSpan(m []int) (int, int) {
 	// Group 1 (indices 2..3) is scheme-prefixed; group 2 (indices 4..5) is schemeless.
 	if m[2] >= 0 {
 		return m[2], m[3]
@@ -216,8 +210,6 @@ func matchTokenSpan(input string, m []int) (int, int) {
 }
 
 func mergeParsedLink(dst, src parsedLink) parsedLink {
-	dst.matched = dst.matched || src.matched
-	dst.isShort = dst.isShort || src.isShort
 	if dst.isbn13 == "" && src.isbn13 != "" {
 		dst.isbn10 = src.isbn10
 		dst.isbn13 = src.isbn13
@@ -251,7 +243,7 @@ func classifyLink(rawURL string) parsedLink {
 
 	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 	if isShortLinkHost(host) {
-		return parsedLink{matched: true, isShort: true}
+		return parsedLink{matched: true}
 	}
 	if isKindleReaderHost(host) || isAmazonHost(host) {
 		return classifyAmazonURL(u)
