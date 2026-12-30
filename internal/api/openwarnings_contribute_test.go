@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
@@ -94,12 +96,23 @@ func (m *mockIntake) requests() []mockIntakeRequest {
 	return cp
 }
 
+type countingOWStateStore struct {
+	openwarnings.StateStore
+	loads atomic.Int32
+}
+
+func (c *countingOWStateStore) Load(ctx context.Context) (openwarnings.State, error) {
+	c.loads.Add(1)
+	return c.StateStore.Load(ctx)
+}
+
 type owContributeFixture struct {
 	t         *testing.T
 	url       string
 	conn      *sql.DB
 	lib       *library.Store
 	svc       *openwarnings.Service
+	owState   *countingOWStateStore
 	intake    *mockIntake
 	intakeURL string
 	adminID   string
@@ -114,6 +127,7 @@ type owContributeOpts struct {
 	withService     bool
 	disabled        bool
 	manifestURL     string
+	countsJSON      string
 	contributeURL   string
 	contributeToken string
 }
@@ -144,14 +158,19 @@ func newOWContributeFixture(t *testing.T, opts owContributeOpts) *owContributeFi
 		t.Fatalf("open control db: %v", err)
 	}
 	t.Cleanup(func() { _ = control.Close() })
-	owState, err := openwarnings.NewControlStateStore(control)
+	rawOWState, err := openwarnings.NewControlStateStore(control)
 	if err != nil {
 		t.Fatalf("new openwarnings state store: %v", err)
 	}
-	if opts.manifestURL != "" {
+	owState := &countingOWStateStore{StateStore: rawOWState}
+	if opts.manifestURL != "" || opts.countsJSON != "" {
+		counts := opts.countsJSON
+		if counts == "" {
+			counts = "{}"
+		}
 		if err := control.RecordOpenWarningsInstalled(t.Context(), db.ControlOpenWarnings{
 			ContributeURL: opts.manifestURL,
-			CountsJSON:    "{}",
+			CountsJSON:    counts,
 		}); err != nil {
 			t.Fatalf("seed manifest contribute_url: %v", err)
 		}
@@ -238,6 +257,7 @@ func newOWContributeFixture(t *testing.T, opts owContributeOpts) *owContributeFi
 		conn:      conn,
 		lib:       libStore,
 		svc:       svc,
+		owState:   owState,
 		intake:    intake,
 		intakeURL: intakeSrv.URL,
 		adminID:   adminUser.ID,
@@ -788,6 +808,81 @@ func TestOpenWarningsContributionEligibilityOnWorkDetail(t *testing.T) {
 				}
 			} else if present {
 				t.Fatalf("expected openwarnings_contribution_eligible to be omitted, got %#v", val)
+			}
+		})
+	}
+}
+
+func TestOpenWarningsContributionPreviewIgnoresCorruptCountsAndSingleLoad(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name         string
+		opts         owContributeOpts
+		wantAvail    bool
+		wantDisabled bool
+		wantManifest bool
+		wantOverride bool
+		wantLoads    int32
+	}{
+		{
+			name:         "manifest url succeeds with one load",
+			opts:         owContributeOpts{withService: true, manifestURL: "https://intake.example.org/", countsJSON: "{not-json"},
+			wantAvail:    true,
+			wantManifest: true,
+			wantLoads:    1,
+		},
+		{
+			name:         "operator override succeeds with zero loads",
+			opts:         owContributeOpts{withService: true, manifestURL: "https://intake.example.org/", contributeURL: "INTAKE", countsJSON: "{not-json"},
+			wantAvail:    true,
+			wantOverride: true,
+			wantLoads:    0,
+		},
+		{
+			name:         "disabled manifest url reports disabled with one load",
+			opts:         owContributeOpts{withService: true, disabled: true, manifestURL: "https://intake.example.org/", countsJSON: "{not-json"},
+			wantDisabled: true,
+			wantManifest: true,
+			wantLoads:    1,
+		},
+		{
+			name:      "invalid manifest url stays unavailable with one load",
+			opts:      owContributeOpts{withService: true, manifestURL: "https://intake.example.org/?key=hiddenval", countsJSON: "{not-json"},
+			wantLoads: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newOWContributeFixture(t, tc.opts)
+			f.seedRawCW(f.workID, "death.parent", "Death of a parent", "Death", "minor", "Off-page", "manual")
+
+			// Verify persisted counts_json really is corrupt for Status.
+			if stRes, _ := f.call("GET", "/api/v1/household/openwarnings", f.adminKey, "", nil); stRes.StatusCode != http.StatusInternalServerError {
+				t.Fatalf("GET household/openwarnings = %d, want 500 on corrupt counts", stRes.StatusCode)
+			}
+
+			f.owState.loads.Store(0)
+			res, body := f.call("GET", "/api/v1/works/"+f.workID+"/content-warnings/contribution", f.adminKey, "", nil)
+			if res.StatusCode != http.StatusOK {
+				t.Fatalf("GET contribution preview = %d: %s", res.StatusCode, body)
+			}
+			if loads := f.owState.loads.Load(); loads != tc.wantLoads {
+				t.Fatalf("StateStore.Load calls = %d, want %d", loads, tc.wantLoads)
+			}
+			var draft openWarningsContributionResponse
+			if err := json.Unmarshal(body, &draft); err != nil {
+				t.Fatalf("decode draft: %v", err)
+			}
+			wantURL := ""
+			if tc.wantManifest {
+				wantURL = "https://intake.example.org"
+			} else if tc.wantOverride {
+				wantURL = f.intakeURL
+			}
+			if draft.IntakeAvailable != tc.wantAvail || draft.EnrichmentDisabled != tc.wantDisabled || draft.IntakeURL != wantURL {
+				t.Fatalf("draft intake = avail:%v disabled:%v url:%q, want avail:%v disabled:%v url:%q",
+					draft.IntakeAvailable, draft.EnrichmentDisabled, draft.IntakeURL, tc.wantAvail, tc.wantDisabled, wantURL)
 			}
 		})
 	}
