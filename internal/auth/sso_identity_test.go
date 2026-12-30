@@ -334,7 +334,7 @@ func TestSSOIdentityLinkPreservesAccount(t *testing.T) {
 	}
 }
 
-func TestSSOIdentityLinkConflictsAndDelete(t *testing.T) {
+func TestSSOIdentityLinkConflictsAndAdoption(t *testing.T) {
 	t.Parallel()
 	store, conn, admin, member := newSSOHousehold(t)
 	ctx := context.Background()
@@ -342,7 +342,24 @@ func TestSSOIdentityLinkConflictsAndDelete(t *testing.T) {
 	if _, err := store.LinkSSOIdentity(ctx, ssoAsMember, member.ID, ssoAllowAll); err != nil {
 		t.Fatalf("initial link: %v", err)
 	}
-	// Conflicting subject for the same user and re-linking the same subject both fail.
+	// Retrying the exact identity for the same user and verified email adopts
+	// the existing link (interrupted first link recovery) without a new row.
+	if got, err := store.LinkSSOIdentity(ctx, ssoAsMember, member.ID, ssoAllowAll); err != nil || *got != *member {
+		t.Fatalf("adopt exact link = %+v (err=%v), want %+v", got, err, member)
+	}
+	if countRows(t, conn, "sso_identities") != 1 {
+		t.Fatal("adoption inserted a second link")
+	}
+	// Adoption still requires linking policy and the verified email to match.
+	if _, err := store.LinkSSOIdentity(ctx, ssoAsMember, member.ID, SSOPolicy{AllowProvisioning: true}); !errors.Is(err, ErrSSONotPermitted) {
+		t.Fatalf("adopt without linking policy: got %v, want ErrSSONotPermitted", err)
+	}
+	staleEmail := ssoAsMember
+	staleEmail.Email = "renamed@example.test"
+	if _, err := store.LinkSSOIdentity(ctx, staleEmail, member.ID, ssoAllowAll); !errors.Is(err, ErrSSONotPermitted) {
+		t.Fatalf("adopt with mismatched email: got %v, want ErrSSONotPermitted", err)
+	}
+	// Conflicting subject for the same user and the same subject for another user both fail.
 	rival := SSOIdentity{Provider: "idp", Subject: "rival-sub", Email: member.Email, DisplayName: "Rival"}
 	if _, err := store.LinkSSOIdentity(ctx, rival, member.ID, ssoAllowAll); !errors.Is(err, ErrSSONotPermitted) {
 		t.Fatalf("rival subject: got %v, want ErrSSONotPermitted", err)
@@ -351,18 +368,7 @@ func TestSSOIdentityLinkConflictsAndDelete(t *testing.T) {
 	if _, err := store.LinkSSOIdentity(ctx, sameSubOtherEmail, admin.ID, ssoAllowAll); !errors.Is(err, ErrSSONotPermitted) {
 		t.Fatalf("reused subject: got %v, want ErrSSONotPermitted", err)
 	}
-
-	// DeleteSSOIdentity only removes an exact (provider, subject, userID) tuple.
-	if err := store.DeleteSSOIdentity(ctx, ssoAsMember.Provider, ssoAsMember.Subject, admin.ID); err != nil {
-		t.Fatalf("delete mismatched user: %v", err)
-	}
-	if countRows(t, conn, "sso_identities") != 1 {
-		t.Fatal("mismatched delete removed an unrelated link")
-	}
-	if err := store.DeleteSSOIdentity(ctx, ssoAsMember.Provider, ssoAsMember.Subject, member.ID); err != nil {
-		t.Fatalf("delete exact link: %v", err)
-	}
-	if got, err := store.LinkedSSOUser(ctx, ssoAsMember.Provider, ssoAsMember.Subject); err != nil || got != nil {
-		t.Fatalf("after delete = %+v (err=%v), want nil", got, err)
+	if got, err := store.LinkedSSOUser(ctx, ssoAsMember.Provider, ssoAsMember.Subject); err != nil || got == nil || got.ID != member.ID || countRows(t, conn, "sso_identities") != 1 {
+		t.Fatalf("rejected links changed state: %+v (err=%v)", got, err)
 	}
 }

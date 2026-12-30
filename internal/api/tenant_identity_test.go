@@ -248,6 +248,29 @@ func TestTenantIdentityBrowserSSORollbackAndConflicts(t *testing.T) {
 	if got, err := f.router.ResolveBrowserSSO(ctx, aliceID, allowLink); err != nil || *got.User != *f.famA.admin {
 		t.Fatalf("retry after rollback = %+v (err=%v)", got, err)
 	}
+
+	// A control commit failure after the local write keeps the local row (the
+	// route outcome may be ambiguous), and the retry adopts it and routes it.
+	// A deferred foreign key violation fails only at control COMMIT.
+	f.execControl(`CREATE TABLE fail_gate (id TEXT REFERENCES families(id) DEFERRABLE INITIALLY DEFERRED);
+		CREATE TRIGGER fail_sso_route AFTER INSERT ON sso_routes BEGIN INSERT INTO fail_gate (id) VALUES ('missing'); END`)
+	bobID := auth.SSOIdentity{Provider: idp, Subject: "bob-sub", Email: f.famB.admin.Email, DisplayName: "Bob"}
+	if _, err := f.router.ResolveBrowserSSO(ctx, bobID, allowLink); err == nil || errors.Is(err, auth.ErrSSONotPermitted) {
+		t.Fatalf("control commit failure: got %v, want persistence error", err)
+	}
+	if _, err := f.control.LookupSSO(ctx, idp, "bob-sub"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("failed control commit left route: %v", err)
+	}
+	if f.countLocalSSO(f.famB.id) != 1 {
+		t.Fatalf("famB local links = %d, want retained 1", f.countLocalSSO(f.famB.id))
+	}
+	f.execControl(`DROP TRIGGER fail_sso_route`)
+	if got, err := f.router.ResolveBrowserSSO(ctx, bobID, allowLink); err != nil || got.FamilyID != f.famB.id || *got.User != *f.famB.admin {
+		t.Fatalf("retry after control failure = %+v (err=%v)", got, err)
+	}
+	if route, err := f.control.LookupSSO(ctx, idp, "bob-sub"); err != nil || route.UserID != f.famB.admin.ID {
+		t.Fatalf("retry route = %+v (err=%v)", route, err)
+	}
 }
 
 func TestTenantIdentityBrowserSSOConcurrentLinks(t *testing.T) {
@@ -332,13 +355,34 @@ func TestTenantIdentityBrowserSSOPartialStateFailsClosed(t *testing.T) {
 		t.Fatalf("control-only route: got %v, want ErrSSONotPermitted", err)
 	}
 
-	// Local link without a control route fails closed and creates no control route.
+	// A local-only link (interrupted first link) is adopted only by the same
+	// user with a still-matching verified email; everything else fails closed
+	// and creates no control route.
 	f.execFamily(f.famA.id, `INSERT INTO sso_identities (provider, subject, user_id, created_at) VALUES (?, ?, ?, 1)`, idp, "local-only", f.famA.member.ID)
-	if _, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: idp, Subject: "local-only", Email: f.famA.member.Email}, allowLink); !errors.Is(err, auth.ErrSSONotPermitted) {
-		t.Fatalf("local-only link: got %v, want ErrSSONotPermitted", err)
+	if err := f.control.RegisterEmail(ctx, "stale@example.test", f.famA.id, f.famA.member.ID); err != nil {
+		t.Fatalf("register stale email: %v", err)
 	}
-	if _, err := f.control.LookupSSO(ctx, idp, "local-only"); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("local-only link created control route: %v", err)
+	for name, id := range map[string]auth.SSOIdentity{
+		"other user":     {Provider: idp, Subject: "local-only", Email: f.famA.admin.Email},
+		"email mismatch": {Provider: idp, Subject: "local-only", Email: "stale@example.test"},
+		"other identity": {Provider: idp, Subject: "member-other", Email: f.famA.member.Email},
+	} {
+		if _, err := f.router.ResolveBrowserSSO(ctx, id, allowLink); !errors.Is(err, auth.ErrSSONotPermitted) {
+			t.Fatalf("local-only %s: got %v, want ErrSSONotPermitted", name, err)
+		}
+		if _, err := f.control.LookupSSO(ctx, idp, id.Subject); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("local-only %s created control route: %v", name, err)
+		}
+	}
+	got, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: idp, Subject: "local-only", Email: f.famA.member.Email}, allowLink)
+	if err != nil || got.FamilyID != f.famA.id || *got.User != *f.famA.member {
+		t.Fatalf("adopt local-only = %+v (err=%v), want famA member", got, err)
+	}
+	if route, err := f.control.LookupSSO(ctx, idp, "local-only"); err != nil || route.UserID != f.famA.member.ID {
+		t.Fatalf("adopted route = %+v (err=%v)", route, err)
+	}
+	if f.countLocalSSO(f.famA.id) != 1 {
+		t.Fatalf("famA local links = %d, want 1", f.countLocalSSO(f.famA.id))
 	}
 
 	// Suspended family fails closed.

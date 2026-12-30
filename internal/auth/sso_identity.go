@@ -98,8 +98,11 @@ func (s *Store) LinkedSSOUser(ctx context.Context, provider, subject string) (*U
 	return scanSSOUser(s.db.QueryRowContext(ctx, linkedSSOUserQuery, provider, subject))
 }
 
-// LinkSSOIdentity links an unmapped provider+subject to an already existing
-// local user identified by expectedUserID and normalized verified email. It
+// LinkSSOIdentity links provider+subject to an already existing local user
+// identified by expectedUserID and normalized verified email. An existing
+// local link of exactly this identity to that same user is adopted
+// idempotently so an interrupted first link can be retried; a link to any
+// other user, or the user holding a different identity, fails closed. It
 // requires policy.AllowEmailLinking, never provisions a user, and leaves the
 // target user row (password, role, display name) untouched.
 func (s *Store) LinkSSOIdentity(ctx context.Context, id SSOIdentity, expectedUserID string, policy SSOPolicy) (*User, error) {
@@ -131,7 +134,7 @@ func (s *Store) linkSSOIdentityTx(ctx context.Context, tx *sql.Tx, id SSOIdentit
 	if err != nil {
 		return nil, err
 	}
-	if existing != nil {
+	if existing != nil && existing.ID != expectedUserID {
 		return nil, fmt.Errorf("%w: identity is already linked locally", ErrSSONotPermitted)
 	}
 	u, err := scanSSOUser(tx.QueryRowContext(ctx, `
@@ -144,21 +147,15 @@ func (s *Store) linkSSOIdentityTx(ctx context.Context, tx *sql.Tx, id SSOIdentit
 	if u == nil {
 		return nil, fmt.Errorf("%w: no matching local account for verified email", ErrSSONotPermitted)
 	}
+	if existing != nil {
+		// Adopt the exact link left by an interrupted first link whose
+		// control route never committed; the caller is registering it now.
+		return u, nil
+	}
 	if err := s.linkSSOUserTx(ctx, tx, id, u.ID, policy); err != nil {
 		return nil, err
 	}
 	return u, nil
-}
-
-// DeleteSSOIdentity removes one exact local SSO link. Used to roll back a
-// local link when committing the matching global control route fails.
-func (s *Store) DeleteSSOIdentity(ctx context.Context, provider, subject, userID string) error {
-	if _, err := s.db.ExecContext(ctx, `
-		DELETE FROM sso_identities WHERE provider = ? AND subject = ? AND user_id = ?
-	`, provider, subject, userID); err != nil {
-		return fmt.Errorf("delete sso identity: %w", err)
-	}
-	return nil
 }
 
 func scanSSOUser(row *sql.Row) (*User, error) {
