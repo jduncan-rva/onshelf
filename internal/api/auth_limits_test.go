@@ -217,6 +217,31 @@ func TestLoginRevokesPresentedSession(t *testing.T) {
 	}
 }
 
+func TestFailedLoginKeepsPresentedSession(t *testing.T) {
+	t.Parallel()
+	e := newLimitsEnv(t)
+	session := findCookie(e.login("admin@example.test", "admin password", "203.0.113.7:1", http.StatusOK), auth.SessionCookieName)
+	rec := e.do("POST", "auth/login", `{"email":"admin@example.test","password":"wrong password"}`, "203.0.113.7:1", session)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("failed login with live session = %d, want 401: %s", rec.Code, rec.Body.String())
+	}
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == auth.SessionCookieName {
+			t.Fatalf("failed login set session cookie %+v", c)
+		}
+	}
+	me := e.do("GET", "auth/me", "", "203.0.113.7:1", session)
+	if me.Code != http.StatusOK {
+		t.Fatalf("original session after failed login: auth/me = %d", me.Code)
+	}
+	var body struct {
+		Email string `json:"email"`
+	}
+	if err := json.Unmarshal(me.Body.Bytes(), &body); err != nil || body.Email != "admin@example.test" {
+		t.Fatalf("auth/me body = %s (%v)", me.Body.String(), err)
+	}
+}
+
 func TestClientAddr(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
