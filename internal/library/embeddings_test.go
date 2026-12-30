@@ -39,7 +39,7 @@ func TestWorkEmbeddingRetryBackoffGiveUpAndReset(t *testing.T) {
 	}
 	pending := func() []EmbeddingJob {
 		t.Helper()
-		jobs, err := store.ListWorkEmbeddingJobs(ctx, "m", 0)
+		jobs, err := store.ListWorkEmbeddingJobsAfter(ctx, "m", EmbeddingCursor{}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -70,7 +70,7 @@ func TestWorkEmbeddingRetryBackoffGiveUpAndReset(t *testing.T) {
 		t.Fatal("given-up work was retried")
 	}
 	// A model change still re-embeds a given-up work; a backfill reset retries it.
-	if jobs, err := store.ListWorkEmbeddingJobs(ctx, "other", 0); err != nil || len(jobs) != 1 {
+	if jobs, err := store.ListWorkEmbeddingJobsAfter(ctx, "other", EmbeddingCursor{}, 0); err != nil || len(jobs) != 1 {
 		t.Fatalf("new model jobs = %d, %v", len(jobs), err)
 	}
 	if err := store.ResetWorkEmbeddingFailures(ctx); err != nil {
@@ -167,7 +167,7 @@ func TestListWorkEmbeddingJobsBoundedLimitAndOrdering(t *testing.T) {
 	}
 
 	// Bounded call returns oldest-first jobs and releases the single DB connection.
-	got, err := store.ListWorkEmbeddingJobs(ctx, "m", 2)
+	got, err := store.ListWorkEmbeddingJobsAfter(ctx, "m", EmbeddingCursor{}, 2)
 	if err != nil {
 		t.Fatalf("limit=2 error: %v", err)
 	}
@@ -176,12 +176,12 @@ func TestListWorkEmbeddingJobsBoundedLimitAndOrdering(t *testing.T) {
 	}
 	var ping int
 	if err := store.db.QueryRowContext(ctx, `SELECT 1`).Scan(&ping); err != nil || ping != 1 {
-		t.Fatalf("DB connection not usable after bounded ListWorkEmbeddingJobs: %d, %v", ping, err)
+		t.Fatalf("DB connection not usable after bounded ListWorkEmbeddingJobsAfter: %d, %v", ping, err)
 	}
 
 	// limit <= 0 still returns every due work oldest-first.
 	for _, limit := range []int{0, -1} {
-		all, err := store.ListWorkEmbeddingJobs(ctx, "m", limit)
+		all, err := store.ListWorkEmbeddingJobsAfter(ctx, "m", EmbeddingCursor{}, limit)
 		if err != nil {
 			t.Fatalf("limit=%d error: %v", limit, err)
 		}
@@ -227,7 +227,7 @@ func TestWorkEmbeddingRevisionRequeuesInFlightEdits(t *testing.T) {
 	}
 	pending := func(title string) []EmbeddingJob {
 		t.Helper()
-		jobs, err := store.ListWorkEmbeddingJobs(ctx, "m", 1)
+		jobs, err := store.ListWorkEmbeddingJobsAfter(ctx, "m", EmbeddingCursor{}, 1)
 		if err != nil || len(jobs) != 1 || jobs[0].Text != "Title: "+title {
 			t.Fatalf("pending %s: jobs = %+v, err = %v", title, jobs, err)
 		}
@@ -261,7 +261,7 @@ func TestIdleEmbeddingPassSkipsCatalogReads(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	jobs, err := store.ListWorkEmbeddingJobs(ctx, "m", 0)
+	jobs, err := store.ListWorkEmbeddingJobsAfter(ctx, "m", EmbeddingCursor{}, 0)
 	if err != nil || len(jobs) != 2 {
 		t.Fatalf("initial jobs = %+v, %v", jobs, err)
 	}
@@ -277,7 +277,7 @@ func TestIdleEmbeddingPassSkipsCatalogReads(t *testing.T) {
 	if _, err := store.db.ExecContext(ctx, `UPDATE authors SET name = '  Ada  '`); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := store.ListWorkEmbeddingJobs(ctx, "m", 0); err != nil || len(got) != 0 {
+	if got, err := store.ListWorkEmbeddingJobsAfter(ctx, "m", EmbeddingCursor{}, 0); err != nil || len(got) != 0 {
 		t.Fatalf("same rendered text queued jobs = %+v, %v", got, err)
 	}
 	// On the single SQLite connection, trap any evaluation of the author text
@@ -285,10 +285,10 @@ func TestIdleEmbeddingPassSkipsCatalogReads(t *testing.T) {
 	if _, err := store.db.ExecContext(ctx, `CREATE TEMP VIEW authors AS SELECT id, CAST(name AS BLOB) AS name FROM main.authors`); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := store.ListWorkEmbeddingJobs(ctx, "m", 0); err != nil || len(got) != 0 {
+	if got, err := store.ListWorkEmbeddingJobsAfter(ctx, "m", EmbeddingCursor{}, 0); err != nil || len(got) != 0 {
 		t.Fatalf("idle jobs = %+v, %v", got, err)
 	}
-	if _, err := store.ListWorkEmbeddingJobs(ctx, "new-model", 0); err == nil {
+	if _, err := store.ListWorkEmbeddingJobsAfter(ctx, "new-model", EmbeddingCursor{}, 0); err == nil {
 		t.Fatal("expected author text read on model change")
 	}
 }
@@ -308,7 +308,7 @@ func TestCountWorkEmbeddingJobsMatchesPendingWithoutRevisionSync(t *testing.T) {
 	}
 	save := func(model, workID string) {
 		t.Helper()
-		jobs, err := store.ListWorkEmbeddingJobs(ctx, model, 0)
+		jobs, err := store.ListWorkEmbeddingJobsAfter(ctx, model, EmbeddingCursor{}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -325,7 +325,7 @@ func TestCountWorkEmbeddingJobsMatchesPendingWithoutRevisionSync(t *testing.T) {
 	fail := func(workID string, times int) {
 		t.Helper()
 		for range times {
-			jobs, err := store.ListWorkEmbeddingJobs(ctx, "m", 0)
+			jobs, err := store.ListWorkEmbeddingJobsAfter(ctx, "m", EmbeddingCursor{}, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -403,19 +403,19 @@ func TestCountWorkEmbeddingJobsMatchesPendingWithoutRevisionSync(t *testing.T) {
 		t.Fatalf("CountWorkEmbeddingJobs mutated embedding_rev: got %d, want %d", embRevAfterCount, embRevBefore)
 	}
 
-	// Matches ListWorkEmbeddingJobs exactly, which still syncs the unchanged revision.
-	jobs, err := store.ListWorkEmbeddingJobs(ctx, "m", 0)
+	// Matches ListWorkEmbeddingJobsAfter exactly, which still syncs the unchanged revision.
+	jobs, err := store.ListWorkEmbeddingJobsAfter(ctx, "m", EmbeddingCursor{}, 0)
 	if err != nil {
-		t.Fatalf("ListWorkEmbeddingJobs: %v", err)
+		t.Fatalf("ListWorkEmbeddingJobsAfter: %v", err)
 	}
 	if got != len(jobs) {
-		t.Fatalf("CountWorkEmbeddingJobs = %d, len(ListWorkEmbeddingJobs) = %d", got, len(jobs))
+		t.Fatalf("CountWorkEmbeddingJobs = %d, len(ListWorkEmbeddingJobsAfter) = %d", got, len(jobs))
 	}
 	var embRevAfterList int
 	if err := store.db.QueryRowContext(ctx, `SELECT embedding_rev FROM work_embeddings WHERE work_id = ?`, unchanged).Scan(&embRevAfterList); err != nil {
 		t.Fatal(err)
 	}
 	if embRevAfterList != workRev {
-		t.Fatalf("ListWorkEmbeddingJobs did not sync embedding_rev: got %d, want %d", embRevAfterList, workRev)
+		t.Fatalf("ListWorkEmbeddingJobsAfter did not sync embedding_rev: got %d, want %d", embRevAfterList, workRev)
 	}
 }
