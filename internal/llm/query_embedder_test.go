@@ -83,7 +83,7 @@ func TestQueryEmbedderCacheAndFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	jobs, err := lib.ListWorkEmbeddingJobs(ctx, m2Space, 0)
+	jobs, err := lib.ListWorkEmbeddingJobsAfter(ctx, m2Space, library.EmbeddingCursor{}, 0)
 	if err != nil || len(jobs) != 1 {
 		t.Fatalf("jobs = %d, %v", len(jobs), err)
 	}

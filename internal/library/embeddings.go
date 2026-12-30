@@ -132,12 +132,6 @@ func contentHash(text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// ListWorkEmbeddingJobs returns up to limit works (oldest first; limit <= 0
-// means all) needing an embedding or a due retry under modelID.
-func (s *Store) ListWorkEmbeddingJobs(ctx context.Context, modelID string, limit int) ([]EmbeddingJob, error) {
-	return s.ListWorkEmbeddingJobsAfter(ctx, modelID, EmbeddingCursor{}, limit)
-}
-
 // CountWorkEmbeddingJobs returns the number of non-placeholder works needing
 // an embedding or a due retry under modelID without retaining rendered catalog
 // text or mutating stored embedding revisions.
@@ -156,8 +150,9 @@ func (s *Store) CountWorkEmbeddingJobs(ctx context.Context, modelID string) (int
 	return count, nil
 }
 
-// ListWorkEmbeddingJobsAfter is ListWorkEmbeddingJobs starting strictly after
-// after. The zero cursor starts at the beginning.
+// ListWorkEmbeddingJobsAfter returns up to limit works (oldest first; limit <= 0
+// means all) needing an embedding or a due retry under modelID, starting strictly
+// after after. The zero cursor starts at the beginning.
 func (s *Store) ListWorkEmbeddingJobsAfter(ctx context.Context, modelID string, after EmbeddingCursor, limit int) ([]EmbeddingJob, error) {
 	var jobs, unchanged []EmbeddingJob
 	err := s.eachWorkEmbeddingCandidate(ctx, modelID, after, func(job EmbeddingJob, c catalogFields, sameModel, retry bool, oldHash string) error {

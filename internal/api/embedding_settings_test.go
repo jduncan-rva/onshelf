@@ -156,7 +156,7 @@ func TestHouseholdEmbeddingSettingsAPI(t *testing.T) {
 	// rotating the API key; changing only base_url re-queues the work.
 	spaceV1 := llm.EmbeddingSpaceID(mock.URL+"/v1", "embed-m")
 	spaceV2 := llm.EmbeddingSpaceID(mock.URL+"/v2", "embed-m")
-	jobs, err := lib.ListWorkEmbeddingJobs(ctx, spaceV1, 0)
+	jobs, err := lib.ListWorkEmbeddingJobsAfter(ctx, spaceV1, library.EmbeddingCursor{}, 0)
 	if err != nil || len(jobs) != 1 {
 		t.Fatalf("jobs: %d %v", len(jobs), err)
 	}
@@ -266,7 +266,7 @@ func TestHouseholdEmbeddingBackfillQueuedCount(t *testing.T) {
 	}
 	save := func(model, workID string) {
 		t.Helper()
-		jobs, err := lib.ListWorkEmbeddingJobs(ctx, model, 0)
+		jobs, err := lib.ListWorkEmbeddingJobsAfter(ctx, model, library.EmbeddingCursor{}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -294,7 +294,7 @@ func TestHouseholdEmbeddingBackfillQueuedCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	failed := create("Failed Work")
-	jobs, err := lib.ListWorkEmbeddingJobs(ctx, space, 0)
+	jobs, err := lib.ListWorkEmbeddingJobsAfter(ctx, space, library.EmbeddingCursor{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -271,7 +271,7 @@ func newIndexerFixture(t *testing.T, n int, handler http.HandlerFunc) *indexerFi
 	}
 	spaceID := EmbeddingSpaceID(srv.URL, "m")
 	f := &indexerFixture{conn: conn, lib: lib, x: NewEmbeddingIndexer(lib, settings), spaceID: spaceID}
-	jobs, err := lib.ListWorkEmbeddingJobs(ctx, spaceID, 0)
+	jobs, err := lib.ListWorkEmbeddingJobsAfter(ctx, spaceID, library.EmbeddingCursor{}, 0)
 	if err != nil || len(jobs) != n {
 		t.Fatalf("due jobs = %d, %v; want %d", len(jobs), err, n)
 	}
@@ -392,7 +392,7 @@ func TestEmbeddingIndexerStopsWakeAtFirstFailedBatch(t *testing.T) {
 		t.Fatalf("first-batch vectors = %d, %v", len(vecs), err)
 	}
 	// The failed batch is backed off; only the unsent jobs remain due.
-	jobs, err := f.lib.ListWorkEmbeddingJobs(ctx, f.spaceID, 0)
+	jobs, err := f.lib.ListWorkEmbeddingJobsAfter(ctx, f.spaceID, library.EmbeddingCursor{}, 0)
 	if err != nil || len(jobs) != n-2*embeddingBatch {
 		t.Fatalf("due jobs = %d, %v; want %d", len(jobs), err, n-2*embeddingBatch)
 	}
@@ -451,7 +451,7 @@ func TestEmbeddingIndexerRunOnceCancellation(t *testing.T) {
 	if got := f.rowCount(t, `1=1`); got != 0 {
 		t.Fatalf("embedding rows after cancellation = %d, want none", got)
 	}
-	jobs, err := f.lib.ListWorkEmbeddingJobs(context.Background(), f.spaceID, 0)
+	jobs, err := f.lib.ListWorkEmbeddingJobsAfter(context.Background(), f.spaceID, library.EmbeddingCursor{}, 0)
 	if err != nil || len(jobs) != 1 {
 		t.Fatalf("due jobs after cancellation = %d, %v; want 1", len(jobs), err)
 	}
@@ -636,7 +636,7 @@ func TestEmbeddingIndexerOutageAfterPartialSplit(t *testing.T) {
 	}
 
 	// Unattempted sibling [half+quarter..embeddingBatch) and later batch [embeddingBatch..n) stay due.
-	due, err := f.lib.ListWorkEmbeddingJobs(ctx, f.spaceID, 0)
+	due, err := f.lib.ListWorkEmbeddingJobsAfter(ctx, f.spaceID, library.EmbeddingCursor{}, 0)
 	if err != nil || len(due) != n-(half+quarter) {
 		t.Fatalf("due jobs = %d, %v; want %d", len(due), err, n-(half+quarter))
 	}
