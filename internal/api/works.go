@@ -103,8 +103,11 @@ func (s *Server) lookupASIN(ctx context.Context, asin, fallbackText string) ([]l
 
 func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	limit, _ := strconv.Atoi(q.Get("limit"))
-	offset, _ := strconv.Atoi(q.Get("offset"))
+	limit, offset, err := parsePagination(q)
+	if err != nil {
+		mapErr(w, err)
+		return
+	}
 	f := library.ListFilter{
 		Query: q.Get("q"),
 		Mood:  q.Get("mood"), Pace: q.Get("pace"), Worked: q.Get("worked"), Dragged: q.Get("dragged"), DNFReason: q.Get("dnf_reason"), Keep: q.Get("keep"),
@@ -134,6 +137,21 @@ func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+// parsePagination parses limit and offset; omitted or empty values keep the
+// zero defaults, and any other non-integer value is rejected.
+func parsePagination(q url.Values) (limit, offset int, err error) {
+	for name, dst := range map[string]*int{"limit": &limit, "offset": &offset} {
+		if raw := q.Get(name); raw != "" {
+			v, err := strconv.Atoi(raw)
+			if err != nil {
+				return 0, 0, fmt.Errorf("%w: %s must be an integer, got %q", library.ErrInvalidInput, name, raw)
+			}
+			*dst = v
+		}
+	}
+	return limit, offset, nil
 }
 
 // parseStructuredBounds parses the typed length and rating query parameters;

@@ -2618,7 +2618,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/WorkSearchResult" }
         "400":
-          description: Invalid ownership, reading_state, legacy filter, format, provider, impression, length, page/duration bound, rating, or rated parameter, more than 20 `genre` or 20 `tag` parameters, or disallowed combination of non-default legacy filter with ownership/reading_state
+          description: Invalid limit or offset (non-integer), ownership, reading_state, legacy filter, format, provider, impression, length, page/duration bound, rating, or rated parameter, more than 20 `genre` or 20 `tag` parameters, or disallowed combination of non-default legacy filter with ownership/reading_state
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
