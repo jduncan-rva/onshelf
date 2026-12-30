@@ -357,8 +357,8 @@ type serveFamily struct {
 	polling  atomic.Bool
 }
 
-func (f *serveFamilies) requestConfig(id string, lease *tenant.Lease) (api.Config, error) {
-	family, err := f.forLease(id, lease)
+func (f *serveFamilies) requestConfig(ctx context.Context, id string, lease *tenant.Lease) (api.Config, error) {
+	family, err := f.forLease(ctx, id, lease)
 	if err != nil {
 		return api.Config{}, err
 	}
@@ -378,18 +378,28 @@ func (f *serveFamilies) enforceProviderAuthority(ctx context.Context, id string,
 	return nil
 }
 
-func (f *serveFamilies) forLease(id string, lease *tenant.Lease) (*serveFamily, error) {
+func (f *serveFamilies) forLease(ctx context.Context, id string, lease *tenant.Lease) (*serveFamily, error) {
+	if err := f.enforceProviderAuthority(ctx, id, lease.DB); err != nil {
+		return nil, err
+	}
+
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	if e, ok := f.entries[id]; ok && e.conn == lease.DB {
-		if err := f.enforceProviderAuthority(context.Background(), id, lease.DB); err != nil {
-			return nil, err
-		}
+	e := f.entries[id]
+	f.mu.Unlock()
+	if e.conn == lease.DB {
 		return e.family, nil
 	}
+
 	family, err := f.build(id, lease)
 	if err != nil {
 		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	// A concurrent caller may have built dependencies for the same live handle.
+	// Publish only one instance so callers share its ABS locks and polling state.
+	if e := f.entries[id]; e.conn == lease.DB {
+		return e.family, nil
 	}
 	if f.entries == nil {
 		f.entries = make(map[string]serveFamilyEntry)
@@ -405,10 +415,6 @@ func (f *serveFamilies) build(id string, lease *tenant.Lease) (*serveFamily, err
 	lib.SetTaxonomyProvider(f.warnings.Taxonomy)
 	lib.SetOpenWarningsLookup(openWarningsLookupAdapter{svc: f.warnings})
 	lib.SetOpenWarningsContributionAvailable(f.warnings.ContributionAvailable)
-
-	if err := f.enforceProviderAuthority(context.Background(), id, lease.DB); err != nil {
-		return nil, err
-	}
 
 	authority := func(ctx context.Context) (bool, error) {
 		return f.control.FamilyHasInstanceAdmin(ctx, id)
@@ -451,7 +457,7 @@ func (f *serveFamilies) build(id string, lease *tenant.Lease) (*serveFamily, err
 }
 
 func (f *serveFamilies) runOnce(ctx context.Context, id string, lease *tenant.Lease) error {
-	family, err := f.forLease(id, lease)
+	family, err := f.forLease(ctx, id, lease)
 	if err != nil {
 		return err
 	}

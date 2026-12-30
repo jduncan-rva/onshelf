@@ -75,7 +75,7 @@ func newRouterFixture(t *testing.T, sso *auth.SSOProvider) *routerFixture {
 	router, err := NewTenantRouter(TenantRouterConfig{
 		Control: control,
 		Pool:    pool,
-		Family: func(_ string, lease *tenant.Lease) (Config, error) {
+		Family: func(_ context.Context, _ string, lease *tenant.Lease) (Config, error) {
 			return Config{Library: library.NewStore(lease.DB, lease.CoversDir)}, nil
 		},
 		Wake: func(id string) {

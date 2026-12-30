@@ -30,7 +30,7 @@ type TenantRouterConfig struct {
 	// The router sets Auth, the instance-wide fields below, and the
 	// request-context wake hook; the returned Config must not be used after the
 	// request returns.
-	Family func(familyID string, lease *tenant.Lease) (Config, error)
+	Family func(ctx context.Context, familyID string, lease *tenant.Lease) (Config, error)
 	// Wake schedules a coordinator pass for a family; nil skips wakes.
 	Wake func(familyID string)
 
@@ -220,7 +220,7 @@ func (t *TenantRouter) serveFamily(w http.ResponseWriter, r *http.Request, calle
 			log.Printf("tenant: release family %s: %v", fam.ID, err)
 		}
 	}()
-	cfg, err := t.cfg.Family(fam.ID, lease)
+	cfg, err := t.cfg.Family(r.Context(), fam.ID, lease)
 	if err != nil {
 		return fmt.Errorf("build family %s: %w", fam.ID, err)
 	}

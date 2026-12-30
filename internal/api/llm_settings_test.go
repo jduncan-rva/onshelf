@@ -317,7 +317,7 @@ func TestHouseholdProviderSettingsRequireInstanceAdminInTenant(t *testing.T) {
 	router, err := NewTenantRouter(TenantRouterConfig{
 		Control: control,
 		Pool:    pool,
-		Family: func(id string, lease *tenant.Lease) (Config, error) {
+		Family: func(_ context.Context, id string, lease *tenant.Lease) (Config, error) {
 			l, err := llm.NewFamilyStore(lease.DB, id, key)
 			if err != nil {
 				return Config{}, err

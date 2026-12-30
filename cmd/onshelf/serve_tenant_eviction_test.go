@@ -265,9 +265,9 @@ func TestServeTenantMultiFamilyConcurrentNo503(t *testing.T) {
 	families := &serveFamilies{control: f.app.control, key: f.key, maxWorks: f.cfg.familyMaxWorks, metadata: f.cfg.metadata, abs: f.cfg.abs, warnings: f.app.warnings}
 	var wantA, wantB *serveFamily
 	for range 3 {
-		a, err := families.forLease(f.first.ID, la)
+		a, err := families.forLease(t.Context(), f.first.ID, la)
 		mustServe(t, err)
-		b, err := families.forLease(f.second.ID, lb)
+		b, err := families.forLease(t.Context(), f.second.ID, lb)
 		mustServe(t, err)
 		if wantA == nil {
 			wantA, wantB = a, b
