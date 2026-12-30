@@ -24,8 +24,9 @@ func TestHouseholdSearchLinksAPI(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
+	store := auth.NewStore(conn)
 	srv := newTestServer(Config{
-		Auth:    auth.NewStore(conn),
+		Auth:    store,
 		Library: library.NewStore(conn, filepath.Join(dir, "covers")),
 	})
 
@@ -42,33 +43,16 @@ func TestHouseholdSearchLinksAPI(t *testing.T) {
 		return rec
 	}
 
-	// Setup admin account.
-	setupReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", strings.NewReader(`{"email":"admin@example.test","display_name":"Admin","password":"password123"}`))
-	setupReq.Header.Set("Content-Type", "application/json")
-	setupRec := httptest.NewRecorder()
-	srv.ServeHTTP(setupRec, setupReq)
-	if setupRec.Code != http.StatusCreated {
-		t.Fatalf("setup admin: %d %s", setupRec.Code, setupRec.Body.String())
+	admin, err := store.SetupAdmin(t.Context(), "admin@example.test", "Admin", "password123")
+	if err != nil {
+		t.Fatalf("setup admin: %v", err)
 	}
-	adminCookie := setupRec.Result().Cookies()[0]
-
-	// Create and log in member account.
-	createMember := httptest.NewRequest(http.MethodPost, "/api/v1/users", strings.NewReader(`{"email":"member@example.test","display_name":"Member","password":"password123","role":"member"}`))
-	createMember.Header.Set("Content-Type", "application/json")
-	createMember.AddCookie(adminCookie)
-	memberRec := httptest.NewRecorder()
-	srv.ServeHTTP(memberRec, createMember)
-	if memberRec.Code != http.StatusCreated {
-		t.Fatalf("create member: %d %s", memberRec.Code, memberRec.Body.String())
+	member, err := store.CreateUser(t.Context(), "member@example.test", "Member", "password123", "member")
+	if err != nil {
+		t.Fatalf("create member: %v", err)
 	}
-	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"member@example.test","password":"password123"}`))
-	loginReq.Header.Set("Content-Type", "application/json")
-	loginRec := httptest.NewRecorder()
-	srv.ServeHTTP(loginRec, loginReq)
-	if loginRec.Code != http.StatusOK {
-		t.Fatalf("login member: %d %s", loginRec.Code, loginRec.Body.String())
-	}
-	memberCookie := loginRec.Result().Cookies()[0]
+	adminCookie := sessionCookieFor(t, store, admin.ID)
+	memberCookie := sessionCookieFor(t, store, member.ID)
 
 	// Unauthenticated GET and PUT return 401.
 	if r := do(http.MethodGet, "", nil); r.Code != http.StatusUnauthorized {

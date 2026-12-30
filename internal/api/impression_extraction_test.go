@@ -70,20 +70,18 @@ func newExtractionFixture(t *testing.T) *extractionFixture {
 	t.Cleanup(hs.Close)
 	f.url = hs.URL
 
-	res, body := f.rest("POST", "/api/v1/auth/setup", nil, map[string]string{"email": "alex@example.test", "display_name": "Alex Reader", "password": "password123"})
-	if res.StatusCode != http.StatusCreated {
-		t.Fatalf("setup = %d: %s", res.StatusCode, body)
+	store := auth.NewStore(conn)
+	admin, err := store.SetupAdmin(t.Context(), "alex@example.test", "Alex Reader", "password123")
+	if err != nil {
+		t.Fatalf("setup admin: %v", err)
 	}
-	f.adminCookie = res.Cookies()[0]
+	member, err := store.CreateUser(t.Context(), "sam@example.test", "Sam", "password123", "member")
+	if err != nil {
+		t.Fatalf("create member: %v", err)
+	}
+	f.adminCookie = sessionCookieFor(t, store, admin.ID)
 	f.adminKey = f.createKey(f.adminCookie)
-	if res, body := f.rest("POST", "/api/v1/users", f.adminCookie, map[string]string{"email": "sam@example.test", "display_name": "Sam", "password": "password123"}); res.StatusCode != http.StatusCreated {
-		t.Fatalf("create member = %d: %s", res.StatusCode, body)
-	}
-	res, body = f.rest("POST", "/api/v1/auth/login", nil, map[string]string{"email": "sam@example.test", "password": "password123"})
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("member login = %d: %s", res.StatusCode, body)
-	}
-	f.memberKey = f.createKey(res.Cookies()[0])
+	f.memberKey = f.createKey(sessionCookieFor(t, store, member.ID))
 	f.workA = f.createWork(map[string]any{"title": "Work A", "status": "read"})
 	f.workB = f.createWork(map[string]any{"title": "Work B", "status": "read"})
 	return f

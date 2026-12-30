@@ -79,17 +79,18 @@ func TestHybridSearchRESTAndMCP(t *testing.T) {
 	t.Cleanup(hs.Close)
 	f := &mcpFixture{t: t, url: hs.URL, conn: conn}
 
-	res, body := f.rest("POST", "/api/v1/auth/setup", nil, map[string]string{"email": "alex@example.test", "display_name": "Alex Reader", "password": "password123"})
-	if res.StatusCode != http.StatusCreated {
-		t.Fatalf("setup = %d: %s", res.StatusCode, body)
+	store := auth.NewStore(conn)
+	admin, err := store.SetupAdmin(ctx, "alex@example.test", "Alex Reader", "password123")
+	if err != nil {
+		t.Fatalf("setup admin: %v", err)
 	}
-	f.adminCookie = res.Cookies()[0]
+	sam, err := store.CreateUser(ctx, "sam@example.test", "Sam", "password123", "member")
+	if err != nil {
+		t.Fatalf("create member: %v", err)
+	}
+	f.adminCookie = sessionCookieFor(t, store, admin.ID)
 	key := f.createKey(f.adminCookie)
-	if res, body := f.rest("POST", "/api/v1/users", f.adminCookie, map[string]string{"email": "sam@example.test", "display_name": "Sam", "password": "password123"}); res.StatusCode != http.StatusCreated {
-		t.Fatalf("create member = %d: %s", res.StatusCode, body)
-	}
-	res, _ = f.rest("POST", "/api/v1/auth/login", nil, map[string]string{"email": "sam@example.test", "password": "password123"})
-	member := res.Cookies()[0]
+	member := sessionCookieFor(t, store, sam.ID)
 
 	f.createWork(map[string]any{"title": "Leviathan Wakes", "description": "A space opera.", "isbn": "9780316129084", "owned": true})
 	f.createWork(map[string]any{"title": "Ender's Game", "description": "Children train aboard a starship.", "status": "tbr"})

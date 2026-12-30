@@ -70,19 +70,17 @@ func TestWorkTagIndexBackfillExcludesHiddenWork(t *testing.T) {
 	t.Cleanup(hs.Close)
 
 	f := &mcpFixture{t: t, url: hs.URL, conn: conn}
-	res, body := f.rest("POST", "/api/v1/auth/setup", nil, map[string]string{"email": "alex@example.test", "display_name": "Alex Reader", "password": "password123"})
-	if res.StatusCode != http.StatusCreated {
-		t.Fatalf("setup = %d: %s", res.StatusCode, body)
+	store := auth.NewStore(conn)
+	admin, err := store.SetupAdmin(t.Context(), "alex@example.test", "Alex Reader", "password123")
+	if err != nil {
+		t.Fatalf("setup admin: %v", err)
 	}
-	f.adminCookie = res.Cookies()[0]
-	if res, body := f.rest("POST", "/api/v1/users", f.adminCookie, map[string]string{"email": "sam@example.test", "display_name": "Sam", "password": "password123"}); res.StatusCode != http.StatusCreated {
-		t.Fatalf("create member = %d: %s", res.StatusCode, body)
+	member, err := store.CreateUser(t.Context(), "sam@example.test", "Sam", "password123", "member")
+	if err != nil {
+		t.Fatalf("create member: %v", err)
 	}
-	res, body = f.rest("POST", "/api/v1/auth/login", nil, map[string]string{"email": "sam@example.test", "password": "password123"})
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("member login = %d: %s", res.StatusCode, body)
-	}
-	memberKey := f.createKey(res.Cookies()[0])
+	f.adminCookie = sessionCookieFor(t, store, admin.ID)
+	memberKey := f.createKey(sessionCookieFor(t, store, member.ID))
 
 	// User A creates an unindexed, unlocked, private unowned work while LLM is disabled.
 	hiddenWork := f.createWork(map[string]any{"title": "Hidden Unindexed", "status": "read"})
