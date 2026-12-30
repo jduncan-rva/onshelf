@@ -259,15 +259,29 @@ func requireJSON(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func decodeJSON(r *http.Request, dst any) error {
+	return decodeJSONLimit(r, dst, 2<<20)
+}
+
+func decodeJSONLimit(r *http.Request, dst any, limit int64) error {
 	if err := requireJSONContentType(r); err != nil {
 		return err
 	}
 	if r.Body == nil {
 		return io.EOF
 	}
-	dec := json.NewDecoder(io.LimitReader(r.Body, 2<<20))
+	reader := &io.LimitedReader{R: r.Body, N: limit + 1}
+	dec := json.NewDecoder(reader)
 	dec.DisallowUnknownFields()
-	return dec.Decode(dst)
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("unexpected trailing json")
+	}
+	if reader.N == 0 {
+		return errors.New("json body too large")
+	}
+	return nil
 }
 
 func mapErr(w http.ResponseWriter, err error) {

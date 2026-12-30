@@ -44,7 +44,7 @@ func (s *Server) handleGetUpNext(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAddUpNext(w http.ResponseWriter, r *http.Request) {
 	var in addUpNextArgs
-	if err := decodeStrictJSON(r, &in); err != nil {
+	if err := decodeJSONLimit(r, &in, 1<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
@@ -57,7 +57,7 @@ func (s *Server) handleAddUpNext(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleReorderUpNext(w http.ResponseWriter, r *http.Request) {
 	var in reorderUpNextArgs
-	if err := decodeStrictJSON(r, &in); err != nil {
+	if err := decodeJSONLimit(r, &in, 1<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
 		return
 	}

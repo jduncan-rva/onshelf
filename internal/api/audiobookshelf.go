@@ -3,7 +3,6 @@ package api
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -26,7 +25,7 @@ func (s *Server) handlePutAudiobookshelf(w http.ResponseWriter, r *http.Request)
 		ServerURL string `json:"server_url"`
 		Token     string `json:"token"`
 	}
-	if err := decodeStrictJSON(r, &body); err != nil {
+	if err := decodeJSONLimit(r, &body, 1<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
@@ -71,24 +70,6 @@ func (s *Server) handleSyncAudiobookshelf(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
-}
-
-func decodeStrictJSON(r *http.Request, dst any) error {
-	if err := requireJSONContentType(r); err != nil {
-		return err
-	}
-	if r.Body == nil {
-		return io.EOF
-	}
-	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return err
-	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return errors.New("unexpected trailing json")
-	}
-	return nil
 }
 
 // hasNonEmptyBody reports whether the request carries any non-whitespace

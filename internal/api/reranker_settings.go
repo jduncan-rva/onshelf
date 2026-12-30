@@ -31,7 +31,7 @@ func (s *Server) handlePutRerankerSettings(w http.ResponseWriter, r *http.Reques
 		ModelID string  `json:"model_id"`
 		APIKey  *string `json:"api_key"`
 	}
-	if err := decodeStrictJSON(r, &body); err != nil {
+	if err := decodeJSONLimit(r, &body, 1<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
 		return
 	}

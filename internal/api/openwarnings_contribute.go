@@ -104,7 +104,7 @@ func toContributionWarningResponses(in []library.OpenWarningsContributionWarning
 
 func (s *Server) handleSubmitOpenWarningsContribution(w http.ResponseWriter, r *http.Request) {
 	var in library.OpenWarningsContributionInput
-	if err := decodeStrictJSON(r, &in); err != nil {
+	if err := decodeJSONLimit(r, &in, 1<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
