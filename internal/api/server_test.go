@@ -1591,6 +1591,43 @@ func TestAPIStructuredFilters(t *testing.T) {
 	}
 }
 
+func TestAPIWorksPaginationValidation(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	for _, title := range []string{"Page One", "Page Two", "Page Three"} {
+		f.createWork(map[string]any{"title": title, "authors": []string{"Pager"}, "owned": true})
+	}
+	list := func(q string) (int, searchOut) {
+		t.Helper()
+		res, body := f.restAs(f.adminKey, "GET", "/api/v1/works?"+q, nil)
+		var out searchOut
+		if res.StatusCode == http.StatusOK {
+			if err := json.Unmarshal(body, &out); err != nil {
+				t.Fatalf("decode %s: %v", q, err)
+			}
+		}
+		return res.StatusCode, out
+	}
+	for _, q := range []string{"offset=next", "limit=abc", "limit=1.5&offset=0", "offset=2x"} {
+		if status, _ := list(q); status != http.StatusBadRequest {
+			t.Errorf("GET ?%s = %d, want 400", q, status)
+		}
+	}
+	_, all := list("sort=title")
+	if all.Total != len(all.Works) || all.Total < 2 {
+		t.Fatalf("full list total=%d works=%d, want at least two matching works", all.Total, len(all.Works))
+	}
+	for _, q := range []string{"", "limit=&offset="} {
+		if status, out := list(q); status != http.StatusOK || out.Total != all.Total {
+			t.Errorf("GET ?%s = %d total=%d, want 200 total %d", q, status, out.Total, all.Total)
+		}
+	}
+	status, page := list("sort=title&limit=1&offset=1")
+	if status != http.StatusOK || page.Total != all.Total || len(page.Works) != 1 || page.Works[0].ID != all.Works[1].ID {
+		t.Fatalf("offset=1 page = %d %+v, want second work %s", status, page, all.Works[1].ID)
+	}
+}
+
 type deadlineRecorder struct {
 	*httptest.ResponseRecorder
 	read, write time.Time
