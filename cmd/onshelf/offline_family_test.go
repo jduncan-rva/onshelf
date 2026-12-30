@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -198,7 +199,7 @@ func TestOfflineFamilyLayout(t *testing.T) {
 					beforeOutside := snapshot(t, outsideDir)
 
 					for _, sel := range []*string{&id, nil} {
-						if _, err := o.Select(ctx, sel); err == nil || !strings.Contains(err.Error(), path) {
+						if _, err := o.Select(ctx, sel); err == nil || !strings.Contains(err.Error(), strconv.Quote(path)) {
 							t.Fatalf("Select(%v): err=%v, want refusal naming %q", sel, err, path)
 						}
 					}
