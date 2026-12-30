@@ -89,23 +89,15 @@ func (r *TenantIdentityRouter) linkBrowserSSO(ctx context.Context, id auth.SSOId
 
 func (r *TenantIdentityRouter) linkFamilySSO(ctx context.Context, route db.ControlRoute, id auth.SSOIdentity, policy auth.SSOPolicy) (*auth.User, error) {
 	var linked *auth.User
-	var localLinked bool
+	// The local link commits before the control route. If the route commit
+	// fails (or its outcome is unknown) the exact local row is kept, never
+	// deleted, and the next attempt adopts it while registering the route.
 	err := r.withFamilyAuth(ctx, route.FamilyID, auth.ErrSSONotPermitted, func(store *auth.Store) error {
-		routeErr := r.control.WithSSORoute(ctx, id.Provider, id.Subject, route.FamilyID, route.UserID, func() error {
+		return r.control.WithSSORoute(ctx, id.Provider, id.Subject, route.FamilyID, route.UserID, func() error {
 			u, err := store.LinkSSOIdentity(ctx, id, route.UserID, policy)
-			if err != nil {
-				return err
-			}
 			linked = u
-			localLinked = true
-			return nil
+			return err
 		})
-		if routeErr != nil && localLinked {
-			if cleanupErr := store.DeleteSSOIdentity(context.WithoutCancel(ctx), id.Provider, id.Subject, route.UserID); cleanupErr != nil {
-				return errors.Join(routeErr, fmt.Errorf("rollback local sso link: %w", cleanupErr))
-			}
-		}
-		return routeErr
 	})
 	if err != nil {
 		return nil, err
