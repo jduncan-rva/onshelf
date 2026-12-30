@@ -56,13 +56,20 @@ type routerFixture struct {
 // leaked request lease makes the next request for another family fail.
 func newRouterFixture(t *testing.T, sso *auth.SSOProvider) *routerFixture {
 	t.Helper()
+	return newRouterFixtureCap(t, sso, 1)
+}
+
+// newRouterFixtureCap is newRouterFixture over a pool of the given capacity,
+// for tests that stage several families at once.
+func newRouterFixtureCap(t *testing.T, sso *auth.SSOProvider, capacity int) *routerFixture {
+	t.Helper()
 	dir := t.TempDir()
 	control, err := db.OpenControl(filepath.Join(dir, "control.db"))
 	if err != nil {
 		t.Fatalf("open control: %v", err)
 	}
 	t.Cleanup(func() { _ = control.Close() })
-	pool, err := tenant.NewPool(dir, 1)
+	pool, err := tenant.NewPool(dir, capacity)
 	if err != nil {
 		t.Fatalf("new pool: %v", err)
 	}

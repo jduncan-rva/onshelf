@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,21 +28,11 @@ import (
 // must still carry it on rejection and redirect responses.
 func TestAPINoStoreAndOpenAPIWithoutExplicitHeaders(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	srv := newTestServer(Config{
-		Auth:     auth.NewStore(conn),
-		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
-		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
-	})
+	f := newRouterFixture(t, nil)
 
 	for _, target := range []string{"/api/v1/tags", "/api/v1/genres"} {
 		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		f.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
 		if rec.Code != http.StatusUnauthorized || rec.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s unauth: status=%d cache-control=%q, want 401 no-store", target, rec.Code, rec.Header().Get("Cache-Control"))
 		}
@@ -49,7 +40,7 @@ func TestAPINoStoreAndOpenAPIWithoutExplicitHeaders(t *testing.T) {
 	// SSO is not configured here, so start and callback take the disabled redirect.
 	for _, target := range []string{"/api/v1/auth/sso/start", "/api/v1/auth/sso/callback"} {
 		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		f.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
 		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/?sso_error=disabled" || rec.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s: status=%d location=%q cache-control=%q", target, rec.Code, rec.Header().Get("Location"), rec.Header().Get("Cache-Control"))
 		}
@@ -60,7 +51,7 @@ func TestAPINoStoreAndOpenAPIWithoutExplicitHeaders(t *testing.T) {
 		t.Fatalf("read openapi.yaml: %v", err)
 	}
 	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/openapi.yaml", nil))
+	f.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/openapi.yaml", nil))
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/yaml; charset=utf-8" || !bytes.Equal(rec.Body.Bytes(), want) {
 		t.Fatalf("openapi status=%d content-type=%q bodyMatch=%v", rec.Code, rec.Header().Get("Content-Type"), bytes.Equal(rec.Body.Bytes(), want))
 	}
@@ -79,18 +70,7 @@ func TestAPIAuthenticatedTagsGenresNoStore(t *testing.T) {
 
 func TestAPIRoundTrip(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-
-	srv := newTestServer(Config{
-		Auth:     auth.NewStore(conn),
-		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
-		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
-	})
+	f := newRouterFixture(t, nil)
 
 	do := func(method, path string, body any, bearer string) *httptest.ResponseRecorder {
 		var buf bytes.Buffer
@@ -105,7 +85,7 @@ func TestAPIRoundTrip(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer "+bearer)
 		}
 		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, req)
+		f.router.ServeHTTP(rec, req)
 		return rec
 	}
 
@@ -134,7 +114,7 @@ func TestAPIRoundTrip(t *testing.T) {
 	keyReq.Header.Set("Content-Type", "application/json")
 	keyReq.AddCookie(cookie)
 	keyRec := httptest.NewRecorder()
-	srv.ServeHTTP(keyRec, keyReq)
+	f.router.ServeHTTP(keyRec, keyReq)
 	if keyRec.Code != http.StatusCreated {
 		t.Fatalf("create api key = %d: %s", keyRec.Code, keyRec.Body.String())
 	}
@@ -335,18 +315,7 @@ func TestAPIGenresRoundTrip(t *testing.T) {
 
 func TestAPILogoutDeleteSessionError(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-
-	srv := newTestServer(Config{
-		Auth:     auth.NewStore(conn),
-		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
-		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
-	})
+	f := newRouterFixture(t, nil)
 	creds := map[string]string{"email": "alex@example.test", "password": "password123"}
 	do := func(path string, body any, cookie *http.Cookie) *httptest.ResponseRecorder {
 		var buf bytes.Buffer
@@ -357,7 +326,7 @@ func TestAPILogoutDeleteSessionError(t *testing.T) {
 			req.AddCookie(cookie)
 		}
 		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, req)
+		f.router.ServeHTTP(rec, req)
 		return rec
 	}
 
@@ -377,14 +346,14 @@ func TestAPILogoutDeleteSessionError(t *testing.T) {
 		t.Fatalf("logout did not clear session cookie: %v", okRec.Result().Cookies())
 	}
 
-	// Fresh session, then force DeleteSession to fail by closing the DB.
+	// Fresh session, then force DeleteSession to fail by dropping its table.
 	loginRec := do("/api/v1/auth/login", creds, nil)
 	if loginRec.Code != http.StatusOK {
 		t.Fatalf("login = %d: %s", loginRec.Code, loginRec.Body.String())
 	}
 	cookie := loginRec.Result().Cookies()[0]
-	if err := conn.Close(); err != nil {
-		t.Fatalf("close db: %v", err)
+	if _, err := f.familyDB(cookie).Exec(`DROP TABLE sessions`); err != nil {
+		t.Fatalf("drop sessions: %v", err)
 	}
 
 	failRec := do("/api/v1/auth/logout", nil, cookie)
@@ -403,6 +372,22 @@ func hasClearedSessionCookie(rec *httptest.ResponseRecorder) bool {
 		}
 	}
 	return false
+}
+
+// familyDB leases the database of the family a routed session cookie names,
+// for direct seeding and failure injection; the lease is released at cleanup.
+func (f *routerFixture) familyDB(cookie *http.Cookie) *sql.DB {
+	f.t.Helper()
+	id, ok := auth.SessionFamilyID(cookie.Value)
+	if !ok {
+		f.t.Fatalf("cookie %q names no family", cookie.Value)
+	}
+	lease, err := f.pool.Acquire(id)
+	if err != nil {
+		f.t.Fatalf("acquire family %s: %v", id, err)
+	}
+	f.t.Cleanup(func() { _ = lease.Release() })
+	return lease.DB
 }
 
 // actor authenticates a request either with a session cookie or a Bearer key.
@@ -430,11 +415,18 @@ func (f *mcpFixture) send(method, path string, a actor, body any) (*http.Respons
 
 func (f *mcpFixture) memberCookie() *http.Cookie {
 	f.t.Helper()
-	res, body := f.rest("POST", "/api/v1/auth/login", nil, map[string]string{"email": "sam@example.test", "password": "password123"})
-	if res.StatusCode != http.StatusOK {
-		f.t.Fatalf("member login = %d: %s", res.StatusCode, body)
+	store := auth.NewStore(f.conn)
+	users, err := store.ListUsers(f.t.Context())
+	if err != nil {
+		f.t.Fatalf("list users: %v", err)
 	}
-	return res.Cookies()[0]
+	for _, u := range users {
+		if u.Email == "sam@example.test" {
+			return sessionCookieFor(f.t, store, u.ID)
+		}
+	}
+	f.t.Fatal("member sam@example.test not seeded")
+	return nil
 }
 
 func TestAPIRequireAdminRejectsMembers(t *testing.T) {
@@ -835,20 +827,9 @@ type setupOutcome struct {
 
 func runConcurrentAPISetup(t *testing.T, sameEmail bool) {
 	t.Helper()
-	dir := t.TempDir()
-	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	hs := httptest.NewServer(newTestServer(Config{
-		Auth:     auth.NewStore(conn),
-		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
-		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
-	}))
-	t.Cleanup(hs.Close)
-
 	const workers = 8
+	// Capacity covers every racing stager, so losers see the setup conflict.
+	f := newRouterFixtureCap(t, nil, workers)
 	outcomes := make([]setupOutcome, workers)
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -860,13 +841,23 @@ func runConcurrentAPISetup(t *testing.T, sameEmail bool) {
 		wg.Add(1)
 		go func(idx int, addr string) {
 			defer wg.Done()
-			outcomes[idx] = postSetup(hs.URL, addr, start)
+			outcomes[idx] = postSetup(f.url, addr, start)
 		}(i, email)
 	}
 	close(start)
 	wg.Wait()
 
 	assertSingleSetup(t, outcomes, workers)
+	if dirs := f.familyDirs(); len(dirs) != 1 {
+		t.Fatalf("family storage = %v, want only the published family", dirs)
+	}
+	var winner *http.Cookie
+	for _, o := range outcomes {
+		if o.cookie != "" {
+			winner = &http.Cookie{Name: auth.SessionCookieName, Value: o.cookie}
+		}
+	}
+	conn := f.familyDB(winner)
 	var userCount, sessionCount int
 	if err := conn.QueryRow(`SELECT COUNT(1) FROM users`).Scan(&userCount); err != nil {
 		t.Fatalf("count users: %v", err)
@@ -933,7 +924,7 @@ func TestAPISetupConcurrent(t *testing.T) {
 	})
 }
 
-func (f *mcpFixture) getWithAuth(path string, cookie *http.Cookie, authHdr string) (*http.Response, []byte) {
+func (f *routerFixture) getWithAuth(path string, cookie *http.Cookie, authHdr string) (*http.Response, []byte) {
 	f.t.Helper()
 	req, _ := http.NewRequest(http.MethodGet, f.url+path, nil)
 	if cookie != nil {
@@ -942,33 +933,36 @@ func (f *mcpFixture) getWithAuth(path string, cookie *http.Cookie, authHdr strin
 	if authHdr != "" {
 		req.Header.Set("Authorization", authHdr)
 	}
-	return f.do(req)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		f.t.Fatalf("GET %s: %v", path, err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res, b
 }
 
-func (f *mcpFixture) createRevokedAdminKey() string {
+func (f *routerFixture) createRevokedKey(a reqAuth) string {
 	f.t.Helper()
-	res, body := f.rest("POST", "/api/v1/api-keys", f.adminCookie, map[string]string{"name": "revoked"})
-	if res.StatusCode != http.StatusCreated {
-		f.t.Fatalf("create revoked key = %d: %s", res.StatusCode, body)
-	}
 	var created struct {
 		APIKey struct {
 			ID string `json:"id"`
 		} `json:"api_key"`
 		Token string `json:"token"`
 	}
-	_ = json.Unmarshal(body, &created)
-	if res, body = f.rest("DELETE", "/api/v1/api-keys/"+created.APIKey.ID, f.adminCookie, nil); res.StatusCode != http.StatusNoContent {
-		f.t.Fatalf("revoke key = %d: %s", res.StatusCode, body)
-	}
+	_ = json.Unmarshal(f.want(http.StatusCreated, "POST", "/api/v1/api-keys", a, map[string]string{"name": "revoked"}), &created)
+	f.want(http.StatusNoContent, "DELETE", "/api/v1/api-keys/"+created.APIKey.ID, a, nil)
 	return created.Token
 }
 
 func TestAPIAuthPrecedence(t *testing.T) {
 	t.Parallel()
-	f := newMCPFixture(t)
-	memberCookie := f.memberCookie()
-	revokedToken := f.createRevokedAdminKey()
+	f := newRouterFixture(t, nil)
+	admin := f.signIn("/api/v1/auth/setup", "alex@example.test", "password123", "Alex Reader")
+	f.want(http.StatusCreated, "POST", "/api/v1/users", admin, map[string]string{"email": "sam@example.test", "display_name": "Sam", "password": "password123"})
+	member := f.signIn("/api/v1/auth/login", "sam@example.test", "password123", "")
+	adminKey, memberKey := f.apiKey(admin), f.apiKey(member)
+	revokedToken := f.createRevokedKey(admin)
 
 	overrideCases := []struct {
 		name        string
@@ -977,18 +971,18 @@ func TestAPIAuthPrecedence(t *testing.T) {
 		wantEmail   string
 		usersStatus int
 	}{
-		{"admin_cookie_member_bearer", f.adminCookie, "Bearer " + f.memberKey, "sam@example.test", http.StatusForbidden},
-		{"admin_cookie_member_lower_bearer", f.adminCookie, "bearer " + f.memberKey, "sam@example.test", http.StatusForbidden},
-		{"member_cookie_admin_bearer", memberCookie, "Bearer " + f.adminKey, "alex@example.test", http.StatusOK},
-		{"member_cookie_admin_lower_bearer", memberCookie, "bearer " + f.adminKey, "alex@example.test", http.StatusOK},
-		{"admin_cookie_whitespace_fallback", f.adminCookie, "   \t  ", "alex@example.test", http.StatusOK},
+		{"admin_cookie_member_bearer", admin.cookie, "Bearer " + memberKey, "sam@example.test", http.StatusForbidden},
+		{"admin_cookie_member_lower_bearer", admin.cookie, "bearer " + memberKey, "sam@example.test", http.StatusForbidden},
+		{"member_cookie_admin_bearer", member.cookie, "Bearer " + adminKey, "alex@example.test", http.StatusOK},
+		{"member_cookie_admin_lower_bearer", member.cookie, "bearer " + adminKey, "alex@example.test", http.StatusOK},
+		{"admin_cookie_whitespace_fallback", admin.cookie, "   \t  ", "alex@example.test", http.StatusOK},
 	}
 	for _, tc := range overrideCases {
 		t.Run(tc.name, func(t *testing.T) {
 			assertAuthOverride(f, tc.cookie, tc.authHdr, tc.wantEmail, tc.usersStatus)
 		})
 	}
-	assertAuthStatus(f, f.adminCookie, "   \t  ", true, "alex@example.test")
+	assertAuthStatus(f, admin.cookie, "   \t  ", true, "alex@example.test")
 
 	rejectCases := []struct {
 		name    string
@@ -1001,12 +995,12 @@ func TestAPIAuthPrecedence(t *testing.T) {
 	}
 	for _, tc := range rejectCases {
 		t.Run(tc.name, func(t *testing.T) {
-			assertAuthFailClosed(f, f.adminCookie, tc.authHdr)
+			assertAuthFailClosed(f, admin.cookie, tc.authHdr)
 		})
 	}
 }
 
-func assertAuthOverride(f *mcpFixture, cookie *http.Cookie, authHdr, wantEmail string, usersStatus int) {
+func assertAuthOverride(f *routerFixture, cookie *http.Cookie, authHdr, wantEmail string, usersStatus int) {
 	f.t.Helper()
 	r, b := f.getWithAuth("/api/v1/auth/me", cookie, authHdr)
 	var me auth.User
@@ -1019,7 +1013,7 @@ func assertAuthOverride(f *mcpFixture, cookie *http.Cookie, authHdr, wantEmail s
 	}
 }
 
-func assertAuthFailClosed(f *mcpFixture, cookie *http.Cookie, authHdr string) {
+func assertAuthFailClosed(f *routerFixture, cookie *http.Cookie, authHdr string) {
 	f.t.Helper()
 	for _, path := range []string{"/api/v1/auth/me", "/api/v1/users"} {
 		r, b := f.getWithAuth(path, cookie, authHdr)
@@ -1030,7 +1024,7 @@ func assertAuthFailClosed(f *mcpFixture, cookie *http.Cookie, authHdr string) {
 	assertAuthStatus(f, cookie, authHdr, false, "")
 }
 
-func assertAuthStatus(f *mcpFixture, cookie *http.Cookie, authHdr string, wantAuth bool, wantEmail string) {
+func assertAuthStatus(f *routerFixture, cookie *http.Cookie, authHdr string, wantAuth bool, wantEmail string) {
 	f.t.Helper()
 	r, b := f.getWithAuth("/api/v1/auth/status", cookie, authHdr)
 	var st struct {
@@ -1090,19 +1084,14 @@ func TestAPIEnrichmentRequeueWakesEnricher(t *testing.T) {
 		srv.ServeHTTP(rec, req)
 		return rec
 	}
-	setup := do("POST", "/api/v1/auth/setup", "application/json", `{"email":"alex@example.test","display_name":"Alex Reader","password":"password123"}`, nil)
-	if setup.Code != http.StatusCreated {
-		t.Fatalf("setup = %d: %s", setup.Code, setup.Body.String())
+	store := auth.NewStore(conn)
+	alex, err := store.SetupAdmin(t.Context(), "alex@example.test", "Alex Reader", "password123")
+	if err != nil {
+		t.Fatal(err)
 	}
-	cookie := setup.Result().Cookies()[0]
-	var user struct {
-		User struct{ ID string } `json:"user"`
-	}
-	if err := json.Unmarshal(setup.Body.Bytes(), &user); err != nil || user.User.ID == "" {
-		t.Fatalf("setup body %s: %v", setup.Body.String(), err)
-	}
+	cookie := sessionCookieFor(t, store, alex.ID)
 	// Created directly in the store so no wake signal is buffered before Start.
-	work, err := lib.CreateWork(t.Context(), user.User.ID, library.CreateWorkInput{Title: "Primer", Authors: []string{"Ann Writer"}, ISBN: "9780441172719"})
+	work, err := lib.CreateWork(t.Context(), alex.ID, library.CreateWorkInput{Title: "Primer", Authors: []string{"Ann Writer"}, ISBN: "9780441172719"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1124,7 +1113,7 @@ func TestAPIEnrichmentRequeueWakesEnricher(t *testing.T) {
 		t.Helper()
 		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) {
-			got, err := lib.GetWork(t.Context(), user.User.ID, work.ID)
+			got, err := lib.GetWork(t.Context(), alex.ID, work.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1340,19 +1329,7 @@ func TestAPIComposableFilters(t *testing.T) {
 // both /auth/status and protected routes.
 func TestAPICredentialLookupErrorsSurface(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	authStore := auth.NewStore(conn)
-	libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
-	srv := newTestServer(Config{
-		Auth:     authStore,
-		Library:  libStore,
-		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
-	})
+	f := newRouterFixture(t, nil)
 	call := func(ctx context.Context, method, path, body string, cookie *http.Cookie, authHdr string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
@@ -1364,7 +1341,7 @@ func TestAPICredentialLookupErrorsSurface(t *testing.T) {
 			req.Header.Set("Authorization", authHdr)
 		}
 		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, req)
+		f.router.ServeHTTP(rec, req)
 		return rec
 	}
 	bg := context.Background()
@@ -1374,6 +1351,11 @@ func TestAPICredentialLookupErrorsSurface(t *testing.T) {
 		t.Fatalf("setup = %d: %s", setupRec.Code, setupRec.Body.String())
 	}
 	cookie := setupRec.Result().Cookies()[0]
+	famDB := f.familyDB(cookie)
+	famID, _ := auth.SessionFamilyID(cookie.Value)
+	// Well-formed credentials route into the family, so only its store can reject them.
+	unknownKey := apiKeyPrefix + famID + "_" + forgedSecret(24)
+	unknownCookie := &http.Cookie{Name: auth.SessionCookieName, Value: "f." + famID + "." + forgedSecret(32)}
 	login := func() *http.Cookie {
 		t.Helper()
 		rec := call(bg, "POST", "/api/v1/auth/login", `{"email":"alex@example.test","password":"password123"}`, nil, "")
@@ -1409,9 +1391,11 @@ func TestAPICredentialLookupErrorsSurface(t *testing.T) {
 		t.Fatalf("valid session: /auth/status authenticated=false")
 	}
 	assertLoggedOut("missing", nil, "")
-	assertLoggedOut("unknown_cookie", &http.Cookie{Name: auth.SessionCookieName, Value: "bogus"}, "")
-	assertLoggedOut("unknown_bearer", nil, "Bearer onshelf_unknown")
-	if _, err := conn.Exec(`UPDATE sessions SET expires_at = 0`); err != nil {
+	assertLoggedOut("malformed_cookie", &http.Cookie{Name: auth.SessionCookieName, Value: "bogus"}, "")
+	assertLoggedOut("malformed_bearer", nil, "Bearer onshelf_unknown")
+	assertLoggedOut("unknown_cookie", unknownCookie, "")
+	assertLoggedOut("unknown_bearer", nil, "Bearer "+unknownKey)
+	if _, err := famDB.Exec(`UPDATE sessions SET expires_at = 0`); err != nil {
 		t.Fatalf("expire sessions: %v", err)
 	}
 	assertLoggedOut("expired_cookie", cookie, "")
@@ -1427,18 +1411,15 @@ func TestAPICredentialLookupErrorsSurface(t *testing.T) {
 	}
 
 	// Seed a real API key and work so the MCP check uses a valid request.
-	alex, _, _, err := authStore.LoginPassword(bg, "alex@example.test", "password123")
-	if err != nil {
-		t.Fatalf("authenticate alex: %v", err)
+	session := reqAuth{cookie: cookie}
+	var work struct {
+		ID string `json:"id"`
 	}
-	work, err := libStore.CreateWork(bg, alex.ID, library.CreateWorkInput{Title: "Credential Side Effect", Authors: []string{"Test Author"}})
-	if err != nil {
-		t.Fatalf("create work: %v", err)
+	if err := json.Unmarshal(f.want(http.StatusCreated, "POST", "/api/v1/works", session, map[string]any{"title": "Credential Side Effect", "authors": []string{"Test Author"}}), &work); err != nil {
+		t.Fatalf("decode work: %v", err)
 	}
-	_, mcpKey, err := authStore.CreateAPIKey(bg, alex.ID, "mcp")
-	if err != nil {
-		t.Fatalf("create api key: %v", err)
-	}
+	mcpKey := f.apiKey(session)
+	alex := f.me(session)
 	mcpCall := func(status string) *httptest.ResponseRecorder {
 		t.Helper()
 		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_reading_status","arguments":{"work_id":%q,"status":%q}}}`, work.ID, status)
@@ -1447,13 +1428,13 @@ func TestAPICredentialLookupErrorsSurface(t *testing.T) {
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		req.Header.Set("Authorization", "Bearer "+mcpKey)
 		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, req)
+		f.router.ServeHTTP(rec, req)
 		return rec
 	}
 	readingStatus := func() string {
 		t.Helper()
 		var st string
-		if err := conn.QueryRow(`SELECT status FROM user_books WHERE user_id = ? AND work_id = ?`, alex.ID, work.ID).Scan(&st); err != nil {
+		if err := famDB.QueryRow(`SELECT status FROM user_books WHERE user_id = ? AND work_id = ?`, alex.ID, work.ID).Scan(&st); err != nil {
 			t.Fatalf("read user_books status: %v", err)
 		}
 		return st
@@ -1464,7 +1445,7 @@ func TestAPICredentialLookupErrorsSurface(t *testing.T) {
 
 	// Break the credential tables while the user table still answers UserCount.
 	for _, q := range []string{`DROP TABLE sessions`, `DROP TABLE api_keys`} {
-		if _, err := conn.Exec(q); err != nil {
+		if _, err := famDB.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
@@ -1474,7 +1455,7 @@ func TestAPICredentialLookupErrorsSurface(t *testing.T) {
 		authHdr string
 	}{
 		{"session_cookie", cookie, ""},
-		{"api_key_bearer", nil, "Bearer onshelf_unknown"},
+		{"api_key_bearer", nil, "Bearer " + unknownKey},
 	} {
 		for _, path := range []string{"/api/v1/auth/status", "/api/v1/auth/me", "/api/v1/users"} {
 			rec := call(bg, "GET", path, "", c.cookie, c.authHdr)

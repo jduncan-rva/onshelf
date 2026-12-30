@@ -6,53 +6,18 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/jduncan-rva/onshelf/internal/auth"
-	"github.com/jduncan-rva/onshelf/internal/db"
-	"github.com/jduncan-rva/onshelf/internal/library"
-	"github.com/jduncan-rva/onshelf/internal/metadata"
 )
 
 func TestRESTCrossOriginProtection(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-
-	authStore := auth.NewStore(conn)
-	libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
-	srv := newTestServer(Config{
-		Auth:     authStore,
-		Library:  libStore,
-		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
-	})
-
+	f := newRouterFixture(t, nil)
 	// Bootstrap admin + API key + work using headerless CLI-style requests.
-	admin, err := authStore.SetupAdmin(t.Context(), "jamie@example.test", "Jamie", "password123")
-	if err != nil {
-		t.Fatalf("setup admin: %v", err)
-	}
-	sessionTok, _, err := authStore.CreateSession(t.Context(), admin.ID)
-	if err != nil {
-		t.Fatalf("create session: %v", err)
-	}
-	sessionCookie := &http.Cookie{Name: auth.SessionCookieName, Value: sessionTok}
-	_, apiKey, err := authStore.CreateAPIKey(t.Context(), admin.ID, "cli")
-	if err != nil {
-		t.Fatalf("create key: %v", err)
-	}
-	work, err := libStore.CreateWork(t.Context(), admin.ID, library.CreateWorkInput{
-		Title: "Dune", Authors: []string{"Frank Herbert"}, Owned: true, Format: "paperback",
-	})
-	if err != nil {
-		t.Fatalf("create work: %v", err)
-	}
+	admin := f.signIn("/api/v1/auth/setup", "jamie@example.test", "password123", "Jamie")
+	sessionCookie := admin.cookie
+	apiKey := f.apiKey(admin)
+	workID := seedBoundaryWork(f, admin)
 
 	var mpBuf bytes.Buffer
 	mw := multipart.NewWriter(&mpBuf)
@@ -79,7 +44,7 @@ func TestRESTCrossOriginProtection(t *testing.T) {
 			req.Header.Set(k, v)
 		}
 		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, req)
+		f.router.ServeHTTP(rec, req)
 		return rec
 	}
 
@@ -98,7 +63,7 @@ func TestRESTCrossOriginProtection(t *testing.T) {
 		{"text/plain login", "POST", "/api/v1/auth/login", "text/plain", `{"email":"jamie@example.test","password":"password123"}`},
 		{"multipart import", "POST", "/api/v1/import/storygraph", mpContentType, mpBuf.String()},
 		{"empty-body logout", "POST", "/api/v1/auth/logout", "", ""},
-		{"empty-body enrich", "POST", "/api/v1/works/" + work.ID + "/enrich", "", ""},
+		{"empty-body enrich", "POST", "/api/v1/works/" + workID + "/enrich", "", ""},
 		{"json create work", "POST", "/api/v1/works", "application/json", `{"title":"Blocked"}`},
 		{"json password", "PUT", "/api/v1/auth/password", "application/json", `{"current_password":"password123","new_password":"password456"}`},
 		{"delete api key", "DELETE", "/api/v1/api-keys/nonexistent", "", ""},
@@ -146,35 +111,10 @@ func TestRESTCrossOriginProtection(t *testing.T) {
 
 func TestRESTRequiresJSONContentType(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-
-	authStore := auth.NewStore(conn)
-	libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
-	srv := newTestServer(Config{
-		Auth:     authStore,
-		Library:  libStore,
-		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),
-	})
-	admin, err := authStore.SetupAdmin(t.Context(), "jamie@example.test", "Jamie", "password123")
-	if err != nil {
-		t.Fatalf("setup admin: %v", err)
-	}
-	sessionTok, _, err := authStore.CreateSession(t.Context(), admin.ID)
-	if err != nil {
-		t.Fatalf("create session: %v", err)
-	}
-	sessionCookie := &http.Cookie{Name: auth.SessionCookieName, Value: sessionTok}
-	work, err := libStore.CreateWork(t.Context(), admin.ID, library.CreateWorkInput{
-		Title: "Dune", Authors: []string{"Frank Herbert"}, Owned: true, Format: "paperback", Status: "tbr",
-	})
-	if err != nil {
-		t.Fatalf("create work: %v", err)
-	}
+	f := newRouterFixture(t, nil)
+	admin := f.signIn("/api/v1/auth/setup", "jamie@example.test", "password123", "Jamie")
+	sessionCookie := admin.cookie
+	workID := seedBoundaryWork(f, admin)
 
 	do := func(method, path, ct, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -183,7 +123,7 @@ func TestRESTRequiresJSONContentType(t *testing.T) {
 		}
 		req.AddCookie(sessionCookie)
 		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, req)
+		f.router.ServeHTTP(rec, req)
 		return rec
 	}
 
@@ -195,10 +135,10 @@ func TestRESTRequiresJSONContentType(t *testing.T) {
 		{"POST", "/api/v1/auth/login", `{"email":"jamie@example.test","password":"password123"}`, http.StatusUnsupportedMediaType},
 		{"PUT", "/api/v1/auth/password", `{"current_password":"password123","new_password":"password456"}`, http.StatusUnsupportedMediaType},
 		{"POST", "/api/v1/works", `{"title":"No JSON CT"}`, http.StatusUnsupportedMediaType},
-		{"POST", "/api/v1/works/" + work.ID + "/leave-tbr", `{"copies":[]}`, http.StatusUnsupportedMediaType},
+		{"POST", "/api/v1/works/" + workID + "/leave-tbr", `{"copies":[]}`, http.StatusUnsupportedMediaType},
 		{"PUT", "/api/v1/audiobookshelf", `{"server_url":"https://abs.example.test","token":"tok"}`, http.StatusUnsupportedMediaType},
 		{"PUT", "/api/v1/household/llm", `{"enabled":false}`, http.StatusUnsupportedMediaType},
-		{"POST", "/api/v1/up-next", `{"work_id":"` + work.ID + `"}`, http.StatusUnsupportedMediaType},
+		{"POST", "/api/v1/up-next", `{"work_id":"` + workID + `"}`, http.StatusUnsupportedMediaType},
 	}
 	for _, ep := range endpoints {
 		for _, ct := range badCTs {
@@ -242,4 +182,19 @@ func TestRESTRequiresJSONContentType(t *testing.T) {
 	if err := decodeStrictJSON(req2, &dst); err != nil {
 		t.Fatalf("decodeStrictJSON rejected charset param: %v", err)
 	}
+}
+
+// seedBoundaryWork creates an owned TBR paperback through the routed REST API.
+func seedBoundaryWork(f *routerFixture, a reqAuth) string {
+	f.t.Helper()
+	var work struct {
+		ID string `json:"id"`
+	}
+	body := f.want(http.StatusCreated, "POST", "/api/v1/works", a, map[string]any{
+		"title": "Dune", "authors": []string{"Frank Herbert"}, "owned": true, "format": "paperback", "status": "tbr",
+	})
+	if err := json.Unmarshal(body, &work); err != nil || work.ID == "" {
+		f.t.Fatalf("decode work %s: %v", body, err)
+	}
+	return work.ID
 }

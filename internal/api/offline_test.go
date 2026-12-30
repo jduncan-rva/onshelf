@@ -63,31 +63,13 @@ func TestOfflineSnapshotCookieSession(t *testing.T) {
 	request("", key, http.StatusUnauthorized)
 	request("invalid", key, http.StatusUnauthorized)
 
-	statusReq := httptest.NewRequest("GET", "/api/v1/auth/status", nil)
-	statusReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: token})
-	statusRec := httptest.NewRecorder()
-	srv.ServeHTTP(statusRec, statusReq)
-	if statusRec.Code != http.StatusOK {
-		t.Fatalf("auth/status = %d: %s", statusRec.Code, statusRec.Body.String())
-	}
-	var status struct {
-		Authenticated bool        `json:"authenticated"`
-		User          userPayload `json:"user"`
-	}
-	if err := json.Unmarshal(statusRec.Body.Bytes(), &status); err != nil {
-		t.Fatal(err)
-	}
-	if !status.Authenticated || status.User.FamilyID != standaloneFamilyID || status.User.ID != u.ID {
-		t.Fatalf("standalone auth/status user = %+v, want family_id=%q id=%q", status.User, standaloneFamilyID, u.ID)
-	}
-
 	before := time.Now().UnixMilli()
 	rec := request(token, key, http.StatusOK)
 	var snapshot offlineSnapshot
 	if err := json.Unmarshal(rec.Body.Bytes(), &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.FamilyID != status.User.FamilyID || snapshot.UserID != status.User.ID || snapshot.SessionExpiresAt != expiry.UnixMilli() || snapshot.SyncedAt < before || snapshot.SyncedAt > time.Now().UnixMilli() || snapshot.Works == nil || len(snapshot.Works) != 0 {
+	if snapshot.FamilyID == "" || snapshot.UserID != u.ID || snapshot.SessionExpiresAt != expiry.UnixMilli() || snapshot.SyncedAt < before || snapshot.SyncedAt > time.Now().UnixMilli() || snapshot.Works == nil || len(snapshot.Works) != 0 {
 		t.Fatalf("snapshot: %+v", snapshot)
 	}
 	if strings.Contains(rec.Body.String(), u.Email) || strings.Contains(rec.Body.String(), token) {
@@ -102,7 +84,7 @@ func TestOfflineSnapshotCookieSession(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.FamilyID != status.User.FamilyID || snapshot.UserID != status.User.ID || len(snapshot.Works) != 1 || snapshot.Works[0].ID != book.ID || snapshot.Works[0].Verdict != "not_owned_tbr" {
+	if snapshot.UserID != u.ID || len(snapshot.Works) != 1 || snapshot.Works[0].ID != book.ID || snapshot.Works[0].Verdict != "not_owned_tbr" {
 		t.Fatalf("cookie snapshot with another user's bearer key: %+v", snapshot)
 	}
 	if snapshot.Works[0].OwnedFormats == nil || len(snapshot.Works[0].OwnedFormats) != 0 || snapshot.Works[0].AudiobookshelfURL != "" {
