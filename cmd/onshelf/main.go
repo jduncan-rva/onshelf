@@ -383,8 +383,6 @@ func convertOpenWarningsResult(res *openwarnings.LookupResult) *library.OpenWarn
 		}
 	}
 	return &library.OpenWarningsResult{
-		WorkID:        res.WorkID,
-		MatchedBy:     res.MatchedBy,
 		WarningStatus: res.WarningStatus,
 		Warnings:      warnings,
 	}

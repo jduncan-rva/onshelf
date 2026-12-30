@@ -388,8 +388,6 @@ func TestOpenWarningsOverlayParityDismissalsAndRefresh(t *testing.T) {
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
 	owStub := newStubOWLookup(map[string]*library.OpenWarningsResult{
 		"9780441478125": {
-			WorkID:        "ow-work-a",
-			MatchedBy:     "isbn13",
 			WarningStatus: library.ContentWarningStatusHasWarnings,
 			Warnings: []library.OpenWarningsRolledUpWarning{
 				{
@@ -418,22 +416,16 @@ func TestOpenWarningsOverlayParityDismissalsAndRefresh(t *testing.T) {
 			},
 		},
 		"9780441013593": {
-			WorkID:        "ow-cand-warn",
-			MatchedBy:     "isbn13",
 			WarningStatus: library.ContentWarningStatusHasWarnings,
 			Warnings: []library.OpenWarningsRolledUpWarning{
 				{WarningID: "grief.death", Label: "Death", Domain: "Death & Grief", Severity: "moderate", Sources: []string{"btw"}, SourceLabel: "BookTriggerWarnings"},
 			},
 		},
 		"9780143127741": {
-			WorkID:        "ow-cand-clean",
-			MatchedBy:     "isbn13",
 			WarningStatus: library.ContentWarningStatusVerifiedNone,
 			Warnings:      []library.OpenWarningsRolledUpWarning{},
 		},
 		"9780547773742": {
-			WorkID:        "ow-verified-none",
-			MatchedBy:     "isbn13",
 			WarningStatus: library.ContentWarningStatusVerifiedNone,
 			Warnings:      []library.OpenWarningsRolledUpWarning{},
 		},
@@ -577,8 +569,6 @@ func TestOpenWarningsOverlayParityDismissalsAndRefresh(t *testing.T) {
 	// Simulate dataset refresh: both gore (dismissed) and arson-fire (overridden) keep local decisions.
 	owStub.set(map[string]*library.OpenWarningsResult{
 		"9780441478125": {
-			WorkID:        "ow-work-a",
-			MatchedBy:     "isbn13",
 			WarningStatus: library.ContentWarningStatusHasWarnings,
 			Warnings: []library.OpenWarningsRolledUpWarning{
 				{WarningID: "violence.gore", Label: "Gore", Domain: "Violence & Crime", Severity: "graphic", Note: "v2"},

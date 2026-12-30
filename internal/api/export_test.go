@@ -240,8 +240,6 @@ func TestExportOpenWarningsBoundaries(t *testing.T) {
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
 	lib.SetOpenWarningsLookup(newStubOWLookup(map[string]*library.OpenWarningsResult{
 		"9780441478125": {
-			WorkID:        "ow-export",
-			MatchedBy:     "isbn13",
 			WarningStatus: library.ContentWarningStatusHasWarnings,
 			Warnings: []library.OpenWarningsRolledUpWarning{
 				{WarningID: "violence.gore", Label: "Dataset Only Gore", Domain: "Violence & Crime", Severity: "graphic"},

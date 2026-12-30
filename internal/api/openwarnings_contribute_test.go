@@ -315,7 +315,6 @@ func TestOpenWarningsContributionFirewallAndPayloadSplit(t *testing.T) {
 	f.seedRawCW(f.workID, "violence.gore", "Gore", "Violence", "graphic", "Heavy battle scenes", library.ContentWarningOriginOpenWarnings)
 	f.lib.SetOpenWarningsLookup(newStubOWLookup(map[string]*library.OpenWarningsResult{
 		"9780441172719": {
-			WorkID:        "ow-book-1",
 			WarningStatus: "has_warnings",
 			Warnings: []library.OpenWarningsRolledUpWarning{
 				{WarningID: "animals.testing", Label: "Animal testing", Domain: "Animals", Severity: "moderate", Note: "Brief lab scene"},

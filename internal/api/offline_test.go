@@ -235,8 +235,6 @@ func TestOfflineSnapshotContentWarnings(t *testing.T) {
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
 	lib.SetOpenWarningsLookup(newStubOWLookup(map[string]*library.OpenWarningsResult{
 		"9780441478125": {
-			WorkID:        "ow-warned",
-			MatchedBy:     "isbn13",
 			WarningStatus: library.ContentWarningStatusHasWarnings,
 			Warnings: []library.OpenWarningsRolledUpWarning{
 				{WarningID: "violence.gore", Label: "Gore", Domain: "Violence & Crime", Severity: "graphic", Spoiler: true},
@@ -244,8 +242,6 @@ func TestOfflineSnapshotContentWarnings(t *testing.T) {
 			},
 		},
 		"9780547773742": {
-			WorkID:        "ow-clean",
-			MatchedBy:     "isbn13",
 			WarningStatus: library.ContentWarningStatusVerifiedNone,
 		},
 	}))

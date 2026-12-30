@@ -360,8 +360,6 @@ func TestOfflineWorksOpenWarningsBatchOverlay(t *testing.T) {
 	stub := &stubOfflineOWLookup{
 		results: []*OpenWarningsResult{
 			{
-				WorkID:        "ds-alpha",
-				MatchedBy:     "isbn13",
 				WarningStatus: "has_warnings",
 				Warnings: []OpenWarningsRolledUpWarning{
 					{WarningID: "ow.gore", Label: "Gore", Domain: "Violence", Severity: "graphic", Sources: []string{"btw"}},
@@ -370,8 +368,6 @@ func TestOfflineWorksOpenWarningsBatchOverlay(t *testing.T) {
 				},
 			},
 			{
-				WorkID:        "ds-beta",
-				MatchedBy:     "match_key",
 				WarningStatus: "verified_none",
 			},
 		},
@@ -426,7 +422,6 @@ func TestOfflineWarningSnapshotAcrossOverrideCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.SetOpenWarningsLookup(&stubOfflineOWLookup{results: []*OpenWarningsResult{{
-		WorkID: "dataset-work", WarningStatus: ContentWarningStatusHasWarnings,
 		Warnings: []OpenWarningsRolledUpWarning{{WarningID: warningID, Label: "Violence", Severity: "moderate"}},
 	}}})
 
