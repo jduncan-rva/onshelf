@@ -384,3 +384,83 @@ func TestFamilyLimitTenantAccountsCreateUserKeepsRoutesAndRowsConsistent(t *test
 		t.Fatalf("users = %d, want 3", n)
 	}
 }
+
+func TestFamilyLimitTenantAccountsStagedRows(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		state string
+		want  error
+	}{
+		{state: "unrouted"},
+		{state: "different route"},
+		{state: "routed", want: errFamilyMemberLimit},
+		{state: "session", want: errFamilyMemberLimit},
+		{state: "API key", want: errFamilyMemberLimit},
+		{state: "lookup failure"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			t.Parallel()
+			f := newAccountsFixture(t, 1)
+			ctx := context.Background()
+			owner, err := f.accounts.Setup(ctx, "owner@example.com", "Owner", "password123")
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn := f.lease(t, owner.FamilyID)
+			store, err := auth.NewFamilyStore(conn, owner.FamilyID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			staged, err := store.CreateUser(ctx, "staged@example.com", "Staged", "password123", "member")
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch tc.state {
+			case "different route":
+				err = f.control.RegisterEmail(ctx, staged.Email, owner.FamilyID, db.NewID())
+			case "routed":
+				err = f.control.RegisterEmail(ctx, staged.Email, owner.FamilyID, staged.ID)
+			case "session":
+				_, _, err = store.CreateSession(ctx, staged.ID)
+			case "API key":
+				_, _, err = store.CreateAPIKey(ctx, staged.ID, "test")
+			case "lookup failure":
+				f.execControl(t, `ALTER TABLE email_routes RENAME TO unavailable_routes`)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			f.accounts.maxMembers = 2
+			const email = "member@example.com"
+			member, err := f.accounts.CreateUser(ctx, conn, owner.FamilyID, email, "Member", "password123", "member")
+			switch {
+			case tc.state == "lookup failure":
+				if member != nil || err == nil || errors.Is(err, errFamilyMemberLimit) {
+					t.Fatalf("create with unavailable routes = %+v, %v", member, err)
+				}
+			case tc.want != nil:
+				if member != nil || !errors.Is(err, tc.want) {
+					t.Fatalf("create = %+v, %v; want %v", member, err, tc.want)
+				}
+			default:
+				if err != nil || member == nil {
+					t.Fatalf("create = %+v, %v", member, err)
+				}
+				route, err := f.control.LookupEmail(ctx, email)
+				if err != nil || route != (db.ControlRoute{FamilyID: owner.FamilyID, UserID: member.ID}) {
+					t.Fatalf("new member route = %+v, %v", route, err)
+				}
+			}
+			var stagedID string
+			if err := conn.QueryRowContext(ctx, `SELECT id FROM users WHERE email = ?`, staged.Email).Scan(&stagedID); err != nil || stagedID != staged.ID {
+				t.Fatalf("staged user = %q, %v; want %q", stagedID, err, staged.ID)
+			}
+			if member == nil {
+				if err := conn.QueryRowContext(ctx, `SELECT id FROM users WHERE email = ?`, email).Scan(new(string)); !errors.Is(err, sql.ErrNoRows) {
+					t.Fatalf("rejected create left a row or lookup failed: %v", err)
+				}
+			}
+		})
+	}
+}

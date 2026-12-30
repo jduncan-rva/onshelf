@@ -154,7 +154,7 @@ func (a *tenantAccounts) CreateUser(ctx context.Context, conn *sql.DB, familyID,
 	}
 	a.createMu.Lock()
 	defer a.createMu.Unlock()
-	if err := a.checkMemberLimit(ctx, conn, familyID, email); err != nil {
+	if err := a.checkMemberLimit(ctx, conn, familyID); err != nil {
 		return nil, err
 	}
 	u, err := store.CreateUser(ctx, email, displayName, password, role)
@@ -187,31 +187,67 @@ func (a *tenantAccounts) CreateUser(ctx context.Context, conn *sql.DB, familyID,
 	}
 }
 
-func (a *tenantAccounts) checkMemberLimit(ctx context.Context, conn *sql.DB, familyID, email string) error {
+func (a *tenantAccounts) checkMemberLimit(ctx context.Context, conn *sql.DB, familyID string) error {
 	if a.maxMembers == 0 {
 		return nil
 	}
-	var count int
-	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&count); err != nil {
+	count, candidates, err := memberLimitCandidates(ctx, conn, familyID)
+	if err != nil {
 		return fmt.Errorf("count family users: %w", err)
 	}
 	if count < a.maxMembers {
 		return nil
 	}
-	err := a.repairUnrouted(ctx, conn, familyID, email)
-	if err == auth.ErrEmailTaken {
-		return errFamilyMemberLimit
-	}
-	if err != nil {
-		return err
-	}
-	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&count); err != nil {
-		return fmt.Errorf("count family users after orphan repair: %w", err)
+	// Unrouted staging rows don't use a slot, but may belong to an operator
+	// create in flight. Only the same-email repair path may delete a row.
+	for _, candidate := range candidates {
+		unrouted, err := a.isUnrouted(ctx, candidate.email, candidate.local)
+		if err != nil {
+			return err
+		}
+		if unrouted {
+			count--
+		}
 	}
 	if count >= a.maxMembers {
 		return errFamilyMemberLimit
 	}
 	return nil
+}
+
+type memberLimitCandidate struct {
+	email string
+	local db.ControlRoute
+}
+
+func memberLimitCandidates(ctx context.Context, conn *sql.DB, familyID string) (int, []memberLimitCandidate, error) {
+	rows, err := conn.QueryContext(ctx, `SELECT id, email, (`+unusedPasswordUser+`) FROM users`)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer rows.Close()
+	var count int
+	var candidates []memberLimitCandidate
+	for rows.Next() {
+		candidate := memberLimitCandidate{local: db.ControlRoute{FamilyID: familyID}}
+		var unused bool
+		if err := rows.Scan(&candidate.local.UserID, &candidate.email, &unused); err != nil {
+			return 0, nil, err
+		}
+		count++
+		if unused {
+			candidates = append(candidates, candidate)
+		}
+	}
+	return count, candidates, rows.Err()
+}
+
+func (a *tenantAccounts) isUnrouted(ctx context.Context, email string, local db.ControlRoute) (bool, error) {
+	route, err := a.control.LookupEmail(ctx, email)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	return err == nil && route != local, err
 }
 
 // repairUnrouted deletes the local password user holding email when the
@@ -226,12 +262,12 @@ func (a *tenantAccounts) repairUnrouted(ctx context.Context, conn *sql.DB, famil
 	if err != nil {
 		return fmt.Errorf("lookup local user: %w", err)
 	}
-	route, err := a.control.LookupEmail(ctx, email)
-	if err == nil && route == (db.ControlRoute{FamilyID: familyID, UserID: localID}) {
-		return auth.ErrEmailTaken
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	unrouted, err := a.isUnrouted(ctx, email, db.ControlRoute{FamilyID: familyID, UserID: localID})
+	if err != nil {
 		return err
+	}
+	if !unrouted {
+		return auth.ErrEmailTaken
 	}
 	if err := dropUnroutedUser(ctx, conn, localID); err != nil {
 		return errors.Join(auth.ErrEmailTaken, err)
@@ -239,13 +275,15 @@ func (a *tenantAccounts) repairUnrouted(ctx context.Context, conn *sql.DB, famil
 	return nil
 }
 
+const unusedPasswordUser = `password_hash != ''
+	AND NOT EXISTS (SELECT 1 FROM sso_identities WHERE user_id = users.id)
+	AND NOT EXISTS (SELECT 1 FROM sessions WHERE user_id = users.id)
+	AND NOT EXISTS (SELECT 1 FROM api_keys WHERE user_id = users.id)`
+
 // dropUnroutedUser deletes a password user that has never been usable: no SSO
 // link, session or API key. It refuses to touch any other account.
 func dropUnroutedUser(ctx context.Context, conn *sql.DB, userID string) error {
-	res, err := conn.ExecContext(ctx, `DELETE FROM users WHERE id = ? AND password_hash != ''
-		AND NOT EXISTS (SELECT 1 FROM sso_identities WHERE user_id = users.id)
-		AND NOT EXISTS (SELECT 1 FROM sessions WHERE user_id = users.id)
-		AND NOT EXISTS (SELECT 1 FROM api_keys WHERE user_id = users.id)`, userID)
+	res, err := conn.ExecContext(ctx, `DELETE FROM users WHERE id = ? AND `+unusedPasswordUser, userID)
 	if err := requireDeleted(res, err); err != nil {
 		return fmt.Errorf("remove unrouted user %s: %w", userID, err)
 	}
