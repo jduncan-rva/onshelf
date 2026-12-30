@@ -31,7 +31,7 @@ func (s *Server) handleContentWarningVocabulary(w http.ResponseWriter, r *http.R
 
 func (s *Server) handleAddContentWarning(w http.ResponseWriter, r *http.Request) {
 	var in library.ContentWarningInput
-	if err := decodeStrictJSON(r, &in); err != nil {
+	if err := decodeJSONLimit(r, &in, 1<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
@@ -45,7 +45,7 @@ func (s *Server) handleAddContentWarning(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleDismissContentWarning(w http.ResponseWriter, r *http.Request) {
 	var in dismissContentWarningInput
-	if err := decodeStrictJSON(r, &in); err != nil {
+	if err := decodeJSONLimit(r, &in, 1<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
@@ -67,7 +67,7 @@ func (s *Server) handleRestoreContentWarning(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleUpdateContentWarning(w http.ResponseWriter, r *http.Request) {
 	var in library.ContentWarningInput
-	if err := decodeStrictJSON(r, &in); err != nil {
+	if err := decodeJSONLimit(r, &in, 1<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
 		return
 	}

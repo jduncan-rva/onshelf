@@ -157,7 +157,7 @@ func TestRESTRequiresJSONContentType(t *testing.T) {
 		}
 	}
 
-	// Direct decoder checks cover both decodeJSON and decodeStrictJSON.
+	// Direct decoder checks cover both body limits.
 	var dst map[string]any
 	for _, badCT := range badCTs {
 		req := httptest.NewRequest("POST", "/", strings.NewReader(`{"a":1}`))
@@ -167,8 +167,8 @@ func TestRESTRequiresJSONContentType(t *testing.T) {
 		if err := decodeJSON(req, &dst); err == nil {
 			t.Errorf("decodeJSON accepted Content-Type=%q", badCT)
 		}
-		if err := decodeStrictJSON(req, &dst); err == nil {
-			t.Errorf("decodeStrictJSON accepted Content-Type=%q", badCT)
+		if err := decodeJSONLimit(req, &dst, 1<<20); err == nil {
+			t.Errorf("decodeJSONLimit accepted Content-Type=%q", badCT)
 		}
 	}
 	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"a":1}`))
@@ -179,8 +179,8 @@ func TestRESTRequiresJSONContentType(t *testing.T) {
 	raw, _ := json.Marshal(map[string]int{"a": 1})
 	req2 := httptest.NewRequest("POST", "/", bytes.NewReader(raw))
 	req2.Header.Set("Content-Type", "application/json; charset=utf-8")
-	if err := decodeStrictJSON(req2, &dst); err != nil {
-		t.Fatalf("decodeStrictJSON rejected charset param: %v", err)
+	if err := decodeJSONLimit(req2, &dst, 1<<20); err != nil {
+		t.Fatalf("decodeJSONLimit rejected charset param: %v", err)
 	}
 }
 
@@ -197,4 +197,46 @@ func seedBoundaryWork(f *routerFixture, a reqAuth) string {
 		f.t.Fatalf("decode work %s: %v", body, err)
 	}
 	return work.ID
+}
+
+func TestRESTSingleJSONDocument(t *testing.T) {
+	t.Parallel()
+	f := newRouterFixture(t, nil)
+	admin := f.signIn("/api/v1/auth/setup", "admin@example.test", "password123", "Admin")
+	body := `{"email":"member@example.test","display_name":"Member","password":"password123"}`
+	for _, suffix := range []string{` {}`, ` garbage`, strings.Repeat(" ", 2<<20)} {
+		req := httptest.NewRequest("POST", "/api/v1/users", strings.NewReader(body+suffix))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(admin.cookie)
+		rec := httptest.NewRecorder()
+		f.router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid body returned %d: %s", rec.Code, rec.Body.String())
+		}
+	}
+	// The same email can only be created if all rejected requests left no user.
+	req := httptest.NewRequest("POST", "/api/v1/users", strings.NewReader(body+" \n\t"))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(admin.cookie)
+	rec := httptest.NewRecorder()
+	f.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("whitespace-trailed body returned %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDecodeJSONLimit(t *testing.T) {
+	t.Parallel()
+	for _, limit := range []int64{1 << 20, 2 << 20} {
+		for _, extra := range []int{0, 1} {
+			body := `{}` + strings.Repeat(" ", int(limit)-2+extra)
+			req := httptest.NewRequest("POST", "/", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			var dst struct{}
+			err := decodeJSONLimit(req, &dst, limit)
+			if (err != nil) != (extra == 1) {
+				t.Errorf("limit %d, extra %d: %v", limit, extra, err)
+			}
+		}
+	}
 }

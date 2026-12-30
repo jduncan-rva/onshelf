@@ -21,7 +21,7 @@ func (s *Server) handleGetHouseholdSearchLinks(w http.ResponseWriter, r *http.Re
 
 func (s *Server) handleSetHouseholdSearchLinks(w http.ResponseWriter, r *http.Request) {
 	var in householdSearchLinksPayload
-	if err := decodeStrictJSON(r, &in); err != nil {
+	if err := decodeJSONLimit(r, &in, 1<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
 		return
 	}

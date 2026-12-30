@@ -25,7 +25,7 @@ func (s *Server) handlePutLLMSettings(w http.ResponseWriter, r *http.Request) {
 		SuppressReasoning bool    `json:"suppress_reasoning"`
 		APIKey            *string `json:"api_key"`
 	}
-	if err := decodeStrictJSON(r, &body); err != nil {
+	if err := decodeJSONLimit(r, &body, 1<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
