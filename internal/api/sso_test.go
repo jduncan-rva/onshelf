@@ -2,17 +2,19 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -24,6 +26,7 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/db"
 	"github.com/jduncan-rva/onshelf/internal/library"
 	"github.com/jduncan-rva/onshelf/internal/metadata"
+	"github.com/jduncan-rva/onshelf/internal/tenant"
 )
 
 const (
@@ -214,29 +217,42 @@ func (m *mockIDP) handleUserInfo(w http.ResponseWriter, r *http.Request) {
 }
 
 type ssoEnv struct {
-	t     *testing.T
-	conn  *sql.DB
-	store *auth.Store
-	idp   *mockIDP
-	srv   *Server
+	t       *testing.T
+	dataDir string
+	control *db.Control
+	pool    *tenant.Pool
+	idp     *mockIDP
+	router  *TenantRouter
+	logs    *lockedBuffer
 }
 
-// newSSOEnv builds an isolated file-backed database, a mock HTTPS provider
-// and a server using it through discovery or explicit endpoints.
+// newSSOEnv builds isolated file-backed control and family storage, a mock
+// HTTPS provider, and a TenantRouter using it through discovery or explicit
+// endpoints.
 func newSSOEnv(t *testing.T, discovery bool, policy auth.SSOPolicy) *ssoEnv {
 	t.Helper()
-	conn, err := db.Open(filepath.Join(t.TempDir(), "onshelf.db"))
+	dir := t.TempDir()
+	control, err := db.OpenControl(filepath.Join(dir, "control.db"))
 	if err != nil {
-		t.Fatalf("open db: %v", err)
+		t.Fatalf("open control: %v", err)
 	}
-	t.Cleanup(func() { _ = conn.Close() })
-	e := &ssoEnv{t: t, conn: conn, store: auth.NewStore(conn), idp: newMockIDP(t)}
+	t.Cleanup(func() { _ = control.Close() })
+	pool, err := tenant.NewPool(dir, 1)
+	if err != nil {
+		t.Fatalf("new pool: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := pool.Close(); err != nil {
+			t.Errorf("close pool: %v", err)
+		}
+	})
+	e := &ssoEnv{t: t, dataDir: dir, control: control, pool: pool, idp: newMockIDP(t), logs: &lockedBuffer{}}
 	e.idp.issueIDToken = discovery
-	e.srv = e.newServer(discovery, policy)
+	e.router = e.newRouter(discovery, policy)
 	return e
 }
 
-func (e *ssoEnv) newServer(discovery bool, policy auth.SSOPolicy) *Server {
+func (e *ssoEnv) newRouter(discovery bool, policy auth.SSOPolicy) *TenantRouter {
 	e.t.Helper()
 	cfg := auth.SSOConfig{
 		ClientID:     mockClientID,
@@ -257,26 +273,102 @@ func (e *ssoEnv) newServer(discovery bool, policy auth.SSOPolicy) *Server {
 	if err != nil {
 		e.t.Fatalf("new sso provider: %v", err)
 	}
-	return e.serverWith(provider)
+	return e.routerWith(provider)
 }
 
-func (e *ssoEnv) serverWith(provider *auth.SSOProvider) *Server {
-	return newTestServer(Config{
-		Auth:         e.store,
-		Library:      library.NewStore(e.conn, filepath.Join(e.t.TempDir(), "covers")),
+func (e *ssoEnv) routerWith(provider *auth.SSOProvider) *TenantRouter {
+	e.t.Helper()
+	r, err := NewTenantRouter(TenantRouterConfig{
+		Control: e.control,
+		Pool:    e.pool,
+		Family: func(_ context.Context, _ string, lease *tenant.Lease) (Config, error) {
+			return Config{Library: library.NewStore(lease.DB, lease.CoversDir)}, nil
+		},
+		AuditLogger:  slog.New(slog.NewJSONHandler(e.logs, nil)),
 		Resolver:     metadata.NewResolver(metadata.Config{Disabled: true}),
 		CookieSecure: true,
 		SSO:          provider,
 	})
+	if err != nil {
+		e.t.Fatalf("new tenant router: %v", err)
+	}
+	return r
 }
 
-func (e *ssoEnv) setupAdmin() *auth.User {
+func (e *ssoEnv) setupAdmin() userPayload {
 	e.t.Helper()
-	u, err := e.store.SetupAdmin(e.t.Context(), adminEmail, "Admin", adminPassword)
-	if err != nil {
-		e.t.Fatalf("setup admin: %v", err)
+	rec := e.do("POST", "/api/v1/auth/setup",
+		fmt.Sprintf(`{"email":%q,"display_name":"Admin","password":%q}`, adminEmail, adminPassword), nil)
+	if rec.Code != http.StatusCreated {
+		e.t.Fatalf("setup = %d: %s", rec.Code, rec.Body.String())
 	}
-	return u
+	return e.signedInLocal(rec)
+}
+
+func (e *ssoEnv) addMember(familyID, email, displayName, password string) userPayload {
+	e.t.Helper()
+	ctx := e.t.Context()
+	lease, err := e.pool.Acquire(familyID)
+	if err != nil {
+		e.t.Fatalf("acquire family %s: %v", familyID, err)
+	}
+	defer func() { _ = lease.Release() }()
+	store, err := auth.NewFamilyStore(lease.DB, familyID)
+	if err != nil {
+		e.t.Fatalf("family store: %v", err)
+	}
+	u, err := store.CreateUser(ctx, email, displayName, password, "member")
+	if err != nil {
+		e.t.Fatalf("create member: %v", err)
+	}
+	if err := e.control.RegisterEmail(ctx, u.Email, familyID, u.ID); err != nil {
+		e.t.Fatalf("register member email: %v", err)
+	}
+	return userPayload{User: u, FamilyID: familyID}
+}
+
+func (e *ssoEnv) execFamily(familyID, query string) {
+	e.t.Helper()
+	lease, err := e.pool.Acquire(familyID)
+	if err != nil {
+		e.t.Fatalf("acquire family %s: %v", familyID, err)
+	}
+	defer func() { _ = lease.Release() }()
+	if _, err := lease.DB.Exec(query); err != nil {
+		e.t.Fatalf("exec %q: %v", query, err)
+	}
+}
+
+func (e *ssoEnv) passwordHash(familyID, userID string) string {
+	e.t.Helper()
+	lease, err := e.pool.Acquire(familyID)
+	if err != nil {
+		e.t.Fatalf("acquire family %s: %v", familyID, err)
+	}
+	defer func() { _ = lease.Release() }()
+	var hash string
+	if err := lease.DB.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&hash); err != nil {
+		e.t.Fatalf("read hash: %v", err)
+	}
+	return hash
+}
+
+func (e *ssoEnv) createAPIKey(familyID, userID, name string) string {
+	e.t.Helper()
+	lease, err := e.pool.Acquire(familyID)
+	if err != nil {
+		e.t.Fatalf("acquire family %s: %v", familyID, err)
+	}
+	defer func() { _ = lease.Release() }()
+	store, err := auth.NewFamilyStore(lease.DB, familyID)
+	if err != nil {
+		e.t.Fatalf("family store: %v", err)
+	}
+	_, key, err := store.CreateAPIKey(e.t.Context(), userID, name)
+	if err != nil {
+		e.t.Fatalf("create api key: %v", err)
+	}
+	return key
 }
 
 func (e *ssoEnv) do(method, target, body string, mutate func(*http.Request)) *httptest.ResponseRecorder {
@@ -288,17 +380,47 @@ func (e *ssoEnv) do(method, target, body string, mutate func(*http.Request)) *ht
 		mutate(req)
 	}
 	rec := httptest.NewRecorder()
-	e.srv.ServeHTTP(rec, req)
+	e.router.ServeHTTP(rec, req)
 	return rec
 }
 
-func (e *ssoEnv) count(table string) int {
+func (e *ssoEnv) count(familyID, table string) int {
 	e.t.Helper()
+	lease, err := e.pool.Acquire(familyID)
+	if err != nil {
+		e.t.Fatalf("acquire family %s: %v", familyID, err)
+	}
+	defer func() { _ = lease.Release() }()
 	var n int
-	if err := e.conn.QueryRow(`SELECT COUNT(1) FROM ` + table).Scan(&n); err != nil {
+	if err := lease.DB.QueryRow(`SELECT COUNT(1) FROM ` + table).Scan(&n); err != nil {
 		e.t.Fatalf("count %s: %v", table, err)
 	}
 	return n
+}
+
+func (e *ssoEnv) sessionCount() int {
+	e.t.Helper()
+	fams, err := e.control.ListFamilies(e.t.Context())
+	if err != nil {
+		e.t.Fatalf("list families: %v", err)
+	}
+	total := 0
+	for _, f := range fams {
+		total += e.count(f.ID, "sessions")
+	}
+	return total
+}
+
+func (e *ssoEnv) familyCount() int {
+	e.t.Helper()
+	entries, err := os.ReadDir(filepath.Join(e.dataDir, "families"))
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		e.t.Fatalf("read families dir: %v", err)
+	}
+	return len(entries)
 }
 
 func (e *ssoEnv) status() map[string]any {
@@ -393,13 +515,13 @@ func (e *ssoEnv) signIn() *httptest.ResponseRecorder {
 
 // signedInUser asserts a successful callback and returns the user that the
 // new session cookie resolves to on /auth/me.
-func (e *ssoEnv) signedInUser(rec *httptest.ResponseRecorder) auth.User {
+func (e *ssoEnv) signedInUser(rec *httptest.ResponseRecorder) userPayload {
 	e.t.Helper()
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" || rec.Header().Get("Cache-Control") != "no-store" {
 		e.t.Fatalf("callback = %d to %q cache-control=%q: %s", rec.Code, rec.Header().Get("Location"), rec.Header().Get("Cache-Control"), rec.Body.String())
 	}
 	session := findCookie(rec, auth.SessionCookieName)
-	if session == nil || session.Value == "" || !session.HttpOnly || !session.Secure {
+	if session == nil || session.Value == "" || !session.HttpOnly || !session.Secure || !strings.HasPrefix(session.Value, "f.") {
 		e.t.Fatalf("unexpected session cookie: %+v", session)
 	}
 	if c := findCookie(rec, ssoAttemptCookieName); c == nil || c.MaxAge >= 0 {
@@ -409,7 +531,7 @@ func (e *ssoEnv) signedInUser(rec *httptest.ResponseRecorder) auth.User {
 	if me.Code != http.StatusOK {
 		e.t.Fatalf("auth/me = %d: %s", me.Code, me.Body.String())
 	}
-	var u auth.User
+	var u userPayload
 	if err := json.Unmarshal(me.Body.Bytes(), &u); err != nil {
 		e.t.Fatalf("decode me: %v", err)
 	}
@@ -435,7 +557,7 @@ func (e *ssoEnv) expectRejected(rec *httptest.ResponseRecorder, wantCode string,
 	if c := findCookie(rec, auth.SessionCookieName); c != nil {
 		e.t.Fatalf("failed sso set a session cookie: %+v", c)
 	}
-	if got := e.count("sessions"); got != wantSessions {
+	if got := e.sessionCount(); got != wantSessions {
 		e.t.Fatalf("sessions = %d, want %d", got, wantSessions)
 	}
 	body := rec.Body.String()
@@ -446,28 +568,29 @@ func (e *ssoEnv) expectRejected(rec *httptest.ResponseRecorder, wantCode string,
 	}
 }
 
-func TestSSODiscoveryProvisionsAndKeepsIdentityAcrossEmailChange(t *testing.T) {
+func TestSSODiscoveryLinksAndKeepsIdentityAcrossEmailChange(t *testing.T) {
 	t.Parallel()
-	e := newSSOEnv(t, true, auth.SSOPolicy{AllowProvisioning: true})
+	e := newSSOEnv(t, true, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true})
 
 	admin := e.setupAdmin()
+	reader := e.addMember(admin.FamilyID, "reader@example.test", "Reader One", "reader-pass-123")
 
 	s := e.start()
 	if s.authURL.Query().Get("nonce") == "" || !strings.Contains(s.authURL.Query().Get("scope"), "openid") {
 		t.Fatalf("discovery authorization request lacks nonce or openid scope: %v", s.authURL.Query())
 	}
 	u := e.signedInUser(e.finish(s))
-	if u.ID == admin.ID || u.Email != "reader@example.test" || u.DisplayName != "Reader One" || u.Role != "member" {
-		t.Fatalf("unexpected provisioned user: %+v", u)
+	if u.ID != reader.ID || u.FamilyID != admin.FamilyID || u.Email != "reader@example.test" || u.DisplayName != "Reader One" || u.Role != "member" {
+		t.Fatalf("unexpected linked user: %+v", u)
 	}
 
 	// The consumed state cannot be replayed, even with the right cookie.
-	e.expectRejected(e.finish(s), "expired", 1)
+	e.expectRejected(e.finish(s), "expired", 2)
 
-	// SSO-only accounts have no usable local password.
+	// An empty password still cannot authenticate via local password login.
 	login := e.do("POST", "/api/v1/auth/login", `{"email":"reader@example.test","password":""}`, nil)
 	if login.Code != http.StatusUnauthorized {
-		t.Fatalf("password login for sso-only user = %d", login.Code)
+		t.Fatalf("empty password login = %d", login.Code)
 	}
 
 	// The same subject keeps its account when the provider email changes,
@@ -477,8 +600,13 @@ func TestSSODiscoveryProvisionsAndKeepsIdentityAcrossEmailChange(t *testing.T) {
 	if again.ID != u.ID || again.Email != "reader@example.test" || again.Role != "member" {
 		t.Fatalf("repeat login resolved to %+v, want %+v", again, u)
 	}
-	if e.count("users") != 2 || e.count("sso_identities") != 1 {
-		t.Fatalf("users=%d identities=%d", e.count("users"), e.count("sso_identities"))
+
+	// Unknown emails are denied rather than provisioned even when provisioning is configured.
+	e.idp.set(func(m *mockIDP) { m.claims["sub"], m.claims["email"] = "stranger", "stranger@example.test" })
+	e.expectRejected(e.signIn(), "not_permitted", 3)
+
+	if e.count(admin.FamilyID, "users") != 2 || e.count(admin.FamilyID, "sso_identities") != 1 || e.familyCount() != 1 {
+		t.Fatalf("users=%d identities=%d families=%d", e.count(admin.FamilyID, "users"), e.count(admin.FamilyID, "sso_identities"), e.familyCount())
 	}
 }
 
@@ -491,8 +619,8 @@ func TestSSOPreSetupCannotSignIn(t *testing.T) {
 	}
 	e.expectRejected(e.do("GET", "/api/v1/auth/sso/start", "", nil), "setup_required", 0)
 	e.expectRejected(e.callback(url.Values{"state": {"x"}, "code": {"y"}}, nil), "setup_required", 0)
-	if e.count("users") != 0 {
-		t.Fatal("pre-setup sso created a user")
+	if e.familyCount() != 0 {
+		t.Fatal("pre-setup sso created a family")
 	}
 
 	e.setupAdmin()
@@ -512,10 +640,7 @@ func TestSSOExplicitEndpointsLinkExistingAccount(t *testing.T) {
 		t.Fatalf("setup = %d: %s", setup.Code, setup.Body.String())
 	}
 	admin := e.signedInLocal(setup)
-	var hashBefore string
-	if err := e.conn.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, admin.ID).Scan(&hashBefore); err != nil {
-		t.Fatalf("read hash: %v", err)
-	}
+	hashBefore := e.passwordHash(admin.FamilyID, admin.ID)
 
 	e.idp.set(func(m *mockIDP) {
 		m.claims = map[string]any{"sub": "legacy-42", "email": "ADMIN@example.test", "email_verified": true, "name": "Provider Name", "groups": []string{"family"}}
@@ -525,17 +650,13 @@ func TestSSOExplicitEndpointsLinkExistingAccount(t *testing.T) {
 		t.Fatal("explicit endpoints should not send an OIDC nonce")
 	}
 	linked := e.signedInUser(e.finish(s))
-	if linked.ID != admin.ID || linked.Role != "admin" || linked.DisplayName != "Admin" {
+	if linked.ID != admin.ID || linked.FamilyID != admin.FamilyID || linked.Role != "admin" || linked.DisplayName != "Admin" {
 		t.Fatalf("linked user = %+v, want unchanged admin %+v", linked, admin)
 	}
 	if e.idp.tokenCallCount() != 1 {
 		t.Fatalf("token endpoint calls = %d, want 1", e.idp.tokenCallCount())
 	}
-	var hashAfter string
-	if err := e.conn.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, admin.ID).Scan(&hashAfter); err != nil {
-		t.Fatalf("read hash: %v", err)
-	}
-	if hashAfter != hashBefore {
+	if hashAfter := e.passwordHash(admin.FamilyID, admin.ID); hashAfter != hashBefore {
 		t.Fatal("linking changed the local password hash")
 	}
 
@@ -543,88 +664,90 @@ func TestSSOExplicitEndpointsLinkExistingAccount(t *testing.T) {
 	if login.Code != http.StatusOK {
 		t.Fatalf("password login after linking = %d", login.Code)
 	}
-	_, apiKey, err := e.store.CreateAPIKey(t.Context(), admin.ID, "CLI")
-	if err != nil {
-		t.Fatalf("create api key: %v", err)
-	}
+	apiKey := e.createAPIKey(admin.FamilyID, admin.ID, "CLI")
 	me := e.do("GET", "/api/v1/auth/me", "", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+apiKey) })
 	if me.Code != http.StatusOK {
-		t.Fatalf("api key auth/me = %d", me.Code)
+		e.t.Fatalf("api key auth/me = %d", me.Code)
 	}
-	sessions := e.count("sessions")
+	sessions := e.sessionCount()
 
 	// A different subject claiming the already-linked email is a conflict.
 	e.idp.set(func(m *mockIDP) { m.claims["sub"] = "someone-else" })
 	e.expectRejected(e.signIn(), "not_permitted", sessions)
 
-	// Unknown email: provisioning was never permitted.
+	// Unknown email: provisioning is never performed on the routed browser path.
 	e.idp.set(func(m *mockIDP) { m.claims["email"] = "stranger@example.test" })
 	e.expectRejected(e.signIn(), "not_permitted", sessions)
-	if e.count("users") != 1 || e.count("sso_identities") != 1 {
-		t.Fatalf("users=%d identities=%d", e.count("users"), e.count("sso_identities"))
+	if e.count(admin.FamilyID, "users") != 1 || e.count(admin.FamilyID, "sso_identities") != 1 {
+		t.Fatalf("users=%d identities=%d", e.count(admin.FamilyID, "users"), e.count(admin.FamilyID, "sso_identities"))
 	}
 }
 
 // signedInLocal returns the user for the session cookie of a local setup/login response.
-func (e *ssoEnv) signedInLocal(rec *httptest.ResponseRecorder) auth.User {
+func (e *ssoEnv) signedInLocal(rec *httptest.ResponseRecorder) userPayload {
 	e.t.Helper()
 	session := findCookie(rec, auth.SessionCookieName)
 	if session == nil {
 		e.t.Fatal("no local session cookie")
 	}
-	u, err := e.store.AuthenticateSession(e.t.Context(), session.Value)
-	if err != nil {
-		e.t.Fatalf("authenticate local session: %v", err)
+	me := e.do("GET", "/api/v1/auth/me", "", func(r *http.Request) { r.AddCookie(session) })
+	if me.Code != http.StatusOK {
+		e.t.Fatalf("authenticate local session: auth/me = %d: %s", me.Code, me.Body.String())
 	}
-	return *u
+	var u userPayload
+	if err := json.Unmarshal(me.Body.Bytes(), &u); err != nil {
+		e.t.Fatalf("decode local user: %v", err)
+	}
+	return u
 }
 
 func TestSSOStateAndBrowserBinding(t *testing.T) {
 	t.Parallel()
-	e := newSSOEnv(t, false, auth.SSOPolicy{AllowProvisioning: true})
-	e.setupAdmin()
+	e := newSSOEnv(t, false, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true})
+	admin := e.setupAdmin()
+	e.addMember(admin.FamilyID, "reader@example.test", "Reader One", "reader-pass-123")
 	now := time.Now()
-	e.srv.ssoAttempts.now = func() time.Time { return now }
+	e.router.base.ssoAttempts.now = func() time.Time { return now }
 	withCode := func(s ssoStart, state string) url.Values {
 		return url.Values{"state": {state}, "code": {s.code}}
 	}
 
 	s := e.start()
-	e.expectRejected(e.callback(url.Values{"code": {s.code}}, s.cookie), "expired", 0)
-	e.expectRejected(e.callback(withCode(s, "not-a-real-state"), s.cookie), "expired", 0)
+	e.expectRejected(e.callback(url.Values{"code": {s.code}}, s.cookie), "expired", 1)
+	e.expectRejected(e.callback(withCode(s, "not-a-real-state"), s.cookie), "expired", 1)
 
 	// No attempt cookie, or a tampered one: rejected.
-	e.expectRejected(e.callback(withCode(s, s.state), nil), "expired", 0)
+	e.expectRejected(e.callback(withCode(s, s.state), nil), "expired", 1)
 	tampered := *s.cookie
 	raw, _ := base64.RawURLEncoding.DecodeString(tampered.Value)
 	raw[len(raw)-1] ^= 1
 	tampered.Value = base64.RawURLEncoding.EncodeToString(raw)
-	e.expectRejected(e.callback(withCode(s, s.state), &tampered), "expired", 0)
+	e.expectRejected(e.callback(withCode(s, s.state), &tampered), "expired", 1)
 	// A cookie sealed by another server (or before a restart) is rejected.
 	foreign := newSSOAttempts()
 	foreignValue := foreign.seal(ssoAttempt{State: s.state, PKCEVerifier: "v", Nonce: "n"})
-	e.expectRejected(e.callback(withCode(s, s.state), &http.Cookie{Name: ssoAttemptCookieName, Value: foreignValue}), "expired", 0)
+	e.expectRejected(e.callback(withCode(s, s.state), &http.Cookie{Name: ssoAttemptCookieName, Value: foreignValue}), "expired", 1)
 
 	// A state started by one browser cannot be finished by another.
 	victim, attacker := e.start(), e.start()
-	e.expectRejected(e.callback(withCode(attacker, attacker.state), victim.cookie), "expired", 0)
+	e.expectRejected(e.callback(withCode(attacker, attacker.state), victim.cookie), "expired", 1)
 
 	if e.idp.tokenCallCount() != 0 {
 		t.Fatalf("rejected attempts reached the token endpoint %d times", e.idp.tokenCallCount())
 	}
-	if e.count("users") != 1 {
-		t.Fatalf("users = %d, want 1", e.count("users"))
+	if e.count(admin.FamilyID, "users") != 2 {
+		t.Fatalf("users = %d, want 2", e.count(admin.FamilyID, "users"))
 	}
 
 	// A rejected attempt with a valid cookie can still be finished; once
 	// redeemed, replaying the cookie is rejected before the token endpoint.
 	e.signedInUser(e.finish(s))
-	e.expectRejected(e.finish(s), "expired", 1)
+	e.expectRejected(e.finish(s), "expired", 2)
 
 	// Expired attempts are rejected.
 	expired := e.start()
 	now = now.Add(ssoAttemptTTL + time.Second)
-	e.expectRejected(e.finish(expired), "expired", 1)
+	e.expectRejected(e.finish(expired), "expired", 2)
 	if e.idp.tokenCallCount() != 1 {
 		t.Fatalf("token endpoint calls = %d, want only the one successful exchange", e.idp.tokenCallCount())
 	}
@@ -632,8 +755,9 @@ func TestSSOStateAndBrowserBinding(t *testing.T) {
 
 func TestSSOStartFloodKeepsFreshSignInWorking(t *testing.T) {
 	t.Parallel()
-	e := newSSOEnv(t, false, auth.SSOPolicy{AllowProvisioning: true})
-	e.setupAdmin()
+	e := newSSOEnv(t, false, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true})
+	admin := e.setupAdmin()
+	e.addMember(admin.FamilyID, "reader@example.test", "Reader One", "reader-pass-123")
 	for i := range 1100 {
 		rec := e.do("GET", "/api/v1/auth/sso/start", "", nil)
 		if rec.Code != http.StatusFound {
@@ -645,8 +769,8 @@ func TestSSOStartFloodKeepsFreshSignInWorking(t *testing.T) {
 			}
 		}
 	}
-	if len(e.srv.ssoAttempts.spent) != 0 {
-		t.Fatalf("unexchanged starts filled the spent set: %d", len(e.srv.ssoAttempts.spent))
+	if len(e.router.base.ssoAttempts.spent) != 0 {
+		t.Fatalf("unexchanged starts filled the spent set: %d", len(e.router.base.ssoAttempts.spent))
 	}
 	e.signedInUser(e.signIn())
 }
@@ -677,8 +801,9 @@ func TestSSOSpentAttemptsAreBounded(t *testing.T) {
 
 func TestSSOCallbackRevokesPriorSession(t *testing.T) {
 	t.Parallel()
-	e := newSSOEnv(t, false, auth.SSOPolicy{AllowProvisioning: true})
-	e.setupAdmin()
+	e := newSSOEnv(t, false, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true})
+	admin := e.setupAdmin()
+	e.addMember(admin.FamilyID, "reader@example.test", "Reader One", "reader-pass-123")
 	first := findCookie(e.signIn(), auth.SessionCookieName)
 	s := e.start()
 	rec := e.do("GET", "/api/v1/auth/sso/callback?"+url.Values{"state": {s.state}, "code": {s.code}}.Encode(), "", func(r *http.Request) {
@@ -689,8 +814,8 @@ func TestSSOCallbackRevokesPriorSession(t *testing.T) {
 	if me := e.do("GET", "/api/v1/auth/me", "", func(r *http.Request) { r.AddCookie(first) }); me.Code != http.StatusUnauthorized {
 		t.Fatalf("prior session after sso re-login: auth/me = %d", me.Code)
 	}
-	if got := e.count("sessions"); got != 1 {
-		t.Fatalf("sessions = %d, want 1", got)
+	if got := e.sessionCount(); got != 2 {
+		t.Fatalf("sessions = %d, want 2 (admin setup + current sso)", got)
 	}
 }
 
@@ -789,7 +914,7 @@ func TestSSOCallbackFailuresCreateNoSession(t *testing.T) {
 			t.Parallel()
 			// Permissive policy: every rejection below is due to the callback itself.
 			e := newSSOEnv(t, tc.discovery, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true, TrustAdminRole: tc.trustAdmin})
-			e.setupAdmin()
+			admin := e.setupAdmin()
 			if tc.mock != nil {
 				e.idp.set(tc.mock)
 			}
@@ -798,12 +923,12 @@ func TestSSOCallbackFailuresCreateNoSession(t *testing.T) {
 			if tc.query != nil {
 				q = tc.query(s)
 			}
-			e.expectRejected(e.callback(q, s.cookie), tc.want, 0)
+			e.expectRejected(e.callback(q, s.cookie), tc.want, 1)
 			if reached := e.idp.tokenCallCount() > 0; reached != tc.wantToken {
 				t.Fatalf("token endpoint reached = %v, want %v", reached, tc.wantToken)
 			}
-			if e.count("users") != 1 || e.count("sso_identities") != 0 {
-				t.Fatalf("users=%d identities=%d", e.count("users"), e.count("sso_identities"))
+			if e.count(admin.FamilyID, "users") != 1 || e.count(admin.FamilyID, "sso_identities") != 0 {
+				t.Fatalf("users=%d identities=%d", e.count(admin.FamilyID, "users"), e.count(admin.FamilyID, "sso_identities"))
 			}
 		})
 	}
@@ -833,79 +958,81 @@ func TestSSOUntrustedMalformedGroupsAllowSignIn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := newSSOEnv(t, tc.discovery, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true})
-			e.setupAdmin()
+			admin := e.setupAdmin()
+			e.addMember(admin.FamilyID, "reader@example.test", "Reader One", "reader-pass-123")
 			e.idp.set(func(m *mockIDP) { m.claims["groups"] = tc.groups })
 			u := e.signedInUser(e.signIn())
 			if u.Email != "reader@example.test" || u.Role != "member" {
 				t.Fatalf("untrusted %s produced %+v, want member reader@example.test", tc.name, u)
 			}
-			if e.count("users") != 2 || e.count("sso_identities") != 1 {
-				t.Fatalf("users=%d identities=%d, want 2 and 1", e.count("users"), e.count("sso_identities"))
+			if e.count(admin.FamilyID, "users") != 2 || e.count(admin.FamilyID, "sso_identities") != 1 {
+				t.Fatalf("users=%d identities=%d, want 2 and 1", e.count(admin.FamilyID, "users"), e.count(admin.FamilyID, "sso_identities"))
 			}
 		})
 	}
 }
 
-func TestSSOPolicyDefaultsAndRoleTrust(t *testing.T) {
+func TestSSOPolicyDefaultsAndNoProvisioning(t *testing.T) {
 	t.Parallel()
 	e := newSSOEnv(t, true, auth.SSOPolicy{})
-	e.setupAdmin()
+	admin := e.setupAdmin()
+	reader := e.addMember(admin.FamilyID, "reader@example.test", "Reader One", "reader-pass-123")
 
 	// Unset policy: neither provisioning nor email linking happens.
-	e.expectRejected(e.signIn(), "not_permitted", 0)
+	e.expectRejected(e.signIn(), "not_permitted", 1)
 	e.idp.set(func(m *mockIDP) { m.claims["email"] = adminEmail })
-	e.expectRejected(e.signIn(), "not_permitted", 0)
-	if e.count("users") != 1 || e.count("sso_identities") != 0 {
-		t.Fatalf("users=%d identities=%d", e.count("users"), e.count("sso_identities"))
+	e.expectRejected(e.signIn(), "not_permitted", 1)
+	if e.count(admin.FamilyID, "users") != 2 || e.count(admin.FamilyID, "sso_identities") != 0 {
+		t.Fatalf("users=%d identities=%d", e.count(admin.FamilyID, "users"), e.count(admin.FamilyID, "sso_identities"))
 	}
 
-	// Provisioning maps membership in the admin group only with the trust opt-in.
-	strict := e.srv
+	// Provisioning alone neither links an existing account nor provisions an unknown email.
+	strict := e.router
+	e.router = e.newRouter(true, auth.SSOPolicy{AllowProvisioning: true})
+	e.idp.set(func(m *mockIDP) { m.claims["email"] = "reader@example.test" })
+	e.expectRejected(e.signIn(), "not_permitted", 1)
+	e.idp.set(func(m *mockIDP) { m.claims["sub"], m.claims["email"] = "stranger", "stranger@example.test" })
+	e.expectRejected(e.signIn(), "not_permitted", 1)
+	if e.count(admin.FamilyID, "users") != 2 || e.count(admin.FamilyID, "sso_identities") != 0 || e.familyCount() != 1 {
+		t.Fatalf("users=%d identities=%d families=%d", e.count(admin.FamilyID, "users"), e.count(admin.FamilyID, "sso_identities"), e.familyCount())
+	}
+
+	// Trusted admin group membership neither provisions unknown accounts nor elevates a linked member.
+	e.router = e.newRouter(true, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true, TrustAdminRole: true})
 	e.idp.set(func(m *mockIDP) {
 		m.claims = map[string]any{"sub": "boss", "email": "boss@example.test", "email_verified": true, "name": "Boss", "groups": []string{"admin", "family"}}
 	})
-	e.srv = e.newServer(true, auth.SSOPolicy{AllowProvisioning: true})
-	if u := e.signedInUser(e.signIn()); u.Role != "member" {
-		t.Fatalf("untrusted provider admin role produced %+v", u)
-	}
+	e.expectRejected(e.signIn(), "not_permitted", 1)
 	e.idp.set(func(m *mockIDP) {
-		m.claims = map[string]any{"sub": "boss-2", "email": "boss2@example.test", "email_verified": true, "name": "Boss Two", "groups": []string{"admin", "family"}}
+		m.claims = map[string]any{"sub": "reader-sub", "email": "reader@example.test", "email_verified": true, "name": "Reader One", "groups": []string{"admin", "family"}}
 	})
-	e.srv = e.newServer(true, auth.SSOPolicy{AllowProvisioning: true, TrustAdminRole: true})
-	trusted := e.signedInUser(e.signIn())
-	if trusted.Role != "admin" {
-		t.Fatalf("trusted provider admin role produced %+v", trusted)
+	linked := e.signedInUser(e.signIn())
+	if linked.ID != reader.ID || linked.Role != "member" {
+		t.Fatalf("trusted provider admin group changed linked user: %+v", linked)
 	}
-
-	e.idp.set(func(m *mockIDP) {
-		m.claims = map[string]any{"sub": "legacy-role", "email": "legacy@example.test", "email_verified": true, "name": "Legacy", "role": "admin"}
-	})
-	if u := e.signedInUser(e.signIn()); u.Role != "member" {
-		t.Fatalf("bare role granted admin: %+v", u)
-	}
-	e.idp.set(func(m *mockIDP) {
-		m.claims = map[string]any{"sub": "boss-2", "email": "boss2@example.test", "email_verified": true, "name": "Boss Two", "groups": []string{"family"}}
-	})
 
 	// Identities that are already mapped keep signing in under the default policy.
-	e.srv = strict
-	if u := e.signedInUser(e.signIn()); u.ID != trusted.ID || u.Role != "admin" {
-		t.Fatalf("mapped identity resolved to %+v, want %+v", u, trusted)
+	e.router = strict
+	e.idp.set(func(m *mockIDP) {
+		m.claims = map[string]any{"sub": "reader-sub", "email": "renamed@example.test", "email_verified": true, "name": "Reader One"}
+	})
+	if u := e.signedInUser(e.signIn()); u.ID != reader.ID || u.Role != "member" {
+		t.Fatalf("mapped identity resolved to %+v, want %+v", u, reader)
 	}
 }
 
 func TestSSODisabledRejectsAndKeepsLocalAuth(t *testing.T) {
 	t.Parallel()
 	e := newSSOEnv(t, false, auth.SSOPolicy{})
-	e.srv = e.serverWith(nil)
+	e.router = e.routerWith(nil)
 
 	check := func() {
 		t.Helper()
 		if st := e.status(); st["sso_enabled"] != false || st["sso_label"] != "" || st["sso_auto_redirect"] != false {
 			t.Fatalf("status with sso disabled: %v", st)
 		}
-		e.expectRejected(e.do("GET", "/api/v1/auth/sso/start", "", nil), "disabled", e.count("sessions"))
-		e.expectRejected(e.callback(url.Values{"state": {"x"}, "code": {"y"}}, nil), "disabled", e.count("sessions"))
+		e.expectRejected(e.do("GET", "/api/v1/auth/sso/start", "", nil), "disabled", e.sessionCount())
+		e.expectRejected(e.callback(url.Values{"state": {"x"}, "code": {"y"}}, nil), "disabled", e.sessionCount())
 	}
 	check()
 
@@ -919,10 +1046,7 @@ func TestSSODisabledRejectsAndKeepsLocalAuth(t *testing.T) {
 	if login.Code != http.StatusOK || findCookie(login, auth.SessionCookieName) == nil {
 		t.Fatalf("login = %d: %s", login.Code, login.Body.String())
 	}
-	_, apiKey, err := e.store.CreateAPIKey(t.Context(), admin.ID, "CLI")
-	if err != nil {
-		t.Fatalf("create api key: %v", err)
-	}
+	apiKey := e.createAPIKey(admin.FamilyID, admin.ID, "CLI")
 	me := e.do("GET", "/api/v1/auth/me", "", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+apiKey) })
 	if me.Code != http.StatusOK {
 		t.Fatalf("api key auth/me = %d", me.Code)
@@ -944,7 +1068,7 @@ func TestSSOStartFailuresAndLabel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new sso provider: %v", err)
 	}
-	e.srv = e.serverWith(provider)
+	e.router = e.routerWith(provider)
 
 	if st := e.status(); st["sso_enabled"] != false || st["sso_label"] != "" || st["sso_auto_redirect"] != false {
 		t.Fatalf("status before setup: %v", st)
@@ -967,39 +1091,36 @@ func TestSSOStartFailuresAndLabel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new failing provider: %v", err)
 	}
-	e.srv = e.serverWith(failingProvider)
-	e.expectRejected(e.do("GET", "/api/v1/auth/sso/start", "", nil), "provider", 0)
+	e.router = e.routerWith(failingProvider)
+	e.expectRejected(e.do("GET", "/api/v1/auth/sso/start", "", nil), "provider", 1)
 }
 
-func TestSSORollsBackProvisioningOnIdentityInsertFailure(t *testing.T) {
+func TestSSORollsBackLinkOnIdentityInsertFailure(t *testing.T) {
 	t.Parallel()
-	e := newSSOEnv(t, true, auth.SSOPolicy{AllowProvisioning: true})
+	e := newSSOEnv(t, true, auth.SSOPolicy{AllowEmailLinking: true})
 	admin := e.setupAdmin()
+	reader := e.addMember(admin.FamilyID, "reader@example.test", "Reader One", "reader-pass-123")
 
 	const trigger = `CREATE TRIGGER fail_sso_identity_insert
 		BEFORE INSERT ON sso_identities
 		BEGIN
 			SELECT RAISE(ABORT, 'sso identity insert failed');
 		END`
-	if _, err := e.conn.Exec(trigger); err != nil {
-		t.Fatalf("create trigger: %v", err)
+	e.execFamily(admin.FamilyID, trigger)
+
+	e.expectRejected(e.signIn(), "failed", 1)
+	if users, identities := e.count(admin.FamilyID, "users"), e.count(admin.FamilyID, "sso_identities"); users != 2 || identities != 0 {
+		t.Fatalf("after failed insert: users=%d identities=%d, want 2 and 0", users, identities)
 	}
 
-	e.expectRejected(e.signIn(), "failed", 0)
-	if users, identities := e.count("users"), e.count("sso_identities"); users != 1 || identities != 0 {
-		t.Fatalf("after failed insert: users=%d identities=%d, want 1 and 0", users, identities)
-	}
-
-	if _, err := e.conn.Exec(`DROP TRIGGER fail_sso_identity_insert`); err != nil {
-		t.Fatalf("drop trigger: %v", err)
-	}
+	e.execFamily(admin.FamilyID, `DROP TRIGGER fail_sso_identity_insert`)
 
 	u := e.signedInUser(e.signIn())
-	if u.ID == admin.ID || u.Email != "reader@example.test" || u.DisplayName != "Reader One" || u.Role != "member" {
-		t.Fatalf("unexpected provisioned user: %+v", u)
+	if u.ID != reader.ID || u.Email != "reader@example.test" || u.DisplayName != "Reader One" || u.Role != "member" {
+		t.Fatalf("unexpected linked user after retry: %+v", u)
 	}
-	if users, identities, sessions := e.count("users"), e.count("sso_identities"), e.count("sessions"); users != 2 || identities != 1 || sessions != 1 {
-		t.Fatalf("after retry: users=%d identities=%d sessions=%d, want 2, 1, 1", users, identities, sessions)
+	if users, identities, sessions := e.count(admin.FamilyID, "users"), e.count(admin.FamilyID, "sso_identities"), e.sessionCount(); users != 2 || identities != 1 || sessions != 2 {
+		t.Fatalf("after retry: users=%d identities=%d sessions=%d, want 2, 1, 2", users, identities, sessions)
 	}
 }
 
@@ -1023,7 +1144,7 @@ func TestSSOAutoRedirectStatusGatingAndFallbackAuth(t *testing.T) {
 	}
 
 	// Pre-setup: sso_auto_redirect must stay false even when opted in.
-	e.srv = e.serverWith(newProvider(true))
+	e.router = e.routerWith(newProvider(true))
 	if st := e.status(); st["needs_setup"] != true || st["sso_enabled"] != false || st["sso_auto_redirect"] != false || st["sso_label"] != "" {
 		t.Fatalf("pre-setup status with auto-redirect: %v", st)
 	}
@@ -1044,23 +1165,20 @@ func TestSSOAutoRedirectStatusGatingAndFallbackAuth(t *testing.T) {
 	if login.Code != http.StatusOK || findCookie(login, auth.SessionCookieName) == nil {
 		t.Fatalf("password login with auto-redirect = %d: %s", login.Code, login.Body.String())
 	}
-	_, apiKey, err := e.store.CreateAPIKey(t.Context(), admin.ID, "CLI")
-	if err != nil {
-		t.Fatalf("create api key: %v", err)
-	}
+	apiKey := e.createAPIKey(admin.FamilyID, admin.ID, "CLI")
 	me := e.do("GET", "/api/v1/auth/me", "", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+apiKey) })
 	if me.Code != http.StatusOK {
 		t.Fatalf("api key auth/me with auto-redirect = %d: %s", me.Code, me.Body.String())
 	}
 
 	// Opt-in disabled (default): sso_enabled is true, sso_auto_redirect is false.
-	e.srv = e.serverWith(newProvider(false))
+	e.router = e.routerWith(newProvider(false))
 	if st := e.status(); st["sso_enabled"] != true || st["sso_auto_redirect"] != false {
 		t.Fatalf("post-setup status with default auto-redirect: %v", st)
 	}
 
 	// SSO disabled: both are false.
-	e.srv = e.serverWith(nil)
+	e.router = e.routerWith(nil)
 	if st := e.status(); st["sso_enabled"] != false || st["sso_auto_redirect"] != false {
 		t.Fatalf("post-setup status with sso disabled: %v", st)
 	}
