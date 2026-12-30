@@ -123,11 +123,21 @@ func TestFamilyLimitDiscoverWishlist(t *testing.T) {
 	if !strings.Contains(string(body), `"family work limit reached"`) {
 		t.Fatalf("wishlist denial: %s", body)
 	}
-	logs := f.logs.String()
-	for _, want := range []string{`"event":"family_limit"`, `"limit":"works"`, `"max":1`, `"family_id":"` + me.FamilyID + `"`} {
-		if !strings.Contains(logs, want) {
-			t.Errorf("audit missing %s: %s", want, logs)
+	var denials []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(f.logs.String()), "\n") {
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("audit line %q: %v", line, err)
 		}
+		if rec["event"] == "family_limit" {
+			denials = append(denials, rec)
+		}
+	}
+	if len(denials) != 1 {
+		t.Fatalf("family_limit records = %d, want 1: %s", len(denials), f.logs.String())
+	}
+	if d := denials[0]; d["outcome"] != "denied" || d["limit"] != "works" || d["max"] != float64(1) || d["family_id"] != me.FamilyID {
+		t.Fatalf("family_limit audit = %v, want denied works max=1 family %s", d, me.FamilyID)
 	}
 
 	var worksAfter int
