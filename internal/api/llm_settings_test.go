@@ -49,7 +49,7 @@ func TestHouseholdLLMSettingsAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	authStore := auth.NewStore(conn)
-	srv := newTestServer(Config{
+	srv := newTestServer(t, Config{
 		Auth:    authStore,
 		Library: library.NewStore(conn, filepath.Join(dir, "covers")),
 		LLM:     store,
@@ -86,6 +86,7 @@ func TestHouseholdLLMSettingsAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv.grantInstanceAdmin(t, adminUser.ID)
 	memberUser, err := authStore.CreateUser(t.Context(), "member@example.test", "Member", "password123", "member")
 	if err != nil {
 		t.Fatal(err)
@@ -194,8 +195,8 @@ func TestHouseholdLLMDecryptRecovery(t *testing.T) {
 	}
 	authStore := auth.NewStore(conn)
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
-	newServer := func(s *llm.Store) *Server {
-		return newTestServer(Config{Auth: authStore, Library: lib, LLM: s})
+	newServer := func(s *llm.Store) *testServer {
+		return newTestServer(t, Config{Auth: authStore, Library: lib, LLM: s})
 	}
 	srv := newServer(store)
 
@@ -218,7 +219,7 @@ func TestHouseholdLLMDecryptRecovery(t *testing.T) {
 	}))
 	t.Cleanup(mock.Close)
 
-	do := func(s *Server, method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	do := func(s *testServer, method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
 		if body != "" {
 			req.Header.Set("Content-Type", "application/json")
@@ -235,6 +236,7 @@ func TestHouseholdLLMDecryptRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv.grantInstanceAdmin(t, adminUser.ID)
 	admin := sessionCookieFor(t, authStore, adminUser.ID)
 
 	saveBody := func(key string) string {
@@ -265,6 +267,7 @@ func TestHouseholdLLMDecryptRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	broken := newServer(foreign)
+	broken.grantInstanceAdmin(t, adminUser.ID)
 
 	// GET remains 200 OK with api_key_set: true and no leaked key or ciphertext material.
 	r := do(broken, http.MethodGet, "/api/v1/household/llm", "", admin)
@@ -385,7 +388,7 @@ func TestHouseholdLLMTestRejectsNonOKPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	authStore := auth.NewStore(conn)
-	srv := newTestServer(Config{
+	srv := newTestServer(t, Config{
 		Auth:    authStore,
 		Library: library.NewStore(conn, filepath.Join(dir, "covers")),
 		LLM:     store,
@@ -411,6 +414,7 @@ func TestHouseholdLLMTestRejectsNonOKPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv.grantInstanceAdmin(t, adminUser.ID)
 	admin := sessionCookieFor(t, authStore, adminUser.ID)
 	if r := do(http.MethodPut, "/api/v1/household/llm", `{"enabled":true,"base_url":"`+mock.URL+`/v1","model_id":"m"}`, admin); r.Code != http.StatusOK {
 		t.Fatalf("save: %d %s", r.Code, r.Body.String())

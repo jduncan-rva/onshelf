@@ -43,7 +43,7 @@ func newSeriesTestFixture(t *testing.T, resolver *metadata.Resolver) *seriesTest
 
 	authStore := auth.NewStore(conn)
 	libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
-	srv := newTestServer(Config{
+	srv := newTestServer(t, Config{
 		Auth:     authStore,
 		Library:  libStore,
 		Resolver: resolver,
@@ -216,7 +216,7 @@ func TestSeriesEnrichEnabledQueuesAndNotifies(t *testing.T) {
 		HTTPClient:      upstream.Client(),
 	})
 	enricher := metadata.NewEnricher(libStore, resolver)
-	srv := enricherWakes(t, newTestServer(Config{
+	srv := enricherWakes(t, newTestServer(t, Config{
 		Auth:     authStore,
 		Library:  libStore,
 		Resolver: resolver,

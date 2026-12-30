@@ -108,7 +108,7 @@ func newEnrichWorkFixture(t *testing.T) *enrichWorkFixture {
 	})
 	f.enricher = metadata.NewEnricher(f.lib, resolver)
 	authStore := auth.NewStore(conn)
-	f.srv = newTestServer(Config{
+	f.srv = newTestServer(t, Config{
 		Auth:     authStore,
 		Library:  f.lib,
 		Resolver: resolver,

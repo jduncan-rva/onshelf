@@ -33,8 +33,8 @@ func TestHouseholdEmbeddingSettingsAPI(t *testing.T) {
 	}
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
 	authStore := auth.NewStore(conn)
-	newServer := func(es *llm.EmbeddingStore) *Server {
-		return newTestServer(Config{Auth: authStore, Library: lib, Embeddings: es})
+	newServer := func(es *llm.EmbeddingStore) *testServer {
+		return newTestServer(t, Config{Auth: authStore, Library: lib, Embeddings: es})
 	}
 	srv := newServer(store)
 
@@ -53,7 +53,7 @@ func TestHouseholdEmbeddingSettingsAPI(t *testing.T) {
 	}))
 	t.Cleanup(mock.Close)
 
-	do := func(s *Server, method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	do := func(s *testServer, method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
 		if body != "" {
 			req.Header.Set("Content-Type", "application/json")
@@ -69,6 +69,7 @@ func TestHouseholdEmbeddingSettingsAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv.grantInstanceAdmin(t, adminUser.ID)
 	memberUser, err := authStore.CreateUser(ctx, "member@example.test", "Member", "password123", "member")
 	if err != nil {
 		t.Fatal(err)
@@ -191,6 +192,7 @@ func TestHouseholdEmbeddingSettingsAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	broken := newServer(foreign)
+	broken.grantInstanceAdmin(t, adminUser.ID)
 	if r := do(broken, http.MethodGet, "/api/v1/household/embeddings", "", admin); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"api_key_set":true`) {
 		t.Fatalf("GET with undecryptable key: %d %s", r.Code, r.Body.String())
 	}
@@ -214,7 +216,7 @@ func TestHouseholdEmbeddingBackfillQueuedCount(t *testing.T) {
 	}
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
 	authStore := auth.NewStore(conn)
-	srv := newTestServer(Config{Auth: authStore, Library: lib, Embeddings: store})
+	srv := newTestServer(t, Config{Auth: authStore, Library: lib, Embeddings: store})
 
 	var wakes atomic.Int32
 	do := func(method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
@@ -235,6 +237,7 @@ func TestHouseholdEmbeddingBackfillQueuedCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv.grantInstanceAdmin(t, adminUser.ID)
 	admin := sessionCookieFor(t, authStore, adminUser.ID)
 	userID := adminUser.ID
 

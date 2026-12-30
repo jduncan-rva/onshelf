@@ -11,7 +11,7 @@ import (
 )
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
-	s.writeUser(w, r, http.StatusOK, currentUser(r), false)
+	s.writeUser(w, r, http.StatusOK, currentUser(r))
 }
 
 // userPayload is the User contract: the account plus its family context.
@@ -38,43 +38,24 @@ func familyUserPayload(ctx context.Context, control *db.Control, family db.Famil
 	}, nil
 }
 
-// standaloneFamilyID is the reserved stable family_id reported by a standalone
-// single-household Server so User and offline-snapshot share one nonempty
-// (family_id, user_id) cache identity key.
-const standaloneFamilyID = "standalone"
-
 func (s *Server) familyID() string {
-	if s.tenant != nil {
-		return s.tenant.family.ID
-	}
-	return standaloneFamilyID
+	return s.tenant.family.ID
 }
 
 func (s *Server) userPayload(ctx context.Context, u *auth.User) (userPayload, error) {
-	if s.tenant != nil {
-		return familyUserPayload(ctx, s.tenant.control, s.tenant.family, u, s.tenant.allowInstanceAdminRoles)
-	}
-	return userPayload{User: u, FamilyID: standaloneFamilyID, IsInstanceAdmin: u.Role == "admin"}, nil
+	return familyUserPayload(ctx, s.tenant.control, s.tenant.family, u, s.tenant.allowInstanceAdminRoles)
 }
 
-// isInstanceAdmin reports the control.db grant for family-routed callers; a
-// standalone single-household Server treats its admins as the instance.
+// isInstanceAdmin reports the control.db grant for the caller.
 func (s *Server) isInstanceAdmin(ctx context.Context, u *auth.User) (bool, error) {
-	if s.tenant != nil {
-		return s.tenant.control.IsInstanceAdmin(ctx, s.tenant.family.ID, u.ID)
-	}
-	return u.Role == "admin", nil
+	return s.tenant.control.IsInstanceAdmin(ctx, s.tenant.family.ID, u.ID)
 }
 
-// writeUser writes u as a User payload, wrapped as {"user": ...} when wrap.
-func (s *Server) writeUser(w http.ResponseWriter, r *http.Request, status int, u *auth.User, wrap bool) {
+// writeUser writes u as a User payload.
+func (s *Server) writeUser(w http.ResponseWriter, r *http.Request, status int, u *auth.User) {
 	p, err := s.userPayload(r.Context(), u)
 	if err != nil {
 		mapErr(w, err)
-		return
-	}
-	if wrap {
-		writeJSON(w, status, map[string]any{"user": p})
 		return
 	}
 	writeJSON(w, status, p)
@@ -120,22 +101,20 @@ func (s *Server) handleSetPassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "use PUT /api/v1/auth/password to change your own password")
 		return
 	}
-	if s.tenant != nil {
-		granted, err := s.tenant.control.IsInstanceAdmin(r.Context(), s.tenant.family.ID, id)
-		if err == nil && granted {
-			var callerGranted bool
-			callerGranted, err = s.isInstanceAdmin(r.Context(), currentUser(r))
-			if err == nil && !callerGranted {
-				s.audit(r, "user.password_reset", "failure", id)
-				writeErr(w, http.StatusForbidden, "instance admin grant required")
-				return
-			}
-		}
-		if err != nil {
+	granted, err := s.tenant.control.IsInstanceAdmin(r.Context(), s.tenant.family.ID, id)
+	if err == nil && granted {
+		var callerGranted bool
+		callerGranted, err = s.isInstanceAdmin(r.Context(), currentUser(r))
+		if err == nil && !callerGranted {
 			s.audit(r, "user.password_reset", "failure", id)
-			mapErr(w, err)
+			writeErr(w, http.StatusForbidden, "instance admin grant required")
 			return
 		}
+	}
+	if err != nil {
+		s.audit(r, "user.password_reset", "failure", id)
+		mapErr(w, err)
+		return
 	}
 	var body struct {
 		Password string `json:"password"`
@@ -217,13 +196,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if body.Role == "" {
 		body.Role = "member"
 	}
-	var u *auth.User
-	var err error
-	if s.tenant != nil {
-		u, err = s.tenant.accounts.CreateUser(r.Context(), s.tenant.conn, s.tenant.family.ID, body.Email, body.DisplayName, body.Password, body.Role)
-	} else {
-		u, err = s.cfg.Auth.CreateUser(r.Context(), body.Email, body.DisplayName, body.Password, body.Role)
-	}
+	u, err := s.tenant.accounts.CreateUser(r.Context(), s.tenant.conn, s.tenant.family.ID, body.Email, body.DisplayName, body.Password, body.Role)
 	if err != nil {
 		if errors.Is(err, errFamilyMemberLimit) {
 			s.audit(r, "family_limit", "denied", "", "limit", "members", "max", s.tenant.accounts.maxMembers)
@@ -232,7 +205,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "user.create", "success", u.ID)
-	s.writeUser(w, r, http.StatusCreated, u, false)
+	s.writeUser(w, r, http.StatusCreated, u)
 }
 
 // apiKeyPrefix marks OnShelf API keys; other Bearer tokens are OIDC access
@@ -258,24 +231,17 @@ func withCaller(r *http.Request, u *auth.User, grant *auth.AccessTokenGrant) *ht
 }
 
 // authenticateBearer resolves a Bearer token: onshelf_ API keys always, and
-// any other token as an OIDC access token when the SSO provider accepts them.
+// any other token from the OIDC grant verified and routed by TenantRouter.
 func (s *Server) authenticateBearer(ctx context.Context, token string) (*auth.User, *auth.AccessTokenGrant, error) {
 	if strings.HasPrefix(token, apiKeyPrefix) || !s.cfg.SSO.AccessTokensEnabled() {
 		u, err := s.cfg.Auth.AuthenticateAPIKey(ctx, token)
 		return u, nil, err
 	}
-	if s.tenant != nil {
-		// The router verified and routed this token before leasing the family.
-		if g := s.tenant.grant; g != nil {
-			return g.User, g, nil
-		}
-		return nil, nil, auth.ErrInvalidAccessToken
+	// The router verified and routed this token before leasing the family.
+	if g := s.tenant.grant; g != nil {
+		return g.User, g, nil
 	}
-	g, err := s.cfg.Auth.AuthenticateAccessToken(ctx, s.cfg.SSO, token)
-	if err != nil {
-		return nil, nil, err
-	}
-	return g.User, &g, nil
+	return nil, nil, auth.ErrInvalidAccessToken
 }
 
 // resolveRESTCaller authenticates a REST request by session cookie, API key or

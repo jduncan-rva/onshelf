@@ -21,6 +21,7 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/library"
 	"github.com/jduncan-rva/onshelf/internal/metadata"
 	"github.com/jduncan-rva/onshelf/internal/openwarnings"
+	"github.com/jduncan-rva/onshelf/internal/tenant"
 )
 
 type mockIntakeRequest struct {
@@ -146,19 +147,17 @@ func newOWContributeFixture(t *testing.T, opts owContributeOpts) *owContributeFi
 	t.Cleanup(intakeSrv.Close)
 
 	idp := newBearerIdP(t)
-	dir := t.TempDir()
-	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	provider, err := auth.NewSSOProvider(auth.SSOConfig{
+		ClientID: mockClientID, ClientSecret: mockClientSecret, RedirectURL: mockRedirectURL,
+		IssuerURL: idp.srv.URL, ResourceURI: bearerResourceURI, Transport: idp.srv.Client().Transport,
+	})
 	if err != nil {
-		t.Fatalf("open db: %v", err)
+		t.Fatalf("new sso provider: %v", err)
 	}
-	t.Cleanup(func() { _ = conn.Close() })
+	rf := newRouterFixture(t, provider)
+	rf.router.cfg.Resolver = metadata.NewResolver(metadata.Config{Disabled: opts.disabled})
 
-	control, err := db.OpenControl(filepath.Join(dir, "control.db"))
-	if err != nil {
-		t.Fatalf("open control db: %v", err)
-	}
-	t.Cleanup(func() { _ = control.Close() })
-	rawOWState, err := openwarnings.NewControlStateStore(control)
+	rawOWState, err := openwarnings.NewControlStateStore(rf.control)
 	if err != nil {
 		t.Fatalf("new openwarnings state store: %v", err)
 	}
@@ -168,7 +167,7 @@ func newOWContributeFixture(t *testing.T, opts owContributeOpts) *owContributeFi
 		if counts == "" {
 			counts = "{}"
 		}
-		if err := control.RecordOpenWarningsInstalled(t.Context(), db.ControlOpenWarnings{
+		if err := rf.control.RecordOpenWarningsInstalled(t.Context(), db.ControlOpenWarnings{
 			ContributeURL: opts.manifestURL,
 			CountsJSON:    counts,
 		}); err != nil {
@@ -176,7 +175,6 @@ func newOWContributeFixture(t *testing.T, opts owContributeOpts) *owContributeFi
 		}
 	}
 
-	libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
 	var svc *openwarnings.Service
 	if opts.withService {
 		cURL := opts.contributeURL
@@ -185,7 +183,7 @@ func newOWContributeFixture(t *testing.T, opts owContributeOpts) *owContributeFi
 		}
 		svc, err = openwarnings.NewService(t.Context(), openwarnings.Config{
 			StateStore:      owState,
-			DataDir:         dir,
+			DataDir:         rf.dataDir,
 			ContributeURL:   cURL,
 			ContributeToken: opts.contributeToken,
 			Disabled:        opts.disabled,
@@ -195,46 +193,26 @@ func newOWContributeFixture(t *testing.T, opts owContributeOpts) *owContributeFi
 			t.Fatalf("new openwarnings service: %v", err)
 		}
 		t.Cleanup(func() { _ = svc.Close() })
+	}
+	admin := rf.signIn("/api/v1/auth/setup", "alex@example.test", "password123", "Alex Reader")
+	adminUser := rf.me(admin)
+	rf.want(http.StatusCreated, "POST", "/api/v1/users", admin, map[string]string{
+		"email": "sam@example.test", "display_name": "Sam", "password": "password123", "role": "member",
+	})
+	member := rf.signIn("/api/v1/auth/login", "sam@example.test", "password123", "")
+	rf.linkSSO(adminUser.FamilyID, adminUser, idp.srv.URL, "alex-sub")
+
+	conn := rf.familyDB(admin.cookie)
+	libStore := library.NewStore(conn, filepath.Join(rf.dataDir, "covers"))
+	if svc != nil {
 		libStore.SetTaxonomyProvider(svc.Taxonomy)
 		libStore.SetOpenWarningsContributionAvailable(svc.ContributionAvailable)
+		rf.router.cfg.OpenWarnings = svc
 	}
-
-	provider, err := auth.NewSSOProvider(auth.SSOConfig{
-		ClientID: mockClientID, ClientSecret: mockClientSecret, RedirectURL: mockRedirectURL,
-		IssuerURL: idp.srv.URL, ResourceURI: bearerResourceURI, Transport: idp.srv.Client().Transport,
-	})
-	if err != nil {
-		t.Fatalf("new sso provider: %v", err)
+	// Share libStore with dispatched requests so tests can swap OpenWarnings lookups directly.
+	rf.router.cfg.Family = func(_ context.Context, _ string, _ *tenant.Lease) (Config, error) {
+		return Config{Library: libStore}, nil
 	}
-	authStore := auth.NewStore(conn)
-	hs := httptest.NewServer(newTestServer(Config{
-		Auth:         authStore,
-		Library:      libStore,
-		Resolver:     metadata.NewResolver(metadata.Config{Disabled: opts.disabled}),
-		OpenWarnings: svc,
-		SSO:          provider,
-	}))
-	t.Cleanup(hs.Close)
-
-	base := &mcpFixture{t: t, url: hs.URL, conn: conn}
-	admin, err := authStore.SetupAdmin(t.Context(), "alex@example.test", "Alex Reader", "password123")
-	if err != nil {
-		t.Fatalf("setup admin: %v", err)
-	}
-	member, err := authStore.CreateUser(t.Context(), "sam@example.test", "Sam", "password123", "member")
-	if err != nil {
-		t.Fatalf("create member: %v", err)
-	}
-	adminCookie := sessionCookieFor(t, authStore, admin.ID)
-	adminKey := base.createKey(adminCookie)
-	memberKey := base.createKey(sessionCookieFor(t, authStore, member.ID))
-
-	adminLink := auth.SSOIdentity{Provider: idp.srv.URL, Subject: "alex-sub", Email: "alex@example.test", DisplayName: "Alex Reader", Role: "admin"}
-	adminUser, err := authStore.ResolveSSOIdentity(t.Context(), adminLink, auth.SSOPolicy{AllowEmailLinking: true})
-	if err != nil {
-		t.Fatalf("link alex: %v", err)
-	}
-
 	work, err := libStore.CreateWork(t.Context(), adminUser.ID, library.CreateWorkInput{
 		Title:              "Dune",
 		Authors:            []string{"Frank Herbert"},
@@ -253,7 +231,7 @@ func newOWContributeFixture(t *testing.T, opts owContributeOpts) *owContributeFi
 
 	return &owContributeFixture{
 		t:         t,
-		url:       hs.URL,
+		url:       rf.url,
 		conn:      conn,
 		lib:       libStore,
 		svc:       svc,
@@ -261,8 +239,8 @@ func newOWContributeFixture(t *testing.T, opts owContributeOpts) *owContributeFi
 		intake:    intake,
 		intakeURL: intakeSrv.URL,
 		adminID:   adminUser.ID,
-		adminKey:  adminKey,
-		memberKey: memberKey,
+		adminKey:  rf.apiKey(admin),
+		memberKey: rf.apiKey(member),
 		oidcRead:  idp.mint(t, "alex-sub", "openid onshelf:read", nil),
 		oidcWrite: idp.mint(t, "alex-sub", "openid onshelf:read onshelf:write", nil),
 		workID:    work.ID,

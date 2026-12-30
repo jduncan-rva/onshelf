@@ -34,7 +34,7 @@ const (
 
 type apiTestHarness struct {
 	t   *testing.T
-	srv *Server
+	srv *testServer
 	db  *sql.DB
 	// aliceID and bobID identify the two fixture users created by setupEnabledAPIHarness.
 	aliceID string
@@ -147,7 +147,7 @@ func TestAudiobookshelfDisabledAllowlist(t *testing.T) {
 		t.Fatalf("new enabled service: %v", err)
 	}
 	t.Cleanup(enabled.Stop)
-	linkH := &apiTestHarness{t: t, srv: newTestServer(Config{
+	linkH := &apiTestHarness{t: t, srv: newTestServer(t, Config{
 		Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: enabled,
 	})}
 	if r := linkH.doJSON("PUT", "/api/v1/audiobookshelf", map[string]string{
@@ -164,7 +164,7 @@ func TestAudiobookshelfDisabledAllowlist(t *testing.T) {
 		t.Fatalf("new disabled service: %v", err)
 	}
 	t.Cleanup(disabled.Stop)
-	h := &apiTestHarness{t: t, srv: newTestServer(Config{
+	h := &apiTestHarness{t: t, srv: newTestServer(t, Config{
 		Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: disabled,
 	})}
 
@@ -301,7 +301,7 @@ func setupEnabledAPIHarness(t *testing.T) (*apiTestHarness, *mockAPIABS, string,
 	}
 	t.Cleanup(svc.Stop)
 
-	h := &apiTestHarness{t: t, db: conn, aliceID: alice.ID, bobID: bob.ID, srv: newTestServer(Config{
+	h := &apiTestHarness{t: t, db: conn, aliceID: alice.ID, bobID: bob.ID, srv: newTestServer(t, Config{
 		Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: svc,
 	})}
 	return h, mock, aliceKey, bobKey
@@ -696,7 +696,7 @@ func setupPreemptAPIHarness(t *testing.T) (*apiTestHarness, *mockPreemptAPIABS, 
 	}
 	t.Cleanup(svc.Stop)
 
-	h := &apiTestHarness{t: t, db: conn, aliceID: alice.ID, srv: newTestServer(Config{
+	h := &apiTestHarness{t: t, db: conn, aliceID: alice.ID, srv: newTestServer(t, Config{
 		Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: svc,
 	})}
 	return h, mock, svc, aliceKey
@@ -989,7 +989,7 @@ func TestAudiobookshelfAPISimultaneousFailureMapping(t *testing.T) {
 			}
 			t.Cleanup(svc.Stop)
 
-			h := &apiTestHarness{t: t, db: conn, aliceID: alice.ID, bobID: bob.ID, srv: newTestServer(Config{
+			h := &apiTestHarness{t: t, db: conn, aliceID: alice.ID, bobID: bob.ID, srv: newTestServer(t, Config{
 				Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: svc,
 			})}
 			for _, who := range []struct{ key, tok string }{{aliceKey, testAliceSecret}, {bobKey, testBobABSToken}} {

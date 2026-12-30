@@ -167,11 +167,10 @@ func (s *Server) ssoReady(w http.ResponseWriter, r *http.Request) bool {
 
 // accountsExist reports whether initial local setup has completed.
 func (s *Server) accountsExist(ctx context.Context) (bool, error) {
-	if s.hasAccounts != nil {
-		return s.hasAccounts(ctx)
+	if s.hasAccounts == nil {
+		return false, errors.New("sso setup gate is not configured")
 	}
-	n, err := s.cfg.Auth.UserCount(ctx)
-	return n > 0, err
+	return s.hasAccounts(ctx)
 }
 
 func (s *Server) handleSSOStart(w http.ResponseWriter, r *http.Request) {

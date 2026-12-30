@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -17,11 +18,10 @@ import (
 	"testing"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
-	"github.com/jduncan-rva/onshelf/internal/db"
 	"github.com/jduncan-rva/onshelf/internal/library"
-	"github.com/jduncan-rva/onshelf/internal/metadata"
 	"github.com/jduncan-rva/onshelf/internal/openwarnings"
 	"github.com/jduncan-rva/onshelf/internal/openwarnings/taxonomy"
+	"github.com/jduncan-rva/onshelf/internal/tenant"
 	_ "modernc.org/sqlite"
 )
 
@@ -176,28 +176,23 @@ func newOWFixture(t *testing.T, disabled bool, withService bool) *owFixture {
 	t.Cleanup(ms.Close)
 
 	idp := newBearerIdP(t)
-	dir := t.TempDir()
-	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	provider, err := auth.NewSSOProvider(auth.SSOConfig{
+		ClientID: mockClientID, ClientSecret: mockClientSecret, RedirectURL: mockRedirectURL,
+		IssuerURL: idp.srv.URL, ResourceURI: bearerResourceURI, Transport: idp.srv.Client().Transport,
+	})
 	if err != nil {
-		t.Fatalf("open db: %v", err)
+		t.Fatalf("new sso provider: %v", err)
 	}
-	t.Cleanup(func() { _ = conn.Close() })
-
-	libStore := library.NewStore(conn, filepath.Join(dir, "covers"))
+	rf := newRouterFixture(t, provider)
 	var svc *openwarnings.Service
 	if withService {
-		control, err := db.OpenControl(filepath.Join(dir, "control.db"))
-		if err != nil {
-			t.Fatalf("open control db: %v", err)
-		}
-		t.Cleanup(func() { _ = control.Close() })
-		owState, err := openwarnings.NewControlStateStore(control)
+		owState, err := openwarnings.NewControlStateStore(rf.control)
 		if err != nil {
 			t.Fatalf("new openwarnings state store: %v", err)
 		}
 		svc, err = openwarnings.NewService(t.Context(), openwarnings.Config{
 			StateStore: owState,
-			DataDir:    dir,
+			DataDir:    rf.dataDir,
 			BaseURL:    ms.URL + "/",
 			Disabled:   disabled,
 			HTTPClient: ms.Client(),
@@ -206,51 +201,29 @@ func newOWFixture(t *testing.T, disabled bool, withService bool) *owFixture {
 			t.Fatalf("new openwarnings service: %v", err)
 		}
 		t.Cleanup(func() { _ = svc.Close() })
-		libStore.SetTaxonomyProvider(svc.Taxonomy)
+		rf.router.cfg.OpenWarnings = svc
+		rf.router.cfg.Family = func(_ context.Context, _ string, lease *tenant.Lease) (Config, error) {
+			lib := library.NewStore(lease.DB, lease.CoversDir)
+			lib.SetTaxonomyProvider(svc.Taxonomy)
+			return Config{Library: lib}, nil
+		}
 	}
 
-	provider, err := auth.NewSSOProvider(auth.SSOConfig{
-		ClientID: mockClientID, ClientSecret: mockClientSecret, RedirectURL: mockRedirectURL,
-		IssuerURL: idp.srv.URL, ResourceURI: bearerResourceURI, Transport: idp.srv.Client().Transport,
+	admin := rf.signIn("/api/v1/auth/setup", "alex@example.test", "password123", "Alex Reader")
+	fam := rf.me(admin).FamilyID
+	rf.want(http.StatusCreated, "POST", "/api/v1/users", admin, map[string]string{
+		"email": "sam@example.test", "display_name": "Sam", "password": "password123", "role": "member",
 	})
-	if err != nil {
-		t.Fatalf("new sso provider: %v", err)
-	}
-	authStore := auth.NewStore(conn)
-	hs := httptest.NewServer(newTestServer(Config{
-		Auth:         authStore,
-		Library:      libStore,
-		Resolver:     metadata.NewResolver(metadata.Config{Disabled: true}),
-		OpenWarnings: svc,
-		SSO:          provider,
-	}))
-	t.Cleanup(hs.Close)
-
-	base := &mcpFixture{t: t, url: hs.URL, conn: conn}
-	admin, err := authStore.SetupAdmin(t.Context(), "alex@example.test", "Alex Reader", "password123")
-	if err != nil {
-		t.Fatalf("setup admin: %v", err)
-	}
-	member, err := authStore.CreateUser(t.Context(), "sam@example.test", "Sam", "password123", "member")
-	if err != nil {
-		t.Fatalf("create member: %v", err)
-	}
-	adminCookie := sessionCookieFor(t, authStore, admin.ID)
-	adminKey := base.createKey(adminCookie)
-	memberKey := base.createKey(sessionCookieFor(t, authStore, member.ID))
-
-	adminLink := auth.SSOIdentity{Provider: idp.srv.URL, Subject: "alex-sub", Email: "alex@example.test", DisplayName: "Alex Reader", Role: "admin"}
-	if _, err := authStore.ResolveSSOIdentity(t.Context(), adminLink, auth.SSOPolicy{AllowEmailLinking: true}); err != nil {
-		t.Fatalf("link alex: %v", err)
-	}
+	member := rf.signIn("/api/v1/auth/login", "sam@example.test", "password123", "")
+	rf.linkSSO(fam, rf.me(admin), idp.srv.URL, "alex-sub")
 	return &owFixture{
 		t:           t,
-		url:         hs.URL,
-		handler:     hs.Config.Handler,
+		url:         rf.url,
+		handler:     rf.router,
 		mirror:      mirror,
-		adminCookie: adminCookie,
-		adminKey:    adminKey,
-		memberKey:   memberKey,
+		adminCookie: admin.cookie,
+		adminKey:    rf.apiKey(admin),
+		memberKey:   rf.apiKey(member),
 		adminOIDC:   idp.mint(t, "alex-sub", "openid onshelf:read onshelf:write", nil),
 		svc:         svc,
 	}

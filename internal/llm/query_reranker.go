@@ -46,10 +46,6 @@ type cachedScores struct {
 	expires time.Time
 }
 
-func NewQueryReranker(settings *RerankerStore) *QueryReranker {
-	return NewCachedQueryReranker(settings, "", NewRerankCache())
-}
-
 // NewRerankCache creates a bounded cache suitable for sharing across requests.
 func NewRerankCache() *RerankCache {
 	return &RerankCache{now: time.Now, order: list.New(), byKey: map[string]*list.Element{}}

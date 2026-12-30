@@ -38,7 +38,7 @@ func lookupRequest(t *testing.T, resolver *metadata.Resolver) func(path string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := newTestServer(Config{Auth: authStore, Library: library.NewStore(conn, filepath.Join(dir, "covers")), Resolver: resolver})
+	srv := newTestServer(t, Config{Auth: authStore, Library: library.NewStore(conn, filepath.Join(dir, "covers")), Resolver: resolver})
 	return func(path string) (int, map[string]any) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, path, nil)

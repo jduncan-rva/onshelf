@@ -55,16 +55,15 @@ type Config struct {
 }
 
 type Server struct {
-	cfg     Config
-	mux     *http.ServeMux
-	handler http.Handler
-	mcp     func() http.Handler
+	cfg Config
+	mux *http.ServeMux
+	mcp func() http.Handler
 	*sharedState
 	// rateLimits holds one household's endpoint budgets.
 	rateLimits *endpointLimiter
-	// tenant is set when a TenantRouter dispatches a request into one family.
+	// tenant is the family context for dispatched requests; nil only on TenantRouter.base.
 	tenant *familyBinding
-	// hasAccounts overrides the local user count that gates SSO before setup.
+	// hasAccounts checks whether initial local setup has completed (gates SSO before setup).
 	hasAccounts func(context.Context) (bool, error)
 	// search holds the optional hybrid-search embedder and reranker; nil stages are skipped.
 	search library.SearchProviders
@@ -98,15 +97,10 @@ func newServer(cfg Config, shared *sharedState, limits *endpointLimiter, binding
 	if cfg.Embeddings != nil {
 		s.search.Embedder = llm.NewQueryEmbedder(cfg.Embeddings)
 	}
-	if cfg.Reranker != nil {
-		if binding != nil && binding.rerankCache != nil {
-			s.search.Reranker = llm.NewCachedQueryReranker(cfg.Reranker, binding.family.ID, binding.rerankCache)
-		} else {
-			s.search.Reranker = llm.NewQueryReranker(cfg.Reranker)
-		}
+	if cfg.Reranker != nil && binding != nil && binding.rerankCache != nil {
+		s.search.Reranker = llm.NewCachedQueryReranker(cfg.Reranker, binding.family.ID, binding.rerankCache)
 	}
 	s.routes()
-	s.handler = protect(s.mux, cfg.CookieSecure)
 	return s
 }
 
@@ -127,11 +121,6 @@ func hasLongDeadline(r *http.Request) bool {
 		return true
 	}
 	return false
-}
-
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	extendLongDeadline(w, r)
-	s.handler.ServeHTTP(w, r)
 }
 
 func extendLongDeadline(w http.ResponseWriter, r *http.Request) {
@@ -160,7 +149,6 @@ func (s *Server) routes() {
 	// Public API endpoints
 	m.HandleFunc("GET /api/v1/health", s.handleHealth)
 	m.HandleFunc("GET /api/v1/openapi.yaml", s.handleOpenAPI)
-	m.HandleFunc("GET /api/v1/auth/sso/start", s.handleSSOStart)
 	m.HandleFunc("GET /api/v1/covers/{work_id}", s.requireAuth(s.handleCover))
 	m.HandleFunc("GET /api/v1/authors/{id}/photo", s.requireAuth(s.handleAuthorPhoto))
 
@@ -405,9 +393,8 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	})
 }
 
-// requireInstanceAdmin admits callers holding the instance-operations grant.
-// Family-routed requests need the control.db grant; family roles never imply
-// it. A standalone single-household Server treats its admins as the instance.
+// requireInstanceAdmin admits callers holding the instance-operations grant in
+// control.db; family roles never imply it.
 func (s *Server) requireInstanceAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		ok, err := s.isInstanceAdmin(r.Context(), currentUser(r))

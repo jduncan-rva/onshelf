@@ -31,7 +31,7 @@ func TestAuthorRoutesAuthPrivacyPhotoAndEnrich(t *testing.T) {
 
 	authStore := auth.NewStore(conn)
 	libStore := library.NewStore(conn, coversDir)
-	srv := newTestServer(Config{Auth: authStore, Library: libStore})
+	srv := newTestServer(t, Config{Auth: authStore, Library: libStore})
 
 	u1, err := authStore.SetupAdmin(ctx, "alice@example.com", "Alice", "password123")
 	if err != nil {

@@ -25,7 +25,7 @@ func TestHouseholdSearchLinksAPI(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 
 	store := auth.NewStore(conn)
-	srv := newTestServer(Config{
+	srv := newTestServer(t, Config{
 		Auth:    store,
 		Library: library.NewStore(conn, filepath.Join(dir, "covers")),
 	})

@@ -1072,7 +1072,7 @@ func TestAPIEnrichmentRequeueWakesEnricher(t *testing.T) {
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
 	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: upstream.URL, GoogleBooksBase: upstream.URL, HTTPClient: upstream.Client()})
 	enricher := metadata.NewEnricher(lib, resolver)
-	srv := enricherWakes(t, newTestServer(Config{Auth: auth.NewStore(conn), Library: lib, Resolver: resolver}), enricher)
+	srv := enricherWakes(t, newTestServer(t, Config{Auth: auth.NewStore(conn), Library: lib, Resolver: resolver}), enricher)
 
 	do := func(method, path, contentType, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -1607,7 +1607,7 @@ func TestLongRoutesExtendDeadlines(t *testing.T) {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	srv := newTestServer(Config{
+	srv := newTestServer(t, Config{
 		Auth:     auth.NewStore(conn),
 		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
 		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),

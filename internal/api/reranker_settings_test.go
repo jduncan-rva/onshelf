@@ -31,7 +31,7 @@ func TestHouseholdRerankerSettingsAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	authStore := auth.NewStore(conn)
-	srv := newTestServer(Config{Auth: authStore, Library: library.NewStore(conn, filepath.Join(dir, "covers")), Reranker: store})
+	srv := newTestServer(t, Config{Auth: authStore, Library: library.NewStore(conn, filepath.Join(dir, "covers")), Reranker: store})
 
 	const secret = "sk-reranker-secret-never-echoed"
 	mode := "ok"
@@ -65,6 +65,7 @@ func TestHouseholdRerankerSettingsAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv.grantInstanceAdmin(t, adminUser.ID)
 	memberUser, err := authStore.CreateUser(t.Context(), "member@example.test", "Member", "password123", "member")
 	if err != nil {
 		t.Fatal(err)
@@ -131,8 +132,8 @@ func TestHouseholdRerankerSettingsDecryptRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	authStore := auth.NewStore(conn)
-	newServer := func(rs *llm.RerankerStore) *Server {
-		return newTestServer(Config{Auth: authStore, Library: library.NewStore(conn, filepath.Join(dir, "covers")), Reranker: rs})
+	newServer := func(rs *llm.RerankerStore) *testServer {
+		return newTestServer(t, Config{Auth: authStore, Library: library.NewStore(conn, filepath.Join(dir, "covers")), Reranker: rs})
 	}
 	srv := newServer(store)
 
@@ -151,7 +152,7 @@ func TestHouseholdRerankerSettingsDecryptRecovery(t *testing.T) {
 	}))
 	t.Cleanup(mock.Close)
 
-	do := func(s *Server, method, path, body string, c *http.Cookie) *httptest.ResponseRecorder {
+	do := func(s *testServer, method, path, body string, c *http.Cookie) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
 		if body != "" {
 			req.Header.Set("Content-Type", "application/json")
@@ -168,6 +169,7 @@ func TestHouseholdRerankerSettingsDecryptRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv.grantInstanceAdmin(t, adminUser.ID)
 	admin := sessionCookieFor(t, authStore, adminUser.ID)
 
 	const base = "/api/v1/household/reranker"
@@ -185,6 +187,7 @@ func TestHouseholdRerankerSettingsDecryptRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	broken := newServer(foreign)
+	broken.grantInstanceAdmin(t, adminUser.ID)
 
 	noLeak := func(rec *httptest.ResponseRecorder) {
 		t.Helper()
@@ -240,11 +243,12 @@ func TestHouseholdRerankerTestBodyGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	authStore := auth.NewStore(conn)
-	srv := newTestServer(Config{Auth: authStore, Library: library.NewStore(conn, filepath.Join(dir, "covers")), Reranker: store})
+	srv := newTestServer(t, Config{Auth: authStore, Library: library.NewStore(conn, filepath.Join(dir, "covers")), Reranker: store})
 	adminUser, err := authStore.CreateUser(t.Context(), "admin@example.test", "Admin", "password123", "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv.grantInstanceAdmin(t, adminUser.ID)
 	admin := sessionCookieFor(t, authStore, adminUser.ID)
 
 	post := func(body io.Reader) *httptest.ResponseRecorder {

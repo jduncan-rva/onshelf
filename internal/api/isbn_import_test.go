@@ -30,7 +30,7 @@ func TestImportISBNsEndpoint(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	authStore := auth.NewStore(conn)
 	libStore := library.NewStore(conn, dir)
-	srv := newTestServer(Config{Auth: authStore, Library: libStore})
+	srv := newTestServer(t, Config{Auth: authStore, Library: libStore})
 
 	ctx := t.Context()
 	adminUser, err := authStore.CreateUser(ctx, "admin@example.test", "Admin", "password123", "admin")
@@ -193,7 +193,7 @@ func TestImportISBNsTokenLimit400(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	authStore := auth.NewStore(conn)
-	srv := newTestServer(Config{Auth: authStore, Library: library.NewStore(conn, dir)})
+	srv := newTestServer(t, Config{Auth: authStore, Library: library.NewStore(conn, dir)})
 	user, err := authStore.CreateUser(t.Context(), "isbnlim@example.test", "ISBN", "password123", "admin")
 	if err != nil {
 		t.Fatal(err)

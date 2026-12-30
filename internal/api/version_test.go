@@ -15,7 +15,7 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/version"
 )
 
-func newVersionTestServer(t *testing.T, checker *version.ReleaseChecker) (*Server, *http.Cookie, *http.Cookie) {
+func newVersionTestServer(t *testing.T, checker *version.ReleaseChecker) (*testServer, *http.Cookie, *http.Cookie) {
 	t.Helper()
 	dir := t.TempDir()
 	conn, err := db.Open(filepath.Join(dir, "api.db"))
@@ -25,13 +25,16 @@ func newVersionTestServer(t *testing.T, checker *version.ReleaseChecker) (*Serve
 	t.Cleanup(func() { _ = conn.Close() })
 
 	authStore := auth.NewStore(conn)
-	srv := newTestServer(Config{
+	srv := newTestServer(t, Config{
 		Auth:           authStore,
 		ReleaseChecker: checker,
 	})
 
 	admin, err := authStore.CreateUser(t.Context(), "admin@example.test", "Admin", "password123", "admin")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.control.SetInstanceAdmin(t.Context(), srv.tenant.family.ID, admin.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	member, err := authStore.CreateUser(t.Context(), "member@example.test", "Member", "password123", "member")
@@ -41,7 +44,7 @@ func newVersionTestServer(t *testing.T, checker *version.ReleaseChecker) (*Serve
 	return srv, sessionCookieFor(t, authStore, admin.ID), sessionCookieFor(t, authStore, member.ID)
 }
 
-func doVersionReq(srv *Server, method, path string, cookie *http.Cookie) *httptest.ResponseRecorder {
+func doVersionReq(srv *testServer, method, path string, cookie *http.Cookie) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, nil)
 	if cookie != nil {
 		req.AddCookie(cookie)

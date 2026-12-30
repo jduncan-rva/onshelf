@@ -19,7 +19,7 @@ func TestGoalsAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	srv := newTestServer(Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, filepath.Join(dir, "covers"))})
+	srv := newTestServer(t, Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, filepath.Join(dir, "covers"))})
 	store := auth.NewStore(conn)
 	admin, err := store.SetupAdmin(t.Context(), "a@example.test", "A", "password123")
 	if err != nil {
