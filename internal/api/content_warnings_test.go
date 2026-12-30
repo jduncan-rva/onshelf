@@ -440,7 +440,7 @@ func TestOpenWarningsOverlayParityDismissalsAndRefresh(t *testing.T) {
 	})
 	lib.SetOpenWarningsLookup(owStub)
 
-	hs := httptest.NewServer(newTestServer(Config{
+	hs := httptest.NewServer(newTestServer(t, Config{
 		Auth:     auth.NewStore(conn),
 		Library:  lib,
 		Resolver: metadata.NewResolver(metadata.Config{OpenLibraryBase: upstream.URL, GoogleBooksBase: upstream.URL, HTTPClient: upstream.Client()}),

@@ -64,7 +64,7 @@ func TestQueryRerankerCacheAndFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := NewQueryReranker(store)
+	q := NewCachedQueryReranker(store, "test-family", NewRerankCache())
 	now := time.Unix(1000, 0)
 	q.cache.now = func() time.Time { return now }
 	cands := []library.RerankCandidate{{WorkID: "a", Text: "Title: A"}, {WorkID: "b", Text: "Title: B"}}
@@ -155,7 +155,7 @@ func TestQueryRerankerEndpointChangeInvalidatesCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := NewQueryReranker(store)
+	q := NewCachedQueryReranker(store, "test-family", NewRerankCache())
 	cands := []library.RerankCandidate{{WorkID: "a", Text: "A"}, {WorkID: "b", Text: "B"}}
 	save := func(base string) {
 		t.Helper()

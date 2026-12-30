@@ -44,7 +44,7 @@ func newMCPFixtureWith(t *testing.T, resolver *metadata.Resolver) *mcpFixture {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	hs := httptest.NewServer(newTestServer(Config{
+	hs := httptest.NewServer(newTestServer(t, Config{
 		Auth:     auth.NewStore(conn),
 		Library:  library.NewStore(conn, filepath.Join(dir, "covers")),
 		Resolver: resolver,

@@ -1,18 +1,14 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
-	"github.com/jduncan-rva/onshelf/internal/db"
 )
 
 func TestSecurityAudit(t *testing.T) {
@@ -106,26 +102,20 @@ func TestAuditRejectedOIDCToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := db.Open(filepath.Join(t.TempDir(), "audit.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	var logs bytes.Buffer
-	s := newTestServer(Config{Auth: auth.NewStore(conn), SSO: provider, AuditLogger: slog.New(slog.NewJSONHandler(&logs, nil))})
+	f := newRouterFixture(t, provider)
 	for _, path := range []string{"/api/v1/auth/me", "/api/v1/mcp"} {
 		r := httptest.NewRequest("GET", path, nil)
 		r.Header.Set("Authorization", "Bearer secret-invalid-token")
 		r.RemoteAddr = "192.0.2.5:1234"
 		w := httptest.NewRecorder()
-		s.ServeHTTP(w, r)
+		f.router.ServeHTTP(w, r)
 		if w.Code != http.StatusUnauthorized {
 			t.Fatalf("%s status %d", path, w.Code)
 		}
 	}
-	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+	lines := strings.Split(strings.TrimSpace(f.logs.String()), "\n")
 	if len(lines) != 2 {
-		t.Fatalf("records: %s", logs.String())
+		t.Fatalf("records: %s", f.logs.String())
 	}
 	for _, line := range lines {
 		var record map[string]any

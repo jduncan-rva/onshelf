@@ -41,7 +41,7 @@ func TestOfflineSnapshotCookieSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
-	srv := newTestServer(Config{Auth: users, Library: lib})
+	srv := newTestServer(t, Config{Auth: users, Library: lib})
 	request := func(cookie, bearer string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest("GET", "/api/v1/offline-snapshot", nil)
@@ -274,7 +274,7 @@ func TestOfflineSnapshotContentWarnings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv := newTestServer(Config{Auth: users, Library: lib})
+	srv := newTestServer(t, Config{Auth: users, Library: lib})
 	req := httptest.NewRequest("GET", "/api/v1/offline-snapshot", nil)
 	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: token})
 	rec := httptest.NewRecorder()
@@ -378,7 +378,7 @@ func TestOfflineSnapshotRoutedFamilies(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wantUser := authStatusUser(tc.session)
-			if wantUser.FamilyID != tc.wantFamily || wantUser.FamilyID == "" || wantUser.FamilyID == standaloneFamilyID {
+			if wantUser.FamilyID != tc.wantFamily || wantUser.FamilyID == "" || wantUser.FamilyID == "standalone" {
 				t.Fatalf("auth/status user = %+v, want routed family %q", wantUser, tc.wantFamily)
 			}
 			res, body := f.do("GET", "/api/v1/offline-snapshot", reqAuth{cookie: tc.session.cookie, bearer: tc.conflict}, nil)

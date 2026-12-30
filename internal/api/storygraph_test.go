@@ -35,7 +35,7 @@ func TestStoryGraphUploadLimit(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	authStore := auth.NewStore(conn)
-	srv := newTestServer(Config{Auth: authStore, Library: library.NewStore(conn, dir)})
+	srv := newTestServer(t, Config{Auth: authStore, Library: library.NewStore(conn, dir)})
 	user, err := authStore.CreateUser(t.Context(), "r@example.test", "R", "password123", "admin")
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +106,7 @@ func TestGoodreadsUpload(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	authStore := auth.NewStore(conn)
-	srv := newTestServer(Config{Auth: authStore, Library: library.NewStore(conn, dir)})
+	srv := newTestServer(t, Config{Auth: authStore, Library: library.NewStore(conn, dir)})
 	user, err := authStore.CreateUser(t.Context(), "g@example.test", "G", "password123", "admin")
 	if err != nil {
 		t.Fatal(err)
@@ -167,7 +167,7 @@ func TestStoryGraphAndGoodreadsConcurrentUploads(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	authStore := auth.NewStore(conn)
 	libStore := library.NewStore(conn, dir)
-	srv := newTestServer(Config{Auth: authStore, Library: libStore})
+	srv := newTestServer(t, Config{Auth: authStore, Library: libStore})
 
 	alice, err := authStore.CreateUser(t.Context(), "alice@example.test", "Alice", "password123", "admin")
 	if err != nil {
@@ -330,7 +330,7 @@ func newCanceledImportTestServer(t *testing.T) (http.Handler, *sql.DB, *http.Coo
 	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: upstream.URL, GoogleBooksBase: upstream.URL, HTTPClient: upstream.Client()})
 	enricher := metadata.NewEnricher(lib, resolver)
 	authStore := auth.NewStore(conn)
-	srv := enricherWakes(t, newTestServer(Config{Auth: authStore, Library: lib, Resolver: resolver}), enricher)
+	srv := enricherWakes(t, newTestServer(t, Config{Auth: authStore, Library: lib, Resolver: resolver}), enricher)
 	admin, err := authStore.CreateUser(t.Context(), "admin@example.test", "Admin", "password123", "admin")
 	if err != nil {
 		t.Fatal(err)
@@ -404,7 +404,7 @@ func TestImportConcurrentLimit429(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	authStore := auth.NewStore(conn)
-	srv := newTestServer(Config{Auth: authStore, Library: library.NewStore(conn, dir)})
+	srv := newTestServer(t, Config{Auth: authStore, Library: library.NewStore(conn, dir)})
 	user, err := authStore.CreateUser(t.Context(), "c@example.test", "C", "password123", "admin")
 	if err != nil {
 		t.Fatal(err)
@@ -426,7 +426,7 @@ func TestImportConcurrentLimit429(t *testing.T) {
 	})
 
 	// A separate Server has independent import slots.
-	other := newTestServer(Config{})
+	other := newTestServer(t, Config{})
 	if rel, ok := other.acquireImportSlot(); !ok {
 		t.Fatal("other server import slot blocked by saturated server")
 	} else {
@@ -478,7 +478,7 @@ func TestImportConcurrentLimit429(t *testing.T) {
 	}
 }
 
-func newImportTestServer(t *testing.T, email string) (*Server, *sql.DB, string, *http.Cookie) {
+func newImportTestServer(t *testing.T, email string) (*testServer, *sql.DB, string, *http.Cookie) {
 	t.Helper()
 	dir := t.TempDir()
 	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
@@ -487,7 +487,7 @@ func newImportTestServer(t *testing.T, email string) (*Server, *sql.DB, string, 
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	authStore := auth.NewStore(conn)
-	srv := newTestServer(Config{Auth: authStore, Library: library.NewStore(conn, dir)})
+	srv := newTestServer(t, Config{Auth: authStore, Library: library.NewStore(conn, dir)})
 	user, err := authStore.CreateUser(t.Context(), email, "Test", "password123", "admin")
 	if err != nil {
 		t.Fatal(err)

@@ -40,7 +40,7 @@ func TestAPIPersonalTags(t *testing.T) {
 		t.Fatal(err)
 	}
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
-	srv := newTestServer(Config{Auth: users, Library: lib})
+	srv := newTestServer(t, Config{Auth: users, Library: lib})
 	work, err := lib.CreateWork(ctx, a.ID, library.CreateWorkInput{Title: "Shared", Owned: true, Tags: []string{"Alice"}})
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +106,7 @@ func TestAPITagsScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
-	srv := newTestServer(Config{Auth: users, Library: lib})
+	srv := newTestServer(t, Config{Auth: users, Library: lib})
 
 	ownedTBR, err := lib.CreateWork(ctx, alice.ID, library.CreateWorkInput{
 		Title: "Owned TBR", Owned: true, Status: "tbr", Tags: []string{"owned-tbr", "shared-tag"},

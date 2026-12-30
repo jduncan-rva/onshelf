@@ -36,7 +36,7 @@ func TestAPIGenresScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
-	srv := newTestServer(Config{Auth: users, Library: lib})
+	srv := newTestServer(t, Config{Auth: users, Library: lib})
 
 	ownedTBR, err := lib.CreateWork(ctx, alice.ID, library.CreateWorkInput{Title: "Owned TBR", Owned: true, Status: "tbr"})
 	if err != nil {

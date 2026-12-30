@@ -67,7 +67,7 @@ func TestAuditConfigEvents(t *testing.T) {
 	t.Cleanup(abs.Stop)
 
 	var logs bytes.Buffer
-	s := newTestServer(Config{
+	s := newTestServer(t, Config{
 		AuditLogger:    slog.New(slog.NewJSONHandler(&logs, nil)),
 		Auth:           authStore,
 		Library:        libStore,
@@ -78,6 +78,7 @@ func TestAuditConfigEvents(t *testing.T) {
 		OpenWarnings:   ow,
 		Audiobookshelf: abs,
 	})
+	s.grantInstanceAdmin(t, admin.ID)
 
 	const (
 		llmKey       = "sk-audit-llm-secret"

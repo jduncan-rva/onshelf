@@ -45,7 +45,7 @@ func TestPasswordRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := newTestServer(Config{Auth: store})
+	srv := newTestServer(t, Config{Auth: store})
 	request := func(method, path, body, cookie, authorization string, want int) string {
 		t.Helper()
 		req := httptest.NewRequest(method, "/api/v1/"+path, strings.NewReader(body))

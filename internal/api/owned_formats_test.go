@@ -39,7 +39,7 @@ func newOwnedFormatsFixture(t *testing.T) *ownedFormatsFixture {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
-	hs := httptest.NewServer(newTestServer(Config{
+	hs := httptest.NewServer(newTestServer(t, Config{
 		Auth:     auth.NewStore(conn),
 		Library:  lib,
 		Resolver: metadata.NewResolver(metadata.Config{Disabled: true}),

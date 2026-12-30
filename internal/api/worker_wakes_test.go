@@ -35,7 +35,7 @@ func TestPooledWorkerWakes(t *testing.T) {
 	}
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
 	authStore := auth.NewStore(conn)
-	srv := newTestServer(Config{
+	srv := newTestServer(t, Config{
 		Auth:       authStore,
 		Library:    lib,
 		Resolver:   metadata.NewResolver(metadata.Config{}),
@@ -65,6 +65,7 @@ func TestPooledWorkerWakes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv.grantInstanceAdmin(t, user.ID)
 	cookie := sessionCookieFor(t, authStore, user.ID)
 
 	if rec := do("POST", "/api/v1/works", "application/json", `{}`, cookie, true); rec.Code != http.StatusBadRequest {

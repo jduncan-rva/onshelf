@@ -65,7 +65,7 @@ func TestInternalErrorsAreRedacted(t *testing.T) {
 
 func TestCSVImportRedactsInternalErrors(t *testing.T) {
 	t.Parallel()
-	s := newTestServer(Config{})
+	s := newTestServer(t, Config{})
 	run := func(err error) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest("POST", "/api/v1/import/storygraph", strings.NewReader("x"))

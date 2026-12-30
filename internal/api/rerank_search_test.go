@@ -100,7 +100,7 @@ func TestRerankedSearchRESTAndMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hs := httptest.NewServer(newTestServer(Config{Auth: auth.NewStore(conn), Library: lib, Embeddings: embeddings, Reranker: reranker}))
+	hs := httptest.NewServer(newTestServer(t, Config{Auth: auth.NewStore(conn), Library: lib, Embeddings: embeddings, Reranker: reranker}))
 	t.Cleanup(hs.Close)
 	f := &mcpFixture{t: t, url: hs.URL, conn: conn}
 	store := auth.NewStore(conn)
