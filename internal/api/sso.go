@@ -189,28 +189,6 @@ func (s *Server) handleSSOStart(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, target, http.StatusFound)
 }
 
-func (s *Server) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
-	identity, ok := s.ssoCallbackIdentity(w, r)
-	if !ok {
-		return
-	}
-	u, err := s.cfg.Auth.ResolveSSOIdentity(r.Context(), identity, s.cfg.SSO.Policy())
-	if err != nil {
-		s.redirectSSOError(w, r, ssoErrorCode(err), "resolve identity failed: %v", err)
-		return
-	}
-	if err := s.revokePresentedSession(r); err != nil {
-		s.redirectSSOError(w, r, "failed", "%v", err)
-		return
-	}
-	tok, exp, err := s.cfg.Auth.CreateSession(r.Context(), u.ID)
-	if err != nil {
-		s.redirectSSOError(w, r, ssoErrorCode(err), "create session failed: %v", err)
-		return
-	}
-	s.finishSSOLogin(w, withCaller(r, u, nil), u, tok, exp)
-}
-
 func (s *Server) finishSSOLogin(w http.ResponseWriter, r *http.Request, u *auth.User, tok string, exp time.Time) {
 	s.setSessionCookie(w, tok, exp)
 	s.audit(r, "auth.sso_login", "success", u.ID)

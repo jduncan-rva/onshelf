@@ -160,12 +160,7 @@ func (s *Server) routes() {
 	// Public API endpoints
 	m.HandleFunc("GET /api/v1/health", s.handleHealth)
 	m.HandleFunc("GET /api/v1/openapi.yaml", s.handleOpenAPI)
-	m.HandleFunc("GET /api/v1/auth/status", s.handleAuthStatus)
-	m.HandleFunc("POST /api/v1/auth/setup", requireJSON(s.handleSetup))
-	m.HandleFunc("POST /api/v1/auth/login", requireJSON(s.handleLogin))
-	m.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
 	m.HandleFunc("GET /api/v1/auth/sso/start", s.handleSSOStart)
-	m.HandleFunc("GET /api/v1/auth/sso/callback", s.handleSSOCallback)
 	m.HandleFunc("GET /api/v1/covers/{work_id}", s.requireAuth(s.handleCover))
 	m.HandleFunc("GET /api/v1/authors/{id}/photo", s.requireAuth(s.handleAuthorPhoto))
 
