@@ -34,15 +34,13 @@ func TestStoryGraphUploadLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	srv := newTestServer(Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, dir)})
-	setup := httptest.NewRequest("POST", "/api/v1/auth/setup", strings.NewReader(`{"email":"r@example.test","display_name":"R","password":"password123"}`))
-	setup.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, setup)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
+	authStore := auth.NewStore(conn)
+	srv := newTestServer(Config{Auth: authStore, Library: library.NewStore(conn, dir)})
+	user, err := authStore.CreateUser(t.Context(), "r@example.test", "R", "password123", "admin")
+	if err != nil {
+		t.Fatal(err)
 	}
-	cookie := rec.Result().Cookies()[0]
+	cookie := sessionCookieFor(t, authStore, user.ID)
 	upload := func(body io.Reader, contentType string, unknownLength bool, want int) {
 		t.Helper()
 		req := httptest.NewRequest("POST", "/api/v1/import/storygraph", body)
@@ -107,15 +105,13 @@ func TestGoodreadsUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	srv := newTestServer(Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, dir)})
-	setup := httptest.NewRequest("POST", "/api/v1/auth/setup", strings.NewReader(`{"email":"g@example.test","display_name":"G","password":"password123"}`))
-	setup.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, setup)
-	if rec.Code != 201 {
-		t.Fatalf("setup: %d %s", rec.Code, rec.Body)
+	authStore := auth.NewStore(conn)
+	srv := newTestServer(Config{Auth: authStore, Library: library.NewStore(conn, dir)})
+	user, err := authStore.CreateUser(t.Context(), "g@example.test", "G", "password123", "admin")
+	if err != nil {
+		t.Fatal(err)
 	}
-	cookie := rec.Result().Cookies()[0]
+	cookie := sessionCookieFor(t, authStore, user.ID)
 	csv := "Title,Author,Exclusive Shelf,Owned Copies\nBook,Writer,read,1\n"
 	send := func(body io.Reader, ct string, auth bool, want int) string {
 		t.Helper()
@@ -173,39 +169,21 @@ func TestStoryGraphAndGoodreadsConcurrentUploads(t *testing.T) {
 	libStore := library.NewStore(conn, dir)
 	srv := newTestServer(Config{Auth: authStore, Library: libStore})
 
-	setup := httptest.NewRequest("POST", "/api/v1/auth/setup", strings.NewReader(`{"email":"alice@example.test","display_name":"Alice","password":"password123"}`))
-	setup.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, setup)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
-	}
-	aliceCookie := rec.Result().Cookies()[0]
-	var setupResp struct {
-		User struct {
-			ID string `json:"id"`
-		} `json:"user"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &setupResp); err != nil || setupResp.User.ID == "" {
-		t.Fatalf("decode setup user: %s err=%v", rec.Body.String(), err)
-	}
-	aliceID := setupResp.User.ID
-
-	bob, err := authStore.CreateUser(setup.Context(), "bob@example.test", "Bob", "password123", "member")
+	alice, err := authStore.CreateUser(t.Context(), "alice@example.test", "Alice", "password123", "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
-	login := httptest.NewRequest("POST", "/api/v1/auth/login", strings.NewReader(`{"email":"bob@example.test","password":"password123"}`))
-	login.Header.Set("Content-Type", "application/json")
-	loginRec := httptest.NewRecorder()
-	srv.ServeHTTP(loginRec, login)
-	if loginRec.Code != http.StatusOK {
-		t.Fatalf("login: %d %s", loginRec.Code, loginRec.Body.String())
+	aliceID := alice.ID
+	aliceCookie := sessionCookieFor(t, authStore, aliceID)
+
+	bob, err := authStore.CreateUser(t.Context(), "bob@example.test", "Bob", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
 	}
-	bobCookie := loginRec.Result().Cookies()[0]
+	bobCookie := sessionCookieFor(t, authStore, bob.ID)
 
 	// Seed a work with an existing manual copy so Goodreads uploads must preserve it and only add the delta.
-	manual, err := libStore.CreateWork(setup.Context(), aliceID, library.CreateWorkInput{
+	manual, err := libStore.CreateWork(t.Context(), aliceID, library.CreateWorkInput{
 		Title: "Dune", Authors: []string{"Frank Herbert"}, ISBN: "9780441172719", Owned: true, Format: "paperback",
 	})
 	if err != nil {
@@ -251,12 +229,12 @@ func TestStoryGraphAndGoodreadsConcurrentUploads(t *testing.T) {
 	if sgOut[0].CopiesAdded != 1 || sgOut[1].CopiesAdded != 1 {
 		t.Fatalf("storygraph copies_added = %d + %d, want 1", sgOut[0].CopiesAdded, sgOut[1].CopiesAdded)
 	}
-	works, _, err := libStore.ListWorks(setup.Context(), aliceID, library.ListFilter{Query: "9780553293357"})
+	works, _, err := libStore.ListWorks(t.Context(), aliceID, library.ListFilter{Query: "9780553293357"})
 	if err != nil || len(works) != 1 {
 		t.Fatalf("lookup foundation = %+v, err=%v", works, err)
 	}
 	for _, uid := range []string{aliceID, bob.ID} {
-		foundation, err := libStore.GetWork(setup.Context(), uid, works[0].ID)
+		foundation, err := libStore.GetWork(t.Context(), uid, works[0].ID)
 		if err != nil || len(foundation.Copies) != 1 || foundation.Copies[0].Quantity != 1 || foundation.Copies[0].OwnerUserID != uid {
 			t.Fatalf("foundation %s %+v %v", uid, foundation, err)
 		}
@@ -267,11 +245,11 @@ func TestStoryGraphAndGoodreadsConcurrentUploads(t *testing.T) {
 	if grOut[0].CopiesAdded != 1 || grOut[1].CopiesAdded != 1 {
 		t.Fatalf("goodreads copies_added = %d + %d, want 1", grOut[0].CopiesAdded, grOut[1].CopiesAdded)
 	}
-	dune, err := libStore.GetWork(setup.Context(), aliceID, manual.ID)
+	dune, err := libStore.GetWork(t.Context(), aliceID, manual.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bobDune, err := libStore.GetWork(setup.Context(), bob.ID, manual.ID)
+	bobDune, err := libStore.GetWork(t.Context(), bob.ID, manual.ID)
 	if err != nil || len(bobDune.Copies) != 1 || bobDune.Copies[0].Quantity != 3 || bobDune.Copies[0].OwnerUserID != bob.ID {
 		t.Fatalf("bob Dune %+v %v", bobDune, err)
 	}
@@ -351,14 +329,11 @@ func newCanceledImportTestServer(t *testing.T) (http.Handler, *sql.DB, *http.Coo
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
 	resolver := metadata.NewResolver(metadata.Config{OpenLibraryBase: upstream.URL, GoogleBooksBase: upstream.URL, HTTPClient: upstream.Client()})
 	enricher := metadata.NewEnricher(lib, resolver)
-	srv := enricherWakes(t, newTestServer(Config{Auth: auth.NewStore(conn), Library: lib, Resolver: resolver}), enricher)
-
-	setup := httptest.NewRequest("POST", "/api/v1/auth/setup", strings.NewReader(`{"email":"admin@example.test","display_name":"Admin","password":"password123"}`))
-	setup.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, setup)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
+	authStore := auth.NewStore(conn)
+	srv := enricherWakes(t, newTestServer(Config{Auth: authStore, Library: lib, Resolver: resolver}), enricher)
+	admin, err := authStore.CreateUser(t.Context(), "admin@example.test", "Admin", "password123", "admin")
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	waitForHit := func() {
@@ -375,7 +350,7 @@ func newCanceledImportTestServer(t *testing.T) (http.Handler, *sql.DB, *http.Coo
 		}
 		t.Fatal("enricher never woke after canceled import")
 	}
-	return srv, conn, rec.Result().Cookies()[0], waitForHit
+	return srv, conn, sessionCookieFor(t, authStore, admin.ID), waitForHit
 }
 
 func TestCSVImportCanceledNotifiesEnricher(t *testing.T) {
@@ -428,15 +403,13 @@ func TestImportConcurrentLimit429(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	srv := newTestServer(Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, dir)})
-	setup := httptest.NewRequest("POST", "/api/v1/auth/setup", strings.NewReader(`{"email":"c@example.test","display_name":"C","password":"password123"}`))
-	setup.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, setup)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
+	authStore := auth.NewStore(conn)
+	srv := newTestServer(Config{Auth: authStore, Library: library.NewStore(conn, dir)})
+	user, err := authStore.CreateUser(t.Context(), "c@example.test", "C", "password123", "admin")
+	if err != nil {
+		t.Fatal(err)
 	}
-	cookie := rec.Result().Cookies()[0]
+	cookie := sessionCookieFor(t, authStore, user.ID)
 
 	releases := make([]func(), 0, maxConcurrentImports)
 	for range maxConcurrentImports {
@@ -513,16 +486,13 @@ func newImportTestServer(t *testing.T, email string) (*Server, *sql.DB, string, 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	srv := newTestServer(Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, dir)})
-	body := fmt.Sprintf(`{"email":%q,"display_name":"Test","password":"password123"}`, email)
-	setup := httptest.NewRequest("POST", "/api/v1/auth/setup", strings.NewReader(body))
-	setup.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, setup)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
+	authStore := auth.NewStore(conn)
+	srv := newTestServer(Config{Auth: authStore, Library: library.NewStore(conn, dir)})
+	user, err := authStore.CreateUser(t.Context(), email, "Test", "password123", "admin")
+	if err != nil {
+		t.Fatal(err)
 	}
-	return srv, conn, dir, rec.Result().Cookies()[0]
+	return srv, conn, dir, sessionCookieFor(t, authStore, user.ID)
 }
 
 func TestCSVImportRowLimit400(t *testing.T) {

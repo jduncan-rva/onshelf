@@ -107,29 +107,19 @@ func newEnrichWorkFixture(t *testing.T) *enrichWorkFixture {
 		HTTPClient:      upstream.Client(),
 	})
 	f.enricher = metadata.NewEnricher(f.lib, resolver)
+	authStore := auth.NewStore(conn)
 	f.srv = newTestServer(Config{
-		Auth:     auth.NewStore(conn),
+		Auth:     authStore,
 		Library:  f.lib,
 		Resolver: resolver,
 	})
 
-	setupReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", strings.NewReader(`{"email":"alex@example.test","display_name":"Alex Reader","password":"password123"}`))
-	setupReq.Header.Set("Content-Type", "application/json")
-	setupRec := httptest.NewRecorder()
-	f.srv.ServeHTTP(setupRec, setupReq)
-	if setupRec.Code != http.StatusCreated {
-		t.Fatalf("setup = %d: %s", setupRec.Code, setupRec.Body.String())
+	user, err := authStore.CreateUser(t.Context(), "alex@example.test", "Alex Reader", "password123", "admin")
+	if err != nil {
+		t.Fatal(err)
 	}
-	f.cookie = setupRec.Result().Cookies()[0]
-	var payload struct {
-		User struct {
-			ID string `json:"id"`
-		} `json:"user"`
-	}
-	if err := json.Unmarshal(setupRec.Body.Bytes(), &payload); err != nil || payload.User.ID == "" {
-		t.Fatalf("decode setup user: %s (%v)", setupRec.Body.String(), err)
-	}
-	f.userID = payload.User.ID
+	f.cookie = sessionCookieFor(t, authStore, user.ID)
+	f.userID = user.ID
 	return f
 }
 

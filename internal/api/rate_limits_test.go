@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -70,27 +69,10 @@ func newRateLimitTestEnv(t *testing.T) *rateLimitTestEnv {
 	}
 	srv.rateLimits.now = func() time.Time { return e.now }
 
-	e.admin = e.login("admin@example.test", "password123")
-	e.alice = e.login("alice@example.test", "password123")
-	e.bob = e.login("bob@example.test", "password123")
+	e.admin = sessionCookieFor(t, authStore, adminUser.ID)
+	e.alice = sessionCookieFor(t, authStore, aliceUser.ID)
+	e.bob = sessionCookieFor(t, authStore, bobUser.ID)
 	return e
-}
-
-func (e *rateLimitTestEnv) login(email, password string) *http.Cookie {
-	e.t.Helper()
-	body := fmt.Sprintf(`{"email":%q,"password":%q}`, email, password)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	e.srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		e.t.Fatalf("login %s = %d: %s", email, rec.Code, rec.Body.String())
-	}
-	c := findCookie(rec, auth.SessionCookieName)
-	if c == nil {
-		e.t.Fatalf("login %s missing session cookie", email)
-	}
-	return c
 }
 
 type routeSpec struct {

@@ -48,8 +48,9 @@ func TestHouseholdLLMSettingsAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	authStore := auth.NewStore(conn)
 	srv := newTestServer(Config{
-		Auth:    auth.NewStore(conn),
+		Auth:    authStore,
 		Library: library.NewStore(conn, filepath.Join(dir, "covers")),
 		LLM:     store,
 	})
@@ -81,19 +82,16 @@ func TestHouseholdLLMSettingsAPI(t *testing.T) {
 		srv.ServeHTTP(rec, req)
 		return rec
 	}
-	setup := do(http.MethodPost, "/api/v1/auth/setup", `{"email":"admin@example.test","display_name":"Admin","password":"password123"}`, nil)
-	if setup.Code != http.StatusCreated {
-		t.Fatalf("setup: %d %s", setup.Code, setup.Body.String())
+	adminUser, err := authStore.CreateUser(t.Context(), "admin@example.test", "Admin", "password123", "admin")
+	if err != nil {
+		t.Fatal(err)
 	}
-	admin := setup.Result().Cookies()[0]
-	if r := do(http.MethodPost, "/api/v1/users", `{"email":"member@example.test","display_name":"Member","password":"password123","role":"member"}`, admin); r.Code != http.StatusCreated {
-		t.Fatalf("create member: %d %s", r.Code, r.Body.String())
+	memberUser, err := authStore.CreateUser(t.Context(), "member@example.test", "Member", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
 	}
-	login := do(http.MethodPost, "/api/v1/auth/login", `{"email":"member@example.test","password":"password123"}`, nil)
-	if login.Code != http.StatusOK {
-		t.Fatalf("login member: %d", login.Code)
-	}
-	member := login.Result().Cookies()[0]
+	admin := sessionCookieFor(t, authStore, adminUser.ID)
+	member := sessionCookieFor(t, authStore, memberUser.ID)
 
 	put := func(body string) *httptest.ResponseRecorder {
 		return do(http.MethodPut, "/api/v1/household/llm", body, admin)
@@ -233,11 +231,11 @@ func TestHouseholdLLMDecryptRecovery(t *testing.T) {
 		return rec
 	}
 
-	setup := do(srv, http.MethodPost, "/api/v1/auth/setup", `{"email":"admin@example.test","display_name":"Admin","password":"password123"}`, nil)
-	if setup.Code != http.StatusCreated {
-		t.Fatalf("setup: %d %s", setup.Code, setup.Body.String())
+	adminUser, err := authStore.CreateUser(ctx, "admin@example.test", "Admin", "password123", "admin")
+	if err != nil {
+		t.Fatal(err)
 	}
-	admin := setup.Result().Cookies()[0]
+	admin := sessionCookieFor(t, authStore, adminUser.ID)
 
 	saveBody := func(key string) string {
 		return `{"enabled":true,"base_url":"` + mock.URL + `/v1","model_id":"m","api_key":"` + key + `"}`
@@ -386,8 +384,9 @@ func TestHouseholdLLMTestRejectsNonOKPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	authStore := auth.NewStore(conn)
 	srv := newTestServer(Config{
-		Auth:    auth.NewStore(conn),
+		Auth:    authStore,
 		Library: library.NewStore(conn, filepath.Join(dir, "covers")),
 		LLM:     store,
 	})
@@ -408,11 +407,11 @@ func TestHouseholdLLMTestRejectsNonOKPayload(t *testing.T) {
 		srv.ServeHTTP(rec, req)
 		return rec
 	}
-	setup := do(http.MethodPost, "/api/v1/auth/setup", `{"email":"admin@example.test","display_name":"Admin","password":"password123"}`, nil)
-	if setup.Code != http.StatusCreated {
-		t.Fatalf("setup: %d %s", setup.Code, setup.Body.String())
+	adminUser, err := authStore.CreateUser(t.Context(), "admin@example.test", "Admin", "password123", "admin")
+	if err != nil {
+		t.Fatal(err)
 	}
-	admin := setup.Result().Cookies()[0]
+	admin := sessionCookieFor(t, authStore, adminUser.ID)
 	if r := do(http.MethodPut, "/api/v1/household/llm", `{"enabled":true,"base_url":"`+mock.URL+`/v1","model_id":"m"}`, admin); r.Code != http.StatusOK {
 		t.Fatalf("save: %d %s", r.Code, r.Body.String())
 	}
