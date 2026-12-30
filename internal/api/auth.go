@@ -245,6 +245,23 @@ func (s *Server) handleSetPassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "use PUT /api/v1/auth/password to change your own password")
 		return
 	}
+	if s.tenant != nil {
+		granted, err := s.tenant.control.IsInstanceAdmin(r.Context(), s.tenant.family.ID, id)
+		if err == nil && granted {
+			var callerGranted bool
+			callerGranted, err = s.isInstanceAdmin(r.Context(), currentUser(r))
+			if err == nil && !callerGranted {
+				s.audit(r, "user.password_reset", "failure", id)
+				writeErr(w, http.StatusForbidden, "instance admin grant required")
+				return
+			}
+		}
+		if err != nil {
+			s.audit(r, "user.password_reset", "failure", id)
+			mapErr(w, err)
+			return
+		}
+	}
 	var body struct {
 		Password string `json:"password"`
 	}

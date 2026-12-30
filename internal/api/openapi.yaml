@@ -1712,7 +1712,7 @@ paths:
         "200": { description: "Password reset; returns {ok:true}" }
         "400": { description: Invalid body or password length or attempted self-reset }
         "401": { description: Authentication required }
-        "403": { description: Admin access required, or the caller is an OIDC access token }
+        "403": { description: Admin access required, the caller is an OIDC access token, or the target has an instance-admin grant and the caller does not }
         "404": { description: Target user not found }
   /families:
     get:

@@ -142,3 +142,42 @@ func TestAuditRejectedOIDCToken(t *testing.T) {
 		}
 	}
 }
+
+func TestTenantPrivilegedPasswordReset(t *testing.T) {
+	t.Parallel()
+	f := newRouterFixture(t, nil)
+	owner := f.signIn("/api/v1/auth/setup", "owner@example.test", "owner-password", "Owner")
+	ownerUser := f.me(owner)
+	var admin userJSON
+	if err := json.Unmarshal(f.want(201, "POST", "/api/v1/users", owner, map[string]string{
+		"email": "admin@example.test", "display_name": "Admin", "password": "admin-password", "role": "admin",
+	}), &admin); err != nil {
+		t.Fatal(err)
+	}
+	other := f.signIn("/api/v1/auth/login", "admin@example.test", "admin-password", "")
+	path := "/api/v1/users/" + ownerUser.ID + "/password"
+	f.want(403, "PUT", path, other, map[string]string{"password": "changed-password"})
+	f.want(200, "GET", "/api/v1/auth/me", owner, nil)
+	f.signIn("/api/v1/auth/login", "owner@example.test", "owner-password", "")
+	found := false
+	for _, line := range strings.Split(strings.TrimSpace(f.logs.String()), "\n") {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatal(err)
+		}
+		if record["event"] == "user.password_reset" && record["outcome"] == "failure" && record["target_id"] == ownerUser.ID && record["actor_id"] == admin.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("missing target password reset failure audit")
+	}
+	f.want(200, "PUT", "/api/v1/users/"+admin.ID+"/password", owner, map[string]string{"password": "changed-password"})
+	f.want(401, "GET", "/api/v1/auth/me", other, nil)
+	other = f.signIn("/api/v1/auth/login", "admin@example.test", "changed-password", "")
+	if err := f.control.SetInstanceAdmin(t.Context(), ownerUser.FamilyID, admin.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	f.want(200, "PUT", path, other, map[string]string{"password": "new-owner-password"})
+	f.want(401, "GET", "/api/v1/auth/me", owner, nil)
+}
