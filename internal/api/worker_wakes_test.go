@@ -34,8 +34,9 @@ func TestPooledWorkerWakes(t *testing.T) {
 		t.Fatal(err)
 	}
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
+	authStore := auth.NewStore(conn)
 	srv := newTestServer(Config{
-		Auth:       auth.NewStore(conn),
+		Auth:       authStore,
 		Library:    lib,
 		Resolver:   metadata.NewResolver(metadata.Config{}),
 		LLM:        llmStore,
@@ -60,11 +61,11 @@ func TestPooledWorkerWakes(t *testing.T) {
 		srv.ServeHTTP(rec, req)
 		return rec
 	}
-	setup := do("POST", "/api/v1/auth/setup", "application/json", `{"email":"a@example.test","display_name":"A","password":"password123"}`, nil, true)
-	if setup.Code != http.StatusCreated {
-		t.Fatalf("setup = %d: %s", setup.Code, setup.Body.String())
+	user, err := authStore.CreateUser(t.Context(), "a@example.test", "A", "password123", "admin")
+	if err != nil {
+		t.Fatal(err)
 	}
-	cookie := setup.Result().Cookies()[0]
+	cookie := sessionCookieFor(t, authStore, user.ID)
 
 	if rec := do("POST", "/api/v1/works", "application/json", `{}`, cookie, true); rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid create = %d: %s", rec.Code, rec.Body.String())

@@ -32,26 +32,17 @@ func TestImportISBNsEndpoint(t *testing.T) {
 	libStore := library.NewStore(conn, dir)
 	srv := newTestServer(Config{Auth: authStore, Library: libStore})
 
-	setup := httptest.NewRequest("POST", "/api/v1/auth/setup", strings.NewReader(`{"email":"admin@example.test","display_name":"Admin","password":"password123"}`))
-	setup.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, setup)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
-	}
-	adminCookie := rec.Result().Cookies()[0]
-
-	if _, err := authStore.CreateUser(setup.Context(), "member@example.test", "Member", "password123", "member"); err != nil {
+	ctx := t.Context()
+	adminUser, err := authStore.CreateUser(ctx, "admin@example.test", "Admin", "password123", "admin")
+	if err != nil {
 		t.Fatal(err)
 	}
-	login := httptest.NewRequest("POST", "/api/v1/auth/login", strings.NewReader(`{"email":"member@example.test","password":"password123"}`))
-	login.Header.Set("Content-Type", "application/json")
-	loginRec := httptest.NewRecorder()
-	srv.ServeHTTP(loginRec, login)
-	if loginRec.Code != http.StatusOK {
-		t.Fatalf("login: %d %s", loginRec.Code, loginRec.Body.String())
+	memberUser, err := authStore.CreateUser(ctx, "member@example.test", "Member", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
 	}
-	memberCookie := loginRec.Result().Cookies()[0]
+	adminCookie := sessionCookieFor(t, authStore, adminUser.ID)
+	memberCookie := sessionCookieFor(t, authStore, memberUser.ID)
 
 	send := func(target string, body io.Reader, contentType string, cookie *http.Cookie, want int) string {
 		t.Helper()
@@ -201,15 +192,13 @@ func TestImportISBNsTokenLimit400(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	srv := newTestServer(Config{Auth: auth.NewStore(conn), Library: library.NewStore(conn, dir)})
-	setup := httptest.NewRequest("POST", "/api/v1/auth/setup", strings.NewReader(`{"email":"isbnlim@example.test","display_name":"ISBN","password":"password123"}`))
-	setup.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, setup)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
+	authStore := auth.NewStore(conn)
+	srv := newTestServer(Config{Auth: authStore, Library: library.NewStore(conn, dir)})
+	user, err := authStore.CreateUser(t.Context(), "isbnlim@example.test", "ISBN", "password123", "admin")
+	if err != nil {
+		t.Fatal(err)
 	}
-	cookie := rec.Result().Cookies()[0]
+	cookie := sessionCookieFor(t, authStore, user.ID)
 	over := strings.Repeat("9780441172719\n", importer.MaxISBNTokens+1)
 	req := httptest.NewRequest("POST", "/api/v1/import/isbns", strings.NewReader(over))
 	req.Header.Set("Content-Type", "text/plain")

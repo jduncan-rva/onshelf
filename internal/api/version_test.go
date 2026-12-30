@@ -24,37 +24,21 @@ func newVersionTestServer(t *testing.T, checker *version.ReleaseChecker) (*Serve
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
+	authStore := auth.NewStore(conn)
 	srv := newTestServer(Config{
-		Auth:           auth.NewStore(conn),
+		Auth:           authStore,
 		ReleaseChecker: checker,
 	})
 
-	setupReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", strings.NewReader(`{"email":"admin@example.test","display_name":"Admin","password":"password123"}`))
-	setupReq.Header.Set("Content-Type", "application/json")
-	setupRec := httptest.NewRecorder()
-	srv.ServeHTTP(setupRec, setupReq)
-	if setupRec.Code != http.StatusCreated {
-		t.Fatalf("setup admin: %d %s", setupRec.Code, setupRec.Body.String())
+	admin, err := authStore.CreateUser(t.Context(), "admin@example.test", "Admin", "password123", "admin")
+	if err != nil {
+		t.Fatal(err)
 	}
-	adminCookie := setupRec.Result().Cookies()[0]
-
-	createMember := httptest.NewRequest(http.MethodPost, "/api/v1/users", strings.NewReader(`{"email":"member@example.test","display_name":"Member","password":"password123","role":"member"}`))
-	createMember.Header.Set("Content-Type", "application/json")
-	createMember.AddCookie(adminCookie)
-	memberRec := httptest.NewRecorder()
-	srv.ServeHTTP(memberRec, createMember)
-	if memberRec.Code != http.StatusCreated {
-		t.Fatalf("create member: %d %s", memberRec.Code, memberRec.Body.String())
+	member, err := authStore.CreateUser(t.Context(), "member@example.test", "Member", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
 	}
-	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"member@example.test","password":"password123"}`))
-	loginReq.Header.Set("Content-Type", "application/json")
-	loginRec := httptest.NewRecorder()
-	srv.ServeHTTP(loginRec, loginReq)
-	if loginRec.Code != http.StatusOK {
-		t.Fatalf("login member: %d %s", loginRec.Code, loginRec.Body.String())
-	}
-	memberCookie := loginRec.Result().Cookies()[0]
-	return srv, adminCookie, memberCookie
+	return srv, sessionCookieFor(t, authStore, admin.ID), sessionCookieFor(t, authStore, member.ID)
 }
 
 func doVersionReq(srv *Server, method, path string, cookie *http.Cookie) *httptest.ResponseRecorder {

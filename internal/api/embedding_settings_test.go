@@ -32,8 +32,9 @@ func TestHouseholdEmbeddingSettingsAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
+	authStore := auth.NewStore(conn)
 	newServer := func(es *llm.EmbeddingStore) *Server {
-		return newTestServer(Config{Auth: auth.NewStore(conn), Library: lib, Embeddings: es})
+		return newTestServer(Config{Auth: authStore, Library: lib, Embeddings: es})
 	}
 	srv := newServer(store)
 
@@ -64,24 +65,17 @@ func TestHouseholdEmbeddingSettingsAPI(t *testing.T) {
 		s.ServeHTTP(rec, req)
 		return rec
 	}
-	setup := do(srv, http.MethodPost, "/api/v1/auth/setup", `{"email":"admin@example.test","display_name":"Admin","password":"password123"}`, nil)
-	if setup.Code != http.StatusCreated {
-		t.Fatalf("setup: %d %s", setup.Code, setup.Body.String())
-	}
-	admin := setup.Result().Cookies()[0]
-	if r := do(srv, http.MethodPost, "/api/v1/users", `{"email":"member@example.test","display_name":"Member","password":"password123","role":"member"}`, admin); r.Code != http.StatusCreated {
-		t.Fatalf("create member: %d %s", r.Code, r.Body.String())
-	}
-	login := do(srv, http.MethodPost, "/api/v1/auth/login", `{"email":"member@example.test","password":"password123"}`, nil)
-	if login.Code != http.StatusOK {
-		t.Fatalf("login member: %d", login.Code)
-	}
-	member := login.Result().Cookies()[0]
-	users, err := auth.NewStore(conn).ListUsers(ctx)
-	if err != nil || len(users) == 0 {
+	adminUser, err := authStore.CreateUser(ctx, "admin@example.test", "Admin", "password123", "admin")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lib.CreateWork(ctx, users[0].ID, library.CreateWorkInput{Title: "Piranesi", Authors: []string{"Susanna Clarke"}, Owned: true}); err != nil {
+	memberUser, err := authStore.CreateUser(ctx, "member@example.test", "Member", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := sessionCookieFor(t, authStore, adminUser.ID)
+	member := sessionCookieFor(t, authStore, memberUser.ID)
+	if _, err := lib.CreateWork(ctx, adminUser.ID, library.CreateWorkInput{Title: "Piranesi", Authors: []string{"Susanna Clarke"}, Owned: true}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -237,16 +231,12 @@ func TestHouseholdEmbeddingBackfillQueuedCount(t *testing.T) {
 		return rec
 	}
 
-	setup := do(http.MethodPost, "/api/v1/auth/setup", `{"email":"admin@example.test","display_name":"Admin","password":"password123"}`, nil)
-	if setup.Code != http.StatusCreated {
-		t.Fatalf("setup: %d %s", setup.Code, setup.Body.String())
-	}
-	admin := setup.Result().Cookies()[0]
-	users, err := authStore.ListUsers(ctx)
-	if err != nil || len(users) == 0 {
+	adminUser, err := authStore.CreateUser(ctx, "admin@example.test", "Admin", "password123", "admin")
+	if err != nil {
 		t.Fatal(err)
 	}
-	userID := users[0].ID
+	admin := sessionCookieFor(t, authStore, adminUser.ID)
+	userID := adminUser.ID
 
 	const baseURL = "https://embed.example.test/v1"
 	const modelID = "embed-m"
