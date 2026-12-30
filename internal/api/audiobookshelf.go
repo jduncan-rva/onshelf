@@ -90,12 +90,27 @@ func decodeStrictJSON(r *http.Request, dst any) error {
 	return nil
 }
 
+// hasNonEmptyBody reports whether the request carries any non-whitespace body
+// byte. It streams the whole body and stops at the first content byte, so
+// large whitespace prefixes cannot hide content. A read error is reported as
+// nonempty so the caller rejects the request instead of treating it as empty.
 func hasNonEmptyBody(r *http.Request) bool {
 	if r.Body == nil || r.Body == http.NoBody {
 		return false
 	}
-	raw, _ := io.ReadAll(io.LimitReader(r.Body, 1024))
-	return len(bytes.TrimSpace(raw)) > 0
+	buf := make([]byte, 4096)
+	for {
+		n, err := r.Body.Read(buf)
+		if len(bytes.TrimSpace(buf[:n])) > 0 {
+			return true
+		}
+		if errors.Is(err, io.EOF) {
+			return false
+		}
+		if err != nil {
+			return true
+		}
+	}
 }
 
 func writeAudiobookshelfErr(w http.ResponseWriter, err error) {
