@@ -237,9 +237,17 @@ func (t tempFileReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// BoundedReader marks a reader whose caller has already enforced MaxCSVBytes
+// on the whole payload (e.g. an http.MaxBytesReader over a multipart request),
+// so the importer reads it once instead of pre-scanning it again.
+type BoundedReader struct{ io.Reader }
+
 // openBoundedReader verifies r does not exceed MaxCSVBytes without buffering
 // the whole payload in memory, returning a reader positioned at the start.
 func openBoundedReader(r io.Reader) (io.Reader, func(), error) {
+	if b, ok := r.(BoundedReader); ok {
+		return b.Reader, func() {}, nil
+	}
 	if rs, ok := r.(io.ReadSeeker); ok {
 		_, isFile := r.(*os.File)
 		wrap := func(op string, err error) error {

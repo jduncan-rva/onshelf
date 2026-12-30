@@ -402,3 +402,38 @@ func TestSpilledFileReadAndSeekTempFileError(t *testing.T) {
 		t.Fatalf("valid file import = %+v err=%v, want WorksCreated=1", sum, err)
 	}
 }
+
+type countingSeeker struct {
+	r     *strings.Reader
+	read  int64
+	seeks int
+}
+
+func (c *countingSeeker) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.read += int64(n)
+	return n, err
+}
+
+func (c *countingSeeker) Seek(o int64, w int) (int64, error) {
+	c.seeks++
+	return c.r.Seek(o, w)
+}
+
+func TestBoundedReaderReadOnce(t *testing.T) {
+	t.Parallel()
+	_, store, userID := importFixture(t)
+	data := "Title,Authors\n" + strings.Repeat(",Writer\n", 100)
+	cs := &countingSeeker{r: strings.NewReader(data)}
+	if _, err := ImportStoryGraphCSV(context.Background(), store, userID, BoundedReader{Reader: cs}); err != nil {
+		t.Fatal(err)
+	}
+	if cs.seeks != 0 || cs.read > int64(len(data))+1 {
+		t.Fatalf("seeks=%d read=%d, want 0 seeks and one pass over %d bytes", cs.seeks, cs.read, len(data))
+	}
+	// Unmarked seekers are still pre-scanned and size-checked.
+	big := &countingSeeker{r: strings.NewReader("Title\n" + strings.Repeat("x", MaxCSVBytes))}
+	if _, err := ImportStoryGraphCSV(context.Background(), store, userID, big); !errors.Is(err, ErrCSVTooLarge) {
+		t.Fatalf("err = %v, want ErrCSVTooLarge", err)
+	}
+}

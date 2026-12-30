@@ -687,3 +687,19 @@ func TestCSVImportErrorClassification(t *testing.T) {
 		})
 	}
 }
+
+func TestCSVImportMultipartSpilledBodyMarkedBounded(t *testing.T) {
+	t.Parallel()
+	payload := "Title,Authors\nSpilled,Writer\n" + strings.Repeat("\n", maxMultipartMemory+64)
+	mpBody, mpCT := buildImportMultipartBody(t, "file", "books.csv", payload)
+	req := httptest.NewRequest("POST", "/api/v1/import/storygraph", mpBody)
+	req.Header.Set("Content-Type", mpCT)
+	reader, cleanup, err := openImportBody(httptest.NewRecorder(), req)
+	if err != nil {
+		t.Fatalf("openImportBody: %v", err)
+	}
+	defer cleanup()
+	if _, ok := reader.(importer.BoundedReader); !ok {
+		t.Fatalf("reader = %T, want importer.BoundedReader so the importer skips a second size scan", reader)
+	}
+}
