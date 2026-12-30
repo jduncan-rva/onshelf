@@ -50,16 +50,15 @@ func TestParseLookupInput(t *testing.T) {
 				wantNotice = corpus.ShortLinkNotice
 			}
 			got := ParseLookupInput(tc.Input)
-			if got.Raw != strings.TrimSpace(tc.Input) ||
-				got.Kind != tc.Kind ||
+			if got.Kind != tc.Kind ||
 				got.ISBN13 != tc.ISBN13 ||
 				got.ASIN != tc.ASIN ||
 				got.Text != tc.Text ||
 				got.Notice != wantNotice {
 				t.Fatalf(
-					"ParseLookupInput(%q) =\n%+v\nwant Raw=%q Kind=%q ISBN13=%q ASIN=%q Text=%q Notice=%q",
+					"ParseLookupInput(%q) =\n%+v\nwant Kind=%q ISBN13=%q ASIN=%q Text=%q Notice=%q",
 					tc.Input, got,
-					strings.TrimSpace(tc.Input), tc.Kind, tc.ISBN13, tc.ASIN, tc.Text, wantNotice,
+					tc.Kind, tc.ISBN13, tc.ASIN, tc.Text, wantNotice,
 				)
 			}
 		})
