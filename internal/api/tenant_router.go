@@ -15,6 +15,7 @@ import (
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
+	"github.com/jduncan-rva/onshelf/internal/llm"
 	"github.com/jduncan-rva/onshelf/internal/metadata"
 	"github.com/jduncan-rva/onshelf/internal/openwarnings"
 	"github.com/jduncan-rva/onshelf/internal/tenant"
@@ -56,8 +57,9 @@ type TenantRouter struct {
 	accounts *tenantAccounts
 	identity *TenantIdentityRouter
 
-	limitsMu sync.Mutex
-	limits   map[string]*endpointLimiter // per-family endpoint budgets
+	rerankCache *llm.RerankCache
+	limitsMu    sync.Mutex
+	limits      map[string]*endpointLimiter // per-family endpoint budgets
 }
 
 // familyBinding is the family context of one dispatched request.
@@ -76,10 +78,11 @@ func NewTenantRouter(cfg TenantRouterConfig) (*TenantRouter, error) {
 		return nil, errors.New("tenant router requires a control registry, pool and family builder")
 	}
 	t := &TenantRouter{
-		cfg:      cfg,
-		accounts: newTenantAccounts(cfg.Control, cfg.Pool),
-		identity: NewTenantIdentityRouter(cfg.Control, cfg.Pool, cfg.SSO),
-		limits:   make(map[string]*endpointLimiter),
+		cfg:         cfg,
+		accounts:    newTenantAccounts(cfg.Control, cfg.Pool),
+		identity:    NewTenantIdentityRouter(cfg.Control, cfg.Pool, cfg.SSO),
+		limits:      make(map[string]*endpointLimiter),
+		rerankCache: llm.NewRerankCache(),
 	}
 	t.accounts.maxMembers = cfg.MaxFamilyMembers
 	t.base = newServer(t.instanceConfig(Config{}), newSharedState(cfg.TrustedProxies), newEndpointLimiter(), nil)
@@ -232,6 +235,9 @@ func (t *TenantRouter) serveFamily(w http.ResponseWriter, r *http.Request, calle
 		family: fam, control: t.cfg.Control, accounts: t.accounts, conn: lease.DB, grant: caller.grant,
 		allowInstanceAdminRoles: t.cfg.AllowInstanceAdminRoles,
 	})
+	if cfg.Reranker != nil {
+		s.search.Reranker = llm.NewCachedQueryReranker(cfg.Reranker, fam.ID, t.rerankCache)
+	}
 	ctx := WithWorkerWake(r.Context(), t.wakeFamily(fam.ID))
 	s.mux.ServeHTTP(w, withAuditFamily(r.WithContext(ctx), fam.ID))
 	return nil

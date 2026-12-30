@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"strings"
@@ -26,11 +27,17 @@ const (
 // implements library.Reranker.
 type QueryReranker struct {
 	settings *RerankerStore
+	familyID string
+	cache    *RerankCache
 	timeout  time.Duration
-	now      func() time.Time
-	mu       sync.Mutex
-	order    *list.List // most recent first; values are *cachedScores
-	byKey    map[string]*list.Element
+}
+
+// RerankCache holds bounded scores independent of request-scoped stores.
+type RerankCache struct {
+	now   func() time.Time
+	mu    sync.Mutex
+	order *list.List // most recent first; values are *cachedScores
+	byKey map[string]*list.Element
 }
 
 type cachedScores struct {
@@ -40,7 +47,17 @@ type cachedScores struct {
 }
 
 func NewQueryReranker(settings *RerankerStore) *QueryReranker {
-	return &QueryReranker{settings: settings, timeout: queryRerankTimeout, now: time.Now, order: list.New(), byKey: map[string]*list.Element{}}
+	return NewCachedQueryReranker(settings, "", NewRerankCache())
+}
+
+// NewRerankCache creates a bounded cache suitable for sharing across requests.
+func NewRerankCache() *RerankCache {
+	return &RerankCache{now: time.Now, order: list.New(), byKey: map[string]*list.Element{}}
+}
+
+// NewCachedQueryReranker binds current settings to a shared score cache.
+func NewCachedQueryReranker(settings *RerankerStore, familyID string, cache *RerankCache) *QueryReranker {
+	return &QueryReranker{settings: settings, familyID: familyID, cache: cache, timeout: queryRerankTimeout}
 }
 
 // Rerank returns library.ErrRerankOff while the reranker is disabled or
@@ -58,8 +75,8 @@ func (q *QueryReranker) Rerank(ctx context.Context, query string, cands []librar
 	if !cfg.Enabled || cfg.BaseURL == "" || cfg.ModelID == "" {
 		return nil, library.ErrRerankOff
 	}
-	key := rerankCacheKey(cfg.BaseURL, cfg.ModelID, query, cands)
-	if scores, ok := q.get(key); ok {
+	key := rerankCacheKey(q.familyID, cfg, query, cands)
+	if scores, ok := q.cache.get(key); ok {
 		return scores, nil
 	}
 	docs := make([]string, len(cands))
@@ -71,7 +88,7 @@ func (q *QueryReranker) Rerank(ctx context.Context, query string, cands []librar
 	scores, err := NewRerankClient(cfg).Rerank(rctx, query, docs)
 	switch {
 	case err == nil:
-		q.put(key, scores)
+		q.cache.put(key, scores)
 		return scores, nil
 	case ctx.Err() != nil:
 		return nil, ctx.Err()
@@ -84,16 +101,20 @@ func (q *QueryReranker) Rerank(ctx context.Context, query string, cands []librar
 	return nil, errors.New("reranker request failed")
 }
 
-// rerankCacheKey hashes the endpoint, model, normalized query, and ordered
-// candidates. Settings storage already normalizes BaseURL, so it is used as-is.
-func rerankCacheKey(baseURL, modelID, query string, cands []library.RerankCandidate) string {
+// rerankCacheKey hashes the family, effective settings and ordered candidates.
+// Settings storage already normalizes BaseURL, so it is used as-is.
+func rerankCacheKey(familyID string, cfg RerankerConfig, query string, cands []library.RerankCandidate) string {
 	h := sha256.New()
 	field := func(s string) {
+		var size [8]byte
+		binary.BigEndian.PutUint64(size[:], uint64(len(s)))
+		h.Write(size[:])
 		h.Write([]byte(s))
-		h.Write([]byte{0})
 	}
-	field(baseURL)
-	field(modelID)
+	field(familyID)
+	field(cfg.BaseURL)
+	field(cfg.ModelID)
+	field(cfg.apiKey)
 	field(strings.ToLower(strings.Join(strings.Fields(query), " ")))
 	for _, c := range cands {
 		field(c.WorkID)
@@ -102,7 +123,7 @@ func rerankCacheKey(baseURL, modelID, query string, cands []library.RerankCandid
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func (q *QueryReranker) get(key string) ([]float64, bool) {
+func (q *RerankCache) get(key string) ([]float64, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	el, ok := q.byKey[key]
@@ -119,7 +140,7 @@ func (q *QueryReranker) get(key string) ([]float64, bool) {
 	return c.scores, true
 }
 
-func (q *QueryReranker) put(key string, scores []float64) {
+func (q *RerankCache) put(key string, scores []float64) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if el, ok := q.byKey[key]; ok {
