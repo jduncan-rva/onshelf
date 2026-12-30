@@ -3,11 +3,14 @@ package api
 import (
 	"bytes"
 	"encoding/base64"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/iotest"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -212,5 +215,71 @@ func TestHouseholdRerankerSettingsDecryptRecovery(t *testing.T) {
 	noLeak(r)
 	if r.Code != http.StatusOK || strings.TrimSpace(r.Body.String()) != `{"model_id":"qwen3-reranker","ok":true,"results":2}` {
 		t.Fatalf("test after recovery: %d %s", r.Code, r.Body.String())
+	}
+}
+
+func TestHouseholdRerankerTestBodyGuard(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "api.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	store, err := llm.NewRerankerStore(conn, testMasterKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hits atomic.Int32
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{"results":[{"index":1,"relevance_score":0.9},{"index":0,"relevance_score":0.1}]}`))
+	}))
+	t.Cleanup(mock.Close)
+	if _, err := store.Save(t.Context(), llm.RerankerUpdate{Enabled: true, BaseURL: mock.URL + "/v1", ModelID: "qwen3-reranker"}); err != nil {
+		t.Fatal(err)
+	}
+	authStore := auth.NewStore(conn)
+	srv := newTestServer(Config{Auth: authStore, Library: library.NewStore(conn, filepath.Join(dir, "covers")), Reranker: store})
+	adminUser, err := authStore.CreateUser(t.Context(), "admin@example.test", "Admin", "password123", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := sessionCookieFor(t, authStore, adminUser.ID)
+
+	post := func(body io.Reader) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/household/reranker/test", body)
+		req.AddCookie(admin)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Empty and whitespace-only bodies are accepted and reach the provider.
+	// The Unicode no-break space is split across one-byte reads so the check
+	// must not depend on read chunking.
+	if r := post(nil); r.Code != http.StatusOK {
+		t.Fatalf("empty body: %d %s", r.Code, r.Body.String())
+	}
+	if r := post(strings.NewReader(" \n\t ")); r.Code != http.StatusOK {
+		t.Fatalf("whitespace body: %d %s", r.Code, r.Body.String())
+	}
+	if r := post(iotest.OneByteReader(strings.NewReader(strings.Repeat(" ", 4095) + "\u00a0"))); r.Code != http.StatusOK {
+		t.Fatalf("split unicode whitespace body: %d %s", r.Code, r.Body.String())
+	}
+	if got := hits.Load(); got != 3 {
+		t.Fatalf("provider hits after accepted bodies = %d, want 3", got)
+	}
+
+	// Content after a >1 KiB whitespace prefix and a body read error are both
+	// rejected without contacting the provider.
+	if r := post(strings.NewReader(strings.Repeat(" ", 2048) + "{}")); r.Code != http.StatusBadRequest {
+		t.Fatalf("padded body: %d %s", r.Code, r.Body.String())
+	}
+	if r := post(errBody{}); r.Code != http.StatusBadRequest {
+		t.Fatalf("body read error: %d %s", r.Code, r.Body.String())
+	}
+	if got := hits.Load(); got != 3 {
+		t.Fatalf("rejected bodies reached provider: hits = %d, want 3", got)
 	}
 }

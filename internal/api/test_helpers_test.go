@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"testing"
 
@@ -24,3 +25,11 @@ func sessionCookieFor(t testing.TB, store *auth.Store, userID string) *http.Cook
 	}
 	return &http.Cookie{Name: auth.SessionCookieName, Value: token, Path: "/", Expires: expires}
 }
+
+// errBody is a request body whose every read fails, for exercising the
+// body-read-error path of request guards.
+type errBody struct{}
+
+func (errBody) Read([]byte) (int, error) { return 0, errors.New("body read failed") }
+
+func (errBody) Close() error { return nil }

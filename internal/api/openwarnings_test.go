@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -160,6 +161,7 @@ type owFixture struct {
 	t           *testing.T
 	url         string
 	mirror      *owMirror
+	handler     http.Handler
 	adminCookie *http.Cookie
 	adminKey    string
 	memberKey   string
@@ -244,6 +246,7 @@ func newOWFixture(t *testing.T, disabled bool, withService bool) *owFixture {
 	return &owFixture{
 		t:           t,
 		url:         hs.URL,
+		handler:     hs.Config.Handler,
 		mirror:      mirror,
 		adminCookie: adminCookie,
 		adminKey:    adminKey,
@@ -350,6 +353,25 @@ func TestOpenWarningsAuthAndControls(t *testing.T) {
 	// Refresh rejects non-empty request bodies with 400.
 	if res, body := f.call("POST", "/api/v1/household/openwarnings/refresh", f.adminCookie, "", map[string]any{"force": true}); res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("POST refresh non-empty body = %d, want 400: %s", res.StatusCode, body)
+	}
+
+	// Content after a >1 KiB whitespace prefix is still a body; a body read
+	// error is rejected rather than treated as empty. Neither starts a sync.
+	hitsBefore := f.mirror.count()
+	for name, body := range map[string]io.Reader{
+		"padded body": strings.NewReader(strings.Repeat(" ", 2048) + "{}"),
+		"read error":  errBody{},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/api/v1/household/openwarnings/refresh", body)
+		req.AddCookie(f.adminCookie)
+		f.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("POST refresh %s = %d, want 400: %s", name, rec.Code, rec.Body.String())
+		}
+	}
+	if hits := f.mirror.count(); hits != hitsBefore {
+		t.Fatalf("rejected refresh bodies made %d outbound requests, want 0", hits-hitsBefore)
 	}
 }
 
