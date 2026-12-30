@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -431,5 +432,109 @@ func TestTenantRouterRejectsInactiveFamily(t *testing.T) {
 	_ = json.Unmarshal(f.want(http.StatusOK, "GET", "/api/v1/auth/status", alice, nil), &status)
 	if status["authenticated"] != false || status["user"] != nil {
 		t.Fatalf("inactive family status = %v", status)
+	}
+}
+
+// continueReader signals when the transport receives the server's 100 Continue,
+// which is sent only once the dispatched handler starts reading the body.
+type continueReader struct {
+	io.Reader
+	started chan struct{}
+	once    sync.Once
+}
+
+func (r *continueReader) Read(p []byte) (int, error) {
+	r.once.Do(func() { close(r.started) })
+	return r.Reader.Read(p)
+}
+
+func TestTenantRouterImportBudgetIsInstanceWide(t *testing.T) {
+	t.Parallel()
+	f := newRouterFixtureCap(t, nil, 2)
+	alice := f.signIn("/api/v1/auth/setup", "alice@example.test", "alice-pass-123", "Alice")
+	f.addFamily("Bob Family", "bob@example.test", "bob-pass-456")
+	bob := f.signIn("/api/v1/auth/login", "bob@example.test", "bob-pass-456", "")
+
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ExpectContinueTimeout = 30 * time.Second
+	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+	t.Cleanup(transport.CloseIdleConnections)
+	type result struct {
+		status int
+		err    error
+	}
+	results := make(chan result, maxConcurrentImports)
+	writers := make([]*io.PipeWriter, 0, maxConcurrentImports)
+	t.Cleanup(func() {
+		for _, w := range writers {
+			_ = w.Close()
+		}
+	})
+	for range maxConcurrentImports {
+		pr, pw := io.Pipe()
+		writers = append(writers, pw)
+		body := &continueReader{Reader: pr, started: make(chan struct{})}
+		req, err := http.NewRequest("POST", f.url+"/api/v1/import/storygraph", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "text/csv")
+		req.Header.Set("Expect", "100-continue")
+		req.AddCookie(alice.cookie)
+		go func() {
+			res, err := client.Do(req)
+			if err != nil {
+				results <- result{err: err}
+				return
+			}
+			_, err = io.Copy(io.Discard, res.Body)
+			_ = res.Body.Close()
+			results <- result{status: res.StatusCode, err: err}
+		}()
+		select {
+		case <-body.started:
+		case r := <-results:
+			t.Fatalf("family A import ended before reading: %+v", r)
+		case <-time.After(5 * time.Second):
+			t.Fatal("family A import did not start reading")
+		}
+	}
+
+	importBob := func() *http.Response {
+		t.Helper()
+		req, err := http.NewRequest("POST", f.url+"/api/v1/import/storygraph", strings.NewReader("Title,Authors\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "text/csv")
+		req.AddCookie(bob.cookie)
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.Copy(io.Discard, res.Body)
+		_ = res.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	res := importBob()
+	if res.StatusCode != http.StatusTooManyRequests || res.Header.Get("Retry-After") == "" {
+		t.Fatalf("saturated family B import: status %d, Retry-After %q", res.StatusCode, res.Header.Get("Retry-After"))
+	}
+	for _, w := range writers {
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range writers {
+		r := <-results
+		if r.err != nil {
+			t.Fatalf("family A import: %v", r.err)
+		}
+	}
+	if res := importBob(); res.StatusCode != http.StatusOK {
+		t.Fatalf("family B import after release: status %d", res.StatusCode)
 	}
 }
