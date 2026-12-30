@@ -66,7 +66,7 @@ func TestQueryRerankerCacheAndFailures(t *testing.T) {
 	}
 	q := NewQueryReranker(store)
 	now := time.Unix(1000, 0)
-	q.now = func() time.Time { return now }
+	q.cache.now = func() time.Time { return now }
 	cands := []library.RerankCandidate{{WorkID: "a", Text: "Title: A"}, {WorkID: "b", Text: "Title: B"}}
 
 	if _, err := q.Rerank(ctx, "space", cands); !errors.Is(err, library.ErrRerankOff) || calls.Load() != 0 {
@@ -190,5 +190,63 @@ func TestQueryRerankerEndpointChangeInvalidatesCache(t *testing.T) {
 	save(srvB.URL + "/v1/")
 	if _, err := q.Rerank(ctx, "q2", cands); err == nil || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("failing B = %v", err)
+	}
+}
+
+func TestQueryRerankerSharedCacheIsolation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn, err := db.Open(filepath.Join(t.TempDir(), "cache.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") == "Bearer fail" {
+			http.Error(w, "failure", 503)
+			return
+		}
+		_, _ = w.Write([]byte(`{"results":[{"index":0,"relevance_score":1}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	store, err := NewRerankerStore(conn, testMasterKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := NewRerankCache()
+	save := func(key string) {
+		t.Helper()
+		if _, err := store.Save(ctx, RerankerUpdate{Enabled: true, BaseURL: srv.URL, ModelID: "model", APIKey: &key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cands := []library.RerankCandidate{{WorkID: "id", Text: "text"}}
+	run := func(family string) error {
+		_, err := NewCachedQueryReranker(store, family, cache).Rerank(ctx, "q", cands)
+		return err
+	}
+	save("first")
+	for _, family := range []string{"a", "a", "b"} {
+		if err := run(family); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("family calls = %d", calls.Load())
+	}
+	save("second")
+	if err := run("a"); err != nil || calls.Load() != 3 {
+		t.Fatalf("credential change: %v calls %d", err, calls.Load())
+	}
+	save("fail")
+	for range 2 {
+		if err := run("a"); err == nil {
+			t.Fatal("expected provider failure")
+		}
+	}
+	if calls.Load() != 5 {
+		t.Fatalf("failures cached: %d", calls.Load())
 	}
 }

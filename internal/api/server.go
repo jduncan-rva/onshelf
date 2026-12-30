@@ -99,7 +99,11 @@ func newServer(cfg Config, shared *sharedState, limits *endpointLimiter, binding
 		s.search.Embedder = llm.NewQueryEmbedder(cfg.Embeddings)
 	}
 	if cfg.Reranker != nil {
-		s.search.Reranker = llm.NewQueryReranker(cfg.Reranker)
+		if binding != nil && binding.rerankCache != nil {
+			s.search.Reranker = llm.NewCachedQueryReranker(cfg.Reranker, binding.family.ID, binding.rerankCache)
+		} else {
+			s.search.Reranker = llm.NewQueryReranker(cfg.Reranker)
+		}
 	}
 	s.routes()
 	s.handler = protect(s.mux, cfg.CookieSecure)
