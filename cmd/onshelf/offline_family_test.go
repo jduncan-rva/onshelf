@@ -3,8 +3,12 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -145,4 +149,159 @@ func TestOfflineFamilyLayout(t *testing.T) {
 			t.Fatalf("created %v", entries)
 		}
 	})
+
+	t.Run("aliased and wrong-type storage is refused", func(t *testing.T) {
+		t.Parallel()
+		targets := []struct {
+			name string
+			path func(l offlineLayout) string
+			dir  bool // expected type at path
+		}{
+			{"families root", func(l offlineLayout) string { return l.root }, true},
+			{"family directory", func(l offlineLayout) string { return l.dir }, true},
+			{"database", func(l offlineLayout) string { return l.db }, false},
+			{"wal sidecar", func(l offlineLayout) string { return l.db + "-wal" }, false},
+			{"shm sidecar", func(l offlineLayout) string { return l.db + "-shm" }, false},
+			{"journal sidecar", func(l offlineLayout) string { return l.db + "-journal" }, false},
+		}
+		for _, target := range targets {
+			for _, aliased := range []bool{true, false} {
+				name := target.name + " wrong type"
+				if aliased {
+					name = target.name + " aliased"
+				}
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					dir, ids := newOfflineFixture(t, 1)
+					id := ids[0]
+					base, err := filepath.EvalSymlinks(dir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					lay := layoutOf(base, id)
+					o := open(t, dir)
+					if _, err := o.Select(ctx, &id); err != nil {
+						t.Fatalf("baseline explicit: %v", err)
+					}
+					if _, err := o.Select(ctx, nil); err != nil {
+						t.Fatalf("baseline default: %v", err)
+					}
+
+					path := target.path(lay)
+					outsideDir := t.TempDir()
+					outside := filepath.Join(outsideDir, filepath.Base(path))
+					if aliased {
+						placeAlias(t, path, outside)
+					} else {
+						placeWrongType(t, path, outside, !target.dir)
+					}
+					beforeRoot := snapshot(t, lay.root)
+					beforeOutside := snapshot(t, outsideDir)
+
+					for _, sel := range []*string{&id, nil} {
+						if _, err := o.Select(ctx, sel); err == nil || !strings.Contains(err.Error(), strconv.Quote(path)) {
+							t.Fatalf("Select(%v): err=%v, want refusal naming %q", sel, err, path)
+						}
+					}
+					if afterRoot := snapshot(t, lay.root); !reflect.DeepEqual(beforeRoot, afterRoot) {
+						t.Fatalf("families storage changed:\nbefore=%v\nafter=%v", beforeRoot, afterRoot)
+					}
+					if afterOutside := snapshot(t, outsideDir); !reflect.DeepEqual(beforeOutside, afterOutside) {
+						t.Fatalf("outside target changed:\nbefore=%v\nafter=%v", beforeOutside, afterOutside)
+					}
+				})
+			}
+		}
+	})
+}
+
+// offlineLayout names the on-disk paths of one family under a resolved base.
+type offlineLayout struct {
+	root, dir, db string
+}
+
+func layoutOf(base, id string) offlineLayout {
+	root := filepath.Join(base, "families")
+	dir := filepath.Join(root, id)
+	return offlineLayout{root: root, dir: dir, db: filepath.Join(dir, "onshelf.db")}
+}
+
+// moveAside relocates whatever sits at path to outside, reporting whether
+// anything was there.
+func moveAside(t *testing.T, path, outside string) bool {
+	t.Helper()
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return false
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, outside); err != nil {
+		t.Fatal(err)
+	}
+	return true
+}
+
+// placeAlias replaces path with a symlink to outside, creating the outside
+// target when path was absent (sidecars).
+func placeAlias(t *testing.T, path, outside string) {
+	t.Helper()
+	if !moveAside(t, path, outside) {
+		if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// placeWrongType replaces path with a directory or regular file.
+func placeWrongType(t *testing.T, path, outside string, dir bool) {
+	t.Helper()
+	moveAside(t, path, outside)
+	var err error
+	if dir {
+		err = os.Mkdir(path, 0o700)
+	} else {
+		err = os.WriteFile(path, []byte("wrong type"), 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// snapshot records every entry under root without following symlinks.
+func snapshot(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		switch {
+		case d.Type()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			out[rel] = "link:" + target
+		case d.IsDir():
+			out[rel] = "dir"
+		default:
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			out[rel] = "file:" + string(b)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
