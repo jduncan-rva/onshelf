@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -255,14 +256,19 @@ func TestHouseholdRerankerTestBodyGuard(t *testing.T) {
 	}
 
 	// Empty and whitespace-only bodies are accepted and reach the provider.
+	// The Unicode no-break space is split across one-byte reads so the check
+	// must not depend on read chunking.
 	if r := post(nil); r.Code != http.StatusOK {
 		t.Fatalf("empty body: %d %s", r.Code, r.Body.String())
 	}
 	if r := post(strings.NewReader(" \n\t ")); r.Code != http.StatusOK {
 		t.Fatalf("whitespace body: %d %s", r.Code, r.Body.String())
 	}
-	if got := hits.Load(); got != 2 {
-		t.Fatalf("provider hits after accepted bodies = %d, want 2", got)
+	if r := post(iotest.OneByteReader(strings.NewReader(strings.Repeat(" ", 4095) + "\u00a0"))); r.Code != http.StatusOK {
+		t.Fatalf("split unicode whitespace body: %d %s", r.Code, r.Body.String())
+	}
+	if got := hits.Load(); got != 3 {
+		t.Fatalf("provider hits after accepted bodies = %d, want 3", got)
 	}
 
 	// Content after a >1 KiB whitespace prefix and a body read error are both
@@ -273,7 +279,7 @@ func TestHouseholdRerankerTestBodyGuard(t *testing.T) {
 	if r := post(errBody{}); r.Code != http.StatusBadRequest {
 		t.Fatalf("body read error: %d %s", r.Code, r.Body.String())
 	}
-	if got := hits.Load(); got != 2 {
-		t.Fatalf("rejected bodies reached provider: hits = %d, want 2", got)
+	if got := hits.Load(); got != 3 {
+		t.Fatalf("rejected bodies reached provider: hits = %d, want 3", got)
 	}
 }

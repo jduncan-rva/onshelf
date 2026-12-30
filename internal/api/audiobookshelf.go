@@ -1,12 +1,13 @@
 package api
 
 import (
-	"bytes"
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"unicode"
 
 	"github.com/jduncan-rva/onshelf/internal/audiobookshelf"
 )
@@ -90,24 +91,23 @@ func decodeStrictJSON(r *http.Request, dst any) error {
 	return nil
 }
 
-// hasNonEmptyBody reports whether the request carries any non-whitespace body
-// byte. It streams the whole body and stops at the first content byte, so
-// large whitespace prefixes cannot hide content. A read error is reported as
-// nonempty so the caller rejects the request instead of treating it as empty.
+// hasNonEmptyBody reports whether the request carries any non-whitespace
+// character, using the same Unicode whitespace rules as bytes.TrimSpace. It
+// streams the whole body rune by rune and stops at the first content rune, so
+// large whitespace prefixes cannot hide content and the result does not depend
+// on how reads are chunked. A read error is reported as nonempty so the caller
+// rejects the request instead of treating it as empty.
 func hasNonEmptyBody(r *http.Request) bool {
 	if r.Body == nil || r.Body == http.NoBody {
 		return false
 	}
-	buf := make([]byte, 4096)
+	br := bufio.NewReader(r.Body)
 	for {
-		n, err := r.Body.Read(buf)
-		if len(bytes.TrimSpace(buf[:n])) > 0 {
-			return true
-		}
+		ch, _, err := br.ReadRune()
 		if errors.Is(err, io.EOF) {
 			return false
 		}
-		if err != nil {
+		if err != nil || !unicode.IsSpace(ch) {
 			return true
 		}
 	}
