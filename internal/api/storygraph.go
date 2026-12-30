@@ -88,7 +88,8 @@ func openImportBody(w http.ResponseWriter, r *http.Request) (io.Reader, func(), 
 		}
 		return nil, nil, err
 	}
-	return tempFileReadSeeker{rs: f}, func() {
+	// The whole request is already capped at MaxCSVBytes above.
+	return importer.BoundedReader{Reader: tempFileReadSeeker{rs: f}}, func() {
 		_ = f.Close()
 		cleanup()
 	}, nil
