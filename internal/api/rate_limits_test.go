@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -286,6 +287,145 @@ func TestEndpointLimiterBoundsAndIsolation(t *testing.T) {
 	}
 	if wait := s2.rateLimits.allow(rateClassDiscover, "same-user"); wait != 0 {
 		t.Fatalf("s2 affected by s1 limiter state: wait=%v", wait)
+	}
+}
+
+// burst runs n calls concurrently released together and returns the admitted
+// (non-429) and rejected (429) counts.
+func burst(n int, call func() int) (admitted, limited int) {
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	codes := make([]int, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			codes[i] = call()
+		}()
+	}
+	close(start)
+	wg.Wait()
+	for _, c := range codes {
+		if c == http.StatusTooManyRequests {
+			limited++
+		} else {
+			admitted++
+		}
+	}
+	return admitted, limited
+}
+
+func TestRateLimitConcurrentUserBudget(t *testing.T) {
+	t.Parallel()
+	e := newRateLimitTestEnv(t)
+	class := rateClassDiscover
+	policy := ratePolicies[class]
+	rt := routeSpec{method: http.MethodPost, path: "/api/v1/discover/refresh"}
+
+	const remaining, extra = 2, 10
+	for range policy.userLimit - remaining {
+		if rec := e.call(rt, e.alice); rec.Code == http.StatusTooManyRequests {
+			t.Fatalf("setup throttled: %s", rec.Body.String())
+		}
+	}
+	admitted, limited := burst(remaining+extra, func() int { return e.call(rt, e.alice).Code })
+	if admitted != remaining || limited != extra {
+		t.Fatalf("admitted=%d limited=%d, want %d/%d", admitted, limited, remaining, extra)
+	}
+	b := &e.srv.rateLimits.buckets[class]
+	if got := b.users[e.userID["alice"]].count; got != policy.userLimit {
+		t.Fatalf("user count = %d, want %d", got, policy.userLimit)
+	}
+	if b.household.count != policy.userLimit {
+		t.Fatalf("household count = %d, want %d", b.household.count, policy.userLimit)
+	}
+}
+
+func TestRateLimitConcurrentHouseholdBudget(t *testing.T) {
+	t.Parallel()
+	e := newRateLimitTestEnv(t)
+	class := rateClassDiscover
+	policy := ratePolicies[class]
+	rt := routeSpec{method: http.MethodPost, path: "/api/v1/discover/refresh"}
+
+	// alice and bob exhaust their own budgets; admin uses 2, leaving 1 household slot.
+	for _, c := range []*http.Cookie{e.alice, e.bob} {
+		for range policy.userLimit {
+			if rec := e.call(rt, c); rec.Code == http.StatusTooManyRequests {
+				t.Fatalf("setup throttled: %s", rec.Body.String())
+			}
+		}
+	}
+	adminUsed := policy.householdLimit - 2*policy.userLimit - 1
+	for range adminUsed {
+		if rec := e.call(rt, e.admin); rec.Code == http.StatusTooManyRequests {
+			t.Fatalf("setup throttled: %s", rec.Body.String())
+		}
+	}
+	const extra = 9
+	admitted, limited := burst(1+extra, func() int { return e.call(rt, e.admin).Code })
+	if admitted != 1 || limited != extra {
+		t.Fatalf("admitted=%d limited=%d, want 1/%d", admitted, limited, extra)
+	}
+	b := &e.srv.rateLimits.buckets[class]
+	if b.household.count != policy.householdLimit {
+		t.Fatalf("household count = %d, want %d", b.household.count, policy.householdLimit)
+	}
+	if got := b.users[e.userID["admin"]].count; got != adminUsed+1 {
+		t.Fatalf("admin count = %d, want %d (rejections must not charge)", got, adminUsed+1)
+	}
+}
+
+func TestEndpointLimiterConcurrentContention(t *testing.T) {
+	t.Parallel()
+	l := newEndpointLimiter()
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	l.now = func() time.Time { return now }
+	class := rateClassMetadata
+	policy := ratePolicies[class]
+
+	// Users contend on the household budget: each could use userLimit alone, but
+	// together they may admit exactly householdLimit.
+	users := []string{"u1", "u2", "u3"}
+	if len(users)*policy.userLimit <= policy.householdLimit {
+		t.Fatal("test needs combined user budgets above household budget")
+	}
+	perUser := policy.userLimit + 10
+	admittedBy := make([]int, len(users))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i, u := range users {
+		for range perUser {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				if l.allow(class, u) == 0 {
+					mu.Lock()
+					admittedBy[i]++
+					mu.Unlock()
+				}
+			}()
+		}
+	}
+	close(start)
+	wg.Wait()
+
+	total := 0
+	b := l.buckets[class]
+	for i, u := range users {
+		if admittedBy[i] > policy.userLimit {
+			t.Fatalf("%s admitted %d > userLimit %d", u, admittedBy[i], policy.userLimit)
+		}
+		if got := b.users[u].count; got != admittedBy[i] {
+			t.Fatalf("%s charged %d, admitted %d", u, got, admittedBy[i])
+		}
+		total += admittedBy[i]
+	}
+	if total != policy.householdLimit || b.household.count != policy.householdLimit {
+		t.Fatalf("admitted=%d household=%d, want %d", total, b.household.count, policy.householdLimit)
 	}
 }
 
