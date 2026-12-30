@@ -1,13 +1,19 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/jduncan-rva/onshelf/internal/db"
 	"github.com/jduncan-rva/onshelf/internal/library"
 	"github.com/jduncan-rva/onshelf/internal/tenant"
 )
@@ -152,6 +158,104 @@ func TestFamilyLimitDiscoverWishlist(t *testing.T) {
 	after := rail()
 	if len(after.Candidates) != 1 || after.Candidates[0].ID != candidateID {
 		t.Fatalf("candidate left the rail: %+v", after)
+	}
+}
+
+func TestFamilyLimitCompetingMemberCreates(t *testing.T) {
+	t.Parallel()
+	const competitors = 4
+	f := newRouterFixture(t, nil)
+	f.router.accounts.maxMembers = 2
+	admin := f.signIn("/api/v1/auth/setup", "admin@example.test", "password123", "Admin")
+	me := f.me(admin)
+
+	type outcome struct {
+		email  string
+		status int
+		body   []byte
+		err    error
+	}
+	results := make([]outcome, competitors)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range competitors {
+		email := fmt.Sprintf("comp-%d@example.test", i)
+		payload, err := json.Marshal(map[string]string{
+			"email":        email,
+			"display_name": fmt.Sprintf("Competitor %d", i),
+			"password":     "password123",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wg.Add(1)
+		go func(idx int, email string, body []byte) {
+			defer wg.Done()
+			req, err := http.NewRequest("POST", f.url+"/api/v1/users", bytes.NewReader(body))
+			if err != nil {
+				results[idx] = outcome{email: email, err: err}
+				return
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.AddCookie(admin.cookie)
+			<-start
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				results[idx] = outcome{email: email, err: err}
+				return
+			}
+			defer res.Body.Close()
+			respBody, readErr := io.ReadAll(res.Body)
+			results[idx] = outcome{email: email, status: res.StatusCode, body: respBody, err: readErr}
+		}(i, email, payload)
+	}
+	close(start)
+	wg.Wait()
+
+	var created, denied []string
+	for _, r := range results {
+		if r.err != nil {
+			t.Fatalf("create %s: %v", r.email, r.err)
+		}
+		switch r.status {
+		case http.StatusCreated:
+			created = append(created, r.email)
+		case http.StatusForbidden:
+			if !strings.Contains(string(r.body), `"family member limit reached"`) {
+				t.Fatalf("denied %s unexpected body: %s", r.email, r.body)
+			}
+			denied = append(denied, r.email)
+		default:
+			t.Fatalf("create %s status = %d: %s", r.email, r.status, r.body)
+		}
+	}
+	if len(created) != 1 || len(denied) != competitors-1 {
+		t.Fatalf("created=%v denied=%v, want 1 created and %d denied", created, denied, competitors-1)
+	}
+
+	lease, err := f.pool.Acquire(me.FamilyID)
+	if err != nil {
+		t.Fatalf("acquire family: %v", err)
+	}
+	defer func() { _ = lease.Release() }()
+	ctx := context.Background()
+
+	var winnerID string
+	if err := lease.DB.QueryRowContext(ctx, `SELECT id FROM users WHERE email = ?`, created[0]).Scan(&winnerID); err != nil {
+		t.Fatalf("winner local user %s: %v", created[0], err)
+	}
+	route, err := f.control.LookupEmail(ctx, created[0])
+	if err != nil || route != (db.ControlRoute{FamilyID: me.FamilyID, UserID: winnerID}) {
+		t.Fatalf("winner route %s = %+v, %v", created[0], route, err)
+	}
+	for _, email := range denied {
+		var id string
+		if err := lease.DB.QueryRowContext(ctx, `SELECT id FROM users WHERE email = ?`, email).Scan(&id); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("denied email %s local user = %q, err = %v; want sql.ErrNoRows", email, id, err)
+		}
+		if route, err := f.control.LookupEmail(ctx, email); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("denied email %s control route = %+v, err = %v; want sql.ErrNoRows", email, route, err)
+		}
 	}
 }
 
