@@ -69,6 +69,7 @@ type familyBinding struct {
 	accounts *tenantAccounts
 	conn     *sql.DB
 	// grant is the OIDC access token the router verified and routed, if any.
+	rerankCache             *llm.RerankCache
 	grant                   *auth.AccessTokenGrant
 	allowInstanceAdminRoles bool
 }
@@ -232,12 +233,9 @@ func (t *TenantRouter) serveFamily(w http.ResponseWriter, r *http.Request, calle
 	}
 	cfg = t.instanceConfig(cfg)
 	s := newServer(cfg, t.base.sharedState, t.familyLimits(fam.ID), &familyBinding{
-		family: fam, control: t.cfg.Control, accounts: t.accounts, conn: lease.DB, grant: caller.grant,
+		family: fam, control: t.cfg.Control, accounts: t.accounts, conn: lease.DB, grant: caller.grant, rerankCache: t.rerankCache,
 		allowInstanceAdminRoles: t.cfg.AllowInstanceAdminRoles,
 	})
-	if cfg.Reranker != nil {
-		s.search.Reranker = llm.NewCachedQueryReranker(cfg.Reranker, fam.ID, t.rerankCache)
-	}
 	ctx := WithWorkerWake(r.Context(), t.wakeFamily(fam.ID))
 	s.mux.ServeHTTP(w, withAuditFamily(r.WithContext(ctx), fam.ID))
 	return nil
