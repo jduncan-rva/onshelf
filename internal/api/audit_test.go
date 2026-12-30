@@ -17,13 +17,7 @@ import (
 
 func TestSecurityAudit(t *testing.T) {
 	t.Parallel()
-	conn, err := db.Open(filepath.Join(t.TempDir(), "audit.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	var logs bytes.Buffer
-	s := newTestServer(Config{Auth: auth.NewStore(conn), AuditLogger: slog.New(slog.NewJSONHandler(&logs, nil))})
+	f := newRouterFixture(t, nil)
 	request := func(method, path, body string, cookie *http.Cookie, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, "/api/v1/"+path, strings.NewReader(body))
@@ -33,7 +27,7 @@ func TestSecurityAudit(t *testing.T) {
 			r.AddCookie(cookie)
 		}
 		w := httptest.NewRecorder()
-		s.ServeHTTP(w, r)
+		f.router.ServeHTTP(w, r)
 		if w.Code != want {
 			t.Fatalf("%s: status %d want %d: %s", path, w.Code, want, w.Body.String())
 		}
@@ -52,7 +46,7 @@ func TestSecurityAudit(t *testing.T) {
 	}
 	request("PUT", "auth/password", `{"current_password":"wrong secret","new_password":"new secret password"}`, cookie, 429)
 	// Reset the limiter so the successful change can be observed separately.
-	s.authLimits = newAuthLimiter(nil)
+	f.router.base.authLimits = newAuthLimiter(nil)
 	request("PUT", "auth/password", `{"current_password":"initial secret","new_password":"new secret password"}`, cookie, 200)
 	created := request("POST", "users", `{"email":"member@example.test","display_name":"Member","password":"member secret","role":"member"}`, cookie, 201)
 	var user auth.User
@@ -70,13 +64,14 @@ func TestSecurityAudit(t *testing.T) {
 	}
 	request("DELETE", "api-keys/"+result.APIKey.ID, "", cookie, 204)
 	request("POST", "auth/logout", "", cookie, 200)
+	logs := f.logs.String()
 	for _, secret := range []string{"initial secret", "wrong secret", "new secret password", "member secret", "reset secret", cookie.Value, result.Token, "nobody@example.test"} {
-		if strings.Contains(logs.String(), secret) {
+		if strings.Contains(logs, secret) {
 			t.Errorf("audit output contains secret %q", secret)
 		}
 	}
 	seen := map[string]bool{}
-	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+	for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
 		var record map[string]any
 		if err := json.Unmarshal([]byte(line), &record); err != nil {
 			t.Fatal(err)

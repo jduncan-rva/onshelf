@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -116,24 +117,17 @@ func newBearerFixture(t *testing.T) *bearerFixture {
 	t.Cleanup(hs.Close)
 	f := &bearerFixture{mcpFixture: &mcpFixture{t: t, url: hs.URL, conn: conn}, idp: idp}
 
-	res, body := f.rest("POST", "/api/v1/auth/setup", nil, map[string]string{
-		"email": "alex@example.test", "display_name": "Alex Reader", "password": "password123",
-	})
-	if res.StatusCode != http.StatusCreated {
-		t.Fatalf("setup = %d: %s", res.StatusCode, body)
+	admin, err := store.SetupAdmin(t.Context(), "alex@example.test", "Alex Reader", "password123")
+	if err != nil {
+		t.Fatalf("setup admin: %v", err)
 	}
-	f.adminCookie = res.Cookies()[0]
+	member, err := store.CreateUser(t.Context(), "sam@example.test", "Sam", "password123", "member")
+	if err != nil {
+		t.Fatalf("create member: %v", err)
+	}
+	f.adminCookie = sessionCookieFor(t, store, admin.ID)
 	f.adminKey = f.createKey(f.adminCookie)
-	if res, body := f.rest("POST", "/api/v1/users", f.adminCookie, map[string]string{
-		"email": "sam@example.test", "display_name": "Sam", "password": "password123",
-	}); res.StatusCode != http.StatusCreated {
-		t.Fatalf("create member = %d: %s", res.StatusCode, body)
-	}
-	res, body = f.rest("POST", "/api/v1/auth/login", nil, map[string]string{"email": "sam@example.test", "password": "password123"})
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("member login = %d: %s", res.StatusCode, body)
-	}
-	f.memberKey = f.createKey(res.Cookies()[0])
+	f.memberKey = f.createKey(sessionCookieFor(t, store, member.ID))
 	link := auth.SSOIdentity{Provider: idp.srv.URL, Subject: "sam-sub", Email: "sam@example.test", DisplayName: "Sam", Role: "member"}
 	if _, err := store.ResolveSSOIdentity(t.Context(), link, auth.SSOPolicy{AllowEmailLinking: true}); err != nil {
 		t.Fatalf("link sam: %v", err)
@@ -295,11 +289,12 @@ func TestOIDCBearerAdminCannotMintAccountsOrPasswords(t *testing.T) {
 	if res, body := f.bearer("PUT", "/api/v1/users/"+samID+"/password", write, reset); res.StatusCode != http.StatusForbidden {
 		t.Fatalf("token reset password = %d: %s", res.StatusCode, body)
 	}
-	if res, body := f.rest("POST", "/api/v1/auth/login", nil, map[string]string{"email": "eve@example.test", "password": "password123"}); res.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("eve login = %d: %s", res.StatusCode, body)
+	store := auth.NewStore(f.conn)
+	if _, _, _, err := store.LoginPassword(t.Context(), "eve@example.test", "password123"); !errors.Is(err, auth.ErrInvalidCreds) {
+		t.Fatalf("eve login after denied create: %v, want invalid credentials", err)
 	}
-	if res, body := f.rest("POST", "/api/v1/auth/login", nil, map[string]string{"email": "sam@example.test", "password": "password123"}); res.StatusCode != http.StatusOK {
-		t.Fatalf("sam old password login = %d: %s", res.StatusCode, body)
+	if _, _, _, err := store.LoginPassword(t.Context(), "sam@example.test", "password123"); err != nil {
+		t.Fatalf("sam old password login after denied reset: %v", err)
 	}
 
 	// Session and API-key admins keep both routes.

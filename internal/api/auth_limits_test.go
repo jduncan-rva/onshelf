@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,29 +13,25 @@ import (
 	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
-	"github.com/jduncan-rva/onshelf/internal/db"
 )
 
+// limitsEnv drives the routed sign-in and password routes against the
+// router's shared auth limiter with a controllable clock.
 type limitsEnv struct {
-	t     *testing.T
-	store *auth.Store
-	srv   *Server
-	now   time.Time
+	t      *testing.T
+	router *TenantRouter
+	limits *authLimiter
+	now    time.Time
 }
 
 func newLimitsEnv(t *testing.T) *limitsEnv {
 	t.Helper()
-	conn, err := db.Open(filepath.Join(t.TempDir(), "onshelf.db"))
-	if err != nil {
-		t.Fatal(err)
+	f := newRouterFixture(t, nil)
+	e := &limitsEnv{t: t, router: f.router, limits: f.router.base.authLimits, now: time.Now()}
+	e.limits.now = func() time.Time { return e.now }
+	if rec := e.do("POST", "auth/setup", `{"email":"admin@example.test","display_name":"Admin","password":"admin password"}`, "192.0.2.1:1", nil); rec.Code != http.StatusCreated {
+		t.Fatalf("setup = %d: %s", rec.Code, rec.Body.String())
 	}
-	t.Cleanup(func() { _ = conn.Close() })
-	e := &limitsEnv{t: t, store: auth.NewStore(conn), now: time.Now()}
-	if _, err := e.store.SetupAdmin(t.Context(), "admin@example.test", "Admin", "admin password"); err != nil {
-		t.Fatal(err)
-	}
-	e.srv = newTestServer(Config{Auth: e.store})
-	e.srv.authLimits.now = func() time.Time { return e.now }
 	return e
 }
 
@@ -48,7 +43,7 @@ func (e *limitsEnv) do(method, path, body, remoteAddr string, cookie *http.Cooki
 		req.AddCookie(cookie)
 	}
 	rec := httptest.NewRecorder()
-	e.srv.ServeHTTP(rec, req)
+	e.router.ServeHTTP(rec, req)
 	return rec
 }
 
@@ -84,7 +79,7 @@ func TestLoginThrottlesFailuresNotSuccesses(t *testing.T) {
 	for range authAccountFailures + 2 {
 		e.login("admin@example.test", "admin password", peer, http.StatusOK)
 	}
-	if n := e.srv.authLimits.client.windows["203.0.113.7"].count; n != 0 {
+	if n := e.limits.client.windows["203.0.113.7"].count; n != 0 {
 		t.Fatalf("client budget after successes = %d, want 0", n)
 	}
 	// A success resets the account counter.
@@ -101,7 +96,7 @@ func TestLoginThrottlesFailuresNotSuccesses(t *testing.T) {
 	e.login("nobody@example.test", "wrong password", peer, http.StatusUnauthorized)
 
 	// The success reset the account but kept the client's failures.
-	if n := e.srv.authLimits.client.windows["203.0.113.7"].count; n != 2*authAccountFailures {
+	if n := e.limits.client.windows["203.0.113.7"].count; n != 2*authAccountFailures {
 		t.Fatalf("client budget = %d, want %d", n, 2*authAccountFailures)
 	}
 
@@ -158,8 +153,8 @@ func TestLoginThrottlesPerClient(t *testing.T) {
 	t.Parallel()
 	e := newLimitsEnv(t)
 	for i := range authClientFailures {
-		e.srv.authLimits.client.reserve("203.0.113.7", e.now)
-		e.srv.authLimits.account.reserve(fmt.Sprintf("login:user%d@example.test", i), e.now)
+		e.limits.client.reserve("203.0.113.7", e.now)
+		e.limits.account.reserve(fmt.Sprintf("login:user%d@example.test", i), e.now)
 	}
 	expectThrottled(t, e.do("POST", "auth/login", `{"email":"admin@example.test","password":"admin password"}`, "203.0.113.7:4000", nil))
 	// Behind the loopback proxy, the forwarded client is throttled, not the proxy.
@@ -169,7 +164,7 @@ func TestLoginThrottlesPerClient(t *testing.T) {
 		req.Header.Set("X-Forwarded-For", xff)
 		req.RemoteAddr = "127.0.0.1:5000"
 		rec := httptest.NewRecorder()
-		e.srv.ServeHTTP(rec, req)
+		e.router.ServeHTTP(rec, req)
 		return rec
 	}
 	expectThrottled(t, proxied("10.9.9.9, 203.0.113.7"))
@@ -182,7 +177,7 @@ func TestLoginThrottlesPerClient(t *testing.T) {
 	req.Header.Set("X-Forwarded-For", "198.51.100.9")
 	req.RemoteAddr = "203.0.113.7:4000"
 	rec := httptest.NewRecorder()
-	e.srv.ServeHTTP(rec, req)
+	e.router.ServeHTTP(rec, req)
 	expectThrottled(t, rec)
 }
 
