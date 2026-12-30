@@ -66,18 +66,15 @@ func (s *Server) contributionIntakeState(r *http.Request) (intakeURL string, enr
 	if s.cfg.OpenWarnings == nil {
 		return "", s.cfg.Resolver != nil && !s.cfg.Resolver.Enabled(), nil
 	}
-	st, err := s.cfg.OpenWarnings.Status(r.Context())
-	if err != nil {
-		return "", false, err
-	}
+	enrichmentDisabled = s.cfg.OpenWarnings.EnrichmentDisabled()
 	endpoint, _, err := s.cfg.OpenWarnings.ContributionEndpoint(r.Context())
 	if errors.Is(err, openwarnings.ErrContributeNotConfigured) {
-		return "", st.EnrichmentDisabled, nil
+		return "", enrichmentDisabled, nil
 	}
 	if err != nil {
 		return "", false, err
 	}
-	return endpoint, st.EnrichmentDisabled, nil
+	return endpoint, enrichmentDisabled, nil
 }
 
 func toContributionWarningResponses(in []library.OpenWarningsContributionWarning) []openWarningsContributionWarningResponse {

@@ -665,3 +665,100 @@ func TestContributeBadRequestDetailsAndLogging(t *testing.T) {
 		})
 	}
 }
+
+type countingStateStore struct {
+	StateStore
+	loads atomic.Int32
+}
+
+func (c *countingStateStore) Load(ctx context.Context) (State, error) {
+	c.loads.Add(1)
+	return c.StateStore.Load(ctx)
+}
+
+func TestContributeIntakeStateLoadCountAndCorruptCounts(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name          string
+		manifestURL   string
+		contributeURL string
+		disabled      bool
+		wantEndpoint  string
+		wantCustom    bool
+		wantDisabled  bool
+		wantLoads     int32
+		wantErr       error
+	}{
+		{
+			name:         "manifest url loads once and ignores corrupt counts",
+			manifestURL:  "https://intake.example.org/",
+			wantEndpoint: "https://intake.example.org",
+			wantLoads:    1,
+		},
+		{
+			name:          "operator override performs zero loads",
+			manifestURL:   "https://intake.example.org/",
+			contributeURL: "https://override.example.org/",
+			wantEndpoint:  "https://override.example.org",
+			wantCustom:    true,
+			wantLoads:     0,
+		},
+		{
+			name:         "disabled manifest url reports disabled and loads once",
+			manifestURL:  "https://intake.example.org/",
+			disabled:     true,
+			wantEndpoint: "https://intake.example.org",
+			wantDisabled: true,
+			wantLoads:    1,
+		},
+		{
+			name:        "invalid manifest url loads once and returns ErrContributeNotConfigured",
+			manifestURL: "https://intake.example.org/?key=secret",
+			wantLoads:   1,
+			wantErr:     ErrContributeNotConfigured,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			if err := f.control.RecordOpenWarningsInstalled(context.Background(), db.ControlOpenWarnings{
+				ContributeURL: tc.manifestURL,
+				CountsJSON:    "{not-json",
+			}); err != nil {
+				t.Fatalf("seed corrupt state: %v", err)
+			}
+			counting := &countingStateStore{StateStore: f.state}
+			s, err := NewService(context.Background(), Config{
+				StateStore:    counting,
+				DataDir:       f.dataDir,
+				ContributeURL: tc.contributeURL,
+				Disabled:      tc.disabled,
+			})
+			if err != nil {
+				t.Fatalf("NewService: %v", err)
+			}
+			t.Cleanup(func() { _ = s.Close() })
+
+			// Confirm Status rejects the corrupt counts while intake lookup succeeds.
+			if _, err := s.Status(context.Background()); err == nil {
+				t.Fatal("expected Status to fail on corrupt counts")
+			}
+
+			counting.loads.Store(0)
+			if got := s.EnrichmentDisabled(); got != tc.wantDisabled {
+				t.Fatalf("EnrichmentDisabled = %v, want %v", got, tc.wantDisabled)
+			}
+			endpoint, custom, err := s.ContributionEndpoint(context.Background())
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("ContributionEndpoint err = %v, want %v", err, tc.wantErr)
+			}
+			if endpoint != tc.wantEndpoint || custom != tc.wantCustom {
+				t.Fatalf("ContributionEndpoint = (%q, %v), want (%q, %v)", endpoint, custom, tc.wantEndpoint, tc.wantCustom)
+			}
+			if loads := counting.loads.Load(); loads != tc.wantLoads {
+				t.Fatalf("StateStore.Load calls = %d, want %d", loads, tc.wantLoads)
+			}
+		})
+	}
+}

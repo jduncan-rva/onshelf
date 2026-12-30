@@ -606,6 +606,11 @@ func (s *Service) SetEnabled(ctx context.Context, enabled bool) error {
 	return nil
 }
 
+// EnrichmentDisabled reports whether server configuration disables outbound OpenWarnings calls.
+func (s *Service) EnrichmentDisabled() bool {
+	return s.disabled
+}
+
 // Status reports the persisted sync state merged with the in-memory active dataset.
 func (s *Service) Status(ctx context.Context) (Status, error) {
 	r, err := s.state.Load(ctx)
