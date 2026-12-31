@@ -27,8 +27,15 @@ func TestPasswordRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	member, err := store.CreateUser(ctx, "reader@example.test", "Reader", "temporary password", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE users SET password_hash = '' WHERE id = ?`, member.ID); err != nil {
+		t.Fatal(err)
+	}
 	identity := auth.SSOIdentity{Provider: "idp", Subject: "reader", Email: "reader@example.test", DisplayName: "Reader"}
-	member, err := store.ResolveSSOIdentity(ctx, identity, auth.SSOPolicy{AllowProvisioning: true})
+	member, err = store.LinkSSOIdentity(ctx, identity, member.ID, auth.SSOPolicy{AllowEmailLinking: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +90,7 @@ func TestPasswordRoutes(t *testing.T) {
 	request("GET", "auth/me", "", other, "", 401)
 	request("PUT", "auth/password", `{"new_password":"second password"}`, caller, "", 403)
 	me(caller, "", true)
-	if _, _, _, err := store.LoginPassword(ctx, member.Email, "first password"); err != nil {
+	if _, _, _, err := store.LoginPasswordForUser(ctx, member.ID, member.Email, "first password"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -105,14 +112,14 @@ func TestPasswordRoutes(t *testing.T) {
 	request("GET", "auth/me", "", target, "", 401)
 	me(adminSession, "", true)
 	me("", "Bearer "+key, true)
-	u, err := store.ResolveSSOIdentity(ctx, identity, auth.SSOPolicy{})
-	if err != nil || u.ID != member.ID || u.Role != "member" || !u.HasPassword {
+	u, err := store.LinkedSSOUser(ctx, identity.Provider, identity.Subject)
+	if err != nil || u == nil || u.ID != member.ID || u.Role != "member" || !u.HasPassword {
 		t.Fatalf("SSO link: %v %v", u, err)
 	}
-	if _, _, _, err := store.LoginPassword(ctx, member.Email, "second password"); !errors.Is(err, auth.ErrInvalidCreds) {
+	if _, _, _, err := store.LoginPasswordForUser(ctx, member.ID, member.Email, "second password"); !errors.Is(err, auth.ErrInvalidCreds) {
 		t.Fatalf("login with replaced password: %v, want invalid credentials", err)
 	}
-	if _, token, _, err := store.LoginPassword(ctx, member.Email, "reset password"); err != nil {
+	if _, token, _, err := store.LoginPasswordForUser(ctx, member.ID, member.Email, "reset password"); err != nil {
 		t.Fatalf("login with reset password: %v", err)
 	} else {
 		me(token, "", true)

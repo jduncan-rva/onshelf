@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-
-	"github.com/jduncan-rva/onshelf/internal/db"
 )
 
 // ErrSSONotPermitted means the provider identity is valid but operator policy
@@ -33,53 +31,6 @@ type SSOPolicy struct {
 	AllowEmailLinking bool
 	AllowProvisioning bool
 	TrustAdminRole    bool
-}
-
-// ResolveSSOIdentity maps a validated provider identity to a local user in one
-// transaction. An existing provider+subject mapping always wins, so a later
-// email change at the provider can never move the identity to another account.
-// Unmapped identities are linked or provisioned only as policy permits.
-func (s *Store) ResolveSSOIdentity(ctx context.Context, id SSOIdentity, policy SSOPolicy) (*User, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("begin sso resolve: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	u, err := s.resolveSSOIdentityTx(ctx, tx, id, policy)
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit sso resolve: %w", err)
-	}
-	return u, nil
-}
-
-func (s *Store) resolveSSOIdentityTx(ctx context.Context, tx *sql.Tx, id SSOIdentity, policy SSOPolicy) (*User, error) {
-	u, err := scanSSOUser(tx.QueryRowContext(ctx, linkedSSOUserQuery, id.Provider, id.Subject))
-	if err != nil || u != nil {
-		return u, err
-	}
-
-	var users int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM users`).Scan(&users); err != nil {
-		return nil, fmt.Errorf("count users: %w", err)
-	}
-	if users == 0 {
-		return nil, fmt.Errorf("%w: initial local setup is not complete", ErrSSONotPermitted)
-	}
-
-	u, err = scanSSOUser(tx.QueryRowContext(ctx, `
-		SELECT id, email, display_name, role, created_at, password_hash != '' FROM users WHERE email = ?
-	`, id.Email))
-	if err != nil {
-		return nil, err
-	}
-	if u != nil {
-		return u, s.linkSSOUserTx(ctx, tx, id, u.ID, policy)
-	}
-	return s.provisionSSOUserTx(ctx, tx, id, policy)
 }
 
 const linkedSSOUserQuery = `
@@ -184,27 +135,6 @@ func (s *Store) linkSSOUserTx(ctx context.Context, tx *sql.Tx, id SSOIdentity, u
 		return fmt.Errorf("%w: account is already linked to a different identity", ErrSSONotPermitted)
 	}
 	return s.insertSSOIdentityTx(ctx, tx, id, userID)
-}
-
-// provisionSSOUserTx creates an SSO-only user. The empty password hash can
-// never match a password, so the account has no local credentials.
-func (s *Store) provisionSSOUserTx(ctx context.Context, tx *sql.Tx, id SSOIdentity, policy SSOPolicy) (*User, error) {
-	if !policy.AllowProvisioning {
-		return nil, fmt.Errorf("%w: user provisioning is not enabled", ErrSSONotPermitted)
-	}
-	role := "member"
-	if policy.TrustAdminRole && id.Role == "admin" {
-		role = "admin"
-	}
-	now := s.now().UnixMilli()
-	u := &User{ID: db.NewID(), Email: id.Email, DisplayName: id.DisplayName, Role: role, CreatedAt: now}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO users (id, email, display_name, password_hash, role, created_at, updated_at)
-		VALUES (?, ?, ?, '', ?, ?, ?)
-	`, u.ID, u.Email, u.DisplayName, u.Role, now, now); err != nil {
-		return nil, fmt.Errorf("insert sso user: %w", err)
-	}
-	return u, s.insertSSOIdentityTx(ctx, tx, id, u.ID)
 }
 
 func (s *Store) insertSSOIdentityTx(ctx context.Context, tx *sql.Tx, id SSOIdentity, userID string) error {

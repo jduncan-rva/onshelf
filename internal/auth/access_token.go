@@ -31,7 +31,7 @@ const (
 // malformed, fails verification, is inactive, could not be verified because
 // the provider failed (fail closed), or its subject is not linked to a local
 // user. Errors wrapping it never contain the raw token. Any other error from
-// AuthenticateAccessToken is a local store failure.
+// ResolveAccessToken is a local store failure.
 var ErrInvalidAccessToken = errors.New("invalid access token")
 
 // AccessTokenGrant is the local user an OIDC access token authenticates and
@@ -82,31 +82,20 @@ func (p *SSOProvider) VerifyAccessToken(ctx context.Context, raw string) (Verifi
 }
 
 // ResolveAccessToken maps an already verified access token's (issuer, subject)
-// to an existing linked local user. When expectedUserID is non-empty, the
-// local link must resolve to that exact user ID. It never links or provisions.
+// to the existing linked local user matching expectedUserID. It never links
+// or provisions.
 func (s *Store) ResolveAccessToken(ctx context.Context, tok VerifiedAccessToken, expectedUserID string) (AccessTokenGrant, error) {
-	if strings.TrimSpace(tok.Issuer) == "" || strings.TrimSpace(tok.Subject) == "" {
-		return AccessTokenGrant{}, invalidAccessToken("missing verified issuer or subject")
+	if strings.TrimSpace(tok.Issuer) == "" || strings.TrimSpace(tok.Subject) == "" || strings.TrimSpace(expectedUserID) == "" {
+		return AccessTokenGrant{}, invalidAccessToken("missing verified issuer, subject, or expected user")
 	}
 	u, err := s.LinkedSSOUser(ctx, tok.Issuer, tok.Subject)
 	if err != nil {
 		return AccessTokenGrant{}, err
 	}
-	if u == nil || (expectedUserID != "" && u.ID != expectedUserID) {
+	if u == nil || u.ID != expectedUserID {
 		return AccessTokenGrant{}, invalidAccessToken("subject is not linked to a local user")
 	}
 	return AccessTokenGrant{User: u, Scopes: slices.Clone(tok.Scopes)}, nil
-}
-
-// AuthenticateAccessToken verifies an RFC 9068 access token from the
-// configured OIDC issuer and maps its (iss, sub) to an already linked local
-// user. It never links or provisions accounts. p may be nil (SSO disabled).
-func (s *Store) AuthenticateAccessToken(ctx context.Context, p *SSOProvider, raw string) (AccessTokenGrant, error) {
-	tok, err := p.VerifyAccessToken(ctx, raw)
-	if err != nil {
-		return AccessTokenGrant{}, err
-	}
-	return s.ResolveAccessToken(ctx, tok, "")
 }
 
 func invalidAccessToken(reason string) error {
