@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/jduncan-rva/onshelf/internal/db"
+	"github.com/jduncan-rva/onshelf/internal/importer"
 	"github.com/jduncan-rva/onshelf/internal/library"
 	"github.com/jduncan-rva/onshelf/internal/tenant"
 )
@@ -264,4 +266,104 @@ func TestFamilyLimitMCPMapping(t *testing.T) {
 	if err := toolErr("create", library.ErrWorkLimit); !errors.Is(err, library.ErrWorkLimit) || err.Error() != "family work limit reached" {
 		t.Fatalf("tool error: %v", err)
 	}
+}
+
+func TestCSVImportFamilyWorkLimit(t *testing.T) {
+	t.Parallel()
+	formats := []struct {
+		path   string
+		header string
+		row    string
+	}{
+		{"/api/v1/import/storygraph", "Title,Authors\n", "%s,Writer\n"},
+		{"/api/v1/import/goodreads", "Title,Author,Exclusive Shelf\n", "%s,Writer,to-read\n"},
+	}
+	for _, format := range formats {
+		t.Run(format.path, func(t *testing.T) {
+			t.Parallel()
+			row := func(title string) string { return fmt.Sprintf(format.row, title) }
+
+			t.Run("mixed upload audits one denial without titles", func(t *testing.T) {
+				t.Parallel()
+				f, admin := familyLimitCSVFixture(t)
+				sum := postCSVUpload(t, f, admin, format.path, format.header+row("Secret Denied Title")+row("Kept"))
+				if sum.Skipped != 1 || sum.WorksUpdated != 1 || sum.WorksCreated != 0 || len(sum.Errors) != 1 {
+					t.Fatalf("summary = %+v", sum)
+				}
+				logs := f.logs.String()
+				if n := strings.Count(logs, `"event":"family_limit"`); n != 1 {
+					t.Fatalf("family_limit audits = %d, want 1: %s", n, logs)
+				}
+				if !strings.Contains(logs, `"limit":"works"`) || strings.Contains(logs, "Secret Denied Title") {
+					t.Fatalf("family_limit audit = %s", logs)
+				}
+			})
+
+			t.Run("matched-only upload writes no audit", func(t *testing.T) {
+				t.Parallel()
+				f, admin := familyLimitCSVFixture(t)
+				sum := postCSVUpload(t, f, admin, format.path, format.header+row("Kept"))
+				if sum.Skipped != 0 || len(sum.Errors) != 0 || sum.WorksUpdated != 1 {
+					t.Fatalf("summary = %+v", sum)
+				}
+				if logs := f.logs.String(); strings.Contains(logs, `"event":"family_limit"`) {
+					t.Fatalf("unexpected family_limit audit: %s", logs)
+				}
+			})
+		})
+	}
+}
+
+// familyLimitCSVFixture serves a family capped at one work that already holds "Kept".
+func familyLimitCSVFixture(t *testing.T) (*routerFixture, reqAuth) {
+	t.Helper()
+	f := newRouterFixture(t, nil)
+	f.router.cfg.Family = func(_ context.Context, _ string, lease *tenant.Lease) (Config, error) {
+		lib := library.NewStore(lease.DB, lease.CoversDir)
+		lib.SetMaxWorks(1)
+		return Config{Library: lib}, nil
+	}
+	admin := f.signIn("/api/v1/auth/setup", "admin@example.test", "password123", "Admin")
+	f.want(http.StatusCreated, "POST", "/api/v1/works", admin, map[string]any{"title": "Kept", "authors": []string{"Writer"}})
+	return f, admin
+}
+
+// postCSVUpload sends data as the multipart "file" field and returns the decoded summary.
+func postCSVUpload(t *testing.T, f *routerFixture, a reqAuth, path, data string) importer.Summary {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, err := mw.CreateFormFile("file", "library.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(part, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, f.url+path, &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.AddCookie(a.cookie)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("POST %s: %s %s", path, res.Status, b)
+	}
+	var sum importer.Summary
+	if err := json.Unmarshal(b, &sum); err != nil {
+		t.Fatal(err)
+	}
+	return sum
 }
