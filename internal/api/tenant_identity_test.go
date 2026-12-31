@@ -162,7 +162,7 @@ func TestTenantIdentityBrowserSSOLinkingAndKnownIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire famA: %v", err)
 	}
-	if u, _, _, err := auth.NewStore(lease.DB).LoginPassword(ctx, f.famA.member.Email, "member-pass-456"); err != nil || *u != *f.famA.member {
+	if u, _, _, err := auth.NewStore(lease.DB).LoginPasswordForUser(ctx, f.famA.member.ID, f.famA.member.Email, "member-pass-456"); err != nil || *u != *f.famA.member {
 		t.Fatalf("password after link = %+v (err=%v)", u, err)
 	}
 	_ = lease.Release()

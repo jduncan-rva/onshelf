@@ -196,18 +196,9 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 	return out, rows.Err()
 }
 
-// LoginPassword verifies local credentials and creates a session only if the
-// verified password hash is still current when the session row is inserted.
-func (s *Store) LoginPassword(ctx context.Context, email, password string) (*User, string, time.Time, error) {
-	return s.loginPassword(ctx, email, password, nil)
-}
-
-// LoginPasswordForUser requires both the routed user ID and the normalized email.
+// LoginPasswordForUser verifies routed local credentials and creates a session
+// only if the verified password hash is still current when inserted.
 func (s *Store) LoginPasswordForUser(ctx context.Context, userID, email, password string) (*User, string, time.Time, error) {
-	return s.loginPassword(ctx, email, password, &userID)
-}
-
-func (s *Store) loginPassword(ctx context.Context, email, password string, userID *string) (*User, string, time.Time, error) {
 	u, hash, err := s.verifyPassword(ctx, email, password, userID)
 	if err != nil {
 		return nil, "", time.Time{}, err
@@ -240,7 +231,7 @@ func checkDummyPassword(compare func([]byte, []byte) error, password string) {
 }
 
 // verifyPassword returns the user and the hash the password was verified against.
-func (s *Store) verifyPassword(ctx context.Context, email, password string, userID *string) (*User, string, error) {
+func (s *Store) verifyPassword(ctx context.Context, email, password, userID string) (*User, string, error) {
 	email = strings.TrimSpace(strings.ToLower(email))
 	var u User
 	var hash string
@@ -248,8 +239,8 @@ func (s *Store) verifyPassword(ctx context.Context, email, password string, user
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, email, display_name, role, created_at, password_hash
 		FROM users
-		WHERE email = ? AND (? IS NULL OR id = ?)
-	`, email, userID, userID).Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.CreatedAt, &hash)
+		WHERE email = ? AND id = ?
+	`, email, userID).Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.CreatedAt, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		hash = ""
 	} else if err != nil {

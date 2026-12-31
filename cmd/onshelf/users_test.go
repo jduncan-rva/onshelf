@@ -86,7 +86,7 @@ func TestSetUserPassword(t *testing.T) {
 	if strings.Contains(stderr.String(), password) || !strings.Contains(stderr.String(), "all sessions revoked") {
 		t.Fatal("unexpected confirmation")
 	}
-	if _, _, _, err := store.LoginPassword(ctx, u.Email, password); err != nil {
+	if _, _, _, err := store.LoginPasswordForUser(ctx, u.ID, u.Email, password); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.AuthenticateSession(ctx, token); !errors.Is(err, auth.ErrUnauthorized) {
@@ -211,7 +211,7 @@ func TestCreateUserPasswordSources(t *testing.T) {
 	if strings.Contains(stderr.String(), "deprecated") {
 		t.Fatalf("unexpected warning: %q", stderr.String())
 	}
-	if _, _, _, err := store.LoginPassword(ctx, "a@example.com", "stdin-pass-1"); err != nil {
+	if _, _, _, err := store.LoginPasswordForUser(ctx, a.ID, "a@example.com", "stdin-pass-1"); err != nil {
 		t.Fatalf("login with stdin password: %v", err)
 	}
 	if route, err := h.Families.Control.LookupEmail(ctx, "a@example.com"); err != nil || route != (db.ControlRoute{FamilyID: ids[0], UserID: a.ID}) {
@@ -513,7 +513,7 @@ func testOfflineUserPublicationFailure(t *testing.T, bin string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _, _, err := auth.NewStore(conn).LoginPassword(ctx, "keep@example.test", "password123"); err != nil || got.ID != existing.ID {
+	if got, _, _, err := auth.NewStore(conn).LoginPasswordForUser(ctx, existing.ID, "keep@example.test", "password123"); err != nil || got.ID != existing.ID {
 		t.Fatalf("existing account altered or deleted: %+v, %v", got, err)
 	}
 	_ = conn.Close()
