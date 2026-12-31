@@ -168,15 +168,23 @@ func newAccessTokenFixture(t *testing.T, introspect bool) accessTokenFixture {
 		t.Fatalf("new provider: %v", err)
 	}
 	link := SSOIdentity{Provider: idp.issuer(), Subject: "member-sub", Email: member.Email, DisplayName: "Member", Role: "member"}
-	if _, err := store.ResolveSSOIdentity(context.Background(), link, SSOPolicy{AllowEmailLinking: true}); err != nil {
+	if _, err := store.LinkSSOIdentity(context.Background(), link, member.ID, SSOPolicy{AllowEmailLinking: true}); err != nil {
 		t.Fatalf("link member: %v", err)
 	}
 	return accessTokenFixture{idp: idp, store: store, provider: p, member: member}
 }
 
+func (f accessTokenFixture) authenticate(ctx context.Context, raw, expectedUserID string) (AccessTokenGrant, error) {
+	tok, err := f.provider.VerifyAccessToken(ctx, raw)
+	if err != nil {
+		return AccessTokenGrant{}, err
+	}
+	return f.store.ResolveAccessToken(ctx, tok, expectedUserID)
+}
+
 func (f accessTokenFixture) wantInvalid(t *testing.T, name, raw string) {
 	t.Helper()
-	_, err := f.store.AuthenticateAccessToken(context.Background(), f.provider, raw)
+	_, err := f.authenticate(context.Background(), raw, f.member.ID)
 	if !errors.Is(err, ErrInvalidAccessToken) {
 		t.Fatalf("%s: got %v, want ErrInvalidAccessToken", name, err)
 	}
@@ -192,7 +200,7 @@ func TestAccessTokenVerification(t *testing.T) {
 	ctx := context.Background()
 
 	for name, aud := range map[string]any{"string aud": testResourceURI, "array aud": []string{"other", testResourceURI}} {
-		g, err := f.store.AuthenticateAccessToken(ctx, f.provider, f.idp.mint(t, key, nil, map[string]any{"aud": aud}))
+		g, err := f.authenticate(ctx, f.idp.mint(t, key, nil, map[string]any{"aud": aud}), f.member.ID)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -201,15 +209,15 @@ func TestAccessTokenVerification(t *testing.T) {
 		}
 	}
 	for _, typ := range []string{"application/at+jwt", "AT+JWT"} {
-		if _, err := f.store.AuthenticateAccessToken(ctx, f.provider, f.idp.mint(t, key, map[string]any{"typ": typ}, nil)); err != nil {
+		if _, err := f.authenticate(ctx, f.idp.mint(t, key, map[string]any{"typ": typ}, nil), f.member.ID); err != nil {
 			t.Fatalf("typ %q: %v", typ, err)
 		}
 	}
-	g, err := f.store.AuthenticateAccessToken(ctx, f.provider, f.idp.mint(t, key, nil, map[string]any{"scope": "onshelf:read"}))
+	g, err := f.authenticate(ctx, f.idp.mint(t, key, nil, map[string]any{"scope": "onshelf:read"}), f.member.ID)
 	if err != nil || !g.Allows(ScopeRead) || g.Allows(ScopeWrite) {
 		t.Fatalf("read-only grant: %+v err=%v", g.Scopes, err)
 	}
-	g, err = f.store.AuthenticateAccessToken(ctx, f.provider, f.idp.mint(t, key, nil, map[string]any{"scope": nil}))
+	g, err = f.authenticate(ctx, f.idp.mint(t, key, nil, map[string]any{"scope": nil}), f.member.ID)
 	if err != nil || g.Allows(ScopeRead) || len(g.Scopes) != 0 {
 		t.Fatalf("scopeless grant: %+v err=%v", g.Scopes, err)
 	}
@@ -256,7 +264,7 @@ func TestAccessTokenVerification(t *testing.T) {
 		f.wantInvalid(t, name, raw)
 	}
 	// Small clock skew is tolerated.
-	if _, err := f.store.AuthenticateAccessToken(ctx, f.provider, f.idp.mint(t, key, nil, map[string]any{"exp": now - 5, "iat": now + 5, "nbf": now + 5})); err != nil {
+	if _, err := f.authenticate(ctx, f.idp.mint(t, key, nil, map[string]any{"exp": now - 5, "iat": now + 5, "nbf": now + 5}), f.member.ID); err != nil {
 		t.Fatalf("token within clock skew: %v", err)
 	}
 }
@@ -272,19 +280,19 @@ func TestAccessTokenKeyRotation(t *testing.T) {
 	cancel() // The first JWKS request happens after the discovery caller ends.
 	ctx := context.Background()
 	old, next := testRSAKey(t, 0), testRSAKey(t, 1)
-	if _, err := f.store.AuthenticateAccessToken(ctx, f.provider, f.idp.mint(t, old, nil, nil)); err != nil {
+	if _, err := f.authenticate(ctx, f.idp.mint(t, old, nil, nil), f.member.ID); err != nil {
 		t.Fatalf("initial key: %v", err)
 	}
 	hits := f.idp.jwksHits.Load()
 
 	f.idp.publish(map[string]*rsa.PublicKey{"k2": &next.PublicKey})
-	if _, err := f.store.AuthenticateAccessToken(ctx, f.provider, f.idp.mint(t, next, map[string]any{"kid": "k2"}, nil)); err != nil {
+	if _, err := f.authenticate(ctx, f.idp.mint(t, next, map[string]any{"kid": "k2"}, nil), f.member.ID); err != nil {
 		t.Fatalf("rotated key: %v", err)
 	}
 	if got := f.idp.jwksHits.Load(); got != hits+1 {
 		t.Fatalf("jwks hits after unknown kid = %d, want %d", got, hits+1)
 	}
-	if _, err := f.store.AuthenticateAccessToken(ctx, f.provider, f.idp.mint(t, next, map[string]any{"kid": "k2"}, nil)); err != nil {
+	if _, err := f.authenticate(ctx, f.idp.mint(t, next, map[string]any{"kid": "k2"}, nil), f.member.ID); err != nil {
 		t.Fatalf("cached rotated key: %v", err)
 	}
 	if got := f.idp.jwksHits.Load(); got != hits+1 {
@@ -315,7 +323,7 @@ func TestAccessTokenIntrospection(t *testing.T) {
 	}
 
 	f.idp.setIntrospect(reply(http.StatusOK, `{"active":true,"sub":"member-sub"}`+" \n"))
-	if g, err := f.store.AuthenticateAccessToken(ctx, f.provider, raw); err != nil || g.User.ID != f.member.ID {
+	if g, err := f.authenticate(ctx, raw, f.member.ID); err != nil || g.User.ID != f.member.ID {
 		t.Fatalf("active token: %+v err=%v", g, err)
 	}
 	if calls.Load() != 1 {
@@ -323,7 +331,7 @@ func TestAccessTokenIntrospection(t *testing.T) {
 	}
 
 	f.idp.setIntrospect(reply(http.StatusOK, `{"active":false}`))
-	_, err := f.store.AuthenticateAccessToken(ctx, f.provider, raw)
+	_, err := f.authenticate(ctx, raw, f.member.ID)
 	if !errors.Is(err, ErrInvalidAccessToken) || errors.Is(err, ErrSSOUpstream) {
 		t.Fatalf("clean inactive response should reject without upstream failure: %v", err)
 	}
@@ -345,7 +353,7 @@ func TestAccessTokenIntrospection(t *testing.T) {
 		},
 	} {
 		f.idp.setIntrospect(h)
-		_, err := f.store.AuthenticateAccessToken(ctx, f.provider, raw)
+		_, err := f.authenticate(ctx, raw, f.member.ID)
 		if !errors.Is(err, ErrInvalidAccessToken) || !errors.Is(err, ErrSSOUpstream) {
 			t.Fatalf("%s: expected invalid token and upstream failure, got %v", name, err)
 		}
@@ -368,7 +376,7 @@ func TestAccessTokenStoreFailureIsNotInvalid(t *testing.T) {
 	if err := f.store.db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	_, err := f.store.AuthenticateAccessToken(context.Background(), f.provider, raw)
+	_, err := f.authenticate(context.Background(), raw, f.member.ID)
 	if err == nil || errors.Is(err, ErrInvalidAccessToken) {
 		t.Fatalf("store failure: got %v, want a non-ErrInvalidAccessToken error", err)
 	}
@@ -376,14 +384,13 @@ func TestAccessTokenStoreFailureIsNotInvalid(t *testing.T) {
 
 func TestAccessTokensDisabledOrUndiscoverable(t *testing.T) {
 	t.Parallel()
-	store, _ := newSSOTestStore(t)
 	ctx := context.Background()
 	disabled, err := NewSSOProvider(validDiscoveryConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
 	for name, p := range map[string]*SSOProvider{"nil provider": nil, "no resource uri": disabled} {
-		if _, err := store.AuthenticateAccessToken(ctx, p, "a.b.c"); !errors.Is(err, ErrInvalidAccessToken) {
+		if _, err := p.VerifyAccessToken(ctx, "a.b.c"); !errors.Is(err, ErrInvalidAccessToken) {
 			t.Fatalf("%s: got %v, want ErrInvalidAccessToken", name, err)
 		}
 	}
@@ -404,7 +411,7 @@ func TestAccessTokensDisabledOrUndiscoverable(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := &mockIdP{srv: idp}
-	if _, err := store.AuthenticateAccessToken(ctx, p, m.mint(t, testRSAKey(t, 0), nil, nil)); !errors.Is(err, ErrInvalidAccessToken) || !errors.Is(err, ErrSSOUpstream) {
+	if _, err := p.VerifyAccessToken(ctx, m.mint(t, testRSAKey(t, 0), nil, nil)); !errors.Is(err, ErrInvalidAccessToken) || !errors.Is(err, ErrSSOUpstream) {
 		t.Fatalf("missing introspection endpoint: got %v", err)
 	}
 }
@@ -449,7 +456,7 @@ func TestAccessTokenSplitVerifyAndResolve(t *testing.T) {
 	if unlinkedTok.Issuer != f.idp.issuer() || unlinkedTok.Subject != "other-family-sub" || strings.Join(unlinkedTok.Scopes, " ") != "onshelf:read" {
 		t.Fatalf("verified unlinked = %+v", unlinkedTok)
 	}
-	if _, err := f.store.ResolveAccessToken(ctx, unlinkedTok, ""); !errors.Is(err, ErrInvalidAccessToken) {
+	if _, err := f.store.ResolveAccessToken(ctx, unlinkedTok, f.member.ID); !errors.Is(err, ErrInvalidAccessToken) {
 		t.Fatalf("resolve unlinked token: got %v, want ErrInvalidAccessToken", err)
 	}
 
@@ -476,9 +483,10 @@ func TestAccessTokenSplitVerifyAndResolve(t *testing.T) {
 		tok  VerifiedAccessToken
 		want string
 	}{
-		"wrong expected user": {tok: VerifiedAccessToken{Issuer: f.idp.issuer(), Subject: "member-sub", Scopes: []string{ScopeRead}}, want: "other-user"},
-		"missing issuer":      {tok: VerifiedAccessToken{Subject: "member-sub"}, want: f.member.ID},
-		"missing subject":     {tok: VerifiedAccessToken{Issuer: f.idp.issuer()}, want: f.member.ID},
+		"wrong expected user":   {tok: VerifiedAccessToken{Issuer: f.idp.issuer(), Subject: "member-sub", Scopes: []string{ScopeRead}}, want: "other-user"},
+		"missing expected user": {tok: VerifiedAccessToken{Issuer: f.idp.issuer(), Subject: "member-sub", Scopes: []string{ScopeRead}}, want: ""},
+		"missing issuer":        {tok: VerifiedAccessToken{Subject: "member-sub"}, want: f.member.ID},
+		"missing subject":       {tok: VerifiedAccessToken{Issuer: f.idp.issuer()}, want: f.member.ID},
 	} {
 		if _, err := f.store.ResolveAccessToken(ctx, tc.tok, tc.want); !errors.Is(err, ErrInvalidAccessToken) {
 			t.Fatalf("%s: got %v, want ErrInvalidAccessToken", name, err)
