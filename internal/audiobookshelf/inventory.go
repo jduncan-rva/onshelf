@@ -84,8 +84,33 @@ func (c *Client) FetchInventory(ctx context.Context, serverURL, token string) ([
 	return items, nil
 }
 
+// fetchLibraryInventory walks the library twice and requires identical ID
+// sequences. Offset pages are not a snapshot: an upstream add/remove between
+// page requests can shift a still-visible item across a page boundary with
+// totals and page lengths unchanged, so a single walk can silently omit it.
 func (c *Client) fetchLibraryInventory(ctx context.Context, base, token, id string, seen map[string]bool) ([]library.AudiobookInventoryItem, error) {
-	var items []library.AudiobookInventoryItem
+	budget := maxInventoryItems - len(seen)
+	first, err := c.walkLibraryInventory(ctx, base, token, id, budget)
+	if err != nil {
+		return nil, err
+	}
+	confirm, err := c.walkLibraryInventory(ctx, base, token, id, budget)
+	if err != nil {
+		return nil, err
+	}
+	if len(first) != len(confirm) {
+		return nil, invalidInventory()
+	}
+	for i := range first {
+		if first[i].ID != confirm[i].ID {
+			return nil, invalidInventory()
+		}
+	}
+	return inventoryPageItems(base, id, first, seen)
+}
+
+func (c *Client) walkLibraryInventory(ctx context.Context, base, token, id string, budget int) ([]inventoryItem, error) {
+	var items []inventoryItem
 	total := -1
 	for page := 0; page < maxInventoryPages; page++ {
 		endpoint := fmt.Sprintf("/api/libraries/%s/items?limit=%d&page=%d&minified=1&sort=id", id, inventoryPageSize, page)
@@ -93,15 +118,11 @@ func (c *Client) fetchLibraryInventory(ctx context.Context, base, token, id stri
 		if err := c.getJSON(ctx, base, endpoint, token, &response); err != nil {
 			return nil, err
 		}
-		if !response.valid(page, total) || len(seen)+len(response.Results) > maxInventoryItems {
+		if !response.valid(page, total) || len(items)+len(response.Results) > budget {
 			return nil, invalidInventory()
 		}
 		total = *response.Total
-		observed, err := inventoryPageItems(base, id, response.Results, seen)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, observed...)
+		items = append(items, response.Results...)
 		if (page+1)*inventoryPageSize >= total {
 			return items, nil
 		}
