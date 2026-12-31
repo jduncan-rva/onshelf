@@ -57,6 +57,71 @@ func TestCanonicalizeAndAllowlist(t *testing.T) {
 	}
 }
 
+func TestCanonicalizeScopedIPv6BaseURL(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"http://[fe80::1%25eth0]:13378", "http://[fe80::1%25eth0]:13378"},
+		{"HTTP://[FE80::1%25Eth0]:13378/", "http://[fe80::1%25Eth0]:13378"},
+		{"https://[FE80::AB:1%25WiFi_0]/abs/", "https://[fe80::ab:1%25WiFi_0]/abs"},
+		{"http://[FE80::1%25Local%20Area]:13378", "http://[fe80::1%25Local%20Area]:13378"},
+		{"http://[FE80::1%25Zone%25A]:13378", "http://[fe80::1%25Zone%25A]:13378"},
+		{"http://[2001:DB8::1]:8080", "http://[2001:db8::1]:8080"},
+	}
+
+	for _, tc := range cases {
+		got, err := CanonicalizeBaseURL(tc.in)
+		if err != nil || got != tc.want {
+			t.Fatalf("CanonicalizeBaseURL(%q) = %q, %v; want %q", tc.in, got, err, tc.want)
+		}
+		again, err := CanonicalizeBaseURL(got)
+		if err != nil || again != got {
+			t.Fatalf("CanonicalizeBaseURL not idempotent: %q -> %q (%v)", got, again, err)
+		}
+		allowed, err := ParseAllowedURLs(tc.in)
+		if err != nil || !reflect.DeepEqual(allowed, []string{tc.want}) {
+			t.Fatalf("ParseAllowedURLs(%q) = %v, %v; want [%q]", tc.in, allowed, err, tc.want)
+		}
+		client, err := NewClient(allowed, nil)
+		if err != nil {
+			t.Fatalf("NewClient(%v) err = %v", allowed, err)
+		}
+		if gotAllowed := client.AllowedURLs(); !reflect.DeepEqual(gotAllowed, []string{tc.want}) {
+			t.Fatalf("client.AllowedURLs() = %v; want [%q]", gotAllowed, tc.want)
+		}
+		if validated, err := client.ValidateBaseURL(tc.in); err != nil || validated != tc.want {
+			t.Fatalf("ValidateBaseURL(%q) = %q, %v; want %q", tc.in, validated, err, tc.want)
+		}
+		if validated, err := client.ValidateBaseURL(got); err != nil || validated != tc.want {
+			t.Fatalf("ValidateBaseURL(%q) = %q, %v; want %q", got, validated, err, tc.want)
+		}
+	}
+
+	client, err := NewClient([]string{"http://[FE80::1%25Eth0]:13378"}, nil)
+	if err != nil {
+		t.Fatalf("NewClient mixed-case zone err = %v", err)
+	}
+	if _, err := client.ValidateBaseURL("http://[fe80::1%25eth0]:13378"); !errors.Is(err, ErrDisallowedURL) {
+		t.Fatalf("expected zone case mismatch to be disallowed, got %v", err)
+	}
+
+	for _, raw := range []string{
+		"http://[fe80::1%Eth0]:13378/secret_zone",
+		"http://[fe80::1%25]:13378/secret_zone",
+	} {
+		_, err := CanonicalizeBaseURL(raw)
+		if !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("CanonicalizeBaseURL(%q) err = %v; want ErrInvalidInput", raw, err)
+		}
+		if strings.Contains(err.Error(), "secret_zone") || strings.Contains(err.Error(), raw) {
+			t.Fatalf("CanonicalizeBaseURL(%q) leaked input in err: %v", raw, err)
+		}
+	}
+}
+
 func TestClientBasePathBearerAndItemEscaping(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

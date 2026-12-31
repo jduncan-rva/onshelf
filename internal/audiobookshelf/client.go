@@ -66,7 +66,17 @@ func CanonicalizeBaseURL(raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return scheme + "://" + strings.ToLower(u.Host) + cleanPath, nil
+	return scheme + "://" + canonicalBaseHost(u.Host) + cleanPath, nil
+}
+
+func canonicalBaseHost(host string) string {
+	if end := strings.LastIndexByte(host, ']'); strings.HasPrefix(host, "[") && end > 0 {
+		if addr, zone, ok := strings.Cut(host[1:end], "%"); ok {
+			normalized := "[" + strings.ToLower(addr) + "%" + zone + "]" + strings.ToLower(host[end+1:])
+			return strings.TrimPrefix((&url.URL{Host: normalized}).String(), "//")
+		}
+	}
+	return strings.ToLower(host)
 }
 
 func hasControlOrBackslash(s string) bool {
@@ -349,21 +359,13 @@ func isTimeoutError(err error) bool {
 func classifyStatusError(code int) error {
 	switch code {
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return &UpstreamError{
-			Message: fmt.Sprintf("audiobookshelf token invalid or expired (HTTP %d)", code),
-		}
+		return &UpstreamError{Message: fmt.Sprintf("audiobookshelf token invalid or expired (HTTP %d)", code)}
 	case http.StatusNotFound:
-		return &UpstreamError{
-			Message: "audiobookshelf endpoint not found (HTTP 404)",
-		}
+		return &UpstreamError{Message: "audiobookshelf endpoint not found (HTTP 404)"}
 	case http.StatusTooManyRequests:
-		return &UpstreamError{
-			Message: "audiobookshelf rate limited request (HTTP 429)",
-		}
+		return &UpstreamError{Message: "audiobookshelf rate limited request (HTTP 429)"}
 	default:
-		return &UpstreamError{
-			Message: fmt.Sprintf("audiobookshelf returned HTTP %d", code),
-		}
+		return &UpstreamError{Message: fmt.Sprintf("audiobookshelf returned HTTP %d", code)}
 	}
 }
 
