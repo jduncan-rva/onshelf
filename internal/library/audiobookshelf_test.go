@@ -827,3 +827,346 @@ func TestAudiobookDNFTransitionClearsDNFReason(t *testing.T) {
 		})
 	}
 }
+
+type audiobookRunRowState struct {
+	ID              string
+	UserID          string
+	WorkID          string
+	EditionID       sql.NullString
+	Format          string
+	Status          string
+	StartedAt       string
+	FinishedAt      string
+	DurationSeconds sql.NullInt64
+	Source          string
+	SourceKey       string
+	CreatedAt       int64
+}
+
+type audiobookParityState struct {
+	Run        audiobookRunRowState
+	Status     string
+	UpdatedAt  int64
+	Rating     *float64
+	Reflection string
+	Tags       []string
+	UpNextIDs  []string
+}
+
+func readAudiobookParityState(t *testing.T, s *Store, userID, workID, runID string) audiobookParityState {
+	t.Helper()
+	ctx := context.Background()
+	var st audiobookParityState
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT id, user_id, work_id, edition_id, format, status, started_at, finished_at, duration_seconds, source, source_key, created_at
+		FROM read_runs WHERE id = ?
+	`, runID).Scan(
+		&st.Run.ID, &st.Run.UserID, &st.Run.WorkID, &st.Run.EditionID, &st.Run.Format,
+		&st.Run.Status, &st.Run.StartedAt, &st.Run.FinishedAt, &st.Run.DurationSeconds,
+		&st.Run.Source, &st.Run.SourceKey, &st.Run.CreatedAt,
+	); err != nil {
+		t.Fatalf("query read_runs(%s): %v", runID, err)
+	}
+	w, err := s.GetWork(ctx, userID, workID)
+	if err != nil {
+		t.Fatalf("get work(%s): %v", workID, err)
+	}
+	st.Status = w.UserStatus
+	st.Rating = w.UserBook.Rating
+	st.Reflection = w.UserBook.Reflection
+	st.Tags = w.Tags
+	if err := s.db.QueryRowContext(ctx, `SELECT updated_at FROM user_books WHERE user_id = ? AND work_id = ?`, userID, workID).Scan(&st.UpdatedAt); err != nil {
+		t.Fatalf("query user_books.updated_at: %v", err)
+	}
+	q, _, err := s.GetUpNext(ctx, userID)
+	if err != nil {
+		t.Fatalf("get up next: %v", err)
+	}
+	for _, item := range q {
+		st.UpNextIDs = append(st.UpNextIDs, item.ID)
+	}
+	return st
+}
+
+func seedAudiobookParityFixture(t *testing.T, now *time.Time) (*Store, string, string, string, string) {
+	t.Helper()
+	ctx := context.Background()
+	s, alice, _ := audiobookFixture(t)
+	s.now = func() time.Time { return *now }
+
+	rating := 4.25
+	target, err := s.CreateWork(ctx, alice, CreateWorkInput{
+		Title: "Target Book", Authors: []string{"T. Author"}, ISBN: "9780441172719", ASIN: "B111",
+		Rating: &rating, Tags: []string{"sci-fi"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refl := "keep me"
+	if _, err := s.UpsertUserState(ctx, alice, target.ID, UserStateInput{Reflection: &refl}); err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.CreateWork(ctx, alice, CreateWorkInput{
+		Title: "Different Book", Authors: []string{"Other Author"}, ISBN: "9780553293357", ASIN: "B222",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	durInit := 1800
+	if err := s.UpsertAudiobookRun(ctx, alice, AudiobookRunInput{
+		Title: "Target Book", Author: "T. Author", ISBN: "9780441172719",
+		SourceKey: "k_parity", Status: "reading", StartedAt: "2026-04-01T00:00:00Z", DurationSeconds: &durInit,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	workID, runID := mustFindSingleRunWork(t, s, alice, "Target Book")
+	if err := s.AddToUpNext(ctx, alice, workID, nil); err != nil {
+		t.Fatal(err)
+	}
+	return s, alice, workID, runID, other.ID
+}
+
+func assertRunParity(t *testing.T, label string, upd, ups audiobookParityState, wantStatus string, wantUpNext bool) {
+	t.Helper()
+	// Run, user, work, and edition IDs are fixture-specific and checked for preservation by the caller.
+	upd.Run.ID, ups.Run.ID = "", ""
+	upd.Run.UserID, ups.Run.UserID = "", ""
+	upd.Run.WorkID, ups.Run.WorkID = "", ""
+	upd.Run.EditionID, ups.Run.EditionID = sql.NullString{}, sql.NullString{}
+	if !reflect.DeepEqual(upd.Run, ups.Run) {
+		t.Fatalf("%s: run mismatch\nupdate=%+v\nupsert=%+v", label, upd.Run, ups.Run)
+	}
+	if upd.Status != wantStatus || ups.Status != wantStatus || upd.UpdatedAt != ups.UpdatedAt {
+		t.Fatalf("%s: reader status/updated_at mismatch update=(%q,%d) upsert=(%q,%d) want=%q", label, upd.Status, upd.UpdatedAt, ups.Status, ups.UpdatedAt, wantStatus)
+	}
+	if !reflect.DeepEqual(upd.Rating, ups.Rating) || upd.Reflection != ups.Reflection || !reflect.DeepEqual(upd.Tags, ups.Tags) {
+		t.Fatalf("%s: personal fields mismatch\nupdate=(%v,%q,%v)\nupsert=(%v,%q,%v)", label, upd.Rating, upd.Reflection, upd.Tags, ups.Rating, ups.Reflection, ups.Tags)
+	}
+	wantLen := 0
+	if wantUpNext {
+		wantLen = 1
+	}
+	if len(upd.UpNextIDs) != wantLen || len(ups.UpNextIDs) != wantLen {
+		t.Fatalf("%s: up next count mismatch update=%v upsert=%v want=%d", label, upd.UpNextIDs, ups.UpNextIDs, wantLen)
+	}
+}
+
+func TestAudiobookExistingRunPathParity(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	nowUpd := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
+	nowUps := nowUpd
+
+	sUpd, aUpd, workUpd, runUpd, otherUpd := seedAudiobookParityFixture(t, &nowUpd)
+	sUps, aUps, workUps, runUps, otherUps := seedAudiobookParityFixture(t, &nowUps)
+	edUpd := runEditionID(t, sUpd, runUpd)
+	edUps := runEditionID(t, sUps, runUps)
+	if !edUpd.Valid || !edUps.Valid {
+		t.Fatalf("expected valid edition IDs: upd=%+v ups=%+v", edUpd, edUps)
+	}
+
+	durSame, durDone := 3000, 5400
+	steps := []struct {
+		name       string
+		in         AudiobookRunInput
+		wantStatus string
+		wantUpNext bool
+	}{
+		{
+			name: "same_status_progress_update",
+			in: AudiobookRunInput{
+				Title: "Different Book", Author: "Other Author", ISBN: "9780553293357", ASIN: "B222",
+				SourceKey: "k_parity", Status: "reading", StartedAt: "2026-04-02T00:00:00Z", DurationSeconds: &durSame,
+			},
+			wantStatus: "reading",
+			wantUpNext: true,
+		},
+		{
+			name: "reading_to_finished",
+			in: AudiobookRunInput{
+				Title: "Different Book", Author: "Other Author", ISBN: "9780553293357", ASIN: "B222",
+				SourceKey: "k_parity", Status: "finished", StartedAt: "2026-04-02T00:00:00Z", FinishedAt: "2026-04-04T00:00:00Z", DurationSeconds: &durDone,
+			},
+			wantStatus: "read",
+			wantUpNext: false,
+		},
+		{
+			name: "clear_finished_and_duration",
+			in: AudiobookRunInput{
+				Title: "Different Book", Author: "Other Author", ISBN: "9780553293357", ASIN: "B222",
+				SourceKey: "k_parity", Status: "reading", StartedAt: "2026-04-03T00:00:00Z",
+			},
+			wantStatus: "read",
+			wantUpNext: false,
+		},
+	}
+
+	for _, step := range steps {
+		nowUpd = nowUpd.Add(time.Minute)
+		nowUps = nowUps.Add(time.Minute)
+		ok, err := sUpd.UpdateAudiobookRunProgress(ctx, aUpd, step.in)
+		if err != nil || !ok {
+			t.Fatalf("%s update: ok=%v err=%v", step.name, ok, err)
+		}
+		if err := sUps.UpsertAudiobookRun(ctx, aUps, step.in); err != nil {
+			t.Fatalf("%s upsert: %v", step.name, err)
+		}
+		stUpd := readAudiobookParityState(t, sUpd, aUpd, workUpd, runUpd)
+		stUps := readAudiobookParityState(t, sUps, aUps, workUps, runUps)
+		if stUpd.Run.ID != runUpd || stUpd.Run.WorkID != workUpd || stUpd.Run.EditionID != edUpd {
+			t.Fatalf("%s update changed catalog association: %+v", step.name, stUpd.Run)
+		}
+		if stUps.Run.ID != runUps || stUps.Run.WorkID != workUps || stUps.Run.EditionID != edUps {
+			t.Fatalf("%s upsert changed catalog association: %+v", step.name, stUps.Run)
+		}
+		assertRunParity(t, step.name, stUpd, stUps, step.wantStatus, step.wantUpNext)
+		if got, err := sUpd.GetWork(ctx, aUpd, otherUpd); err != nil || len(got.ReadRuns) != 0 {
+			t.Fatalf("%s update moved run to other work: %+v err=%v", step.name, got, err)
+		}
+		if got, err := sUps.GetWork(ctx, aUps, otherUps); err != nil || len(got.ReadRuns) != 0 {
+			t.Fatalf("%s upsert moved run to other work: %+v err=%v", step.name, got, err)
+		}
+	}
+
+	// Series backfill remains import-only even on an existing run.
+	nowUpd = nowUpd.Add(time.Minute)
+	nowUps = nowUps.Add(time.Minute)
+	withSeries := AudiobookRunInput{
+		Title: "Target Book", SourceKey: "k_parity", Status: "finished",
+		StartedAt: "2026-04-03T00:00:00Z", FinishedAt: "2026-04-05T00:00:00Z",
+		Series: []AudiobookSeriesInput{{Name: "Dune Saga", Position: ptrFloat64(1)}},
+	}
+	if ok, err := sUpd.UpdateAudiobookRunProgress(ctx, aUpd, withSeries); err != nil || !ok {
+		t.Fatalf("series update: ok=%v err=%v", ok, err)
+	}
+	if err := sUps.UpsertAudiobookRun(ctx, aUps, withSeries); err != nil {
+		t.Fatalf("series upsert: %v", err)
+	}
+	wUpd, err := sUpd.GetWork(ctx, aUpd, workUpd)
+	if err != nil || len(wUpd.Series) != 0 {
+		t.Fatalf("progress update must not backfill series: %+v err=%v", wUpd, err)
+	}
+	wUps, err := sUps.GetWork(ctx, aUps, workUps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSeriesRefs(t, wUps.Series, []struct {
+		name  string
+		pos   *float64
+		label string
+	}{{"Dune Saga", ptrFloat64(1), "1"}})
+}
+
+func TestAudiobookMissVsImportCreationAndIsolation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, alice, bob := audiobookFixture(t)
+
+	bobIn := AudiobookRunInput{
+		Title: "Bob Owned", Author: "B. Writer", SourceKey: "shared_key",
+		Status: "reading", StartedAt: "2026-05-01T00:00:00Z",
+	}
+	if err := s.UpsertAudiobookRun(ctx, bob, bobIn); err != nil {
+		t.Fatal(err)
+	}
+	bobWorkID, bobRunID := mustFindSingleRunWork(t, s, bob, "Bob Owned")
+
+	count := func(table string) int {
+		var n int
+		if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	worksBefore, runsBefore, booksBefore := count("works"), count("read_runs"), count("user_books")
+
+	for _, key := range []string{"missing_key", "shared_key"} {
+		ok, err := s.UpdateAudiobookRunProgress(ctx, alice, AudiobookRunInput{SourceKey: key, Status: "finished"})
+		if err != nil || ok {
+			t.Fatalf("UpdateAudiobookRunProgress(%q) = (%v, %v), want (false, nil)", key, ok, err)
+		}
+	}
+	if count("works") != worksBefore || count("read_runs") != runsBefore || count("user_books") != booksBefore {
+		t.Fatalf("progress miss mutated tables: works=%d runs=%d user_books=%d", count("works"), count("read_runs"), count("user_books"))
+	}
+
+	if err := s.UpsertAudiobookRun(ctx, alice, AudiobookRunInput{
+		Title: "Alice Created", Author: "A. Writer", SourceKey: "missing_key", Status: "reading",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, aliceRunID := mustFindSingleRunWork(t, s, alice, "Alice Created"); aliceRunID == "" {
+		t.Fatal("expected import creation for missing_key")
+	}
+
+	if err := s.UpsertAudiobookRun(ctx, alice, AudiobookRunInput{
+		Title: "Bob Owned", Author: "B. Writer", SourceKey: "shared_key", Status: "finished",
+		FinishedAt: "2026-05-02T00:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	aliceShared, err := s.GetWork(ctx, alice, bobWorkID)
+	if err != nil || len(aliceShared.ReadRuns) != 1 || aliceShared.ReadRuns[0].ID == bobRunID || aliceShared.UserStatus != "read" {
+		t.Fatalf("alice shared run unexpected: %+v err=%v", aliceShared, err)
+	}
+	bobAfter, err := s.GetWork(ctx, bob, bobWorkID)
+	if err != nil || len(bobAfter.ReadRuns) != 1 || bobAfter.ReadRuns[0].ID != bobRunID || bobAfter.ReadRuns[0].Status != "reading" || bobAfter.UserStatus != "reading" {
+		t.Fatalf("bob state mutated by alice sync: %+v err=%v", bobAfter, err)
+	}
+}
+
+func TestAudiobookUpsertRollbackOnSeriesFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, alice, _ := audiobookFixture(t)
+	durInit, durNext := 1200, 2400
+	if err := s.UpsertAudiobookRun(ctx, alice, AudiobookRunInput{
+		Title: "Rollback Series Book", Author: "R. Writer", SourceKey: "k_series_rb",
+		Status: "reading", StartedAt: "2026-06-01T00:00:00Z", DurationSeconds: &durInit,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	workID, runID := mustFindSingleRunWork(t, s, alice, "Rollback Series Book")
+	if err := s.AddToUpNext(ctx, alice, workID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `CREATE TRIGGER reject_series_insert BEFORE INSERT ON work_series
+		BEGIN SELECT RAISE(ABORT, 'series write rejected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	next := AudiobookRunInput{
+		Title: "Rollback Series Book", Author: "R. Writer", SourceKey: "k_series_rb",
+		Status: "finished", StartedAt: "2026-06-01T00:00:00Z", FinishedAt: "2026-06-02T00:00:00Z",
+		DurationSeconds: &durNext, Series: []AudiobookSeriesInput{{Name: "Rollback Series", Position: ptrFloat64(1)}},
+	}
+	if err := s.UpsertAudiobookRun(ctx, alice, next); err == nil {
+		t.Fatal("expected upsert to fail on series insert trigger")
+	}
+	snaps, err := s.ListAudiobookRunSnapshots(ctx, alice)
+	wantSnap := AudiobookRunSnapshot{Status: "reading", StartedAt: "2026-06-01T00:00:00Z", DurationSeconds: &durInit}
+	if err != nil || !reflect.DeepEqual(snaps["k_series_rb"], wantSnap) {
+		t.Fatalf("snapshot after rollback = %+v err=%v, want %+v", snaps["k_series_rb"], err, wantSnap)
+	}
+	w, err := s.GetWork(ctx, alice, workID)
+	if err != nil || w.UserStatus != "reading" || len(w.Series) != 0 || len(w.ReadRuns) != 1 || w.ReadRuns[0].ID != runID {
+		t.Fatalf("work after rollback = %+v err=%v", w, err)
+	}
+	assertUpNextIDs(t, s, alice, workID)
+
+	if _, err := s.db.ExecContext(ctx, `DROP TRIGGER reject_series_insert`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertAudiobookRun(ctx, alice, next); err != nil {
+		t.Fatalf("retry upsert: %v", err)
+	}
+	w, err = s.GetWork(ctx, alice, workID)
+	if err != nil || w.UserStatus != "read" || len(w.ReadRuns) != 1 || w.ReadRuns[0].ID != runID || w.ReadRuns[0].Status != "finished" {
+		t.Fatalf("work after retry = %+v err=%v", w, err)
+	}
+	assertSeriesRefs(t, w.Series, []struct {
+		name  string
+		pos   *float64
+		label string
+	}{{"Rollback Series", ptrFloat64(1), "1"}})
+	assertUpNextIDs(t, s, alice)
+}
