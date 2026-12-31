@@ -852,6 +852,7 @@ func TestSSOCallbackFailuresCreateNoSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal oversized userinfo: %v", err)
 	}
+	validUserInfo := `{"sub":"sub-1","email":"reader@example.test","email_verified":true,"name":"Reader One"}`
 	cases := []struct {
 		name       string
 		discovery  bool
@@ -877,6 +878,12 @@ func TestSSOCallbackFailuresCreateNoSession(t *testing.T) {
 			mock: func(m *mockIDP) { m.userInfoBody = "<html>" + mockSecretPayload }},
 		{name: "userinfo oversized", want: "provider", wantToken: true,
 			mock: func(m *mockIDP) { m.userInfoBody = string(oversizedUserInfo) }},
+		{name: "userinfo trailing garbage", want: "provider", wantToken: true,
+			mock: func(m *mockIDP) { m.userInfoBody = validUserInfo + "{garbage" }},
+		{name: "userinfo second object", want: "provider", wantToken: true,
+			mock: func(m *mockIDP) { m.userInfoBody = validUserInfo + validUserInfo }},
+		{name: "userinfo over-cap whitespace", want: "provider", wantToken: true,
+			mock: func(m *mockIDP) { m.userInfoBody = validUserInfo + strings.Repeat(" ", 1<<20) }},
 		{name: "missing id token", discovery: true, want: "rejected", wantToken: true,
 			mock: func(m *mockIDP) { m.issueIDToken = false }},
 		{name: "id token bad signature", discovery: true, want: "rejected", wantToken: true,

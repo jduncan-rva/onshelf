@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -452,8 +453,14 @@ func (p *SSOProvider) fetchUserInfo(ctx context.Context, userInfoURL, accessToke
 		return ssoClaims{}, fmt.Errorf("%w: userinfo endpoint returned status %d", ErrSSOUpstream, resp.StatusCode)
 	}
 	var claims ssoClaims
-	if err := json.NewDecoder(resp.Body).Decode(&claims); err != nil {
+	dec := json.NewDecoder(resp.Body)
+	if err := dec.Decode(&claims); err != nil {
 		return ssoClaims{}, fmt.Errorf("%w: userinfo response is not a JSON claims object", ErrSSOUpstream)
+	}
+	// Only whitespace may follow the claims object, and all of it must fit the
+	// transport byte cap (an over-cap read surfaces here as a non-EOF error).
+	if err := dec.Decode(&json.RawMessage{}); err != io.EOF {
+		return ssoClaims{}, fmt.Errorf("%w: userinfo response has trailing data after the claims object", ErrSSOUpstream)
 	}
 	return claims, nil
 }
