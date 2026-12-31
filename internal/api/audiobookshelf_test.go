@@ -146,7 +146,6 @@ func TestAudiobookshelfDisabledAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new enabled service: %v", err)
 	}
-	t.Cleanup(enabled.Stop)
 	linkH := &apiTestHarness{t: t, srv: newTestServer(t, Config{
 		Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: enabled,
 	})}
@@ -163,7 +162,6 @@ func TestAudiobookshelfDisabledAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new disabled service: %v", err)
 	}
-	t.Cleanup(disabled.Stop)
 	h := &apiTestHarness{t: t, srv: newTestServer(t, Config{
 		Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: disabled,
 	})}
@@ -299,7 +297,6 @@ func setupEnabledAPIHarness(t *testing.T) (*apiTestHarness, *mockAPIABS, string,
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
-	t.Cleanup(svc.Stop)
 
 	h := &apiTestHarness{t: t, db: conn, aliceID: alice.ID, bobID: bob.ID, srv: newTestServer(t, Config{
 		Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: svc,
@@ -663,7 +660,8 @@ func TestAudiobookshelfAPIPreemptBackgroundPollOnPutAndDelete(t *testing.T) {
 	oldBlob := h.connRow(h.aliceID).Blob
 	leaks := []string{hex.EncodeToString(oldBlob), base64.StdEncoding.EncodeToString(oldBlob)}
 
-	svc.Start()
+	stopPasses := startSyncPasses(svc)
+	t.Cleanup(stopPasses)
 	waitForAPISynced(t, h, aliceKey)
 	if n := h.countAudiobookRuns(h.aliceID); n != 1 {
 		t.Fatalf("initial audiobook runs = %d, want 1", n)
@@ -689,12 +687,11 @@ func setupPreemptAPIHarness(t *testing.T) (*apiTestHarness, *mockPreemptAPIABS, 
 	mock := startMockPreemptAPIABS(t)
 	svc, err := audiobookshelf.NewService(audiobookshelf.Config{
 		DB: conn, Library: libStore, MasterKey: testMasterKey(t), AllowedURLsEnv: mock.srv.URL,
-		PollInterval: 30 * time.Millisecond, SyncTimeout: 5 * time.Second,
+		SyncTimeout: 5 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
-	t.Cleanup(svc.Stop)
 
 	h := &apiTestHarness{t: t, db: conn, aliceID: alice.ID, srv: newTestServer(t, Config{
 		Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: svc,
@@ -987,7 +984,6 @@ func TestAudiobookshelfAPISimultaneousFailureMapping(t *testing.T) {
 			if err != nil {
 				t.Fatalf("new service: %v", err)
 			}
-			t.Cleanup(svc.Stop)
 
 			h := &apiTestHarness{t: t, db: conn, aliceID: alice.ID, bobID: bob.ID, srv: newTestServer(t, Config{
 				Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: svc,
@@ -1039,5 +1035,25 @@ func TestAudiobookshelfAPISimultaneousFailureMapping(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// startSyncPasses runs repeated RunOnce passes until the returned stop func cancels them.
+func startSyncPasses(svc *audiobookshelf.Service) (stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			svc.RunOnce(ctx)
+			select {
+			case <-ctx.Done():
+			case <-time.After(30 * time.Millisecond):
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
 	}
 }

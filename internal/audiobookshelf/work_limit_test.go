@@ -99,7 +99,6 @@ func newCappedService(t *testing.T, intercept func(http.ResponseWriter, *http.Re
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
-	t.Cleanup(svc.Stop)
 	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, upstream+"/abs", "tok_v1"); err != nil {
 		t.Fatalf("save credentials: %v", err)
 	}

@@ -113,7 +113,6 @@ func TestServiceInventoryReconciliation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(svc.Stop)
 	for user, token := range map[string]string{fx.alice.ID: "alice", fx.bob.ID: "bob"} {
 		if _, err := svc.SaveCredentials(ctx, user, base, token); err != nil {
 			t.Fatal(err)
@@ -341,7 +340,6 @@ func TestServiceInventoryRejectsMalformedSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(svc.Stop)
 	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, base, "alice-secret-token"); err != nil {
 		t.Fatal(err)
 	}
@@ -701,7 +699,6 @@ func TestServiceInventoryRefreshesDespiteProgressFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(svc.Stop)
 	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, base, "alice_secret_tok"); err != nil {
 		t.Fatal(err)
 	}
@@ -970,7 +967,6 @@ func TestServiceSyncSnapshotSimultaneousFailures(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(svc.Stop)
 			if _, err := svc.SaveCredentials(ctx, fx.alice.ID, upstream.URL, aliceToken); err != nil {
 				t.Fatal(err)
 			}
@@ -1059,7 +1055,6 @@ func TestServicePollUserLogsCombinedFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(svc.Stop)
 	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, upstream.URL, aliceToken); err != nil {
 		t.Fatal(err)
 	}
@@ -1153,7 +1148,6 @@ func TestServiceSyncSnapshotPostProgressContextDone(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(svc.Stop)
 			if _, err := svc.SaveCredentials(ctx, fx.alice.ID, upstream.URL, "tok_post_progress"); err != nil {
 				t.Fatal(err)
 			}
@@ -1179,7 +1173,6 @@ func TestServiceSyncSnapshotPostProgressContextDone(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(svcDeadline.Stop)
 				invAction = func(rctx context.Context) { <-rctx.Done() }
 				_, err = svcDeadline.SyncUser(ctx, fx.alice.ID)
 				var upErr *UpstreamError
@@ -1328,7 +1321,6 @@ func TestServiceInventorySeriesIngestionBackfillAndOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(svc.Stop)
 	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, base, "alice_series_tok"); err != nil {
 		t.Fatal(err)
 	}
@@ -1461,7 +1453,6 @@ func TestServiceInventoryRejectsShiftedPageBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(svc.Stop)
 	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, base, "alice"); err != nil {
 		t.Fatal(err)
 	}

@@ -178,7 +178,6 @@ func TestServiceInitialSyncFilteringAndMatching(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
-	t.Cleanup(svc.Stop)
 
 	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, mock.srv.URL+"/abs", "tok_v1"); err != nil {
 		t.Fatalf("save credentials: %v", err)
@@ -257,7 +256,6 @@ func TestServiceCompletionFailureRetentionAndUnlink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
-	t.Cleanup(svc.Stop)
 
 	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, mock.srv.URL+"/abs", "tok_v1"); err != nil {
 		t.Fatalf("save: %v", err)
@@ -416,13 +414,11 @@ func TestServiceMultiUserIndependenceOverlapAndCancellation(t *testing.T) {
 		Library:        fx.lib,
 		MasterKey:      testMasterKey(t),
 		AllowedURLsEnv: gate.srv.URL,
-		PollInterval:   35 * time.Millisecond,
 		Now:            fx.now,
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
-	t.Cleanup(svc.Stop)
 
 	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, gate.srv.URL, "alice_bad_token"); err != nil {
 		t.Fatalf("save alice: %v", err)
@@ -431,7 +427,8 @@ func TestServiceMultiUserIndependenceOverlapAndCancellation(t *testing.T) {
 		t.Fatalf("save bob: %v", err)
 	}
 
-	svc.Start()
+	stopPasses := startSyncPasses(svc)
+	t.Cleanup(stopPasses)
 	waitForInitialPoll(t, svc, fx.alice.ID, fx.bob.ID)
 
 	if _, bobRead, err := fx.lib.ListWorks(ctx, fx.bob.ID, library.ListFilter{Filter: "read"}); err != nil || bobRead != 1 {
@@ -452,7 +449,7 @@ func TestServiceMultiUserIndependenceOverlapAndCancellation(t *testing.T) {
 		t.Fatalf("expected ErrBusy during overlapping sync, got %v", err)
 	}
 
-	assertPromptWorkerStop(t, svc, gate.releaseBob)
+	assertPromptWorkerStop(t, stopPasses, gate.releaseBob)
 
 	stBob, err := svc.Status(ctx, fx.bob.ID)
 	if err != nil || stBob.LastError != "" || stBob.LastSyncAt == nil {
@@ -477,18 +474,18 @@ func waitForInitialPoll(t *testing.T, svc *Service, aliceID, bobID string) {
 	}
 }
 
-func assertPromptWorkerStop(t *testing.T, svc *Service, release chan struct{}) {
+func assertPromptWorkerStop(t *testing.T, stop func(), release chan struct{}) {
 	t.Helper()
 	done := make(chan struct{})
 	go func() {
-		svc.Stop()
+		stop()
 		close(done)
 	}()
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		close(release)
-		t.Fatal("svc.Stop() did not cancel in-flight worker request promptly")
+		t.Fatal("cancelling passes did not stop in-flight worker request promptly")
 	}
 }
 
@@ -508,7 +505,6 @@ func TestServiceSaveCredentialsRejectsControlChars(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
-	t.Cleanup(svc.Stop)
 
 	for _, tok := range []string{
 		"tok\rsecret_ctrl",
@@ -648,7 +644,6 @@ func TestServiceSubsequentSyncSkipsFetchItem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
-	t.Cleanup(svc.Stop)
 	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, mock.srv.URL, "tok_inc"); err != nil {
 		t.Fatalf("save creds: %v", err)
 	}
@@ -742,7 +737,6 @@ func TestServiceIncrementalSyncConvergesAcrossTimeouts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
-	t.Cleanup(svc.Stop)
 	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, mock.srv.URL, "tok_inc"); err != nil {
 		t.Fatalf("save creds: %v", err)
 	}
@@ -960,17 +954,17 @@ func TestServicePreemptBackgroundPollOnRotateAndUnlink(t *testing.T) {
 
 	svc, err := NewService(Config{
 		DB: fx.conn, Library: fx.lib, MasterKey: testMasterKey(t), AllowedURLsEnv: gate.srv.URL,
-		PollInterval: 30 * time.Millisecond, SyncTimeout: 5 * time.Second, Now: fx.now,
+		SyncTimeout: 5 * time.Second, Now: fx.now,
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
-	t.Cleanup(svc.Stop)
 
 	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, gate.srv.URL, "tok_v1"); err != nil {
 		t.Fatalf("save tok_v1: %v", err)
 	}
-	svc.Start()
+	stopPasses := startSyncPasses(svc)
+	t.Cleanup(stopPasses)
 	waitForLinkedSync(t, svc, fx.alice.ID)
 	assertWorkCount(t, fx.lib, fx.alice.ID, 1)
 
@@ -1121,7 +1115,6 @@ func TestServiceDuplicateProgressExistingRunUsesNewest(t *testing.T) {
 			if err != nil {
 				t.Fatalf("new service: %v", err)
 			}
-			t.Cleanup(svc.Stop)
 			if _, err := svc.SaveCredentials(ctx, fx.alice.ID, mock.srv.URL, "tok_dup"); err != nil {
 				t.Fatalf("save creds: %v", err)
 			}
@@ -1193,7 +1186,6 @@ func TestServicePartialLocalPersistenceFailureAndRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
-	t.Cleanup(svc.Stop)
 	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, mock.srv.URL, secretToken); err != nil {
 		t.Fatalf("save creds: %v", err)
 	}
@@ -1328,7 +1320,6 @@ func TestServiceMalformedItemResponseFailsSync(t *testing.T) {
 			if err != nil {
 				t.Fatalf("new service: %v", err)
 			}
-			t.Cleanup(svc.Stop)
 			if _, err := svc.SaveCredentials(ctx, fx.alice.ID, srv.URL, secretToken); err != nil {
 				t.Fatalf("save creds: %v", err)
 			}
@@ -1401,7 +1392,6 @@ func TestServiceMalformedItemResponseFailsSync(t *testing.T) {
 		if err != nil {
 			t.Fatalf("new service: %v", err)
 		}
-		t.Cleanup(svc.Stop)
 		if _, err := svc.SaveCredentials(ctx, fx.alice.ID, srv.URL, secretToken); err != nil {
 			t.Fatalf("save creds: %v", err)
 		}
@@ -1463,7 +1453,6 @@ func TestServiceRecordSyncSuccessFailureAndIdempotentRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
-	t.Cleanup(svc.Stop)
 	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, upstream.URL, "tok_record_success"); err != nil {
 		t.Fatalf("save creds: %v", err)
 	}
@@ -1586,7 +1575,6 @@ func TestServicePersistErrorFailureSignalKeepsLastSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
-	t.Cleanup(svc.Stop)
 	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, upstream.URL, "tok_persist_secret"); err != nil {
 		t.Fatalf("save creds: %v", err)
 	}
@@ -1674,7 +1662,6 @@ func TestServiceAllowlistRevocationBlocksCallsAndPreservesStatus(t *testing.T) {
 		t.Fatalf("initial sync: st=%+v err=%v", st0, err)
 	}
 	priorSyncAt := *st0.LastSyncAt
-	svc1.Stop()
 
 	upstreamReqs.Store(0)
 
@@ -1688,7 +1675,6 @@ func TestServiceAllowlistRevocationBlocksCallsAndPreservesStatus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new restricted service: %v", err)
 	}
-	t.Cleanup(svc2.Stop)
 	if !svc2.Enabled() {
 		t.Fatal("expected restricted service to remain enabled with non-empty allowlist")
 	}
@@ -1713,14 +1699,14 @@ func TestServiceAllowlistRevocationBlocksCallsAndPreservesStatus(t *testing.T) {
 	}
 	assertRevokedSyncStatus(t, svc2, fx.alice.ID, priorSyncAt, secretToken)
 
-	// Clear last_error so PollAll must independently record the revocation error.
+	// Clear last_error so RunOnce must independently record the revocation error.
 	if _, err := fx.conn.ExecContext(ctx, `UPDATE audiobookshelf_connections SET last_error = '' WHERE user_id = ?`, fx.alice.ID); err != nil {
 		t.Fatalf("clear last_error: %v", err)
 	}
 	fx.advance(15 * time.Minute)
-	svc2.PollAll(ctx)
+	svc2.RunOnce(ctx)
 	if upstreamReqs.Load() != 0 {
-		t.Fatalf("PollAll sent %d upstream requests, want 0", upstreamReqs.Load())
+		t.Fatalf("RunOnce sent %d upstream requests, want 0", upstreamReqs.Load())
 	}
 	assertRevokedSyncStatus(t, svc2, fx.alice.ID, priorSyncAt, secretToken)
 }
@@ -1837,7 +1823,6 @@ func TestServiceProgressSeriesIngestionOverridesAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(svc.Stop)
 	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, mock.srv.URL, "tok_prog_series"); err != nil {
 		t.Fatal(err)
 	}
@@ -1890,4 +1875,24 @@ func TestServiceProgressSeriesIngestionOverridesAndIdempotency(t *testing.T) {
 		t.Fatalf("repeat sync fetches=%d notifies=%d, want 0 and 1", n, notifies.Load())
 	}
 	assertWorkSeries(t, fx.lib, fx.alice.ID, noSeriesID, nil)
+}
+
+// startSyncPasses runs repeated RunOnce passes until the returned stop func cancels them.
+func startSyncPasses(svc *Service) (stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			svc.RunOnce(ctx)
+			select {
+			case <-ctx.Done():
+			case <-time.After(30 * time.Millisecond):
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }

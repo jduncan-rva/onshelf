@@ -19,8 +19,7 @@ import (
 )
 
 const (
-	DefaultPollInterval = 15 * time.Minute
-	DefaultSyncTimeout  = 2 * time.Minute
+	DefaultSyncTimeout = 2 * time.Minute
 )
 
 // Config configures the per-user Audiobookshelf connector service.
@@ -31,7 +30,6 @@ type Config struct {
 	FamilyID       string // empty selects the fixture family namespace
 	AllowedURLsEnv string
 	HTTPClient     *http.Client
-	PollInterval   time.Duration
 	SyncTimeout    time.Duration
 	Now            func() time.Time
 	OnWorksSynced  func()
@@ -100,20 +98,12 @@ type Service struct {
 	audit         *slog.Logger
 	library       *library.Store
 	client        *Client
-	pollInterval  time.Duration
 	syncTimeout   time.Duration
 	now           func() time.Time
 	onWorksSynced func()
 
 	locksMu   sync.Mutex
 	userLocks map[string]*userLock
-
-	lifecycleMu sync.Mutex
-	started     bool
-	stopping    chan struct{}
-	stopOnce    sync.Once
-	cancelLoop  context.CancelFunc
-	wg          sync.WaitGroup
 }
 
 // NewService validates operator allowlist configuration, initializes at-rest encryption, and returns a Service.
@@ -146,10 +136,6 @@ func NewService(cfg Config) (*Service, error) {
 	}
 	creds.now = nowFn
 
-	pollInterval := cfg.PollInterval
-	if pollInterval <= 0 {
-		pollInterval = DefaultPollInterval
-	}
 	syncTimeout := cfg.SyncTimeout
 	if syncTimeout <= 0 {
 		syncTimeout = DefaultSyncTimeout
@@ -166,12 +152,10 @@ func NewService(cfg Config) (*Service, error) {
 		audit:         auditLogger,
 		library:       cfg.Library,
 		client:        client,
-		pollInterval:  pollInterval,
 		syncTimeout:   syncTimeout,
 		now:           nowFn,
 		onWorksSynced: cfg.OnWorksSynced,
 		userLocks:     make(map[string]*userLock),
-		stopping:      make(chan struct{}),
 	}, nil
 }
 
@@ -180,89 +164,25 @@ func (s *Service) Enabled() bool {
 	return len(s.client.AllowedURLs()) > 0
 }
 
-// Start launches the background polling loop (initial pass + fixed interval) when enabled.
-func (s *Service) Start() {
-	if !s.Enabled() {
-		return
-	}
-	s.lifecycleMu.Lock()
-	defer s.lifecycleMu.Unlock()
-	if s.started || s.isStopping() {
-		return
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.cancelLoop = cancel
-	s.started = true
-	s.wg.Add(1)
-	go s.pollLoop(ctx)
-}
-
-// Stop cancels the background polling worker and blocks until in-flight polling exits.
-func (s *Service) Stop() {
-	s.stopOnce.Do(func() {
-		close(s.stopping)
-		s.lifecycleMu.Lock()
-		cancel := s.cancelLoop
-		s.lifecycleMu.Unlock()
-		if cancel != nil {
-			cancel()
-		}
-	})
-	s.wg.Wait()
-}
-
-func (s *Service) isStopping() bool {
-	select {
-	case <-s.stopping:
-		return true
-	default:
-		return false
-	}
-}
-
-func (s *Service) pollLoop(ctx context.Context) {
-	defer s.wg.Done()
-	ticker := time.NewTicker(s.pollInterval)
-	defer ticker.Stop()
-
-	s.PollAll(ctx)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			s.PollAll(ctx)
-		}
-	}
-}
-
-// RunOnce executes a single poll pass across all linked users.
+// RunOnce syncs all linked users sequentially, continuing to remaining users if one fails.
+// Tenant coordinator passes are the sole production scheduler; cancelling ctx stops in-flight work.
 func (s *Service) RunOnce(ctx context.Context) {
-	s.PollAll(ctx)
-}
-
-// PollAll syncs all linked users sequentially, continuing to remaining users if one fails.
-func (s *Service) PollAll(ctx context.Context) {
-	if !s.Enabled() || !s.pollActive(ctx) {
+	if !s.Enabled() || ctx.Err() != nil {
 		return
 	}
 	userIDs, err := s.creds.ListLinkedUserIDs(ctx)
 	if err != nil {
-		if s.pollActive(ctx) {
+		if ctx.Err() == nil {
 			log.Printf("audiobookshelf: list linked users failed")
 		}
 		return
 	}
 	for _, uid := range userIDs {
-		if !s.pollActive(ctx) {
+		if ctx.Err() != nil {
 			return
 		}
 		s.pollUser(ctx, uid)
 	}
-}
-
-func (s *Service) pollActive(ctx context.Context) bool {
-	return ctx.Err() == nil && !s.isStopping()
 }
 
 func (s *Service) pollUser(ctx context.Context, userID string) {
@@ -416,7 +336,7 @@ func (s *Service) loadSyncTarget(parentCtx, syncCtx context.Context, userID stri
 }
 
 func (s *Service) persistError(parentCtx, syncCtx context.Context, userID, safeMsg string) {
-	if s.isStopping() || errors.Is(parentCtx.Err(), context.Canceled) || errors.Is(syncCtx.Err(), context.Canceled) {
+	if errors.Is(parentCtx.Err(), context.Canceled) || errors.Is(syncCtx.Err(), context.Canceled) {
 		return
 	}
 	dbCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -427,7 +347,7 @@ func (s *Service) persistError(parentCtx, syncCtx context.Context, userID, safeM
 }
 
 func (s *Service) notifyWorksSynced(syncCtx context.Context, persisted bool) {
-	if !persisted || s.onWorksSynced == nil || s.isStopping() || errors.Is(syncCtx.Err(), context.Canceled) {
+	if !persisted || s.onWorksSynced == nil || errors.Is(syncCtx.Err(), context.Canceled) {
 		return
 	}
 	s.onWorksSynced()
