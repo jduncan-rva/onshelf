@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -188,7 +189,7 @@ func (p *SSOProvider) verifyAccessToken(ctx context.Context, raw string) (access
 	if err := checkAccessTokenHeader(raw); err != nil {
 		return accessTokenClaims{}, err
 	}
-	ep, err := p.resolveEndpoints()
+	ep, err := p.resolveEndpoints(ctx)
 	if err != nil {
 		return accessTokenClaims{}, accessTokenUpstream(err)
 	}
@@ -302,23 +303,27 @@ func (p *SSOProvider) introspect(ctx context.Context, endpoint, raw string) erro
 	form := url.Values{"token": {raw}, "token_type_hint": {"access_token"}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return accessTokenUpstream(fmt.Errorf("%w: build introspection request: %v", ErrSSOUpstream, err))
+		return accessTokenUpstream(fmt.Errorf("%w: could not build introspection request", ErrSSOUpstream))
 	}
 	req.SetBasicAuth(url.QueryEscape(p.cfg.ClientID), url.QueryEscape(p.cfg.ClientSecret))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return accessTokenUpstream(fmt.Errorf("%w: introspection: %v", ErrSSOUpstream, err))
+		return accessTokenUpstream(fmt.Errorf("%w: introspection request failed", ErrSSOUpstream))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return accessTokenUpstream(fmt.Errorf("%w: introspection endpoint returned status %d", ErrSSOUpstream, resp.StatusCode))
 	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return accessTokenUpstream(fmt.Errorf("%w: could not read introspection response", ErrSSOUpstream))
+	}
 	var result struct {
 		Active *bool `json:"active"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil || result.Active == nil {
+	if err := json.Unmarshal(body, &result); err != nil || result.Active == nil {
 		return accessTokenUpstream(fmt.Errorf("%w: introspection response is not a valid JSON object", ErrSSOUpstream))
 	}
 	if !*result.Active {

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func validDiscoveryConfig() SSOConfig {
@@ -270,6 +271,17 @@ func TestSSOProviderClientRefusesHTTPAndRedirects(t *testing.T) {
 
 // Discovery is retried on the same provider after upstream and endpoint
 // validation failures, and only the successful endpoints are cached.
+// discoveryWaitContext signals when a caller reaches its cancellable wait.
+type discoveryWaitContext struct {
+	context.Context
+	waiting chan struct{}
+}
+
+func (ctx discoveryWaitContext) Done() <-chan struct{} {
+	close(ctx.waiting)
+	return ctx.Context.Done()
+}
+
 func TestSSOProviderDiscoveryRecoveryCachesOnlySuccess(t *testing.T) {
 	t.Parallel()
 	const (
@@ -278,6 +290,8 @@ func TestSSOProviderDiscoveryRecoveryCachesOnlySuccess(t *testing.T) {
 		modeValid
 	)
 	var mode, discoveryHits atomic.Int32
+	release := make(chan struct{})
+	releaseFailure := sync.OnceFunc(func() { close(release) })
 	idp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/.well-known/openid-configuration" {
 			http.NotFound(w, r)
@@ -287,6 +301,7 @@ func TestSSOProviderDiscoveryRecoveryCachesOnlySuccess(t *testing.T) {
 		issuer := "https://" + r.Host
 		switch mode.Load() {
 		case modeUpstreamFailure:
+			<-release
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		case modeInsecureEndpoints:
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -307,6 +322,7 @@ func TestSSOProviderDiscoveryRecoveryCachesOnlySuccess(t *testing.T) {
 		}
 	}))
 	t.Cleanup(idp.Close)
+	t.Cleanup(releaseFailure)
 
 	cfg := validDiscoveryConfig()
 	cfg.IssuerURL = idp.URL
@@ -316,8 +332,54 @@ func TestSSOProviderDiscoveryRecoveryCachesOnlySuccess(t *testing.T) {
 		t.Fatalf("new provider: %v", err)
 	}
 
-	if _, err := p.AuthCodeURL("state-0", "verifier-0", "nonce-0"); !errors.Is(err, ErrSSOUpstream) {
-		t.Fatalf("upstream discovery failure: got %v, want ErrSSOUpstream", err)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	start := func(parent context.Context, call func(context.Context) error) <-chan error {
+		t.Helper()
+		waiter := discoveryWaitContext{parent, make(chan struct{})}
+		result := make(chan error, 1)
+		go func() { result <- call(waiter) }()
+		select {
+		case <-waiter.waiting:
+		case <-ctx.Done():
+			t.Fatal("caller did not reach discovery wait")
+		}
+		return result
+	}
+	authorize := func(ctx context.Context) error {
+		_, err := p.AuthCodeURLContext(ctx, "state-0", "verifier-0", "nonce-0")
+		return err
+	}
+	origin, cancelOrigin := context.WithCancel(ctx)
+	defer cancelOrigin()
+	canceled := start(origin, authorize)
+	startResult := start(ctx, authorize)
+	exchangeResult := start(ctx, func(ctx context.Context) error {
+		_, err := p.Exchange(ctx, "code", "verifier", "nonce")
+		return err
+	})
+	cancelOrigin()
+	select {
+	case err := <-canceled:
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrSSOUpstream) {
+			t.Fatalf("canceled discovery waiter: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("canceled waiter did not return while discovery was blocked")
+	}
+	releaseFailure()
+	for _, result := range []<-chan error{startResult, exchangeResult} {
+		select {
+		case err := <-result:
+			if !errors.Is(err, ErrSSOUpstream) || errors.Is(err, context.Canceled) {
+				t.Fatalf("shared discovery failure: %v", err)
+			}
+		case <-ctx.Done():
+			t.Fatal("discovery failure did not reach waiter")
+		}
+	}
+	if got := discoveryHits.Load(); got != 1 {
+		t.Fatalf("discovery hits for shared failure = %d, want 1", got)
 	}
 	mode.Store(modeInsecureEndpoints)
 	if _, err := p.AuthCodeURL("state-0", "verifier-0", "nonce-0"); !errors.Is(err, ErrSSOUpstream) {
@@ -579,8 +641,8 @@ func TestSSOProviderEnforcesResponseSizeLimit(t *testing.T) {
 				t.Fatalf("expected at least one response from %s", tc.path)
 			}
 			for i, read := range counts {
-				if read == 0 || read > ssoMaxResponseSize {
-					t.Fatalf("response %d bytes read from %s = %d, want 1..%d", i, tc.path, read, ssoMaxResponseSize)
+				if read == 0 || read > ssoMaxResponseSize+1 {
+					t.Fatalf("response %d bytes read from %s = %d, want 1..%d", i, tc.path, read, ssoMaxResponseSize+1)
 				}
 			}
 			if tc.path != "/userinfo" && userInfoHits.Load() != 0 {

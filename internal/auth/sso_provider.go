@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -188,10 +187,7 @@ func (t ssoTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp.Body = struct {
-		io.Reader
-		io.Closer
-	}{io.LimitReader(resp.Body, ssoMaxResponseSize), resp.Body}
+	resp.Body = http.MaxBytesReader(nil, resp.Body, ssoMaxResponseSize)
 	return resp, nil
 }
 
@@ -212,6 +208,13 @@ type SSOProvider struct {
 
 	mu        sync.Mutex
 	endpoints *ssoEndpoints
+	attempt   *ssoDiscoveryAttempt
+}
+
+type ssoDiscoveryAttempt struct {
+	done      chan struct{}
+	endpoints *ssoEndpoints
+	err       error
 }
 
 // NewSSOProvider validates cfg without contacting the provider. OIDC discovery
@@ -279,14 +282,45 @@ func (p *SSOProvider) oauthConfig(endpoint oauth2.Endpoint) oauth2.Config {
 	}
 }
 
-func (p *SSOProvider) resolveEndpoints() (*ssoEndpoints, error) {
+func (p *SSOProvider) resolveEndpoints(ctx context.Context) (*ssoEndpoints, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: discovery wait: %w", ErrSSOUpstream, err)
+	}
+	p.mu.Lock()
+	if ep := p.endpoints; ep != nil {
+		p.mu.Unlock()
+		return ep, nil
+	}
+	attempt := p.attempt
+	if attempt == nil {
+		attempt = &ssoDiscoveryAttempt{done: make(chan struct{})}
+		p.attempt = attempt
+		go p.runDiscovery(attempt)
+	}
+	p.mu.Unlock()
+
+	select {
+	case <-ctx.Done():
+		return nil, fmt.Errorf("%w: discovery wait: %w", ErrSSOUpstream, ctx.Err())
+	case <-attempt.done:
+		return attempt.endpoints, attempt.err
+	}
+}
+
+func (p *SSOProvider) runDiscovery(attempt *ssoDiscoveryAttempt) {
+	attempt.endpoints, attempt.err = p.discoverEndpoints()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.endpoints != nil {
-		return p.endpoints, nil
+	if attempt.err == nil {
+		p.endpoints = attempt.endpoints
 	}
-	// The key set keeps this context for later JWKS refreshes, so it must not
-	// be tied to one request; the client timeout bounds every call.
+	p.attempt = nil
+	close(attempt.done)
+}
+
+func (p *SSOProvider) discoverEndpoints() (*ssoEndpoints, error) {
+	// Discovery and later JWKS refreshes are independent of any caller.
+	// The shared HTTP client timeout bounds each provider call.
 	ctx := oidc.ClientContext(context.Background(), p.client)
 	provider, err := oidc.NewProvider(ctx, p.cfg.IssuerURL)
 	if err != nil {
@@ -317,14 +351,19 @@ func (p *SSOProvider) resolveEndpoints() (*ssoEndpoints, error) {
 	if err := p.resolveAccessTokenEndpoints(ctx, provider, meta.JWKSURL, ep); err != nil {
 		return nil, err
 	}
-	p.endpoints = ep
-	return p.endpoints, nil
+	return ep, nil
 }
 
 // AuthCodeURL builds the provider authorization URL for one sign-in attempt
 // with an S256 PKCE challenge and, for OIDC discovery, the nonce.
 func (p *SSOProvider) AuthCodeURL(state, pkceVerifier, nonce string) (string, error) {
-	ep, err := p.resolveEndpoints()
+	return p.AuthCodeURLContext(context.Background(), state, pkceVerifier, nonce)
+}
+
+// AuthCodeURLContext builds the authorization URL, waiting for discovery only
+// while ctx is live.
+func (p *SSOProvider) AuthCodeURLContext(ctx context.Context, state, pkceVerifier, nonce string) (string, error) {
+	ep, err := p.resolveEndpoints(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -340,7 +379,7 @@ func (p *SSOProvider) AuthCodeURL(state, pkceVerifier, nonce string) (string, er
 // mode the ID token is verified (issuer, signature, audience, expiry, nonce)
 // and its subject must equal the UserInfo subject.
 func (p *SSOProvider) Exchange(ctx context.Context, code, pkceVerifier, nonce string) (SSOIdentity, error) {
-	ep, err := p.resolveEndpoints()
+	ep, err := p.resolveEndpoints(ctx)
 	if err != nil {
 		return SSOIdentity{}, err
 	}
