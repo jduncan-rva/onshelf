@@ -69,26 +69,26 @@ func (s *Store) ListAudiobookRunSnapshots(ctx context.Context, userID string) (m
 const audiobookRunLookupSQL = `SELECT work_id, id, status FROM read_runs
 		WHERE user_id = ? AND source = 'audiobookshelf' AND source_key = ? AND source_key != ''`
 
-func (s *Store) UpdateAudiobookRunProgress(ctx context.Context, userID string, in AudiobookRunInput) (bool, error) {
+func validateAudiobookProgress(in AudiobookRunInput) error {
 	if strings.TrimSpace(in.SourceKey) == "" {
-		return false, fmt.Errorf("%w: source key is required", ErrInvalidInput)
+		return fmt.Errorf("%w: source key is required", ErrInvalidInput)
 	}
 	if in.Status != "reading" && in.Status != "finished" {
-		return false, fmt.Errorf("%w: invalid audiobook status", ErrInvalidInput)
+		return fmt.Errorf("%w: invalid audiobook status", ErrInvalidInput)
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
+	return nil
+}
 
+// updateExistingAudiobookRunTx updates an existing run's progress fields and
+// reconciles reader state without changing its ID, work, or edition.
+func updateExistingAudiobookRunTx(ctx context.Context, tx *sql.Tx, userID string, in AudiobookRunInput, now time.Time) (string, bool, error) {
 	var workID, runID, previousStatus string
-	err = tx.QueryRowContext(ctx, audiobookRunLookupSQL, userID, in.SourceKey).Scan(&workID, &runID, &previousStatus)
+	err := tx.QueryRowContext(ctx, audiobookRunLookupSQL, userID, in.SourceKey).Scan(&workID, &runID, &previousStatus)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return "", false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("lookup audiobook run: %w", err)
+		return "", false, fmt.Errorf("lookup audiobook run: %w", err)
 	}
 	_, err = tx.ExecContext(ctx, `
 		UPDATE read_runs
@@ -96,9 +96,26 @@ func (s *Store) UpdateAudiobookRunProgress(ctx context.Context, userID string, i
 		WHERE id = ? AND user_id = ?
 	`, in.Status, in.StartedAt, in.FinishedAt, in.DurationSeconds, runID, userID)
 	if err != nil {
-		return false, fmt.Errorf("update audiobook run: %w", err)
+		return "", false, fmt.Errorf("update audiobook run: %w", err)
 	}
-	if err := syncAudiobookReaderStateTx(ctx, tx, userID, workID, previousStatus, in.Status, s.now().UTC()); err != nil {
+	if err := syncAudiobookReaderStateTx(ctx, tx, userID, workID, previousStatus, in.Status, now); err != nil {
+		return "", false, err
+	}
+	return workID, true, nil
+}
+
+func (s *Store) UpdateAudiobookRunProgress(ctx context.Context, userID string, in AudiobookRunInput) (bool, error) {
+	if err := validateAudiobookProgress(in); err != nil {
+		return false, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	_, found, err := updateExistingAudiobookRunTx(ctx, tx, userID, in, s.now().UTC())
+	if err != nil || !found {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -108,11 +125,11 @@ func (s *Store) UpdateAudiobookRunProgress(ctx context.Context, userID string, i
 }
 
 func (s *Store) UpsertAudiobookRun(ctx context.Context, userID string, in AudiobookRunInput) error {
-	if strings.TrimSpace(in.SourceKey) == "" || strings.TrimSpace(in.Title) == "" {
-		return fmt.Errorf("%w: source key and title are required", ErrInvalidInput)
+	if err := validateAudiobookProgress(in); err != nil {
+		return err
 	}
-	if in.Status != "reading" && in.Status != "finished" {
-		return fmt.Errorf("%w: invalid audiobook status", ErrInvalidInput)
+	if strings.TrimSpace(in.Title) == "" {
+		return fmt.Errorf("%w: title is required", ErrInvalidInput)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -121,32 +138,28 @@ func (s *Store) UpsertAudiobookRun(ctx context.Context, userID string, in Audiob
 	defer tx.Rollback()
 
 	now := s.now().UTC()
-	var workID, runID, previousStatus string
-	var editionID sql.NullString
-	err = tx.QueryRowContext(ctx, audiobookRunLookupSQL, userID, in.SourceKey).Scan(&workID, &runID, &previousStatus)
-	if errors.Is(err, sql.ErrNoRows) {
+	workID, found, err := updateExistingAudiobookRunTx(ctx, tx, userID, in, now)
+	if err != nil {
+		return err
+	}
+	if !found {
 		var ed string
 		workID, ed, _, err = s.matchOrCreateWorkTx(ctx, tx, CreateWorkInput{
 			Title: in.Title, Authors: []string{in.Author}, ISBN: in.ISBN, ASIN: in.ASIN, Format: "audiobook",
 		}, "pending", now.UnixMilli())
-		editionID = sql.NullString{String: ed, Valid: ed != ""}
-		runID = db.NewID()
-	}
-	if err != nil {
-		return fmt.Errorf("match audiobook: %w", err)
-	}
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO read_runs (id, user_id, work_id, edition_id, format, status, started_at, finished_at, duration_seconds, source, source_key, created_at)
-		VALUES (?, ?, ?, ?, 'audiobook', ?, ?, ?, ?, 'audiobookshelf', ?, ?)
-		ON CONFLICT(user_id, source, source_key) WHERE source_key != '' DO UPDATE SET
-			status = excluded.status, started_at = excluded.started_at, finished_at = excluded.finished_at,
-			duration_seconds = excluded.duration_seconds
-	`, runID, userID, workID, editionID, in.Status, in.StartedAt, in.FinishedAt, in.DurationSeconds, in.SourceKey, now.UnixMilli())
-	if err != nil {
-		return fmt.Errorf("upsert audiobook run: %w", err)
-	}
-	if err := syncAudiobookReaderStateTx(ctx, tx, userID, workID, previousStatus, in.Status, now); err != nil {
-		return err
+		if err != nil {
+			return fmt.Errorf("match audiobook: %w", err)
+		}
+		editionID := sql.NullString{String: ed, Valid: ed != ""}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO read_runs (id, user_id, work_id, edition_id, format, status, started_at, finished_at, duration_seconds, source, source_key, created_at)
+			VALUES (?, ?, ?, ?, 'audiobook', ?, ?, ?, ?, 'audiobookshelf', ?, ?)
+		`, db.NewID(), userID, workID, editionID, in.Status, in.StartedAt, in.FinishedAt, in.DurationSeconds, in.SourceKey, now.UnixMilli()); err != nil {
+			return fmt.Errorf("insert audiobook run: %w", err)
+		}
+		if err := syncAudiobookReaderStateTx(ctx, tx, userID, workID, "", in.Status, now); err != nil {
+			return err
+		}
 	}
 	if _, err := s.backfillWorkSeriesTx(ctx, tx, workID, in.Series, now.UnixMilli()); err != nil {
 		return err
