@@ -814,7 +814,7 @@ func TestGoodreadsImportCanceled(t *testing.T) {
 	}
 
 	// reconcileGoodreadsRuns with canceled context fails loudly without recording a read run error.
-	if err := reconcileGoodreadsRuns(canceled, store, userID, &library.WorkDetail{WorkSummary: library.WorkSummary{ID: "w1"}}, "goodreads", importRow{
+	if err := reconcileGoodreadsRuns(canceled, store, userID, "w1", "goodreads", importRow{
 		runs: []parsedRun{{finished: "2024-01-01", status: "finished"}},
 	}, &Summary{}, func(effect string, err error) {
 		t.Fatalf("unexpected row error %s: %v", effect, err)
@@ -1143,4 +1143,49 @@ func TestGoodreadsImportAudiobookOnlyWork(t *testing.T) {
 			t.Fatalf("mixed audiobook fallback = %q, want %s", got, audio.ID)
 		}
 	})
+}
+
+func TestGoodreadsImportNoFullWorkHydration(t *testing.T) {
+	t.Parallel()
+	conn, store, userID := importFixture(t)
+	ctx := context.Background()
+
+	w, err := store.CommitWork(ctx, userID, library.CreateWorkInput{
+		Title: "Dune", Authors: []string{"Frank Herbert"}, ISBN: "9780441172719", Format: "hardcover",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddContentWarning(ctx, userID, w.WorkID, library.ContentWarningInput{Label: "Violence", Severity: "minor"}); err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt a table only GetWork reads (Goodreads FillMissing CommitWork reads works.first_published_year).
+	if _, err := conn.Exec(`UPDATE work_content_warnings SET created_at = 'invalid' WHERE work_id = ?`, w.WorkID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetWork(ctx, userID, w.WorkID); err == nil {
+		t.Fatal("expected GetWork to fail on corrupted work_content_warnings.created_at")
+	}
+
+	// Ownership-only and ownership+history rows both complete without hydrating full work details.
+	ownOnly := goodreadsCSV(t, map[string]string{
+		"Title": "Dune", "Author": "Frank Herbert", "ISBN13": `="9780441172719"`,
+		"Binding": "Hardcover", "Exclusive Shelf": "to-read", "Owned Copies": "1",
+	})
+	sum, err := ImportGoodreadsCSV(ctx, store, userID, strings.NewReader(ownOnly))
+	if err != nil || len(sum.Errors) != 0 || sum.CopiesAdded != 1 || sum.ReadRunsAdded != 0 {
+		t.Fatalf("ownership-only import = %+v, err=%v", sum, err)
+	}
+	withHistory := goodreadsCSV(t, map[string]string{
+		"Title": "Dune", "Author": "Frank Herbert", "ISBN13": `="9780441172719"`,
+		"Binding": "Hardcover", "Exclusive Shelf": "read", "Date Read": "2024/03/01", "Read Count": "2", "Owned Copies": "2",
+	})
+	sum, err = ImportGoodreadsCSV(ctx, store, userID, strings.NewReader(withHistory))
+	if err != nil || len(sum.Errors) != 0 || sum.CopiesAdded != 1 || sum.ReadRunsAdded != 2 {
+		t.Fatalf("history import = %+v, err=%v", sum, err)
+	}
+	var runs int
+	if err := conn.QueryRow(`SELECT COUNT(*) FROM read_runs WHERE work_id = ?`, w.WorkID).Scan(&runs); err != nil || runs != 2 {
+		t.Fatalf("read_runs count = %d, err=%v, want 2", runs, err)
+	}
 }

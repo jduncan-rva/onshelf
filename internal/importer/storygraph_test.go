@@ -151,22 +151,30 @@ func TestStoryGraphImportEffects(t *testing.T) {
 		"Unreadable,Writer,ebook,read,2024/4/4,,Yes\n" +
 		"Later,Writer,audiobook,read,2024/5/5,,Yes\n"
 	sum, err := ImportStoryGraphCSV(ctx, store, userID, strings.NewReader(data))
-	if err != nil || sum.WorksCreated != 3 || sum.WorksUpdated != 0 || sum.CopiesAdded != 1 ||
-		sum.ReadRunsAdded != 2 || sum.Skipped != 1 || sum.RowsProcessed != 4 || len(sum.Errors) != 5 {
+	if err != nil || sum.WorksCreated != 3 || sum.WorksUpdated != 0 || sum.CopiesAdded != 2 ||
+		sum.ReadRunsAdded != 4 || sum.Skipped != 1 || sum.RowsProcessed != 4 || len(sum.Errors) != 4 {
 		t.Fatalf("import = %+v, err=%v", sum, err)
 	}
-	for i, want := range []string{"row 2 (Blocked) user state: ", "row 2 (Blocked) copy: ", "row 2 (Blocked) read run: ", "row 3 (Rejected) create work: ", "row 4 (Unreadable) load work details: "} {
+	for i, want := range []string{"row 2 (Blocked) user state: ", "row 2 (Blocked) copy: ", "row 2 (Blocked) read run: ", "row 3 (Rejected) create work: "} {
 		if !strings.HasPrefix(sum.Errors[i], want) {
 			t.Errorf("error %d = %q, want prefix %q", i, sum.Errors[i], want)
 		}
+	}
+	// Verify Unreadable really breaks GetWork, proving persistence didn't hydrate full work details.
+	var unreadableID string
+	if err := conn.QueryRow(`SELECT id FROM works WHERE title = 'Unreadable'`).Scan(&unreadableID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetWork(ctx, userID, unreadableID); err == nil {
+		t.Fatalf("expected GetWork(Unreadable) to fail on corrupted works.first_published_year")
 	}
 	for _, trigger := range []string{"fail_state", "fail_copy", "fail_run", "fail_work", "fail_detail"} {
 		exec("DROP TRIGGER " + trigger)
 	}
 	exec("UPDATE works SET first_published_year = NULL WHERE title = 'Unreadable'")
 	sum, err = ImportStoryGraphCSV(ctx, store, userID, strings.NewReader(data))
-	if err != nil || sum.WorksCreated != 1 || sum.WorksUpdated != 3 || sum.CopiesAdded != 3 ||
-		sum.ReadRunsAdded != 3 || sum.Skipped != 0 || len(sum.Errors) != 0 {
+	if err != nil || sum.WorksCreated != 1 || sum.WorksUpdated != 3 || sum.CopiesAdded != 2 ||
+		sum.ReadRunsAdded != 2 || sum.Skipped != 0 || len(sum.Errors) != 0 {
 		t.Fatalf("retry = %+v, err=%v", sum, err)
 	}
 	works, _, err := store.ListWorks(ctx, userID, library.ListFilter{})
@@ -185,7 +193,7 @@ func TestStoryGraphImportEffects(t *testing.T) {
 			"Later":      "audiobook",
 		}[work.Title]
 		if work.Title == "Blocked" {
-			if len(detail.ReadRuns) != 2 || detail.UserBook.Reflection != "blocked" {
+			if len(detail.ReadRuns) != 3 || detail.UserBook.Reflection != "blocked" {
 				t.Fatalf("retry didn't restore effects: %+v", detail)
 			}
 		}
@@ -326,6 +334,127 @@ func TestStoryGraphUndatedSourceKeyCompatibility(t *testing.T) {
 	sum := sha256.Sum256([]byte("work-123|||finished|1"))
 	if got, want := runSourceKey("work-123", parsedRun{status: "finished", ordinal: 1}), hex.EncodeToString(sum[:12]); got != want {
 		t.Fatalf("undated source key = %q, want %q", got, want)
+	}
+}
+
+func TestStoryGraphDuplicateDatesAndLegacyCompat(t *testing.T) {
+	t.Parallel()
+	_, store, userID := importFixture(t)
+	ctx := context.Background()
+
+	work, err := store.CreateWork(ctx, userID, library.CreateWorkInput{
+		Title: "Repeat", Authors: []string{"Writer"}, ISBN: "9780441172719",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyDateKey := func(started, finished, status string) string {
+		sum := sha256.Sum256([]byte(work.ID + "|" + started + "|" + finished + "|" + status))
+		return hex.EncodeToString(sum[:12])
+	}
+	legacySingle, err := store.AddReadRun(ctx, userID, work.ID, library.ReadRunInput{
+		Status: "finished", FinishedAt: "2024-02-02", Source: "storygraph",
+		SourceKey: legacyDateKey("", "2024-02-02", "finished"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyRange, err := store.AddReadRun(ctx, userID, work.ID, library.ReadRunInput{
+		Status: "finished", StartedAt: "2024-01-01", FinishedAt: "2024-01-05", Source: "storygraph",
+		SourceKey: legacyDateKey("2024-01-01", "2024-01-05", "finished"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	csvData := "Title,Authors,ISBN/UID,Read Status,Dates Read,Read Count\n" +
+		"Repeat,Writer,9780441172719,read,\"2024/2/2, 2024/02/02, 2024/01/01-2024/01/05, 2024/1/1-2024/1/5\",4\n" +
+		"Triple,Writer,,dnf,\"2024/3/3, 2024/03/03, 2024/3/03\",0\n"
+
+	first, err := ImportStoryGraphCSV(ctx, store, userID, strings.NewReader(csvData))
+	if err != nil || len(first.Errors) != 0 || first.ReadRunsAdded != 5 {
+		t.Fatalf("first import = %+v, err=%v", first, err)
+	}
+
+	// Second identical import must add zero runs.
+	second, err := ImportStoryGraphCSV(ctx, store, userID, strings.NewReader(csvData))
+	if err != nil || len(second.Errors) != 0 || second.ReadRunsAdded != 0 {
+		t.Fatalf("second import = %+v, err=%v", second, err)
+	}
+
+	detail, err := store.GetWork(ctx, userID, work.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.ReadRuns) != 4 {
+		t.Fatalf("Repeat runs = %d, want 4: %+v", len(detail.ReadRuns), detail.ReadRuns)
+	}
+	byID := make(map[string]library.ReadRun, len(detail.ReadRuns))
+	singleCount, rangeCount := 0, 0
+	for _, r := range detail.ReadRuns {
+		byID[r.ID] = r
+		if r.StartedAt == "" && r.FinishedAt == "2024-02-02" && r.Status == "finished" {
+			singleCount++
+		}
+		if r.StartedAt == "2024-01-01" && r.FinishedAt == "2024-01-05" && r.Status == "finished" {
+			rangeCount++
+		}
+	}
+	if singleCount != 2 || rangeCount != 2 {
+		t.Fatalf("Repeat singleCount=%d rangeCount=%d, want 2 and 2: %+v", singleCount, rangeCount, detail.ReadRuns)
+	}
+	if _, ok := byID[legacySingle.ID]; !ok {
+		t.Fatalf("legacy single run %s lost: %+v", legacySingle.ID, detail.ReadRuns)
+	}
+	if _, ok := byID[legacyRange.ID]; !ok {
+		t.Fatalf("legacy range run %s lost: %+v", legacyRange.ID, detail.ReadRuns)
+	}
+
+	triple := findWork(t, store, userID, "Triple")
+	if len(triple.ReadRuns) != 3 {
+		t.Fatalf("Triple runs = %d, want 3: %+v", len(triple.ReadRuns), triple.ReadRuns)
+	}
+}
+
+func TestStoryGraphImportNoFullWorkHydration(t *testing.T) {
+	t.Parallel()
+	conn, store, userID := importFixture(t)
+	ctx := context.Background()
+
+	// Seed an existing work with a paperback edition, then corrupt works.first_published_year
+	// so any call to store.GetWork fails.
+	w, err := store.CommitWork(ctx, userID, library.CreateWorkInput{
+		Title: "Lean", Authors: []string{"Writer"}, ISBN: "9780441172719", Format: "paperback",
+	})
+	if err != nil || w.EditionID == "" {
+		t.Fatalf("seed work = %+v, err=%v, want non-empty EditionID", w, err)
+	}
+	if _, err := conn.Exec(`UPDATE works SET first_published_year = 'invalid' WHERE id = ?`, w.WorkID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetWork(ctx, userID, w.WorkID); err == nil {
+		t.Fatal("expected GetWork to fail on corrupted works.first_published_year")
+	}
+
+	// Ownership-only row with blank format exercises the narrow fallback ListEditions path without GetWork.
+	ownOnly := "Title,Authors,Format,Owned?\nLean,Writer,,Yes\n"
+	sum, err := ImportStoryGraphCSV(ctx, store, userID, strings.NewReader(ownOnly))
+	if err != nil || len(sum.Errors) != 0 || sum.CopiesAdded != 1 || sum.ReadRunsAdded != 0 {
+		t.Fatalf("ownership-only import = %+v, err=%v", sum, err)
+	}
+	// Calling addImportedCopy with empty editionID also attaches the fallback edition without GetWork.
+	if added, err := addImportedCopy(ctx, store, userID, w.WorkID, "", "storygraph", importRow{
+		work: library.CreateWorkInput{Format: "paperback"}, ownedMin: 2,
+	}); err != nil || !added {
+		t.Fatalf("fallback addImportedCopy = %v, err=%v", added, err)
+	}
+	var copyEditionID string
+	var totalQty int
+	if err := conn.QueryRow(`SELECT edition_id, SUM(quantity) FROM copies WHERE work_id = ?`, w.WorkID).Scan(&copyEditionID, &totalQty); err != nil {
+		t.Fatal(err)
+	}
+	if copyEditionID != w.EditionID || totalQty != 2 {
+		t.Fatalf("copy edition=%q qty=%d, want edition=%q qty=2", copyEditionID, totalQty, w.EditionID)
 	}
 }
 
@@ -516,7 +645,7 @@ func TestStoryGraphImportCanceled(t *testing.T) {
 	if rowSum.RowsProcessed != 0 || rowSum.Skipped != 0 || len(rowSum.Errors) != 0 {
 		t.Fatalf("persistRow canceled summary = %+v", rowSum)
 	}
-	if err := addImportedRuns(canceled, store, userID, &library.WorkDetail{WorkSummary: library.WorkSummary{ID: "w1"}}, "storygraph", importRow{
+	if err := addImportedRuns(canceled, store, userID, "w1", "storygraph", importRow{
 		runs: []parsedRun{{finished: "2024-01-01", status: "finished"}},
 	}, rowSum, func(effect string, err error) {
 		t.Fatalf("unexpected row error %s: %v", effect, err)

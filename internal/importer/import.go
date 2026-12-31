@@ -82,7 +82,7 @@ func parseReadCount(raw string) (int, error) {
 	return n, nil
 }
 
-type runPersister func(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, source string, in importRow, sum *Summary, report func(string, error)) error
+type runPersister func(ctx context.Context, store *library.Store, userID, workID, source string, in importRow, sum *Summary, report func(string, error)) error
 
 // csvSource holds the format-specific parts of an import; everything after
 // interpret is shared, normalized persistence.
@@ -95,11 +95,11 @@ type csvSource struct {
 	persistRuns runPersister // optional override; defaults to addImportedRuns
 }
 
-func (s csvSource) saveRuns(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, in importRow, sum *Summary, report func(string, error)) error {
+func (s csvSource) saveRuns(ctx context.Context, store *library.Store, userID, workID string, in importRow, sum *Summary, report func(string, error)) error {
 	if s.persistRuns != nil {
-		return s.persistRuns(ctx, store, userID, detail, s.name, in, sum, report)
+		return s.persistRuns(ctx, store, userID, workID, s.name, in, sum, report)
 	}
-	return addImportedRuns(ctx, store, userID, detail, s.name, in, sum, report)
+	return addImportedRuns(ctx, store, userID, workID, s.name, in, sum, report)
 }
 
 // importRow is one normalized CSV row.
@@ -117,7 +117,7 @@ type parsedRun struct {
 	started  string
 	finished string
 	status   string
-	ordinal  int // >0 for deterministic undated runs
+	ordinal  int // >0 for undated runs, >1 for repeated dated runs
 }
 
 func importCSV(ctx context.Context, store *library.Store, userID string, r io.Reader, src csvSource) (*Summary, error) {
@@ -416,12 +416,8 @@ func persistContentWarnings(ctx context.Context, store *library.Store, userID, w
 }
 
 func persistRowDetails(ctx context.Context, store *library.Store, userID string, res library.CommitResult, src csvSource, in importRow, sum *Summary, report func(string, error)) error {
-	detail, err := store.GetWork(ctx, userID, res.WorkID)
-	if err != nil {
-		return reportOrCancel(ctx, "load work details", err, report)
-	}
 	if in.ownedMin > 0 {
-		added, err := addImportedCopy(ctx, store, userID, detail, res.EditionID, src.name, in)
+		added, err := addImportedCopy(ctx, store, userID, res.WorkID, res.EditionID, src.name, in)
 		if err != nil {
 			if ctxErr := reportOrCancel(ctx, "copy", err, report); ctxErr != nil {
 				return ctxErr
@@ -439,20 +435,24 @@ func persistRowDetails(ctx context.Context, store *library.Store, userID string,
 		}
 		return nil
 	}
-	return src.saveRuns(ctx, store, userID, detail, in, sum, report)
+	return src.saveRuns(ctx, store, userID, res.WorkID, in, sum, report)
 }
 
 // addImportedCopy tops caller ownership up to the reported minimum with a
 // single quantity-bearing copy; existing copies are never changed.
-func addImportedCopy(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, editionID, source string, in importRow) (bool, error) {
+func addImportedCopy(ctx context.Context, store *library.Store, userID, workID, editionID, source string, in importRow) (bool, error) {
 	format := in.work.Format
 	if format == "unknown" || format == "" {
 		format = "paperback"
 	}
 	if editionID == "" {
-		editionID = fallbackCopyEditionID(detail.Editions, format)
+		editions, err := store.ListEditions(ctx, workID)
+		if err != nil {
+			return false, err
+		}
+		editionID = fallbackCopyEditionID(editions, format)
 	}
-	_, added, err := store.EnsureOwnedCopies(ctx, userID, detail.ID, in.ownedMin, library.CopyInput{
+	_, added, err := store.EnsureOwnedCopies(ctx, userID, workID, in.ownedMin, library.CopyInput{
 		EditionID: editionID, Format: format, AcquiredAt: in.acquiredAt, Source: source,
 	})
 	return added, err
@@ -467,22 +467,27 @@ func fallbackCopyEditionID(editions []library.Edition, format string) string {
 	return ""
 }
 
-func addImportedRuns(ctx context.Context, store *library.Store, userID string, detail *library.WorkDetail, source string, in importRow, sum *Summary, report func(string, error)) error {
-	existingKeys := make(map[string]bool)
-	for _, er := range detail.ReadRuns {
-		if er.Source == source && er.SourceKey != "" {
-			existingKeys[er.SourceKey] = true
-		}
+func addImportedRuns(ctx context.Context, store *library.Store, userID, workID, source string, in importRow, sum *Summary, report func(string, error)) error {
+	if len(in.runs) == 0 {
+		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	existingKeys, err := store.ListReadRunSourceKeys(ctx, userID, workID, source)
+	if err != nil {
+		return reportOrCancel(ctx, "read run", err, report)
+	}
+	occurrences := make(map[parsedRun]int, len(in.runs))
 	for _, rr := range in.runs {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		sk := runSourceKey(detail.ID, rr)
+		sk := nextRunSourceKey(workID, rr, occurrences)
 		if existingKeys[sk] {
 			continue
 		}
-		_, err := store.AddReadRun(ctx, userID, detail.ID, library.ReadRunInput{
+		_, err := store.AddReadRun(ctx, userID, workID, library.ReadRunInput{
 			Format: in.work.Format, Status: rr.status, StartedAt: rr.started,
 			FinishedAt: rr.finished, Source: source, SourceKey: sk,
 		})
@@ -498,9 +503,19 @@ func addImportedRuns(ctx context.Context, store *library.Store, userID string, d
 	return nil
 }
 
+func nextRunSourceKey(workID string, rr parsedRun, occurrences map[parsedRun]int) string {
+	if rr.started != "" || rr.finished != "" {
+		occurrences[rr]++
+		if occurrences[rr] > 1 {
+			rr.ordinal = occurrences[rr]
+		}
+	}
+	return runSourceKey(workID, rr)
+}
+
 func runSourceKey(workID string, rr parsedRun) string {
 	key := workID + "|" + rr.started + "|" + rr.finished + "|" + rr.status
-	if rr.started == "" && rr.finished == "" {
+	if (rr.started == "" && rr.finished == "") || rr.ordinal > 1 {
 		key += "|" + strconv.Itoa(rr.ordinal)
 	}
 	sum := sha256.Sum256([]byte(key))
@@ -552,12 +567,8 @@ func parseQuarterStar(raw string) *float64 {
 }
 
 func splitList(raw string) []string {
-	if strings.TrimSpace(raw) == "" {
-		return []string{}
-	}
-	parts := strings.Split(raw, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
+	out := []string{}
+	for p := range strings.SplitSeq(raw, ",") {
 		if t := strings.TrimSpace(p); t != "" {
 			out = append(out, t)
 		}

@@ -450,3 +450,70 @@ func TestBoundedReaderReadOnce(t *testing.T) {
 		t.Fatalf("err = %v, want ErrCSVTooLarge", err)
 	}
 }
+
+func TestStoryGraphDelimiterHeavyLists(t *testing.T) {
+	// Serial: testing.Benchmark reads process-wide runtime.MemStats.
+	const delimiters = 50000
+	paddedDates := strings.Repeat(",", delimiters) + "2024/01/02, invalid, 2024/01/03" + strings.Repeat(" ,", delimiters)
+	paddedList := strings.Repeat(",", delimiters) + "alpha, , beta" + strings.Repeat(" ,", delimiters)
+	paddedWarnings := strings.Repeat(";", delimiters) + "minor: " + strings.Repeat(",", delimiters) + "Fire, , Smoke" + strings.Repeat(";", delimiters)
+
+	gotDates := parseDatesRead(paddedDates, "", "read")
+	if len(gotDates) != 2 || gotDates[0].finished != "2024-01-02" || gotDates[1].finished != "2024-01-03" {
+		t.Fatalf("parseDatesRead = %+v, want 2024-01-02 and 2024-01-03", gotDates)
+	}
+	gotList := splitList(paddedList)
+	if len(gotList) != 2 || gotList[0] != "alpha" || gotList[1] != "beta" {
+		t.Fatalf("splitList = %+v, want [alpha beta]", gotList)
+	}
+	gotWarnings := parseContentWarnings(paddedWarnings, "note")
+	if len(gotWarnings) != 2 || gotWarnings[0].Label != "Fire" || gotWarnings[0].Severity != "minor" || gotWarnings[1].Label != "Smoke" {
+		t.Fatalf("parseContentWarnings = %+v, want Fire and Smoke", gotWarnings)
+	}
+
+	// strings.Split over 50k delimiters allocates >800 KiB of string headers per call.
+	const maxBytesPerOp = 4096
+	for _, tc := range []struct {
+		name string
+		fn   func(b *testing.B)
+	}{
+		{"parseDatesRead", func(b *testing.B) {
+			for b.Loop() {
+				_ = parseDatesRead(paddedDates, "", "read")
+			}
+		}},
+		{"splitList", func(b *testing.B) {
+			for b.Loop() {
+				_ = splitList(paddedList)
+			}
+		}},
+		{"parseContentWarnings", func(b *testing.B) {
+			for b.Loop() {
+				_ = parseContentWarnings(paddedWarnings, "note")
+			}
+		}},
+	} {
+		res := testing.Benchmark(tc.fn)
+		if bytes := res.AllocedBytesPerOp(); bytes > maxBytesPerOp {
+			t.Errorf("%s allocated %d B/op on delimiter-heavy input, want <= %d B/op", tc.name, bytes, maxBytesPerOp)
+		}
+	}
+
+	// Date cap is still enforced on delimiter-heavy CSV rows.
+	_, store, userID := importFixture(t)
+	dates := make([]string, MaxRunsPerRow+1)
+	for i := range dates {
+		dates[i] = fmt.Sprintf("2024/%02d/%02d", (i/28)%12+1, i%28+1)
+	}
+	pad := strings.Repeat(",", 5000)
+	csvData := "Title,Authors,Read Status,Dates Read\n" +
+		fmt.Sprintf("Ok,Writer,read,\"%s2024/01/02,2024/01/03\"\n", pad) +
+		fmt.Sprintf("Over,Writer,read,\"%s%s\"\n", pad, strings.Join(dates, ","))
+	sum, err := ImportStoryGraphCSV(context.Background(), store, userID, strings.NewReader(csvData))
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if sum.WorksCreated != 2 || sum.ReadRunsAdded != 2 || len(sum.Errors) != 1 || !strings.Contains(sum.Errors[0], "Over") {
+		t.Fatalf("summary = %+v", sum)
+	}
+}
