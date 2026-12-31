@@ -427,8 +427,7 @@ func TestServiceMultiUserIndependenceOverlapAndCancellation(t *testing.T) {
 		t.Fatalf("save bob: %v", err)
 	}
 
-	stopPasses := startSyncPasses(svc)
-	t.Cleanup(stopPasses)
+	svc.RunOnce(ctx)
 	waitForInitialPoll(t, svc, fx.alice.ID, fx.bob.ID)
 
 	if _, bobRead, err := fx.lib.ListWorks(ctx, fx.bob.ID, library.ListFilter{Filter: "read"}); err != nil || bobRead != 1 {
@@ -439,6 +438,7 @@ func TestServiceMultiUserIndependenceOverlapAndCancellation(t *testing.T) {
 	}
 
 	gate.blockBob.Store(true)
+	stopPasses := startPass(t, svc)
 	select {
 	case <-gate.bobEntered:
 	case <-time.After(2 * time.Second):
@@ -963,8 +963,7 @@ func TestServicePreemptBackgroundPollOnRotateAndUnlink(t *testing.T) {
 	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, gate.srv.URL, "tok_v1"); err != nil {
 		t.Fatalf("save tok_v1: %v", err)
 	}
-	stopPasses := startSyncPasses(svc)
-	t.Cleanup(stopPasses)
+	svc.RunOnce(ctx)
 	waitForLinkedSync(t, svc, fx.alice.ID)
 	assertWorkCount(t, fx.lib, fx.alice.ID, 1)
 
@@ -976,6 +975,7 @@ func assertRotatePreemptsPoll(t *testing.T, fx *serviceFixture, svc *Service, ga
 	t.Helper()
 	gate.blockV1.Store(true)
 	gate.blockV2Mode.Store(1)
+	startPass(t, svc)
 	waitForGate(t, gate.v1Entered, "blocked tok_v1 request")
 
 	rotCtx, rotCancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -990,6 +990,7 @@ func assertRotatePreemptsPoll(t *testing.T, fx *serviceFixture, svc *Service, ga
 	}
 	waitForGate(t, gate.v1Canceled, "blocked tok_v1 request cancellation")
 
+	startPass(t, svc)
 	waitForGate(t, gate.v2Entered, "background poll with rotated tok_v2")
 	gate.blockV2Mode.Store(0)
 	close(gate.releaseV2)
@@ -1002,6 +1003,7 @@ func assertRotatePreemptsPoll(t *testing.T, fx *serviceFixture, svc *Service, ga
 func assertUnlinkPreemptsPoll(t *testing.T, fx *serviceFixture, svc *Service, gate *preemptGateServer) {
 	t.Helper()
 	gate.blockV2Mode.Store(2)
+	startPass(t, svc)
 	waitForGate(t, gate.v2Entered, "blocked tok_v2 request")
 
 	delCtx, delCancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -1877,22 +1879,19 @@ func TestServiceProgressSeriesIngestionOverridesAndIdempotency(t *testing.T) {
 	assertWorkSeries(t, fx.lib, fx.alice.ID, noSeriesID, nil)
 }
 
-// startSyncPasses runs repeated RunOnce passes until the returned stop func cancels them.
-func startSyncPasses(svc *Service) (stop func()) {
+// startPass runs one RunOnce pass in the background and returns a func that cancels it and waits for it to exit.
+func startPass(t *testing.T, svc *Service) (stop func()) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for ctx.Err() == nil {
-			svc.RunOnce(ctx)
-			select {
-			case <-ctx.Done():
-			case <-time.After(30 * time.Millisecond):
-			}
-		}
+		svc.RunOnce(ctx)
 	}()
-	return func() {
+	stop = func() {
 		cancel()
 		<-done
 	}
+	t.Cleanup(stop)
+	return stop
 }

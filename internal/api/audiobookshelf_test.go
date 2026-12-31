@@ -660,15 +660,14 @@ func TestAudiobookshelfAPIPreemptBackgroundPollOnPutAndDelete(t *testing.T) {
 	oldBlob := h.connRow(h.aliceID).Blob
 	leaks := []string{hex.EncodeToString(oldBlob), base64.StdEncoding.EncodeToString(oldBlob)}
 
-	stopPasses := startSyncPasses(svc)
-	t.Cleanup(stopPasses)
+	svc.RunOnce(context.Background())
 	waitForAPISynced(t, h, aliceKey)
 	if n := h.countAudiobookRuns(h.aliceID); n != 1 {
 		t.Fatalf("initial audiobook runs = %d, want 1", n)
 	}
 
-	assertAPIPutPreemptsPoll(t, h, mock, aliceKey, oldBlob, leaks)
-	assertAPIDeletePreemptsPoll(t, h, mock, aliceKey, leaks)
+	assertAPIPutPreemptsPoll(t, h, svc, mock, aliceKey, oldBlob, leaks)
+	assertAPIDeletePreemptsPoll(t, h, svc, mock, aliceKey, leaks)
 }
 
 func setupPreemptAPIHarness(t *testing.T) (*apiTestHarness, *mockPreemptAPIABS, *audiobookshelf.Service, string) {
@@ -708,10 +707,11 @@ func waitForAPIGate(t *testing.T, ch <-chan struct{}, desc string) {
 	}
 }
 
-func assertAPIPutPreemptsPoll(t *testing.T, h *apiTestHarness, mock *mockPreemptAPIABS, aliceKey string, oldBlob []byte, leaks []string) {
+func assertAPIPutPreemptsPoll(t *testing.T, h *apiTestHarness, svc *audiobookshelf.Service, mock *mockPreemptAPIABS, aliceKey string, oldBlob []byte, leaks []string) {
 	t.Helper()
 	mock.blockOld.Store(true)
 	mock.blockNew.Store(true)
+	startPass(t, svc)
 	waitForAPIGate(t, mock.oldEntered, "blocked old-token poll request")
 
 	putRec := doJSONPromptly(t, h, "PUT", "/api/v1/audiobookshelf", map[string]string{
@@ -733,8 +733,9 @@ func assertAPIPutPreemptsPoll(t *testing.T, h *apiTestHarness, mock *mockPreempt
 	}
 }
 
-func assertAPIDeletePreemptsPoll(t *testing.T, h *apiTestHarness, mock *mockPreemptAPIABS, aliceKey string, leaks []string) {
+func assertAPIDeletePreemptsPoll(t *testing.T, h *apiTestHarness, svc *audiobookshelf.Service, mock *mockPreemptAPIABS, aliceKey string, leaks []string) {
 	t.Helper()
+	startPass(t, svc)
 	waitForAPIGate(t, mock.newEntered, "blocked new-token poll request")
 
 	delRec := doJSONPromptly(t, h, "DELETE", "/api/v1/audiobookshelf", nil, aliceKey)
@@ -1038,22 +1039,19 @@ func TestAudiobookshelfAPISimultaneousFailureMapping(t *testing.T) {
 	}
 }
 
-// startSyncPasses runs repeated RunOnce passes until the returned stop func cancels them.
-func startSyncPasses(svc *audiobookshelf.Service) (stop func()) {
+// startPass runs one RunOnce pass in the background and returns a func that cancels it and waits for it to exit.
+func startPass(t *testing.T, svc *audiobookshelf.Service) (stop func()) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for ctx.Err() == nil {
-			svc.RunOnce(ctx)
-			select {
-			case <-ctx.Done():
-			case <-time.After(30 * time.Millisecond):
-			}
-		}
+		svc.RunOnce(ctx)
 	}()
-	return func() {
+	stop = func() {
 		cancel()
 		<-done
 	}
+	t.Cleanup(stop)
+	return stop
 }
