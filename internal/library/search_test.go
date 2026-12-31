@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -178,6 +179,116 @@ func TestCheckPunctuationOnlyQueryNeverMatches(t *testing.T) {
 		}
 		if r.calls != 0 || r.searches != 0 {
 			t.Fatalf("%q reached resolver: calls=%d searches=%d", q, r.calls, r.searches)
+		}
+	}
+}
+
+func TestSearchStrictFirstTypoFallbackParity(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user := catalogFixture(t)
+	add := func(in CreateWorkInput, vec []float32) (EmbeddingJob, []float32) {
+		t.Helper()
+		w, err := store.CreateWork(ctx, user, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return EmbeddingJob{WorkID: w.ID, ContentHash: "h"}, vec
+	}
+	j1, v1 := add(CreateWorkInput{Title: "Dune", Owned: true, Format: "physical"}, []float32{0, 1, 0})
+	j2, v2 := add(CreateWorkInput{Title: "Dume", Owned: true, Format: "audiobook"}, []float32{0, 1, 0})
+	j3, v3 := add(CreateWorkInput{Title: "Arrakis Guide", Owned: true, Format: "audiobook"}, []float32{1, 0, 0})
+	if err := store.SaveWorkEmbeddings(ctx, "m", []EmbeddingJob{j1, j2, j3}, [][]float32{v1, v2, v3}); err != nil {
+		t.Fatal(err)
+	}
+
+	titles := func(res SearchResult) []string {
+		out := make([]string, len(res.Works))
+		for i, w := range res.Works {
+			out[i] = w.Title
+		}
+		return out
+	}
+	modes := []struct {
+		name      string
+		providers SearchProviders
+		mode      string
+		reranked  bool
+	}{
+		{"plain", SearchProviders{}, SearchModeLexical, false},
+		{"degraded", SearchProviders{Embedder: &fakeQueryEmbedder{err: errors.New("embedding down")}}, SearchModeDegraded, false},
+		{"rerank", SearchProviders{Reranker: &fakeReranker{}}, SearchModeLexical, false},
+		{"hybrid", SearchProviders{Embedder: &fakeQueryEmbedder{vec: []float32{1, 0, 0}}}, SearchModeHybrid, false},
+	}
+
+	for _, tc := range []struct {
+		name        string
+		f           ListFilter
+		wantLex     []string
+		lexTotal    int
+		wantHybrid  []string
+		hybridTotal int
+		sortHybrid  bool
+	}{
+		{
+			name:        "strict hit at offset 0 suppresses typo",
+			f:           ListFilter{Query: "Dune", Limit: 2, Offset: 0},
+			wantLex:     []string{"Dune"},
+			lexTotal:    1,
+			wantHybrid:  []string{"Dune", "Arrakis Guide"},
+			hybridTotal: 2,
+		},
+		{
+			name:        "offset past last strict hit returns empty page without typo",
+			f:           ListFilter{Query: "Dune", Limit: 2, Offset: 1},
+			wantLex:     []string{},
+			lexTotal:    1,
+			wantHybrid:  []string{"Arrakis Guide"},
+			hybridTotal: 2,
+		},
+		{
+			name:        "filtered strict hit offset past end stays empty in all modes",
+			f:           ListFilter{Query: "Dune", Format: "physical", Limit: 2, Offset: 1},
+			wantLex:     []string{},
+			lexTotal:    1,
+			wantHybrid:  []string{},
+			hybridTotal: 1,
+		},
+		{
+			name:        "zero eligible strict hits triggers typo fallback in all modes",
+			f:           ListFilter{Query: "Dune", Format: "audiobook", Limit: 10, Offset: 0},
+			wantLex:     []string{"Dume"},
+			lexTotal:    1,
+			wantHybrid:  []string{"Arrakis Guide", "Dume"},
+			hybridTotal: 2,
+			sortHybrid:  true,
+		},
+		{
+			name:        "offset past typo fallback hits returns empty page",
+			f:           ListFilter{Query: "Dune", Format: "audiobook", Limit: 2, Offset: 2},
+			wantLex:     []string{},
+			lexTotal:    1,
+			wantHybrid:  []string{},
+			hybridTotal: 2,
+		},
+	} {
+		for _, m := range modes {
+			res, err := store.SearchWorks(ctx, user, tc.f, m.providers)
+			if err != nil {
+				t.Fatalf("%s/%s: %v", tc.name, m.name, err)
+			}
+			got := titles(res)
+			want, wantTotal := tc.wantLex, tc.lexTotal
+			if m.mode == SearchModeHybrid {
+				want, wantTotal = tc.wantHybrid, tc.hybridTotal
+				if tc.sortHybrid {
+					slices.Sort(got)
+				}
+			}
+			if res.SearchMode != m.mode || res.Reranked != m.reranked || res.Total != wantTotal || !slices.Equal(got, want) {
+				t.Fatalf("%s/%s: mode=%q reranked=%v total=%d titles=%v; want mode=%q reranked=%v total=%d titles=%v",
+					tc.name, m.name, res.SearchMode, res.Reranked, res.Total, got, m.mode, m.reranked, wantTotal, want)
+			}
 		}
 	}
 }

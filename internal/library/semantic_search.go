@@ -222,18 +222,14 @@ func (s *Store) semanticRanking(ctx context.Context, userID string, f ListFilter
 	return out, nil
 }
 
-// lexicalRanking returns every FTS5 match in relevance order, or the typo
-// fallback's matches when strict matching found none.
+// lexicalRanking returns every FTS5 match in relevance order through the
+// shared strict-first typo fallback.
 func (s *Store) lexicalRanking(ctx context.Context, userID string, f ListFilter, m searchMatch) ([]rankedWork, error) {
-	ranked, err := s.rankedWorks(ctx, userID, f, m)
-	if err != nil || len(ranked) > 0 {
-		return ranked, err
-	}
-	fuzzy, err := s.typoMatch(ctx, userID, f, m.text)
-	if err != nil || fuzzy == nil {
-		return nil, err
-	}
-	return s.rankedWorks(ctx, userID, f, *fuzzy)
+	ranked, _, err := withTypoFallback(ctx, s, userID, f, m, func(match searchMatch) ([]rankedWork, int, error) {
+		items, err := s.rankedWorks(ctx, userID, f, match)
+		return items, len(items), err
+	})
+	return ranked, err
 }
 
 func (s *Store) rankedWorks(ctx context.Context, userID string, f ListFilter, m searchMatch) ([]rankedWork, error) {
