@@ -1,11 +1,13 @@
 package audiobookshelf
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -1550,6 +1552,87 @@ func TestServiceRecordSyncSuccessFailureAndIdempotentRetry(t *testing.T) {
 	}
 	if runs != 2 || copies != 3 {
 		t.Fatalf("converged counts: runs=%d copies=%d, want 2 and 3", runs, copies)
+	}
+}
+
+func TestServicePersistErrorFailureSignalKeepsLastSuccess(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fx := newServiceFixture(t)
+
+	var failUpstream atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failUpstream.Load() {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte("SECRET_UPSTREAM_BODY"))
+			return
+		}
+		switch r.URL.Path {
+		case "/api/me":
+			_, _ = w.Write([]byte(`{"id":"abs_pe","mediaProgress":[]}`))
+		case "/api/libraries":
+			_, _ = w.Write([]byte(`{"libraries":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	buf := &bytes.Buffer{}
+	svc, err := NewService(Config{
+		DB: fx.conn, Library: fx.lib, MasterKey: testMasterKey(t), AllowedURLsEnv: upstream.URL,
+		Now: fx.now, AuditLogger: slog.New(slog.NewJSONHandler(buf, nil)),
+	})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	t.Cleanup(svc.Stop)
+	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, upstream.URL, "tok_persist_secret"); err != nil {
+		t.Fatalf("save creds: %v", err)
+	}
+	st0, err := svc.SyncUser(ctx, fx.alice.ID)
+	if err != nil || st0.LastSyncAt == nil {
+		t.Fatalf("seed sync: %+v (%v)", st0, err)
+	}
+	priorSyncAt := *st0.LastSyncAt
+
+	// Upstream now rejects the token, and the last_error write itself fails.
+	if _, err := fx.conn.ExecContext(ctx, `
+		CREATE TRIGGER fail_persist_last_error
+		BEFORE UPDATE OF last_error ON audiobookshelf_connections
+		BEGIN
+			SELECT RAISE(ABORT, 'PERSIST_DB_DETAIL');
+		END;
+	`); err != nil {
+		t.Fatalf("install trigger: %v", err)
+	}
+	failUpstream.Store(true)
+	fx.advance(15 * time.Minute)
+	buf.Reset()
+
+	if _, err := svc.SyncUser(ctx, fx.alice.ID); err == nil {
+		t.Fatal("expected upstream sync error")
+	}
+
+	var rec map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
+		t.Fatalf("persist-failure audit record not emitted: %q (%v)", buf.String(), err)
+	}
+	if rec["event"] != "sync_status_persist" || rec["outcome"] != "failed" || rec["user_id"] != fx.alice.ID {
+		t.Fatalf("unexpected persist-failure record: %v", rec)
+	}
+	for _, secret := range []string{"tok_persist_secret", upstream.URL, "SECRET_UPSTREAM_BODY"} {
+		if strings.Contains(buf.String(), secret) {
+			t.Fatalf("persist-failure signal leaked %q: %s", secret, buf.String())
+		}
+	}
+
+	st, err := svc.Status(ctx, fx.alice.ID)
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if st.LastSyncAt == nil || *st.LastSyncAt != priorSyncAt {
+		t.Fatalf("last_sync_at overwritten: got %+v, want %q", st, priorSyncAt)
 	}
 }
 

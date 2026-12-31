@@ -266,11 +266,9 @@ func (s *Service) pollActive(ctx context.Context) bool {
 }
 
 func (s *Service) pollUser(ctx context.Context, userID string) {
-	_, err := s.syncUser(ctx, userID, true)
-	if err == nil || isExpectedBackgroundErr(err) {
-		return
+	if _, err := s.syncUser(ctx, userID, true); err != nil && !isExpectedBackgroundErr(err) {
+		log.Printf("audiobookshelf: background sync failed for user %s: %s", userID, sanitizeSyncError(err))
 	}
-	log.Printf("audiobookshelf: background sync failed for user %s: %s", userID, sanitizeSyncError(err))
 }
 
 func isExpectedBackgroundErr(err error) bool {
@@ -423,7 +421,9 @@ func (s *Service) persistError(parentCtx, syncCtx context.Context, userID, safeM
 	}
 	dbCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_ = s.creds.RecordSyncError(dbCtx, userID, safeMsg)
+	if err := s.creds.RecordSyncError(dbCtx, userID, safeMsg); err != nil {
+		s.audit.ErrorContext(dbCtx, "audit", "event", "sync_status_persist", "outcome", "failed", "user_id", userID, "error", err.Error())
+	}
 }
 
 func (s *Service) notifyWorksSynced(syncCtx context.Context, persisted bool) {
