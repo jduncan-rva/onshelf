@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -56,11 +57,12 @@ type Store struct {
 	db              *sql.DB
 	familyID        string
 	now             func() time.Time
+	logf            func(format string, args ...any)
 	comparePassword func(hashedPassword, password []byte) error
 }
 
 func NewStore(conn *sql.DB) *Store {
-	return &Store{db: conn, now: time.Now, comparePassword: bcrypt.CompareHashAndPassword}
+	return &Store{db: conn, now: time.Now, logf: log.Printf, comparePassword: bcrypt.CompareHashAndPassword}
 }
 
 func hashToken(raw string) string {
@@ -401,7 +403,9 @@ func (s *Store) AuthenticateSessionWithExpiry(ctx context.Context, raw string) (
 		return nil, 0, fmt.Errorf("authenticate session: %w", err)
 	}
 	if exp <= now {
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(raw))
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(raw)); err != nil {
+			s.logf("auth: delete expired session: %v", err)
+		}
 		return nil, 0, ErrUnauthorized
 	}
 	return &u, exp, nil
@@ -478,7 +482,10 @@ func (s *Store) DeleteAPIKey(ctx context.Context, userID, keyID string) error {
 	if err != nil {
 		return fmt.Errorf("delete api key: %w", err)
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("delete api key rows affected: %w", err)
+	}
 	if n == 0 {
 		return ErrNotFound
 	}
@@ -504,7 +511,9 @@ func (s *Store) AuthenticateAPIKey(ctx context.Context, raw string) (*User, erro
 	if err != nil {
 		return nil, fmt.Errorf("authenticate api key: %w", err)
 	}
-	_, _ = s.db.ExecContext(ctx, `UPDATE api_keys SET last_used_at = ? WHERE id = ?`, s.now().UnixMilli(), keyID)
+	if _, err := s.db.ExecContext(ctx, `UPDATE api_keys SET last_used_at = ? WHERE id = ?`, s.now().UnixMilli(), keyID); err != nil {
+		s.logf("auth: update api key last_used_at (key id %s): %v", keyID, err)
+	}
 	return &u, nil
 }
 

@@ -513,3 +513,57 @@ func TestLoginPasswordComparesWhenNoLocalHash(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthStoreWriteErrors(t *testing.T) {
+	t.Parallel()
+	store, conn, admin, _ := newSSOHousehold(t)
+	ctx := context.Background()
+	var logs []string
+	store.logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+
+	key, raw, err := store.CreateAPIKey(ctx, admin.ID, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, _, err := store.CreateSession(ctx, admin.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TRIGGER fail_touch BEFORE UPDATE ON api_keys BEGIN SELECT RAISE(ABORT, 'injected touch failure'); END`,
+		`CREATE TRIGGER fail_del_session BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'injected session failure'); END`,
+		`CREATE TRIGGER fail_del_key BEFORE DELETE ON api_keys BEGIN SELECT RAISE(ABORT, 'injected key failure'); END`,
+	} {
+		if _, err := conn.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if u, err := store.AuthenticateAPIKey(ctx, raw); err != nil || u.ID != admin.ID {
+		t.Fatalf("api key auth must succeed despite bookkeeping failure: %v", err)
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "last_used_at") || !strings.Contains(logs[0], "injected touch failure") || strings.Contains(logs[0], raw) {
+		t.Fatalf("last_used log: %q", logs)
+	}
+
+	store.now = func() time.Time { return time.Now().Add(2 * sessionTTL) }
+	if _, err := store.AuthenticateSession(ctx, sess); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expired session: %v", err)
+	}
+	if len(logs) != 2 || !strings.Contains(logs[1], "expired session") || !strings.Contains(logs[1], "injected session failure") || strings.Contains(logs[1], sess) {
+		t.Fatalf("expired session log: %q", logs)
+	}
+
+	if err := store.DeleteAPIKey(ctx, admin.ID, key.ID); err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete failure must not be ErrNotFound: %v", err)
+	}
+	if _, err := conn.Exec(`DROP TRIGGER fail_del_key`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteAPIKey(ctx, admin.ID, key.ID); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if err := store.DeleteAPIKey(ctx, admin.ID, key.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing key: %v", err)
+	}
+}
