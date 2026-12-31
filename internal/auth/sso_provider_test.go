@@ -205,7 +205,7 @@ func TestSSOProviderScopes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err := p.AuthCodeURL("state", "verifier", "nonce")
+		raw, err := p.AuthCodeURLContext(context.Background(), "state", "verifier", "nonce")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -264,7 +264,7 @@ func TestSSOProviderClientRefusesHTTPAndRedirects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new discovery provider: %v", err)
 	}
-	if _, err := dp.AuthCodeURL("state", "verifier", "nonce"); !errors.Is(err, ErrSSOUpstream) {
+	if _, err := dp.AuthCodeURLContext(context.Background(), "state", "verifier", "nonce"); !errors.Is(err, ErrSSOUpstream) {
 		t.Fatalf("auth url with failing discovery: %v", err)
 	}
 }
@@ -382,7 +382,7 @@ func TestSSOProviderDiscoveryRecoveryCachesOnlySuccess(t *testing.T) {
 		t.Fatalf("discovery hits for shared failure = %d, want 1", got)
 	}
 	mode.Store(modeInsecureEndpoints)
-	if _, err := p.AuthCodeURL("state-0", "verifier-0", "nonce-0"); !errors.Is(err, ErrSSOUpstream) {
+	if _, err := p.AuthCodeURLContext(context.Background(), "state-0", "verifier-0", "nonce-0"); !errors.Is(err, ErrSSOUpstream) {
 		t.Fatalf("insecure discovered endpoints: got %v, want ErrSSOUpstream", err)
 	}
 	if got := discoveryHits.Load(); got != 2 {
@@ -390,7 +390,7 @@ func TestSSOProviderDiscoveryRecoveryCachesOnlySuccess(t *testing.T) {
 	}
 
 	mode.Store(modeValid)
-	raw, err := p.AuthCodeURL("state-1", "verifier-1", "nonce-1")
+	raw, err := p.AuthCodeURLContext(context.Background(), "state-1", "verifier-1", "nonce-1")
 	if err != nil {
 		t.Fatalf("valid discovery after failures: %v", err)
 	}
@@ -411,7 +411,7 @@ func TestSSOProviderDiscoveryRecoveryCachesOnlySuccess(t *testing.T) {
 
 	// Successful endpoints are cached: a failing IdP is no longer contacted.
 	mode.Store(modeUpstreamFailure)
-	if _, err := p.AuthCodeURL("state-2", "verifier-2", "nonce-2"); err != nil {
+	if _, err := p.AuthCodeURLContext(context.Background(), "state-2", "verifier-2", "nonce-2"); err != nil {
 		t.Fatalf("cached endpoints after upstream failure: %v", err)
 	}
 	if got := discoveryHits.Load(); got != 3 {
@@ -473,7 +473,7 @@ func TestSSOProviderDiscoveryValidatesJWKSURI(t *testing.T) {
 				t.Fatal("expected access tokens to be disabled")
 			}
 
-			if _, err := p.AuthCodeURL("state-1", "verifier-1", "nonce-1"); !errors.Is(err, ErrSSOUpstream) {
+			if _, err := p.AuthCodeURLContext(context.Background(), "state-1", "verifier-1", "nonce-1"); !errors.Is(err, ErrSSOUpstream) {
 				t.Fatalf("AuthCodeURL() with %s jwks_uri: got %v, want ErrSSOUpstream", tc.name, err)
 			}
 			if _, err := p.Exchange(context.Background(), "code", "verifier-1", "nonce-1"); !errors.Is(err, ErrSSOUpstream) {
@@ -484,7 +484,7 @@ func TestSSOProviderDiscoveryValidatesJWKSURI(t *testing.T) {
 			}
 
 			valid.Store(true)
-			raw, err := p.AuthCodeURL("state-2", "verifier-2", "nonce-2")
+			raw, err := p.AuthCodeURLContext(context.Background(), "state-2", "verifier-2", "nonce-2")
 			if err != nil {
 				t.Fatalf("AuthCodeURL() after valid jwks_uri: %v", err)
 			}
@@ -495,7 +495,7 @@ func TestSSOProviderDiscoveryValidatesJWKSURI(t *testing.T) {
 				t.Fatalf("discovery hits after recovery = %d, want 3", got)
 			}
 
-			if _, err := p.AuthCodeURL("state-3", "verifier-3", "nonce-3"); err != nil {
+			if _, err := p.AuthCodeURLContext(context.Background(), "state-3", "verifier-3", "nonce-3"); err != nil {
 				t.Fatalf("AuthCodeURL() with cached endpoints: %v", err)
 			}
 			if got := discoveryHits.Load(); got != 3 {

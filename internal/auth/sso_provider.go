@@ -355,14 +355,9 @@ func (p *SSOProvider) discoverEndpoints() (*ssoEndpoints, error) {
 	return ep, nil
 }
 
-// AuthCodeURL builds the provider authorization URL for one sign-in attempt
-// with an S256 PKCE challenge and, for OIDC discovery, the nonce.
-func (p *SSOProvider) AuthCodeURL(state, pkceVerifier, nonce string) (string, error) {
-	return p.AuthCodeURLContext(context.Background(), state, pkceVerifier, nonce)
-}
-
-// AuthCodeURLContext builds the authorization URL, waiting for discovery only
-// while ctx is live.
+// AuthCodeURLContext builds the provider authorization URL for one sign-in
+// attempt with an S256 PKCE challenge and, for OIDC discovery, the nonce. It
+// waits for discovery only while ctx is live.
 func (p *SSOProvider) AuthCodeURLContext(ctx context.Context, state, pkceVerifier, nonce string) (string, error) {
 	ep, err := p.resolveEndpoints(ctx)
 	if err != nil {
