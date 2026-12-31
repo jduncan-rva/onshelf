@@ -179,7 +179,7 @@ func (s *Server) handleSSOStart(w http.ResponseWriter, r *http.Request) {
 	}
 	attempt := ssoAttempt{State: randomURLToken(), PKCEVerifier: randomURLToken(), Nonce: randomURLToken()}
 
-	target, err := s.cfg.SSO.AuthCodeURL(attempt.State, attempt.PKCEVerifier, attempt.Nonce)
+	target, err := s.cfg.SSO.AuthCodeURLContext(r.Context(), attempt.State, attempt.PKCEVerifier, attempt.Nonce)
 	if err != nil {
 		s.redirectSSOError(w, r, ssoErrorCode(err), "build authorization url: %v", err)
 		return

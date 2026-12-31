@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -263,6 +264,12 @@ func TestAccessTokenVerification(t *testing.T) {
 func TestAccessTokenKeyRotation(t *testing.T) {
 	t.Parallel()
 	f := newAccessTokenFixture(t, false)
+	origin, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if _, err := f.provider.AuthCodeURLContext(origin, "state", "verifier", "nonce"); err != nil {
+		t.Fatalf("discovery: %v", err)
+	}
+	cancel() // The first JWKS request happens after the discovery caller ends.
 	ctx := context.Background()
 	old, next := testRSAKey(t, 0), testRSAKey(t, 1)
 	if _, err := f.store.AuthenticateAccessToken(ctx, f.provider, f.idp.mint(t, old, nil, nil)); err != nil {
@@ -307,7 +314,7 @@ func TestAccessTokenIntrospection(t *testing.T) {
 		}
 	}
 
-	f.idp.setIntrospect(reply(http.StatusOK, `{"active":true,"sub":"member-sub"}`))
+	f.idp.setIntrospect(reply(http.StatusOK, `{"active":true,"sub":"member-sub"}`+" \n"))
 	if g, err := f.store.AuthenticateAccessToken(ctx, f.provider, raw); err != nil || g.User.ID != f.member.ID {
 		t.Fatalf("active token: %+v err=%v", g, err)
 	}
@@ -315,22 +322,36 @@ func TestAccessTokenIntrospection(t *testing.T) {
 		t.Fatalf("introspection calls = %d, want 1", calls.Load())
 	}
 
+	f.idp.setIntrospect(reply(http.StatusOK, `{"active":false}`))
+	_, err := f.store.AuthenticateAccessToken(ctx, f.provider, raw)
+	if !errors.Is(err, ErrInvalidAccessToken) || errors.Is(err, ErrSSOUpstream) {
+		t.Fatalf("clean inactive response should reject without upstream failure: %v", err)
+	}
+	const active = `{"active":true}`
+	const privateTrailer = "private-provider-payload"
 	for name, h := range map[string]http.HandlerFunc{
-		"inactive":       reply(http.StatusOK, `{"active":false}`),
-		"server error":   reply(http.StatusInternalServerError, `{"active":true}`),
-		"malformed json": reply(http.StatusOK, `not json`),
-		"missing active": reply(http.StatusOK, `{}`),
+		"server error":      reply(http.StatusInternalServerError, active),
+		"malformed json":    reply(http.StatusOK, `not json`),
+		"missing active":    reply(http.StatusOK, `{}`),
+		"malformed trailer": reply(http.StatusOK, active+privateTrailer),
+		"extra JSON":        reply(http.StatusOK, active+` {}`),
+		"cap overflow":      reply(http.StatusOK, active+strings.Repeat(" ", ssoMaxResponseSize-len(active)+1)),
+		"truncated transport": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", strconv.Itoa(len(active)+1))
+			reply(http.StatusOK, active)(w, r)
+		},
 		"redirect": func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
 		},
 	} {
 		f.idp.setIntrospect(h)
-		f.wantInvalid(t, name, raw)
-	}
-	f.idp.setIntrospect(reply(http.StatusBadGateway, ""))
-	_, err := f.store.AuthenticateAccessToken(ctx, f.provider, raw)
-	if !errors.Is(err, ErrSSOUpstream) {
-		t.Fatalf("introspection failure should also be ErrSSOUpstream: %v", err)
+		_, err := f.store.AuthenticateAccessToken(ctx, f.provider, raw)
+		if !errors.Is(err, ErrInvalidAccessToken) || !errors.Is(err, ErrSSOUpstream) {
+			t.Fatalf("%s: expected invalid token and upstream failure, got %v", name, err)
+		}
+		if strings.Contains(err.Error(), raw) || strings.Contains(err.Error(), privateTrailer) {
+			t.Fatalf("%s: error exposes private data", name)
+		}
 	}
 	// Tokens failing local verification never reach introspection.
 	before := calls.Load()
