@@ -438,7 +438,7 @@ func TestServiceMultiUserIndependenceOverlapAndCancellation(t *testing.T) {
 	}
 
 	gate.blockBob.Store(true)
-	stopPasses := startPass(t, svc)
+	stopPasses, _ := startPass(t, svc)
 	select {
 	case <-gate.bobEntered:
 	case <-time.After(2 * time.Second):
@@ -990,11 +990,12 @@ func assertRotatePreemptsPoll(t *testing.T, fx *serviceFixture, svc *Service, ga
 	}
 	waitForGate(t, gate.v1Canceled, "blocked tok_v1 request cancellation")
 
-	startPass(t, svc)
+	_, joinRotated := startPass(t, svc)
 	waitForGate(t, gate.v2Entered, "background poll with rotated tok_v2")
 	gate.blockV2Mode.Store(0)
 	close(gate.releaseV2)
 	waitForWorkCount(t, fx.lib, fx.alice.ID, 2)
+	joinRotated()
 	if gate.v1AfterRotate.Load() != 0 {
 		t.Fatalf("observed %d stale tok_v1 requests after rotation", gate.v1AfterRotate.Load())
 	}
@@ -1879,8 +1880,8 @@ func TestServiceProgressSeriesIngestionOverridesAndIdempotency(t *testing.T) {
 	assertWorkSeries(t, fx.lib, fx.alice.ID, noSeriesID, nil)
 }
 
-// startPass runs one RunOnce pass in the background and returns a func that cancels it and waits for it to exit.
-func startPass(t *testing.T, svc *Service) (stop func()) {
+// startPass runs one RunOnce pass in the background. stop cancels it and waits; join waits for natural completion.
+func startPass(t *testing.T, svc *Service) (stop, join func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -1888,10 +1889,11 @@ func startPass(t *testing.T, svc *Service) (stop func()) {
 		defer close(done)
 		svc.RunOnce(ctx)
 	}()
+	join = func() { <-done }
 	stop = func() {
 		cancel()
-		<-done
+		join()
 	}
 	t.Cleanup(stop)
-	return stop
+	return stop, join
 }
