@@ -133,7 +133,6 @@ type typoHit struct {
 
 // typoHits scores every eligible visible work (all filters except the query).
 func (s *Store) typoHits(ctx context.Context, userID string, f ListFilter, terms []string) ([]typoHit, error) {
-	f.Query = ""
 	whereSQL, args := listWorksWhere(userID, f, searchMatch{})
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT w.id, w.title, w.sort_title,

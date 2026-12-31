@@ -177,7 +177,6 @@ type rankedWork struct{ id, title string }
 // semanticRanking scores every work passing visibility and all non-query
 // filters that has a modelID vector, keeping the best hits above the floor.
 func (s *Store) semanticRanking(ctx context.Context, userID string, f ListFilter, modelID string, q []float32) ([]rankedWork, error) {
-	f.Query = ""
 	whereSQL, args := listWorksWhere(userID, f, searchMatch{})
 	var eligible []string
 	err := s.eachRow(ctx, `SELECT w.id FROM works w WHERE `+whereSQL, args, func(r *sql.Rows) error {
