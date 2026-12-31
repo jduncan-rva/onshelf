@@ -551,6 +551,56 @@ func (c *countingRoundTripper) byteCounts() []int64 {
 
 func TestSSOProviderEnforcesResponseSizeLimit(t *testing.T) {
 	t.Parallel()
+	t.Run("userinfo trailing data", func(t *testing.T) {
+		t.Parallel()
+		const claims = `{"sub":"sub-1","email":"reader@example.test","email_verified":true,"name":"Reader One"}`
+		cases := []struct {
+			name     string
+			trailing string
+			wantOK   bool
+		}{
+			{name: "trailing whitespace within cap", trailing: " \n\t\n", wantOK: true},
+			{name: "malformed trailing content", trailing: "{garbage"},
+			{name: "second json value", trailing: `{"sub":"other"}`},
+			{name: "over-cap whitespace", trailing: strings.Repeat(" ", ssoMaxResponseSize)},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				idp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch r.URL.Path {
+					case "/token":
+						_, _ = w.Write([]byte(`{"access_token":"t","token_type":"Bearer","expires_in":300}`))
+					case "/userinfo":
+						_, _ = w.Write([]byte(claims + tc.trailing))
+					default:
+						http.NotFound(w, r)
+					}
+				}))
+				t.Cleanup(idp.Close)
+				cfg := validExplicitConfig()
+				cfg.AuthURL = idp.URL + "/authorize"
+				cfg.TokenURL = idp.URL + "/token"
+				cfg.UserInfoURL = idp.URL + "/userinfo"
+				cfg.Transport = idp.Client().Transport
+				p, err := NewSSOProvider(cfg)
+				if err != nil {
+					t.Fatalf("new provider: %v", err)
+				}
+				got, err := p.Exchange(context.Background(), "code", "verifier", "nonce")
+				if tc.wantOK {
+					if err != nil || got.Email != "reader@example.test" {
+						t.Fatalf("Exchange() = %+v, %v, want identity", got, err)
+					}
+					return
+				}
+				if !errors.Is(err, ErrSSOUpstream) || got != (SSOIdentity{}) {
+					t.Fatalf("Exchange() = %+v, %v, want zero identity and ErrSSOUpstream", got, err)
+				}
+			})
+		}
+	})
 	padding := strings.Repeat("a", ssoMaxResponseSize)
 	cases := []struct {
 		name      string
