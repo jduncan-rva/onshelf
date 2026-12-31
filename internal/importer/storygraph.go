@@ -76,18 +76,20 @@ func interpretStoryGraphRow(rawGet func(string) string) importRow {
 func parseContentWarnings(rawWarnings, rawDescription string) []library.ContentWarningInput {
 	note := strings.TrimSpace(rawDescription)
 	var out []library.ContentWarningInput
-	for _, group := range strings.Split(rawWarnings, ";") {
+	for group := range strings.SplitSeq(rawWarnings, ";") {
 		group = strings.TrimSpace(group)
 		if group == "" {
 			continue
 		}
 		severity, rest := parseSeverityGroup(group)
-		for _, label := range splitList(rest) {
-			out = append(out, library.ContentWarningInput{
-				Label:    label,
-				Severity: severity,
-				Note:     note,
-			})
+		for rawLabel := range strings.SplitSeq(rest, ",") {
+			if label := strings.TrimSpace(rawLabel); label != "" {
+				out = append(out, library.ContentWarningInput{
+					Label:    label,
+					Severity: severity,
+					Note:     note,
+				})
+			}
 		}
 	}
 	if len(out) == 0 && note != "" {
@@ -159,7 +161,7 @@ func canonicalHeader(h string) string {
 
 func parseDatesRead(datesRead, lastDateRead, readStatus string) []parsedRun {
 	var out []parsedRun
-	for _, token := range strings.Split(datesRead, ",") {
+	for token := range strings.SplitSeq(datesRead, ",") {
 		if run, ok := parseDateToken(strings.TrimSpace(token), readStatus); ok {
 			out = append(out, run)
 		}

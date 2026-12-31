@@ -10,6 +10,11 @@ import (
 	"github.com/jduncan-rva/onshelf/internal/db"
 )
 
+// ListEditions returns the catalog editions for workID ordered by creation time.
+func (s *Store) ListEditions(ctx context.Context, workID string) ([]Edition, error) {
+	return s.loadEditions(ctx, workID)
+}
+
 func (s *Store) loadEditions(ctx context.Context, workID string) ([]Edition, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, work_id, isbn10, isbn13, asin, format, title, publisher, published_year, page_count, duration_seconds, language
@@ -98,6 +103,24 @@ func (s *Store) loadReadRuns(ctx context.Context, userID, workID string) ([]Read
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// ListReadRunSourceKeys returns the caller's non-empty source_key values for workID and source.
+func (s *Store) ListReadRunSourceKeys(ctx context.Context, userID, workID, source string) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT source_key FROM read_runs WHERE user_id = ? AND work_id = ? AND source = ? AND source_key != ''`, userID, workID, source)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	keys := make(map[string]bool)
+	for rows.Next() {
+		var sk string
+		if err := rows.Scan(&sk); err != nil {
+			return nil, err
+		}
+		keys[sk] = true
+	}
+	return keys, rows.Err()
 }
 
 func applySummaryState(ws *WorkSummary, copies []Copy, book UserBook) {
