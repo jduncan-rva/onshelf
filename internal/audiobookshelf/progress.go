@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 
 	"github.com/jduncan-rva/onshelf/internal/library"
@@ -18,24 +19,35 @@ type keyedProgress struct {
 }
 
 // dedupeEligibleProgress filters entries with isEligibleProgress and keeps the single
-// winning entry per sourceKey with the highest progressSortTimestamp. Strict > preserves
-// first-seen order on equal timestamps, matching sort.SliceStable.
+// winning entry per sourceKey with the highest progressSortTimestamp. Strict > keeps the
+// first-seen entry on equal timestamps. The result is ordered by the upstream position of
+// each winning entry (not the first-seen slot of its key), so stable sorts downstream
+// break timestamp ties in upstream order.
 func dedupeEligibleProgress(canonicalURL, upstreamUserID string, entries []ProgressEntry) []keyedProgress {
+	type winner struct {
+		pos int
+		kp  keyedProgress
+	}
 	byKey := make(map[string]int, len(entries))
-	out := make([]keyedProgress, 0, len(entries))
-	for _, p := range entries {
+	winners := make([]winner, 0, len(entries))
+	for i, p := range entries {
 		if !isEligibleProgress(p) {
 			continue
 		}
 		sourceKey := DeriveSourceKey(canonicalURL, upstreamUserID, strings.TrimSpace(p.LibraryItemID))
 		if idx, exists := byKey[sourceKey]; exists {
-			if progressSortTimestamp(p) > progressSortTimestamp(out[idx].entry) {
-				out[idx].entry = p
+			if progressSortTimestamp(p) > progressSortTimestamp(winners[idx].kp.entry) {
+				winners[idx] = winner{pos: i, kp: keyedProgress{sourceKey: sourceKey, entry: p}}
 			}
 			continue
 		}
-		byKey[sourceKey] = len(out)
-		out = append(out, keyedProgress{sourceKey: sourceKey, entry: p})
+		byKey[sourceKey] = len(winners)
+		winners = append(winners, winner{pos: i, kp: keyedProgress{sourceKey: sourceKey, entry: p}})
+	}
+	sort.SliceStable(winners, func(a, b int) bool { return winners[a].pos < winners[b].pos })
+	out := make([]keyedProgress, 0, len(winners))
+	for _, w := range winners {
+		out = append(out, w.kp)
 	}
 	return out
 }
