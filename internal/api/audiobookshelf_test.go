@@ -146,7 +146,6 @@ func TestAudiobookshelfDisabledAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new enabled service: %v", err)
 	}
-	t.Cleanup(enabled.Stop)
 	linkH := &apiTestHarness{t: t, srv: newTestServer(t, Config{
 		Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: enabled,
 	})}
@@ -163,7 +162,6 @@ func TestAudiobookshelfDisabledAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new disabled service: %v", err)
 	}
-	t.Cleanup(disabled.Stop)
 	h := &apiTestHarness{t: t, srv: newTestServer(t, Config{
 		Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: disabled,
 	})}
@@ -299,7 +297,6 @@ func setupEnabledAPIHarness(t *testing.T) (*apiTestHarness, *mockAPIABS, string,
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
-	t.Cleanup(svc.Stop)
 
 	h := &apiTestHarness{t: t, db: conn, aliceID: alice.ID, bobID: bob.ID, srv: newTestServer(t, Config{
 		Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: svc,
@@ -663,14 +660,14 @@ func TestAudiobookshelfAPIPreemptBackgroundPollOnPutAndDelete(t *testing.T) {
 	oldBlob := h.connRow(h.aliceID).Blob
 	leaks := []string{hex.EncodeToString(oldBlob), base64.StdEncoding.EncodeToString(oldBlob)}
 
-	svc.Start()
+	svc.RunOnce(context.Background())
 	waitForAPISynced(t, h, aliceKey)
 	if n := h.countAudiobookRuns(h.aliceID); n != 1 {
 		t.Fatalf("initial audiobook runs = %d, want 1", n)
 	}
 
-	assertAPIPutPreemptsPoll(t, h, mock, aliceKey, oldBlob, leaks)
-	assertAPIDeletePreemptsPoll(t, h, mock, aliceKey, leaks)
+	assertAPIPutPreemptsPoll(t, h, svc, mock, aliceKey, oldBlob, leaks)
+	assertAPIDeletePreemptsPoll(t, h, svc, mock, aliceKey, leaks)
 }
 
 func setupPreemptAPIHarness(t *testing.T) (*apiTestHarness, *mockPreemptAPIABS, *audiobookshelf.Service, string) {
@@ -689,12 +686,11 @@ func setupPreemptAPIHarness(t *testing.T) (*apiTestHarness, *mockPreemptAPIABS, 
 	mock := startMockPreemptAPIABS(t)
 	svc, err := audiobookshelf.NewService(audiobookshelf.Config{
 		DB: conn, Library: libStore, MasterKey: testMasterKey(t), AllowedURLsEnv: mock.srv.URL,
-		PollInterval: 30 * time.Millisecond, SyncTimeout: 5 * time.Second,
+		SyncTimeout: 5 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
-	t.Cleanup(svc.Stop)
 
 	h := &apiTestHarness{t: t, db: conn, aliceID: alice.ID, srv: newTestServer(t, Config{
 		Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: svc,
@@ -711,10 +707,11 @@ func waitForAPIGate(t *testing.T, ch <-chan struct{}, desc string) {
 	}
 }
 
-func assertAPIPutPreemptsPoll(t *testing.T, h *apiTestHarness, mock *mockPreemptAPIABS, aliceKey string, oldBlob []byte, leaks []string) {
+func assertAPIPutPreemptsPoll(t *testing.T, h *apiTestHarness, svc *audiobookshelf.Service, mock *mockPreemptAPIABS, aliceKey string, oldBlob []byte, leaks []string) {
 	t.Helper()
 	mock.blockOld.Store(true)
 	mock.blockNew.Store(true)
+	startPass(t, svc)
 	waitForAPIGate(t, mock.oldEntered, "blocked old-token poll request")
 
 	putRec := doJSONPromptly(t, h, "PUT", "/api/v1/audiobookshelf", map[string]string{
@@ -736,8 +733,9 @@ func assertAPIPutPreemptsPoll(t *testing.T, h *apiTestHarness, mock *mockPreempt
 	}
 }
 
-func assertAPIDeletePreemptsPoll(t *testing.T, h *apiTestHarness, mock *mockPreemptAPIABS, aliceKey string, leaks []string) {
+func assertAPIDeletePreemptsPoll(t *testing.T, h *apiTestHarness, svc *audiobookshelf.Service, mock *mockPreemptAPIABS, aliceKey string, leaks []string) {
 	t.Helper()
+	startPass(t, svc)
 	waitForAPIGate(t, mock.newEntered, "blocked new-token poll request")
 
 	delRec := doJSONPromptly(t, h, "DELETE", "/api/v1/audiobookshelf", nil, aliceKey)
@@ -987,7 +985,6 @@ func TestAudiobookshelfAPISimultaneousFailureMapping(t *testing.T) {
 			if err != nil {
 				t.Fatalf("new service: %v", err)
 			}
-			t.Cleanup(svc.Stop)
 
 			h := &apiTestHarness{t: t, db: conn, aliceID: alice.ID, bobID: bob.ID, srv: newTestServer(t, Config{
 				Auth: authStore, Library: libStore, Resolver: metadata.NewResolver(metadata.Config{Disabled: true}), Audiobookshelf: svc,
@@ -1040,4 +1037,21 @@ func TestAudiobookshelfAPISimultaneousFailureMapping(t *testing.T) {
 			}
 		})
 	}
+}
+
+// startPass runs one RunOnce pass in the background and returns a func that cancels it and waits for it to exit.
+func startPass(t *testing.T, svc *audiobookshelf.Service) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.RunOnce(ctx)
+	}()
+	stop = func() {
+		cancel()
+		<-done
+	}
+	t.Cleanup(stop)
+	return stop
 }

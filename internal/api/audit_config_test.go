@@ -64,7 +64,6 @@ func TestAuditConfigEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(abs.Stop)
 
 	var logs bytes.Buffer
 	s := newTestServer(t, Config{

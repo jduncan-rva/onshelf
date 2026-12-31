@@ -117,7 +117,6 @@ func TestServiceCombinedSyncCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(svc.Stop)
 
 	const token = "tok_combined_cancel"
 	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, upstream.URL, token); err != nil {
@@ -201,7 +200,6 @@ func TestServiceRunOnceAndCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(svc.Stop)
 
 	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, upstream.URL, "tok_alice"); err != nil {
 		t.Fatal(err)
@@ -210,7 +208,6 @@ func TestServiceRunOnceAndCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// RunOnce executes without Start().
 	svc.RunOnce(ctx)
 	if got := meHits.Load(); got != 2 {
 		t.Fatalf("meHits after RunOnce = %d, want 2", got)
