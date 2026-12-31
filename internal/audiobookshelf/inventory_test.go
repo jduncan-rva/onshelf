@@ -1417,3 +1417,73 @@ func TestServiceInventorySeriesIngestionBackfillAndOverrides(t *testing.T) {
 	assertWorkSeries(t, fx.lib, fx.alice.ID, edited.ID, []wantSeriesRef{{name: "Manual Series", pos: testFloatPtr(9), label: "9"}})
 	assertWorkSeries(t, fx.lib, fx.alice.ID, cleared.ID, nil)
 }
+
+// An upstream remove on page 0 plus an add sorting after the old end, landing
+// between page requests, keeps totals and page lengths unchanged but shifts
+// a100 from page 1 onto page 0 after page 0 was read.
+func TestServiceInventoryRejectsShiftedPageBoundary(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fx := newServiceFixture(t)
+
+	var mu sync.Mutex
+	ids := make([]string, inventoryPageSize+1)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("a%03d", i)
+	}
+	shiftPending := false
+	pages := singleBookLibraryHandler(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		end := min(len(ids), (page+1)*inventoryPageSize)
+		results := []map[string]any{}
+		for _, id := range ids[page*inventoryPageSize : end] {
+			results = append(results, inventoryBook(id, "Book "+id, true))
+		}
+		writeInventoryPage(w, page, len(ids), results)
+		if shiftPending && page == 0 {
+			shiftPending = false
+			ids = append(append(ids[:5:5], ids[6:]...), "z999")
+		}
+	})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/abs/api/me" {
+			fmt.Fprint(w, `{"id":"alice"}`)
+			return
+		}
+		pages(w, r)
+	}))
+	t.Cleanup(upstream.Close)
+	base := upstream.URL + "/abs"
+
+	svc, err := NewService(Config{DB: fx.conn, Library: fx.lib, MasterKey: testMasterKey(t), AllowedURLsEnv: base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(svc.Stop)
+	if _, err := svc.SaveCredentials(ctx, fx.alice.ID, base, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	syncInventoryUser(t, svc, fx.alice.ID)
+	assertObservationCount(t, fx.conn, fx.alice.ID, inventoryPageSize+1)
+
+	mu.Lock()
+	shiftPending = true
+	mu.Unlock()
+	_, err = svc.SyncUser(ctx, fx.alice.ID)
+	var upErr *UpstreamError
+	if !errors.As(err, &upErr) || upErr.Message != "audiobookshelf returned invalid or incomplete inventory" {
+		t.Fatalf("shifted snapshot: expected invalid inventory error, got %v", err)
+	}
+	assertObservationCount(t, fx.conn, fx.alice.ID, inventoryPageSize+1)
+	var kept int
+	if err := fx.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM copies c JOIN audiobookshelf_copy_observations o ON o.copy_id = c.id
+		WHERE o.user_id = ? AND c.audiobookshelf_url = ?`, fx.alice.ID, base+"/item/a100").Scan(&kept); err != nil || kept != 1 {
+		t.Fatalf("a100 managed copy observations = %d (%v)", kept, err)
+	}
+
+	// Once upstream is stable again the new snapshot syncs normally.
+	syncInventoryUser(t, svc, fx.alice.ID)
+	assertObservationCount(t, fx.conn, fx.alice.ID, inventoryPageSize+1)
+}
