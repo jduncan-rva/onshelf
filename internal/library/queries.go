@@ -192,18 +192,12 @@ func (s *Store) listWorks(ctx context.Context, userID string, f ListFilter) ([]W
 	return res.Works, res.Total, err
 }
 
-// lexicalWorks runs the FTS5 match, retrying with conservative typo tolerance
-// when strict prefix matching found no eligible work.
+// lexicalWorks runs the FTS5 match through the shared strict-first typo
+// fallback.
 func (s *Store) lexicalWorks(ctx context.Context, userID string, f ListFilter, m searchMatch) ([]WorkSummary, int, error) {
-	items, total, err := s.queryWorks(ctx, userID, f, m)
-	if err != nil || total > 0 || m.text == "" {
-		return items, total, err
-	}
-	fuzzy, err := s.typoMatch(ctx, userID, f, m.text)
-	if err != nil || fuzzy == nil {
-		return items, total, err
-	}
-	return s.queryWorks(ctx, userID, f, *fuzzy)
+	return withTypoFallback(ctx, s, userID, f, m, func(match searchMatch) ([]WorkSummary, int, error) {
+		return s.queryWorks(ctx, userID, f, match)
+	})
 }
 
 func (s *Store) queryWorks(ctx context.Context, userID string, f ListFilter, m searchMatch) ([]WorkSummary, int, error) {

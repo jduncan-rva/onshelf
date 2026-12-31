@@ -65,6 +65,28 @@ func newSearchMatch(userID, raw string) searchMatch {
 	}
 }
 
+// withTypoFallback runs fetch for m and retries once with typoMatch only when
+// m is a free-text query with zero eligible strict hits under f's non-text
+// filters (never based on current page length).
+func withTypoFallback[T any](
+	ctx context.Context,
+	s *Store,
+	userID string,
+	f ListFilter,
+	m searchMatch,
+	fetch func(searchMatch) (T, int, error),
+) (T, int, error) {
+	items, total, err := fetch(m)
+	if err != nil || total > 0 || m.text == "" {
+		return items, total, err
+	}
+	fuzzy, err := s.typoMatch(ctx, userID, f, m.text)
+	if err != nil || fuzzy == nil {
+		return items, total, err
+	}
+	return fetch(*fuzzy)
+}
+
 // typoMatch is the conservative fallback used only when strict prefix
 // matching found no eligible work: every query term must prefix-match or be
 // within a small edit distance of a title or author word of a work that
