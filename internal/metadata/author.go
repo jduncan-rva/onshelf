@@ -106,8 +106,7 @@ type openLibraryAuthorProfile struct {
 	DeathDate string `json:"death_date"`
 	Photos    []int  `json:"photos"`
 	Links     []struct {
-		Title string `json:"title"`
-		URL   string `json:"url"`
+		URL string `json:"url"`
 	} `json:"links"`
 	RemoteIDs struct {
 		Wikidata string `json:"wikidata"`

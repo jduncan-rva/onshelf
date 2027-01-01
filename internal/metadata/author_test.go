@@ -499,3 +499,42 @@ func TestLookupAuthorPartialFailuresLoggedAndDataRetained(t *testing.T) {
 		}
 	})
 }
+
+func TestLookupAuthorIgnoresNonStringLinkTitles(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/authors/OL901A.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bio": "OL bio",
+				"links": []map[string]any{
+					{"title": 42, "url": "https://www.amazon.com/author"},
+					{"title": map[string]string{"en": "Bad"}, "url": "javascript:alert(1)"},
+					{"title": map[string]any{"value": "Official"}, "url": "https://author.example.com"},
+					{"url": "https://fallback.example.com"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	res := NewResolver(Config{
+		HTTPClient:      &http.Client{},
+		OpenLibraryBase: srv.URL,
+		WikidataBase:    srv.URL,
+		WikipediaBase:   srv.URL,
+	})
+	cand, err := res.LookupAuthor(context.Background(), "Example Author", "OL901A")
+	if err != nil {
+		t.Fatalf("LookupAuthor: %v", err)
+	}
+	if cand == nil {
+		t.Fatalf("expected candidate")
+	}
+	if cand.WebsiteURL != "https://author.example.com" {
+		t.Fatalf("WebsiteURL = %q, want %q", cand.WebsiteURL, "https://author.example.com")
+	}
+}
