@@ -1,3 +1,5 @@
+import { fold } from './searchText.mjs';
+
 function collectMissingVolumes(series) {
   const volumeByPos = new Map();
   const trailing = [];
@@ -34,8 +36,14 @@ export function buildSeriesStrip(series) {
 }
 
 export function filterSeries(list, { q, missingOnly }) {
-  const query = q.trim().toLowerCase();
-  return list.filter((series) => series.name.toLowerCase().includes(query) && (!missingOnly || series.missing_positions.length > 0));
+  const query = fold(q);
+  return list.filter((series) => {
+    if (missingOnly && series.missing_positions.length === 0) return false;
+    if (!query || fold(series.name).includes(query)) return true;
+    return (series.entries ?? []).some(({ work }) =>
+      fold(work?.title).includes(query) || (work?.authors ?? []).some((author) => fold(author.name).includes(query))
+    );
+  });
 }
 
 export function seriesGapPrefill(series, pos) {
