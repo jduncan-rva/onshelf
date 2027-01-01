@@ -897,11 +897,13 @@ func TestCatalogImportFillMissingSeriesGuards(t *testing.T) {
 
 	// 5. Non-FillMissing callers still attach series on matched works.
 	if _, err := store.CommitWork(ctx, user, CreateWorkInput{
-		Title: "Cleared", Authors: []string{"Writer"}, SeriesName: "Direct Attach", SeriesPosition: f(4),
+		Title: "Seed Me", Authors: []string{"Writer"}, SeriesName: "Direct Attach", SeriesPosition: f(4),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := store.GetWork(ctx, user, cleared.ID); len(got.Series) != 1 || got.Series[0].Name != "Direct Attach" || *got.Series[0].Position != 4 {
+	if got, _ := store.GetWork(ctx, user, empty.ID); len(got.Series) != 2 || !slices.ContainsFunc(got.Series, func(series SeriesRef) bool {
+		return series.Name == "Direct Attach" && series.Position != nil && *series.Position == 4
+	}) {
 		t.Fatalf("non-FillMissing attach failed: %+v", got.Series)
 	}
 
@@ -1009,5 +1011,44 @@ func TestUpdateWorkInvalidTitleOrSeriesRollsBack(t *testing.T) {
 				t.Fatalf("search for rolled-back author: %+v err=%v", stale, err)
 			}
 		})
+	}
+}
+
+func TestCommitWorkMatchedSeriesLock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user := catalogFixture(t)
+	pos := func(v float64) *float64 { return &v }
+	for _, clear := range []bool{true, false} {
+		title := "Locked position"
+		if clear {
+			title = "Locked clear"
+		}
+		work, err := store.CreateWork(ctx, user, CreateWorkInput{Title: title, SeriesName: "Saga", SeriesPosition: pos(1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := "Saga"
+		edit := UpdateWorkInput{SeriesName: &name, SeriesPosition: pos(3)}
+		if clear {
+			edit = UpdateWorkInput{ClearSeries: true}
+		}
+		if _, err := store.UpdateWork(ctx, user, work.ID, edit); err != nil {
+			t.Fatal(err)
+		}
+		res, err := store.CommitWork(ctx, user, CreateWorkInput{Title: title, SeriesName: "Saga", SeriesPosition: pos(9), Publisher: "Publisher", Format: "hardcover"})
+		if err != nil || res.Created || res.WorkID != work.ID || res.EditionID == "" {
+			t.Fatalf("matched add: %+v, %v", res, err)
+		}
+		got, err := store.GetWork(ctx, user, work.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if clear && len(got.Series) != 0 {
+			t.Fatalf("cleared series restored: %+v", got.Series)
+		}
+		if !clear && (len(got.Series) != 1 || got.Series[0].Position == nil || *got.Series[0].Position != 3 || got.Series[0].PositionLabel != "3") {
+			t.Fatalf("locked series changed: %+v", got.Series)
+		}
 	}
 }

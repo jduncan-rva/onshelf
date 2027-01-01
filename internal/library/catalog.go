@@ -519,8 +519,17 @@ func (s *Store) matchOrCreateWorkTx(ctx context.Context, tx *sql.Tx, in CreateWo
 }
 
 func (s *Store) attachCreateSeriesTx(ctx context.Context, tx *sql.Tx, workID string, matched, fillMissing bool, name string, pos *float64) (bool, error) {
-	if matched && fillMissing {
-		return false, nil
+	if matched {
+		if fillMissing {
+			return false, nil
+		}
+		work, err := loadCatalogTx(ctx, tx, workID)
+		if err != nil {
+			return false, fmt.Errorf("load matched work overrides: %w", err)
+		}
+		if work.overrides["series"] {
+			return false, nil
+		}
 	}
 	if err := s.attachSeriesTx(ctx, tx, workID, name, pos); err != nil {
 		return false, err
