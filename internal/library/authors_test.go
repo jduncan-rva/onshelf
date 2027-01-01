@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -391,5 +392,97 @@ func TestAuthorEnrichmentBackoffAndQueue(t *testing.T) {
 
 	if err := store.QueueAuthorEnrichment(ctx, "missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for missing author, got %v", err)
+	}
+}
+
+// readAuthorRow snapshots every column of an authors row for whole-row comparison.
+func readAuthorRow(t *testing.T, store *Store, authorID string) map[string]any {
+	t.Helper()
+	rows, err := store.db.QueryContext(context.Background(), `SELECT * FROM authors WHERE id = ?`, authorID)
+	if err != nil {
+		t.Fatalf("query author row %s: %v", authorID, err)
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		t.Fatalf("author columns: %v", err)
+	}
+	if !rows.Next() {
+		t.Fatalf("author %s missing: %v", authorID, rows.Err())
+	}
+	vals := make([]any, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	if err := rows.Scan(ptrs...); err != nil {
+		t.Fatalf("scan author row %s: %v", authorID, err)
+	}
+	row := make(map[string]any, len(cols))
+	for i, c := range cols {
+		row[c] = vals[i]
+	}
+	return row
+}
+
+func TestApplyAuthorEnrichmentStaleAndMissing(t *testing.T) {
+	t.Parallel()
+	store, u1, _ := setupAuthorTestStore(t)
+	ctx := context.Background()
+
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	store.now = func() time.Time { return now }
+
+	completeWork, err := store.CreateWork(ctx, u1, CreateWorkInput{Title: "Complete Book", Authors: []string{"Complete Author"}})
+	if err != nil {
+		t.Fatalf("create complete work: %v", err)
+	}
+	failedWork, err := store.CreateWork(ctx, u1, CreateWorkInput{Title: "Failed Book", Authors: []string{"Failed Author"}})
+	if err != nil {
+		t.Fatalf("create failed work: %v", err)
+	}
+	pending, err := store.ListPendingAuthorEnrichment(ctx, 10)
+	if err != nil || len(pending) != 2 {
+		t.Fatalf("expected 2 pending authors, got %+v err=%v", pending, err)
+	}
+	byID := map[string]PendingAuthor{}
+	for _, p := range pending {
+		byID[p.ID] = p
+	}
+	completeStale := byID[completeWork.Authors[0].ID]
+	failedStale := byID[failedWork.Authors[0].ID]
+
+	// Stale success snapshot against a row that a prior claim already completed.
+	if committed, err := store.ApplyAuthorEnrichment(ctx, completeStale, &CandidateAuthor{Bio: "First bio."}, "", ""); err != nil || !committed {
+		t.Fatalf("complete the author: committed=%v err=%v", committed, err)
+	}
+	completeBefore := readAuthorRow(t, store, completeStale.ID)
+	now = now.Add(time.Hour)
+	if committed, err := store.ApplyAuthorEnrichment(ctx, completeStale, &CandidateAuthor{Bio: "Other bio.", WikidataID: "Q1"}, "other.jpg", ""); err != nil || committed {
+		t.Fatalf("stale success against complete row: committed=%v err=%v, want false nil", committed, err)
+	}
+	if after := readAuthorRow(t, store, completeStale.ID); !reflect.DeepEqual(after, completeBefore) {
+		t.Fatalf("stale success mutated complete row:\nbefore=%v\nafter=%v", completeBefore, after)
+	}
+
+	// Stale success and failure snapshots against a row that a prior claim failed.
+	if committed, err := store.ApplyAuthorEnrichment(ctx, failedStale, nil, "", "first failure"); err != nil || !committed {
+		t.Fatalf("fail the author: committed=%v err=%v", committed, err)
+	}
+	failedBefore := readAuthorRow(t, store, failedStale.ID)
+	now = now.Add(time.Hour)
+	if committed, err := store.ApplyAuthorEnrichment(ctx, failedStale, &CandidateAuthor{Bio: "Late bio."}, "late.jpg", ""); err != nil || committed {
+		t.Fatalf("stale success against failed row: committed=%v err=%v, want false nil", committed, err)
+	}
+	if committed, err := store.ApplyAuthorEnrichment(ctx, failedStale, nil, "", "stale failure"); err != nil || committed {
+		t.Fatalf("stale failure against failed row: committed=%v err=%v, want false nil", committed, err)
+	}
+	if after := readAuthorRow(t, store, failedStale.ID); !reflect.DeepEqual(after, failedBefore) {
+		t.Fatalf("stale calls mutated failed row:\nbefore=%v\nafter=%v", failedBefore, after)
+	}
+
+	// Unknown author IDs are a loud not-found error, not a silent no-op.
+	if committed, err := store.ApplyAuthorEnrichment(ctx, PendingAuthor{ID: "missing-author"}, &CandidateAuthor{Bio: "x"}, "x.jpg", ""); !errors.Is(err, ErrNotFound) || committed {
+		t.Fatalf("unknown author: committed=%v err=%v, want false ErrNotFound", committed, err)
 	}
 }
