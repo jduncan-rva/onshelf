@@ -19,10 +19,9 @@ var rerankerSpec = providerSpec{
 }
 
 type (
-	// RerankerSettings, RerankerUpdate and RerankerConfig are the reranker provider's views.
-	RerankerSettings = ProviderSettings
-	RerankerUpdate   = ProviderUpdate
-	RerankerConfig   = ProviderConfig
+	// RerankerUpdate and RerankerConfig are the reranker provider's views.
+	RerankerUpdate = ProviderUpdate
+	RerankerConfig = ProviderConfig
 	// RerankerStore persists household reranker settings with the API key encrypted at rest.
 	RerankerStore = ProviderStore
 )
