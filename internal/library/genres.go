@@ -103,8 +103,8 @@ func (s *Store) ListGenres(ctx context.Context, userID string, scope ...FacetSco
 		SELECT MIN(trim(g.value)) AS label, COUNT(DISTINCT w.id) AS count
 		FROM works w, json_each(w.genres_json) g
 		WHERE `+where+` AND trim(g.value) != ''
-		GROUP BY lower(trim(g.value))
-		ORDER BY count DESC, lower(MIN(trim(g.value))) ASC
+		GROUP BY onshelf_lower(trim(g.value))
+		ORDER BY count DESC, onshelf_lower(MIN(trim(g.value))) ASC
 	`, args...)
 	if err != nil {
 		return nil, err
