@@ -66,7 +66,6 @@ type Config struct {
 type Store struct {
 	db          *sql.DB
 	box         *secretkey.Box
-	now         func() time.Time
 	authorityMu sync.RWMutex
 	authority   func(context.Context) (bool, error)
 }
@@ -101,7 +100,7 @@ func NewFamilyStore(conn *sql.DB, familyID string, masterKey *secretkey.MasterKe
 	if err != nil {
 		return nil, fmt.Errorf("llm settings: %w", err)
 	}
-	return &Store{db: conn, box: box, now: time.Now}, nil
+	return &Store{db: conn, box: box}, nil
 }
 
 func (s *Store) read(ctx context.Context) (Settings, []byte, error) {
@@ -176,7 +175,7 @@ func (s *Store) Save(ctx context.Context, in Update) (Settings, error) {
 			insertBlob = blob
 		}
 	}
-	now := s.now().UTC().UnixMilli()
+	now := time.Now().UTC().UnixMilli()
 	if _, err := s.db.ExecContext(ctx, `
 		INSERT INTO household_llm_settings (id, enabled, base_url, model_id, suppress_reasoning, encrypted_api_key, updated_at)
 		VALUES (1, ?, ?, ?, ?, ?, ?)
