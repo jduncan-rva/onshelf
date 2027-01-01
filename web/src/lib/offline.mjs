@@ -1,3 +1,4 @@
+import { fold } from './searchText.mjs';
 /**
  * Offline bookstore check: shell worker registration, the single-user
  * snapshot lifecycle, and local ISBN/ASIN/link/title matching. Pure helpers with
@@ -343,14 +344,6 @@ export async function bootstrap({ store, storage, fetchStatus, postLogout }) {
 
 /* ---------- Local matching ---------- */
 
-function fold(text) {
-  return String(text ?? '')
-    .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim();
-}
 
 const indexes = new WeakMap();
 

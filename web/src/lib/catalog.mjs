@@ -2,6 +2,7 @@
  * Pure cross-entity Catalog search helpers.
  * Shared by CatalogMatches and node:test unit tests.
  */
+import { fold } from './searchText.mjs';
 import { filterAuthors } from './authors.mjs';
 import { filterSeries } from './series.mjs';
 
@@ -9,7 +10,7 @@ function rankByPrefix(items, needle, limit) {
   const prefix = [];
   const substring = [];
   for (const item of items) {
-    const name = String(item?.name ?? '').trim().toLowerCase();
+    const name = fold(item?.name);
     if (name.startsWith(needle)) prefix.push(item);
     else substring.push(item);
   }
@@ -21,7 +22,7 @@ function rankByPrefix(items, needle, limit) {
  * before substring matches and capping each group at `limit`.
  */
 export function catalogMatches({ authors, series, q, limit = 4 } = {}) {
-  const needle = typeof q === 'string' ? q.trim().toLowerCase() : '';
+  const needle = fold(q);
   if (!needle) return { authors: [], series: [] };
 
   const matchedAuthors = filterAuthors(Array.isArray(authors) ? authors : [], needle);

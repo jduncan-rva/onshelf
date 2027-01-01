@@ -194,6 +194,19 @@
     commitRoute({ ...route, filters: { ...(defaultShelfFilters() as ShelfFilters), q } }, 'replace', window.history.state);
   }
 
+  function checkQuery(q: string) {
+    const trimmed = q.trim();
+    if (!trimmed) return;
+    commitRoute(
+      {
+        view: 'scan',
+        filters: { ...(defaultShelfFilters() as ShelfFilters), q: trimmed },
+        book: null
+      },
+      'push'
+    );
+  }
+
   function openSeriesMatches(series: { id: string; name: string }) {
     commitRoute(catalogModeRoute({ ...route, filters: { ...(defaultShelfFilters() as ShelfFilters), q: series.name } }, 'series') as Route, 'push');
   }
@@ -579,7 +592,7 @@
       </div>
     </header>
     <main class="mx-auto w-full max-w-7xl p-5 sm:p-8">
-      <ScanView {snapshot} cachedOnly onSelectWork={() => {}} onLibraryChanged={() => {}} />
+      <ScanView {snapshot} cachedOnly initialQuery={route.view === 'scan' ? route.filters.q : ''} onSelectWork={() => {}} onLibraryChanged={() => {}} />
     </main>
   </div>
 {:else if !user}
@@ -687,10 +700,12 @@
             onOpenAdd={openAddBook}
             onSelectAuthor={selectAuthor}
             onOpenSeries={openSeriesMatches}
+            onCheckQuery={checkQuery}
           />
         {:else if route.view === 'scan'}
           <ScanView
             {snapshot}
+            initialQuery={route.filters.q}
             paused={Boolean(route.book)}
             onSelectWork={openBook}
             onLibraryChanged={bump}

@@ -6,6 +6,7 @@
   import { feedback } from '../lib/feedback.mjs';
   import { SHORT_LINK_NOTICE, isKindleProvider, isValidKindleASIN, normalizeKindleASIN, parseLookupInput } from '../lib/kindle.mjs';
   import { CHECK_TIMEOUT_MS, isConnectivityFailure, searchSnapshot } from '../lib/offline.mjs';
+  import { stepIncomingScanQuery } from '../lib/route.mjs';
   import {
     canDetect,
     classifyCameraError,
@@ -46,8 +47,10 @@
     onOpenAdd?: () => void;
     /** External overlay pause (for example, BookDetailDrawer open over ScanView). */
     paused?: boolean;
+    /** Incoming URL query (`/scan?q=...`) to pre-fill and auto-check once per distinct value. */
+    initialQuery?: string;
   }
-  let { onSelectWork, onLibraryChanged, snapshot, cachedOnly = false, paused = false, onOpenAdd }: Props = $props();
+  let { onSelectWork, onLibraryChanged, snapshot, cachedOnly = false, paused = false, initialQuery = '', onOpenAdd }: Props = $props();
 
   let query = $state('');
   let scanState = $state(createScanState());
@@ -76,9 +79,23 @@
   let destroyed = false;
   let permissionStatus: PermissionStatus | null = null;
   let prevExternalPaused = false;
+  let incomingState = { filled: '', executed: '' };
 
   $effect(() => {
     if (!snapshot) local = null;
+  });
+
+  // Pre-fill each distinct incoming URL query and run it once when Scan is not paused
+  // (including after closing Book Detail on a reloaded `/scan?q=...&book=...`), without
+  // repeating on unrelated re-renders, paused toggles after execution, or identical updates.
+  $effect(() => {
+    const step = stepIncomingScanQuery(incomingState, initialQuery, paused);
+    incomingState = step.state;
+    if (!step.fill && !step.run) return;
+    untrack(() => {
+      if (step.fill) query = step.query;
+      if (step.run) void runCheck(step.query);
+    });
   });
 
   // Pause actual decoding when an external overlay (BookDetailDrawer) covers ScanView,
