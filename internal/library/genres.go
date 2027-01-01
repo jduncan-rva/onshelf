@@ -70,16 +70,12 @@ type FacetScope struct {
 	ReadingState string
 }
 
-func scopedVisibleWorkClauses(userID string, scope []FacetScope) (string, []any, error) {
-	var f FacetScope
-	if len(scope) > 0 {
-		f = scope[0]
-	}
-	ownership, err := normalizeOwnershipFilter(f.Ownership)
+func scopedVisibleWorkClauses(userID string, scope FacetScope) (string, []any, error) {
+	ownership, err := normalizeOwnershipFilter(scope.Ownership)
 	if err != nil {
 		return "", nil, err
 	}
-	readingState, err := normalizeReadingStateFilter(f.ReadingState)
+	readingState, err := normalizeReadingStateFilter(scope.ReadingState)
 	if err != nil {
 		return "", nil, err
 	}
@@ -94,7 +90,7 @@ func scopedVisibleWorkClauses(userID string, scope []FacetScope) (string, []any,
 // ListGenres returns shared catalog genre counts across the caller's visible
 // works (optionally scoped by ownership and reading_state), ordered by
 // descending count then ascending label.
-func (s *Store) ListGenres(ctx context.Context, userID string, scope ...FacetScope) ([]LabelCount, error) {
+func (s *Store) ListGenres(ctx context.Context, userID string, scope FacetScope) ([]LabelCount, error) {
 	where, args, err := scopedVisibleWorkClauses(userID, scope)
 	if err != nil {
 		return nil, err

@@ -104,7 +104,7 @@ func TestWorkIndexTagsFTSAndPrivacy(t *testing.T) {
 	if err != nil || total != 1 || filtered[0].ID != owned.ID {
 		t.Fatalf("tag filter = %d %+v err=%v", total, filtered, err)
 	}
-	aliceTags, err := s.ListTags(ctx, alice.ID)
+	aliceTags, err := s.ListTags(ctx, alice.ID, FacetScope{})
 	if err != nil {
 		t.Fatal(err)
 	}

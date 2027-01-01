@@ -112,7 +112,7 @@ func TestGenresFilterAndListVisibility(t *testing.T) {
 	}
 
 	// ListGenres orders by count desc then label asc, scoped to visible works.
-	aliceGenres, err := store.ListGenres(ctx, alice)
+	aliceGenres, err := store.ListGenres(ctx, alice, FacetScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestGenresFilterAndListVisibility(t *testing.T) {
 	if !slices.Equal(aliceGenres, wantAlice) {
 		t.Fatalf("alice ListGenres = %+v, want %+v", aliceGenres, wantAlice)
 	}
-	bobGenres, err := store.ListGenres(ctx, bob)
+	bobGenres, err := store.ListGenres(ctx, bob, FacetScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestListGenresScoped(t *testing.T) {
 		{Label: "Literary", Count: 1},
 		{Label: "Owned Only", Count: 1},
 	}
-	got, err := store.ListGenres(ctx, alice)
+	got, err := store.ListGenres(ctx, alice, FacetScope{})
 	assertGenres("omitted", got, err, allWant)
 	got, err = store.ListGenres(ctx, alice, FacetScope{Ownership: "all", ReadingState: "all"})
 	assertGenres("explicit all", got, err, allWant)
