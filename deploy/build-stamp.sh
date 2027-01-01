@@ -31,6 +31,16 @@ _onshelf_resolve_git_head() {
   printf '%s' "$head_sha"
 }
 
+# Prints the canonical release tag for any commit: v<UTC commit date>-<7-char SHA>.
+onshelf_commit_tag() {
+  local sha="$1" commit_date short_sha
+  commit_date="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y.%m.%d "$sha" 2>/dev/null)" \
+    || { echo "build-stamp.sh: cannot resolve commit ${sha} in git" >&2; return 1; }
+  short_sha="$(git rev-parse --short=7 "$sha" 2>/dev/null)" \
+    || { echo "build-stamp.sh: cannot shorten commit ${sha}" >&2; return 1; }
+  printf 'v%s-%s' "$commit_date" "$short_sha"
+}
+
 _onshelf_resolve_build_stamp() {
   local canonical=0
   if [ "${1:-}" = "--canonical" ]; then
@@ -47,10 +57,7 @@ _onshelf_resolve_build_stamp() {
 
   local default_version="dev" default_commit="local" default_build_time
   if [ -n "$head_sha" ]; then
-    local commit_date short_sha
-    commit_date="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y.%m.%d "$head_sha")"
-    short_sha="$(git rev-parse --short=7 "$head_sha")"
-    default_version="v${commit_date}-${short_sha}"
+    default_version="$(onshelf_commit_tag "$head_sha")" || return $?
     default_commit="${head_sha}"
   fi
   default_build_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -68,4 +75,8 @@ _onshelf_resolve_build_stamp() {
   export VERSION COMMIT BUILD_TIME
 }
 
-_onshelf_resolve_build_stamp "$@"
+# ONSHELF_BUILD_STAMP_LIB_ONLY=1 sources only the helper functions, without
+# resolving the stamp from git HEAD (used by publish-ghcr.sh).
+if [ "${ONSHELF_BUILD_STAMP_LIB_ONLY:-0}" != 1 ]; then
+  _onshelf_resolve_build_stamp "$@"
+fi

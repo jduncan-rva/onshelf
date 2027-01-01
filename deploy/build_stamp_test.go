@@ -334,3 +334,62 @@ func TestBuildStampUnknownOptionExitCode(t *testing.T) {
 		})
 	}
 }
+
+// buildStampCommitTag returns onshelf_commit_tag's output for an arbitrary commit.
+func buildStampCommitTag(t *testing.T, dir, sha string) string {
+	t.Helper()
+	scriptPath, err := filepath.Abs("build-stamp.sh")
+	if err != nil {
+		t.Fatalf("abs build-stamp.sh: %v", err)
+	}
+	cmd := exec.Command("bash", "-c", `source "$1" && onshelf_commit_tag "$2"`, "--", scriptPath, sha)
+	cmd.Dir = dir
+	cmd.Env = append(baseCleanEnv(dir), "ONSHELF_BUILD_STAMP_LIB_ONLY=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("onshelf_commit_tag %s failed: %v\n%s", sha, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestBuildStampCommitTagMatchesAnyCommit(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	headSHA := initGitRepo(t, dir, true)
+
+	if got, want := buildStampCommitTag(t, dir, headSHA), expectedCalver(t, dir, headSHA); got != want {
+		t.Fatalf("onshelf_commit_tag = %q, want %q", got, want)
+	}
+
+	res := runBuildStamp(t, dir, nil)
+	if res.version != buildStampCommitTag(t, dir, headSHA) {
+		t.Fatalf("resolver VERSION %q differs from onshelf_commit_tag", res.version)
+	}
+}
+
+func TestBuildStampCommitTagUnresolvableFails(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	initGitRepo(t, dir, true)
+
+	cmd := exec.Command("bash", "-c", `source "$1" && onshelf_commit_tag "$2"`, "--",
+		mustAbs(t, "build-stamp.sh"), "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef")
+	cmd.Dir = dir
+	cmd.Env = append(baseCleanEnv(dir), "ONSHELF_BUILD_STAMP_LIB_ONLY=1")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected failure, got success: %s", out)
+	}
+	if !strings.Contains(string(out), "cannot resolve commit deadbeef") {
+		t.Fatalf("unexpected output: %s", out)
+	}
+}
+
+func mustAbs(t *testing.T, p string) string {
+	t.Helper()
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		t.Fatalf("abs %s: %v", p, err)
+	}
+	return abs
+}
