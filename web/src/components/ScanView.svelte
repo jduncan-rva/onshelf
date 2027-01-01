@@ -635,7 +635,7 @@
   >
     <div class="min-w-[200px] flex-1">
       <label for="scan-manual-input" class="field-label mb-1">
-        ISBN, ASIN, link, or title
+        Title, author, ISBN, ASIN, or Amazon link
       </label>
       <textarea
         id="scan-manual-input"
@@ -643,6 +643,7 @@
         rows="1"
         bind:value={query}
         enterkeyhint="search"
+        aria-describedby="scan-manual-help"
         oninput={() => { if (shortLinkNotice) shortLinkNotice = ''; }}
         onkeydown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey) {
@@ -650,9 +651,12 @@
             void runCheck();
           }
         }}
-        placeholder="e.g. 9780441172719, B08N5WRWNW, link, or Dune"
+        placeholder="e.g. Dune, 9780441172719, B08N5WRWNW, or a Kindle link"
         class="input-field font-mono-meta mt-1 max-h-36 min-h-11 w-full resize-none leading-snug md:min-h-9"
       ></textarea>
+      <p id="scan-manual-help" class="font-sans mt-1.5 text-xs" style="color: var(--ink-muted);">
+        Kindle share text and full Amazon/Kindle links work. Short a.co and amzn.to links need the title, the full link, or the ASIN instead.
+      </p>
     </div>
     <button
       type="submit"
