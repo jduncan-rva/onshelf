@@ -127,3 +127,10 @@ test('formatAuthorBookSummary pluralizes book count', () => {
   assert.equal(formatAuthorBookSummary({ total_works: 1, owned_works: 1, read_works: 0 }), '1 book · 1 owned · 0 read');
   assert.equal(formatAuthorBookSummary({ total_works: 4, owned_works: 2, read_works: 3 }), '4 books · 2 owned · 3 read');
 });
+
+test('author matching folds accents, punctuation and spacing in either direction', () => {
+  const authors = [{ name: 'Émile O’Connor-Smith' }, { name: 'Emile O Connor Smith' }];
+  for (const q of ['emile o connor', 'ÉMILE  O’CONNOR', 'o-connor   smi']) {
+    assert.deepEqual(filterAuthors(authors, q), authors);
+  }
+});

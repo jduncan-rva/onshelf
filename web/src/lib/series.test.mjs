@@ -174,3 +174,19 @@ test('seriesRefreshPollStep handles continue, done, failed, and bounded timeout'
   assert.equal(seriesRefreshPollStep('pending', 999, 1000).action, 'continue');
   assert.equal(seriesRefreshPollStep('pending', 1000, 1000).action, 'timeout');
 });
+
+test('series search folds visible names, titles and individual coauthors, not missing metadata', () => {
+  const list = [
+    { name: 'Étoile-Saga', missing_positions: [2], missing_volumes: [{ title: 'Hidden Volume', authors: ['Secret Author'] }], entries: [
+      { work: { title: 'The Café O’Clock', authors: [{ name: 'First Author' }, { name: 'Zoë O’Neil-Smith' }] } }
+    ] },
+    { name: 'Etoile Saga', missing_positions: [], entries: [{ work: { title: 'The Cafe O Clock', authors: [{ name: 'Zoe O Neil Smith' }] } }] }
+  ];
+  for (const q of ['éTOILE saga', 'cafe   o-clock', 'CAFÉ O’CLOCK', 'zoe o neil', 'ZOË O-NEIL']) {
+    assert.deepEqual(filterSeries(list, { q, missingOnly: false }), list);
+    assert.deepEqual(filterSeries(list, { q, missingOnly: true }), [list[0]]);
+  }
+  for (const q of ['hidden volume', 'secret author', 'author zoe']) {
+    assert.deepEqual(filterSeries(list, { q, missingOnly: false }), []);
+  }
+});
