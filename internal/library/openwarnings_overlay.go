@@ -167,6 +167,17 @@ func mergeContentWarnings(
 	return merged, deriveContentWarningStatus(merged, ow)
 }
 
+func canonicalTaxonomyID(id string, tax *taxonomy.Taxonomy) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	if tw, ok := tax.ByID(id); ok {
+		return resolveTaxonomyWarning(tw, tax).ID
+	}
+	return id
+}
+
 func buildSuppressionSets(
 	local []ContentWarning,
 	dismissals []DismissedContentWarning,
@@ -175,19 +186,21 @@ func buildSuppressionSets(
 	ids = make(map[string]struct{}, len(local)+len(dismissals))
 	labels = make(map[string]struct{}, len(local))
 	for _, d := range dismissals {
-		if id := strings.TrimSpace(d.WarningID); id != "" {
+		if id := canonicalTaxonomyID(d.WarningID, tax); id != "" {
 			ids[id] = struct{}{}
 		}
 	}
 	for _, cw := range local {
-		if id := strings.TrimSpace(cw.WarningID); id != "" {
+		if id := canonicalTaxonomyID(cw.WarningID, tax); id != "" {
 			ids[id] = struct{}{}
 		}
 		if norm := normalizeContentWarningLabel(cw.Label); norm != "" {
 			labels[norm] = struct{}{}
 		}
-		if tw, ok := tax.LookupWarning(cw.Label); ok && tw.ID != "" {
-			ids[tw.ID] = struct{}{}
+		if tw, ok := tax.LookupWarning(cw.Label); ok {
+			if id := resolveTaxonomyWarning(tw, tax).ID; id != "" {
+				ids[id] = struct{}{}
+			}
 		}
 	}
 	return ids, labels
@@ -199,14 +212,16 @@ func isDatasetWarningSuppressed(
 	suppressedLabels map[string]struct{},
 	tax *taxonomy.Taxonomy,
 ) bool {
-	if _, ok := suppressedIDs[strings.TrimSpace(rw.WarningID)]; ok {
-		return true
+	if id := canonicalTaxonomyID(rw.WarningID, tax); id != "" {
+		if _, ok := suppressedIDs[id]; ok {
+			return true
+		}
 	}
 	if _, ok := suppressedLabels[normalizeContentWarningLabel(rw.Label)]; ok {
 		return true
 	}
 	if tw, ok := tax.LookupWarning(rw.Label); ok {
-		if _, found := suppressedIDs[tw.ID]; found {
+		if _, found := suppressedIDs[resolveTaxonomyWarning(tw, tax).ID]; found {
 			return true
 		}
 	}
