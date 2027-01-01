@@ -647,3 +647,68 @@ func TestPublishGitHubReleaseFailClosed(t *testing.T) {
 }
 
 func strPtr(s string) *string { return &s }
+
+func TestPublishGHCRTagMatchesBuildStampForSourceCommit(t *testing.T) {
+	t.Parallel()
+	const imageRef = "apps.example.test:5000/onshelf/onshelf@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	scriptAbs, err := filepath.Abs("publish-ghcr.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	repoDir := filepath.Join(dir, "repo")
+	shimBin := filepath.Join(dir, "bin")
+	for _, d := range []string{repoDir, shimBin} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sourceSHA := initCommitRepo(t, repoDir)
+
+	// Advance HEAD to a commit with a different date and SHA than the source.
+	cmd := exec.Command("git", "commit", "--allow-empty", "-q", "-m", "later")
+	cmd.Dir = repoDir
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + dir,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=Test",
+		"GIT_AUTHOR_EMAIL=test@example.test",
+		"GIT_COMMITTER_NAME=Test",
+		"GIT_COMMITTER_EMAIL=test@example.test",
+		"GIT_AUTHOR_DATE=2026-03-01T12:00:00Z",
+		"GIT_COMMITTER_DATE=2026-03-01T12:00:00Z",
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git commit failed: %v\n%s", err, out)
+	}
+
+	skopeoLog := filepath.Join(dir, "skopeo.log")
+	writeShim(t, filepath.Join(shimBin, "skopeo"), `printf '%s\n' "$*" >> "`+skopeoLog+`"`)
+
+	outJSON, err := json.Marshal(map[string]any{
+		"onshelf-image": map[string]string{"image_ref": imageRef, "source_commit_sha": sourceSHA},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := exec.Command("bash", scriptAbs)
+	run.Dir = repoDir
+	run.Env = []string{
+		"PATH=" + shimBin + ":/usr/bin:/bin",
+		"WEDGWOOD_RELEASE_OUTPUTS=" + string(outJSON),
+	}
+	if out, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("publish-ghcr.sh failed: %v\n%s", err, out)
+	}
+
+	calls, err := os.ReadFile(skopeoLog)
+	if err != nil {
+		t.Fatalf("read skopeo log: %v", err)
+	}
+	wantTag := "ghcr.io/jduncan-rva/onshelf:" + buildStampCommitTag(t, repoDir, sourceSHA)
+	if !strings.Contains(string(calls), "docker://"+wantTag) {
+		t.Fatalf("skopeo log missing build-stamp tag %q:\n%s", wantTag, calls)
+	}
+}

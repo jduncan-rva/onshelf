@@ -33,15 +33,14 @@ v = (json.load(sys.stdin).get("onshelf-image") or {}).get("source_commit_sha") o
 print(v)
 ')"
 
+# shellcheck source=deploy/build-stamp.sh
+ONSHELF_BUILD_STAMP_LIB_ONLY=1 source "$script_dir/build-stamp.sh"
+
 if [ -n "$SOURCE_SHA" ]; then
-  commit_date="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y.%m.%d "$SOURCE_SHA")" \
-    || fail "cannot resolve onshelf-image.source_commit_sha ${SOURCE_SHA} in git"
-  short_sha="$(git rev-parse --short=7 "$SOURCE_SHA")" \
-    || fail "cannot shorten onshelf-image.source_commit_sha ${SOURCE_SHA}"
-  VERSION="v${commit_date}-${short_sha}"
+  VERSION="$(onshelf_commit_tag "$SOURCE_SHA")" \
+    || fail "cannot resolve onshelf-image.source_commit_sha ${SOURCE_SHA}"
 else
-  # shellcheck source=deploy/build-stamp.sh
-  source "$script_dir/build-stamp.sh" --canonical
+  _onshelf_resolve_build_stamp --canonical
 fi
 
 dest_auth_args=()
