@@ -246,7 +246,7 @@
             <h3 id="startup-rules">Startup Failure Rules</h3>
             <p><code>onshelf serve</code> exits before listening if any of these checks fail:</p>
             <ul>
-              <li>Setting <strong>any</strong> <code>ONSHELF_SSO_*</code> variable alone (such as <code>LABEL</code>, <code>AUTO_REDIRECT</code>, a policy flag, <code>RESOURCE_URI</code>, or <code>INTROSPECTION</code>) triggers full validation and fails without the required client and mode settings.</li>
+              <li>Setting <strong>any</strong> active <code>ONSHELF_SSO_*</code> setting alone (such as <code>LABEL</code>, <code>AUTO_REDIRECT</code>, <code>ALLOW_EMAIL_LINKING</code>, <code>RESOURCE_URI</code>, or <code>INTROSPECTION</code>) triggers full validation and fails without the required client and mode settings. Retired variables are not active settings and never trigger validation.</li>
               <li><code>CLIENT_ID</code>, <code>CLIENT_SECRET</code>, or <code>REDIRECT_URL</code> is missing, or <code>REDIRECT_URL</code> is not an absolute <code>http(s)</code> URL ending in <code>/api/v1/auth/sso/callback</code> (with no query or fragment).</li>
               <li><code>LABEL</code> contains control characters or exceeds 64 characters after trimming.</li>
               <li>Any boolean flag (<code>AUTO_REDIRECT</code>, <code>ALLOW_EMAIL_LINKING</code>, <code>INTROSPECTION</code>) is set to anything other than empty, <code>0</code>, or <code>1</code> (values like <code>true</code> or <code>yes</code> are rejected).</li>
@@ -258,11 +258,11 @@
             </ul>
 
             <h2 id="account-linking">Account Linking</h2>
-            <p>OnShelf never creates accounts or families during SSO sign-in, and it never assigns roles from provider claims. On callback, OnShelf resolves the validated <code>(provider, sub)</code> identity inside a single database transaction:</p>
+            <p>OnShelf never creates accounts or families during SSO sign-in, and it never assigns roles from provider claims. On callback, OnShelf first looks up the validated <code>(provider, sub)</code> identity in its account routing registry, then confirms or creates the local link in the account’s own data. These are separate steps, not one transaction:</p>
             <ol>
-              <li><strong>Existing link wins:</strong> if <code>(provider, sub)</code> is already mapped in <code>sso_identities</code>, that user signs in immediately. A later email change at the provider never moves the link to a different account.</li>
-              <li><strong>Email linking (<code>ONSHELF_SSO_ALLOW_EMAIL_LINKING=1</code>):</strong> if no link exists yet but an existing local account matches the lowercased verified <code>email</code>, OnShelf permanently links the identity to that account without modifying its password, role, user ID, or library data. Each local account can be linked to <strong>one</strong> SSO identity only; attempting to link a second identity returns <code>not_permitted</code>.</li>
-              <li><strong>Otherwise:</strong> the sign-in is refused with <code>not_permitted</code>. An unknown email never creates an account, even with email linking enabled.</li>
+              <li><strong>Existing link wins:</strong> if <code>(provider, sub)</code> is already routed and the exact local SSO link exists, that user signs in immediately. A later email change at the provider never moves the link to a different account.</li>
+              <li><strong>Email linking (<code>ONSHELF_SSO_ALLOW_EMAIL_LINKING=1</code>):</strong> for a first-time identity, the lowercased verified <code>email</code> must already have a route to an existing account. Only then does OnShelf link the identity to that account, without modifying its password, role, user ID, or library data. Each local account can be linked to <strong>one</strong> SSO identity only; attempting to link a second identity returns <code>not_permitted</code>.</li>
+              <li><strong>Otherwise:</strong> the sign-in is refused with <code>not_permitted</code>. An unknown email never creates an account or family, even with email linking enabled.</li>
             </ol>
             <p>With <code>ONSHELF_SSO_ALLOW_EMAIL_LINKING</code> at its default of <code>0</code>, only previously linked identities can sign in. Create each household member’s account first (for example with <code>onshelf user create</code>), then let them sign in through SSO; with email linking enabled, their first SSO sign-in links to that account.</p>
 
