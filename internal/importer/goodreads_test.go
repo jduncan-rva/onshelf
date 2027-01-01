@@ -609,6 +609,51 @@ func TestGoodreadsReconcileMultiReadSnapshots(t *testing.T) {
 	assertGoodreadsDates(t, store, userID, "Dune Messiah", "", "", "2024-06-02")
 }
 
+func TestGoodreadsReconcileReplayPreservesEditedRun(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"dnf", "reading"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			_, store, userID := importFixture(t)
+			row := func(date, count string) map[string]string {
+				return map[string]string{
+					"Title": "Dune", "Author": "Frank Herbert", "ISBN13": `="9780441172719"`,
+					"Exclusive Shelf": "read", "Date Read": date, "Read Count": count,
+				}
+			}
+			importGoodreadsOK(t, store, userID, 1, row("2023/05/01", "1"))
+			first := assertGoodreadsDates(t, store, userID, "Dune", "2023-05-01").ReadRuns[0]
+			secondSnapshot := row("2024/03/01", "2")
+			importGoodreadsOK(t, store, userID, 1, secondSnapshot)
+			before := assertGoodreadsDates(t, store, userID, "Dune", "2023-05-01", "2024-03-01").ReadRuns
+
+			edited, err := store.UpdateReadRun(context.Background(), userID, first.ID, library.ReadRunPatch{Status: status})
+			if err != nil {
+				t.Fatalf("edit first run: %v", err)
+			}
+			want := make(map[string]library.ReadRun, len(before))
+			for _, r := range before {
+				want[r.ID] = r
+			}
+			want[first.ID] = *edited
+
+			importGoodreadsOK(t, store, userID, 0, secondSnapshot)
+			after := findWork(t, store, userID, "Dune").ReadRuns
+			got := make(map[string]library.ReadRun, len(after))
+			for _, r := range after {
+				got[r.ID] = r
+			}
+			if len(after) != 2 || !reflect.DeepEqual(got, want) {
+				t.Fatalf("replayed runs = %+v, want %+v", got, want)
+			}
+
+			// A higher count with the same date adds only the new read.
+			importGoodreadsOK(t, store, userID, 1, row("2024/03/01", "3"))
+			assertGoodreadsDates(t, store, userID, "Dune", "", "2024-03-01")
+		})
+	}
+}
+
 func TestGoodreadsReconcilePreexistingKeysAndIsolation(t *testing.T) {
 	t.Parallel()
 	conn, store, alice := importFixture(t)
