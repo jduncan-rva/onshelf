@@ -124,6 +124,65 @@ func TestFillMissingIdentifierlessFormatSelection(t *testing.T) {
 		}
 	})
 
+	t.Run("audiobook_row_skips_older_hardcover", func(t *testing.T) {
+		t.Parallel()
+		store, user := catalogFixture(t)
+		workID, audioEdID := audiobookWorkFixture(t, store, user, "Both", "Writer")
+		hard, err := store.CommitWork(ctx, user, CreateWorkInput{
+			Title: "Both", Authors: []string{"Writer"}, Format: "hardcover", FillMissing: true,
+		})
+		if err != nil || hard.EditionID == "" || hard.EditionID == audioEdID {
+			t.Fatalf("hardcover commit = %+v, err=%v", hard, err)
+		}
+		if _, err := store.db.ExecContext(ctx, `UPDATE editions SET created_at = created_at - 10000 WHERE id = ?`, hard.EditionID); err != nil {
+			t.Fatal(err)
+		}
+		res, err := store.CommitWork(ctx, user, CreateWorkInput{
+			Title: "Both", Authors: []string{"Writer"}, Format: "audiobook", Publisher: "Audible", PageCount: ptr(300), FillMissing: true,
+		})
+		if err != nil || res.EditionID != audioEdID {
+			t.Fatalf("audiobook commit = %+v, want %s, err=%v", res, audioEdID, err)
+		}
+		got, err := store.GetWork(ctx, user, workID)
+		if err != nil || len(got.Editions) != 2 {
+			t.Fatalf("got = %+v, err=%v", got, err)
+		}
+		for _, ed := range got.Editions {
+			if ed.ID == hard.EditionID && (ed.Publisher != "" || ed.PageCount != nil) {
+				t.Fatalf("hardcover edition seeded from audiobook row: %+v", ed)
+			}
+		}
+	})
+
+	t.Run("audiobook_row_on_print_only_work_creates_audiobook_edition", func(t *testing.T) {
+		t.Parallel()
+		store, user := catalogFixture(t)
+		hard, err := store.CommitWork(ctx, user, CreateWorkInput{
+			Title: "Print", Authors: []string{"Writer"}, Format: "hardcover", FillMissing: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := store.CommitWork(ctx, user, CreateWorkInput{
+			Title: "Print", Authors: []string{"Writer"}, Format: "audiobook", Publisher: "Audible", FillMissing: true,
+		})
+		if err != nil || res.Created || res.WorkID != hard.WorkID || res.EditionID == "" || res.EditionID == hard.EditionID {
+			t.Fatalf("audiobook commit = %+v (print=%s), err=%v", res, hard.EditionID, err)
+		}
+		got, err := store.GetWork(ctx, user, hard.WorkID)
+		if err != nil || len(got.Editions) != 2 {
+			t.Fatalf("got = %+v, err=%v", got, err)
+		}
+		for _, ed := range got.Editions {
+			switch {
+			case ed.ID == hard.EditionID && ed.Publisher != "":
+				t.Fatalf("print edition polluted: %+v", ed)
+			case ed.ID == res.EditionID && (ed.Format != "audiobook" || ed.Publisher != "Audible"):
+				t.Fatalf("audiobook edition = %+v", ed)
+			}
+		}
+	})
+
 	t.Run("bare_unknown_row_creates_no_edition", func(t *testing.T) {
 		t.Parallel()
 		store, user := catalogFixture(t)
