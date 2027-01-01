@@ -219,12 +219,13 @@
         {/if}
 
         <div>
-          <label for="add-isbn" class="field-label">ISBN, ASIN, or link</label>
+          <label for="add-isbn" class="field-label">Look up by ISBN, ASIN, or Amazon link</label>
           <div class="mt-1.5 flex gap-2">
             <input
               id="add-isbn"
               type="text"
               bind:value={isbn}
+              aria-describedby="add-isbn-help"
               oninput={() => { if (shortLinkNotice) shortLinkNotice = ''; }}
               placeholder="ISBN, ASIN, or Amazon/Kindle link"
               class="input-field font-mono-meta min-w-0 flex-1"
@@ -233,6 +234,9 @@
               {looking ? 'Looking up…' : 'Lookup'}
             </button>
           </div>
+          <p id="add-isbn-help" class="font-sans mt-1.5 text-xs" style="color: var(--ink-muted);">
+            If this field is empty, Lookup searches by the Title field.
+          </p>
           {#if shortLinkNotice}
             <p role="status" class="alert alert-info mt-2">
               {shortLinkNotice}
