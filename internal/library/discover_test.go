@@ -1324,3 +1324,48 @@ func TestDiscoverDismissalIdentityIgnoresMessyFieldsAcrossRefresh(t *testing.T) 
 		t.Fatalf("bob rail after refresh = %+v, want both candidates", bobRail.Candidates)
 	}
 }
+
+func TestDiscoverRatingOnlyStatusNoneBookIsLibrary(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, _, aliceID, bobID, _ := newDiscoverTestEnv(t)
+
+	// A status-none book with only a rating: no copy, read run, or Up Next.
+	if _, err := store.CreateWork(ctx, aliceID, CreateWorkInput{
+		Title: "Rated Only", Authors: []string{"Rae Ting"}, OpenLibraryWorkKey: "/works/OL77W", Status: "none", Rating: ptrFloat(4),
+	}); err != nil {
+		t.Fatalf("create alice rated: %v", err)
+	}
+	if _, err := store.CreateWork(ctx, bobID, CreateWorkInput{
+		Title: "Bob Rated Only", Authors: []string{"Bo Rater"}, OpenLibraryWorkKey: "/works/OL78W", Status: "none", Rating: ptrFloat(5),
+	}); err != nil {
+		t.Fatalf("create bob rated: %v", err)
+	}
+
+	profile, err := store.GetDiscoverProfile(ctx, aliceID)
+	if err != nil {
+		t.Fatalf("profile: %v", err)
+	}
+	if profile.HistoryCount != 1 {
+		t.Fatalf("HistoryCount = %d, want 1", profile.HistoryCount)
+	}
+	if len(profile.Books) != 1 || profile.Books[0].Title != "Rated Only" || profile.Books[0].Rating == nil || *profile.Books[0].Rating != 4 {
+		t.Fatalf("profile books = %+v, want only rated Rated Only with rating 4", profile.Books)
+	}
+
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	ex, err := loadDiscoverExclusionsTx(ctx, tx, aliceID)
+	if err != nil {
+		t.Fatalf("exclusions: %v", err)
+	}
+	if !ex.olKeys["/works/OL77W"] {
+		t.Fatalf("own rating-only work not excluded: %+v", ex.olKeys)
+	}
+	if ex.olKeys["/works/OL78W"] {
+		t.Fatalf("other user's rating-only work excluded: %+v", ex.olKeys)
+	}
+}

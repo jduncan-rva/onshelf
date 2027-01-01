@@ -25,10 +25,10 @@ const (
 )
 
 // discoverLibraryWork restricts matching strictly to the caller's own library:
-// their own copies (manual or observed ABS), non-none user_books, read runs, or
+// their own copies (manual or observed ABS), non-none or rated user_books, read runs, or
 // Up Next queue. Other members' copies and states never match. Bind userID 4 times.
 const discoverLibraryWork = `(` + ownedWork + `
-    OR EXISTS (SELECT 1 FROM user_books ub WHERE ub.work_id = w.id AND ub.user_id = ? AND ub.status != 'none')
+    OR EXISTS (SELECT 1 FROM user_books ub WHERE ub.work_id = w.id AND ub.user_id = ? AND (ub.status != 'none' OR ub.rating IS NOT NULL))
     OR EXISTS (SELECT 1 FROM read_runs rr WHERE rr.work_id = w.id AND rr.user_id = ?)
     OR EXISTS (SELECT 1 FROM user_up_next uun WHERE uun.work_id = w.id AND uun.user_id = ?))`
 
