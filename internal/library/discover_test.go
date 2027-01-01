@@ -1369,3 +1369,102 @@ func TestDiscoverRatingOnlyStatusNoneBookIsLibrary(t *testing.T) {
 		t.Fatalf("other user's rating-only work excluded: %+v", ex.olKeys)
 	}
 }
+
+func TestDiscoverWishlistConsumesCandidateAtomically(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, _, aliceID, _, _ := newDiscoverTestEnv(t)
+
+	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
+		{Title: "Dismissed Pick", Authors: []string{"Author A"}, OpenLibraryWorkKey: "/works/OLDIS1W"},
+		{Title: "Replaced Pick", Authors: []string{"Author B"}, OpenLibraryWorkKey: "/works/OLREP1W"},
+	}, 5, DiscoverRequest{}); err != nil {
+		t.Fatalf("seed candidates: %v", err)
+	}
+	rail, err := store.GetDiscoverRail(ctx, aliceID)
+	if err != nil || len(rail.Candidates) != 2 {
+		t.Fatalf("seed rail = %+v, %v", rail, err)
+	}
+	dismissedID, replacedID := rail.Candidates[0].ID, rail.Candidates[1].ID
+
+	if err := store.DismissDiscoverCandidate(ctx, aliceID, dismissedID); err != nil {
+		t.Fatalf("dismiss: %v", err)
+	}
+	if err := store.ReplaceDiscoverCandidates(ctx, aliceID, []DiscoverCandidate{
+		{Title: "Fresh Pick", Authors: []string{"Author C"}, OpenLibraryWorkKey: "/works/OLFRESH1W"},
+	}, 5, DiscoverRequest{}); err != nil {
+		t.Fatalf("replace candidates: %v", err)
+	}
+	for _, id := range []string{dismissedID, replacedID} {
+		if _, err := store.WishlistDiscoverCandidate(ctx, aliceID, id); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("wishlist stale candidate %s err = %v, want ErrNotFound", id, err)
+		}
+	}
+	var works, userBooks int
+	if err := store.db.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM works),
+		(SELECT COUNT(*) FROM user_books WHERE user_id = ?)`, aliceID).Scan(&works, &userBooks); err != nil {
+		t.Fatalf("count library rows: %v", err)
+	}
+	if works != 0 || userBooks != 0 {
+		t.Fatalf("stale wishlist changed library: works=%d user_books=%d", works, userBooks)
+	}
+
+	// A commit failure rolls back the consume, leaving the candidate in place.
+	if _, err := store.db.ExecContext(ctx, `UPDATE discover_candidates SET title = ' ' WHERE user_id = ?`, aliceID); err != nil {
+		t.Fatalf("blank candidate title: %v", err)
+	}
+	rail, err = store.GetDiscoverRail(ctx, aliceID)
+	if err != nil || len(rail.Candidates) != 1 {
+		t.Fatalf("fresh rail = %+v, %v", rail, err)
+	}
+	freshID := rail.Candidates[0].ID
+	if _, err := store.WishlistDiscoverCandidate(ctx, aliceID, freshID); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("wishlist invalid candidate err = %v, want ErrInvalidInput", err)
+	}
+	if rail, err = store.GetDiscoverRail(ctx, aliceID); err != nil || len(rail.Candidates) != 1 {
+		t.Fatalf("candidate lost after failed wishlist: %+v, %v", rail, err)
+	}
+
+	// Success removes the candidate and adds TBR together.
+	if _, err := store.db.ExecContext(ctx, `UPDATE discover_candidates SET title = 'Fresh Pick' WHERE id = ?`, freshID); err != nil {
+		t.Fatalf("restore candidate title: %v", err)
+	}
+
+	// A failed consume must not leave a committed TBR side effect.
+	if _, err := store.db.ExecContext(ctx, `CREATE TRIGGER block_discover_consume BEFORE DELETE ON discover_candidates
+		BEGIN SELECT RAISE(ABORT, 'consume blocked'); END`); err != nil {
+		t.Fatalf("create consume-blocking trigger: %v", err)
+	}
+	if _, err := store.WishlistDiscoverCandidate(ctx, aliceID, freshID); err == nil {
+		t.Fatal("wishlist with blocked consume succeeded, want error")
+	}
+	if err := store.db.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM works),
+		(SELECT COUNT(*) FROM user_books WHERE user_id = ?)`, aliceID).Scan(&works, &userBooks); err != nil {
+		t.Fatalf("count library rows after blocked consume: %v", err)
+	}
+	if works != 0 || userBooks != 0 {
+		t.Fatalf("blocked consume changed library: works=%d user_books=%d", works, userBooks)
+	}
+	if rail, err = store.GetDiscoverRail(ctx, aliceID); err != nil || len(rail.Candidates) != 1 {
+		t.Fatalf("candidate lost after blocked consume: %+v, %v", rail, err)
+	}
+	if _, err := store.db.ExecContext(ctx, `DROP TRIGGER block_discover_consume`); err != nil {
+		t.Fatalf("drop consume-blocking trigger: %v", err)
+	}
+
+	work, err := store.WishlistDiscoverCandidate(ctx, aliceID, freshID)
+	if err != nil {
+		t.Fatalf("wishlist fresh: %v", err)
+	}
+	if work.UserStatus != "tbr" || work.Owned {
+		t.Fatalf("wishlisted work = %+v, want unowned tbr", work)
+	}
+	if rail, err = store.GetDiscoverRail(ctx, aliceID); err != nil || len(rail.Candidates) != 0 {
+		t.Fatalf("candidate remains after wishlist: %+v, %v", rail, err)
+	}
+	if _, err := store.WishlistDiscoverCandidate(ctx, aliceID, freshID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("repeat wishlist err = %v, want ErrNotFound", err)
+	}
+}
