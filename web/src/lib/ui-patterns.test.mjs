@@ -790,8 +790,10 @@ test('Scan & Check and AddBookModal uphold Kindle capture, short-link, and BRAND
   }
 
   // Unified Scan & Check input uses textarea (preserves multi-line share text), short-circuits short links, retains pendingAsin.
-  assert.match(scanView, /<label for="scan-manual-input" class="field-label[^"]*">\s*ISBN, ASIN, link, or title\s*<\/label>/);
+  assert.match(scanView, /<label for="scan-manual-input" class="field-label[^"]*">\s*Title, author, ISBN, ASIN, or Amazon link\s*<\/label>/);
   assert.match(scanView, /<textarea[\s\S]*?id="scan-manual-input"[\s\S]*?min-h-11/);
+  assert.match(scanView, /<textarea[\s\S]*?aria-describedby="scan-manual-help"/);
+  assert.match(scanView, /<p id="scan-manual-help"[^>]*>\s*Kindle share text and full Amazon\/Kindle links work\. Short a\.co and amzn\.to links need the title, the full link, or the ASIN instead\.\s*<\/p>/);
   assert.match(scanView, /parsed\.kind === 'short_link'/);
   assert.match(scanView, /role="status" class="alert alert-info"/);
   assert.match(scanView, /pendingAsin/);
@@ -805,7 +807,9 @@ test('Scan & Check and AddBookModal uphold Kindle capture, short-link, and BRAND
   assert.match(scanSheet, /onClearPendingAsin/);
 
   // AddBookModal single lookup field uses planAddBookLookup and displays inline short-link notice without network call.
-  assert.match(addModal, /<label for="add-isbn" class="field-label">ISBN, ASIN, or link<\/label>/);
+  assert.match(addModal, /<label for="add-isbn" class="field-label">Look up by ISBN, ASIN, or Amazon link<\/label>/);
+  assert.match(addModal, /<input[\s\S]*?id="add-isbn"[\s\S]*?aria-describedby="add-isbn-help"/);
+  assert.match(addModal, /<p id="add-isbn-help"[^>]*>\s*If this field is empty, Lookup searches by the Title field\.\s*<\/p>/);
   assert.match(addModal, /planAddBookLookup\(/);
   assert.match(addModal, /plan\.action === 'short_link'/);
   assert.match(addModal, /role="status" class="alert alert-info mt-2"/);
