@@ -1061,8 +1061,42 @@ func unixStartupBlock(t *testing.T, path string) string {
 	}
 }
 
-func TestUnixQuickInstallDocsSetMasterKeyWithoutOverwrite(t *testing.T) {
+// startupCommandLines returns the trimmed lines from the key-provisioning
+// subshell onward. The final run command is normalized away because install.sh
+// emits a bare `onshelf` when its directory is on PATH, while the docs show the
+// default install path.
+func startupCommandLines(t *testing.T, block string) string {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(block), "\n")
+	start := -1
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "(" {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatalf("startup block has no key provisioning subshell:\n%s", block)
+	}
+	lines = lines[start:]
+	const envPrefix = `ONSHELF_DATA_DIR="$HOME/.onshelf" ONSHELF_MASTER_KEY_FILE="$HOME/.config/onshelf/master.key"`
+	last := strings.TrimSpace(lines[len(lines)-1])
+	if !strings.HasPrefix(last, envPrefix) {
+		t.Fatalf("startup block must end with the ONSHELF_* run line:\n%s", block)
+	}
+	lines[len(lines)-1] = envPrefix
+	for i, line := range lines {
+		lines[i] = strings.TrimSpace(line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func TestUnixQuickInstallDocsMatchInstallerStartup(t *testing.T) {
 	t.Parallel()
+
+	f := newInstallFixture(t, hostArchiveName(t, "v0.0.1-test"), false)
+	_, installed := installStartupBlock(t, f)
+	want := startupCommandLines(t, installed)
 
 	pages := []string{
 		"../../public/index.html",
@@ -1072,23 +1106,8 @@ func TestUnixQuickInstallDocsSetMasterKeyWithoutOverwrite(t *testing.T) {
 		t.Run(page, func(t *testing.T) {
 			t.Parallel()
 
-			block := unixStartupBlock(t, page)
-			if !strings.Contains(block, "ONSHELF_MASTER_KEY_FILE=") {
-				t.Fatalf("startup block must set ONSHELF_MASTER_KEY_FILE:\n%s", block)
-			}
-
-			keyLines := 0
-			for _, line := range strings.Split(block, "\n") {
-				if !strings.Contains(line, "openssl rand") {
-					continue
-				}
-				keyLines++
-				if !strings.Contains(line, "[ -e ") || !strings.Contains(line, " || ") {
-					t.Fatalf("master key creation must be guarded by an existence check so it never overwrites:\n%s", line)
-				}
-			}
-			if keyLines == 0 {
-				t.Fatalf("startup block must create the default master key when absent:\n%s", block)
+			if got := startupCommandLines(t, unixStartupBlock(t, page)); got != want {
+				t.Fatalf("quick-install block diverges from install.sh startup block\nwant:\n%s\n\ngot:\n%s", want, got)
 			}
 		})
 	}
