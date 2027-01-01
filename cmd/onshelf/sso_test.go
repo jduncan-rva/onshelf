@@ -29,8 +29,6 @@ var ssoExplicitEnv = map[string]string{
 	"ONSHELF_SSO_SCOPES":              "profile email",
 	"ONSHELF_SSO_LABEL":               "  Authentik  ",
 	"ONSHELF_SSO_ALLOW_EMAIL_LINKING": "1",
-	"ONSHELF_SSO_ALLOW_PROVISIONING":  "0",
-	"ONSHELF_SSO_TRUST_ADMIN_ROLE":    "1",
 }
 
 // withEnv returns a copy of base with key set to value.
@@ -82,7 +80,7 @@ func TestSSOProviderFromEnv(t *testing.T) {
 	if p.Label() != "Authentik" {
 		t.Fatalf("trimmed label = %q, want Authentik", p.Label())
 	}
-	if pol := p.Policy(); pol != (auth.SSOPolicy{AllowEmailLinking: true, TrustAdminRole: true}) {
+	if pol := p.Policy(); pol != (auth.SSOPolicy{AllowEmailLinking: true}) {
 		t.Fatalf("explicit policy: %+v", pol)
 	}
 	if p.AccessTokensEnabled() {
@@ -98,12 +96,30 @@ var ssoAccessTokenEnv = withEnv(withEnv(ssoDiscoveryEnv,
 	"ONSHELF_SSO_RESOURCE_URI", "https://onshelf.example.test/api/v1"),
 	"ONSHELF_SSO_INTROSPECTION", "1")
 
+func TestSSOLegacyVariablesAreIgnored(t *testing.T) {
+	t.Parallel()
+	legacy := map[string]string{
+		"ONSHELF_SSO_ALLOW_PROVISIONING": "yes",
+		"ONSHELF_SSO_TRUST_ADMIN_ROLE":   "maybe",
+		"ONSHELF_SSO_ADMIN_GROUP":        strings.Repeat("g", 999),
+	}
+	if p, err := ssoProviderFromEnv(envFrom(legacy)); p != nil || err != nil {
+		t.Fatalf("legacy variables alone: provider=%v err=%v, want SSO disabled", p, err)
+	}
+	env := ssoDiscoveryEnv
+	for k, v := range legacy {
+		env = withEnv(env, k, v)
+	}
+	p, err := ssoProviderFromEnv(envFrom(env))
+	if err != nil || p == nil || p.Policy() != (auth.SSOPolicy{}) {
+		t.Fatalf("legacy variables with valid config: provider=%v err=%v", p, err)
+	}
+}
+
 func TestSSOProviderFromEnvRejectsPartialOrInvalid(t *testing.T) {
 	t.Parallel()
 	for name, env := range map[string]map[string]string{
-		"admin group only":          {"ONSHELF_SSO_ADMIN_GROUP": "owners"},
-		"oversized admin group":     withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_ADMIN_GROUP", strings.Repeat("g", 256)),
-		"policy only":               {"ONSHELF_SSO_ALLOW_PROVISIONING": "1"},
+		"policy only":               {"ONSHELF_SSO_ALLOW_EMAIL_LINKING": "1"},
 		"auto-redirect only":        {"ONSHELF_SSO_AUTO_REDIRECT": "1"},
 		"label only":                {"ONSHELF_SSO_LABEL": "Authentik"},
 		"client only":               {"ONSHELF_SSO_CLIENT_ID": "client", "ONSHELF_SSO_CLIENT_SECRET": "secret"},
@@ -114,7 +130,7 @@ func TestSSOProviderFromEnvRejectsPartialOrInvalid(t *testing.T) {
 		"issuer and explicit":       withEnv(ssoExplicitEnv, "ONSHELF_SSO_ISSUER_URL", "https://idp.example.test"),
 		"partial explicit":          withEnv(ssoExplicitEnv, "ONSHELF_SSO_TOKEN_URL", ""),
 		"explicit no namespace":     withEnv(ssoExplicitEnv, "ONSHELF_SSO_NAMESPACE", ""),
-		"non-boolean policy":        withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_ALLOW_PROVISIONING", "true"),
+		"non-boolean policy":        withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_ALLOW_EMAIL_LINKING", "true"),
 		"non-boolean auto-redirect": withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_AUTO_REDIRECT", "true"),
 		"oversized label":           withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_LABEL", strings.Repeat("a", 65)),
 		"control char label":        withEnv(ssoDiscoveryEnv, "ONSHELF_SSO_LABEL", "Authentik\x00Auth"),

@@ -114,56 +114,11 @@ func TestSSOConfigValidation(t *testing.T) {
 
 func TestSSOClaimsValidation(t *testing.T) {
 	t.Parallel()
-	valid := ssoClaims{Subject: "sub-1", Email: " Reader@Example.Test ", EmailVerified: true, Name: " Reader ", Groups: json.RawMessage(`["admin","family"]`)}
-	got, err := valid.identity("idp", defaultAdminGroup, true)
-	want := SSOIdentity{Provider: "idp", Subject: "sub-1", Email: "reader@example.test", DisplayName: "Reader", Role: "admin"}
+	valid := ssoClaims{Subject: "sub-1", Email: " Reader@Example.Test ", EmailVerified: true, Name: " Reader "}
+	got, err := valid.identity("idp")
+	want := SSOIdentity{Provider: "idp", Subject: "sub-1", Email: "reader@example.test", DisplayName: "Reader"}
 	if err != nil || got != want {
-		t.Fatalf("identity(trust=true) = %+v (err=%v), want %+v", got, err, want)
-	}
-	untrustedWant := want
-	untrustedWant.Role = "member"
-	if got, err := valid.identity("idp", defaultAdminGroup, false); err != nil || got != untrustedWant {
-		t.Fatalf("identity(trust=false) = %+v (err=%v), want %+v", got, err, untrustedWant)
-	}
-
-	for _, tc := range []struct {
-		groups, adminGroup, wantRole string
-	}{
-		{"", "admin", "member"},
-		{"null", "admin", "member"},
-		{`["family","readers"]`, "admin", "member"},
-		{`["Admin"," admin "]`, "admin", "member"},
-		{`["admin"]`, "owners", "member"},
-		{`["owners","family"]`, "owners", "admin"},
-	} {
-		c := valid
-		c.Groups = json.RawMessage(tc.groups)
-		if got, err := c.identity("idp", tc.adminGroup, true); err != nil || got.Role != tc.wantRole {
-			t.Fatalf("groups %q trust=true: %+v %v, want %q", tc.groups, got, err, tc.wantRole)
-		}
-		if got, err := c.identity("idp", tc.adminGroup, false); err != nil || got.Role != "member" {
-			t.Fatalf("groups %q trust=false: %+v %v, want member", tc.groups, got, err)
-		}
-	}
-
-	badGroups := map[string]string{
-		"string groups":   `"admin"`,
-		"numeric groups":  `42`,
-		"object groups":   `{"admin":true}`,
-		"mixed groups":    `["admin",42]`,
-		"null element":    `["admin",null]`,
-		"oversized group": `["admin","` + strings.Repeat("g", ssoMaxClaimLength+1) + `"]`,
-		"too many groups": "[" + strings.Repeat(`"g",`, ssoMaxGroups) + `"admin"]`,
-	}
-	for name, raw := range badGroups {
-		c := valid
-		c.Groups = json.RawMessage(raw)
-		if _, err := c.identity("idp", defaultAdminGroup, true); !errors.Is(err, ErrSSOInvalidIdentity) {
-			t.Fatalf("%s (trust=true): got %v, want ErrSSOInvalidIdentity", name, err)
-		}
-		if got, err := c.identity("idp", defaultAdminGroup, false); err != nil || got.Role != "member" {
-			t.Fatalf("%s (trust=false): got %+v (err=%v), want role=member", name, got, err)
-		}
+		t.Fatalf("identity = %+v (err=%v), want %+v", got, err, want)
 	}
 
 	for name, mutate := range map[string]func(*ssoClaims){
@@ -177,12 +132,10 @@ func TestSSOClaimsValidation(t *testing.T) {
 		"oversized name":   func(c *ssoClaims) { c.Name = strings.Repeat("n", ssoMaxClaimLength+1) },
 		"oversized email":  func(c *ssoClaims) { c.Email = strings.Repeat("e", ssoMaxClaimLength) + "@example.test" },
 	} {
-		for _, trust := range []bool{false, true} {
-			c := valid
-			mutate(&c)
-			if _, err := c.identity("idp", defaultAdminGroup, trust); !errors.Is(err, ErrSSOInvalidIdentity) {
-				t.Fatalf("%s (trust=%t): got %v, want ErrSSOInvalidIdentity", name, trust, err)
-			}
+		c := valid
+		mutate(&c)
+		if _, err := c.identity("idp"); !errors.Is(err, ErrSSOInvalidIdentity) {
+			t.Fatalf("%s: got %v, want ErrSSOInvalidIdentity", name, err)
 		}
 	}
 }
@@ -190,17 +143,14 @@ func TestSSOClaimsValidation(t *testing.T) {
 func TestSSOProviderScopes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		trust  bool
 		scopes []string
 		want   string
 	}{
-		{false, nil, "openid profile email"},
-		{true, nil, "openid profile email groups"},
-		{true, []string{"profile", "email"}, "profile email"},
+		{nil, "openid profile email"},
+		{[]string{"profile", "email"}, "profile email"},
 	} {
 		cfg := validExplicitConfig()
 		cfg.Scopes = tc.scopes
-		cfg.Policy.TrustAdminRole = tc.trust
 		p, err := NewSSOProvider(cfg)
 		if err != nil {
 			t.Fatal(err)
@@ -214,7 +164,7 @@ func TestSSOProviderScopes(t *testing.T) {
 			t.Fatal(err)
 		}
 		if got := u.Query().Get("scope"); got != tc.want {
-			t.Fatalf("trust=%t scopes=%v: got %q, want %q", tc.trust, tc.scopes, got, tc.want)
+			t.Fatalf("scopes=%v: got %q, want %q", tc.scopes, got, tc.want)
 		}
 	}
 }

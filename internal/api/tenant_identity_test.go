@@ -55,7 +55,7 @@ func newTenantIdentityFixture(t *testing.T, capacity int, withOIDC bool) *tenant
 		p, err := auth.NewSSOProvider(auth.SSOConfig{
 			ClientID: mockClientID, ClientSecret: mockClientSecret, RedirectURL: mockRedirectURL,
 			IssuerURL: f.idp.srv.URL, ResourceURI: bearerResourceURI,
-			Policy:    auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true, TrustAdminRole: true},
+			Policy:    auth.SSOPolicy{AllowEmailLinking: true},
 			Transport: f.idp.srv.Client().Transport,
 		})
 		if err != nil {
@@ -122,7 +122,7 @@ func TestTenantIdentityBrowserSSOLinkingAndKnownIdentity(t *testing.T) {
 	f := newTenantIdentityFixture(t, 1, false)
 	ctx := context.Background()
 	const idp = "https://idp.example.test"
-	allowAll := auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true, TrustAdminRole: true}
+	allowAll := auth.SSOPolicy{AllowEmailLinking: true}
 
 	// Hold the single pool slot on Family B to prove policy denials and unknown
 	// emails fail closed before opening any family DB.
@@ -132,12 +132,12 @@ func TestTenantIdentityBrowserSSOLinkingAndKnownIdentity(t *testing.T) {
 	}
 	memberID := auth.SSOIdentity{
 		Provider: idp, Subject: "member-sub", Email: "  Member@Example.Test  ",
-		DisplayName: "Provider Override", Role: "admin",
+		DisplayName: "Provider Override",
 	}
-	if _, err := f.router.ResolveBrowserSSO(ctx, memberID, auth.SSOPolicy{AllowProvisioning: true, TrustAdminRole: true}); !errors.Is(err, auth.ErrSSONotPermitted) {
+	if _, err := f.router.ResolveBrowserSSO(ctx, memberID, auth.SSOPolicy{}); !errors.Is(err, auth.ErrSSONotPermitted) {
 		t.Fatalf("linking disabled: got %v, want ErrSSONotPermitted", err)
 	}
-	unknown := auth.SSOIdentity{Provider: idp, Subject: "stranger-sub", Email: "stranger@example.test", DisplayName: "Stranger", Role: "admin"}
+	unknown := auth.SSOIdentity{Provider: idp, Subject: "stranger-sub", Email: "stranger@example.test", DisplayName: "Stranger"}
 	if _, err := f.router.ResolveBrowserSSO(ctx, unknown, allowAll); !errors.Is(err, auth.ErrSSONotPermitted) {
 		t.Fatalf("unknown email with provisioning enabled: got %v, want ErrSSONotPermitted", err)
 	}
@@ -170,7 +170,7 @@ func TestTenantIdentityBrowserSSOLinkingAndKnownIdentity(t *testing.T) {
 	// Once linked, (provider, subject) wins even when the IdP email changes to
 	// another family's user or an unknown address, and even with zero policy.
 	for _, newEmail := range []string{f.famB.admin.Email, "moved@example.test"} {
-		moved := auth.SSOIdentity{Provider: idp, Subject: "member-sub", Email: newEmail, DisplayName: "Moved", Role: "admin"}
+		moved := auth.SSOIdentity{Provider: idp, Subject: "member-sub", Email: newEmail, DisplayName: "Moved"}
 		again, err := f.router.ResolveBrowserSSO(ctx, moved, auth.SSOPolicy{})
 		if err != nil {
 			t.Fatalf("known identity with email %q: %v", newEmail, err)
@@ -219,7 +219,7 @@ func TestTenantIdentityBrowserSSORollbackAndConflicts(t *testing.T) {
 	f := newTenantIdentityFixture(t, 1, false)
 	ctx := context.Background()
 	const idp = "https://idp.example.test"
-	allowLink := auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true}
+	allowLink := auth.SSOPolicy{AllowEmailLinking: true}
 
 	// Conflicting second subject for an already linked account is denied and
 	// leaves neither a control route nor a second local link.
@@ -278,7 +278,7 @@ func TestTenantIdentityBrowserSSOConcurrentLinks(t *testing.T) {
 	f := newTenantIdentityFixture(t, 2, false)
 	ctx := context.Background()
 	const idp = "https://idp.example.test"
-	allowLink := auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true}
+	allowLink := auth.SSOPolicy{AllowEmailLinking: true}
 
 	// Concurrent links of two different subjects for Bob's email allow exactly
 	// one winner and leave zero partial routes for the loser.
@@ -345,7 +345,7 @@ func TestTenantIdentityBrowserSSOPartialStateFailsClosed(t *testing.T) {
 	f := newTenantIdentityFixture(t, 1, false)
 	ctx := context.Background()
 	const idp = "https://idp.example.test"
-	allowLink := auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true}
+	allowLink := auth.SSOPolicy{AllowEmailLinking: true}
 
 	// Control route without a local link fails closed (no email fallback).
 	if err := f.control.WithSSORoute(ctx, idp, "control-only", f.famA.id, f.famA.admin.ID, nil); err != nil {

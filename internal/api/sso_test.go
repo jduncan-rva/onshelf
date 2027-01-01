@@ -570,7 +570,7 @@ func (e *ssoEnv) expectRejected(rec *httptest.ResponseRecorder, wantCode string,
 
 func TestSSODiscoveryLinksAndKeepsIdentityAcrossEmailChange(t *testing.T) {
 	t.Parallel()
-	e := newSSOEnv(t, true, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true})
+	e := newSSOEnv(t, true, auth.SSOPolicy{AllowEmailLinking: true})
 
 	admin := e.setupAdmin()
 	reader := e.addMember(admin.FamilyID, "reader@example.test", "Reader One", "reader-pass-123")
@@ -613,7 +613,7 @@ func TestSSODiscoveryLinksAndKeepsIdentityAcrossEmailChange(t *testing.T) {
 // Before the initial local admin exists, SSO is not offered and cannot sign in.
 func TestSSOPreSetupCannotSignIn(t *testing.T) {
 	t.Parallel()
-	e := newSSOEnv(t, true, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true})
+	e := newSSOEnv(t, true, auth.SSOPolicy{AllowEmailLinking: true})
 	if st := e.status(); st["sso_enabled"] != false || st["sso_label"] != "" || st["sso_auto_redirect"] != false {
 		t.Fatalf("status before setup: %v", st)
 	}
@@ -703,7 +703,7 @@ func (e *ssoEnv) signedInLocal(rec *httptest.ResponseRecorder) userPayload {
 
 func TestSSOStateAndBrowserBinding(t *testing.T) {
 	t.Parallel()
-	e := newSSOEnv(t, false, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true})
+	e := newSSOEnv(t, false, auth.SSOPolicy{AllowEmailLinking: true})
 	admin := e.setupAdmin()
 	e.addMember(admin.FamilyID, "reader@example.test", "Reader One", "reader-pass-123")
 	now := time.Now()
@@ -755,7 +755,7 @@ func TestSSOStateAndBrowserBinding(t *testing.T) {
 
 func TestSSOStartFloodKeepsFreshSignInWorking(t *testing.T) {
 	t.Parallel()
-	e := newSSOEnv(t, false, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true})
+	e := newSSOEnv(t, false, auth.SSOPolicy{AllowEmailLinking: true})
 	admin := e.setupAdmin()
 	e.addMember(admin.FamilyID, "reader@example.test", "Reader One", "reader-pass-123")
 	for i := range 1100 {
@@ -801,7 +801,7 @@ func TestSSOSpentAttemptsAreBounded(t *testing.T) {
 
 func TestSSOCallbackRevokesPriorSession(t *testing.T) {
 	t.Parallel()
-	e := newSSOEnv(t, false, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true})
+	e := newSSOEnv(t, false, auth.SSOPolicy{AllowEmailLinking: true})
 	admin := e.setupAdmin()
 	e.addMember(admin.FamilyID, "reader@example.test", "Reader One", "reader-pass-123")
 	first := findCookie(e.signIn(), auth.SessionCookieName)
@@ -837,11 +837,6 @@ func TestSSOCallbackFailuresCreateNoSession(t *testing.T) {
 			m.claims[key] = value
 		}
 	}
-	tooManyGroups := make([]string, 256)
-	for i := range tooManyGroups {
-		tooManyGroups[i] = "g"
-	}
-	tooManyGroups[255] = "admin"
 	oversizedUserInfo, err := json.Marshal(map[string]any{
 		"sub":            "sub-1",
 		"email":          "reader@example.test",
@@ -854,13 +849,12 @@ func TestSSOCallbackFailuresCreateNoSession(t *testing.T) {
 	}
 	validUserInfo := `{"sub":"sub-1","email":"reader@example.test","email_verified":true,"name":"Reader One"}`
 	cases := []struct {
-		name       string
-		discovery  bool
-		trustAdmin bool
-		mock       func(*mockIDP)
-		query      func(ssoStart) url.Values // nil: normal state + code
-		want       string
-		wantToken  bool // token endpoint must have been reached
+		name      string
+		discovery bool
+		mock      func(*mockIDP)
+		query     func(ssoStart) url.Values // nil: normal state + code
+		want      string
+		wantToken bool // token endpoint must have been reached
 	}{
 		{name: "consent denied", discovery: true, want: "cancelled",
 			query: func(s ssoStart) url.Values {
@@ -908,19 +902,12 @@ func TestSSOCallbackFailuresCreateNoSession(t *testing.T) {
 		{name: "email_verified absent", want: "rejected", wantToken: true, mock: claim("email_verified", nil)},
 		{name: "missing name", want: "rejected", wantToken: true, mock: claim("name", nil)},
 		{name: "blank name", want: "rejected", wantToken: true, mock: claim("name", " ")},
-		{name: "trusted oversized group", trustAdmin: true, want: "rejected", wantToken: true, mock: claim("groups", []string{strings.Repeat("g", 256)})},
-		{name: "trusted too many groups", trustAdmin: true, want: "rejected", wantToken: true, mock: claim("groups", tooManyGroups)},
-		{name: "trusted string groups", trustAdmin: true, want: "rejected", wantToken: true, mock: claim("groups", mockSecretPayload)},
-		{name: "trusted numeric groups", trustAdmin: true, want: "rejected", wantToken: true, mock: claim("groups", 42)},
-		{name: "trusted object groups", trustAdmin: true, want: "rejected", wantToken: true, mock: claim("groups", map[string]any{"admin": true})},
-		{name: "trusted mixed groups", trustAdmin: true, want: "rejected", wantToken: true, mock: claim("groups", []any{"admin", 42})},
-		{name: "trusted null group element", trustAdmin: true, want: "rejected", wantToken: true, mock: claim("groups", []any{"admin", nil})},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			// Permissive policy: every rejection below is due to the callback itself.
-			e := newSSOEnv(t, tc.discovery, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true, TrustAdminRole: tc.trustAdmin})
+			e := newSSOEnv(t, tc.discovery, auth.SSOPolicy{AllowEmailLinking: true})
 			admin := e.setupAdmin()
 			if tc.mock != nil {
 				e.idp.set(tc.mock)
@@ -941,7 +928,7 @@ func TestSSOCallbackFailuresCreateNoSession(t *testing.T) {
 	}
 }
 
-func TestSSOUntrustedMalformedGroupsAllowSignIn(t *testing.T) {
+func TestSSOMalformedGroupsAllowSignIn(t *testing.T) {
 	t.Parallel()
 	tooManyGroups := make([]string, 256)
 	for i := range tooManyGroups {
@@ -964,13 +951,13 @@ func TestSSOUntrustedMalformedGroupsAllowSignIn(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			e := newSSOEnv(t, tc.discovery, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true})
+			e := newSSOEnv(t, tc.discovery, auth.SSOPolicy{AllowEmailLinking: true})
 			admin := e.setupAdmin()
 			e.addMember(admin.FamilyID, "reader@example.test", "Reader One", "reader-pass-123")
 			e.idp.set(func(m *mockIDP) { m.claims["groups"] = tc.groups })
 			u := e.signedInUser(e.signIn())
 			if u.Email != "reader@example.test" || u.Role != "member" {
-				t.Fatalf("untrusted %s produced %+v, want member reader@example.test", tc.name, u)
+				t.Fatalf("%s produced %+v, want member reader@example.test", tc.name, u)
 			}
 			if e.count(admin.FamilyID, "users") != 2 || e.count(admin.FamilyID, "sso_identities") != 1 {
 				t.Fatalf("users=%d identities=%d, want 2 and 1", e.count(admin.FamilyID, "users"), e.count(admin.FamilyID, "sso_identities"))
@@ -995,7 +982,7 @@ func TestSSOPolicyDefaultsAndNoProvisioning(t *testing.T) {
 
 	// Provisioning alone neither links an existing account nor provisions an unknown email.
 	strict := e.router
-	e.router = e.newRouter(true, auth.SSOPolicy{AllowProvisioning: true})
+	e.router = e.newRouter(true, auth.SSOPolicy{})
 	e.idp.set(func(m *mockIDP) { m.claims["email"] = "reader@example.test" })
 	e.expectRejected(e.signIn(), "not_permitted", 1)
 	e.idp.set(func(m *mockIDP) { m.claims["sub"], m.claims["email"] = "stranger", "stranger@example.test" })
@@ -1004,8 +991,8 @@ func TestSSOPolicyDefaultsAndNoProvisioning(t *testing.T) {
 		t.Fatalf("users=%d identities=%d families=%d", e.count(admin.FamilyID, "users"), e.count(admin.FamilyID, "sso_identities"), e.familyCount())
 	}
 
-	// Trusted admin group membership neither provisions unknown accounts nor elevates a linked member.
-	e.router = e.newRouter(true, auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true, TrustAdminRole: true})
+	// Admin group membership neither provisions unknown accounts nor elevates a linked member.
+	e.router = e.newRouter(true, auth.SSOPolicy{AllowEmailLinking: true})
 	e.idp.set(func(m *mockIDP) {
 		m.claims = map[string]any{"sub": "boss", "email": "boss@example.test", "email_verified": true, "name": "Boss", "groups": []string{"admin", "family"}}
 	})
@@ -1015,7 +1002,7 @@ func TestSSOPolicyDefaultsAndNoProvisioning(t *testing.T) {
 	})
 	linked := e.signedInUser(e.signIn())
 	if linked.ID != reader.ID || linked.Role != "member" {
-		t.Fatalf("trusted provider admin group changed linked user: %+v", linked)
+		t.Fatalf("provider admin group changed linked user: %+v", linked)
 	}
 
 	// Identities that are already mapped keep signing in under the default policy.
@@ -1197,7 +1184,7 @@ func TestSSOCallbackTenantRouting(t *testing.T) {
 	provider, err := auth.NewSSOProvider(auth.SSOConfig{
 		ClientID: mockClientID, ClientSecret: mockClientSecret, RedirectURL: mockRedirectURL,
 		AuthURL: idp.srv.URL + "/authorize", TokenURL: idp.srv.URL + "/token", UserInfoURL: idp.srv.URL + "/userinfo",
-		Namespace: mockNamespace, Policy: auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true},
+		Namespace: mockNamespace, Policy: auth.SSOPolicy{AllowEmailLinking: true},
 		Transport: idp.srv.Client().Transport,
 	})
 	if err != nil {

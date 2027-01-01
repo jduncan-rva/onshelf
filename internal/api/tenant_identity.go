@@ -44,7 +44,7 @@ type TenantAccessTokenGrant struct {
 // An existing global (provider, subject) route always wins over email and
 // policy. First-time linking requires policy.AllowEmailLinking and an existing
 // verified normalized email route, preserving the exact local account without
-// provisioning unknown emails even when policy.AllowProvisioning is set.
+// provisioning unknown emails.
 func (r *TenantIdentityRouter) ResolveBrowserSSO(ctx context.Context, id auth.SSOIdentity, policy auth.SSOPolicy) (TenantSSOIdentity, error) {
 	if r == nil || r.control == nil || r.pool == nil {
 		return TenantSSOIdentity{}, errors.New("tenant identity router is not configured")

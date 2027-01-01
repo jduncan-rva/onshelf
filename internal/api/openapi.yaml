@@ -1586,7 +1586,7 @@ paths:
         is confirmed against the exact local SSO link in its family. A first-time
         identity links only when `ALLOW_EMAIL_LINKING` is enabled and the verified
         normalized email already has a family route; unknown emails are never
-        provisioned, even with `ALLOW_PROVISIONING`. A session cookie presented with a
+        provisioned. Provider groups never control sign-in or roles. A session cookie presented with a
         successful callback is revoked before the new session is issued.
         Failures never render JSON, never
         include provider payloads, codes or tokens, clear the attempt cookie,
