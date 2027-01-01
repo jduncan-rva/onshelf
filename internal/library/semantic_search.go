@@ -95,11 +95,7 @@ func (s *Store) searchWorks(ctx context.Context, userID string, f ListFilter, p 
 		res.Works, res.Total, err = s.lexicalWorks(ctx, userID, f, m)
 		return res, err
 	}
-	match, err := idListMatch(m.text, ranked)
-	if err != nil {
-		return SearchResult{}, err
-	}
-	res.Works, res.Total, err = s.queryWorks(ctx, userID, f, match)
+	res.Works, res.Total, err = s.queryWorks(ctx, userID, f, idListMatch(ranked))
 	return res, err
 }
 
