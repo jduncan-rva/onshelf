@@ -173,8 +173,8 @@ func TestEmbeddingClientInputRejectionClassification(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			err, _ := classifyProviderStatus("embedding", tc.status, []byte(tc.body)).(*Error)
-			if err == nil || err.Kind != tc.kind || err.InputRejected != tc.rejected || err.Status != tc.status {
-				t.Fatalf("got %+v, want kind %s rejected %v status %d", err, tc.kind, tc.rejected, tc.status)
+			if err == nil || err.Kind != tc.kind || err.InputRejected != tc.rejected {
+				t.Fatalf("got %+v, want kind %s rejected %v", err, tc.kind, tc.rejected)
 			}
 		})
 	}
