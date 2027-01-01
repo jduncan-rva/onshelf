@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
 	"time"
 )
@@ -46,7 +45,8 @@ func (c *RerankClient) Rerank(ctx context.Context, query string, documents []str
 }
 
 // decodeRerank validates {"results":[{"index","relevance_score"}]}: exactly one
-// finite score per document with every index in range and unique.
+// score per document with every index in range and unique. Out-of-range
+// numbers such as 1e999 fail at json.Unmarshal, so no finiteness check is needed.
 func decodeRerank(raw []byte, n int) ([]float64, error) {
 	var out struct {
 		Results []struct {
@@ -65,9 +65,6 @@ func decodeRerank(raw []byte, n int) ([]float64, error) {
 	for _, r := range out.Results {
 		if r.Index == nil || r.Score == nil || *r.Index < 0 || *r.Index >= n || seen[*r.Index] {
 			return nil, newError(KindBadResponse, "reranker server returned an invalid result index")
-		}
-		if math.IsNaN(*r.Score) || math.IsInf(*r.Score, 0) {
-			return nil, newError(KindBadResponse, "reranker server returned a non-finite score")
 		}
 		seen[*r.Index] = true
 		scores[*r.Index] = *r.Score
