@@ -106,24 +106,20 @@ func (s *Store) typoMatch(ctx context.Context, userID string, f ListFilter, q st
 	for i, h := range hits {
 		ids[i] = h.id
 	}
-	match, err := idListMatch(q, ids)
-	return &match, err
+	match := idListMatch(ids)
+	return &match, nil
 }
 
 // idListMatch restricts a listing to ids, ranked in the given order.
-func idListMatch(q string, ids []string) (searchMatch, error) {
-	idsJSON, err := json.Marshal(ids)
-	if err != nil {
-		return searchMatch{}, err
-	}
+func idListMatch(ids []string) searchMatch {
+	idsJSON, _ := json.Marshal(ids) // a []string always marshals
 	return searchMatch{
-		text:     q,
 		where:    []string{`w.id IN (SELECT value FROM json_each(?))`},
 		args:     []any{string(idsJSON)},
 		join:     `LEFT JOIN (SELECT value AS work_id, key AS score FROM json_each(?)) rel ON rel.work_id = w.id`,
 		joinArgs: []any{string(idsJSON)},
 		order:    `rel.score ASC`,
-	}, nil
+	}
 }
 
 type typoHit struct {
