@@ -468,7 +468,7 @@ export function parseRoute(location) {
       ? shelfFiltersFromParams(params)
       : view === 'tbr'
         ? tbrFiltersFromParams(params)
-        : isCatalogView(view)
+        : isCatalogView(view) || view === 'scan'
           ? { ...defaultShelfFilters(), q: cleanString(params.get('q')) }
           : defaultShelfFilters();
 
@@ -540,7 +540,7 @@ export function formatRoute(route) {
     appendShelfFilterParams(params, route.filters);
   } else if (view === 'tbr' && route?.filters) {
     appendTbrFilterParams(params, route.filters);
-  } else if (isCatalogView(view)) {
+  } else if (isCatalogView(view) || view === 'scan') {
     const q = cleanString(route?.filters?.q);
     if (q) params.set('q', q);
   }

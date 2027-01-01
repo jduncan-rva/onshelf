@@ -171,6 +171,40 @@ test('?q= round-trips on /series and /authors while excluding other shelf params
   assert.equal(formatRoute(stats), '/stats');
 });
 
+test('/scan?q= parses, trims, omits empty q, ignores shelf params, and round-trips with and without book', () => {
+  const bare = parseRoute({ pathname: '/scan', search: '?q=%20dune%20&ownership=owned&sort=title&genre=Sci-Fi' });
+  assert.deepEqual(bare, {
+    view: 'scan',
+    filters: { ...DEFAULT_SHELF_FILTERS, q: 'dune' },
+    book: null
+  });
+  assert.equal(formatRoute(bare), '/scan?q=dune');
+  assert.deepEqual(fromHref(formatRoute(bare)), bare);
+
+  const withBook = parseRoute({ pathname: '/scan', search: '?q=Dune+Messiah&book=wrk_3&format=audiobook' });
+  assert.deepEqual(withBook, {
+    view: 'scan',
+    filters: { ...DEFAULT_SHELF_FILTERS, q: 'Dune Messiah' },
+    book: 'wrk_3'
+  });
+  assert.equal(formatRoute(withBook), '/scan?q=Dune+Messiah&book=wrk_3');
+  assert.deepEqual(fromHref(formatRoute(withBook)), withBook);
+
+  // Empty and whitespace-only q are omitted cleanly (with and without book).
+  assert.equal(formatRoute(parseRoute({ pathname: '/scan', search: '?q=' })), '/scan');
+  assert.equal(formatRoute(parseRoute({ pathname: '/scan', search: '?q=%20%20' })), '/scan');
+  assert.equal(formatRoute({ view: 'scan', filters: { ...DEFAULT_SHELF_FILTERS, q: '   ' }, book: null }), '/scan');
+  assert.equal(formatRoute({ view: 'scan', filters: { ...DEFAULT_SHELF_FILTERS, q: '   ' }, book: 'wrk_3' }), '/scan?book=wrk_3');
+  assert.equal(
+    sameRoute(parseRoute({ pathname: '/scan', search: '' }), parseRoute({ pathname: '/scan', search: '?q=%20%20' })),
+    true
+  );
+  assert.equal(
+    sameRoute(parseRoute({ pathname: '/scan', search: '?q=dune' }), parseRoute({ pathname: '/scan', search: '?q=%20dune%20' })),
+    true
+  );
+});
+
 test('parseRoute and formatRoute round-trip every primary view', () => {
   const cases = [
     { pathname: '/', expectedView: 'reading', canonical: '/' },

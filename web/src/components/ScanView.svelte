@@ -46,8 +46,10 @@
     onOpenAdd?: () => void;
     /** External overlay pause (for example, BookDetailDrawer open over ScanView). */
     paused?: boolean;
+    /** Incoming URL query (`/scan?q=...`) to pre-fill and auto-check once per distinct value. */
+    initialQuery?: string;
   }
-  let { onSelectWork, onLibraryChanged, snapshot, cachedOnly = false, paused = false, onOpenAdd }: Props = $props();
+  let { onSelectWork, onLibraryChanged, snapshot, cachedOnly = false, paused = false, initialQuery = '', onOpenAdd }: Props = $props();
 
   let query = $state('');
   let scanState = $state(createScanState());
@@ -76,9 +78,26 @@
   let destroyed = false;
   let permissionStatus: PermissionStatus | null = null;
   let prevExternalPaused = false;
+  let lastIncomingQuery = '';
 
   $effect(() => {
     if (!snapshot) local = null;
+  });
+
+  // Pre-fill and run one check per distinct incoming URL query without re-running
+  // on unrelated re-renders, paused toggles (Book Detail close), or identical updates.
+  $effect(() => {
+    const incoming = initialQuery.trim();
+    if (!incoming) {
+      lastIncomingQuery = '';
+      return;
+    }
+    if (incoming === lastIncomingQuery) return;
+    lastIncomingQuery = incoming;
+    untrack(() => {
+      query = incoming;
+      if (!paused) void runCheck(incoming);
+    });
   });
 
   // Pause actual decoding when an external overlay (BookDetailDrawer) covers ScanView,
