@@ -27,7 +27,7 @@ func TestHouseholdEmbeddingSettingsAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	store, err := llm.NewEmbeddingStore(conn, testMasterKey(t))
+	store, err := llm.NewFamilyEmbeddingStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestHouseholdEmbeddingSettingsAPI(t *testing.T) {
 	}
 
 	// A key that no longer decrypts: GET stays redacted, test reports a 409 to re-save the key.
-	foreign, err := llm.NewEmbeddingStore(conn, foreignMasterKey(t))
+	foreign, err := llm.NewFamilyEmbeddingStore(conn, fixtureFamilyID, foreignMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestHouseholdEmbeddingBackfillQueuedCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	store, err := llm.NewEmbeddingStore(conn, testMasterKey(t))
+	store, err := llm.NewFamilyEmbeddingStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

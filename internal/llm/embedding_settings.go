@@ -101,11 +101,6 @@ func (s *ProviderStore) checkAuthority(ctx context.Context) (bool, error) {
 	return check(ctx)
 }
 
-// NewEmbeddingStore derives the embedding API key encryption key from the master key.
-func NewEmbeddingStore(conn *sql.DB, masterKey *secretkey.MasterKey) (*EmbeddingStore, error) {
-	return NewFamilyEmbeddingStore(conn, FixtureFamilyID, masterKey)
-}
-
 // NewFamilyEmbeddingStore derives the embedding API key encryption key for one family.
 func NewFamilyEmbeddingStore(conn *sql.DB, familyID string, masterKey *secretkey.MasterKey) (*EmbeddingStore, error) {
 	return newProviderStore(conn, familyID, masterKey, embeddingSpec)

@@ -47,7 +47,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings, err := llm.NewStore(conn, masterKey)
+	settings, err := llm.NewFamilyStore(conn, fixtureFamilyID, masterKey)
 	if err != nil {
 		t.Fatalf("new llm store: %v", err)
 	}

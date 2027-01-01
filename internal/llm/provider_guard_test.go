@@ -73,11 +73,11 @@ func TestStoreConfigProviderAuthority(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	llmStore, conn, _ := newTestStore(t)
-	embStore, err := NewEmbeddingStore(conn, testMasterKey(t))
+	embStore, err := NewFamilyEmbeddingStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	rerankStore, err := NewRerankerStore(conn, testMasterKey(t))
+	rerankStore, err := NewFamilyRerankerStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

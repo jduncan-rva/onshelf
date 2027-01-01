@@ -26,7 +26,7 @@ func TestHouseholdRerankerSettingsAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	store, err := llm.NewRerankerStore(conn, testMasterKey(t))
+	store, err := llm.NewFamilyRerankerStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestHouseholdRerankerSettingsDecryptRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	store, err := llm.NewRerankerStore(conn, testMasterKey(t))
+	store, err := llm.NewFamilyRerankerStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestHouseholdRerankerSettingsDecryptRecovery(t *testing.T) {
 	}
 	b64Cipher := base64.StdEncoding.EncodeToString(ciphertext)
 
-	foreign, err := llm.NewRerankerStore(conn, foreignMasterKey(t))
+	foreign, err := llm.NewFamilyRerankerStore(conn, fixtureFamilyID, foreignMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestHouseholdRerankerTestBodyGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	store, err := llm.NewRerankerStore(conn, testMasterKey(t))
+	store, err := llm.NewFamilyRerankerStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

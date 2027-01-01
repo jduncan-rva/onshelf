@@ -39,7 +39,7 @@ func newRateLimitTestEnv(t *testing.T) *rateLimitTestEnv {
 
 	authStore := auth.NewStore(conn)
 	libStore := library.NewStore(conn, dir)
-	embedStore, err := llm.NewEmbeddingStore(conn, testMasterKey(t))
+	embedStore, err := llm.NewFamilyEmbeddingStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

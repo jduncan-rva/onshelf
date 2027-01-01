@@ -21,7 +21,7 @@ func newTestEmbeddingStore(t *testing.T) (*EmbeddingStore, *sql.DB, string) {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	store, err := NewEmbeddingStore(conn, testMasterKey(t))
+	store, err := NewFamilyEmbeddingStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatalf("new embedding store: %v", err)
 	}
@@ -64,7 +64,7 @@ func TestEmbeddingStoreKeyEncryptKeepReplaceClear(t *testing.T) {
 		t.Fatalf("config key = %q, %v", cfg.apiKey, err)
 	}
 	// The chat LLM settings are a separate slot and key purpose.
-	chat, err := NewStore(conn, testMasterKey(t))
+	chat, err := NewFamilyStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestEmbeddingStoreKeyEncryptKeepReplaceClear(t *testing.T) {
 	}
 
 	// A different master key does not gate construction but cannot decrypt.
-	other, err := NewEmbeddingStore(conn, otherMasterKey(t))
+	other, err := NewFamilyEmbeddingStore(conn, fixtureFamilyID, otherMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

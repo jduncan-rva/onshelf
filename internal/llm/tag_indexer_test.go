@@ -48,7 +48,7 @@ func TestExtractorIndexesWorkTags(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	settings, err := NewStore(conn, testMasterKey(t))
+	settings, err := NewFamilyStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +255,7 @@ func TestExtractorRecordsDisabledAndDecryptOutcomes(t *testing.T) {
 	if _, err := settings.Save(ctx, Update{Enabled: true, BaseURL: "http://127.0.0.1:1/v1", ModelID: "m", APIKey: ptr("sk-secret-key")}); err != nil {
 		t.Fatal(err)
 	}
-	wrongKey, err := NewStore(conn, otherMasterKey(t))
+	wrongKey, err := NewFamilyStore(conn, fixtureFamilyID, otherMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,7 +19,7 @@ func TestRerankerStoreKeyKeepClearAndMissingMasterKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	store, err := NewRerankerStore(conn, testMasterKey(t))
+	store, err := NewFamilyRerankerStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestRerankerStoreKeyKeepClearAndMissingMasterKey(t *testing.T) {
 	if _, err := store.Save(ctx, RerankerUpdate{BaseURL: "https://rr.example.test", ModelID: "m", APIKey: ptr(secret)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewRerankerStore(conn, nil); err == nil || !strings.Contains(err.Error(), "reranker settings") {
+	if _, err := NewFamilyRerankerStore(conn, fixtureFamilyID, nil); err == nil || !strings.Contains(err.Error(), "reranker settings") {
 		t.Fatalf("missing master key must fail store init, got %v", err)
 	}
 	for name, badURL := range map[string]string{
@@ -72,7 +72,7 @@ func TestRerankerStoreDecryptMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	store, err := NewRerankerStore(conn, testMasterKey(t))
+	store, err := NewFamilyRerankerStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestRerankerStoreDecryptMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	foreign, err := NewRerankerStore(conn, otherMasterKey(t))
+	foreign, err := NewFamilyRerankerStore(conn, fixtureFamilyID, otherMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

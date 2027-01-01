@@ -60,7 +60,7 @@ func TestQueryRerankerCacheAndFailures(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(out)
 	}))
 	t.Cleanup(srv.Close)
-	store, err := NewRerankerStore(conn, testMasterKey(t))
+	store, err := NewFamilyRerankerStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestQueryRerankerEndpointChangeInvalidatesCache(t *testing.T) {
 	}
 	srvA, callsA := newSrv(false, nil)
 	srvB, callsB := newSrv(true, &failB)
-	store, err := NewRerankerStore(conn, testMasterKey(t))
+	store, err := NewFamilyRerankerStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestQueryRerankerSharedCacheIsolation(t *testing.T) {
 		_, _ = w.Write([]byte(`{"results":[{"index":0,"relevance_score":1}]}`))
 	}))
 	t.Cleanup(srv.Close)
-	store, err := NewRerankerStore(conn, testMasterKey(t))
+	store, err := NewFamilyRerankerStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

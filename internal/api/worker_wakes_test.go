@@ -25,11 +25,11 @@ func TestPooledWorkerWakes(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	key := testMasterKey(t)
-	llmStore, err := llm.NewStore(conn, key)
+	llmStore, err := llm.NewFamilyStore(conn, fixtureFamilyID, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	embStore, err := llm.NewEmbeddingStore(conn, key)
+	embStore, err := llm.NewFamilyEmbeddingStore(conn, fixtureFamilyID, key)
 	if err != nil {
 		t.Fatal(err)
 	}
