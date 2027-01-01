@@ -1430,6 +1430,30 @@ func TestDiscoverWishlistConsumesCandidateAtomically(t *testing.T) {
 	if _, err := store.db.ExecContext(ctx, `UPDATE discover_candidates SET title = 'Fresh Pick' WHERE id = ?`, freshID); err != nil {
 		t.Fatalf("restore candidate title: %v", err)
 	}
+
+	// A failed consume must not leave a committed TBR side effect.
+	if _, err := store.db.ExecContext(ctx, `CREATE TRIGGER block_discover_consume BEFORE DELETE ON discover_candidates
+		BEGIN SELECT RAISE(ABORT, 'consume blocked'); END`); err != nil {
+		t.Fatalf("create consume-blocking trigger: %v", err)
+	}
+	if _, err := store.WishlistDiscoverCandidate(ctx, aliceID, freshID); err == nil {
+		t.Fatal("wishlist with blocked consume succeeded, want error")
+	}
+	if err := store.db.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM works),
+		(SELECT COUNT(*) FROM user_books WHERE user_id = ?)`, aliceID).Scan(&works, &userBooks); err != nil {
+		t.Fatalf("count library rows after blocked consume: %v", err)
+	}
+	if works != 0 || userBooks != 0 {
+		t.Fatalf("blocked consume changed library: works=%d user_books=%d", works, userBooks)
+	}
+	if rail, err = store.GetDiscoverRail(ctx, aliceID); err != nil || len(rail.Candidates) != 1 {
+		t.Fatalf("candidate lost after blocked consume: %+v, %v", rail, err)
+	}
+	if _, err := store.db.ExecContext(ctx, `DROP TRIGGER block_discover_consume`); err != nil {
+		t.Fatalf("drop consume-blocking trigger: %v", err)
+	}
+
 	work, err := store.WishlistDiscoverCandidate(ctx, aliceID, freshID)
 	if err != nil {
 		t.Fatalf("wishlist fresh: %v", err)
