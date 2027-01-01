@@ -110,20 +110,25 @@ func hasNamedSeries(series []AudiobookSeriesInput) bool {
 	return false
 }
 
+func workSeriesLockedTx(ctx context.Context, tx *sql.Tx, workID string) (bool, error) {
+	var rawOverrides string
+	if err := tx.QueryRowContext(ctx, `SELECT metadata_overrides_json FROM works WHERE id = ?`, workID).Scan(&rawOverrides); err != nil {
+		return false, fmt.Errorf("load work overrides: %w", err)
+	}
+	var overrides []string
+	if err := json.Unmarshal([]byte(rawOverrides), &overrides); err != nil {
+		return false, fmt.Errorf("decode overrides: %w", err)
+	}
+	return slices.Contains(overrides, "series"), nil
+}
+
 func (s *Store) backfillWorkSeriesTx(ctx context.Context, tx *sql.Tx, workID string, series []AudiobookSeriesInput, now int64) (bool, error) {
 	if !hasNamedSeries(series) {
 		return false, nil
 	}
-	var rawOverrides string
-	if err := tx.QueryRowContext(ctx, `SELECT metadata_overrides_json FROM works WHERE id = ?`, workID).Scan(&rawOverrides); err != nil {
-		return false, fmt.Errorf("load work overrides for series backfill: %w", err)
-	}
-	var overrides []string
-	if err := json.Unmarshal([]byte(rawOverrides), &overrides); err != nil {
-		return false, fmt.Errorf("decode overrides for series backfill: %w", err)
-	}
-	if slices.Contains(overrides, "series") {
-		return false, nil
+	locked, err := workSeriesLockedTx(ctx, tx, workID)
+	if err != nil || locked {
+		return false, err
 	}
 	var count int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM work_series WHERE work_id = ?`, workID).Scan(&count); err != nil {

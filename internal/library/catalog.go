@@ -519,22 +519,19 @@ func (s *Store) matchOrCreateWorkTx(ctx context.Context, tx *sql.Tx, in CreateWo
 }
 
 func (s *Store) attachCreateSeriesTx(ctx context.Context, tx *sql.Tx, workID string, matched, fillMissing bool, name string, pos *float64) (bool, error) {
+	if NormalizeText(name) == "" || (matched && fillMissing) {
+		return false, nil
+	}
 	if matched {
-		if fillMissing {
-			return false, nil
-		}
-		work, err := loadCatalogTx(ctx, tx, workID)
+		locked, err := workSeriesLockedTx(ctx, tx, workID)
 		if err != nil {
-			return false, fmt.Errorf("load matched work overrides: %w", err)
+			return false, err
 		}
-		if work.overrides["series"] {
+		if locked {
 			return false, nil
 		}
 	}
-	if err := s.attachSeriesTx(ctx, tx, workID, name, pos); err != nil {
-		return false, err
-	}
-	return NormalizeText(name) != "", nil
+	return s.attachSeriesWithLabelTx(ctx, tx, workID, name, pos, "")
 }
 
 // requeueForNewISBNTx requeues enrichment when a new ISBN edition was attached
