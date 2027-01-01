@@ -566,3 +566,48 @@ func TestPrimaryISBNAgreesAcrossGetWorkSearchAndExport(t *testing.T) {
 		}
 	}
 }
+
+func TestExportWorksAudiobookshelfObserverVisibility(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, s, conn, alice, bob := openExportTestDB(t)
+	work, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Observed audiobook"})
+	if err != nil {
+		t.Fatalf("create work: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM user_books WHERE user_id = ? AND work_id = ?`, alice, work.ID); err != nil {
+		t.Fatalf("remove personal state: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO copies (id, work_id, format, quantity, owner_user_id, source, audiobookshelf_url, created_at, updated_at)
+		VALUES ('observed-copy', ?, 'audiobook', 1, NULL, 'audiobookshelf', 'https://abs.example.test/item/1', 1, 1)`, work.ID); err != nil {
+		t.Fatalf("insert managed copy: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO audiobookshelf_connections (user_id, server_url, encrypted_token, created_at, updated_at)
+		VALUES (?, 'https://abs.example.test', X'01', 1, 1)`, alice); err != nil {
+		t.Fatalf("insert connection: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO audiobookshelf_copy_observations (user_id, copy_id) VALUES (?, 'observed-copy')`, alice); err != nil {
+		t.Fatalf("insert observation: %v", err)
+	}
+	observed, err := s.ExportWorks(ctx, alice)
+	if err != nil || len(observed) != 1 {
+		t.Fatalf("observer export = %#v, %v; want one work", observed, err)
+	}
+	if observed[0].ID != work.ID || observed[0].OwnedCopies != 1 || len(observed[0].Copies) != 1 || observed[0].Copies[0].ID != "observed-copy" {
+		t.Fatalf("observer export = %#v; want work with owned managed copy", observed[0])
+	}
+	hidden, err := s.ExportWorks(ctx, bob)
+	if err != nil || len(hidden) != 0 {
+		t.Fatalf("non-observer export before visibility = %#v, %v; want empty", hidden, err)
+	}
+	if _, err := s.UpsertUserState(ctx, bob, work.ID, UserStateInput{Status: valPtr("tbr")}); err != nil {
+		t.Fatalf("add independent visibility: %v", err)
+	}
+	visible, err := s.ExportWorks(ctx, bob)
+	if err != nil || len(visible) != 1 {
+		t.Fatalf("non-observer export after visibility = %#v, %v; want one work", visible, err)
+	}
+	if visible[0].ID != work.ID || visible[0].OwnedCopies != 0 || len(visible[0].Copies) != 0 {
+		t.Fatalf("non-observer export = %#v; want work without managed copy or ownership", visible[0])
+	}
+}
