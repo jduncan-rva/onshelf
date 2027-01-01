@@ -90,19 +90,9 @@ func (s *Store) checkAuthority(ctx context.Context) (bool, error) {
 	return check(ctx)
 }
 
-// NewStore derives the chat LLM API key encryption key from the master key. A
-// stored key sealed under a different key fails with ErrDecrypt on use until
-// it is saved again.
-func NewStore(conn *sql.DB, masterKey *secretkey.MasterKey) (*Store, error) {
-	return NewFamilyStore(conn, FixtureFamilyID, masterKey)
-}
-
-// FixtureFamilyID is the stable family namespace used by the legacy-form
-// constructors for isolated single-database fixtures. The serve path passes
-// real family IDs to the New*ForFamily constructors.
-const FixtureFamilyID = "00000000000000000000000000000001"
-
-// NewFamilyStore derives the chat LLM API key encryption key for one family.
+// NewFamilyStore derives the chat LLM API key encryption key for one family. A
+// stored key sealed under a different family or key fails with ErrDecrypt on
+// use until it is saved again.
 func NewFamilyStore(conn *sql.DB, familyID string, masterKey *secretkey.MasterKey) (*Store, error) {
 	if conn == nil {
 		return nil, fmt.Errorf("llm settings store: nil database")

@@ -60,7 +60,7 @@ func TestWorkTagIndexBackfillExcludesHiddenWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	settings, err := llm.NewStore(conn, testMasterKey(t))
+	settings, err := llm.NewFamilyStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

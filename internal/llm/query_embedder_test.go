@@ -35,7 +35,7 @@ func TestQueryEmbedderCacheAndFailures(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":[{"index":0,"embedding":[3,4]}]}`))
 	}))
 	t.Cleanup(srv.Close)
-	store, err := NewEmbeddingStore(conn, testMasterKey(t))
+	store, err := NewFamilyEmbeddingStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

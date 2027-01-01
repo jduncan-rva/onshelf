@@ -22,7 +22,7 @@ func newTestStore(t *testing.T) (*Store, *sql.DB, string) {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	store, err := NewStore(conn, testMasterKey(t))
+	store, err := NewFamilyStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatalf("new store: %v", err)
 	}
@@ -104,14 +104,14 @@ func TestStoreKeyEncryptKeepReplaceClear(t *testing.T) {
 	// Reopen with the same master key decrypts. A different key (as with
 	// ciphertext sealed under a legacy key file) does not gate construction,
 	// fails on use, and can be re-saved.
-	reopened, err := NewStore(conn, testMasterKey(t))
+	reopened, err := NewFamilyStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
 	if cfg, err := reopened.Config(ctx); err != nil || cfg.apiKey != "sk-new" {
 		t.Fatalf("reopened key = %q, %v", cfg.apiKey, err)
 	}
-	other, err := NewStore(conn, otherMasterKey(t))
+	other, err := NewFamilyStore(conn, fixtureFamilyID, otherMasterKey(t))
 	if err != nil {
 		t.Fatalf("foreign ciphertext must not gate construction: %v", err)
 	}

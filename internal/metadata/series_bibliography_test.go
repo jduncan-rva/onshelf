@@ -231,7 +231,7 @@ func TestSeriesLLMProposalsRequireOpenLibraryVerification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings, err := llm.NewStore(conn, masterKey)
+	settings, err := llm.NewFamilyStore(conn, fixtureFamilyID, masterKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +294,7 @@ func enableSeriesLLM(t *testing.T, conn *sql.DB, baseURL, apiKey string) *llm.St
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings, err := llm.NewStore(conn, masterKey)
+	settings, err := llm.NewFamilyStore(conn, fixtureFamilyID, masterKey)
 	if err != nil {
 		t.Fatal(err)
 	}

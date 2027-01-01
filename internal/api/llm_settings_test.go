@@ -44,7 +44,7 @@ func TestHouseholdLLMSettingsAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	store, err := llm.NewStore(conn, testMasterKey(t))
+	store, err := llm.NewFamilyStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestHouseholdLLMDecryptRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	store, err := llm.NewStore(conn, testMasterKey(t))
+	store, err := llm.NewFamilyStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +262,7 @@ func TestHouseholdLLMDecryptRecovery(t *testing.T) {
 	}
 
 	// Open a store against the same DB with a mismatched master key.
-	foreign, err := llm.NewStore(conn, foreignMasterKey(t))
+	foreign, err := llm.NewFamilyStore(conn, fixtureFamilyID, foreignMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,7 +383,7 @@ func TestHouseholdLLMTestRejectsNonOKPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	store, err := llm.NewStore(conn, testMasterKey(t))
+	store, err := llm.NewFamilyStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -33,15 +33,15 @@ func TestAuditConfigEvents(t *testing.T) {
 	admin, adminKey := createUserAndToken(t, authStore, "admin@example.test", "Admin", "admin", true)
 	member, memberKey := createUserAndToken(t, authStore, "member@example.test", "Member", "member", false)
 
-	llmStore, err := llm.NewStore(conn, testMasterKey(t))
+	llmStore, err := llm.NewFamilyStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	embStore, err := llm.NewEmbeddingStore(conn, testMasterKey(t))
+	embStore, err := llm.NewFamilyEmbeddingStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	rerankStore, err := llm.NewRerankerStore(conn, testMasterKey(t))
+	rerankStore, err := llm.NewFamilyRerankerStore(conn, fixtureFamilyID, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
