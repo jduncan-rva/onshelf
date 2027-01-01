@@ -25,6 +25,8 @@
     buildShelfFilterState,
     buildWorksUrl,
     canStartShelfAppend,
+    checkHandoffLabel,
+    checkHandoffQuery,
     createDebouncer,
     defaultSortLabel,
     emptyImpressionFacets,
@@ -108,6 +110,7 @@
     onSelectAuthor: (id: string) => void;
     onOpenSeries: (series: { id: string; name: string }) => void;
     onOpenAdd: () => void;
+    onCheckQuery?: (q: string) => void;
   }
   let {
     q,
@@ -143,7 +146,8 @@
     onSelectWork,
     onSelectAuthor,
     onOpenSeries,
-    onOpenAdd
+    onOpenAdd,
+    onCheckQuery
   }: Props = $props();
 
   let works = $state<WorkSummary[]>([]);
@@ -197,6 +201,7 @@
 
   let isTbr = $derived(variant === 'tbr');
   let tbrEmpty = $derived(tbrEmptyState({ q, ownership, format, provider, genre, tag }));
+  let checkLabel = $derived(onCheckQuery && q.trim() ? checkHandoffLabel(checkHandoffQuery(q, searchDraft)) : '');
   let isWishlist = $derived(isWishlistFilters({ ownership, reading_state: readingState }));
   let impressionFilters = $derived({ mood, pace, worked, dragged, dnf_reason: dnfReason, keep });
   let structuredFilters = $derived({
@@ -334,6 +339,11 @@
       return;
     }
     searchDebouncer.schedule(trimmed);
+  }
+
+  function checkQuery() {
+    searchDebouncer.cancel();
+    onCheckQuery?.(checkHandoffQuery(q, searchDraft));
   }
 
   function clearSearch() {
@@ -876,6 +886,10 @@
     {/if}
   </div>
 
+  {#if checkLabel && !queueMode && works.length > 0}
+    <button type="button" onclick={checkQuery} class="btn-quiet touch-target min-h-11 text-sm">{checkLabel}</button>
+  {/if}
+
   {#if isTbr}
     <div role="group" aria-label="TBR ownership" class="segmented flex w-full sm:w-auto sm:inline-flex">
       {#each tbrOwnershipOptions as opt (opt.value)}
@@ -1403,16 +1417,26 @@
       {#if tbrEmpty.kind === 'empty_tbr'}
         <button type="button" onclick={onOpenAdd} class="btn-primary touch-target mt-4 min-h-11">{tbrEmpty.ctaLabel}</button>
       {:else if tbrEmpty.kind === 'no_matches'}
-        <button type="button" onclick={() => { searchDebouncer.cancel(); searchDraft = ''; commitFilters(filterState.resetPatch as ShelfFilters, 'push'); }} class="btn-secondary touch-target mt-4 min-h-11">{tbrEmpty.ctaLabel}</button>
+        <div class="mt-4 flex flex-wrap justify-center gap-2">
+          <button type="button" onclick={() => { searchDebouncer.cancel(); searchDraft = ''; commitFilters(filterState.resetPatch as ShelfFilters, 'push'); }} class="btn-secondary touch-target min-h-11">{tbrEmpty.ctaLabel}</button>
+          {#if checkLabel}
+            <button type="button" onclick={checkQuery} class="btn-primary touch-target min-h-11">{checkLabel}</button>
+          {/if}
+        </div>
       {/if}
     </div>
   {:else if works.length === 0 && hasActiveFilters}
     <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong);">
       <p class="font-serif-editorial text-lg font-medium" style="color: var(--ink);">No books match these filters</p>
       <p class="mt-1 text-sm" style="color: var(--ink-muted);">Try adjusting or clearing your search, status, format, provider, genre, author, series, tag, title, length, rating, or impression filters.</p>
-      <button type="button" onclick={clearAllFilters} class="btn-secondary touch-target mt-4 min-h-11">
-        Clear all filters
-      </button>
+      <div class="mt-4 flex flex-wrap justify-center gap-2">
+        <button type="button" onclick={clearAllFilters} class="btn-secondary touch-target min-h-11">
+          Clear all filters
+        </button>
+        {#if checkLabel}
+          <button type="button" onclick={checkQuery} class="btn-primary touch-target min-h-11">{checkLabel}</button>
+        {/if}
+      </div>
     </div>
   {:else if works.length === 0}
     <div class="rounded-2xl border border-dashed px-6 py-16 text-center" style="border-color: var(--border-strong);">

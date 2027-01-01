@@ -300,6 +300,20 @@ export function tbrEmptyState(filters = {}) {
 }
 
 /**
+ * Trimmed query handed to Scan & Check. Prefers the uncommitted draft so the
+ * handoff matches what the user typed; falls back to the committed query.
+ */
+export function checkHandoffQuery(committed = '', draft = '') {
+  return String(draft ?? '').trim() || String(committed ?? '').trim();
+}
+
+/** Label for the check-handoff action, or '' when there is no query to check. */
+export function checkHandoffLabel(query = '') {
+  const trimmed = String(query ?? '').trim();
+  return trimmed ? `Check household & catalogs for “${trimmed}”` : '';
+}
+
+/**
  * Build the /api/v1/works URL for a Shelf view request with explicit limit and offset.
  * Filtered Up Next views always request sort=up_next.
  */
