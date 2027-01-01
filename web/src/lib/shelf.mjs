@@ -300,6 +300,24 @@ export function tbrEmptyState(filters = {}) {
 }
 
 /**
+ * Plan for handing a search to Scan & Check. `query` is the exact trimmed query
+ * to check. `commit` is the changed non-empty draft that must replace the
+ * originating URL first, so Back returns to the same query; null otherwise.
+ */
+export function resolveCheckHandoff(committed = '', draft = '') {
+  const current = String(committed ?? '').trim();
+  const typed = String(draft ?? '').trim();
+  if (typed === '') return { query: current, commit: null };
+  return { query: typed, commit: typed === current ? null : typed };
+}
+
+/** Label for the check-handoff action, or '' when there is no query to check. */
+export function checkHandoffLabel(query = '') {
+  const trimmed = String(query ?? '').trim();
+  return trimmed ? `Check household & catalogs for “${trimmed}”` : '';
+}
+
+/**
  * Build the /api/v1/works URL for a Shelf view request with explicit limit and offset.
  * Filtered Up Next views always request sort=up_next.
  */
