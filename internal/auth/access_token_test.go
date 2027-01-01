@@ -167,7 +167,7 @@ func newAccessTokenFixture(t *testing.T, introspect bool) accessTokenFixture {
 	if err != nil {
 		t.Fatalf("new provider: %v", err)
 	}
-	link := SSOIdentity{Provider: idp.issuer(), Subject: "member-sub", Email: member.Email, DisplayName: "Member", Role: "member"}
+	link := SSOIdentity{Provider: idp.issuer(), Subject: "member-sub", Email: member.Email}
 	if _, err := store.LinkSSOIdentity(context.Background(), link, member.ID, SSOPolicy{AllowEmailLinking: true}); err != nil {
 		t.Fatalf("link member: %v", err)
 	}

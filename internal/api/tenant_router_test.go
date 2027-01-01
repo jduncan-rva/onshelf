@@ -214,7 +214,7 @@ func (f *routerFixture) linkSSO(familyID string, u userJSON, provider, subject s
 		f.t.Fatal(err)
 	}
 	defer func() { _ = lease.Release() }()
-	id := auth.SSOIdentity{Provider: provider, Subject: subject, Email: u.Email, DisplayName: "Linked", Role: "member"}
+	id := auth.SSOIdentity{Provider: provider, Subject: subject, Email: u.Email}
 	if _, err := auth.NewStore(lease.DB).LinkSSOIdentity(ctx, id, u.ID, auth.SSOPolicy{AllowEmailLinking: true}); err != nil {
 		f.t.Fatalf("link local sso: %v", err)
 	}

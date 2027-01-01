@@ -55,7 +55,7 @@ func newTenantIdentityFixture(t *testing.T, capacity int, withOIDC bool) *tenant
 		p, err := auth.NewSSOProvider(auth.SSOConfig{
 			ClientID: mockClientID, ClientSecret: mockClientSecret, RedirectURL: mockRedirectURL,
 			IssuerURL: f.idp.srv.URL, ResourceURI: bearerResourceURI,
-			Policy:    auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true, TrustAdminRole: true},
+			Policy:    auth.SSOPolicy{AllowEmailLinking: true},
 			Transport: f.idp.srv.Client().Transport,
 		})
 		if err != nil {
@@ -122,7 +122,7 @@ func TestTenantIdentityBrowserSSOLinkingAndKnownIdentity(t *testing.T) {
 	f := newTenantIdentityFixture(t, 1, false)
 	ctx := context.Background()
 	const idp = "https://idp.example.test"
-	allowAll := auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true, TrustAdminRole: true}
+	allowAll := auth.SSOPolicy{AllowEmailLinking: true}
 
 	// Hold the single pool slot on Family B to prove policy denials and unknown
 	// emails fail closed before opening any family DB.
@@ -132,14 +132,13 @@ func TestTenantIdentityBrowserSSOLinkingAndKnownIdentity(t *testing.T) {
 	}
 	memberID := auth.SSOIdentity{
 		Provider: idp, Subject: "member-sub", Email: "  Member@Example.Test  ",
-		DisplayName: "Provider Override", Role: "admin",
 	}
-	if _, err := f.router.ResolveBrowserSSO(ctx, memberID, auth.SSOPolicy{AllowProvisioning: true, TrustAdminRole: true}); !errors.Is(err, auth.ErrSSONotPermitted) {
+	if _, err := f.router.ResolveBrowserSSO(ctx, memberID, auth.SSOPolicy{}); !errors.Is(err, auth.ErrSSONotPermitted) {
 		t.Fatalf("linking disabled: got %v, want ErrSSONotPermitted", err)
 	}
-	unknown := auth.SSOIdentity{Provider: idp, Subject: "stranger-sub", Email: "stranger@example.test", DisplayName: "Stranger", Role: "admin"}
+	unknown := auth.SSOIdentity{Provider: idp, Subject: "stranger-sub", Email: "stranger@example.test"}
 	if _, err := f.router.ResolveBrowserSSO(ctx, unknown, allowAll); !errors.Is(err, auth.ErrSSONotPermitted) {
-		t.Fatalf("unknown email with provisioning enabled: got %v, want ErrSSONotPermitted", err)
+		t.Fatalf("unknown email with linking enabled: got %v, want ErrSSONotPermitted", err)
 	}
 	if err := held.Release(); err != nil {
 		t.Fatalf("release held lease: %v", err)
@@ -170,7 +169,7 @@ func TestTenantIdentityBrowserSSOLinkingAndKnownIdentity(t *testing.T) {
 	// Once linked, (provider, subject) wins even when the IdP email changes to
 	// another family's user or an unknown address, and even with zero policy.
 	for _, newEmail := range []string{f.famB.admin.Email, "moved@example.test"} {
-		moved := auth.SSOIdentity{Provider: idp, Subject: "member-sub", Email: newEmail, DisplayName: "Moved", Role: "admin"}
+		moved := auth.SSOIdentity{Provider: idp, Subject: "member-sub", Email: newEmail}
 		again, err := f.router.ResolveBrowserSSO(ctx, moved, auth.SSOPolicy{})
 		if err != nil {
 			t.Fatalf("known identity with email %q: %v", newEmail, err)
@@ -184,7 +183,7 @@ func TestTenantIdentityBrowserSSOLinkingAndKnownIdentity(t *testing.T) {
 	}
 
 	// Same subject under a different provider namespace is not mapped to Family A.
-	otherNS := auth.SSOIdentity{Provider: "https://other-idp.example.test", Subject: "member-sub", Email: "stranger@example.test", DisplayName: "Other"}
+	otherNS := auth.SSOIdentity{Provider: "https://other-idp.example.test", Subject: "member-sub", Email: "stranger@example.test"}
 	if _, err := f.router.ResolveBrowserSSO(ctx, otherNS, allowAll); !errors.Is(err, auth.ErrSSONotPermitted) {
 		t.Fatalf("other provider namespace: got %v, want ErrSSONotPermitted", err)
 	}
@@ -219,15 +218,15 @@ func TestTenantIdentityBrowserSSORollbackAndConflicts(t *testing.T) {
 	f := newTenantIdentityFixture(t, 1, false)
 	ctx := context.Background()
 	const idp = "https://idp.example.test"
-	allowLink := auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true}
+	allowLink := auth.SSOPolicy{AllowEmailLinking: true}
 
 	// Conflicting second subject for an already linked account is denied and
 	// leaves neither a control route nor a second local link.
-	first := auth.SSOIdentity{Provider: idp, Subject: "member-sub", Email: f.famA.member.Email, DisplayName: "Member"}
+	first := auth.SSOIdentity{Provider: idp, Subject: "member-sub", Email: f.famA.member.Email}
 	if _, err := f.router.ResolveBrowserSSO(ctx, first, allowLink); err != nil {
 		t.Fatalf("link member: %v", err)
 	}
-	rival := auth.SSOIdentity{Provider: idp, Subject: "rival-sub", Email: f.famA.member.Email, DisplayName: "Rival"}
+	rival := auth.SSOIdentity{Provider: idp, Subject: "rival-sub", Email: f.famA.member.Email}
 	if _, err := f.router.ResolveBrowserSSO(ctx, rival, allowLink); !errors.Is(err, auth.ErrSSONotPermitted) {
 		t.Fatalf("rival link: got %v, want ErrSSONotPermitted", err)
 	}
@@ -237,7 +236,7 @@ func TestTenantIdentityBrowserSSORollbackAndConflicts(t *testing.T) {
 
 	// Local insert failure rolls back the control route cleanly, then retry succeeds.
 	f.execFamily(f.famA.id, `CREATE TRIGGER fail_sso_link BEFORE INSERT ON sso_identities BEGIN SELECT RAISE(ABORT, 'boom'); END`)
-	aliceID := auth.SSOIdentity{Provider: idp, Subject: "alice-sub", Email: f.famA.admin.Email, DisplayName: "Alice"}
+	aliceID := auth.SSOIdentity{Provider: idp, Subject: "alice-sub", Email: f.famA.admin.Email}
 	if _, err := f.router.ResolveBrowserSSO(ctx, aliceID, allowLink); err == nil || errors.Is(err, auth.ErrSSONotPermitted) {
 		t.Fatalf("local insert failure: got %v, want persistence error", err)
 	}
@@ -254,7 +253,7 @@ func TestTenantIdentityBrowserSSORollbackAndConflicts(t *testing.T) {
 	// A deferred foreign key violation fails only at control COMMIT.
 	f.execControl(`CREATE TABLE fail_gate (id TEXT REFERENCES families(id) DEFERRABLE INITIALLY DEFERRED);
 		CREATE TRIGGER fail_sso_route AFTER INSERT ON sso_routes BEGIN INSERT INTO fail_gate (id) VALUES ('missing'); END`)
-	bobID := auth.SSOIdentity{Provider: idp, Subject: "bob-sub", Email: f.famB.admin.Email, DisplayName: "Bob"}
+	bobID := auth.SSOIdentity{Provider: idp, Subject: "bob-sub", Email: f.famB.admin.Email}
 	if _, err := f.router.ResolveBrowserSSO(ctx, bobID, allowLink); err == nil || errors.Is(err, auth.ErrSSONotPermitted) {
 		t.Fatalf("control commit failure: got %v, want persistence error", err)
 	}
@@ -278,14 +277,14 @@ func TestTenantIdentityBrowserSSOConcurrentLinks(t *testing.T) {
 	f := newTenantIdentityFixture(t, 2, false)
 	ctx := context.Background()
 	const idp = "https://idp.example.test"
-	allowLink := auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true}
+	allowLink := auth.SSOPolicy{AllowEmailLinking: true}
 
 	// Concurrent links of two different subjects for Bob's email allow exactly
 	// one winner and leave zero partial routes for the loser.
 	subs := [2]string{"bob-race-a", "bob-race-b"}
 	_, errs := runConcurrentResolve(f.router, ctx, allowLink, []auth.SSOIdentity{
-		{Provider: idp, Subject: subs[0], Email: f.famB.admin.Email, DisplayName: "Bob A"},
-		{Provider: idp, Subject: subs[1], Email: f.famB.admin.Email, DisplayName: "Bob B"},
+		{Provider: idp, Subject: subs[0], Email: f.famB.admin.Email},
+		{Provider: idp, Subject: subs[1], Email: f.famB.admin.Email},
 	})
 	winner := expectOneWinner(t, "same-email race", errs)
 	if _, err := f.control.LookupSSO(ctx, idp, subs[winner]); err != nil {
@@ -305,8 +304,8 @@ func TestTenantIdentityBrowserSSOConcurrentLinks(t *testing.T) {
 	// must resolve to the single routed family's user.
 	famC := f.createFamily("Family C", "carol@example.test", "carol-pass-123", "", "")
 	results, errs := runConcurrentResolve(f.router, ctx, allowLink, []auth.SSOIdentity{
-		{Provider: idp, Subject: "shared-sub", Email: f.famA.admin.Email, DisplayName: "Alice"},
-		{Provider: idp, Subject: "shared-sub", Email: famC.admin.Email, DisplayName: "Carol"},
+		{Provider: idp, Subject: "shared-sub", Email: f.famA.admin.Email},
+		{Provider: idp, Subject: "shared-sub", Email: famC.admin.Email},
 	})
 	route, err := f.control.LookupSSO(ctx, idp, "shared-sub")
 	if err != nil {
@@ -345,7 +344,7 @@ func TestTenantIdentityBrowserSSOPartialStateFailsClosed(t *testing.T) {
 	f := newTenantIdentityFixture(t, 1, false)
 	ctx := context.Background()
 	const idp = "https://idp.example.test"
-	allowLink := auth.SSOPolicy{AllowEmailLinking: true, AllowProvisioning: true}
+	allowLink := auth.SSOPolicy{AllowEmailLinking: true}
 
 	// Control route without a local link fails closed (no email fallback).
 	if err := f.control.WithSSORoute(ctx, idp, "control-only", f.famA.id, f.famA.admin.ID, nil); err != nil {
@@ -442,10 +441,10 @@ func TestTenantIdentityOIDCAccessTokenRouting(t *testing.T) {
 	allowLink := auth.SSOPolicy{AllowEmailLinking: true}
 
 	// Link one user in Family A and one user in Family B.
-	if _, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: iss, Subject: "sub-a", Email: f.famA.member.Email, DisplayName: "Member"}, allowLink); err != nil {
+	if _, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: iss, Subject: "sub-a", Email: f.famA.member.Email}, allowLink); err != nil {
 		t.Fatalf("link famA member: %v", err)
 	}
-	if _, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: iss, Subject: "sub-b", Email: f.famB.admin.Email, DisplayName: "Bob"}, allowLink); err != nil {
+	if _, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: iss, Subject: "sub-b", Email: f.famB.admin.Email}, allowLink); err != nil {
 		t.Fatalf("link famB admin: %v", err)
 	}
 
@@ -516,7 +515,7 @@ func TestTenantIdentityOIDCAccessTokenDriftFailsClosed(t *testing.T) {
 	}
 
 	// Suspended family fails closed.
-	if _, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: iss, Subject: "sub-b", Email: f.famB.admin.Email, DisplayName: "Bob"}, auth.SSOPolicy{AllowEmailLinking: true}); err != nil {
+	if _, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: iss, Subject: "sub-b", Email: f.famB.admin.Email}, auth.SSOPolicy{AllowEmailLinking: true}); err != nil {
 		t.Fatalf("link bob: %v", err)
 	}
 	if err := f.control.UpdateFamily(ctx, f.famB.id, "Family B", "suspended"); err != nil {
@@ -542,7 +541,7 @@ func TestTenantIdentityInactiveFamilyAndReactivation(t *testing.T) {
 	iss := f.idp.srv.URL
 	allowLink := auth.SSOPolicy{AllowEmailLinking: true}
 
-	if _, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: iss, Subject: "bob-sub", Email: f.famB.admin.Email, DisplayName: "Bob"}, allowLink); err != nil {
+	if _, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: iss, Subject: "bob-sub", Email: f.famB.admin.Email}, allowLink); err != nil {
 		t.Fatalf("link bob: %v", err)
 	}
 	famC := f.createFamily("Family C", "carol@example.test", "carol-pass-123", "", "")
@@ -565,7 +564,7 @@ func TestTenantIdentityInactiveFamilyAndReactivation(t *testing.T) {
 	}
 	for name, id := range map[string]auth.SSOIdentity{
 		"suspended known": {Provider: iss, Subject: "bob-sub", Email: f.famB.admin.Email},
-		"suspended link":  {Provider: iss, Subject: "carol-sub", Email: famC.admin.Email, DisplayName: "Carol"},
+		"suspended link":  {Provider: iss, Subject: "carol-sub", Email: famC.admin.Email},
 		"vanished known":  {Provider: iss, Subject: "vanished-sub", Email: "vanished@example.test"},
 		"vanished link":   {Provider: iss, Subject: "vanished-link-sub", Email: "vanished@example.test"},
 	} {
@@ -613,7 +612,7 @@ func TestTenantIdentityInactiveFamilyAndReactivation(t *testing.T) {
 	if err != nil || grant.FamilyID != f.famB.id || *grant.Grant.User != *f.famB.admin || !grant.Grant.Allows(auth.ScopeRead) || grant.Grant.Allows(auth.ScopeWrite) {
 		t.Fatalf("reactivated bob access token = %+v (err=%v)", grant, err)
 	}
-	gotCarol, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: iss, Subject: "carol-sub", Email: famC.admin.Email, DisplayName: "Carol"}, allowLink)
+	gotCarol, err := f.router.ResolveBrowserSSO(ctx, auth.SSOIdentity{Provider: iss, Subject: "carol-sub", Email: famC.admin.Email}, allowLink)
 	if err != nil || gotCarol.FamilyID != famC.id || *gotCarol.User != *famC.admin {
 		t.Fatalf("reactivated carol link = %+v (err=%v)", gotCarol, err)
 	}

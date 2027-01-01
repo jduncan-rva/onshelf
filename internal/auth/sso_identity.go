@@ -13,24 +13,17 @@ import (
 var ErrSSONotPermitted = errors.New("sso sign-in not permitted")
 
 // SSOIdentity is a validated identity asserted by the configured provider.
-// Email is normalized and provider-verified; Role is "admin" for membership in
-// the configured admin group when role trust is enabled, and "member"
-// otherwise. Provisioning honors the mapped admin role only when explicitly
-// trusted.
+// Email is normalized and provider-verified.
 type SSOIdentity struct {
-	Provider    string
-	Subject     string
-	Email       string
-	DisplayName string
-	Role        string
+	Provider string
+	Subject  string
+	Email    string
 }
 
 // SSOPolicy holds the operator's explicit permissions for identities that are
 // not mapped to a local user yet. The zero value permits nothing.
 type SSOPolicy struct {
 	AllowEmailLinking bool
-	AllowProvisioning bool
-	TrustAdminRole    bool
 }
 
 const linkedSSOUserQuery = `
@@ -70,7 +63,7 @@ func (s *Store) LinkSSOIdentity(ctx context.Context, id SSOIdentity, expectedUse
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	u, err := s.linkSSOIdentityTx(ctx, tx, id, expectedUserID, email, policy)
+	u, err := s.linkSSOIdentityTx(ctx, tx, id, expectedUserID, email)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +73,7 @@ func (s *Store) LinkSSOIdentity(ctx context.Context, id SSOIdentity, expectedUse
 	return u, nil
 }
 
-func (s *Store) linkSSOIdentityTx(ctx context.Context, tx *sql.Tx, id SSOIdentity, expectedUserID, email string, policy SSOPolicy) (*User, error) {
+func (s *Store) linkSSOIdentityTx(ctx context.Context, tx *sql.Tx, id SSOIdentity, expectedUserID, email string) (*User, error) {
 	existing, err := scanSSOUser(tx.QueryRowContext(ctx, linkedSSOUserQuery, id.Provider, id.Subject))
 	if err != nil {
 		return nil, err
@@ -103,7 +96,7 @@ func (s *Store) linkSSOIdentityTx(ctx context.Context, tx *sql.Tx, id SSOIdentit
 		// control route never committed; the caller is registering it now.
 		return u, nil
 	}
-	if err := s.linkSSOUserTx(ctx, tx, id, u.ID, policy); err != nil {
+	if err := s.linkSSOUserTx(ctx, tx, id, u.ID); err != nil {
 		return nil, err
 	}
 	return u, nil
@@ -123,10 +116,7 @@ func scanSSOUser(row *sql.Row) (*User, error) {
 
 // linkSSOUserTx links an unmapped identity to the existing user owning its
 // verified email. The user row itself (password, role, id) is left untouched.
-func (s *Store) linkSSOUserTx(ctx context.Context, tx *sql.Tx, id SSOIdentity, userID string, policy SSOPolicy) error {
-	if !policy.AllowEmailLinking {
-		return fmt.Errorf("%w: email linking is not enabled", ErrSSONotPermitted)
-	}
+func (s *Store) linkSSOUserTx(ctx context.Context, tx *sql.Tx, id SSOIdentity, userID string) error {
 	var linked int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM sso_identities WHERE user_id = ?`, userID).Scan(&linked); err != nil {
 		return fmt.Errorf("check sso link: %w", err)

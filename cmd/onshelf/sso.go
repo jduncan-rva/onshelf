@@ -14,7 +14,7 @@ var ssoEnvNames = []string{
 	"ISSUER_URL",
 	"AUTH_URL", "TOKEN_URL", "USERINFO_URL", "NAMESPACE",
 	"SCOPES", "LABEL", "AUTO_REDIRECT",
-	"ALLOW_EMAIL_LINKING", "ALLOW_PROVISIONING", "TRUST_ADMIN_ROLE", "ADMIN_GROUP",
+	"ALLOW_EMAIL_LINKING",
 	"RESOURCE_URI", "INTROSPECTION",
 }
 
@@ -43,14 +43,11 @@ func ssoProviderFromEnv(getenv func(string) string) (*auth.SSOProvider, error) {
 		Namespace:    env["NAMESPACE"],
 		Scopes:       strings.Fields(env["SCOPES"]),
 		Label:        env["LABEL"],
-		AdminGroup:   env["ADMIN_GROUP"],
 		ResourceURI:  env["RESOURCE_URI"],
 	}
 	for name, dst := range map[string]*bool{
 		"AUTO_REDIRECT":       &cfg.AutoRedirect,
 		"ALLOW_EMAIL_LINKING": &cfg.Policy.AllowEmailLinking,
-		"ALLOW_PROVISIONING":  &cfg.Policy.AllowProvisioning,
-		"TRUST_ADMIN_ROLE":    &cfg.Policy.TrustAdminRole,
 		"INTROSPECTION":       &cfg.Introspect,
 	} {
 		switch env[name] {
