@@ -864,3 +864,65 @@ func TestOpenWarningsContributionPreviewIgnoresCorruptCountsAndSingleLoad(t *tes
 		})
 	}
 }
+
+func TestOpenWarningsContributionAssertionLevelMatch(t *testing.T) {
+	t.Parallel()
+	f := newOWContributeFixture(t, owContributeOpts{
+		withService:   true,
+		contributeURL: "INTAKE",
+	})
+	// The rolled-up summary (graphic, "Rolled-up summary") differs from both individual assertions,
+	// so only assertion-level comparison can reject a manual entry copied from assertion A.
+	f.lib.SetOpenWarningsLookup(newStubOWLookup(map[string]*library.OpenWarningsResult{
+		"9780441172719": {
+			WarningStatus: "has_warnings",
+			Warnings: []library.OpenWarningsRolledUpWarning{{
+				WarningID: "animals.testing",
+				Label:     "Animal testing",
+				Domain:    "Animals",
+				Severity:  "graphic",
+				Note:      "Rolled-up summary",
+				Assertions: []library.ContentWarningAssertion{
+					{SourceID: "src-a", SourceLabel: "Source A", Severity: "moderate", Spoiler: true, Scope: "chapter 2", Note: "Brief lab scene"},
+					{SourceID: "src-b", SourceLabel: "Source B", Severity: "minor", Note: "Passing mention"},
+				},
+			}},
+		},
+	}))
+	matchID := f.seedRawCW(f.workID, "animals.testing", "Animal testing", "Animals", "moderate", "Brief lab scene", "manual")
+	path := "/api/v1/works/" + f.workID + "/content-warnings/contribution"
+
+	// Entry identical to assertion A (severity, note, scope, spoiler) is rejected with zero outbound calls.
+	res, body := f.call("POST", path, f.adminKey, "", map[string]any{
+		"warnings": []map[string]any{{
+			"local_id": matchID, "severity": "moderate", "spoiler": true, "scope": "chapter 2", "note": "Brief lab scene",
+		}},
+		"cc0_confirmed":        true,
+		"original_observation": true,
+	})
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("assertion-identical POST = %d, want 400: %s", res.StatusCode, body)
+	}
+	if hits := len(f.intake.requests()); hits != 0 {
+		t.Fatalf("assertion-identical POST sent %d outbound requests, want 0", hits)
+	}
+
+	// Same warning with a different scope differs from every assertion, so it is accepted and reaches intake.
+	res, body = f.call("POST", path, f.adminKey, "", map[string]any{
+		"warnings": []map[string]any{{
+			"local_id": matchID, "severity": "moderate", "spoiler": true, "scope": "chapter 9", "note": "Brief lab scene",
+		}},
+		"cc0_confirmed":        true,
+		"original_observation": true,
+	})
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("distinct assertion POST = %d, want 201: %s", res.StatusCode, body)
+	}
+	reqs := f.intake.requests()
+	if len(reqs) != 1 {
+		t.Fatalf("intake request count = %d, want 1", len(reqs))
+	}
+	if ws := reqs[0].body.Warnings; len(ws) != 1 || ws[0].ID != "animals.testing" || ws[0].Scope != "chapter 9" {
+		t.Fatalf("outbound warnings = %+v, want animals.testing scope chapter 9", ws)
+	}
+}
