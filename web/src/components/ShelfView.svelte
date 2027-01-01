@@ -26,7 +26,7 @@
     buildWorksUrl,
     canStartShelfAppend,
     checkHandoffLabel,
-    checkHandoffQuery,
+    resolveCheckHandoff,
     createDebouncer,
     defaultSortLabel,
     emptyImpressionFacets,
@@ -201,7 +201,7 @@
 
   let isTbr = $derived(variant === 'tbr');
   let tbrEmpty = $derived(tbrEmptyState({ q, ownership, format, provider, genre, tag }));
-  let checkLabel = $derived(onCheckQuery && q.trim() ? checkHandoffLabel(checkHandoffQuery(q, searchDraft)) : '');
+  let checkLabel = $derived(onCheckQuery && q.trim() ? checkHandoffLabel(resolveCheckHandoff(q, searchDraft).query) : '');
   let isWishlist = $derived(isWishlistFilters({ ownership, reading_state: readingState }));
   let impressionFilters = $derived({ mood, pace, worked, dragged, dnf_reason: dnfReason, keep });
   let structuredFilters = $derived({
@@ -343,7 +343,9 @@
 
   function checkQuery() {
     searchDebouncer.cancel();
-    onCheckQuery?.(checkHandoffQuery(q, searchDraft));
+    const handoff = resolveCheckHandoff(q, searchDraft);
+    if (handoff.commit !== null) commitFilters({ q: handoff.commit }, 'replace');
+    onCheckQuery?.(handoff.query);
   }
 
   function clearSearch() {
@@ -887,7 +889,7 @@
   </div>
 
   {#if checkLabel && !queueMode && works.length > 0}
-    <button type="button" onclick={checkQuery} class="btn-quiet touch-target min-h-11 text-sm">{checkLabel}</button>
+    <button type="button" onclick={checkQuery} class="btn-quiet touch-target max-w-full min-h-11 text-sm whitespace-normal [overflow-wrap:anywhere]">{checkLabel}</button>
   {/if}
 
   {#if isTbr}
@@ -1420,7 +1422,7 @@
         <div class="mt-4 flex flex-wrap justify-center gap-2">
           <button type="button" onclick={() => { searchDebouncer.cancel(); searchDraft = ''; commitFilters(filterState.resetPatch as ShelfFilters, 'push'); }} class="btn-secondary touch-target min-h-11">{tbrEmpty.ctaLabel}</button>
           {#if checkLabel}
-            <button type="button" onclick={checkQuery} class="btn-primary touch-target min-h-11">{checkLabel}</button>
+            <button type="button" onclick={checkQuery} class="btn-primary touch-target max-w-full min-h-11 whitespace-normal [overflow-wrap:anywhere]">{checkLabel}</button>
           {/if}
         </div>
       {/if}
@@ -1434,7 +1436,7 @@
           Clear all filters
         </button>
         {#if checkLabel}
-          <button type="button" onclick={checkQuery} class="btn-primary touch-target min-h-11">{checkLabel}</button>
+          <button type="button" onclick={checkQuery} class="btn-primary touch-target max-w-full min-h-11 whitespace-normal [overflow-wrap:anywhere]">{checkLabel}</button>
         {/if}
       </div>
     </div>

@@ -300,11 +300,15 @@ export function tbrEmptyState(filters = {}) {
 }
 
 /**
- * Trimmed query handed to Scan & Check. Prefers the uncommitted draft so the
- * handoff matches what the user typed; falls back to the committed query.
+ * Plan for handing a search to Scan & Check. `query` is the exact trimmed query
+ * to check. `commit` is the changed non-empty draft that must replace the
+ * originating URL first, so Back returns to the same query; null otherwise.
  */
-export function checkHandoffQuery(committed = '', draft = '') {
-  return String(draft ?? '').trim() || String(committed ?? '').trim();
+export function resolveCheckHandoff(committed = '', draft = '') {
+  const current = String(committed ?? '').trim();
+  const typed = String(draft ?? '').trim();
+  if (typed === '') return { query: current, commit: null };
+  return { query: typed, commit: typed === current ? null : typed };
 }
 
 /** Label for the check-handoff action, or '' when there is no query to check. */
