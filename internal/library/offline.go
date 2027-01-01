@@ -279,75 +279,24 @@ func (s *Store) loadOfflineWarningSnapshot(ctx context.Context, userID string, i
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	warnings, err := loadOfflineContentWarnings(ctx, tx, userID, index)
-	if err != nil {
-		return nil, nil, err
-	}
-	dismissals, err := loadOfflineContentWarningDismissals(ctx, tx, userID, index)
+	warningsByID, dismissalsByID, err := loadPersistedWarningSnapshot(ctx, tx, userID)
 	if err != nil {
 		return nil, nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, nil, fmt.Errorf("commit offline warning snapshot: %w", err)
 	}
+	warnings := make(map[int][]ContentWarning)
+	dismissals := make(map[int][]DismissedContentWarning)
+	for id, idx := range index {
+		if len(warningsByID[id]) > 0 {
+			warnings[idx] = warningsByID[id]
+		}
+		if len(dismissalsByID[id]) > 0 {
+			dismissals[idx] = dismissalsByID[id]
+		}
+	}
 	return warnings, dismissals, nil
-}
-
-func loadOfflineContentWarnings(ctx context.Context, tx *sql.Tx, userID string, index map[string]int) (map[int][]ContentWarning, error) {
-	rows, err := tx.QueryContext(ctx, `
-		SELECT id, work_id, openwarnings_id, label, domain, severity, note, source, source_url, created_at, updated_at
-		FROM work_content_warnings
-		WHERE work_id IN (SELECT w.id FROM works w WHERE `+visibleWork+`)
-		ORDER BY work_id, `+contentWarningOrderSQL, userID, userID, userID, userID)
-	if err != nil {
-		return nil, fmt.Errorf("load offline work_content_warnings: %w", err)
-	}
-	defer rows.Close()
-
-	byIdx := make(map[int][]ContentWarning)
-	for rows.Next() {
-		var cw ContentWarning
-		if err := rows.Scan(&cw.ID, &cw.WorkID, &cw.WarningID, &cw.Label, &cw.Domain, &cw.Severity, &cw.Note, &cw.Source, &cw.SourceURL, &cw.CreatedAt, &cw.UpdatedAt); err != nil {
-			return nil, fmt.Errorf("scan offline work_content_warnings: %w", err)
-		}
-		cw.Origin = ContentWarningOriginLocal
-		if idx, ok := index[cw.WorkID]; ok {
-			byIdx[idx] = append(byIdx[idx], cw)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate offline work_content_warnings: %w", err)
-	}
-	return byIdx, nil
-}
-
-func loadOfflineContentWarningDismissals(ctx context.Context, tx *sql.Tx, userID string, index map[string]int) (map[int][]DismissedContentWarning, error) {
-	rows, err := tx.QueryContext(ctx, `
-		SELECT d.work_id, d.warning_id, d.label, d.created_at
-		FROM work_content_warning_dismissals d
-		JOIN works w ON w.id = d.work_id
-		WHERE `+visibleWork+`
-		ORDER BY d.work_id, d.created_at DESC, d.warning_id ASC`, userID, userID, userID, userID)
-	if err != nil {
-		return nil, fmt.Errorf("load offline work_content_warning_dismissals: %w", err)
-	}
-	defer rows.Close()
-
-	byIdx := make(map[int][]DismissedContentWarning)
-	for rows.Next() {
-		var workID string
-		var d DismissedContentWarning
-		if err := rows.Scan(&workID, &d.WarningID, &d.Label, &d.CreatedAt); err != nil {
-			return nil, fmt.Errorf("scan offline work_content_warning_dismissals: %w", err)
-		}
-		if idx, ok := index[workID]; ok {
-			byIdx[idx] = append(byIdx[idx], d)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate offline work_content_warning_dismissals: %w", err)
-	}
-	return byIdx, nil
 }
 
 // Include every stored identifier and its equivalent ISBN form when available.

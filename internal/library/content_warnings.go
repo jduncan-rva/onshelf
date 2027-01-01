@@ -205,6 +205,43 @@ func (s *Store) loadContentWarningDismissals(ctx context.Context, workID string)
 	return out, rows.Err()
 }
 
+// loadPersistedWarningSnapshot reads both sides of warning overrides in the caller's transaction.
+func loadPersistedWarningSnapshot(ctx context.Context, tx *sql.Tx, userID string) (map[string][]ContentWarning, map[string][]DismissedContentWarning, error) {
+	warnings := make(map[string][]ContentWarning)
+	dismissals := make(map[string][]DismissedContentWarning)
+	err := eachTxRow(ctx, tx, `
+  SELECT id, work_id, openwarnings_id, label, domain, severity, note, source, source_url, created_at, updated_at
+  FROM work_content_warnings WHERE work_id IN (`+visibleWorkIDs+`)
+  ORDER BY work_id, `+contentWarningOrderSQL, visibleArgs(userID), func(rows *sql.Rows) error {
+		var cw ContentWarning
+		if err := rows.Scan(&cw.ID, &cw.WorkID, &cw.WarningID, &cw.Label, &cw.Domain, &cw.Severity, &cw.Note, &cw.Source, &cw.SourceURL, &cw.CreatedAt, &cw.UpdatedAt); err != nil {
+			return err
+		}
+		cw.Origin = ContentWarningOriginLocal
+		warnings[cw.WorkID] = append(warnings[cw.WorkID], cw)
+		return nil
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("load persisted content warnings: %w", err)
+	}
+	err = eachTxRow(ctx, tx, `
+  SELECT work_id, warning_id, label, created_at FROM work_content_warning_dismissals
+  WHERE work_id IN (`+visibleWorkIDs+`)
+  ORDER BY work_id, created_at DESC, warning_id ASC`, visibleArgs(userID), func(rows *sql.Rows) error {
+		var id string
+		var d DismissedContentWarning
+		if err := rows.Scan(&id, &d.WarningID, &d.Label, &d.CreatedAt); err != nil {
+			return err
+		}
+		dismissals[id] = append(dismissals[id], d)
+		return nil
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("load persisted content warning dismissals: %w", err)
+	}
+	return warnings, dismissals, nil
+}
+
 func clearContentWarningDismissalTx(ctx context.Context, tx *sql.Tx, workID, warningID string) error {
 	if warningID == "" {
 		return nil

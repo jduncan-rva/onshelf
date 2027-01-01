@@ -431,7 +431,8 @@ func TestOfflineWarningSnapshotAcrossOverrideCommit(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	index := map[string]int{w.ID: 0}
-	warnings, err := loadOfflineContentWarnings(ctx, tx, alice, index)
+	var count int
+	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM work_content_warnings`).Scan(&count)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,10 +441,12 @@ func TestOfflineWarningSnapshotAcrossOverrideCommit(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	dismissals, err := loadOfflineContentWarningDismissals(ctx, tx, alice, index)
+	warningsByID, dismissalsByID, err := loadPersistedWarningSnapshot(ctx, tx, alice)
 	if err != nil {
 		t.Fatal(err)
 	}
+	warnings := map[int][]ContentWarning{index[w.ID]: warningsByID[w.ID]}
+	dismissals := map[int][]DismissedContentWarning{index[w.ID]: dismissalsByID[w.ID]}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}

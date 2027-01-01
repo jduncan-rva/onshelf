@@ -1045,3 +1045,52 @@ func TestContentWarningsUpdateLinksDismissedIDAtomically(t *testing.T) {
 		t.Fatalf("duplicate openwarnings_id update err = %v, want ErrInvalidInput", err)
 	}
 }
+
+func TestContentWarningExportOfflineParity(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _, alice, bob := openCWTestStore(t)
+	work, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Visible", Owned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden, err := s.CreateWork(ctx, bob, CreateWorkInput{Title: "Hidden", Owned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct{ user, id, label, severity string }{{alice, work.ID, "Fire", "minor"}, {alice, work.ID, "Violence", "graphic"}, {bob, hidden.ID, "Hidden warning", "minor"}} {
+		if _, err := s.AddContentWarning(ctx, item.user, item.id, ContentWarningInput{Label: item.label, Severity: item.severity}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.DismissContentWarning(ctx, alice, work.ID, "dismissed", "Dismissed"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DismissContentWarning(ctx, bob, hidden.ID, "hidden", "Hidden"); err != nil {
+		t.Fatal(err)
+	}
+	exported, err := s.ExportWorks(ctx, alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(exported) != 1 || exported[0].ID != work.ID {
+		t.Fatalf("visible exports: %+v", exported)
+	}
+	warnings, dismissals, err := s.loadOfflineWarningSnapshot(ctx, alice, map[string]int{work.ID: 0, hidden.ID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(warnings[0], exported[0].ContentWarnings) || !reflect.DeepEqual(dismissals[0], exported[0].DismissedContentWarnings) {
+		t.Fatalf("offline persisted warnings or dismissals differ from export: %v %v", warnings, dismissals)
+	}
+	if len(warnings[1]) != 0 || len(dismissals[1]) != 0 {
+		t.Fatalf("hidden work leaked: %v %v", warnings, dismissals)
+	}
+	offline, err := s.OfflineWorks(ctx, alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(offline) != 1 || !reflect.DeepEqual(offline[0].ContentWarnings, projectOfflineContentWarnings(exported[0].ContentWarnings)) {
+		t.Fatalf("offline warnings differ from export: %+v", offline)
+	}
+}
