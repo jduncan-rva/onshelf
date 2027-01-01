@@ -107,3 +107,17 @@ test('formatSeriesMatchSummary formats owned counts, sorted gaps, and complete s
   );
   assert.equal(formatSeriesMatchSummary({}), '0 owned · complete');
 });
+
+test('catalog ranks folded display-name prefixes ahead of visible entry matches, stably and within caps', () => {
+  const authors = [{ name: 'Other Émile' }, { name: 'Émile O’Neil' }, { name: 'Emile O-Neil Smith' }];
+  const series = [
+    { name: 'Other', entries: [{ work: { title: 'Émile O Neil', authors: [] } }], missing_positions: [] },
+    { name: 'Émile O’Neil stories', entries: [], missing_positions: [] },
+    { name: 'Emile O-Neil tales', entries: [], missing_positions: [] },
+    { name: 'Last', entries: [{ work: { title: '', authors: [{ name: 'Emile O Neil' }] } }], missing_positions: [] }
+  ];
+  const result = catalogMatches({ authors, series, q: 'émile  o-neil', limit: 3 });
+  assert.deepEqual(result.authors, authors.slice(1));
+  assert.deepEqual(result.series, [series[1], series[2], series[0]]);
+  assert.deepEqual(catalogMatches({ authors, series, q: '!!!' }), { authors: [], series: [] });
+});

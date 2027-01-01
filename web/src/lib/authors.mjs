@@ -1,3 +1,5 @@
+import { fold } from './searchText.mjs';
+
 /**
  * Authors directory helpers: filtering, sorting, and sort-header toggling.
  * Shared by AuthorsView and node unit tests.
@@ -13,14 +15,14 @@ export const AUTHOR_SORT_KEYS = /** @type {const} */ ([
 ]);
 
 /**
- * Filters authors by trimmed, case-insensitive substring match on name.
+ * Filters authors by normalized substring match on name.
  * Does not mutate the input array.
  */
 export function filterAuthors(list, q) {
   if (!Array.isArray(list)) return [];
-  const needle = typeof q === 'string' ? q.trim().toLowerCase() : '';
+  const needle = fold(q);
   if (!needle) return [...list];
-  return list.filter((a) => (a.name ?? '').toLowerCase().includes(needle));
+  return list.filter((a) => fold(a.name).includes(needle));
 }
 
 /**
