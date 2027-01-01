@@ -126,8 +126,8 @@
                 </tr>
                 <tr>
                   <td>Scopes</td>
-                  <td>Defaults to <code>openid profile email</code> (plus <code>groups</code> when <code>ONSHELF_SSO_TRUST_ADMIN_ROLE=1</code>). Custom scopes must include <code>openid</code></td>
-                  <td>Defaults to <code>openid profile email</code> (plus <code>groups</code> when <code>ONSHELF_SSO_TRUST_ADMIN_ROLE=1</code>). Custom scopes are sent verbatim without adding <code>groups</code></td>
+                  <td>Defaults to <code>openid profile email</code>. Custom scopes must include <code>openid</code></td>
+                  <td>Defaults to <code>openid profile email</code>. Custom scopes are sent verbatim</td>
                 </tr>
                 <tr>
                   <td>Token verification</td>
@@ -151,7 +151,6 @@
               <li><code>email_verified</code> — JSON boolean <code>true</code></li>
               <li><code>name</code> — non-empty display name (up to 255 bytes)</li>
             </ul>
-            <p>In addition, <code>groups</code> is ignored unless admin group mapping is enabled (see <a href="#admin-mapping">Admin Group Mapping</a>).</p>
 
             <h2 id="redirect-url">Redirect URL to Register</h2>
             <p>Set <code>ONSHELF_SSO_REDIRECT_URL</code> to the exact public callback URL for your OnShelf instance and register the same string as an allowed redirect URI at your identity provider:</p>
@@ -211,7 +210,7 @@
                 </tr>
                 <tr>
                   <td><code>ONSHELF_SSO_SCOPES</code></td>
-                  <td><code>openid profile email</code> (plus <code>groups</code> if <code>TRUST_ADMIN_ROLE=1</code>)</td>
+                  <td><code>openid profile email</code></td>
                   <td>Space-separated scopes; discovery mode must include <code>openid</code></td>
                 </tr>
                 <tr>
@@ -230,21 +229,6 @@
                   <td><code>1</code> to link a first-time SSO identity to an existing account by verified email</td>
                 </tr>
                 <tr>
-                  <td><code>ONSHELF_SSO_ALLOW_PROVISIONING</code></td>
-                  <td><code>0</code></td>
-                  <td><code>1</code> to create a new account for an unmapped SSO identity</td>
-                </tr>
-                <tr>
-                  <td><code>ONSHELF_SSO_TRUST_ADMIN_ROLE</code></td>
-                  <td><code>0</code></td>
-                  <td><code>1</code> to grant <code>admin</code> to newly provisioned users in <code>ADMIN_GROUP</code></td>
-                </tr>
-                <tr>
-                  <td><code>ONSHELF_SSO_ADMIN_GROUP</code></td>
-                  <td><code>admin</code></td>
-                  <td>Exact, case-sensitive group name mapped to admin (max 255 bytes)</td>
-                </tr>
-                <tr>
                   <td><code>ONSHELF_SSO_RESOURCE_URI</code></td>
                   <td><em>(unset)</em></td>
                   <td><strong>Discovery mode only:</strong> canonical HTTPS API URL (no userinfo, query, or fragment) enabling RFC 9068 Bearer access tokens</td>
@@ -257,14 +241,15 @@
               </tbody>
             </table>
 
+            <p>The retired <code>ONSHELF_SSO_ALLOW_PROVISIONING</code>, <code>ONSHELF_SSO_TRUST_ADMIN_ROLE</code>, and <code>ONSHELF_SSO_ADMIN_GROUP</code> variables are ignored if still set, so they can be removed without blocking upgrades.</p>
+
             <h3 id="startup-rules">Startup Failure Rules</h3>
             <p><code>onshelf serve</code> exits before listening if any of these checks fail:</p>
             <ul>
-              <li>Setting <strong>any</strong> <code>ONSHELF_SSO_*</code> variable alone (such as <code>LABEL</code>, <code>AUTO_REDIRECT</code>, <code>ADMIN_GROUP</code>, a policy flag, <code>RESOURCE_URI</code>, or <code>INTROSPECTION</code>) triggers full validation and fails without the required client and mode settings.</li>
+              <li>Setting <strong>any</strong> <code>ONSHELF_SSO_*</code> variable alone (such as <code>LABEL</code>, <code>AUTO_REDIRECT</code>, a policy flag, <code>RESOURCE_URI</code>, or <code>INTROSPECTION</code>) triggers full validation and fails without the required client and mode settings.</li>
               <li><code>CLIENT_ID</code>, <code>CLIENT_SECRET</code>, or <code>REDIRECT_URL</code> is missing, or <code>REDIRECT_URL</code> is not an absolute <code>http(s)</code> URL ending in <code>/api/v1/auth/sso/callback</code> (with no query or fragment).</li>
               <li><code>LABEL</code> contains control characters or exceeds 64 characters after trimming.</li>
-              <li><code>ADMIN_GROUP</code> exceeds 255 bytes.</li>
-              <li>Any boolean flag (<code>AUTO_REDIRECT</code>, <code>ALLOW_EMAIL_LINKING</code>, <code>ALLOW_PROVISIONING</code>, <code>TRUST_ADMIN_ROLE</code>, <code>INTROSPECTION</code>) is set to anything other than empty, <code>0</code>, or <code>1</code> (values like <code>true</code> or <code>yes</code> are rejected).</li>
+              <li>Any boolean flag (<code>AUTO_REDIRECT</code>, <code>ALLOW_EMAIL_LINKING</code>, <code>INTROSPECTION</code>) is set to anything other than empty, <code>0</code>, or <code>1</code> (values like <code>true</code> or <code>yes</code> are rejected).</li>
               <li>Both discovery (<code>ISSUER_URL</code>) and explicit (<code>AUTH_URL</code>, <code>TOKEN_URL</code>, <code>USERINFO_URL</code>, <code>NAMESPACE</code>) variables are set.</li>
               <li>Discovery mode specifies custom <code>SCOPES</code> without <code>openid</code>, or <code>ISSUER_URL</code> is not an absolute <code>https://</code> URL without a fragment.</li>
               <li>Explicit mode omits any of <code>AUTH_URL</code>, <code>TOKEN_URL</code>, <code>USERINFO_URL</code>, or <code>NAMESPACE</code>, uses a non-HTTPS or fragment-bearing URL, or sets <code>NAMESPACE</code> over 255 bytes.</li>
@@ -272,24 +257,14 @@
               <li><code>INTROSPECTION=1</code> is set without <code>RESOURCE_URI</code>.</li>
             </ul>
 
-            <h2 id="account-linking">Account Linking &amp; Provisioning</h2>
-            <p>On callback, OnShelf resolves the validated <code>(provider, sub)</code> identity inside a single database transaction:</p>
+            <h2 id="account-linking">Account Linking</h2>
+            <p>OnShelf never creates accounts or families during SSO sign-in, and it never assigns roles from provider claims. On callback, OnShelf resolves the validated <code>(provider, sub)</code> identity inside a single database transaction:</p>
             <ol>
               <li><strong>Existing link wins:</strong> if <code>(provider, sub)</code> is already mapped in <code>sso_identities</code>, that user signs in immediately. A later email change at the provider never moves the link to a different account.</li>
-              <li><strong>Email linking (<code>ONSHELF_SSO_ALLOW_EMAIL_LINKING=1</code>):</strong> if no link exists yet but a local user matches the lowercased verified <code>email</code>, OnShelf permanently links the identity to that account without modifying its password, role, user ID, or library data. Each local account can be linked to <strong>one</strong> SSO identity only; attempting to link a second identity returns <code>not_permitted</code>.</li>
-              <li><strong>Provisioning (<code>ONSHELF_SSO_ALLOW_PROVISIONING=1</code>):</strong> if no link and no matching email exist, OnShelf creates a passwordless account (<code>password_hash</code> is empty, so password sign-in cannot match) and links the identity to it.</li>
+              <li><strong>Email linking (<code>ONSHELF_SSO_ALLOW_EMAIL_LINKING=1</code>):</strong> if no link exists yet but an existing local account matches the lowercased verified <code>email</code>, OnShelf permanently links the identity to that account without modifying its password, role, user ID, or library data. Each local account can be linked to <strong>one</strong> SSO identity only; attempting to link a second identity returns <code>not_permitted</code>.</li>
+              <li><strong>Otherwise:</strong> the sign-in is refused with <code>not_permitted</code>. An unknown email never creates an account, even with email linking enabled.</li>
             </ol>
-            <p>With both flags at their default of <code>0</code>, only previously linked identities can sign in. For a typical household, enable both <code>ONSHELF_SSO_ALLOW_EMAIL_LINKING=1</code> and <code>ONSHELF_SSO_ALLOW_PROVISIONING=1</code> so existing local accounts link cleanly on first SSO sign-in while new household members get provisioned automatically.</p>
-
-            <h2 id="admin-mapping">Admin Group Mapping</h2>
-            <p>Newly provisioned accounts default to the <code>member</code> role. To grant <code>admin</code> from your identity provider during provisioning, set <code>ONSHELF_SSO_TRUST_ADMIN_ROLE=1</code> and optionally set <code>ONSHELF_SSO_ADMIN_GROUP</code> (default <code>admin</code>).</p>
-            <ul>
-              <li>When <code>ONSHELF_SSO_TRUST_ADMIN_ROLE=0</code>, the <code>groups</code> claim in UserInfo is completely ignored regardless of shape or size (within the 1 MiB response limit) and never blocks sign-in or grants admin.</li>
-              <li>When <code>ONSHELF_SSO_TRUST_ADMIN_ROLE=1</code>, an optional <code>groups</code> claim must be a JSON array of strings (no <code>null</code> elements, at most 255 entries, each up to 255 bytes). Malformed or oversized claims reject sign-in with <code>rejected</code>.</li>
-              <li>Membership is checked by exact, case- and whitespace-sensitive equality against <code>ONSHELF_SSO_ADMIN_GROUP</code>. Missing or <code>null</code> groups resolve to <code>member</code>.</li>
-              <li>Role mapping applies <strong>only when creating a newly provisioned account</strong>. Existing linked accounts—including accounts linked by email—keep their current role.</li>
-            </ul>
-            <p>When using default scopes with <code>ONSHELF_SSO_TRUST_ADMIN_ROLE=1</code>, OnShelf requests <code>openid profile email groups</code> automatically. If you override <code>ONSHELF_SSO_SCOPES</code>, include <code>groups</code> explicitly (and <code>openid</code> in discovery mode).</p>
+            <p>With <code>ONSHELF_SSO_ALLOW_EMAIL_LINKING</code> at its default of <code>0</code>, only previously linked identities can sign in. Create each household member’s account first (for example with <code>onshelf user create</code>), then let them sign in through SSO; with email linking enabled, their first SSO sign-in links to that account.</p>
 
             <h2 id="auto-redirect">Auto-Redirect</h2>
             <p>With the default <code>ONSHELF_SSO_AUTO_REDIRECT=0</code>, unauthenticated visitors always see the sign-in screen with local email/password fields and the <code>Sign in with &lt;LABEL&gt;</code> button.</p>
@@ -327,11 +302,11 @@
                 </tr>
                 <tr>
                   <td><code>rejected</code></td>
-                  <td>Provider did not return an acceptable verified identity (<code>sub</code>, verified <code>email</code>, <code>name</code>, or valid <code>groups</code> when trusted)</td>
+                  <td>Provider did not return an acceptable verified identity (<code>sub</code>, verified <code>email</code>, or <code>name</code>)</td>
                 </tr>
                 <tr>
                   <td><code>not_permitted</code></td>
-                  <td>Linking or provisioning policy rejected the account, or the local account is already linked to another identity</td>
+                  <td>No existing account matches the verified email (or email linking is off), or the local account is already linked to another identity</td>
                 </tr>
                 <tr>
                   <td><code>setup_required</code></td>
@@ -404,14 +379,10 @@ ONSHELF_SSO_CLIENT_SECRET=your-client-secret
 ONSHELF_SSO_REDIRECT_URL=https://onshelf.example.com/api/v1/auth/sso/callback
 ONSHELF_SSO_ISSUER_URL=https://auth.example.com/application/o/onshelf/
 ONSHELF_SSO_ALLOW_EMAIL_LINKING=1
-ONSHELF_SSO_ALLOW_PROVISIONING=1
-# Optional: map an Authentik group to admin on newly provisioned users
-# ONSHELF_SSO_TRUST_ADMIN_ROLE=1
-# ONSHELF_SSO_ADMIN_GROUP=onshelf-admins
 # Optional: accept RFC 9068 Bearer access tokens on REST and MCP
 # ONSHELF_SSO_RESOURCE_URI=https://onshelf.example.com/api/v1
 # ONSHELF_SSO_INTROSPECTION=1</code></pre>
-            <p>Ensure the provider’s property mappings return <code>email</code>, <code>email_verified: true</code>, and <code>name</code> in UserInfo (and a <code>groups</code> string array when <code>ONSHELF_SSO_TRUST_ADMIN_ROLE=1</code>). If you enable access tokens, issue RS256 JWT access tokens with <code>typ: at+jwt</code>, the exact resource URI in <code>aud</code>, and <code>onshelf:read</code> / <code>onshelf:write</code> scopes.</p>
+            <p>Ensure the provider’s property mappings return <code>email</code>, <code>email_verified: true</code>, and <code>name</code> in UserInfo. If you enable access tokens, issue RS256 JWT access tokens with <code>typ: at+jwt</code>, the exact resource URI in <code>aud</code>, and <code>onshelf:read</code> / <code>onshelf:write</code> scopes.</p>
 
             <h3 id="pocketid">PocketID</h3>
             <p>Create an OIDC client in PocketID with callback URL <code>https://onshelf.example.com/api/v1/auth/sso/callback</code> and copy the generated client ID and secret. The issuer URL is your PocketID base URL without a trailing path:</p>
@@ -420,11 +391,7 @@ ONSHELF_SSO_CLIENT_ID=your-client-id
 ONSHELF_SSO_CLIENT_SECRET=your-client-secret
 ONSHELF_SSO_REDIRECT_URL=https://onshelf.example.com/api/v1/auth/sso/callback
 ONSHELF_SSO_ISSUER_URL=https://id.example.com
-ONSHELF_SSO_ALLOW_EMAIL_LINKING=1
-ONSHELF_SSO_ALLOW_PROVISIONING=1
-# Optional: map a PocketID user group to admin on newly provisioned users
-# ONSHELF_SSO_TRUST_ADMIN_ROLE=1
-# ONSHELF_SSO_ADMIN_GROUP=admin</code></pre>
+ONSHELF_SSO_ALLOW_EMAIL_LINKING=1</code></pre>
             <p>Check that PocketID includes verified email addresses and display names for allowed users. Omit <code>ONSHELF_SSO_SCOPES</code> to use the defaults.</p>
 
             <h3 id="keycloak">Keycloak</h3>
@@ -435,10 +402,9 @@ ONSHELF_SSO_CLIENT_SECRET=your-client-secret
 ONSHELF_SSO_REDIRECT_URL=https://onshelf.example.com/api/v1/auth/sso/callback
 ONSHELF_SSO_ISSUER_URL=https://auth.example.com/realms/onshelf
 ONSHELF_SSO_ALLOW_EMAIL_LINKING=1
-ONSHELF_SSO_ALLOW_PROVISIONING=1
 # Optional: automatically redirect unauthenticated online visits to SSO
 # ONSHELF_SSO_AUTO_REDIRECT=1</code></pre>
-            <p>Confirm users have verified email addresses and a populated display name (first/last name or <code>name</code> claim) so UserInfo returns <code>email_verified: true</code> and non-empty <code>name</code>. To use <code>ONSHELF_SSO_TRUST_ADMIN_ROLE=1</code>, add a Group Membership protocol mapper emitting a flat string array (without leading slashes) in the UserInfo <code>groups</code> claim and ensure the <code>groups</code> scope is available to the client.</p>
+            <p>Confirm users have verified email addresses and a populated display name (first/last name or <code>name</code> claim) so UserInfo returns <code>email_verified: true</code> and non-empty <code>name</code>.</p>
           </article>
         </div>
       </div>

@@ -130,11 +130,11 @@
                 <tr><td><code>AUTH_URL</code>, <code>TOKEN_URL</code>, <code>USERINFO_URL</code>, <code>NAMESPACE</code></td><td>URL / text</td><td>Explicit mode for plain OAuth2 providers.</td></tr>
                 <tr><td><code>SCOPES</code></td><td>space-separated</td><td>Scopes to request.</td></tr>
                 <tr><td><code>LABEL</code></td><td>text</td><td>Name shown on the sign-in button.</td></tr>
-                <tr><td><code>AUTO_REDIRECT</code>, <code>ALLOW_EMAIL_LINKING</code>, <code>ALLOW_PROVISIONING</code>, <code>TRUST_ADMIN_ROLE</code>, <code>INTROSPECTION</code></td><td><code>0</code> or <code>1</code></td><td>Behavior switches. Any other value is a startup error.</td></tr>
-                <tr><td><code>ADMIN_GROUP</code></td><td>text</td><td>Provider group that maps to the admin role.</td></tr>
+                <tr><td><code>AUTO_REDIRECT</code>, <code>ALLOW_EMAIL_LINKING</code>, <code>INTROSPECTION</code></td><td><code>0</code> or <code>1</code></td><td>Behavior switches. Any other value is a startup error.</td></tr>
                 <tr><td><code>RESOURCE_URI</code></td><td>URL</td><td>Enables provider-issued access tokens for the API and MCP endpoint.</td></tr>
               </tbody>
             </table>
+            <p>The retired <code>ALLOW_PROVISIONING</code>, <code>TRUST_ADMIN_ROLE</code>, and <code>ADMIN_GROUP</code> variables are ignored if still set. Remove them at your own pace; leaving them in place does not block startup or upgrades.</p>
 
             <h2 id="cli">Command-line reference</h2>
             <p>The <code>onshelf</code> binary is a single executable. Running it with no subcommand is the same as <code>onshelf serve</code>. Every subcommand except <code>version</code> opens the instance under <code>ONSHELF_DATA_DIR</code>: the control registry at <code>control.db</code> and each family's database at <code>families/&lt;family_id&gt;/onshelf.db</code>. Run them as the same user and with the same environment as the server. Only <code>serve</code> requires the master key; offline utilities (<code>healthcheck</code>, <code>version</code>, <code>backup</code>, <code>check</code>, <code>import</code>, <code>export</code>, <code>user</code>) do not. Commands that take <code>--user</code> match the account by email, ignoring case.</p>
