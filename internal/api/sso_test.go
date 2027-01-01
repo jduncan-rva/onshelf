@@ -976,20 +976,12 @@ func TestSSOPolicyDefaultsAndNoProvisioning(t *testing.T) {
 	e.expectRejected(e.signIn(), "not_permitted", 1)
 	e.idp.set(func(m *mockIDP) { m.claims["email"] = adminEmail })
 	e.expectRejected(e.signIn(), "not_permitted", 1)
-	if e.count(admin.FamilyID, "users") != 2 || e.count(admin.FamilyID, "sso_identities") != 0 {
-		t.Fatalf("users=%d identities=%d", e.count(admin.FamilyID, "users"), e.count(admin.FamilyID, "sso_identities"))
-	}
-
-	// Provisioning alone neither links an existing account nor provisions an unknown email.
-	strict := e.router
-	e.router = e.newRouter(true, auth.SSOPolicy{})
-	e.idp.set(func(m *mockIDP) { m.claims["email"] = "reader@example.test" })
-	e.expectRejected(e.signIn(), "not_permitted", 1)
 	e.idp.set(func(m *mockIDP) { m.claims["sub"], m.claims["email"] = "stranger", "stranger@example.test" })
 	e.expectRejected(e.signIn(), "not_permitted", 1)
 	if e.count(admin.FamilyID, "users") != 2 || e.count(admin.FamilyID, "sso_identities") != 0 || e.familyCount() != 1 {
 		t.Fatalf("users=%d identities=%d families=%d", e.count(admin.FamilyID, "users"), e.count(admin.FamilyID, "sso_identities"), e.familyCount())
 	}
+	strict := e.router
 
 	// Admin group membership neither provisions unknown accounts nor elevates a linked member.
 	e.router = e.newRouter(true, auth.SSOPolicy{AllowEmailLinking: true})

@@ -15,10 +15,9 @@ var ErrSSONotPermitted = errors.New("sso sign-in not permitted")
 // SSOIdentity is a validated identity asserted by the configured provider.
 // Email is normalized and provider-verified.
 type SSOIdentity struct {
-	Provider    string
-	Subject     string
-	Email       string
-	DisplayName string
+	Provider string
+	Subject  string
+	Email    string
 }
 
 // SSOPolicy holds the operator's explicit permissions for identities that are

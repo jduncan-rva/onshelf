@@ -116,7 +116,7 @@ func TestSSOClaimsValidation(t *testing.T) {
 	t.Parallel()
 	valid := ssoClaims{Subject: "sub-1", Email: " Reader@Example.Test ", EmailVerified: true, Name: " Reader "}
 	got, err := valid.identity("idp")
-	want := SSOIdentity{Provider: "idp", Subject: "sub-1", Email: "reader@example.test", DisplayName: "Reader"}
+	want := SSOIdentity{Provider: "idp", Subject: "sub-1", Email: "reader@example.test"}
 	if err != nil || got != want {
 		t.Fatalf("identity = %+v (err=%v), want %+v", got, err, want)
 	}

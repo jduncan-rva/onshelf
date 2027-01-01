@@ -34,7 +34,7 @@ func TestPasswordRoutes(t *testing.T) {
 	if _, err := conn.ExecContext(ctx, `UPDATE users SET password_hash = '' WHERE id = ?`, member.ID); err != nil {
 		t.Fatal(err)
 	}
-	identity := auth.SSOIdentity{Provider: "idp", Subject: "reader", Email: "reader@example.test", DisplayName: "Reader"}
+	identity := auth.SSOIdentity{Provider: "idp", Subject: "reader", Email: "reader@example.test"}
 	member, err = store.LinkSSOIdentity(ctx, identity, member.ID, auth.SSOPolicy{AllowEmailLinking: true})
 	if err != nil {
 		t.Fatal(err)

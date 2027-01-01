@@ -31,9 +31,9 @@ func countRows(t *testing.T, conn *sql.DB, table string) int {
 
 var (
 	ssoAllowAll = SSOPolicy{AllowEmailLinking: true}
-	ssoReader   = SSOIdentity{Provider: "idp", Subject: "reader", Email: "reader@example.test", DisplayName: "Reader"}
+	ssoReader   = SSOIdentity{Provider: "idp", Subject: "reader", Email: "reader@example.test"}
 	// ssoAsMember carries the verified email of the fixture's local member.
-	ssoAsMember = SSOIdentity{Provider: "idp", Subject: "member-sub", Email: "member@example.test", DisplayName: "Changed"}
+	ssoAsMember = SSOIdentity{Provider: "idp", Subject: "member-sub", Email: "member@example.test"}
 )
 
 // newSSOHousehold returns a store with a local admin and a local member.
@@ -185,11 +185,11 @@ func TestSSOIdentityLinkConflictsAndAdoption(t *testing.T) {
 		t.Fatalf("adopt with mismatched email: got %v, want ErrSSONotPermitted", err)
 	}
 	// Conflicting subject for the same user and the same subject for another user both fail.
-	rival := SSOIdentity{Provider: "idp", Subject: "rival-sub", Email: member.Email, DisplayName: "Rival"}
+	rival := SSOIdentity{Provider: "idp", Subject: "rival-sub", Email: member.Email}
 	if _, err := store.LinkSSOIdentity(ctx, rival, member.ID, ssoAllowAll); !errors.Is(err, ErrSSONotPermitted) {
 		t.Fatalf("rival subject: got %v, want ErrSSONotPermitted", err)
 	}
-	sameSubOtherEmail := SSOIdentity{Provider: ssoAsMember.Provider, Subject: ssoAsMember.Subject, Email: admin.Email, DisplayName: "Admin"}
+	sameSubOtherEmail := SSOIdentity{Provider: ssoAsMember.Provider, Subject: ssoAsMember.Subject, Email: admin.Email}
 	if _, err := store.LinkSSOIdentity(ctx, sameSubOtherEmail, admin.ID, ssoAllowAll); !errors.Is(err, ErrSSONotPermitted) {
 		t.Fatalf("reused subject: got %v, want ErrSSONotPermitted", err)
 	}

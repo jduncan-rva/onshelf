@@ -467,5 +467,5 @@ func (c ssoClaims) identity(namespace string) (SSOIdentity, error) {
 	if name == "" || len(name) > ssoMaxClaimLength {
 		return reject("missing or oversized name claim")
 	}
-	return SSOIdentity{Provider: namespace, Subject: c.Subject, Email: email, DisplayName: name}, nil
+	return SSOIdentity{Provider: namespace, Subject: c.Subject, Email: email}, nil
 }
