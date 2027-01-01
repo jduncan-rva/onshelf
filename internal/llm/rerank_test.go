@@ -54,7 +54,8 @@ func TestRerankClient(t *testing.T) {
 		"negative":     `{"results":[{"index":0,"relevance_score":1},{"index":-1,"relevance_score":1}]}`,
 		"duplicate":    `{"results":[{"index":0,"relevance_score":1},{"index":0,"relevance_score":1}]}`,
 		"missing":      `{"results":[{"index":0,"relevance_score":1},{"index":1}]}`,
-		"non-finite":   `{"results":[{"index":0,"relevance_score":1e999},{"index":1,"relevance_score":1}]}`,
+		"null score":   `{"results":[{"index":0,"relevance_score":null},{"index":1,"relevance_score":1}]}`,
+		"overflow":     `{"results":[{"index":0,"relevance_score":1e999},{"index":1,"relevance_score":1}]}`,
 	} {
 		reply = body
 		_, err := c.Rerank(context.Background(), "q", []string{"a", "b"})
