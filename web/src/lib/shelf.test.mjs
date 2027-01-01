@@ -16,6 +16,8 @@ import {
   buildShelfFilterState,
   buildWorksUrl,
   canStartShelfAppend,
+  checkHandoffLabel,
+  resolveCheckHandoff,
   createDebouncer,
   defaultSortLabel,
   describeShelfFilters,
@@ -1397,4 +1399,18 @@ test('tbrEmptyState distinguishes empty TBR, empty Wishlist, and filtered no-mat
   assert.equal(tbrEmptyState({ format: 'audiobook' }).kind, 'no_matches');
   assert.equal(tbrEmptyState({ format: 'ebook' }).kind, 'no_matches');
   assert.equal(tbrEmptyState({ provider: 'kindle' }).kind, 'no_matches');
+});
+
+test('resolveCheckHandoff checks the trimmed draft and commits it only when it changed', () => {
+  assert.deepEqual(resolveCheckHandoff('Dune', '  Dune Messiah  '), { query: 'Dune Messiah', commit: 'Dune Messiah' });
+  assert.deepEqual(resolveCheckHandoff('Dune', ' Dune '), { query: 'Dune', commit: null });
+  assert.deepEqual(resolveCheckHandoff('Dune', '   '), { query: 'Dune', commit: null });
+  assert.deepEqual(resolveCheckHandoff('  Dune  '), { query: 'Dune', commit: null });
+  assert.deepEqual(resolveCheckHandoff('', ''), { query: '', commit: null });
+});
+
+test('checkHandoffLabel names the trimmed query and is empty without one', () => {
+  assert.equal(checkHandoffLabel(' Dune '), 'Check household & catalogs for “Dune”');
+  assert.equal(checkHandoffLabel('   '), '');
+  assert.equal(checkHandoffLabel(), '');
 });
