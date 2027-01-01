@@ -100,6 +100,9 @@
   let addPrefill = $state<AddBookPrefill | null>(null);
   let addReturnFocus = $state<HTMLElement | null>(null);
   let refreshTick = $state(0);
+  let confirmOpen = $state(confirmer.current() !== null);
+
+  $effect(() => confirmer.subscribe(() => { confirmOpen = confirmer.current() !== null; }));
 
   $effect(() => {
     void shell.then((s) => { shellStatus = s; });
@@ -631,16 +634,31 @@
           <div class="page-title truncate" aria-hidden="true">
             {viewLabel(route)}
           </div>
-          <AccountMenu
-            {user}
-            {theme}
-            activeView={route.view}
-            activeSettingsSection={route.settingsSection}
-            variant="header"
-            onNavigateSettings={navigateSettings}
-            onToggleTheme={toggleTheme}
-            onLogout={logout}
-          />
+          <div class="flex shrink-0 items-center gap-2">
+            {#if mode === 'online' && !addOpen && !missingVolume && !confirmOpen}
+              <button
+                type="button"
+                onclick={() => void focusGlobalSearch()}
+                aria-label="Search books"
+                class="touch-target flex h-11 w-11 items-center justify-center rounded-full border p-0"
+                style="border-color: var(--border); color: var(--ink);"
+              >
+                <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m21 21-4.35-4.35m0 0A7.5 7.5 0 1 0 6.05 6.05a7.5 7.5 0 0 0 10.6 10.6Z" />
+                </svg>
+              </button>
+            {/if}
+            <AccountMenu
+              {user}
+              {theme}
+              activeView={route.view}
+              activeSettingsSection={route.settingsSection}
+              variant="header"
+              onNavigateSettings={navigateSettings}
+              onToggleTheme={toggleTheme}
+              onLogout={logout}
+            />
+          </div>
         </header>
       {/if}
 
