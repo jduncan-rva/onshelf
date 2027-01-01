@@ -13,11 +13,17 @@ import (
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
+	"modernc.org/sqlite"
 )
 
 func newDiscoverTestEnv(t *testing.T) (*Store, *auth.Store, string, string, *time.Time) {
 	t.Helper()
-	conn, err := db.Open(filepath.Join(t.TempDir(), "onshelf.db"))
+	return newDiscoverTestEnvAt(t, filepath.Join(t.TempDir(), "onshelf.db"))
+}
+
+func newDiscoverTestEnvAt(t *testing.T, path string) (*Store, *auth.Store, string, string, *time.Time) {
+	t.Helper()
+	conn, err := db.Open(path)
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -41,6 +47,76 @@ func newDiscoverTestEnv(t *testing.T) (*Store, *auth.Store, string, string, *tim
 
 func ptrFloat(v float64) *float64 { return &v }
 func ptrStr(v string) *string     { return &v }
+
+func TestDiscoverRailSnapshot(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "onshelf.db")
+	reader, _, userID, _, now := newDiscoverTestEnvAt(t, path)
+	oldGen := now.UnixMilli()
+
+	if err := reader.ReplaceDiscoverCandidates(ctx, userID, []DiscoverCandidate{
+		{Title: "Old first"}, {Title: "Old second"},
+	}, 5, DiscoverRequest{}); err != nil {
+		t.Fatalf("seed old generation: %v", err)
+	}
+	if err := reader.SetDiscoverStatus(ctx, userID, DiscoverStatusUnavailable, "refresh failed", 5, DiscoverRequest{}); err != nil {
+		t.Fatalf("mark old generation unavailable: %v", err)
+	}
+
+	writerDB, err := db.Open(path)
+	if err != nil {
+		t.Fatalf("open writer: %v", err)
+	}
+	t.Cleanup(func() { _ = writerDB.Close() })
+	writer := NewStore(writerDB, t.TempDir())
+	newTime := now.Add(time.Hour)
+	writer.now = func() time.Time { return newTime }
+
+	// SQLite calls the connection-local authorizer while preparing the candidate
+	// read. Commit a replacement on the other connection before that read steps.
+	var replaced bool
+	var replaceErr error
+	conn, err := reader.db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("get reader connection: %v", err)
+	}
+	err = conn.Raw(func(driverConn any) error {
+		return driverConn.(sqlite.AuthorizerRegisterer).RegisterAuthorizer(func(action sqlite.AuthorizerActionCode, table, _, _, _ string) sqlite.AuthorizerReturnCode {
+			if action == sqlite.AuthRead && table == "discover_candidates" && !replaced {
+				replaced = true
+				replaceErr = writer.ReplaceDiscoverCandidates(ctx, userID, []DiscoverCandidate{{Title: "New pick"}}, 5, DiscoverRequest{})
+			}
+			return sqlite.AuthorizerOK
+		})
+	})
+	_ = conn.Close() // Return the physical connection to the single-connection pool.
+	if err != nil {
+		t.Fatalf("install reader authorizer: %v", err)
+	}
+
+	assertRail := func(status string, generation int64, wantTitles ...string) {
+		t.Helper()
+		rail, err := reader.GetDiscoverRail(ctx, userID)
+		if err != nil {
+			t.Fatalf("get rail: %v", err)
+		}
+		if !replaced || replaceErr != nil {
+			t.Fatalf("competing replacement called=%v, err=%v", replaced, replaceErr)
+		}
+		titles := make([]string, 0, len(rail.Candidates))
+		for _, candidate := range rail.Candidates {
+			titles = append(titles, candidate.Title)
+		}
+		if rail.Status != status || rail.GeneratedAt == nil || *rail.GeneratedAt != generation || !reflect.DeepEqual(titles, wantTitles) {
+			t.Fatalf("rail = %+v, want status %q, generation %d, titles %v", rail, status, generation, wantTitles)
+		}
+	}
+
+	assertRail(DiscoverStatusUnavailable, oldGen, "Old first", "Old second")
+	assertRail(DiscoverStatusReady, newTime.UnixMilli(), "New pick")
+}
 
 func TestDiscoverTwoUserIsolation(t *testing.T) {
 	t.Parallel()

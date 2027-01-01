@@ -112,18 +112,24 @@ func requireDiscoverUserID(userID string) error {
 	return nil
 }
 
-// GetDiscoverRail returns the caller's persisted status and cached candidates.
+// GetDiscoverRail returns the caller's persisted status and cached candidates from one snapshot.
 // Existing candidates remain visible while status is pending or unavailable.
 func (s *Store) GetDiscoverRail(ctx context.Context, userID string) (*DiscoverRail, error) {
 	if err := requireDiscoverUserID(userID); err != nil {
 		return nil, err
 	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin discover rail: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	rail := &DiscoverRail{
 		Status:     DiscoverStatusPending,
 		Candidates: []DiscoverCandidate{},
 	}
 	var genAt sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT status, generated_at FROM discover_state WHERE user_id = ?`, userID).
+	err = tx.QueryRowContext(ctx, `SELECT status, generated_at FROM discover_state WHERE user_id = ?`, userID).
 		Scan(&rail.Status, &genAt)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("load discover state: %w", err)
@@ -132,7 +138,7 @@ func (s *Store) GetDiscoverRail(ctx context.Context, userID string) (*DiscoverRa
 		v := genAt.Int64
 		rail.GeneratedAt = &v
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 		SELECT id, title, authors_json, openlibrary_work_key, isbn10, isbn13, cover_url, first_published_year, reason
 		FROM discover_candidates
 		WHERE user_id = ?
