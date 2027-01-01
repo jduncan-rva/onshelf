@@ -588,6 +588,30 @@ export function sameRoute(a, b) {
   return formatRoute(a) === formatRoute(b);
 }
 
+/**
+ * Advance the one-shot `/scan?q=` auto-check state.
+ * Tracks `filled` (last query copied into the input) separately from
+ * `executed` (last query whose check actually ran) so an unseen query loaded
+ * while paused waits until Scan becomes active and runs once — while closing
+ * Book Detail after an already-executed check never repeats it.
+ */
+export function stepIncomingScanQuery(prev, rawQuery, paused = false) {
+  const incoming = cleanString(rawQuery);
+  if (!incoming) {
+    return { state: { filled: '', executed: '' }, fill: false, run: false, query: '' };
+  }
+  const fill = incoming !== (prev?.filled ?? '');
+  const alreadyExecuted = incoming === (prev?.executed ?? '');
+  const run = !paused && !alreadyExecuted;
+  const executed = run || alreadyExecuted ? incoming : '';
+  return {
+    state: { filled: incoming, executed },
+    fill,
+    run,
+    query: incoming
+  };
+}
+
 export function viewLabel(route) {
   switch (route?.view) {
     case 'reading':

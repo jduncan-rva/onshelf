@@ -6,6 +6,7 @@
   import { feedback } from '../lib/feedback.mjs';
   import { SHORT_LINK_NOTICE, isKindleProvider, isValidKindleASIN, normalizeKindleASIN, parseLookupInput } from '../lib/kindle.mjs';
   import { CHECK_TIMEOUT_MS, isConnectivityFailure, searchSnapshot } from '../lib/offline.mjs';
+  import { stepIncomingScanQuery } from '../lib/route.mjs';
   import {
     canDetect,
     classifyCameraError,
@@ -78,25 +79,22 @@
   let destroyed = false;
   let permissionStatus: PermissionStatus | null = null;
   let prevExternalPaused = false;
-  let lastIncomingQuery = '';
+  let incomingState = { filled: '', executed: '' };
 
   $effect(() => {
     if (!snapshot) local = null;
   });
 
-  // Pre-fill and run one check per distinct incoming URL query without re-running
-  // on unrelated re-renders, paused toggles (Book Detail close), or identical updates.
+  // Pre-fill each distinct incoming URL query and run it once when Scan is not paused
+  // (including after closing Book Detail on a reloaded `/scan?q=...&book=...`), without
+  // repeating on unrelated re-renders, paused toggles after execution, or identical updates.
   $effect(() => {
-    const incoming = initialQuery.trim();
-    if (!incoming) {
-      lastIncomingQuery = '';
-      return;
-    }
-    if (incoming === lastIncomingQuery) return;
-    lastIncomingQuery = incoming;
+    const step = stepIncomingScanQuery(incomingState, initialQuery, paused);
+    incomingState = step.state;
+    if (!step.fill && !step.run) return;
     untrack(() => {
-      query = incoming;
-      if (!paused) void runCheck(incoming);
+      if (step.fill) query = step.query;
+      if (step.run) void runCheck(step.query);
     });
   });
 

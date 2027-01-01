@@ -592,7 +592,7 @@
       </div>
     </header>
     <main class="mx-auto w-full max-w-7xl p-5 sm:p-8">
-      <ScanView {snapshot} cachedOnly initialQuery={route.filters.q} onSelectWork={() => {}} onLibraryChanged={() => {}} />
+      <ScanView {snapshot} cachedOnly initialQuery={route.view === 'scan' ? route.filters.q : ''} onSelectWork={() => {}} onLibraryChanged={() => {}} />
     </main>
   </div>
 {:else if !user}

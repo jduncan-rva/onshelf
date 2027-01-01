@@ -27,6 +27,7 @@ import {
   normalizeTbrFilters,
   parseRoute,
   sameRoute,
+  stepIncomingScanQuery,
   viewLabel,
   viewTitle
 } from './route.mjs';
@@ -203,6 +204,59 @@ test('/scan?q= parses, trims, omits empty q, ignores shelf params, and round-tri
     sameRoute(parseRoute({ pathname: '/scan', search: '?q=dune' }), parseRoute({ pathname: '/scan', search: '?q=%20dune%20' })),
     true
   );
+});
+
+test('stepIncomingScanQuery runs once per unseen query, waits while paused, and never repeats after execution', () => {
+  // Empty initial query does nothing.
+  let cur = stepIncomingScanQuery(null, '', false);
+  assert.deepEqual(cur, { state: { filled: '', executed: '' }, fill: false, run: false, query: '' });
+
+  // Fresh /scan?q=dune fills and runs once.
+  cur = stepIncomingScanQuery(cur.state, '  dune  ', false);
+  assert.deepEqual(cur, { state: { filled: 'dune', executed: 'dune' }, fill: true, run: true, query: 'dune' });
+
+  // Identical / whitespace-only route update does not refill or re-run.
+  cur = stepIncomingScanQuery(cur.state, 'dune', false);
+  assert.deepEqual(cur, { state: { filled: 'dune', executed: 'dune' }, fill: false, run: false, query: 'dune' });
+
+  // Opening and closing Book Detail over an already-checked result never re-runs.
+  cur = stepIncomingScanQuery(cur.state, 'dune', true);
+  assert.equal(cur.fill, false);
+  assert.equal(cur.run, false);
+  cur = stepIncomingScanQuery(cur.state, 'dune', false);
+  assert.equal(cur.fill, false);
+  assert.equal(cur.run, false);
+
+  // Reloading /scan?q=dune&book=wrk_3 fills while paused, waits, then runs once when Book Detail closes.
+  cur = stepIncomingScanQuery({ filled: '', executed: '' }, 'dune', true);
+  assert.deepEqual(cur, { state: { filled: 'dune', executed: '' }, fill: true, run: false, query: 'dune' });
+
+  // Repeated paused update stays pending without refilling.
+  cur = stepIncomingScanQuery(cur.state, 'dune', true);
+  assert.deepEqual(cur, { state: { filled: 'dune', executed: '' }, fill: false, run: false, query: 'dune' });
+
+  // Closing Book Detail runs the pending query exactly once.
+  cur = stepIncomingScanQuery(cur.state, 'dune', false);
+  assert.deepEqual(cur, { state: { filled: 'dune', executed: 'dune' }, fill: false, run: true, query: 'dune' });
+
+  // Subsequent pause/unpause cycle still does not repeat.
+  cur = stepIncomingScanQuery(cur.state, 'dune', true);
+  assert.equal(cur.run, false);
+  cur = stepIncomingScanQuery(cur.state, 'dune', false);
+  assert.equal(cur.run, false);
+
+  // Switching to a new query while paused fills immediately and runs once unpaused.
+  cur = stepIncomingScanQuery(cur.state, 'foundation', true);
+  assert.deepEqual(cur, { state: { filled: 'foundation', executed: '' }, fill: true, run: false, query: 'foundation' });
+  cur = stepIncomingScanQuery(cur.state, 'foundation', false);
+  assert.deepEqual(cur, { state: { filled: 'foundation', executed: 'foundation' }, fill: false, run: true, query: 'foundation' });
+
+  // Clearing to /scan resets so revisiting /scan?q=dune runs again.
+  cur = stepIncomingScanQuery(cur.state, '   ', false);
+  assert.deepEqual(cur, { state: { filled: '', executed: '' }, fill: false, run: false, query: '' });
+  cur = stepIncomingScanQuery(cur.state, 'dune', false);
+  assert.equal(cur.fill, true);
+  assert.equal(cur.run, true);
 });
 
 test('parseRoute and formatRoute round-trip every primary view', () => {
