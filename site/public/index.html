@@ -603,7 +603,16 @@ curl -fsSL https://onshelf.cc/install.sh | sh
   umask 077 &amp;&amp;
   mkdir -p "$HOME/.config/onshelf" &amp;&amp;
   chmod 700 "$HOME/.config/onshelf" &amp;&amp;
-  { [ -e "$HOME/.config/onshelf/master.key" ] || [ -L "$HOME/.config/onshelf/master.key" ] || openssl rand -out "$HOME/.config/onshelf/master.key" 32; }
+  key="$HOME/.config/onshelf/master.key" &amp;&amp;
+  if [ ! -e "$key" ] &amp;&amp; [ ! -L "$key" ]; then
+    tmp="$(mktemp "$key.XXXXXX")" &amp;&amp;
+    trap 'rm -f "$tmp"' EXIT &amp;&amp;
+    trap 'trap - EXIT; rm -f "$tmp"; exit 130' INT &amp;&amp;
+    trap 'trap - EXIT; rm -f "$tmp"; exit 143' TERM &amp;&amp;
+    openssl rand -out "$tmp" 32 &amp;&amp;
+    chmod 600 "$tmp" &amp;&amp;
+    { ln "$tmp" "$key" 2&gt;/dev/null || [ -e "$key" ] || [ -L "$key" ]; }
+  fi
 ) &amp;&amp;
 ONSHELF_DATA_DIR="$HOME/.onshelf" ONSHELF_MASTER_KEY_FILE="$HOME/.config/onshelf/master.key" "$HOME/.local/bin/onshelf"</code></pre>
                   <pre class="code-block"><code># Windows (PowerShell)
