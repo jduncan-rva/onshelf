@@ -5,7 +5,7 @@ import "context"
 // ListTags returns distinct visible work counts across the union of shared
 // catalog index tags and the caller's own personal tags (optionally scoped by
 // ownership and reading_state). Other members' personal tags are never read.
-func (s *Store) ListTags(ctx context.Context, userID string, scope ...FacetScope) ([]LabelCount, error) {
+func (s *Store) ListTags(ctx context.Context, userID string, scope FacetScope) ([]LabelCount, error) {
 	where, args, err := scopedVisibleWorkClauses(userID, scope)
 	if err != nil {
 		return nil, err

@@ -31,7 +31,7 @@ func TestListTags(t *testing.T) {
 	s := NewStore(conn, filepath.Join(dir, "covers"))
 	check := func(id string, want []LabelCount) {
 		t.Helper()
-		got, err := s.ListTags(ctx, id)
+		got, err := s.ListTags(ctx, id, FacetScope{})
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("ListTags = %v, %v; want %v", got, err, want)
 		}
@@ -106,9 +106,9 @@ func TestListTagsScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	assertTags := func(name string, scope []FacetScope, want []LabelCount) {
+	assertTags := func(name string, scope FacetScope, want []LabelCount) {
 		t.Helper()
-		got, err := s.ListTags(ctx, alice, scope...)
+		got, err := s.ListTags(ctx, alice, scope)
 		if err != nil {
 			t.Fatalf("%s: unexpected error: %v", name, err)
 		}
@@ -117,7 +117,7 @@ func TestListTagsScoped(t *testing.T) {
 		}
 	}
 
-	assertTags("omitted", nil, []LabelCount{
+	assertTags("omitted", FacetScope{}, []LabelCount{
 		{Label: "Cozy", Count: 3},
 		{Label: "already-read", Count: 1},
 		{Label: "idx-owned", Count: 1},
@@ -126,29 +126,29 @@ func TestListTagsScoped(t *testing.T) {
 		{Label: "owned-tbr", Count: 1},
 		{Label: "wish-tag", Count: 1},
 	})
-	assertTags("tbr", []FacetScope{{ReadingState: "tbr"}}, []LabelCount{
+	assertTags("tbr", FacetScope{ReadingState: "tbr"}, []LabelCount{
 		{Label: "Cozy", Count: 2},
 		{Label: "idx-owned", Count: 1},
 		{Label: "idx-wish", Count: 1},
 		{Label: "owned-tbr", Count: 1},
 		{Label: "wish-tag", Count: 1},
 	})
-	assertTags("wishlist", []FacetScope{{Ownership: "not_owned", ReadingState: "tbr"}}, []LabelCount{
+	assertTags("wishlist", FacetScope{Ownership: "not_owned", ReadingState: "tbr"}, []LabelCount{
 		{Label: "Cozy", Count: 1},
 		{Label: "idx-wish", Count: 1},
 		{Label: "wish-tag", Count: 1},
 	})
-	assertTags("owned tbr", []FacetScope{{Ownership: "owned", ReadingState: "tbr"}}, []LabelCount{
+	assertTags("owned tbr", FacetScope{Ownership: "owned", ReadingState: "tbr"}, []LabelCount{
 		{Label: "cozy", Count: 1},
 		{Label: "idx-owned", Count: 1},
 		{Label: "owned-tbr", Count: 1},
 	})
-	assertTags("read", []FacetScope{{ReadingState: "read"}}, []LabelCount{
+	assertTags("read", FacetScope{ReadingState: "read"}, []LabelCount{
 		{Label: "already-read", Count: 1},
 		{Label: "cozy", Count: 1},
 		{Label: "idx-read", Count: 1},
 	})
-	assertTags("empty slice", []FacetScope{{ReadingState: "dnf"}}, []LabelCount{})
+	assertTags("empty slice", FacetScope{ReadingState: "dnf"}, []LabelCount{})
 
 	for _, bad := range []FacetScope{
 		{Ownership: "invalid"},
