@@ -901,7 +901,9 @@ func TestCatalogImportFillMissingSeriesGuards(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := store.GetWork(ctx, user, empty.ID); len(got.Series) != 2 {
+	if got, _ := store.GetWork(ctx, user, empty.ID); len(got.Series) != 2 || !slices.ContainsFunc(got.Series, func(series SeriesRef) bool {
+		return series.Name == "Direct Attach" && series.Position != nil && *series.Position == 4
+	}) {
 		t.Fatalf("non-FillMissing attach failed: %+v", got.Series)
 	}
 
