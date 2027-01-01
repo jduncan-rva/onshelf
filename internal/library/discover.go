@@ -631,8 +631,10 @@ func (s *Store) DismissDiscoverCandidate(ctx context.Context, userID, candidateI
 	return tx.Commit()
 }
 
-// WishlistDiscoverCandidate commits the caller-owned candidate as unowned TBR
-// (preserving any existing non-none status), then removes it from Discover.
+// WishlistDiscoverCandidate consumes the caller-owned candidate and commits it
+// as unowned TBR (preserving any existing non-none status) in one transaction,
+// so a candidate dismissed or replaced concurrently yields ErrNotFound and no
+// library change.
 func (s *Store) WishlistDiscoverCandidate(ctx context.Context, userID, candidateID string) (*WorkDetail, error) {
 	if err := requireDiscoverUserID(userID); err != nil {
 		return nil, err
@@ -640,23 +642,28 @@ func (s *Store) WishlistDiscoverCandidate(ctx context.Context, userID, candidate
 	if strings.TrimSpace(candidateID) == "" {
 		return nil, ErrNotFound
 	}
-	row := s.db.QueryRowContext(ctx, `
-		SELECT id, title, authors_json, openlibrary_work_key, isbn10, isbn13, cover_url, first_published_year, reason
-		FROM discover_candidates
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	row := tx.QueryRowContext(ctx, `
+		DELETE FROM discover_candidates
 		WHERE id = ? AND user_id = ?
+		RETURNING id, title, authors_json, openlibrary_work_key, isbn10, isbn13, cover_url, first_published_year, reason
 	`, candidateID, userID)
 	cand, err := scanDiscoverCandidate(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("load discover candidate: %w", err)
+		return nil, fmt.Errorf("consume discover candidate: %w", err)
 	}
 	isbn := cand.ISBN13
 	if isbn == "" {
 		isbn = cand.ISBN10
 	}
-	res, err := s.CommitWork(ctx, userID, CreateWorkInput{
+	res, err := s.commitWorkTx(ctx, tx, userID, CreateWorkInput{
 		Title:              cand.Title,
 		Authors:            cand.Authors,
 		FirstPublishedYear: cand.FirstPublishedYear,
@@ -670,8 +677,8 @@ func (s *Store) WishlistDiscoverCandidate(ctx context.Context, userID, candidate
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM discover_candidates WHERE id = ? AND user_id = ?`, candidateID, userID); err != nil {
-		return nil, fmt.Errorf("delete wishlisted discover candidate: %w", err)
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit wishlisted discover candidate: %w", err)
 	}
 	return s.GetWork(ctx, userID, res.WorkID)
 }
