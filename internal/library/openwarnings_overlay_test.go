@@ -707,3 +707,170 @@ func TestGetWorkOpenWarningsLookupErrorPropagates(t *testing.T) {
 		t.Fatalf("expected nil detail on lookup failure, got %+v", detail)
 	}
 }
+
+type staticOWLookup struct {
+	byAuthor map[string]*library.OpenWarningsResult
+}
+
+func (l staticOWLookup) LookupBook(_ context.Context, q library.OpenWarningsQuery) (*library.OpenWarningsResult, error) {
+	return l.byAuthor[q.Author], nil
+}
+
+func (l staticOWLookup) LookupBooksBatch(_ context.Context, qs []library.OpenWarningsQuery) ([]*library.OpenWarningsResult, error) {
+	out := make([]*library.OpenWarningsResult, len(qs))
+	for i, q := range qs {
+		out[i] = l.byAuthor[q.Author]
+	}
+	return out, nil
+}
+
+func TestOpenWarningsOverlayDeprecatedTaxonomySuppression(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	as := auth.NewStore(conn)
+	alice, err := as.CreateUser(ctx, "alice@example.test", "Alice", "password123", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tax, err := taxonomy.Parse([]byte(`{
+		"version": "dep-1",
+		"domains": [{"id": "violence", "label": "Violence"}],
+		"warnings": [
+			{"id": "violence.old", "domain": "violence", "label": "Old violence", "aliases": ["legacy violence"], "deprecated": true, "replaced_by": "violence.new"},
+			{"id": "violence.new", "domain": "violence", "label": "New violence"}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		authorNew = "Author New"
+		authorOld = "Author Old"
+	)
+	store := library.NewStore(conn, filepath.Join(dir, "covers"))
+	store.SetTaxonomyProvider(func() *taxonomy.Taxonomy { return tax })
+	store.SetOpenWarningsLookup(staticOWLookup{
+		byAuthor: map[string]*library.OpenWarningsResult{
+			authorNew: {
+				WarningStatus: library.ContentWarningStatusHasWarnings,
+				Warnings: []library.OpenWarningsRolledUpWarning{
+					{WarningID: "violence.new", Label: "New violence", Domain: "Violence", Severity: "moderate", Note: "dataset note"},
+				},
+			},
+			authorOld: {
+				WarningStatus: library.ContentWarningStatusHasWarnings,
+				Warnings: []library.OpenWarningsRolledUpWarning{
+					{WarningID: "violence.old", Label: "Old violence", Domain: "Violence", Severity: "moderate", Note: "dataset note"},
+				},
+			},
+		},
+	})
+
+	create := func(title, author string) string {
+		t.Helper()
+		w, err := store.CreateWork(ctx, alice.ID, library.CreateWorkInput{
+			Title: title, Authors: []string{author}, Owned: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w.ID
+	}
+
+	// 1. Local deprecated X suppresses dataset Y in merge, and countUnmodifiedDatasetWarnings excludes Y.
+	wLocalX := create("Local X Overrides Dataset Y", authorNew)
+	if _, err := store.AddContentWarning(ctx, alice.ID, wLocalX, library.ContentWarningInput{
+		Label: "My Old Note", Severity: "graphic", Note: "local override", OpenWarningsID: "violence.old",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dLocalX, err := store.GetWork(ctx, alice.ID, wLocalX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dLocalX.ContentWarnings) != 1 || dLocalX.ContentWarnings[0].Origin != library.ContentWarningOriginLocal || dLocalX.ContentWarnings[0].Label != "My Old Note" {
+		t.Fatalf("local X should suppress dataset Y in merge, got %+v", dLocalX.ContentWarnings)
+	}
+	draftX, err := store.PrepareOpenWarningsContribution(ctx, alice.ID, wLocalX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if draftX.ExcludedDatasetCount != 0 || len(draftX.EligibleWarnings) != 1 || draftX.EligibleWarnings[0].CanonicalID != "violence.new" {
+		t.Fatalf("countUnmodifiedDatasetWarnings should exclude Y when local X exists, got %+v", draftX)
+	}
+
+	// Identical local deprecated X vs dataset Y agrees with classifyManualWarning.
+	wIdentical := create("Identical Local X vs Dataset Y", authorNew)
+	if _, err := store.AddContentWarning(ctx, alice.ID, wIdentical, library.ContentWarningInput{
+		Label: "Old violence", Severity: "moderate", Note: "dataset note", OpenWarningsID: "violence.old",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	draftIdent, err := store.PrepareOpenWarningsContribution(ctx, alice.ID, wIdentical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if draftIdent.ExcludedDatasetCount != 0 || draftIdent.ExcludedIdenticalCount != 1 || len(draftIdent.EligibleWarnings) != 0 {
+		t.Fatalf("expected excludedDataset=0 excludedIdentical=1 eligible=0, got %+v", draftIdent)
+	}
+
+	// 2. Dismissal of deprecated X hides dataset Y.
+	wDismissX := create("Dismiss X Hides Y", authorNew)
+	if _, err := store.DismissContentWarning(ctx, alice.ID, wDismissX, "violence.old", "Old violence"); err != nil {
+		t.Fatal(err)
+	}
+	dDismissX, err := store.GetWork(ctx, alice.ID, wDismissX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dDismissX.ContentWarnings) != 0 || dDismissX.ContentWarningStatus != library.ContentWarningStatusUnreviewed {
+		t.Fatalf("dismissal of X should hide dataset Y, got warnings=%+v status=%q", dDismissX.ContentWarnings, dDismissX.ContentWarningStatus)
+	}
+
+	// 3. Local canonical Y suppresses dataset deprecated X.
+	wLocalY := create("Local Y Overrides Dataset X", authorOld)
+	if _, err := store.AddContentWarning(ctx, alice.ID, wLocalY, library.ContentWarningInput{
+		Label: "My New Note", Severity: "minor", Note: "local canonical", OpenWarningsID: "violence.new",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dLocalY, err := store.GetWork(ctx, alice.ID, wLocalY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dLocalY.ContentWarnings) != 1 || dLocalY.ContentWarnings[0].Origin != library.ContentWarningOriginLocal || dLocalY.ContentWarnings[0].Label != "My New Note" {
+		t.Fatalf("local Y should suppress dataset X in merge, got %+v", dLocalY.ContentWarnings)
+	}
+	draftY, err := store.PrepareOpenWarningsContribution(ctx, alice.ID, wLocalY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if draftY.ExcludedDatasetCount != 0 || len(draftY.EligibleWarnings) != 1 {
+		t.Fatalf("countUnmodifiedDatasetWarnings should exclude X when local Y exists, got %+v", draftY)
+	}
+
+	// 4. Local warning matching deprecated X by alias/label (without WarningID) suppresses dataset Y.
+	wAliasX := create("Alias X Overrides Dataset Y", authorNew)
+	if _, err := store.AddContentWarning(ctx, alice.ID, wAliasX, library.ContentWarningInput{
+		Label: "legacy violence", Severity: "minor",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dAliasX, err := store.GetWork(ctx, alice.ID, wAliasX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dAliasX.ContentWarnings) != 1 || dAliasX.ContentWarnings[0].Origin != library.ContentWarningOriginLocal || dAliasX.ContentWarnings[0].Label != "legacy violence" {
+		t.Fatalf("local alias for deprecated X should suppress dataset Y, got %+v", dAliasX.ContentWarnings)
+	}
+}
