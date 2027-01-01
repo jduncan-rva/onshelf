@@ -14,7 +14,7 @@ import (
 
 const (
 	maxHardcoverGenres = 5
-	hcBookFields       = `id title description pages release_year cached_tags image { url } book_series(limit: 1) { position series { name } }`
+	hcBookFields       = `id title description release_year cached_tags image { url } book_series(limit: 1) { position series { name } }`
 )
 
 type hcContribution struct {
@@ -49,7 +49,7 @@ type hcBook struct {
 }
 
 func (r *Resolver) lookupHardcoverISBN(ctx context.Context, isbn string) (*library.CandidateBook, error) {
-	query := `query($isbn: String!) { editions(where: {isbn_13: {_eq: $isbn}}, limit: 1) { book { ` + hcBookFields + ` } } }`
+	query := `query($isbn: String!) { editions(where: {isbn_13: {_eq: $isbn}}, limit: 1) { book { pages ` + hcBookFields + ` } } }`
 	ed, err := r.lookupHardcoverEdition(ctx, query, map[string]any{"isbn": isbn})
 	if err != nil || ed == nil {
 		return nil, err
@@ -58,7 +58,7 @@ func (r *Resolver) lookupHardcoverISBN(ctx context.Context, isbn string) (*libra
 }
 
 func (r *Resolver) lookupHardcoverASIN(ctx context.Context, asin string) (*library.CandidateBook, error) {
-	query := `query($asin: String!) { editions(where: {asin: {_eq: $asin}}, limit: 1) { isbn_10 isbn_13 book { ` + hcBookFields + ` contributions { author { name } } } } }`
+	query := `query($asin: String!) { editions(where: {asin: {_eq: $asin}}, limit: 1) { isbn_10 isbn_13 book { pages ` + hcBookFields + ` contributions { author { name } } } } }`
 	ed, err := r.lookupHardcoverEdition(ctx, query, map[string]any{"asin": asin})
 	if err != nil || ed == nil {
 		return nil, err
