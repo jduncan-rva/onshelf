@@ -246,7 +246,6 @@ func classifyProviderStatus(noun string, status int, raw []byte) error {
 		return nil
 	}
 	err := classifyProviderKind(noun, status, raw)
-	err.Status = status
 	err.InputRejected = isInputRejection(status, raw)
 	return err
 }

@@ -32,8 +32,6 @@ const (
 type Error struct {
 	Kind    ErrorKind
 	Message string
-	// Status is the upstream HTTP status, or 0 when the failure was not an HTTP response.
-	Status int
 	// InputRejected marks a rejection of the request payload itself (HTTP 413 or an
 	// input/context/token-length 400/422), so a smaller batch may still succeed.
 	InputRejected bool
