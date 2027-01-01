@@ -304,6 +304,45 @@ func TestLookupHardcoverFallbackErrorsAreRedacted(t *testing.T) {
 	}
 }
 
+func TestLookupHardcoverQueryPagesScope(t *testing.T) {
+	t.Parallel()
+	const token = "hc-pages-scope-secret"
+	var isbnQuery, titleQuery string
+	srv, _ := newHardcoverTestServer(t, token, func(t *testing.T, w http.ResponseWriter, _ *http.Request, req hcGraphQLReq) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(req.Query, "editions(where: {isbn_13:"):
+			isbnQuery = req.Query
+			_, _ = w.Write([]byte(`{"data":{"editions":[{"book":{"id":42,"title":"Dune","pages":412,"contributions":[]}}]}}`))
+		case strings.Contains(req.Query, "books(where: {title:"):
+			titleQuery = req.Query
+			_, _ = w.Write([]byte(`{"data":{"books":[{"id":42,"title":"Dune","pages":412,"contributions":[{"author":{"name":"Frank Herbert"}}]}]}}`))
+		default:
+			t.Errorf("unexpected query: %s", req.Query)
+		}
+	})
+	res := newHardcoverTestResolver(srv.URL, token, false)
+
+	isbnCand, err := res.lookupHardcoverISBN(context.Background(), "9780441172719")
+	if err != nil || isbnCand == nil || isbnCand.PageCount == nil || *isbnCand.PageCount != 412 {
+		t.Fatalf("lookupHardcoverISBN() = (%+v, %v), want PageCount 412", isbnCand, err)
+	}
+	if !strings.Contains(isbnQuery, "pages") {
+		t.Fatalf("ISBN query omits pages: %s", isbnQuery)
+	}
+
+	cand, err := res.LookupHardcoverFallback(context.Background(), "", "Dune", "Frank Herbert")
+	if err != nil || cand == nil || cand.HardcoverBookID == nil || *cand.HardcoverBookID != 42 {
+		t.Fatalf("LookupHardcoverFallback() = (%+v, %v), want match 42", cand, err)
+	}
+	if cand.PageCount != nil {
+		t.Fatalf("PageCount = %v, want nil on fallback match", *cand.PageCount)
+	}
+	if strings.Contains(titleQuery, "pages") {
+		t.Fatalf("title/author query requests pages: %s", titleQuery)
+	}
+}
+
 func TestLookupHardcoverDirectRetainsPageCount(t *testing.T) {
 	t.Parallel()
 	const token = "hc-direct-pages-secret"
