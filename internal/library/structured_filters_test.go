@@ -37,7 +37,7 @@ func newStructuredFixture(t *testing.T) structuredFixture {
 		{title: "A8h", author: "Martha Wells", format: "audiobook", seconds: []int{8 * 3600}, owned: true},
 		{title: "A15h", author: "Martha Wells", format: "audiobook", seconds: []int{15 * 3600}, owned: true},
 		{title: "Mixed", author: "Ann Leckie", format: "hardcover", series: "Culture", pages: 250, seconds: []int{15 * 3600}, tags: []string{"comfort"}, owned: true},
-		{title: "Été", author: "Émile", format: "paperback", genres: []string{"Épopée"}, owned: true},
+		{title: "Été", author: "Émile", format: "paperback", genres: []string{"Épopée"}, indexTags: []string{"Café"}, tags: []string{"Étagère"}, owned: true},
 		{title: "Unknown", author: "Nobody", format: "paperback", seconds: []int{0}},
 	} {
 		status := ""
@@ -75,7 +75,7 @@ func newStructuredFixture(t *testing.T) structuredFixture {
 		t.Fatal(err)
 	}
 	// Bob's personal tag and rating on a work alice sees must not leak into her filters.
-	if _, err := s.UpsertUserState(ctx, bob, f.ids["P300"], UserStateInput{Tags: []string{"comfort"}, Rating: rating(1)}); err != nil {
+	if _, err := s.UpsertUserState(ctx, bob, f.ids["P300"], UserStateInput{Tags: []string{"comfort", "Sérénité"}, Rating: rating(1)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.UpsertUserState(ctx, bob, f.ids["A8h"], UserStateInput{Rating: rating(5)}); err != nil {
@@ -167,6 +167,11 @@ func TestStructuredTextGenreTagAndRatingFilters(t *testing.T) {
 		"unicode title":            {"", ListFilter{Title: "été"}, []string{"Été"}},
 		"unicode author":           {"", ListFilter{Author: "émile"}, []string{"Été"}},
 		"unicode genre":            {"", ListFilter{Genres: []string{"épopée"}}, []string{"Été"}},
+		"unicode index tag":        {"", ListFilter{Tags: []string{"CAFÉ"}}, []string{"Été"}},
+		"unicode personal tag":     {"", ListFilter{Tags: []string{"étagère"}}, []string{"Été"}},
+		"unicode tags AND":         {"", ListFilter{Tags: []string{"café", "ÉTAGÈRE"}}, []string{"Été"}},
+		"unicode bob tag hidden":   {"", ListFilter{Tags: []string{"sérénité"}}, []string{}},
+		"unicode bob own tag":      {"bob", ListFilter{Tags: []string{"SÉRÉNITÉ"}}, []string{"P300"}},
 		"bob ratings":              {"bob", ListFilter{MinRating: r(5)}, []string{"A8h"}},
 	} {
 		user := f.alice

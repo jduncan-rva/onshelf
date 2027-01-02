@@ -158,9 +158,9 @@ func structuredFilterClauses(userID string, f ListFilter) ([]string, []any) {
 		add(`EXISTS (SELECT 1 FROM json_each(w.genres_json) g WHERE onshelf_lower(trim(g.value)) IN (`+in+`))`, genres...)
 	}
 	for _, tag := range f.Tags {
-		add(`(EXISTS (SELECT 1 FROM json_each(w.index_tags_json) t WHERE lower(trim(t.value)) = lower(?))
+		add(`(EXISTS (SELECT 1 FROM json_each(w.index_tags_json) t WHERE onshelf_lower(trim(t.value)) = onshelf_lower(?))
 			OR EXISTS (SELECT 1 FROM user_books ub, json_each(ub.tags_json) tag
-			WHERE ub.work_id = w.id AND ub.user_id = ? AND lower(trim(tag.value)) = lower(?)))`, tag, userID, tag)
+			WHERE ub.work_id = w.id AND ub.user_id = ? AND onshelf_lower(trim(tag.value)) = onshelf_lower(?)))`, tag, userID, tag)
 	}
 	lengthClauses, lengthArgs := lengthFilterClauses(f)
 	clauses, args = append(clauses, lengthClauses...), append(args, lengthArgs...)
