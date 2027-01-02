@@ -1,9 +1,7 @@
 package metadata
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -16,10 +14,12 @@ import (
 )
 
 var skippedAuthorLinkHosts = []string{
-	"amazon.", "goodreads.com", "bookshop.org", "barnesandnoble.com",
+	"goodreads.com", "bookshop.org", "barnesandnoble.com",
 	"twitter.com", "x.com", "facebook.com", "instagram.com", "tiktok.com",
 	"wikipedia.org", "wikidata.org", "openlibrary.org",
 }
+
+var amazonHostRe = regexp.MustCompile(`^(?:.+\.)?amazon\.(?:com|ca|de|fr|it|es|nl|se|pl|sg|in|ae|sa|eg|cn|ie|co\.(?:uk|jp|za)|com\.(?:au|br|mx|tr|be))$`)
 
 type authorMergeMode uint8
 
@@ -290,45 +290,22 @@ func (r *Resolver) lookupWikipediaSummary(ctx context.Context, title string) (*l
 
 func (r *Resolver) lookupHardcoverAuthor(ctx context.Context, name string) (*library.CandidateAuthor, error) {
 	query := `query($name: String!) { authors(where: {name: {_ilike: $name}}, limit: 1) { name bio image { url } } }`
-	body, err := json.Marshal(map[string]any{
-		"query":     query,
-		"variables": map[string]any{"name": name},
-	})
-	if err != nil {
+	var data struct {
+		Authors []struct {
+			Name  string `json:"name"`
+			Bio   string `json:"bio"`
+			Image *struct {
+				URL string `json:"url"`
+			} `json:"image"`
+		} `json:"authors"`
+	}
+	if err := r.queryHardcover(ctx, query, map[string]any{"name": name}, &data); err != nil {
 		return nil, err
 	}
-	headers := map[string]string{
-		"Authorization": "Bearer " + r.cfg.HardcoverToken,
-		"Content-Type":  "application/json",
-	}
-	var payload struct {
-		Errors []struct {
-			Message string `json:"message"`
-		} `json:"errors"`
-		Data struct {
-			Authors []struct {
-				Name  string `json:"name"`
-				Bio   string `json:"bio"`
-				Image *struct {
-					URL string `json:"url"`
-				} `json:"image"`
-			} `json:"authors"`
-		} `json:"data"`
-	}
-	if err := r.fetchJSON(ctx, http.MethodPost, r.cfg.HardcoverURL, bytes.NewReader(body), headers, &payload); err != nil {
-		return nil, err
-	}
-	if len(payload.Errors) > 0 {
-		msgs := make([]string, 0, len(payload.Errors))
-		for _, e := range payload.Errors {
-			msgs = append(msgs, e.Message)
-		}
-		return nil, fmt.Errorf("hardcover graphql errors: %s", r.scrub(strings.Join(msgs, "; ")))
-	}
-	if len(payload.Data.Authors) == 0 {
+	if len(data.Authors) == 0 {
 		return nil, nil
 	}
-	a := payload.Data.Authors[0]
+	a := data.Authors[0]
 	if normalizeAuthorMatchKey(a.Name) != normalizeAuthorMatchKey(name) {
 		return nil, nil
 	}
@@ -408,9 +385,12 @@ func isSkippedAuthorLink(rawURL string) bool {
 	if err != nil {
 		return true
 	}
-	host := strings.ToLower(u.Hostname())
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if amazonHostRe.MatchString(host) {
+		return true
+	}
 	for _, skip := range skippedAuthorLinkHosts {
-		if strings.Contains(host, skip) {
+		if host == skip || strings.HasSuffix(host, "."+skip) {
 			return true
 		}
 	}
