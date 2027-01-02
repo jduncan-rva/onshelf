@@ -27,8 +27,8 @@ func (s *Store) ListTags(ctx context.Context, userID string, scope FacetScope) (
 			JOIN scoped w ON w.id = ub.work_id, json_each(ub.tags_json) tag
 			WHERE ub.user_id = ? AND trim(tag.value) != ''
 		)
-		GROUP BY lower(label)
-		ORDER BY count DESC, label ASC
+		GROUP BY onshelf_lower(label)
+		ORDER BY count DESC, onshelf_lower(MIN(label)) ASC
 	`, append(args, userID)...)
 	if err != nil {
 		return nil, err
