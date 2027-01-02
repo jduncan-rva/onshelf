@@ -33,6 +33,7 @@ func TestQueryRerankerCacheAndFailures(t *testing.T) {
 		calls.Add(1)
 		var in struct {
 			Model     string
+			Query     string
 			Documents []string
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Model != "qwen3-reranker" || r.URL.Path != "/v1/rerank" {
@@ -54,8 +55,14 @@ func TestQueryRerankerCacheAndFailures(t *testing.T) {
 		var out struct {
 			Results []result `json:"results"`
 		}
+		// Only the original query text scores ascending; any other query text
+		// scores descending, so a cache hit across query variants is visible.
 		for i := range in.Documents {
-			out.Results = append(out.Results, result{i, float64(i)})
+			s := float64(i)
+			if in.Query != "Space  Opera" {
+				s = -s
+			}
+			out.Results = append(out.Results, result{i, s})
 		}
 		_ = json.NewEncoder(w).Encode(out)
 	}))
@@ -86,15 +93,21 @@ func TestQueryRerankerCacheAndFailures(t *testing.T) {
 	if err != nil || !slices.Equal(scores, []float64{0, 1}) {
 		t.Fatalf("rerank = %v, %v", scores, err)
 	}
-	if _, err := q.Rerank(ctx, " space opera ", cands); err != nil || calls.Load() != 1 {
-		t.Fatalf("normalized query should hit the cache: calls=%d err=%v", calls.Load(), err)
+	if s, err := q.Rerank(ctx, "Space  Opera", cands); err != nil || calls.Load() != 1 || !slices.Equal(s, []float64{0, 1}) {
+		t.Fatalf("exact repeat should hit the cache: calls=%d scores=%v err=%v", calls.Load(), s, err)
+	}
+	if s, err := q.Rerank(ctx, "space  opera", cands); err != nil || calls.Load() != 2 || !slices.Equal(s, []float64{0, -1}) {
+		t.Fatalf("case-only query change should call the provider: calls=%d scores=%v err=%v", calls.Load(), s, err)
+	}
+	if s, err := q.Rerank(ctx, "Space opera", cands); err != nil || calls.Load() != 3 || !slices.Equal(s, []float64{0, -1}) {
+		t.Fatalf("whitespace-only query change should call the provider: calls=%d scores=%v err=%v", calls.Load(), s, err)
 	}
 	changed := []library.RerankCandidate{cands[0], {WorkID: "b", Text: "Title: B (revised)"}}
-	if _, err := q.Rerank(ctx, "space opera", changed); err != nil || calls.Load() != 2 {
+	if _, err := q.Rerank(ctx, "Space  Opera", changed); err != nil || calls.Load() != 4 {
 		t.Fatalf("changed passage should miss the cache: calls=%d", calls.Load())
 	}
 	now = now.Add(rerankCacheTTL)
-	if _, err := q.Rerank(ctx, "space opera", cands); err != nil || calls.Load() != 3 {
+	if _, err := q.Rerank(ctx, "Space  Opera", cands); err != nil || calls.Load() != 5 {
 		t.Fatalf("expired entry should re-call: calls=%d", calls.Load())
 	}
 
