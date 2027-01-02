@@ -24,7 +24,7 @@ var amazonHostRe = regexp.MustCompile(`^(?:.+\.)?amazon\.(?:com|ca|de|fr|it|es|n
 type authorMergeMode uint8
 
 const (
-	mergeFillMissing      authorMergeMode = iota // Open Library, unverified Wikipedia, Hardcover: fill empty fields.
+	mergeFillMissing      authorMergeMode = iota // Open Library, Hardcover: fill empty fields.
 	mergeVerifiedOverride                        // Wikidata-verified profile: non-empty profile/URL fields override OL.
 )
 
@@ -62,14 +62,10 @@ func (r *Resolver) LookupAuthor(ctx context.Context, name, olKey string) (*libra
 	olCand, err := r.lookupOpenLibraryAuthor(ctx, trimmedName, trimmedKey)
 	state.apply("open library author", olCand, err, mergeFillMissing)
 
-	// Stage 2: Wikidata + Wikipedia REST summary (using Wikidata ID from OL when known),
-	// or direct Wikipedia title fallback when Open Library lacked a Wikidata ID.
+	// Stage 2: Wikidata + Wikipedia REST summary (only when Open Library provides a Wikidata ID).
 	if state.cand.WikidataID != "" {
 		wikiCand, err := r.lookupWikidataAndWikipedia(ctx, state.cand.WikidataID)
 		state.apply("wikidata/wikipedia", wikiCand, err, mergeVerifiedOverride)
-	} else if trimmedName != "" && (state.cand.Bio == "" || state.cand.PhotoURL == "") {
-		wpCand, err := r.lookupWikipediaSummary(ctx, trimmedName)
-		state.apply("wikipedia", wpCand, err, mergeFillMissing)
 	}
 
 	// Stage 3: Optional Hardcover author lookup fills missing bio or headshot.
