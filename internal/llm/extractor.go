@@ -72,11 +72,15 @@ func (e *Extractor) processBatch(ctx context.Context, jobs []library.ExtractionJ
 			return false
 		}
 		if client == nil {
-			e.record(ctx, job, nil, failure)
+			if !e.record(ctx, job, nil, failure) {
+				return false
+			}
 			continue
 		}
 		imp, msg := extract(ctx, client, job)
-		e.record(ctx, job, imp, msg)
+		if !e.record(ctx, job, imp, msg) {
+			return false
+		}
 	}
 	return true
 }
@@ -96,10 +100,11 @@ func (e *Extractor) client(ctx context.Context) (*Client, string, error) {
 	return NewClient(cfg), "", nil
 }
 
-// record persists an outcome even after a slow LLM call, but never records cancellation as a failure.
-func (e *Extractor) record(ctx context.Context, job library.ExtractionJob, imp *library.Impression, failure string) {
+// record persists an outcome even after a slow LLM call and reports whether
+// draining may continue. Cancellation is never recorded as a failure.
+func (e *Extractor) record(ctx context.Context, job library.ExtractionJob, imp *library.Impression, failure string) bool {
 	if ctx.Err() != nil {
-		return
+		return false
 	}
 	dbCtx, cancel := context.WithTimeout(ctx, extractionDBTime)
 	defer cancel()
@@ -109,9 +114,13 @@ func (e *Extractor) record(ctx context.Context, job library.ExtractionJob, imp *
 	} else {
 		err = e.lib.ApplyExtraction(dbCtx, job, imp)
 	}
-	if err != nil && ctx.Err() == nil {
-		log.Printf("impression extractor: record %s/%s: %v", job.UserID, job.WorkID, err)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("impression extractor: record %s/%s: %v", job.UserID, job.WorkID, err)
+		}
+		return false
 	}
+	return true
 }
 
 // extract returns the model's impression or a redacted failure message.

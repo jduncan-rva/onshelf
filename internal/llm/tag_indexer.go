@@ -53,18 +53,24 @@ func (e *Extractor) processTagBatch(ctx context.Context, client *Client, failure
 			return false
 		}
 		if client == nil {
-			e.recordTagIndex(ctx, job, nil, failure)
+			if !e.recordTagIndex(ctx, job, nil, failure) {
+				return false
+			}
 			continue
 		}
 		tags, msg := indexTags(ctx, client, job)
-		e.recordTagIndex(ctx, job, tags, msg)
+		if !e.recordTagIndex(ctx, job, tags, msg) {
+			return false
+		}
 	}
 	return true
 }
 
-func (e *Extractor) recordTagIndex(ctx context.Context, job library.WorkIndexJob, tags []string, failure string) {
+// recordTagIndex persists an outcome and reports whether draining may continue.
+// Cancellation is never recorded as a failure.
+func (e *Extractor) recordTagIndex(ctx context.Context, job library.WorkIndexJob, tags []string, failure string) bool {
 	if ctx.Err() != nil {
-		return
+		return false
 	}
 	dbCtx, cancel := context.WithTimeout(ctx, extractionDBTime)
 	defer cancel()
@@ -74,9 +80,13 @@ func (e *Extractor) recordTagIndex(ctx context.Context, job library.WorkIndexJob
 	} else {
 		_, err = e.lib.ApplyWorkIndexTags(dbCtx, job, tags)
 	}
-	if err != nil && ctx.Err() == nil {
-		log.Printf("tag indexer: record %s: %v", job.WorkID, err)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("tag indexer: record %s: %v", job.WorkID, err)
+		}
+		return false
 	}
+	return true
 }
 
 func indexTags(ctx context.Context, client *Client, job library.WorkIndexJob) ([]string, string) {

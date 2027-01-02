@@ -216,3 +216,110 @@ func TestExtractorRunOnceCancelAbortsTagIndexing(t *testing.T) {
 		t.Fatalf("index tags still pending after uncanceled RunOnce")
 	}
 }
+
+func TestExtractorRunOnceAbortsOnPersistenceError(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		disabled bool
+		reply    func(w http.ResponseWriter)
+		wantLLM  int
+	}{
+		{
+			name: "apply",
+			reply: func(w http.ResponseWriter) {
+				reply(w, `{"summary":"Great","moods":["reflective"],"pace":"slow","worked":["writing"],"dragged":[],"dnf_reason":null,"keep":null}`)
+			},
+			wantLLM: 1,
+		},
+		{
+			name: "fail",
+			reply: func(w http.ResponseWriter) {
+				http.Error(w, `{"error":"boom"}`, http.StatusInternalServerError)
+			},
+			wantLLM: 1,
+		},
+		{
+			name:     "disabled",
+			disabled: true,
+			wantLLM:  0,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			runExtractionPersistenceAbortCase(t, tc.disabled, tc.reply, tc.wantLLM)
+		})
+	}
+}
+
+func runExtractionPersistenceAbortCase(t *testing.T, disabled bool, respond func(http.ResponseWriter), wantLLM int) {
+	t.Helper()
+	ctx := context.Background()
+	settings, conn, dir := newTestStore(t)
+	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
+	lib.SetLLMEnabledLookup(EnabledTx)
+	user, err := auth.NewStore(conn).SetupAdmin(ctx, "r@example.test", "R", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	impCalls := 0
+	srv, _ := mockLLM(t, func(_ int, body map[string]any, w http.ResponseWriter) {
+		rf, _ := body["response_format"].(map[string]any)
+		js, _ := rf["json_schema"].(map[string]any)
+		if js["name"] == "work_index_tags" {
+			reply(w, `{"tags":["literary fiction"]}`)
+			return
+		}
+		impCalls++
+		respond(w)
+	})
+	if _, err := settings.Save(ctx, Update{Enabled: true, BaseURL: srv.URL + "/v1", ModelID: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	reflection := "memorable ending"
+	for _, title := range []string{"First", "Second"} {
+		w, err := lib.CreateWork(ctx, user.ID, library.CreateWorkInput{Title: title, Status: "read"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lib.UpsertUserState(ctx, user.ID, w.ID, library.UserStateInput{Reflection: &reflection}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if disabled {
+		if _, err := settings.Save(ctx, Update{Enabled: false, BaseURL: srv.URL + "/v1", ModelID: "m"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobs, err := lib.ListPendingExtractions(ctx, 2)
+	if err != nil || len(jobs) != 2 {
+		t.Fatalf("pending extractions = %d, err = %v", len(jobs), err)
+	}
+	if _, err := conn.ExecContext(ctx, `
+		CREATE TRIGGER fail_extraction_update BEFORE UPDATE ON impression_extractions
+		WHEN NEW.work_id = '`+jobs[0].WorkID+`'
+		BEGIN
+			SELECT RAISE(ABORT, 'injected extraction write failure');
+		END`); err != nil {
+		t.Fatal(err)
+	}
+
+	NewExtractor(lib, settings).RunOnce(ctx)
+
+	if impCalls != wantLLM {
+		t.Fatalf("impression llm calls = %d, want %d", impCalls, wantLLM)
+	}
+	for _, job := range jobs {
+		d, err := lib.GetWork(ctx, user.ID, job.WorkID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st := d.UserBook.ImpressionExtraction; st == nil || st.Status != library.ExtractionPending {
+			t.Fatalf("work %s extraction = %+v, want pending", job.WorkID, st)
+		}
+		if d.UserBook.Impression != nil {
+			t.Fatalf("work %s impression = %+v, want nil", job.WorkID, d.UserBook.Impression)
+		}
+	}
+}
