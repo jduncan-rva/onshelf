@@ -150,8 +150,69 @@ func TestCoverBudgetCountsTemporaryFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, coverTempPrefix+"abandoned"), testPNG, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkCoverBudget(dir, "cover.png", 0); !errors.Is(err, ErrCoverLimit) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCoverBudget(entries, "cover.png", 0); !errors.Is(err, ErrCoverLimit) {
 		t.Fatalf("temporary file should count toward budget: %v", err)
+	}
+}
+
+func TestCoverBudgetRegularFilesAndDestination(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	res, _ := olServer(t, nil)
+	dir := res.cfg.CoversDir
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	url := res.cfg.OpenLibraryBase + "/cover.png"
+
+	stale := filepath.Join(dir, coverTempPrefix+"abandoned")
+	if err := os.WriteFile(stale, testPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unrelated := filepath.Join(dir, "unrelated.bin")
+	if err := os.WriteFile(unrelated, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stale temp is removed, but the 1-byte unrelated regular file still fills the cap.
+	res.cfg.MaxCoverBytes = int64(len(testPNG))
+	if _, err := res.DownloadCover(ctx, "blocked", url); !errors.Is(err, ErrCoverLimit) {
+		t.Fatalf("unrelated file should count toward budget: %v", err)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale temp should be removed even when over budget: %v", err)
+	}
+	if _, err := os.Stat(unrelated); err != nil {
+		t.Fatalf("unrelated file should remain: %v", err)
+	}
+
+	// Re-add a stale temp and allow exact room for the unrelated file plus the new cover.
+	if err := os.WriteFile(stale, testPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res.cfg.MaxCoverBytes = int64(len(testPNG) + 1)
+	if name, err := res.DownloadCover(ctx, "admitted", url); err != nil || name != "admitted.png" {
+		t.Fatalf("removed temp should not consume budget: name=%q err=%v", name, err)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale temp should be removed on admission: %v", err)
+	}
+
+	// Non-regular destination must be rejected instead of replaced.
+	link := filepath.Join(dir, "symlink.png")
+	if err := os.Symlink(unrelated, link); err != nil {
+		t.Fatal(err)
+	}
+	res.cfg.MaxCoverBytes = int64(len(testPNG) * 2)
+	if _, err := res.DownloadCover(ctx, "symlink", url); err == nil || errors.Is(err, ErrCoverLimit) {
+		t.Fatalf("expected non-regular destination error, got: %v", err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink destination should remain untouched: info=%v err=%v", info, err)
 	}
 }
 
