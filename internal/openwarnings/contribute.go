@@ -53,7 +53,6 @@ const (
 // ContributeError is a redacted error returned by SubmitContribution.
 type ContributeError struct {
 	Kind              ContributeErrorKind
-	StatusCode        int
 	RetryAfterSeconds int
 	Message           string
 }
@@ -207,15 +206,15 @@ func newContributeHTTPClient(custom bool, override http.RoundTripper) *http.Clie
 }
 
 // ContributionEndpoint resolves the active, redacted intake base URL, preferring an operator
-// override (Config.ContributeURL) over the manifest's contribute_url. It returns ("", false, nil)
+// override (Config.ContributeURL) over the manifest's contribute_url. It returns ("", nil)
 // when no contribution endpoint is configured, and wraps ErrContributeNotConfigured when a persisted
 // manifest contribute_url is invalid.
-func (s *Service) ContributionEndpoint(ctx context.Context) (string, bool, error) {
-	u, custom, err := s.resolveContributionEndpoint(ctx)
+func (s *Service) ContributionEndpoint(ctx context.Context) (string, error) {
+	u, _, err := s.resolveContributionEndpoint(ctx)
 	if err != nil || u == nil {
-		return "", false, err
+		return "", err
 	}
-	return redactURL(u), custom, nil
+	return redactURL(u), nil
 }
 
 // ContributionAvailable reports whether direct contribution intake is available: enrichment is
@@ -399,17 +398,15 @@ func validateContributionWarning(w ContributionWarning) error {
 func parseContributionResponse(resp *http.Response, token string) (ContributionResult, error) {
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return ContributionResult{}, &ContributeError{
-			Kind:       ContributeErrUpstream,
-			StatusCode: resp.StatusCode,
-			Message:    "OpenWarnings intake redirect was refused",
+			Kind:    ContributeErrUpstream,
+			Message: "OpenWarnings intake redirect was refused",
 		}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxContributionResponseBytes+1))
 	if err != nil {
 		return ContributionResult{}, &ContributeError{
-			Kind:       ContributeErrUpstream,
-			StatusCode: resp.StatusCode,
-			Message:    fmt.Sprintf("read OpenWarnings intake response: %s", redactSecret(redactErr(err).Error(), token)),
+			Kind:    ContributeErrUpstream,
+			Message: fmt.Sprintf("read OpenWarnings intake response: %s", redactSecret(redactErr(err).Error(), token)),
 		}
 	}
 	oversized := len(data) > maxContributionResponseBytes
@@ -421,9 +418,8 @@ func parseContributionResponse(resp *http.Response, token string) (ContributionR
 	}
 	if oversized {
 		return ContributionResult{}, &ContributeError{
-			Kind:       ContributeErrUpstream,
-			StatusCode: resp.StatusCode,
-			Message:    "OpenWarnings intake response exceeded size limit",
+			Kind:    ContributeErrUpstream,
+			Message: "OpenWarnings intake response exceeded size limit",
 		}
 	}
 	if resp.StatusCode != http.StatusCreated {
@@ -432,16 +428,14 @@ func parseContributionResponse(resp *http.Response, token string) (ContributionR
 	var res ContributionResult
 	if err := json.Unmarshal(data, &res); err != nil {
 		return ContributionResult{}, &ContributeError{
-			Kind:       ContributeErrUpstream,
-			StatusCode: resp.StatusCode,
-			Message:    "OpenWarnings intake returned invalid JSON",
+			Kind:    ContributeErrUpstream,
+			Message: "OpenWarnings intake returned invalid JSON",
 		}
 	}
 	if strings.TrimSpace(res.Status) == "" {
 		return ContributionResult{}, &ContributeError{
-			Kind:       ContributeErrUpstream,
-			StatusCode: resp.StatusCode,
-			Message:    "OpenWarnings intake response missing status",
+			Kind:    ContributeErrUpstream,
+			Message: "OpenWarnings intake response missing status",
 		}
 	}
 	if err := validateResultURL("pr_url", res.PRURL); err != nil {
@@ -457,22 +451,21 @@ func mapContributionHTTPStatus(resp *http.Response) *ContributeError {
 	code := resp.StatusCode
 	switch code {
 	case http.StatusRequestEntityTooLarge:
-		return &ContributeError{Kind: ContributeErrValidation, StatusCode: code, Message: "OpenWarnings contribution payload is too large"}
+		return &ContributeError{Kind: ContributeErrValidation, Message: "OpenWarnings contribution payload is too large"}
 	case http.StatusUnsupportedMediaType:
-		return &ContributeError{Kind: ContributeErrValidation, StatusCode: code, Message: "OpenWarnings intake rejected the request content type"}
+		return &ContributeError{Kind: ContributeErrValidation, Message: "OpenWarnings intake rejected the request content type"}
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return &ContributeError{Kind: ContributeErrAuth, StatusCode: code, Message: "OpenWarnings intake authentication failed"}
+		return &ContributeError{Kind: ContributeErrAuth, Message: "OpenWarnings intake authentication failed"}
 	case http.StatusTooManyRequests:
 		return &ContributeError{
 			Kind:              ContributeErrRateLimited,
-			StatusCode:        code,
 			RetryAfterSeconds: parseRetryAfterSeconds(resp.Header.Get("Retry-After")),
 			Message:           "OpenWarnings intake rate limit exceeded",
 		}
 	case http.StatusServiceUnavailable:
-		return &ContributeError{Kind: ContributeErrUnavailable, StatusCode: code, Message: "OpenWarnings intake is temporarily unavailable"}
+		return &ContributeError{Kind: ContributeErrUnavailable, Message: "OpenWarnings intake is temporarily unavailable"}
 	default:
-		return &ContributeError{Kind: ContributeErrUpstream, StatusCode: code, Message: fmt.Sprintf("OpenWarnings intake returned HTTP %d", code)}
+		return &ContributeError{Kind: ContributeErrUpstream, Message: fmt.Sprintf("OpenWarnings intake returned HTTP %d", code)}
 	}
 }
 
@@ -480,17 +473,16 @@ func handleContributionBadRequest(data []byte, oversized bool, token string) *Co
 	logBody := sanitizeIntakeSnippet(string(data), token, maxBadRequestLogRunes)
 	if oversized {
 		log.Printf("openwarnings: contribution intake returned HTTP 400 (body exceeded %d bytes, truncated): %s", maxContributionResponseBytes, logBody)
-		return &ContributeError{Kind: ContributeErrValidation, StatusCode: http.StatusBadRequest, Message: contributionBadRequestMessage}
+		return &ContributeError{Kind: ContributeErrValidation, Message: contributionBadRequestMessage}
 	}
 	log.Printf("openwarnings: contribution intake returned HTTP 400: %s", logBody)
 	detail := sanitizeIntakeSnippet(extractContributionBadRequestDetail(data), token, maxBadRequestDetailRunes)
 	if detail == "" {
-		return &ContributeError{Kind: ContributeErrValidation, StatusCode: http.StatusBadRequest, Message: contributionBadRequestMessage}
+		return &ContributeError{Kind: ContributeErrValidation, Message: contributionBadRequestMessage}
 	}
 	return &ContributeError{
-		Kind:       ContributeErrValidation,
-		StatusCode: http.StatusBadRequest,
-		Message:    contributionBadRequestMessage + ": " + detail,
+		Kind:    ContributeErrValidation,
+		Message: contributionBadRequestMessage + ": " + detail,
 	}
 }
 
@@ -573,15 +565,9 @@ func sanitizeIntakeSnippet(raw, token string, maxRunes int) string {
 		}
 	}
 	s = strings.Join(strings.Fields(b.String()), " ")
-	if maxRunes <= 0 {
-		return s
-	}
 	runes := []rune(s)
 	if len(runes) <= maxRunes {
 		return s
-	}
-	if maxRunes <= 3 {
-		return string(runes[:maxRunes])
 	}
 	return strings.TrimSpace(string(runes[:maxRunes-3])) + "..."
 }
@@ -593,9 +579,8 @@ func validateResultURL(field, raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.Opaque != "" || u.User != nil {
 		return &ContributeError{
-			Kind:       ContributeErrUpstream,
-			StatusCode: http.StatusCreated,
-			Message:    fmt.Sprintf("OpenWarnings intake returned invalid %s", field),
+			Kind:    ContributeErrUpstream,
+			Message: fmt.Sprintf("OpenWarnings intake returned invalid %s", field),
 		}
 	}
 	return nil
