@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -259,5 +260,38 @@ func TestRerankedSearchRESTAndMCP(t *testing.T) {
 		if *p.Reranked || p.SearchMode != "degraded" || p.SearchWarning == nil || strings.Contains(*p.SearchWarning, "secret") || !slices.Equal(p.titles(), preHybrid) {
 			t.Fatalf("failing new endpoint = %+v", p)
 		}
+	}
+
+	// Read-time authority: an allowed exact query reverses the pre-rerank order
+	// and warms the cache; replaying the identical request under denial or an
+	// authority error keeps the baseline order with no provider call.
+	saveEndpoint(rerankSrv.URL)
+	var authority atomic.Value // "allow", "deny", "error"
+	authority.Store("allow")
+	reranker.SetProviderAuthority(func(context.Context) (bool, error) {
+		switch authority.Load() {
+		case "deny":
+			return false, nil
+		case "error":
+			return false, errors.New("sk-authority-secret store unavailable")
+		}
+		return true, nil
+	})
+	mode.Store("ok")
+	if p := get(space); !*p.Reranked || p.SearchMode != "hybrid" || p.SearchWarning != nil || !slices.Equal(p.titles(), want) || slices.Equal(preHybrid, want) {
+		t.Fatalf("allowed authority = %+v", p)
+	}
+	before = rerankCalls.Load()
+	authority.Store("deny")
+	if p := get(space); *p.Reranked || p.SearchMode != "hybrid" || p.SearchWarning != nil || !slices.Equal(p.titles(), preHybrid) {
+		t.Fatalf("denied authority = %+v", p)
+	}
+	authority.Store("error")
+	if p := get(space); *p.Reranked || p.SearchMode != "degraded" || p.SearchWarning == nil || !strings.Contains(*p.SearchWarning, "eranker") ||
+		strings.Contains(*p.SearchWarning, "secret") || !slices.Equal(p.titles(), preHybrid) {
+		t.Fatalf("authority error = %+v", p)
+	}
+	if n := rerankCalls.Load() - before; n != 0 {
+		t.Fatalf("denied or errored authority made %d rerank calls", n)
 	}
 }
