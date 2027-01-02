@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -165,10 +164,11 @@ func formatPositionLabel(pos *float64) string {
 	if pos == nil {
 		return ""
 	}
-	if math.Floor(*pos) == *pos {
-		return strconv.Itoa(int(*pos))
+	v := *pos
+	if v == 0 {
+		return "0"
 	}
-	return strconv.FormatFloat(*pos, 'f', -1, 64)
+	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
 type rowQuerier interface {
