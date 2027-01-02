@@ -165,10 +165,14 @@ func formatPositionLabel(pos *float64) string {
 	if pos == nil {
 		return ""
 	}
-	if math.Floor(*pos) == *pos {
-		return strconv.Itoa(int(*pos))
+	v := *pos
+	if v == 0 {
+		return "0"
 	}
-	return strconv.FormatFloat(*pos, 'f', -1, 64)
+	if math.Trunc(v) == v {
+		return strconv.FormatFloat(v, 'f', 0, 64)
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
 type rowQuerier interface {
