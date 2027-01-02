@@ -28,6 +28,7 @@ type QueryEmbedder struct {
 	settings *EmbeddingStore
 	familyID string
 	cache    *QueryEmbedCache
+	timeout  time.Duration
 }
 
 // QueryEmbedCache holds bounded query vectors independent of request-scoped stores.
@@ -49,17 +50,19 @@ func NewQueryEmbedCache() *QueryEmbedCache {
 
 // NewCachedQueryEmbedder binds current settings and family ID to a shared vector cache.
 func NewCachedQueryEmbedder(settings *EmbeddingStore, familyID string, cache *QueryEmbedCache) *QueryEmbedder {
-	return &QueryEmbedder{settings: settings, familyID: familyID, cache: cache}
+	return &QueryEmbedder{settings: settings, familyID: familyID, cache: cache, timeout: queryEmbeddingTimeout}
 }
 
 // EmbedQuery returns library.ErrSemanticSearchOff while embeddings are disabled
 // or unconfigured. Other failures carry only redacted, human-readable text.
 func (q *QueryEmbedder) EmbedQuery(ctx context.Context, query string) (string, []float32, error) {
 	cfg, err := q.settings.Config(ctx)
-	if errors.Is(err, ErrEmbeddingDecrypt) {
+	switch {
+	case ctx.Err() != nil:
+		return "", nil, ctx.Err()
+	case errors.Is(err, ErrEmbeddingDecrypt):
 		return "", nil, err
-	}
-	if err != nil {
+	case err != nil:
 		return "", nil, errors.New("embedding settings could not be loaded")
 	}
 	if !cfg.Enabled || cfg.BaseURL == "" || cfg.ModelID == "" {
@@ -70,7 +73,7 @@ func (q *QueryEmbedder) EmbedQuery(ctx context.Context, query string) (string, [
 	if v, ok := q.cache.get(key); ok {
 		return spaceID, v, nil
 	}
-	ectx, cancel := context.WithTimeout(ctx, queryEmbeddingTimeout)
+	ectx, cancel := context.WithTimeout(ctx, q.timeout)
 	defer cancel()
 	v, err := NewEmbeddingClient(cfg).EmbedQuery(ectx, query)
 	switch {
@@ -80,7 +83,7 @@ func (q *QueryEmbedder) EmbedQuery(ctx context.Context, query string) (string, [
 	case ctx.Err() != nil:
 		return "", nil, ctx.Err()
 	case errors.Is(err, context.DeadlineExceeded):
-		return "", nil, newError(KindUnreachable, "embedding server timed out after %s", queryEmbeddingTimeout)
+		return "", nil, newError(KindUnreachable, "embedding server timed out after %s", q.timeout)
 	}
 	if _, ok := errors.AsType[*Error](err); ok {
 		return "", nil, err

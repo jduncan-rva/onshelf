@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jduncan-rva/onshelf/internal/auth"
 	"github.com/jduncan-rva/onshelf/internal/db"
@@ -215,5 +217,135 @@ func TestQueryEmbedderSharedCacheIsolationAndLRU(t *testing.T) {
 	}
 	if _, _, err := lru.EmbedQuery(ctx, "q-1"); err != nil || calls.Load() != afterFill+1 {
 		t.Fatalf("evicted q-1 should re-embed: err=%v calls=%d want=%d", err, calls.Load(), afterFill+1)
+	}
+}
+
+func TestQueryEmbedderDecryptFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn, err := db.Open(filepath.Join(t.TempDir(), "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(`{"data":[{"index":0,"embedding":[3,4]}]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	store, err := NewFamilyEmbeddingStore(conn, fixtureFamilyID, testMasterKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := "sk-embed-secret"
+	if _, err := store.Save(ctx, EmbeddingUpdate{Enabled: true, BaseURL: srv.URL + "/v1", ModelID: "m1", APIKey: &secret}); err != nil {
+		t.Fatal(err)
+	}
+
+	cache := NewQueryEmbedCache()
+	if _, _, err := NewCachedQueryEmbedder(store, fixtureFamilyID, cache).EmbedQuery(ctx, "warm query"); err != nil || calls.Load() != 1 {
+		t.Fatalf("warm cache embed: err=%v calls=%d", err, calls.Load())
+	}
+
+	foreign, err := NewFamilyEmbeddingStore(conn, fixtureFamilyID, otherMasterKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, vec, err := NewCachedQueryEmbedder(foreign, fixtureFamilyID, cache).EmbedQuery(ctx, "warm query")
+	if err != ErrEmbeddingDecrypt {
+		t.Fatalf("decrypt err = %v, want ErrEmbeddingDecrypt verbatim", err)
+	}
+	if vec != nil || calls.Load() != 1 {
+		t.Fatalf("decrypt failure must not serve cache or call upstream: vec=%v calls=%d", vec, calls.Load())
+	}
+}
+
+func TestQueryEmbedderCancellationAndTimeout(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn, err := db.Open(filepath.Join(t.TempDir(), "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	var calls atomic.Int32
+	var slow atomic.Bool
+	entered := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if slow.Load() {
+			_, _ = io.Copy(io.Discard, r.Body)
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"index":0,"embedding":[3,4]}]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	store, err := NewFamilyEmbeddingStore(conn, fixtureFamilyID, testMasterKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := "sk-embed-timeout-secret"
+	if _, err := store.Save(ctx, EmbeddingUpdate{Enabled: true, BaseURL: srv.URL + "/v1", ModelID: "m1", APIKey: &secret}); err != nil {
+		t.Fatal(err)
+	}
+	q := NewCachedQueryEmbedder(store, fixtureFamilyID, NewQueryEmbedCache())
+
+	// Pre-canceled context returns ctx.Err() directly without calling upstream.
+	preCtx, preCancel := context.WithCancel(ctx)
+	preCancel()
+	if _, _, err := q.EmbedQuery(preCtx, "pre-canceled"); !errors.Is(err, context.Canceled) || calls.Load() != 0 {
+		t.Fatalf("pre-canceled: err=%v calls=%d", err, calls.Load())
+	}
+
+	// In-flight cancellation returns ctx.Err() directly without caching failure.
+	slow.Store(true)
+	flightCtx, flightCancel := context.WithCancel(ctx)
+	errCh := make(chan error, 1)
+	go func() {
+		_, _, err := q.EmbedQuery(flightCtx, "in-flight")
+		errCh <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream handler was not reached")
+	}
+	flightCancel()
+	if err := <-errCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("in-flight cancel: err=%v, want context.Canceled", err)
+	}
+
+	// Interactive timeout returns a redacted KindUnreachable *Error without caching failure.
+	q.timeout = 50 * time.Millisecond
+	_, _, err = q.EmbedQuery(ctx, "slow-query")
+	llmErr, ok := errors.AsType[*Error](err)
+	if !ok || llmErr.Kind != KindUnreachable {
+		t.Fatalf("timeout err = %v (%T), want KindUnreachable *Error", err, err)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timeout err must not wrap context.DeadlineExceeded: %v", err)
+	}
+	if !strings.Contains(err.Error(), "timed out") || strings.Contains(err.Error(), secret) {
+		t.Fatalf("timeout err text = %q", err.Error())
+	}
+
+	// Neither cancellation nor timeout cached a failure.
+	slow.Store(false)
+	callsBefore := calls.Load()
+	for _, query := range []string{"in-flight", "slow-query"} {
+		if _, _, err := q.EmbedQuery(ctx, query); err != nil {
+			t.Fatalf("retry %q after failure: %v", query, err)
+		}
+	}
+	if got := calls.Load() - callsBefore; got != 2 {
+		t.Fatalf("expected 2 retry calls, got %d", got)
 	}
 }
