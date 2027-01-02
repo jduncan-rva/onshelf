@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -230,11 +232,13 @@ func TestEmbeddingIndexerCatalogOnlyHashSkipModelChangeAndBackoff(t *testing.T) 
 }
 
 type indexerFixture struct {
-	conn    *sql.DB
-	lib     *library.Store
-	x       *EmbeddingIndexer
-	spaceID string
-	ids     []string // work ids in indexer processing order
+	conn     *sql.DB
+	lib      *library.Store
+	settings *EmbeddingStore
+	x        *EmbeddingIndexer
+	baseURL  string
+	spaceID  string
+	ids      []string // work ids in indexer processing order
 }
 
 // newIndexerFixture creates n fresh due works titled "Work 000"... and an
@@ -270,7 +274,10 @@ func newIndexerFixture(t *testing.T, n int, handler http.HandlerFunc) *indexerFi
 		t.Fatal(err)
 	}
 	spaceID := EmbeddingSpaceID(srv.URL, "m")
-	f := &indexerFixture{conn: conn, lib: lib, x: NewEmbeddingIndexer(lib, settings), spaceID: spaceID}
+	f := &indexerFixture{
+		conn: conn, lib: lib, settings: settings, x: NewEmbeddingIndexer(lib, settings),
+		baseURL: srv.URL, spaceID: spaceID,
+	}
 	jobs, err := lib.ListWorkEmbeddingJobsAfter(ctx, spaceID, library.EmbeddingCursor{}, 0)
 	if err != nil || len(jobs) != n {
 		t.Fatalf("due jobs = %d, %v; want %d", len(jobs), err, n)
@@ -663,4 +670,502 @@ func assertRequestRanges(t *testing.T, got [][]string, want [][2]int) {
 			}
 		}
 	}
+}
+
+type embedCall struct {
+	model  string
+	auth   string
+	inputs []string
+}
+
+func spyProvider(onCall func(callNum int, c embedCall) (int, string)) (http.HandlerFunc, func() []embedCall) {
+	var mu sync.Mutex
+	var calls []embedCall
+	h := func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model string   `json:"model"`
+			Input []string `json:"input"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		c := embedCall{model: req.Model, auth: r.Header.Get("Authorization"), inputs: req.Input}
+		mu.Lock()
+		calls = append(calls, c)
+		n := len(calls)
+		mu.Unlock()
+		if onCall != nil {
+			if status, body := onCall(n, c); status != 0 {
+				http.Error(w, body, status)
+				return
+			}
+		}
+		vecs := map[int][]float32{}
+		for i, in := range req.Input {
+			vecs[i] = []float32{1, float32(len(in))}
+		}
+		_, _ = w.Write(embeddingResponse(vecs))
+	}
+	return h, func() []embedCall {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]embedCall(nil), calls...)
+	}
+}
+
+// hookAfterSaved runs onReached once as soon as at least threshold vectors are
+// persisted, returning the authority verdict from that point forward.
+func hookAfterSaved(f *indexerFixture, threshold int, onReached func(context.Context) (bool, error)) {
+	var (
+		mu      sync.Mutex
+		fired   bool
+		allowed = true
+		authErr error
+	)
+	f.settings.SetProviderAuthority(func(ctx context.Context) (bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if fired {
+			return allowed, authErr
+		}
+		var n int
+		if err := f.conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM work_embeddings WHERE vector IS NOT NULL`).Scan(&n); err != nil {
+			return false, err
+		}
+		if n >= threshold {
+			fired = true
+			allowed, authErr = onReached(ctx)
+		}
+		return allowed, authErr
+	})
+}
+
+func assertAllEmbeddedInSpace(t *testing.T, f *indexerFixture, spaceID string) {
+	t.Helper()
+	vecs, err := f.lib.WorkEmbeddings(context.Background(), spaceID, f.ids)
+	if err != nil || len(vecs) != len(f.ids) {
+		t.Fatalf("WorkEmbeddings(%s) = %d, %v; want %d", spaceID, len(vecs), err, len(f.ids))
+	}
+	if got := f.rowCount(t, `vector IS NOT NULL AND error = '' AND attempts = 0`); got != len(f.ids) {
+		t.Fatalf("persisted vectors = %d, want %d", got, len(f.ids))
+	}
+}
+
+func TestEmbeddingIndexerRevalidatesInFlightSuccess(t *testing.T) {
+	t.Parallel()
+	const n = 2*embeddingBatch + 3
+	cases := []struct {
+		name      string
+		mutate    func(t *testing.T, f *indexerFixture, newBaseURL string, authAllowed *atomic.Bool, authFail *atomic.Bool) (wantSpace, wantModel, wantAuth string)
+		useNewSrv bool
+	}{
+		{
+			name: "disabled",
+			mutate: func(t *testing.T, f *indexerFixture, _ string, _, _ *atomic.Bool) (string, string, string) {
+				if _, err := f.settings.Save(context.Background(), EmbeddingUpdate{Enabled: false, BaseURL: f.baseURL, ModelID: "m"}); err != nil {
+					t.Error(err)
+				}
+				return "", "", ""
+			},
+		},
+		{
+			name: "unconfigured",
+			mutate: func(t *testing.T, f *indexerFixture, _ string, _, _ *atomic.Bool) (string, string, string) {
+				if _, err := f.conn.Exec(`DELETE FROM household_embedding_settings`); err != nil {
+					t.Error(err)
+				}
+				return "", "", ""
+			},
+		},
+		{
+			name: "authority_revoked",
+			mutate: func(_ *testing.T, _ *indexerFixture, _ string, authAllowed, _ *atomic.Bool) (string, string, string) {
+				authAllowed.Store(false)
+				return "", "", ""
+			},
+		},
+		{
+			name: "authority_error",
+			mutate: func(_ *testing.T, _ *indexerFixture, _ string, _, authFail *atomic.Bool) (string, string, string) {
+				authFail.Store(true)
+				return "", "", ""
+			},
+		},
+		{
+			name:      "base_url_changed",
+			useNewSrv: true,
+			mutate: func(t *testing.T, f *indexerFixture, newBaseURL string, _, _ *atomic.Bool) (string, string, string) {
+				if _, err := f.settings.Save(context.Background(), EmbeddingUpdate{Enabled: true, BaseURL: newBaseURL, ModelID: "m"}); err != nil {
+					t.Error(err)
+				}
+				return EmbeddingSpaceID(newBaseURL, "m"), "m", ""
+			},
+		},
+		{
+			name: "model_changed",
+			mutate: func(t *testing.T, f *indexerFixture, _ string, _, _ *atomic.Bool) (string, string, string) {
+				if _, err := f.settings.Save(context.Background(), EmbeddingUpdate{Enabled: true, BaseURL: f.baseURL, ModelID: "m2"}); err != nil {
+					t.Error(err)
+				}
+				return EmbeddingSpaceID(f.baseURL, "m2"), "m2", ""
+			},
+		},
+		{
+			name: "api_key_rotated",
+			mutate: func(t *testing.T, f *indexerFixture, _ string, _, _ *atomic.Bool) (string, string, string) {
+				key := "sk-rotated-mid-pass"
+				if _, err := f.settings.Save(context.Background(), EmbeddingUpdate{Enabled: true, BaseURL: f.baseURL, ModelID: "m", APIKey: &key}); err != nil {
+					t.Error(err)
+				}
+				return f.spaceID, "m", "Bearer " + key
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			newHandler, newCalls := spyProvider(nil)
+			newSrv := httptest.NewServer(newHandler)
+			t.Cleanup(newSrv.Close)
+
+			var (
+				f           *indexerFixture
+				authAllowed atomic.Bool
+				authFail    atomic.Bool
+				wantSpace   string
+				wantModel   string
+				wantAuth    string
+			)
+			authAllowed.Store(true)
+			oldHandler, oldCalls := spyProvider(func(callNum int, _ embedCall) (int, string) {
+				if callNum == 1 {
+					wantSpace, wantModel, wantAuth = tc.mutate(t, f, newSrv.URL, &authAllowed, &authFail)
+				}
+				return 0, ""
+			})
+			f = newIndexerFixture(t, n, oldHandler)
+			f.settings.SetProviderAuthority(func(context.Context) (bool, error) {
+				if authFail.Load() {
+					return false, errors.New("authority store unavailable")
+				}
+				return authAllowed.Load(), nil
+			})
+
+			ctx := context.Background()
+			f.x.RunOnce(ctx)
+
+			if got := len(oldCalls()); got != 1 {
+				t.Fatalf("old endpoint calls after first RunOnce = %d, want 1", got)
+			}
+			if got := f.rowCount(t, `1=1`); got != 0 {
+				t.Fatalf("rows written after in-flight settings change = %d, want 0", got)
+			}
+
+			// Next RunOnce must either stay idle or embed everything under the new config.
+			f.x.RunOnce(ctx)
+			if wantSpace == "" {
+				if got := len(oldCalls()); got != 1 {
+					t.Fatalf("old endpoint calls after second RunOnce = %d, want 1", got)
+				}
+				if got := f.rowCount(t, `1=1`); got != 0 {
+					t.Fatalf("rows after second RunOnce = %d, want 0", got)
+				}
+				return
+			}
+			assertAllEmbeddedInSpace(t, f, wantSpace)
+			var followUp []embedCall
+			if tc.useNewSrv {
+				if got := len(oldCalls()); got != 1 {
+					t.Fatalf("old endpoint called again after base_url switch: %d calls", got)
+				}
+				followUp = newCalls()
+			} else {
+				followUp = oldCalls()[1:]
+			}
+			if len(followUp) == 0 {
+				t.Fatal("expected follow-up RunOnce to call the active provider")
+			}
+			for i, c := range followUp {
+				if c.model != wantModel || c.auth != wantAuth {
+					t.Fatalf("follow-up call %d = (model=%q, auth=%q), want (%q, %q)", i, c.model, c.auth, wantModel, wantAuth)
+				}
+			}
+		})
+	}
+}
+
+func TestEmbeddingIndexerRevalidatesBetweenBatches(t *testing.T) {
+	t.Parallel()
+	const n = 2*embeddingBatch + 3
+	cases := []struct {
+		name      string
+		useNewSrv bool
+		mutate    func(ctx context.Context, f *indexerFixture, newBaseURL string) (allowed bool, newSpace string, err error)
+	}{
+		{
+			name: "disabled",
+			mutate: func(ctx context.Context, f *indexerFixture, _ string) (bool, string, error) {
+				_, err := f.settings.Save(ctx, EmbeddingUpdate{Enabled: false, BaseURL: f.baseURL, ModelID: "m"})
+				return true, "", err
+			},
+		},
+		{
+			name: "authority_revoked",
+			mutate: func(context.Context, *indexerFixture, string) (bool, string, error) {
+				return false, "", nil
+			},
+		},
+		{
+			name:      "base_url_changed",
+			useNewSrv: true,
+			mutate: func(ctx context.Context, f *indexerFixture, newBaseURL string) (bool, string, error) {
+				_, err := f.settings.Save(ctx, EmbeddingUpdate{Enabled: true, BaseURL: newBaseURL, ModelID: "m"})
+				return true, EmbeddingSpaceID(newBaseURL, "m"), err
+			},
+		},
+		{
+			name: "model_changed",
+			mutate: func(ctx context.Context, f *indexerFixture, _ string) (bool, string, error) {
+				_, err := f.settings.Save(ctx, EmbeddingUpdate{Enabled: true, BaseURL: f.baseURL, ModelID: "m2"})
+				return true, EmbeddingSpaceID(f.baseURL, "m2"), err
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			newHandler, newCalls := spyProvider(nil)
+			newSrv := httptest.NewServer(newHandler)
+			t.Cleanup(newSrv.Close)
+
+			oldHandler, oldCalls := spyProvider(nil)
+			f := newIndexerFixture(t, n, oldHandler)
+			var wantSpace string
+			hookAfterSaved(f, embeddingBatch, func(ctx context.Context) (bool, error) {
+				allowed, space, err := tc.mutate(ctx, f, newSrv.URL)
+				wantSpace = space
+				return allowed, err
+			})
+
+			ctx := context.Background()
+			f.x.RunOnce(ctx)
+
+			if got := len(oldCalls()); got != 1 {
+				t.Fatalf("old endpoint calls after first RunOnce = %d, want 1", got)
+			}
+			if got := f.rowCount(t, `vector IS NOT NULL`); got != embeddingBatch {
+				t.Fatalf("persisted rows after first batch = %d, want %d", got, embeddingBatch)
+			}
+			if got := f.rowCount(t, `vector IS NULL`); got != 0 {
+				t.Fatalf("failure rows = %d, want 0", got)
+			}
+
+			f.x.RunOnce(ctx)
+			if wantSpace == "" {
+				if got := len(oldCalls()); got != 1 {
+					t.Fatalf("old endpoint called after stop: %d calls", got)
+				}
+				return
+			}
+			assertAllEmbeddedInSpace(t, f, wantSpace)
+			if oldVecs, err := f.lib.WorkEmbeddings(ctx, f.spaceID, f.ids); err != nil || len(oldVecs) != 0 {
+				t.Fatalf("old space vectors remaining = %d, %v; want 0", len(oldVecs), err)
+			}
+			if tc.useNewSrv {
+				if got := len(oldCalls()); got != 1 {
+					t.Fatalf("old endpoint called after base_url change: %d calls", got)
+				}
+				if len(newCalls()) == 0 {
+					t.Fatal("expected new endpoint to embed all works on next RunOnce")
+				}
+			}
+		})
+	}
+}
+
+func TestEmbeddingIndexerDiscardsInFlightResultAndPreservesNewSpaceRow(t *testing.T) {
+	t.Parallel()
+	const n = embeddingBatch + 2
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{name: "in_flight_success", status: 0},
+		{name: "in_flight_failure", status: http.StatusServiceUnavailable, body: "overloaded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			newHandler, newCalls := spyProvider(nil)
+			newSrv := httptest.NewServer(newHandler)
+			t.Cleanup(newSrv.Close)
+			newSpace := EmbeddingSpaceID(newSrv.URL, "m")
+
+			var f *indexerFixture
+			oldHandler, oldCalls := spyProvider(func(callNum int, _ embedCall) (int, string) {
+				if callNum == 1 {
+					if _, err := f.settings.Save(ctx, EmbeddingUpdate{Enabled: true, BaseURL: newSrv.URL, ModelID: "m"}); err != nil {
+						t.Error(err)
+					}
+					jobs, err := f.lib.ListWorkEmbeddingJobsAfter(ctx, newSpace, library.EmbeddingCursor{}, 1)
+					if err != nil || len(jobs) != 1 {
+						t.Errorf("list new-space job = %d, %v", len(jobs), err)
+					} else if err := f.lib.SaveWorkEmbeddings(ctx, newSpace, jobs, [][]float32{{0, 1}}); err != nil {
+						t.Error(err)
+					}
+				}
+				return tc.status, tc.body
+			})
+			f = newIndexerFixture(t, n, oldHandler)
+
+			f.x.RunOnce(ctx)
+
+			if got := len(oldCalls()); got != 1 {
+				t.Fatalf("old endpoint calls = %d, want 1", got)
+			}
+			if got := f.rowCount(t, `vector IS NULL`); got != 0 {
+				t.Fatalf("failure rows written for stale space = %d, want 0", got)
+			}
+			if oldVecs, err := f.lib.WorkEmbeddings(ctx, f.spaceID, f.ids); err != nil || len(oldVecs) != 0 {
+				t.Fatalf("stale space vectors written = %d, %v; want 0", len(oldVecs), err)
+			}
+			// The concurrent new-space row for work 0 must remain intact.
+			preserved, err := f.lib.WorkEmbeddings(ctx, newSpace, f.ids[:1])
+			if err != nil || len(preserved) != 1 || preserved[f.ids[0]][1] < 0.99 {
+				t.Fatalf("new-space row was overwritten: %v, %v", preserved, err)
+			}
+
+			// Next RunOnce embeds only the remaining n-1 works on the new endpoint.
+			f.x.RunOnce(ctx)
+			if got := len(oldCalls()); got != 1 {
+				t.Fatalf("old endpoint called on next RunOnce: %d calls", got)
+			}
+			assertAllEmbeddedInSpace(t, f, newSpace)
+			totalNewInputs := 0
+			for _, c := range newCalls() {
+				totalNewInputs += len(c.inputs)
+			}
+			if totalNewInputs != n-1 {
+				t.Fatalf("new endpoint embedded %d works, want %d (preserving work 0)", totalNewInputs, n-1)
+			}
+		})
+	}
+}
+
+func TestEmbeddingIndexerRevalidatesDuringBisect(t *testing.T) {
+	t.Parallel()
+	const (
+		half = embeddingBatch / 2
+		n    = embeddingBatch + 2
+	)
+	const rejectBody = `{"error":"This model's maximum context length is 8192 tokens"}`
+
+	t.Run("changed_during_initial_reject", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		newHandler, newCalls := spyProvider(nil)
+		newSrv := httptest.NewServer(newHandler)
+		t.Cleanup(newSrv.Close)
+		newSpace := EmbeddingSpaceID(newSrv.URL, "m")
+
+		var f *indexerFixture
+		oldHandler, oldCalls := spyProvider(func(callNum int, _ embedCall) (int, string) {
+			if callNum == 1 {
+				if _, err := f.settings.Save(ctx, EmbeddingUpdate{Enabled: true, BaseURL: newSrv.URL, ModelID: "m"}); err != nil {
+					t.Error(err)
+				}
+				return http.StatusBadRequest, rejectBody
+			}
+			return 0, ""
+		})
+		f = newIndexerFixture(t, n, oldHandler)
+
+		f.x.RunOnce(ctx)
+
+		if got := len(oldCalls()); got != 1 {
+			t.Fatalf("old endpoint calls = %d, want 1 (no bisect sub-calls)", got)
+		}
+		if got := f.rowCount(t, `1=1`); got != 0 {
+			t.Fatalf("rows written = %d, want 0", got)
+		}
+		f.x.RunOnce(ctx)
+		if got := len(oldCalls()); got != 1 {
+			t.Fatalf("old endpoint called after switch: %d", got)
+		}
+		if len(newCalls()) == 0 {
+			t.Fatal("expected new endpoint to embed all works")
+		}
+		assertAllEmbeddedInSpace(t, f, newSpace)
+	})
+
+	t.Run("changed_between_bisect_halves", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		poison := fmt.Sprintf("Work %03d", half+2)
+		oldHandler, oldCalls := spyProvider(func(_ int, c embedCall) (int, string) {
+			if c.model == "m" && strings.Contains(strings.Join(c.inputs, "\n"), poison) {
+				return http.StatusBadRequest, rejectBody
+			}
+			return 0, ""
+		})
+		f := newIndexerFixture(t, n, oldHandler)
+		m2Space := EmbeddingSpaceID(f.baseURL, "m2")
+		hookAfterSaved(f, half, func(ctx context.Context) (bool, error) {
+			_, err := f.settings.Save(ctx, EmbeddingUpdate{Enabled: true, BaseURL: f.baseURL, ModelID: "m2"})
+			return true, err
+		})
+
+		f.x.RunOnce(ctx)
+
+		// Only [0..16) (400) and [0..8) (200) ran; right half [8..16) never sent.
+		if got := len(oldCalls()); got != 2 {
+			t.Fatalf("calls during interrupted bisect = %d, want 2", got)
+		}
+		if got := f.rowCount(t, `vector IS NULL`); got != 0 {
+			t.Fatalf("failure rows = %d, want 0", got)
+		}
+		if got := f.rowCount(t, `vector IS NOT NULL`); got != half {
+			t.Fatalf("saved rows before model switch = %d, want %d", got, half)
+		}
+
+		f.x.RunOnce(ctx)
+		assertAllEmbeddedInSpace(t, f, m2Space)
+		for _, c := range oldCalls()[2:] {
+			if c.model != "m2" {
+				t.Fatalf("post-switch call used old model %q", c.model)
+			}
+		}
+	})
+
+	t.Run("changed_during_single_work_reject", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		var f *indexerFixture
+		oldHandler, oldCalls := spyProvider(func(_ int, c embedCall) (int, string) {
+			if !strings.Contains(strings.Join(c.inputs, "\n"), "Work 001") {
+				return 0, ""
+			}
+			if len(c.inputs) == 1 {
+				if _, err := f.settings.Save(ctx, EmbeddingUpdate{Enabled: false, BaseURL: f.baseURL, ModelID: "m"}); err != nil {
+					t.Error(err)
+				}
+			}
+			return http.StatusBadRequest, rejectBody
+		})
+		f = newIndexerFixture(t, 4, oldHandler)
+
+		f.x.RunOnce(ctx)
+
+		// [0..4) -> 400, [0..2) -> 400, [0..1) -> 200, [1..2) -> 400+disable; sibling [2..4) never called.
+		if got := len(oldCalls()); got != 4 {
+			t.Fatalf("calls = %d, want 4", got)
+		}
+		if got := f.rowCount(t, `vector IS NULL`); got != 0 {
+			t.Fatalf("failure rows after disable = %d, want 0", got)
+		}
+		if got := f.rowCount(t, `vector IS NOT NULL`); got != 1 {
+			t.Fatalf("saved rows = %d, want 1", got)
+		}
+	})
 }
