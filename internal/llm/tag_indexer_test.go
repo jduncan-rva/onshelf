@@ -384,3 +384,91 @@ func TestExtractorTagRetryRecoversAfterProviderFailure(t *testing.T) {
 		t.Fatalf("recovered tags = %v error=%q", got.IndexTags, got.IndexTagsError)
 	}
 }
+
+func TestExtractorRunOnceAbortsTagIndexingOnPersistenceError(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		decrypt bool
+		reply   func(w http.ResponseWriter)
+		wantLLM int
+	}{
+		{
+			name:    "apply",
+			reply:   func(w http.ResponseWriter) { reply(w, `{"tags":["cold war"]}`) },
+			wantLLM: 1,
+		},
+		{
+			name: "fail",
+			reply: func(w http.ResponseWriter) {
+				http.Error(w, `{"error":"boom"}`, http.StatusInternalServerError)
+			},
+			wantLLM: 1,
+		},
+		{
+			name:    "decrypt",
+			decrypt: true,
+			wantLLM: 0,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			runTagPersistenceAbortCase(t, tc.decrypt, tc.reply, tc.wantLLM)
+		})
+	}
+}
+
+func runTagPersistenceAbortCase(t *testing.T, decrypt bool, respond func(http.ResponseWriter), wantLLM int) {
+	t.Helper()
+	ctx := context.Background()
+	settings, conn, dir := newTestStore(t)
+	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
+	lib.SetLLMEnabledLookup(EnabledTx)
+	user, err := auth.NewStore(conn).SetupAdmin(ctx, "r@example.test", "R", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, calls := mockLLM(t, func(_ int, _ map[string]any, w http.ResponseWriter) {
+		respond(w)
+	})
+	if _, err := settings.Save(ctx, Update{Enabled: true, BaseURL: srv.URL + "/v1", ModelID: "m", APIKey: ptr("sk-secret-key")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, title := range []string{"First", "Second"} {
+		if _, err := lib.CreateWork(ctx, user.ID, library.CreateWorkInput{Title: title, Description: "d"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobs, err := lib.ListPendingWorkTagIndexing(ctx, 2, true)
+	if err != nil || len(jobs) != 2 {
+		t.Fatalf("pending tag jobs = %d, err = %v", len(jobs), err)
+	}
+	if _, err := conn.ExecContext(ctx, `
+		CREATE TRIGGER fail_tag_update BEFORE UPDATE OF index_tags_status ON works
+		WHEN NEW.id = '`+jobs[0].WorkID+`'
+		BEGIN
+			SELECT RAISE(ABORT, 'injected tag index write failure');
+		END`); err != nil {
+		t.Fatal(err)
+	}
+	extSettings := settings
+	if decrypt {
+		extSettings, err = NewFamilyStore(conn, fixtureFamilyID, otherMasterKey(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	NewExtractor(lib, extSettings).RunOnce(ctx)
+
+	if got := len(*calls); got != wantLLM {
+		t.Fatalf("llm calls = %d, want %d", got, wantLLM)
+	}
+	for _, job := range jobs {
+		status, msg, attempts, nextAt := tagOutcomeState(t, conn, job.WorkID)
+		if status != "pending" || msg != "" || attempts != 0 || nextAt != 0 {
+			t.Fatalf("work %s tag state = status=%q error=%q attempts=%d next=%d, want untouched pending", job.WorkID, status, msg, attempts, nextAt)
+		}
+	}
+}
