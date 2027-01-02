@@ -10,13 +10,17 @@ import (
 )
 
 type fakeQueryEmbedder struct {
-	calls int
-	vec   []float32
-	err   error
+	calls  int
+	vec    []float32
+	err    error
+	onCall func()
 }
 
 func (f *fakeQueryEmbedder) EmbedQuery(context.Context, string) (string, []float32, error) {
 	f.calls++
+	if f.onCall != nil {
+		f.onCall()
+	}
 	return "m", f.vec, f.err
 }
 
@@ -111,6 +115,17 @@ func TestSearchWorksHybrid(t *testing.T) {
 		if res.SearchMode != SearchModeDegraded || res.SearchWarning == "" || !slices.Equal(titles(res), []string{"Leviathan Wakes"}) {
 			t.Fatalf("%s: %+v", name, res)
 		}
+	}
+	// Caller cancellation after the embedder is entered propagates without fallback.
+	cctx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	canceledEmb := &fakeQueryEmbedder{
+		err:    errors.New("embedding server timed out after 8s"),
+		onCall: cancel,
+	}
+	got, err := store.SearchWorks(cctx, user, ListFilter{Query: "leviathan"}, SearchProviders{Embedder: canceledEmb})
+	if canceledEmb.calls != 1 || !errors.Is(err, context.Canceled) || len(got.Works) != 0 || got.Total != 0 || got.SearchWarning != "" {
+		t.Fatalf("canceled embed = calls=%d err=%v res=%+v", canceledEmb.calls, err, got)
 	}
 	if _, total, err := store.ListWorks(ctx, user, ListFilter{Query: "interstellar voyages"}); err != nil || total != 0 {
 		t.Fatalf("ListWorks stays lexical: total=%d err=%v", total, err)
