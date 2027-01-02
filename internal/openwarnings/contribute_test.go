@@ -132,9 +132,9 @@ func TestContributeEndpointPrecedenceAndTokenPinning(t *testing.T) {
 			ContributeURL:   srv.URL + "/api/",
 			ContributeToken: "  " + token + "  ",
 		})
-		endpoint, custom, err := s.ContributionEndpoint(context.Background())
-		if err != nil || !custom || endpoint != srv.URL+"/api" {
-			t.Fatalf("endpoint=(%q,%v,%v), want (%q,true,nil)", endpoint, custom, err, srv.URL+"/api")
+		endpoint, err := s.ContributionEndpoint(context.Background())
+		if err != nil || endpoint != srv.URL+"/api" {
+			t.Fatalf("endpoint=(%q,%v), want (%q,nil)", endpoint, err, srv.URL+"/api")
 		}
 		if avail, err := s.ContributionAvailable(context.Background()); err != nil || !avail {
 			t.Fatalf("ContributionAvailable=(%v,%v), want (true,nil)", avail, err)
@@ -208,9 +208,9 @@ func TestContributeEndpointPrecedenceAndTokenPinning(t *testing.T) {
 		})
 		s := f.service(t, Config{HTTPClient: &http.Client{Transport: rt}})
 
-		endpoint, custom, err := s.ContributionEndpoint(context.Background())
-		if err != nil || custom || endpoint != "https://intake.example.org" {
-			t.Fatalf("endpoint=(%q,%v,%v), want (https://intake.example.org,false,nil)", endpoint, custom, err)
+		endpoint, err := s.ContributionEndpoint(context.Background())
+		if err != nil || endpoint != "https://intake.example.org" {
+			t.Fatalf("endpoint=(%q,%v), want (https://intake.example.org,nil)", endpoint, err)
 		}
 		if avail, err := s.ContributionAvailable(context.Background()); err != nil || !avail {
 			t.Fatalf("ContributionAvailable=(%v,%v), want (true,nil)", avail, err)
@@ -268,8 +268,8 @@ func TestContributeDisabledAndUnconfiguredRefuseOutbound(t *testing.T) {
 	if avail, err := unconfigured.ContributionAvailable(context.Background()); err != nil || avail {
 		t.Fatalf("unconfigured ContributionAvailable = (%v,%v), want (false,nil)", avail, err)
 	}
-	if endpoint, custom, err := unconfigured.ContributionEndpoint(context.Background()); err != nil || custom || endpoint != "" {
-		t.Fatalf("unconfigured endpoint = (%q,%v,%v)", endpoint, custom, err)
+	if endpoint, err := unconfigured.ContributionEndpoint(context.Background()); err != nil || endpoint != "" {
+		t.Fatalf("unconfigured endpoint = (%q,%v)", endpoint, err)
 	}
 	if _, err := unconfigured.SubmitContribution(context.Background(), validContributionPayload()); !errors.Is(err, ErrContributeNotConfigured) {
 		t.Fatalf("unconfigured err = %v, want ErrContributeNotConfigured", err)
@@ -323,7 +323,7 @@ func TestManifestContributeURLContract(t *testing.T) {
 			f := newFixture(t)
 			seedManifestContributeURL(t, f, tc.raw)
 			s := f.service(t, Config{HTTPClient: &http.Client{Transport: rt}})
-			if _, _, err := s.ContributionEndpoint(context.Background()); !errors.Is(err, ErrContributeNotConfigured) {
+			if _, err := s.ContributionEndpoint(context.Background()); !errors.Is(err, ErrContributeNotConfigured) {
 				t.Fatalf("ContributionEndpoint(%q) err = %v, want ErrContributeNotConfigured", tc.raw, err)
 			}
 			if avail, err := s.ContributionAvailable(context.Background()); err != nil || avail {
@@ -333,7 +333,7 @@ func TestManifestContributeURLContract(t *testing.T) {
 				t.Fatalf("SubmitContribution(%q) err = %v, want ErrContributeNotConfigured", tc.raw, err)
 			}
 			disabled := f.service(t, Config{Disabled: true, HTTPClient: &http.Client{Transport: rt}})
-			if _, _, err := disabled.ContributionEndpoint(context.Background()); !errors.Is(err, ErrContributeNotConfigured) {
+			if _, err := disabled.ContributionEndpoint(context.Background()); !errors.Is(err, ErrContributeNotConfigured) {
 				t.Fatalf("disabled ContributionEndpoint(%q) err = %v, want ErrContributeNotConfigured", tc.raw, err)
 			}
 			if avail, err := disabled.ContributionAvailable(context.Background()); err != nil || avail {
@@ -429,7 +429,7 @@ func TestContributeNoRedirectAndErrorMapping(t *testing.T) {
 		s := f.service(t, Config{ContributeURL: redir.URL, ContributeToken: token})
 		_, err := s.SubmitContribution(context.Background(), validContributionPayload())
 		var ce *ContributeError
-		if !errors.As(err, &ce) || ce.Kind != ContributeErrUpstream || ce.StatusCode != http.StatusTemporaryRedirect {
+		if !errors.As(err, &ce) || ce.Kind != ContributeErrUpstream || ce.Message != "OpenWarnings intake redirect was refused" {
 			t.Fatalf("redirect err = %v", err)
 		}
 		if targetHits.Load() != 0 {
@@ -489,8 +489,8 @@ func TestContributeNoRedirectAndErrorMapping(t *testing.T) {
 				if !errors.As(err, &ce) {
 					t.Fatalf("err = %v, want *ContributeError", err)
 				}
-				if ce.Kind != tc.wantKind || ce.StatusCode != tc.status {
-					t.Fatalf("got (%s,%d), want (%s,%d): %s", ce.Kind, ce.StatusCode, tc.wantKind, tc.status, ce.Message)
+				if ce.Kind != tc.wantKind {
+					t.Fatalf("got kind %s, want %s: %s", ce.Kind, tc.wantKind, ce.Message)
 				}
 				if tc.wantRetry > 0 && ce.RetryAfterSeconds != tc.wantRetry {
 					t.Fatalf("RetryAfterSeconds = %d, want %d", ce.RetryAfterSeconds, tc.wantRetry)
@@ -628,8 +628,8 @@ func TestContributeBadRequestDetailsAndLogging(t *testing.T) {
 			s := f.service(t, Config{ContributeURL: srv.URL, ContributeToken: token})
 			_, err := s.SubmitContribution(context.Background(), validContributionPayload())
 			var ce *ContributeError
-			if !errors.As(err, &ce) || ce.Kind != ContributeErrValidation || ce.StatusCode != http.StatusBadRequest {
-				t.Fatalf("err = %v, want ContributeErrValidation (400)", err)
+			if !errors.As(err, &ce) || ce.Kind != ContributeErrValidation {
+				t.Fatalf("err = %v, want ContributeErrValidation", err)
 			}
 			if tc.wantExact != "" && ce.Message != tc.wantExact {
 				t.Fatalf("message = %q, want %q", ce.Message, tc.wantExact)
@@ -684,7 +684,6 @@ func TestContributeIntakeStateLoadCountAndCorruptCounts(t *testing.T) {
 		contributeURL string
 		disabled      bool
 		wantEndpoint  string
-		wantCustom    bool
 		wantDisabled  bool
 		wantLoads     int32
 		wantErr       error
@@ -700,7 +699,6 @@ func TestContributeIntakeStateLoadCountAndCorruptCounts(t *testing.T) {
 			manifestURL:   "https://intake.example.org/",
 			contributeURL: "https://override.example.org/",
 			wantEndpoint:  "https://override.example.org",
-			wantCustom:    true,
 			wantLoads:     0,
 		},
 		{
@@ -749,12 +747,12 @@ func TestContributeIntakeStateLoadCountAndCorruptCounts(t *testing.T) {
 			if got := s.EnrichmentDisabled(); got != tc.wantDisabled {
 				t.Fatalf("EnrichmentDisabled = %v, want %v", got, tc.wantDisabled)
 			}
-			endpoint, custom, err := s.ContributionEndpoint(context.Background())
+			endpoint, err := s.ContributionEndpoint(context.Background())
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("ContributionEndpoint err = %v, want %v", err, tc.wantErr)
 			}
-			if endpoint != tc.wantEndpoint || custom != tc.wantCustom {
-				t.Fatalf("ContributionEndpoint = (%q, %v), want (%q, %v)", endpoint, custom, tc.wantEndpoint, tc.wantCustom)
+			if endpoint != tc.wantEndpoint {
+				t.Fatalf("ContributionEndpoint = %q, want %q", endpoint, tc.wantEndpoint)
 			}
 			if loads := counting.loads.Load(); loads != tc.wantLoads {
 				t.Fatalf("StateStore.Load calls = %d, want %d", loads, tc.wantLoads)

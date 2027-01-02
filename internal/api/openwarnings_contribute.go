@@ -67,7 +67,7 @@ func (s *Server) contributionIntakeState(r *http.Request) (intakeURL string, enr
 		return "", s.cfg.Resolver != nil && !s.cfg.Resolver.Enabled(), nil
 	}
 	enrichmentDisabled = s.cfg.OpenWarnings.EnrichmentDisabled()
-	endpoint, _, err := s.cfg.OpenWarnings.ContributionEndpoint(r.Context())
+	endpoint, err := s.cfg.OpenWarnings.ContributionEndpoint(r.Context())
 	if errors.Is(err, openwarnings.ErrContributeNotConfigured) {
 		return "", enrichmentDisabled, nil
 	}

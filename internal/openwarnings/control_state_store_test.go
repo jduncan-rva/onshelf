@@ -332,9 +332,9 @@ func TestSyncReconcilesContributeURLWithoutRedownload(t *testing.T) {
 		if err != nil || persisted.ContributeURL != wantURL {
 			t.Fatalf("persisted contribute_url = %q (err=%v), want %q", persisted.ContributeURL, err, wantURL)
 		}
-		ep, custom, err := svc.ContributionEndpoint(ctx)
-		if err != nil || ep != wantURL || custom {
-			t.Fatalf("ContributionEndpoint = (%q, %v, %v), want (%q, false, nil)", ep, custom, err, wantURL)
+		ep, err := svc.ContributionEndpoint(ctx)
+		if err != nil || ep != wantURL {
+			t.Fatalf("ContributionEndpoint = (%q, %v), want (%q, nil)", ep, err, wantURL)
 		}
 		avail, err := svc.ContributionAvailable(ctx)
 		if err != nil || avail != wantAvail {
@@ -366,8 +366,8 @@ func TestSyncReconcilesContributeURLWithoutRedownload(t *testing.T) {
 	if st := status(t, override); st.ContributeURL != "https://operator.example/intake" || !st.CustomContributeURL {
 		t.Fatalf("override status = %+v", st)
 	}
-	if ep, custom, err := override.ContributionEndpoint(ctx); err != nil || ep != "https://operator.example/intake" || !custom {
-		t.Fatalf("override endpoint = (%q, %v, %v)", ep, custom, err)
+	if ep, err := override.ContributionEndpoint(ctx); err != nil || ep != "https://operator.example/intake" {
+		t.Fatalf("override endpoint = (%q, %v)", ep, err)
 	}
 	if avail, err := override.ContributionAvailable(ctx); err != nil || !avail {
 		t.Fatalf("override available = (%v, %v)", avail, err)
