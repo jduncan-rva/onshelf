@@ -5,7 +5,10 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/jduncan-rva/onshelf/internal/db"
 )
 
 func TestRelevanceAndTypoSearch(t *testing.T) {
@@ -289,6 +292,97 @@ func TestSearchStrictFirstTypoFallbackParity(t *testing.T) {
 				t.Fatalf("%s/%s: mode=%q reranked=%v total=%d titles=%v; want mode=%q reranked=%v total=%d titles=%v",
 					tc.name, m.name, res.SearchMode, res.Reranked, res.Total, got, m.mode, m.reranked, wantTotal, want)
 			}
+		}
+	}
+}
+
+func TestSearchPunctuatedTitlePrefix(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user := catalogFixture(t)
+	add := func(in CreateWorkInput) *WorkDetail {
+		t.Helper()
+		w, err := store.CreateWork(ctx, user, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	exact := add(CreateWorkInput{
+		Title:   "Spider-Man",
+		Authors: []string{"Stan Lee"},
+		Owned:   true,
+	})
+	prefix := add(CreateWorkInput{
+		Title:       "Spider-Man: Blue",
+		Authors:     []string{"Jeph Loeb"},
+		Description: strings.Repeat("nostalgia photography college rooftop memory ", 20),
+		Owned:       true,
+	})
+	bm25Hit := add(CreateWorkInput{
+		Title:       "Webs of Destiny",
+		Authors:     []string{"Spider-Man Archive"},
+		SeriesName:  "Spider-Man Chronicles",
+		Description: strings.Repeat("Spider-Man ", 6),
+		Owned:       true,
+	})
+	midTitle := add(CreateWorkInput{
+		Title:   "The Amazing Spider-Man",
+		Authors: []string{"Steve Ditko"},
+		Owned:   true,
+	})
+
+	// Confirm the BM25-only synopsis/author hit actually outscores the prefix title
+	// under FTS5 BM25 (lower/more negative score is better), so only the title-prefix
+	// tier can place "Spider-Man: Blue" ahead of "Webs of Destiny".
+	scores := map[string]float64{}
+	rows, err := store.db.QueryContext(ctx, `
+		SELECT work_id, bm25(works_fts, 0.0, 10.0, 4.0, 2.0, 1.0, 2.0, 3.0, 1.0)
+		FROM works_fts WHERE works_fts MATCH ?`, db.FTSQuery("Spider-Man"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var score float64
+		if err := rows.Scan(&id, &score); err != nil {
+			t.Fatal(err)
+		}
+		scores[id] = score
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !(scores[bm25Hit.ID] < scores[prefix.ID]) {
+		t.Fatalf("expected BM25-only hit (%s score %f) to outscore prefix hit (%s score %f)",
+			bm25Hit.Title, scores[bm25Hit.ID], prefix.Title, scores[prefix.ID])
+	}
+
+	titles := func(res SearchResult) []string {
+		out := make([]string, len(res.Works))
+		for i, w := range res.Works {
+			out[i] = w.Title
+		}
+		return out
+	}
+
+	for _, tc := range []struct {
+		q    string
+		want []string
+	}{
+		// Exact title stays tier 0, punctuated prefix is tier 1, BM25-only stays tier 2.
+		{"Spider-Man", []string{exact.Title, prefix.Title, midTitle.Title, bm25Hit.Title}},
+		{"spider man", []string{exact.Title, prefix.Title, midTitle.Title, bm25Hit.Title}},
+		{"Spider-Man:", []string{exact.Title, prefix.Title, midTitle.Title, bm25Hit.Title}},
+	} {
+		res, err := store.SearchWorks(ctx, user, ListFilter{Query: tc.q}, SearchProviders{})
+		if err != nil {
+			t.Fatalf("%q: %v", tc.q, err)
+		}
+		got := titles(res)
+		if !slices.Equal(got, tc.want) {
+			t.Fatalf("%q: got %v; want %v (scores: %+v)", tc.q, got, tc.want, scores)
 		}
 	}
 }
