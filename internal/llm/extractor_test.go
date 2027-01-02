@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -321,5 +322,135 @@ func runExtractionPersistenceAbortCase(t *testing.T, disabled bool, respond func
 		if d.UserBook.Impression != nil {
 			t.Fatalf("work %s impression = %+v, want nil", job.WorkID, d.UserBook.Impression)
 		}
+	}
+}
+
+const validImpressionReply = `{"summary":"Great","moods":["reflective"],"pace":"slow","worked":["writing"],"dragged":[],"dnf_reason":null,"keep":null}`
+
+type extractionFixture struct {
+	settings *Store
+	lib      *library.Store
+	userID   string
+	workID   string
+	calls    *[]recorded
+}
+
+// newExtractionFixture saves an enabled LLM (tag indexing always succeeds, the
+// impression call gets respond) and one read book with a pending impression job.
+func newExtractionFixture(t *testing.T, respond func(w http.ResponseWriter)) extractionFixture {
+	t.Helper()
+	ctx := context.Background()
+	settings, conn, dir := newTestStore(t)
+	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
+	lib.SetLLMEnabledLookup(EnabledTx)
+	user, err := auth.NewStore(conn).SetupAdmin(ctx, "r@example.test", "R", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, calls := mockLLM(t, func(_ int, body map[string]any, w http.ResponseWriter) {
+		rf, _ := body["response_format"].(map[string]any)
+		js, _ := rf["json_schema"].(map[string]any)
+		if js["name"] == "work_index_tags" {
+			reply(w, `{"tags":["a tag"]}`)
+			return
+		}
+		respond(w)
+	})
+	if _, err := settings.Save(ctx, Update{Enabled: true, BaseURL: srv.URL + "/v1", ModelID: "m", APIKey: ptr("sk-secret-key")}); err != nil {
+		t.Fatal(err)
+	}
+	w, err := lib.CreateWork(ctx, user.ID, library.CreateWorkInput{Title: "T", Status: "read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reflection := "memorable ending"
+	if _, err := lib.UpsertUserState(ctx, user.ID, w.ID, library.UserStateInput{Reflection: &reflection}); err != nil {
+		t.Fatal(err)
+	}
+	return extractionFixture{settings: settings, lib: lib, userID: user.ID, workID: w.ID, calls: calls}
+}
+
+func (f extractionFixture) detail(t *testing.T) *library.WorkDetail {
+	t.Helper()
+	d, err := f.lib.GetWork(context.Background(), f.userID, f.workID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestExtractorAbortsOnProviderAuthorityError(t *testing.T) {
+	t.Parallel()
+	f := newExtractionFixture(t, func(w http.ResponseWriter) { reply(w, validImpressionReply) })
+	f.settings.SetProviderAuthority(func(context.Context) (bool, error) { return false, errors.New("authority down") })
+
+	NewExtractor(f.lib, f.settings).RunOnce(context.Background())
+
+	if n := len(*f.calls); n != 0 {
+		t.Fatalf("llm calls = %d, want 0", n)
+	}
+	d := f.detail(t)
+	if st := d.UserBook.ImpressionExtraction; st == nil || st.Status != library.ExtractionPending || st.Error != "" {
+		t.Fatalf("extraction %+v, want pending without failure", st)
+	}
+	if d.IndexTagsStatus != "pending" {
+		t.Fatalf("index tags status %q, want pending", d.IndexTagsStatus)
+	}
+}
+
+func TestExtractorDeniedAuthorityRecordsDisabledWithStoredEnabled(t *testing.T) {
+	t.Parallel()
+	f := newExtractionFixture(t, func(w http.ResponseWriter) { reply(w, validImpressionReply) })
+	f.settings.SetProviderAuthority(func(context.Context) (bool, error) { return false, nil })
+	if cfg, err := f.settings.Get(context.Background()); err != nil || !cfg.Enabled {
+		t.Fatalf("stored settings enabled = %v, err = %v; want enabled", cfg.Enabled, err)
+	}
+
+	NewExtractor(f.lib, f.settings).RunOnce(context.Background())
+
+	if n := len(*f.calls); n != 0 {
+		t.Fatalf("llm calls = %d, want 0", n)
+	}
+	if st := f.detail(t).UserBook.ImpressionExtraction; st == nil || st.Status != library.ExtractionFailed || st.Error != library.ExtractionDisabledError {
+		t.Fatalf("extraction %+v, want disabled failure", st)
+	}
+}
+
+func TestExtractorRejectsMalformedImpressionWithoutApplying(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		reply string
+	}{
+		{
+			name:  "unknown field",
+			reply: `{"summary":"Great","moods":["reflective"],"pace":"slow","worked":["writing"],"dragged":[],"dnf_reason":null,"keep":null,"upstream-echo":"x"}`,
+		},
+		{
+			// Fields before "pace" decode into the struct before the type error;
+			// none of that partial impression may be applied.
+			name:  "wrong field type",
+			reply: `{"summary":"Great","moods":["reflective"],"pace":{"note":"upstream-echo"},"worked":["writing"],"dragged":[],"dnf_reason":null,"keep":null}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newExtractionFixture(t, func(w http.ResponseWriter) { reply(w, tc.reply) })
+
+			NewExtractor(f.lib, f.settings).RunOnce(context.Background())
+
+			d := f.detail(t)
+			st := d.UserBook.ImpressionExtraction
+			if st == nil || st.Status != library.ExtractionFailed || st.Error == "" {
+				t.Fatalf("extraction %+v, want failure", st)
+			}
+			if strings.Contains(st.Error, "upstream-echo") {
+				t.Fatalf("failure leaked upstream content: %q", st.Error)
+			}
+			if d.UserBook.Impression != nil {
+				t.Fatalf("impression applied from malformed reply: %+v", d.UserBook.Impression)
+			}
+		})
 	}
 }
