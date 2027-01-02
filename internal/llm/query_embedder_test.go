@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -107,5 +108,112 @@ func TestQueryEmbedderCacheAndFailures(t *testing.T) {
 	}
 	if _, _, err := q.EmbedQuery(ctx, "new query"); err == nil || calls.Load() != 5 {
 		t.Fatalf("failures must not be cached: err=%v calls=%d", err, calls.Load())
+	}
+}
+
+func TestQueryEmbedderSharedCacheIsolationAndLRU(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn, err := db.Open(filepath.Join(t.TempDir(), "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") == "Bearer key-b" {
+			_, _ = w.Write([]byte(`{"data":[{"index":0,"embedding":[0,1]}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"index":0,"embedding":[1,0]}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	master := testMasterKey(t)
+	famA, famB := db.NewID(), db.NewID()
+	storeA, err := NewFamilyEmbeddingStore(conn, famA, master)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyA := "key-a"
+	if _, err := storeA.Save(ctx, EmbeddingUpdate{Enabled: true, BaseURL: srv.URL + "/v1", ModelID: "m1", APIKey: &keyA}); err != nil {
+		t.Fatal(err)
+	}
+	connB, err := db.Open(filepath.Join(t.TempDir(), "b.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = connB.Close() })
+	storeB, err := NewFamilyEmbeddingStore(connB, famB, master)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyB := "key-b"
+	if _, err := storeB.Save(ctx, EmbeddingUpdate{Enabled: true, BaseURL: srv.URL + "/v1", ModelID: "m1", APIKey: &keyB}); err != nil {
+		t.Fatal(err)
+	}
+
+	cache := NewQueryEmbedCache()
+	qA := func() *QueryEmbedder { return NewCachedQueryEmbedder(storeA, famA, cache) }
+	qB := func() *QueryEmbedder { return NewCachedQueryEmbedder(storeB, famB, cache) }
+
+	// Same space and query across two families must embed separately and not leak vectors.
+	_, vecA, err := qA().EmbedQuery(ctx, "shared query")
+	if err != nil || vecA[0] != 1 {
+		t.Fatalf("family A embed = %v, %v", vecA, err)
+	}
+	if _, _, err := qA().EmbedQuery(ctx, "  Shared   Query "); err != nil || calls.Load() != 1 {
+		t.Fatalf("family A repeat should hit shared cache: err=%v calls=%d", err, calls.Load())
+	}
+	_, vecB, err := qB().EmbedQuery(ctx, "shared query")
+	if err != nil || vecB[1] != 1 || calls.Load() != 2 {
+		t.Fatalf("family B embed = %v err=%v calls=%d", vecB, err, calls.Load())
+	}
+
+	// Authority check must run before any cache read.
+	storeA.SetProviderAuthority(func(context.Context) (bool, error) { return false, nil })
+	if _, _, err := qA().EmbedQuery(ctx, "shared query"); !errors.Is(err, library.ErrSemanticSearchOff) || calls.Load() != 2 {
+		t.Fatalf("unauthorized family should get ErrSemanticSearchOff: err=%v calls=%d", err, calls.Load())
+	}
+	storeA.SetProviderAuthority(func(context.Context) (bool, error) { return false, errors.New("authority down") })
+	if _, _, err := qA().EmbedQuery(ctx, "shared query"); err == nil || calls.Load() != 2 {
+		t.Fatalf("authority error must not serve cached vector: err=%v calls=%d", err, calls.Load())
+	}
+	storeA.SetProviderAuthority(nil)
+	if _, _, err := qA().EmbedQuery(ctx, "shared query"); err != nil || calls.Load() != 2 {
+		t.Fatalf("restored authority should hit cache: err=%v calls=%d", err, calls.Load())
+	}
+
+	// Bounded LRU: fill to capacity (evicting "shared query" entries), touch q-0, then add q-256.
+	lruCache := NewQueryEmbedCache()
+	lru := NewCachedQueryEmbedder(storeA, famA, lruCache)
+	before := calls.Load()
+	for i := range queryCacheSize {
+		if _, _, err := lru.EmbedQuery(ctx, fmt.Sprintf("q-%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := lruCache.order.Len(); got != queryCacheSize {
+		t.Fatalf("cache len = %d, want %d", got, queryCacheSize)
+	}
+	// Promote q-0 to MRU so q-1 becomes the oldest entry.
+	if _, _, err := lru.EmbedQuery(ctx, "q-0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := lru.EmbedQuery(ctx, fmt.Sprintf("q-%d", queryCacheSize)); err != nil {
+		t.Fatal(err)
+	}
+	if got := lruCache.order.Len(); got != queryCacheSize {
+		t.Fatalf("cache len after eviction = %d, want %d", got, queryCacheSize)
+	}
+	afterFill := calls.Load()
+	if got := afterFill - before; got != int32(queryCacheSize+1) {
+		t.Fatalf("fill calls = %d, want %d", got, queryCacheSize+1)
+	}
+	if _, _, err := lru.EmbedQuery(ctx, "q-0"); err != nil || calls.Load() != afterFill {
+		t.Fatalf("promoted q-0 should stay cached: err=%v calls=%d want=%d", err, calls.Load(), afterFill)
+	}
+	if _, _, err := lru.EmbedQuery(ctx, "q-1"); err != nil || calls.Load() != afterFill+1 {
+		t.Fatalf("evicted q-1 should re-embed: err=%v calls=%d want=%d", err, calls.Load(), afterFill+1)
 	}
 }

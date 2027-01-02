@@ -94,8 +94,8 @@ func newServer(cfg Config, shared *sharedState, limits *endpointLimiter, binding
 		tenant:      binding,
 	}
 	s.mcp = sync.OnceValue(s.mcpHandler)
-	if cfg.Embeddings != nil {
-		s.search.Embedder = llm.NewQueryEmbedder(cfg.Embeddings)
+	if cfg.Embeddings != nil && binding != nil && binding.queryEmbedCache != nil {
+		s.search.Embedder = llm.NewCachedQueryEmbedder(cfg.Embeddings, binding.family.ID, binding.queryEmbedCache)
 	}
 	if cfg.Reranker != nil && binding != nil && binding.rerankCache != nil {
 		s.search.Reranker = llm.NewCachedQueryReranker(cfg.Reranker, binding.family.ID, binding.rerankCache)

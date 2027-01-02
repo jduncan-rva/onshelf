@@ -57,9 +57,10 @@ type TenantRouter struct {
 	accounts *tenantAccounts
 	identity *TenantIdentityRouter
 
-	rerankCache *llm.RerankCache
-	limitsMu    sync.Mutex
-	limits      map[string]*endpointLimiter // per-family endpoint budgets
+	queryEmbedCache *llm.QueryEmbedCache
+	rerankCache     *llm.RerankCache
+	limitsMu        sync.Mutex
+	limits          map[string]*endpointLimiter // per-family endpoint budgets
 }
 
 // familyBinding is the family context of one dispatched request.
@@ -69,6 +70,7 @@ type familyBinding struct {
 	accounts *tenantAccounts
 	conn     *sql.DB
 	// grant is the OIDC access token the router verified and routed, if any.
+	queryEmbedCache         *llm.QueryEmbedCache
 	rerankCache             *llm.RerankCache
 	grant                   *auth.AccessTokenGrant
 	allowInstanceAdminRoles bool
@@ -79,11 +81,12 @@ func NewTenantRouter(cfg TenantRouterConfig) (*TenantRouter, error) {
 		return nil, errors.New("tenant router requires a control registry, pool and family builder")
 	}
 	t := &TenantRouter{
-		cfg:         cfg,
-		accounts:    newTenantAccounts(cfg.Control, cfg.Pool),
-		identity:    NewTenantIdentityRouter(cfg.Control, cfg.Pool, cfg.SSO),
-		limits:      make(map[string]*endpointLimiter),
-		rerankCache: llm.NewRerankCache(),
+		cfg:             cfg,
+		accounts:        newTenantAccounts(cfg.Control, cfg.Pool),
+		identity:        NewTenantIdentityRouter(cfg.Control, cfg.Pool, cfg.SSO),
+		limits:          make(map[string]*endpointLimiter),
+		queryEmbedCache: llm.NewQueryEmbedCache(),
+		rerankCache:     llm.NewRerankCache(),
 	}
 	t.accounts.maxMembers = cfg.MaxFamilyMembers
 	t.base = newServer(t.instanceConfig(Config{}), newSharedState(cfg.TrustedProxies), newEndpointLimiter(), nil)
@@ -233,7 +236,8 @@ func (t *TenantRouter) serveFamily(w http.ResponseWriter, r *http.Request, calle
 	}
 	cfg = t.instanceConfig(cfg)
 	s := newServer(cfg, t.base.sharedState, t.familyLimits(fam.ID), &familyBinding{
-		family: fam, control: t.cfg.Control, accounts: t.accounts, conn: lease.DB, grant: caller.grant, rerankCache: t.rerankCache,
+		family: fam, control: t.cfg.Control, accounts: t.accounts, conn: lease.DB, grant: caller.grant,
+		queryEmbedCache: t.queryEmbedCache, rerankCache: t.rerankCache,
 		allowInstanceAdminRoles: t.cfg.AllowInstanceAdminRoles,
 	})
 	ctx := WithWorkerWake(r.Context(), t.wakeFamily(fam.ID))

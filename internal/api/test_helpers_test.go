@@ -33,8 +33,8 @@ func (ts *testServer) grantInstanceAdmin(t testing.TB, userID string) {
 }
 
 // newTestServer builds a Server bound to an isolated test family and shared
-// rerank cache so tests exercise the same family-bound request path as
-// TenantRouter.
+// query embedding and rerank caches so tests exercise the same family-bound
+// request path as TenantRouter.
 func newTestServer(t testing.TB, cfg Config) *testServer {
 	t.Helper()
 	dir := t.TempDir()
@@ -48,9 +48,10 @@ func newTestServer(t testing.TB, cfg Config) *testServer {
 		t.Fatalf("create test family: %v", err)
 	}
 	binding := &familyBinding{
-		family:      fam,
-		control:     control,
-		rerankCache: llm.NewRerankCache(),
+		family:          fam,
+		control:         control,
+		queryEmbedCache: llm.NewQueryEmbedCache(),
+		rerankCache:     llm.NewRerankCache(),
 	}
 	s := newServer(cfg, newSharedState(cfg.TrustedProxies), newEndpointLimiter(), binding)
 	return &testServer{
