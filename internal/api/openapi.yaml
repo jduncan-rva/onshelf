@@ -513,7 +513,8 @@ components:
           minLength: 1
           description: >-
             Absolute http:// or https:// URL template supporting URL-encoded
-            {query}, {title}, {author}, and {isbn} placeholders.
+            {query}, {title}, {author}, and {isbn} placeholders. Any explicit
+            port must be in the range 0–65535.
         copy_isbn:
           type: boolean
           default: false
@@ -1918,7 +1919,8 @@ paths:
         search links (at most 5; empty array clears the list). Each entry
         requires a trimmed non-empty label and an absolute http:// or https://
         URL template (validated after substituting {query}, {title}, {author},
-        and {isbn} with sample values). No server-side fetching is performed.
+        and {isbn} with sample values; any explicit port must be in the range
+        0–65535). No server-side fetching is performed.
       requestBody:
         required: true
         content:
