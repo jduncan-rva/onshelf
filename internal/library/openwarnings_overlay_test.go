@@ -261,9 +261,8 @@ func seedWarning(t *testing.T, conn *sql.DB, workID, warningID, label, domain, s
 func seedBook(t *testing.T, conn *sql.DB, id, title, author, status string, ids ...[2]string) {
 	t.Helper()
 	creators, _ := json.Marshal([]string{author})
-	mk := openwarnings.MatchKey(title, author)
-	if _, err := conn.Exec(`INSERT INTO works(id, media_type, title, creators_json, match_key, warning_status, updated_at) VALUES (?, 'book', ?, ?, ?, ?, '2026-12-01T00:00:00Z')`,
-		id, title, string(creators), mk, status); err != nil {
+	if _, err := conn.Exec(`INSERT INTO works(id, media_type, title, creators_json, match_key, warning_status, updated_at) VALUES (?, 'book', ?, ?, '', ?, '2026-12-01T00:00:00Z')`,
+		id, title, string(creators), status); err != nil {
 		t.Fatal(err)
 	}
 	for _, pair := range ids {
@@ -372,6 +371,9 @@ func TestOpenWarningsOverlayCascadeSuppressionsAndLiveSwap(t *testing.T) {
 		seedWarning(t, c, "b-olkey", "ow.fire", "Fire", "Disasters", "minor", 0, "btw", "via olkey")
 
 		seedBook(t, c, "b-match", "The Great Quest", "Jane Doe", "has_warnings")
+		if _, err := c.Exec(`UPDATE works SET match_key = 'great quest::jane doe' WHERE id = 'b-match'`); err != nil {
+			t.Fatal(err)
+		}
 		seedWarning(t, c, "b-match", "ow.storm", "Storm", "Disasters", "minor", 0, "btw", "via match key")
 
 		seedBook(t, c, "b-none", "Clean Book", "Calm Author", "verified_none", [2]string{"isbn13", "9780140449136"})
