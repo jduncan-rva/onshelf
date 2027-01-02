@@ -37,8 +37,9 @@ func NewExtractor(lib *library.Store, settings *Store) *Extractor {
 }
 
 // RunOnce drains pending impression-extraction and catalog tag-indexing jobs in
-// bounded batches until none remain, the pass cap is reached, or ctx is done.
-// Cancellation aborts promptly without recording failures.
+// bounded batches until none remain, the pass cap is reached, ctx is done, or
+// an error aborts extraction. Cancellation aborts promptly without recording
+// failures.
 func (e *Extractor) RunOnce(ctx context.Context) {
 	for pass := 0; pass < extractionPasses && ctx.Err() == nil; pass++ {
 		jobs, err := e.lib.ListPendingExtractions(ctx, extractionBatch)
@@ -46,10 +47,13 @@ func (e *Extractor) RunOnce(ctx context.Context) {
 			if ctx.Err() == nil {
 				log.Printf("impression extractor: list pending: %v", err)
 			}
+			return
+		}
+		if len(jobs) == 0 {
 			break
 		}
-		if len(jobs) == 0 || !e.processBatch(ctx, jobs) {
-			break
+		if !e.processBatch(ctx, jobs) {
+			return
 		}
 	}
 	if ctx.Err() != nil {
