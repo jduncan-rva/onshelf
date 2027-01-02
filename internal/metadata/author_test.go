@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -108,8 +109,6 @@ func TestLookupAuthorNoMatchAndHardcoverFallback(t *testing.T) {
 		switch r.URL.Path {
 		case "/search/authors.json":
 			_ = json.NewEncoder(w).Encode(map[string]any{"docs": []any{}})
-		case "/api/rest_v1/page/summary/Indie_Author":
-			http.NotFound(w, r)
 		case "/graphql":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"data": map[string]any{
@@ -161,13 +160,15 @@ func captureLogOutput(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
-func TestLookupAuthorDirectWikipediaFallback(t *testing.T) {
+func TestLookupAuthorSkipsUnverifiedWikipediaFallback(t *testing.T) {
 	t.Parallel()
+	var mu sync.Mutex
+	var wikiPaths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/search/authors.json":
-			if r.URL.Query().Get("q") == "Direct Only" {
+			if r.URL.Query().Get("q") == "Unrelated Page Only" {
 				_ = json.NewEncoder(w).Encode(map[string]any{"docs": []any{}})
 				return
 			}
@@ -180,29 +181,22 @@ func TestLookupAuthorDirectWikipediaFallback(t *testing.T) {
 		case "/authors/OL555A.json":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"name": "Different OL Name",
-				"bio":  "OL bio wins over unverified Wikipedia.",
+				"bio":  "OL bio without Wikidata ID.",
 				"links": []map[string]string{
 					{"title": "Site", "url": "https://ol.example.com"},
 				},
 			})
-		case "/api/rest_v1/page/summary/Ada_Lovelace":
+		case "/api/rest_v1/page/summary/Ada_Lovelace", "/api/rest_v1/page/summary/Unrelated_Page_Only":
+			mu.Lock()
+			wikiPaths = append(wikiPaths, r.URL.Path)
+			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"type":        "standard",
-				"description": "Mathematician",
-				"extract":     "Wikipedia extract should not overwrite OL bio.",
-				"thumbnail":   map[string]string{"source": "https://upload.wikimedia.org/ada.jpg"},
+				"description": "Unrelated place",
+				"extract":     "Unrelated article extract.",
+				"thumbnail":   map[string]string{"source": "https://upload.wikimedia.org/unrelated.jpg"},
 				"content_urls": map[string]any{
-					"desktop": map[string]string{"page": "https://en.wikipedia.org/wiki/Ada_Lovelace"},
-				},
-			})
-		case "/api/rest_v1/page/summary/Direct_Only":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"type":        "standard",
-				"description": "Essayist",
-				"extract":     "Direct Wikipedia bio.",
-				"thumbnail":   map[string]string{"source": "javascript:alert(1)"},
-				"content_urls": map[string]any{
-					"mobile": map[string]string{"page": "https://en.m.wikipedia.org/wiki/Direct_Only"},
+					"desktop": map[string]string{"page": "https://en.wikipedia.org/wiki/" + strings.TrimPrefix(r.URL.Path, "/api/rest_v1/page/summary/")},
 				},
 			})
 		default:
@@ -225,25 +219,22 @@ func TestLookupAuthorDirectWikipediaFallback(t *testing.T) {
 	if cand.OpenLibraryAuthorKey != "OL555A" {
 		t.Fatalf("unexpected identity: %+v", cand)
 	}
-	if cand.Bio != "OL bio wins over unverified Wikipedia." {
-		t.Fatalf("expected OL bio to survive unverified Wikipedia, got %q", cand.Bio)
+	if cand.Bio != "OL bio without Wikidata ID." || cand.WebsiteURL != "https://ol.example.com" {
+		t.Fatalf("expected OL fields preserved, got %+v", cand)
 	}
-	if cand.WebsiteURL != "https://ol.example.com" {
-		t.Fatalf("expected OL website preserved, got website=%q", cand.WebsiteURL)
-	}
-	if cand.ShortDescription != "Mathematician" || cand.PhotoURL != "https://upload.wikimedia.org/ada.jpg" || cand.WikipediaURL != "https://en.wikipedia.org/wiki/Ada_Lovelace" {
-		t.Fatalf("expected unverified Wikipedia to fill missing fields, got %+v", cand)
+	if cand.ShortDescription != "" || cand.PhotoURL != "" || cand.WikipediaURL != "" {
+		t.Fatalf("expected no unverified Wikipedia fields, got %+v", cand)
 	}
 
-	direct, err := res.LookupAuthor(context.Background(), "Direct Only", "")
-	if err != nil || direct == nil {
-		t.Fatalf("LookupAuthor(Direct Only) = (%+v, %v), want candidate", direct, err)
+	miss, err := res.LookupAuthor(context.Background(), "Unrelated Page Only", "")
+	if err != nil || miss != nil {
+		t.Fatalf("LookupAuthor(Unrelated Page Only) = (%+v, %v), want (nil, nil)", miss, err)
 	}
-	if direct.Bio != "Direct Wikipedia bio." || direct.ShortDescription != "Essayist" || direct.WikipediaURL != "https://en.m.wikipedia.org/wiki/Direct_Only" {
-		t.Fatalf("unexpected direct Wikipedia candidate: %+v", direct)
-	}
-	if direct.PhotoURL != "" {
-		t.Fatalf("expected unsafe photo URL sanitized away, got %q", direct.PhotoURL)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(wikiPaths) != 0 {
+		t.Fatalf("expected no name-based Wikipedia requests, got %v", wikiPaths)
 	}
 }
 
@@ -256,10 +247,6 @@ func TestLookupAuthorHardcoverFillsRemainingGaps(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"name": "Partial Author",
 				"bio":  "Existing OL bio.",
-			})
-		case "/api/rest_v1/page/summary/Partial_Author":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"type": "disambiguation",
 			})
 		case "/graphql":
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -299,11 +286,16 @@ func TestLookupAuthorHardcoverFillsRemainingGaps(t *testing.T) {
 func TestLookupAuthorJoinedRedactedFailures(t *testing.T) {
 	t.Parallel()
 	const secret = "hc-secret/token+1"
+	var mu sync.Mutex
+	var wikiCalled bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/search/authors.json":
 			http.Error(w, "boom", http.StatusInternalServerError)
 		case "/api/rest_v1/page/summary/Broken_Author":
+			mu.Lock()
+			wikiCalled = true
+			mu.Unlock()
 			http.Error(w, "bad gateway", http.StatusBadGateway)
 		case "/graphql":
 			w.Header().Set("Content-Type", "application/json")
@@ -331,13 +323,18 @@ func TestLookupAuthorJoinedRedactedFailures(t *testing.T) {
 		t.Fatalf("expected (nil, err), got (%+v, %v)", cand, err)
 	}
 	msg := err.Error()
-	for _, want := range []string{"open library author", "wikipedia", "hardcover author", "[REDACTED]"} {
+	for _, want := range []string{"open library author", "hardcover author", "[REDACTED]"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("expected %q in joined error %q", want, msg)
 		}
 	}
 	if strings.Contains(msg, secret) || strings.Contains(msg, url.QueryEscape(secret)) {
 		t.Fatalf("secret leaked in error %q", msg)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if wikiCalled {
+		t.Fatalf("expected no name-based Wikipedia request when Open Library failed")
 	}
 }
 
@@ -401,17 +398,15 @@ func TestLookupAuthorPartialFailuresLoggedAndDataRetained(t *testing.T) {
 		}
 	})
 
-	t.Run("OL and hardcover failures logged redacted when direct wikipedia matches", func(t *testing.T) {
+	t.Run("hardcover failure logged redacted when OL matches", func(t *testing.T) {
 		logs := captureLogOutput(t)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
-			case "/search/authors.json":
-				http.Error(w, "ol down", http.StatusInternalServerError)
-			case "/api/rest_v1/page/summary/Surviving_Author":
+			case "/authors/OL777A.json":
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"type":    "standard",
-					"extract": "Survived via Wikipedia.",
+					"name": "Surviving Author",
+					"bio":  "Survived via OL.",
 				})
 			case "/graphql":
 				w.Header().Set("Content-Type", "application/json")
@@ -432,21 +427,63 @@ func TestLookupAuthorPartialFailuresLoggedAndDataRetained(t *testing.T) {
 			HardcoverURL:    srv.URL + "/graphql",
 			HardcoverToken:  secret,
 		})
-		cand, err := res.LookupAuthor(context.Background(), "Surviving Author", "")
+		cand, err := res.LookupAuthor(context.Background(), "Surviving Author", "OL777A")
 		if err == nil || cand == nil {
 			t.Fatalf("LookupAuthor = (%+v, %v), want candidate and error", cand, err)
 		}
-		if cand.Bio != "Survived via Wikipedia." {
+		if cand.Bio != "Survived via OL." {
 			t.Fatalf("unexpected surviving candidate: %+v", cand)
 		}
 		logText := logs.String()
-		for _, want := range []string{"open library author", "hardcover author", "[REDACTED]"} {
+		for _, want := range []string{"hardcover author", "[REDACTED]"} {
 			if !strings.Contains(logText, want) {
 				t.Fatalf("expected %q in log output %q", want, logText)
 			}
 		}
 		if strings.Contains(logText, secret) {
 			t.Fatalf("secret leaked in log output %q", logText)
+		}
+	})
+
+	t.Run("OL failure logged when hardcover matches", func(t *testing.T) {
+		logs := captureLogOutput(t)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/search/authors.json":
+				http.Error(w, "ol down", http.StatusInternalServerError)
+			case "/graphql":
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": map[string]any{
+						"authors": []map[string]any{
+							{"name": "Surviving Author", "bio": "Survived via Hardcover."},
+						},
+					},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		res := NewResolver(Config{
+			HTTPClient:      &http.Client{},
+			OpenLibraryBase: srv.URL,
+			WikidataBase:    srv.URL,
+			WikipediaBase:   srv.URL,
+			HardcoverURL:    srv.URL + "/graphql",
+			HardcoverToken:  secret,
+		})
+		cand, err := res.LookupAuthor(context.Background(), "Surviving Author", "")
+		if err == nil || cand == nil {
+			t.Fatalf("LookupAuthor = (%+v, %v), want candidate and error", cand, err)
+		}
+		if cand.Bio != "Survived via Hardcover." {
+			t.Fatalf("unexpected surviving candidate: %+v", cand)
+		}
+		logText := logs.String()
+		if !strings.Contains(logText, "open library author") || !strings.Contains(logText, "500") {
+			t.Fatalf("expected OL partial failure logged, got %q", logText)
 		}
 	})
 
