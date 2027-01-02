@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -9,7 +10,22 @@ import (
 	"unicode"
 
 	"github.com/jduncan-rva/onshelf/internal/db"
+	"modernc.org/sqlite"
 )
+
+// Register before any SQLite connections are opened.
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("onshelf_search_title", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		if args[0] == nil {
+			return nil, nil
+		}
+		value, ok := args[0].(string)
+		if !ok {
+			return nil, fmt.Errorf("onshelf_search_title: expected text, got %T", args[0])
+		}
+		return normalizedSearchTitle(value), nil
+	})
+}
 
 // searchMatch is the query-text part of a works listing: WHERE clauses plus the
 // relevance ranking used when no explicit sort is requested. Ranking joins a
@@ -59,7 +75,7 @@ func newSearchMatch(userID, raw string) searchMatch {
 		join:     relevanceJoin,
 		joinArgs: []any{strings.Join(terms, " OR ")},
 		// Exact title, then title prefix, then weighted full-text score.
-		order: `CASE WHEN lower(trim(w.title)) = ? THEN 0 WHEN substr(lower(trim(w.title)), 1, ?) = ? THEN 1 ELSE 2 END ASC,
+		order: `CASE WHEN lower(trim(w.title)) = ? THEN 0 WHEN substr(onshelf_search_title(w.title), 1, ?) = ? THEN 1 ELSE 2 END ASC,
 			COALESCE(rel.score, 0) ASC`,
 		orderArgs: []any{strings.ToLower(q), len([]rune(title)), title},
 	}
@@ -171,6 +187,12 @@ func compareTypoHits(a, b typoHit) int {
 		return c
 	}
 	return strings.Compare(a.id, b.id)
+}
+
+// normalizedSearchTitle joins searchTokens with single spaces so title-prefix
+// ranking compares query and title under the same punctuation and case rules.
+func normalizedSearchTitle(s string) string {
+	return strings.Join(searchTokens(s), " ")
 }
 
 // searchTokens lowercases and splits on anything but letters and digits,
