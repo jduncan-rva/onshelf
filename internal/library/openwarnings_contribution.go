@@ -113,21 +113,31 @@ type datasetSubmissionKey struct {
 	spoiler bool
 }
 
-type contributionEvaluation struct {
-	eligible                  []OpenWarningsContributionWarning
-	excludedClosedSourceCount int
-	excludedDatasetCount      int
-	excludedIdenticalCount    int
-	identical                 map[datasetWarningKey]struct{}
-	submissionIdentical       map[datasetSubmissionKey]struct{}
-}
+type contributionExclusion uint8
+
+const (
+	contributionExcludedClosedSource contributionExclusion = iota + 1
+	contributionExcludedDataset
+	contributionExcludedIdentical
+)
 
 // PrepareOpenWarningsContribution builds the public-metadata-only contribution draft
 // for a work visible to userID, excluding closed-source, unmodified dataset, and
 // identically-present dataset warnings.
 func (s *Store) PrepareOpenWarningsContribution(ctx context.Context, userID, workID string) (*OpenWarningsContributionDraft, error) {
-	draft, _, err := s.prepareOpenWarningsContribution(ctx, userID, workID)
-	return draft, err
+	if err := requireVisibleWork(ctx, s.db, userID, workID); err != nil {
+		return nil, err
+	}
+	work, local, ow, tax, err := s.loadOpenWarningsContributionContext(ctx, workID)
+	if err != nil {
+		return nil, err
+	}
+	draft := &OpenWarningsContributionDraft{
+		Work:                 work,
+		ExcludedDatasetCount: countUnmodifiedDatasetWarnings(local, ow, tax),
+	}
+	draft.EligibleWarnings = evaluateOpenWarningsEligibility(local, ow, tax, draft)
+	return draft, nil
 }
 
 // ValidateOpenWarningsContribution enforces visibility, explicit CC0 and original-observation
@@ -144,31 +154,33 @@ func (s *Store) ValidateOpenWarningsContribution(ctx context.Context, userID, wo
 		return nil, fmt.Errorf("%w: at least one eligible warning is required", ErrInvalidInput)
 	}
 
-	draft, eval, err := s.prepareOpenWarningsContribution(ctx, userID, workID)
+	work, local, ow, tax, err := s.loadOpenWarningsContributionContext(ctx, workID)
 	if err != nil {
 		return nil, err
 	}
+	eligible := evaluateOpenWarningsEligibility(local, ow, tax, nil)
+	submissionIdentical := buildDatasetSubmissionKeys(ow, tax)
 	out := &ValidatedOpenWarningsContribution{
-		Work:           draft.Work,
+		Work:           work,
 		Warnings:       make([]OpenWarningsContributionCanonicalEntry, 0, len(in.Warnings)),
 		UnmappedLabels: make([]string, 0),
 	}
-	if err := validateContributionEntries(in.Warnings, eval, out); err != nil {
+	if err := validateContributionEntries(in.Warnings, eligible, submissionIdentical, out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func validateContributionEntries(items []OpenWarningsContributionWarningInput, eval contributionEvaluation, out *ValidatedOpenWarningsContribution) error {
-	eligibleByID := make(map[string]OpenWarningsContributionWarning, len(eval.eligible))
-	for _, w := range eval.eligible {
+func validateContributionEntries(items []OpenWarningsContributionWarningInput, eligible []OpenWarningsContributionWarning, submissionIdentical map[datasetSubmissionKey]struct{}, out *ValidatedOpenWarningsContribution) error {
+	eligibleByID := make(map[string]OpenWarningsContributionWarning, len(eligible))
+	for _, w := range eligible {
 		eligibleByID[w.LocalID] = w
 	}
 	v := &contributionEntryValidator{
 		eligibleByID:  eligibleByID,
 		seenLocal:     make(map[string]struct{}, len(items)),
 		seenCanonical: make(map[string]struct{}, len(items)),
-		identical:     eval.submissionIdentical,
+		identical:     submissionIdentical,
 	}
 	for _, item := range items {
 		if err := v.validateAndAppend(item, out); err != nil {
@@ -229,31 +241,20 @@ func (v *contributionEntryValidator) validateAndAppend(item OpenWarningsContribu
 	return nil
 }
 
-func (s *Store) prepareOpenWarningsContribution(ctx context.Context, userID, workID string) (*OpenWarningsContributionDraft, contributionEvaluation, error) {
-	if err := requireVisibleWork(ctx, s.db, userID, workID); err != nil {
-		return nil, contributionEvaluation{}, err
-	}
+func (s *Store) loadOpenWarningsContributionContext(ctx context.Context, workID string) (OpenWarningsContributionWork, []ContentWarning, *OpenWarningsResult, *taxonomy.Taxonomy, error) {
 	work, err := s.loadPublicContributionWork(ctx, workID)
 	if err != nil {
-		return nil, contributionEvaluation{}, err
+		return OpenWarningsContributionWork{}, nil, nil, nil, err
 	}
 	local, err := s.loadContentWarnings(ctx, workID)
 	if err != nil {
-		return nil, contributionEvaluation{}, err
+		return OpenWarningsContributionWork{}, nil, nil, nil, err
 	}
 	ow, err := s.lookupOpenWarnings(ctx, openWarningsQueryForContribution(work))
 	if err != nil {
-		return nil, contributionEvaluation{}, err
+		return OpenWarningsContributionWork{}, nil, nil, nil, err
 	}
-	eval := evaluateOpenWarningsContribution(local, ow, s.activeTaxonomy())
-	draft := &OpenWarningsContributionDraft{
-		Work:                      work,
-		EligibleWarnings:          eval.eligible,
-		ExcludedClosedSourceCount: eval.excludedClosedSourceCount,
-		ExcludedDatasetCount:      eval.excludedDatasetCount,
-		ExcludedIdenticalCount:    eval.excludedIdenticalCount,
-	}
-	return draft, eval, nil
+	return work, local, ow, s.activeTaxonomy(), nil
 }
 
 // loadPublicContributionWork reads only public catalog columns from works,
@@ -400,31 +401,44 @@ func openWarningsQueryForContribution(work OpenWarningsContributionWork) OpenWar
 	}
 }
 
-func evaluateOpenWarningsContribution(local []ContentWarning, ow *OpenWarningsResult, tax *taxonomy.Taxonomy) contributionEvaluation {
-	eval := contributionEvaluation{
-		eligible:             make([]OpenWarningsContributionWarning, 0),
-		excludedDatasetCount: countUnmodifiedDatasetWarnings(local, ow, tax),
-		identical:            buildDatasetWarningKeys(ow, tax),
-		submissionIdentical:  buildDatasetSubmissionKeys(ow, tax),
-	}
+func evaluateOpenWarningsEligibility(local []ContentWarning, ow *OpenWarningsResult, tax *taxonomy.Taxonomy, draft *OpenWarningsContributionDraft) []OpenWarningsContributionWarning {
+	eligible := make([]OpenWarningsContributionWarning, 0)
+	var identical map[datasetWarningKey]struct{}
 	for _, cw := range local {
 		source := strings.ToLower(strings.TrimSpace(cw.Source))
 		if source == ContentWarningOriginOpenWarnings {
-			eval.excludedDatasetCount++
+			recordContributionExclusion(draft, contributionExcludedDataset)
 			continue
 		}
 		if source != contentWarningSourceManual {
-			eval.excludedClosedSourceCount++
+			recordContributionExclusion(draft, contributionExcludedClosedSource)
 			continue
 		}
-		cand, identical := classifyManualWarning(cw, eval.identical, tax)
-		if identical {
-			eval.excludedIdenticalCount++
+		if identical == nil {
+			identical = buildDatasetWarningKeys(ow, tax)
+		}
+		cand, dup := classifyManualWarning(cw, identical, tax)
+		if dup {
+			recordContributionExclusion(draft, contributionExcludedIdentical)
 			continue
 		}
-		eval.eligible = append(eval.eligible, cand)
+		eligible = append(eligible, cand)
 	}
-	return eval
+	return eligible
+}
+
+func recordContributionExclusion(draft *OpenWarningsContributionDraft, reason contributionExclusion) {
+	if draft == nil {
+		return
+	}
+	switch reason {
+	case contributionExcludedClosedSource:
+		draft.ExcludedClosedSourceCount++
+	case contributionExcludedDataset:
+		draft.ExcludedDatasetCount++
+	case contributionExcludedIdentical:
+		draft.ExcludedIdenticalCount++
+	}
 }
 
 func countUnmodifiedDatasetWarnings(local []ContentWarning, ow *OpenWarningsResult, tax *taxonomy.Taxonomy) int {
@@ -469,10 +483,7 @@ func buildDatasetWarningKeys(ow *OpenWarningsResult, tax *taxonomy.Taxonomy) map
 		return keys
 	}
 	for _, rw := range ow.Warnings {
-		id := strings.TrimSpace(rw.WarningID)
-		if tw, ok := tax.ByID(id); ok {
-			id = resolveTaxonomyWarning(tw, tax).ID
-		}
+		id := canonicalTaxonomyID(rw.WarningID, tax)
 		if id == "" {
 			continue
 		}
@@ -491,10 +502,7 @@ func buildDatasetSubmissionKeys(ow *OpenWarningsResult, tax *taxonomy.Taxonomy) 
 		return keys
 	}
 	for _, rw := range ow.Warnings {
-		id := strings.TrimSpace(rw.WarningID)
-		if tw, ok := tax.ByID(id); ok {
-			id = resolveTaxonomyWarning(tw, tax).ID
-		}
+		id := canonicalTaxonomyID(rw.WarningID, tax)
 		if id == "" {
 			continue
 		}

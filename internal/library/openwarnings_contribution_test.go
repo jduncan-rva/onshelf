@@ -629,3 +629,188 @@ func TestOpenWarningsContributionRepeatedLocalIDRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenWarningsEligibilityAgreementAcrossDetailPreviewAndSubmission(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	dir := t.TempDir()
+	conn, err := db.Open(filepath.Join(dir, "onshelf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	alice, err := auth.NewStore(conn).CreateUser(ctx, "alice@example.test", "Alice", "password123", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tax, err := taxonomy.Parse([]byte(`{
+		"version": "agree-1",
+		"domains": [{"id": "violence", "label": "Violence"}],
+		"warnings": [
+			{"id": "violence.old", "domain": "violence", "label": "Old violence", "deprecated": true, "replaced_by": "violence.new"},
+			{"id": "violence.new", "domain": "violence", "label": "New violence"},
+			{"id": "violence.gore", "domain": "violence", "label": "Gore"}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const author = "Agreement Author"
+	store := library.NewStore(conn, filepath.Join(dir, "covers"))
+	store.SetTaxonomyProvider(func() *taxonomy.Taxonomy { return tax })
+	store.SetOpenWarningsLookup(staticOWLookup{
+		byAuthor: map[string]*library.OpenWarningsResult{
+			author: {
+				WarningStatus: library.ContentWarningStatusHasWarnings,
+				Warnings: []library.OpenWarningsRolledUpWarning{
+					{
+						WarningID: "violence.gore",
+						Label:     "Gore",
+						Domain:    "Violence",
+						Severity:  "graphic",
+						Note:      "Battle scenes",
+						Assertions: []library.ContentWarningAssertion{
+							{Severity: "graphic", Note: "Battle scenes"},
+							{Severity: "moderate", Scope: "ch. 3", Spoiler: true, Note: "Brief skirmish"},
+						},
+					},
+					{
+						WarningID: "violence.old",
+						Label:     "Old violence",
+						Domain:    "Violence",
+						Severity:  "moderate",
+						Note:      "Legacy note",
+					},
+				},
+			},
+		},
+	})
+	hookCalls := 0
+	store.SetOpenWarningsContributionAvailable(func(context.Context) (bool, error) {
+		hookCalls++
+		return true, nil
+	})
+
+	createWork := func(title string) string {
+		t.Helper()
+		w, err := store.CreateWork(ctx, alice.ID, library.CreateWorkInput{
+			Title:   title,
+			Authors: []string{author},
+			Owned:   true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w.ID
+	}
+
+	// Work 1: only ineligible local warnings. Detail, preview, and submission agree none may contribute.
+	wIneligible := createWork("Ineligible Book")
+	sgID := seedRawWarning(t, conn, wIneligible, "", "Spiders", "", "minor", "", "storygraph", "")
+	owID := seedRawWarning(t, conn, wIneligible, "violence.war", "War", "Violence", "minor", "", "openwarnings", "")
+	identicalID := seedRawWarning(t, conn, wIneligible, "violence.gore", "Gore", "Violence", "graphic", "  Battle scenes  ", "manual", "")
+	identicalDeprecatedID := seedRawWarning(t, conn, wIneligible, "violence.old", "Old violence", "Violence", "moderate", "Legacy note", "manual", "")
+
+	detail, err := store.GetWork(ctx, alice.ID, wIneligible)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.OpenWarningsContributionEligible || hookCalls != 0 {
+		t.Fatalf("ineligible work: detail eligible=%v hookCalls=%d, want (false, 0)", detail.OpenWarningsContributionEligible, hookCalls)
+	}
+	draft, err := store.PrepareOpenWarningsContribution(ctx, alice.ID, wIneligible)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(draft.EligibleWarnings) != 0 || draft.ExcludedClosedSourceCount != 1 || draft.ExcludedDatasetCount != 1 || draft.ExcludedIdenticalCount != 2 {
+		t.Fatalf("ineligible work: unexpected draft %+v", draft)
+	}
+	for name, id := range map[string]string{
+		"storygraph":           sgID,
+		"openwarnings":         owID,
+		"identical":            identicalID,
+		"identical-deprecated": identicalDeprecatedID,
+	} {
+		if _, err := store.ValidateOpenWarningsContribution(ctx, alice.ID, wIneligible, library.OpenWarningsContributionInput{
+			CC0Confirmed:        true,
+			OriginalObservation: true,
+			Warnings:            []library.OpenWarningsContributionWarningInput{{LocalID: id, Severity: "minor", Note: "Edited"}},
+		}); !errors.Is(err, library.ErrInvalidInput) {
+			t.Fatalf("ineligible %s (%s): got %v, want ErrInvalidInput", name, id, err)
+		}
+	}
+
+	// Work 2: mix of ineligible rows and eligible manual rows (changed note vs dataset, deprecated ID, unmapped custom).
+	wEligible := createWork("Eligible Book")
+	exclSG := seedRawWarning(t, conn, wEligible, "", "Spiders", "", "minor", "", "storygraph", "")
+	exclOW := seedRawWarning(t, conn, wEligible, "violence.war", "War", "Violence", "minor", "", "openwarnings", "")
+	eligibleGoreID := seedRawWarning(t, conn, wEligible, "violence.gore", "Gore", "Violence", "minor", "Brief mention", "manual", "")
+	eligibleDeprecatedID := seedRawWarning(t, conn, wEligible, "violence.old", "Old violence", "Violence", "graphic", "Revised detail", "manual", "")
+	eligibleCustomID := seedRawWarning(t, conn, wEligible, "", "Custom hazard", "", "minor", "Scene note", "manual", "")
+
+	detail, err = store.GetWork(ctx, alice.ID, wEligible)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !detail.OpenWarningsContributionEligible || hookCalls != 1 {
+		t.Fatalf("eligible work: detail eligible=%v hookCalls=%d, want (true, 1)", detail.OpenWarningsContributionEligible, hookCalls)
+	}
+	draft, err = store.PrepareOpenWarningsContribution(ctx, alice.ID, wEligible)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotEligible := map[string]bool{}
+	for _, ew := range draft.EligibleWarnings {
+		gotEligible[ew.LocalID] = true
+	}
+	if !reflect.DeepEqual(gotEligible, map[string]bool{eligibleGoreID: true, eligibleDeprecatedID: true, eligibleCustomID: true}) {
+		t.Fatalf("eligible work: draft eligible=%+v, want {%s, %s, %s}", draft.EligibleWarnings, eligibleGoreID, eligibleDeprecatedID, eligibleCustomID)
+	}
+	if draft.ExcludedClosedSourceCount != 1 || draft.ExcludedDatasetCount != 1 || draft.ExcludedIdenticalCount != 0 {
+		t.Fatalf("eligible work: unexpected draft counts %+v", draft)
+	}
+
+	// Submission rejects excluded rows, accepts every draft-eligible warning, and rejects edited duplicates of dataset assertions or deprecated entries.
+	for name, id := range map[string]string{
+		"storygraph":   exclSG,
+		"openwarnings": exclOW,
+	} {
+		if _, err := store.ValidateOpenWarningsContribution(ctx, alice.ID, wEligible, library.OpenWarningsContributionInput{
+			CC0Confirmed:        true,
+			OriginalObservation: true,
+			Warnings:            []library.OpenWarningsContributionWarningInput{{LocalID: id, Severity: "minor", Note: "Edited"}},
+		}); !errors.Is(err, library.ErrInvalidInput) {
+			t.Fatalf("mixed work %s (%s): got %v, want ErrInvalidInput", name, id, err)
+		}
+	}
+	out, err := store.ValidateOpenWarningsContribution(ctx, alice.ID, wEligible, library.OpenWarningsContributionInput{
+		CC0Confirmed:        true,
+		OriginalObservation: true,
+		Warnings: []library.OpenWarningsContributionWarningInput{
+			{LocalID: eligibleGoreID, Severity: "minor", Note: "Brief mention"},
+			{LocalID: eligibleDeprecatedID, Severity: "graphic", Note: "Revised detail"},
+			{LocalID: eligibleCustomID, Severity: "minor", Note: "Scene note"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("eligible submission failed: %v", err)
+	}
+	if len(out.Warnings) != 2 || out.Warnings[0].WarningID != "violence.gore" || out.Warnings[1].WarningID != "violence.new" || !reflect.DeepEqual(out.UnmappedLabels, []string{"Custom hazard"}) {
+		t.Fatalf("unexpected validated output: %+v", out)
+	}
+	for name, item := range map[string]library.OpenWarningsContributionWarningInput{
+		"deprecated dataset warning": {LocalID: eligibleDeprecatedID, Severity: "moderate", Note: "Legacy note"},
+		"assertion-level match":      {LocalID: eligibleGoreID, Severity: "moderate", Scope: "ch. 3", Spoiler: true, Note: "Brief skirmish"},
+	} {
+		if _, err := store.ValidateOpenWarningsContribution(ctx, alice.ID, wEligible, library.OpenWarningsContributionInput{
+			CC0Confirmed:        true,
+			OriginalObservation: true,
+			Warnings:            []library.OpenWarningsContributionWarningInput{item},
+		}); !errors.Is(err, library.ErrInvalidInput) {
+			t.Fatalf("submission matching %s should fail with ErrInvalidInput, got %v", name, err)
+		}
+	}
+}
