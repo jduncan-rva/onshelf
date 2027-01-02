@@ -82,7 +82,6 @@ const (
 		       ww.last_updated_at
 		FROM work_warnings ww
 		LEFT JOIN taxonomy t ON t.id = ww.warning_id
-		LEFT JOIN domains d ON d.id = t.domain
 		WHERE ww.work_id = ?
 		ORDER BY CASE ww.severity
 		    WHEN 'graphic' THEN 3
@@ -102,12 +101,6 @@ const (
 // NormalizeOpenLibraryWorkID strips whitespace and any leading "/works/" prefix.
 func NormalizeOpenLibraryWorkID(raw string) string {
 	return strings.TrimPrefix(strings.TrimSpace(raw), "/works/")
-}
-
-// MatchKey produces the OpenWarnings book match key ("<title>::<primary_creator>"),
-// preserving Unicode letters and digits and stripping a single leading English article from title.
-func MatchKey(title, primaryAuthor string) string {
-	return normalizeMatchTitle(title) + "::" + normalizeMatchText(primaryAuthor)
 }
 
 func normalizeMatchText(s string) string {

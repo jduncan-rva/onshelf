@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -182,21 +183,45 @@ func seedLookupDataset(t *testing.T, conn *sql.DB) {
 func TestMatchKeyAndNormalizeOpenLibraryWorkID(t *testing.T) {
 	t.Parallel()
 	matchCases := []struct {
-		title, author, want string
+		title, author, matchKey string
+		wantMiss                bool
 	}{
-		{"The Left Hand of Darkness", "Ursula K. Le Guin", "left hand of darkness::ursula k le guin"},
-		{"An Unkindness of Ghosts", "Rivers Solomon", "unkindness of ghosts::rivers solomon"},
-		{"A Wizard of Earthsea", "Ursula K. Le Guin", "wizard of earthsea::ursula k le guin"},
-		{"The A-Team: (Vol. 1) — Revisited!", "O’Connor & Co.", "a team vol 1 revisited::o connor co"},
-		{"Café Noir", "José Núñez", "café noir::josé núñez"},
-		{"Solo Title", "", "solo title::"},
-		{"The", "Author", "the::author"},
-		{"The the Book", "Author", "the book::author"},
-		{"   ", "Author", "::author"},
+		{title: "The Left Hand of Darkness", author: "Ursula K. Le Guin", matchKey: "left hand of darkness::ursula k le guin"},
+		{title: "An Unkindness of Ghosts", author: "Rivers Solomon", matchKey: "unkindness of ghosts::rivers solomon"},
+		{title: "A Wizard of Earthsea", author: "Ursula K. Le Guin", matchKey: "wizard of earthsea::ursula k le guin"},
+		{title: "The A-Team: (Vol. 1) — Revisited!", author: "O’Connor & Co.", matchKey: "a team vol 1 revisited::o connor co"},
+		{title: "Café Noir", author: "José Núñez", matchKey: "café noir::josé núñez"},
+		{title: "Solo Title", author: "", matchKey: "solo title::"},
+		{title: "The", author: "Author", matchKey: "the::author"},
+		{title: "The the Book", author: "Author", matchKey: "the book::author"},
+		{title: "   ", author: "Author", matchKey: "::author", wantMiss: true},
 	}
-	for _, tc := range matchCases {
-		if got := MatchKey(tc.title, tc.author); got != tc.want {
-			t.Errorf("MatchKey(%q, %q) = %q, want %q", tc.title, tc.author, got, tc.want)
+	f := newFixture(t)
+	_, srv := newMirror(t, newDatasetRelease(t, "1.0.0", func(conn *sql.DB) {
+		for i, tc := range matchCases {
+			id := fmt.Sprintf("mk-%d", i)
+			mustExec(t, conn, `INSERT INTO works (id, media_type, title, creators_json, match_key, warning_status, updated_at) VALUES (?, 'book', ?, '[]', ?, 'verified_none', '2026-01-01T00:00:00Z')`,
+				id, tc.title, tc.matchKey)
+		}
+	}))
+	s := f.service(t, Config{BaseURL: srv.URL})
+	if err := s.SyncNow(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range matchCases {
+		got, err := s.LookupBook(context.Background(), LookupQuery{Title: tc.title, Author: tc.author})
+		if err != nil {
+			t.Fatalf("LookupBook(%q, %q) err = %v", tc.title, tc.author, err)
+		}
+		if tc.wantMiss {
+			if got != nil {
+				t.Errorf("LookupBook(%q, %q) = %+v, want nil", tc.title, tc.author, got)
+			}
+			continue
+		}
+		wantID := fmt.Sprintf("mk-%d", i)
+		if got == nil || got.WorkID != wantID || got.MatchedBy != "match_key" {
+			t.Errorf("LookupBook(%q, %q) = %+v, want work_id=%q matched_by=match_key", tc.title, tc.author, got, wantID)
 		}
 	}
 
