@@ -538,3 +538,183 @@ func TestLookupAuthorIgnoresNonStringLinkTitles(t *testing.T) {
 		t.Fatalf("WebsiteURL = %q, want %q", cand.WebsiteURL, "https://author.example.com")
 	}
 }
+
+func TestIsSkippedAuthorLink(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		url  string
+		want bool
+	}{
+		// Exact skipped hosts
+		{"goodreads exact", "https://goodreads.com/author", true},
+		{"bookshop exact", "https://bookshop.org/shop/author", true},
+		{"barnesandnoble exact", "https://barnesandnoble.com/w/book", true},
+		{"twitter exact", "https://twitter.com/author", true},
+		{"x exact", "https://x.com/author", true},
+		{"facebook exact", "https://facebook.com/author", true},
+		{"instagram exact", "https://instagram.com/author", true},
+		{"tiktok exact", "https://tiktok.com/@author", true},
+		{"wikipedia exact", "https://wikipedia.org/wiki/Author", true},
+		{"wikidata exact", "https://wikidata.org/wiki/Q123", true},
+		{"openlibrary exact", "https://openlibrary.org/authors/OL1A", true},
+		// Subdomains of skipped hosts
+		{"twitter subdomain", "https://www.twitter.com/author", true},
+		{"x subdomain", "https://mobile.x.com/author", true},
+		{"goodreads subdomain", "https://www.goodreads.com/author/show/1", true},
+		{"wikipedia subdomain", "https://en.wikipedia.org/wiki/Author", true},
+		{"facebook subdomain", "https://m.facebook.com/author", true},
+		// Regional Amazon TLDs and subdomains
+		{"amazon com", "https://amazon.com/dp/123", true},
+		{"amazon www com", "https://www.amazon.com/author", true},
+		{"amazon co uk", "https://amazon.co.uk/dp/123", true},
+		{"amazon www de", "https://www.amazon.de/author", true},
+		{"amazon smile co jp", "https://smile.amazon.co.jp/dp/123", true},
+		{"amazon com au", "https://amazon.com.au/author", true},
+		{"amazon fr", "https://amazon.fr/author", true},
+		// Case and trailing dot normalization
+		{"uppercase trailing dot", "https://WWW.X.COM./author", true},
+		{"amazon mixed case trailing dot", "https://Amazon.Co.UK./author", true},
+		// Kept substring-lookalike author domains
+		{"alex.com", "https://alex.com", false},
+		{"felix.com", "https://felix.com", false},
+		{"max.com", "https://max.com", false},
+		{"phoenix.com", "https://phoenix.com", false},
+		{"mygoodreads.company", "https://mygoodreads.company", false},
+		{"mygoodreads.com", "https://mygoodreads.com", false},
+		{"notamazon.com", "https://notamazon.com", false},
+		{"amazon.example.com", "https://amazon.example.com", false},
+		{"myopenlibrary.org", "https://myopenlibrary.org", false},
+		{"dunenovels.com", "https://dunenovels.com", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isSkippedAuthorLink(tc.url); got != tc.want {
+				t.Errorf("isSkippedAuthorLink(%q) = %v, want %v", tc.url, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLookupHardcoverAuthor(t *testing.T) {
+	t.Parallel()
+	const token = "hc-author-secret"
+
+	t.Run("success", func(t *testing.T) {
+		var gotAuth, gotQuery, gotVarName string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotAuth = r.Header.Get("Authorization")
+			var req struct {
+				Query     string         `json:"query"`
+				Variables map[string]any `json:"variables"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			gotQuery = req.Query
+			if v, ok := req.Variables["name"].(string); ok {
+				gotVarName = v
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"authors": []map[string]any{
+						{
+							"name":  "Octavia  Butler",
+							"bio":   "  Science fiction author.  ",
+							"image": map[string]string{"url": "https://cdn.example/octavia.jpg"},
+						},
+					},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		res := NewResolver(Config{
+			HTTPClient:     &http.Client{},
+			HardcoverURL:   srv.URL + "/graphql",
+			HardcoverToken: token,
+		})
+		cand, err := res.lookupHardcoverAuthor(context.Background(), "octavia butler")
+		if err != nil {
+			t.Fatalf("lookupHardcoverAuthor error: %v", err)
+		}
+		if cand == nil {
+			t.Fatalf("expected candidate")
+		}
+		if cand.Bio != "Science fiction author." || cand.PhotoURL != "https://cdn.example/octavia.jpg" {
+			t.Fatalf("unexpected candidate: %+v", cand)
+		}
+		if gotAuth != "Bearer "+token {
+			t.Errorf("Authorization = %q, want Bearer token", gotAuth)
+		}
+		if !strings.Contains(gotQuery, "authors(where: {name: {_ilike: $name}}, limit: 1)") || gotVarName != "octavia butler" {
+			t.Errorf("unexpected GraphQL request: query=%q name=%q", gotQuery, gotVarName)
+		}
+	})
+
+	t.Run("name mismatch returns nil", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"authors": []map[string]any{
+						{"name": "Different Author", "bio": "Wrong match."},
+					},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		res := NewResolver(Config{
+			HTTPClient:     &http.Client{},
+			HardcoverURL:   srv.URL + "/graphql",
+			HardcoverToken: token,
+		})
+		cand, err := res.lookupHardcoverAuthor(context.Background(), "Octavia Butler")
+		if err != nil || cand != nil {
+			t.Fatalf("expected (nil, nil), got (%+v, %v)", cand, err)
+		}
+	})
+
+	t.Run("graphql error scrubbed", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"errors": []map[string]string{
+					{"message": "invalid token " + token},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		res := NewResolver(Config{
+			HTTPClient:     &http.Client{},
+			HardcoverURL:   srv.URL + "/graphql",
+			HardcoverToken: token,
+		})
+		cand, err := res.lookupHardcoverAuthor(context.Background(), "Octavia Butler")
+		if cand != nil || err == nil {
+			t.Fatalf("expected (nil, err), got (%+v, %v)", cand, err)
+		}
+		if strings.Contains(err.Error(), token) {
+			t.Fatalf("token leaked in error: %q", err.Error())
+		}
+		if !strings.Contains(err.Error(), "hardcover graphql errors") {
+			t.Fatalf("unexpected error: %q", err.Error())
+		}
+	})
+
+	t.Run("transport error", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		srv.Close()
+
+		res := NewResolver(Config{
+			HTTPClient:     &http.Client{},
+			HardcoverURL:   srv.URL + "/graphql",
+			HardcoverToken: token,
+		})
+		cand, err := res.lookupHardcoverAuthor(context.Background(), "Octavia Butler")
+		if cand != nil || err == nil {
+			t.Fatalf("expected (nil, err), got (%+v, %v)", cand, err)
+		}
+	})
+}
