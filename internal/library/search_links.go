@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -44,6 +45,11 @@ func normalizeHouseholdSearchLink(index int, link HouseholdSearchLink) (Househol
 	}
 	if u.Host == "" || u.Hostname() == "" {
 		return HouseholdSearchLink{}, fmt.Errorf("%w: link %d url_template must include a host", ErrInvalidInput, index+1)
+	}
+	if port := u.Port(); port != "" {
+		if p, err := strconv.Atoi(port); err != nil || p < 0 || p > 65535 {
+			return HouseholdSearchLink{}, fmt.Errorf("%w: link %d url_template port must be between 0 and 65535", ErrInvalidInput, index+1)
+		}
 	}
 	if u.RawQuery != "" {
 		if _, err := url.QueryUnescape(u.RawQuery); err != nil {

@@ -145,6 +145,41 @@ func TestHouseholdSearchLinksAPI(t *testing.T) {
 		t.Fatalf("GET must always include both option booleans, got %q", r.Body.String())
 	}
 
+	// Out-of-range explicit port returns 400 and preserves the previously saved ordered list.
+	if r := do(http.MethodPut, `{"links":[{"label":"Bad Port","url_template":"https://example.com:65536/search?q={query}"}]}`, adminCookie); r.Code != http.StatusBadRequest {
+		t.Fatalf("port 65536 PUT: expected 400, got %d %s", r.Code, r.Body.String())
+	}
+	r = do(http.MethodGet, "", memberCookie)
+	if r.Code != http.StatusOK {
+		t.Fatalf("member GET after invalid port PUT: %d %s", r.Code, r.Body.String())
+	}
+	var gotAfterBadPort householdSearchLinksPayload
+	if err := json.Unmarshal(r.Body.Bytes(), &gotAfterBadPort); err != nil {
+		t.Fatalf("decode GET response after invalid port PUT: %v", err)
+	}
+	if !reflect.DeepEqual(gotAfterBadPort, want) {
+		t.Fatalf("GET after invalid port PUT changed saved links:\ngot:  %#v\nwant: %#v", gotAfterBadPort, want)
+	}
+
+	// Explicit port 65535 remains accepted.
+	maxPortBody := `{"links":[{"label":"Max Port","url_template":"https://example.com:65535/search?q={query}"}]}`
+	r = do(http.MethodPut, maxPortBody, adminCookie)
+	if r.Code != http.StatusOK {
+		t.Fatalf("port 65535 PUT: expected 200, got %d %s", r.Code, r.Body.String())
+	}
+	var gotMaxPort householdSearchLinksPayload
+	if err := json.Unmarshal(r.Body.Bytes(), &gotMaxPort); err != nil {
+		t.Fatalf("decode port 65535 PUT response: %v", err)
+	}
+	wantMaxPort := householdSearchLinksPayload{
+		Links: []library.HouseholdSearchLink{
+			{Label: "Max Port", URLTemplate: "https://example.com:65535/search?q={query}"},
+		},
+	}
+	if !reflect.DeepEqual(gotMaxPort, wantMaxPort) {
+		t.Fatalf("port 65535 PUT response mismatch:\ngot:  %#v\nwant: %#v", gotMaxPort, wantMaxPort)
+	}
+
 	// Admin PUT empty array clears the list.
 	r = do(http.MethodPut, `{"links":[]}`, adminCookie)
 	if r.Code != http.StatusOK || strings.TrimSpace(r.Body.String()) != `{"links":[]}` {
