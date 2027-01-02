@@ -40,7 +40,7 @@ func TestQueryEmbedderCacheAndFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := NewQueryEmbedder(store)
+	q := NewCachedQueryEmbedder(store, fixtureFamilyID, NewQueryEmbedCache())
 
 	if _, _, err := q.EmbedQuery(ctx, "space"); !errors.Is(err, library.ErrSemanticSearchOff) || calls.Load() != 0 {
 		t.Fatalf("unsaved settings: err=%v calls=%d", err, calls.Load())

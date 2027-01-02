@@ -47,11 +47,6 @@ func NewQueryEmbedCache() *QueryEmbedCache {
 	return &QueryEmbedCache{order: list.New(), byKey: map[string]*list.Element{}}
 }
 
-// NewQueryEmbedder builds a QueryEmbedder with its own local cache.
-func NewQueryEmbedder(settings *EmbeddingStore) *QueryEmbedder {
-	return NewCachedQueryEmbedder(settings, "", NewQueryEmbedCache())
-}
-
 // NewCachedQueryEmbedder binds current settings and family ID to a shared vector cache.
 func NewCachedQueryEmbedder(settings *EmbeddingStore, familyID string, cache *QueryEmbedCache) *QueryEmbedder {
 	return &QueryEmbedder{settings: settings, familyID: familyID, cache: cache}
