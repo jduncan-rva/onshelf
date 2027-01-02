@@ -95,10 +95,12 @@ func initExportWork(d *WorkDetail, userID, coverPath, overridesJSON, genresJSON,
 }
 
 func loadExportCatalog(ctx context.Context, tx *sql.Tx, userID string, byID map[string]*WorkDetail) error {
-	if err := loadExportAuthors(ctx, tx, userID, byID); err != nil {
-		return err
+	each := func(ctx context.Context, query string, args []any, scan func(*sql.Rows) error) error {
+		return eachTxRow(ctx, tx, query, args, scan)
 	}
-	if err := loadExportSeries(ctx, tx, userID, byID); err != nil {
+	if err := loadWorkRelationships(ctx, each, visibleWorkIDs, visibleArgs(userID), func(id string) *WorkSummary {
+		return &byID[id].WorkSummary
+	}); err != nil {
 		return err
 	}
 	warnings, dismissals, err := loadPersistedWarningSnapshot(ctx, tx, userID)
@@ -110,45 +112,6 @@ func loadExportCatalog(ctx context.Context, tx *sql.Tx, userID string, byID map[
 		work.DismissedContentWarnings = append(work.DismissedContentWarnings, dismissals[id]...)
 	}
 	return loadExportEditions(ctx, tx, userID, byID)
-}
-
-func loadExportAuthors(ctx context.Context, tx *sql.Tx, userID string, byID map[string]*WorkDetail) error {
-	return eachTxRow(ctx, tx, `
-		SELECT wa.work_id, a.id, a.name, wa.role
-		FROM work_authors wa
-		JOIN authors a ON a.id = wa.author_id
-		WHERE wa.work_id IN (`+visibleWorkIDs+`)
-		ORDER BY wa.work_id, wa.position ASC
-	`, visibleArgs(userID), func(rows *sql.Rows) error {
-		var workID string
-		var a AuthorRef
-		if err := rows.Scan(&workID, &a.ID, &a.Name, &a.Role); err != nil {
-			return err
-		}
-		byID[workID].Authors = append(byID[workID].Authors, a)
-		return nil
-	})
-}
-
-func loadExportSeries(ctx context.Context, tx *sql.Tx, userID string, byID map[string]*WorkDetail) error {
-	return eachTxRow(ctx, tx, `
-		SELECT ws.work_id, se.id, se.name, ws.position, ws.position_label
-		FROM work_series ws
-		JOIN series se ON se.id = ws.series_id
-		WHERE ws.work_id IN (`+visibleWorkIDs+`)
-		ORDER BY ws.work_id, se.name ASC
-	`, visibleArgs(userID), func(rows *sql.Rows) error {
-		var workID string
-		var sr SeriesRef
-		if err := rows.Scan(&workID, &sr.ID, &sr.Name, &sr.Position, &sr.PositionLabel); err != nil {
-			return err
-		}
-		if sr.PositionLabel == "" {
-			sr.PositionLabel = formatPositionLabel(sr.Position)
-		}
-		byID[workID].Series = append(byID[workID].Series, sr)
-		return nil
-	})
 }
 
 func loadExportEditions(ctx context.Context, tx *sql.Tx, userID string, byID map[string]*WorkDetail) error {

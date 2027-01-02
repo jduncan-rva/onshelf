@@ -52,26 +52,50 @@ func (s *Store) hydrateCatalogBatch(ctx context.Context, ids []string, byID map[
 		ws.Authors, ws.Series, ws.Genres, ws.IndexTags = []AuthorRef{}, []SeriesRef{}, []string{}, []string{}
 		ws.PrimaryISBN, ws.PageCount, ws.DurationSeconds = "", nil, nil
 	}
-	err := s.eachRow(ctx, `
-		SELECT wa.work_id, a.id, a.name, wa.role FROM work_authors wa
+	if err := loadWorkRelationships(ctx, s.eachRow, in, args, func(id string) *WorkSummary {
+		return byID[id]
+	}); err != nil {
+		return err
+	}
+	return s.hydrateGenresAndEditions(ctx, in, args, byID)
+}
+
+type rowsIterator func(ctx context.Context, query string, args []any, scan func(*sql.Rows) error) error
+
+// loadWorkRelationships fills authors and series for the works selected by
+// workIDSQL (bound with args). Callers must initialize Authors and Series to
+// non-nil empty slices beforehand so empty collections stay arrays.
+func loadWorkRelationships(
+	ctx context.Context,
+	each rowsIterator,
+	workIDSQL string,
+	args []any,
+	summary func(workID string) *WorkSummary,
+) error {
+	if err := each(ctx, `
+		SELECT wa.work_id, a.id, a.name, wa.role
+		FROM work_authors wa
 		JOIN authors a ON a.id = wa.author_id
-		WHERE wa.work_id IN (`+in+`) ORDER BY wa.work_id, wa.position ASC
+		WHERE wa.work_id IN (`+workIDSQL+`)
+		ORDER BY wa.work_id, wa.position ASC
 	`, args, func(rows *sql.Rows) error {
 		var workID string
 		var a AuthorRef
 		if err := rows.Scan(&workID, &a.ID, &a.Name, &a.Role); err != nil {
 			return err
 		}
-		byID[workID].Authors = append(byID[workID].Authors, a)
+		ws := summary(workID)
+		ws.Authors = append(ws.Authors, a)
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		return err
 	}
-	err = s.eachRow(ctx, `
+	return each(ctx, `
 		SELECT ws.work_id, se.id, se.name, ws.position, ws.position_label
-		FROM work_series ws JOIN series se ON se.id = ws.series_id
-		WHERE ws.work_id IN (`+in+`) ORDER BY ws.work_id, se.name ASC
+		FROM work_series ws
+		JOIN series se ON se.id = ws.series_id
+		WHERE ws.work_id IN (`+workIDSQL+`)
+		ORDER BY ws.work_id, se.name ASC
 	`, args, func(rows *sql.Rows) error {
 		var workID string
 		var sr SeriesRef
@@ -81,13 +105,10 @@ func (s *Store) hydrateCatalogBatch(ctx context.Context, ids []string, byID map[
 		if sr.PositionLabel == "" {
 			sr.PositionLabel = formatPositionLabel(sr.Position)
 		}
-		byID[workID].Series = append(byID[workID].Series, sr)
+		ws := summary(workID)
+		ws.Series = append(ws.Series, sr)
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	return s.hydrateGenresAndEditions(ctx, in, args, byID)
 }
 
 // primaryEditionRankSQL is the single primary-edition rule, shared by summaries

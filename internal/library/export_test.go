@@ -144,17 +144,20 @@ func TestExportWorksMatchesGetWork(t *testing.T) {
 		WHERE id = ?`, rich.ID); err != nil {
 		t.Fatalf("update rich work metadata: %v", err)
 	}
-	if _, err := conn.ExecContext(ctx, `INSERT INTO series (id, name, normalized_name, created_at) VALUES ('ser-a', 'Alpha Quartet', 'alpha quartet', 1)`); err != nil {
-		t.Fatalf("insert second series: %v", err)
+	if _, err := conn.ExecContext(ctx, `UPDATE work_series SET position_label = '' WHERE work_id = ? AND series_id IN (SELECT id FROM series WHERE name = 'Zeta Cycle')`, rich.ID); err != nil {
+		t.Fatalf("clear zeta cycle position_label: %v", err)
 	}
-	if _, err := conn.ExecContext(ctx, `INSERT INTO work_series (work_id, series_id, position, position_label) VALUES (?, 'ser-a', 2.0, 'Book Two')`, rich.ID); err != nil {
-		t.Fatalf("link second series: %v", err)
+	if _, err := conn.ExecContext(ctx, `INSERT INTO series (id, name, normalized_name, created_at) VALUES ('ser-a', 'Alpha Quartet', 'alpha quartet', 1), ('ser-m', 'Middle Unnumbered', 'middle unnumbered', 2)`); err != nil {
+		t.Fatalf("insert extra series: %v", err)
 	}
-	if _, err := conn.ExecContext(ctx, `INSERT INTO authors (id, name, normalized_name, created_at) VALUES ('auth-nar', 'Narrator Ned', 'narrator ned', 1)`); err != nil {
-		t.Fatalf("insert narrator author: %v", err)
+	if _, err := conn.ExecContext(ctx, `INSERT INTO work_series (work_id, series_id, position, position_label) VALUES (?, 'ser-a', 2.0, 'Book Two'), (?, 'ser-m', NULL, '')`, rich.ID, rich.ID); err != nil {
+		t.Fatalf("link extra series: %v", err)
 	}
-	if _, err := conn.ExecContext(ctx, `INSERT INTO work_authors (work_id, author_id, role, position) VALUES (?, 'auth-nar', 'narrator', 2)`, rich.ID); err != nil {
-		t.Fatalf("link narrator: %v", err)
+	if _, err := conn.ExecContext(ctx, `INSERT INTO authors (id, name, normalized_name, created_at) VALUES ('auth-nar', 'Narrator Ned', 'narrator ned', 1), ('auth-tr', 'Aaron Translator', 'aaron translator', 2)`); err != nil {
+		t.Fatalf("insert extra authors: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO work_authors (work_id, author_id, role, position) VALUES (?, 'auth-nar', 'narrator', 2), (?, 'auth-tr', 'translator', 3)`, rich.ID, rich.ID); err != nil {
+		t.Fatalf("link extra authors: %v", err)
 	}
 	// Add a second edition with later created_at and a lower-priority edition to verify PrimaryISBN/PageCount selection.
 	if _, err := conn.ExecContext(ctx, `
@@ -314,10 +317,72 @@ func TestExportWorksMatchesGetWork(t *testing.T) {
 		}
 	}
 
+	// Verify author ordering/roles, series ordering/positions/labels, and empty arrays agree across views.
+	assertWorkRelationships(t, ctx, s, alice, got, rich.ID, upNextOnly.ID)
+
 	// Empty userID sees nothing and succeeds without error.
 	anon, err := s.ExportWorks(ctx, "")
 	if err != nil || anon == nil || len(anon) != 0 {
 		t.Fatalf("ExportWorks('') = %#v, %v; want non-nil empty slice", anon, err)
+	}
+}
+
+func assertWorkRelationships(t *testing.T, ctx context.Context, s *Store, userID string, exported []WorkDetail, richID, emptyID string) {
+	t.Helper()
+	search, err := s.SearchWorks(ctx, userID, ListFilter{}, SearchProviders{})
+	if err != nil {
+		t.Fatalf("SearchWorks: %v", err)
+	}
+	summaries := make(map[string]WorkSummary, len(search.Works))
+	for _, w := range search.Works {
+		summaries[w.ID] = w
+	}
+	wantAuthors := []struct{ name, role string }{
+		{"Ada Primary", "author"},
+		{"Grace Coauthor", "author"},
+		{"Narrator Ned", "narrator"},
+		{"Aaron Translator", "translator"},
+	}
+	wantSeries := []struct {
+		name  string
+		pos   *float64
+		label string
+	}{
+		{"Alpha Quartet", valPtr(2.0), "Book Two"},
+		{"Middle Unnumbered", nil, ""},
+		{"Zeta Cycle", valPtr(1.5), "1.5"},
+	}
+	for _, d := range exported {
+		ws, ok := summaries[d.ID]
+		if !ok {
+			t.Fatalf("SearchWorks missing exported work %s", d.ID)
+		}
+		if !reflect.DeepEqual(ws.Authors, d.Authors) || !reflect.DeepEqual(ws.Series, d.Series) {
+			t.Fatalf("work %s relationship mismatch between SearchWorks and ExportWorks:\n search: %#v / %#v\n export: %#v / %#v", d.ID, ws.Authors, ws.Series, d.Authors, d.Series)
+		}
+		if d.ID == richID {
+			if len(d.Authors) != len(wantAuthors) {
+				t.Fatalf("rich authors = %#v, want %d entries", d.Authors, len(wantAuthors))
+			}
+			for i, want := range wantAuthors {
+				if d.Authors[i].Name != want.name || d.Authors[i].Role != want.role {
+					t.Fatalf("rich author[%d] = %#v, want %+v", i, d.Authors[i], want)
+				}
+			}
+			if len(d.Series) != len(wantSeries) {
+				t.Fatalf("rich series = %#v, want %d entries", d.Series, len(wantSeries))
+			}
+			for i, want := range wantSeries {
+				if d.Series[i].Name != want.name || !reflect.DeepEqual(d.Series[i].Position, want.pos) || d.Series[i].PositionLabel != want.label {
+					t.Fatalf("rich series[%d] = %#v, want %+v", i, d.Series[i], want)
+				}
+			}
+		}
+		if d.ID == emptyID {
+			if d.Authors == nil || len(d.Authors) != 0 || d.Series == nil || len(d.Series) != 0 {
+				t.Fatalf("empty work relationships = %#v / %#v, want non-nil empty slices", d.Authors, d.Series)
+			}
+		}
 	}
 }
 
