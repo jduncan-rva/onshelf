@@ -37,6 +37,14 @@ type Reranker interface {
 	Rerank(ctx context.Context, query string, candidates []RerankCandidate) ([]float64, error)
 }
 
+// RerankAvailability is an optional Reranker extension that reports whether
+// reranking is configured before SearchWorks materializes the full lexical
+// ranking or loads candidate passages. Returning ErrRerankOff skips reranking
+// silently; caller-context errors propagate; any other error degrades search.
+type RerankAvailability interface {
+	CheckRerank(ctx context.Context) error
+}
+
 // SearchProviders are SearchWorks' optional model stages; nil disables each.
 type SearchProviders struct {
 	Embedder QueryEmbedder
@@ -70,8 +78,7 @@ func (s *Store) rerankIDs(ctx context.Context, q string, ids []string, rr Rerank
 	case ctx.Err() != nil:
 		return rerankOutcome{}, ctx.Err()
 	case err != nil:
-		log.Printf("search: reranking degraded to pre-rerank order: %v", err)
-		keep.warning = fmt.Sprintf("Reranking is unavailable (%v); showing results in their original order.", err)
+		keep.warning = rerankUnavailableWarning(err)
 		return keep, nil
 	}
 	order := make([]int, len(cands))
@@ -85,6 +92,11 @@ func (s *Store) rerankIDs(ctx context.Context, q string, ids []string, rr Rerank
 		out = append(out, cands[i].WorkID)
 	}
 	return rerankOutcome{ids: append(out, ids[len(pool):]...), reranked: true}, nil
+}
+
+func rerankUnavailableWarning(err error) string {
+	log.Printf("search: reranking degraded to pre-rerank order: %v", err)
+	return fmt.Sprintf("Reranking is unavailable (%v); showing results in their original order.", err)
 }
 
 // rerankCandidates loads pool's catalog passages in pool order, splitting off
