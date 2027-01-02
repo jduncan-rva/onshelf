@@ -66,6 +66,55 @@ func TestListTags(t *testing.T) {
 	check(a.ID, []LabelCount{{Label: "New", Count: 1}})
 }
 
+func TestListTagsUnicodeCaseGrouping(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, alice, _ := audiobookFixture(t)
+
+	// Index tags are lowercased on write; personal tags keep their spelling.
+	both, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Both", Owned: true, Tags: []string{"Épopée"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idxBoth := []string{"épopée"}
+	if _, err := s.UpdateWork(ctx, alice, both.ID, UpdateWorkInput{IndexTags: &idxBoth}); err != nil {
+		t.Fatal(err)
+	}
+	idxOnly := []string{"épopée"}
+	indexed, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Indexed", Owned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateWork(ctx, alice, indexed.ID, UpdateWorkInput{IndexTags: &idxOnly}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Personal", Tags: []string{"épopée", "banane"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Banana", Tags: []string{"banane", "Zèbre"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateWork(ctx, alice, CreateWorkInput{Title: "Fruit", Tags: []string{"apple"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.ListTags(ctx, alice, FacetScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Count-1 ties sort case-insensitively ("apple" before "Zèbre"); raw bytes
+	// would put "Zèbre" first.
+	want := []LabelCount{
+		{Label: "Épopée", Count: 3},
+		{Label: "banane", Count: 2},
+		{Label: "apple", Count: 1},
+		{Label: "Zèbre", Count: 1},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ListTags = %+v, want %+v", got, want)
+	}
+}
+
 func TestListTagsScoped(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

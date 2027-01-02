@@ -3382,8 +3382,10 @@ paths:
         Counts distinct caller-visible works across the union of shared catalog
         index tags and the caller's own personal tags, including unowned works.
         Other members' personal tags are never read. Labels are trimmed and
-        grouped using SQLite ASCII case folding; the smallest spelling is
-        displayed. Ordered by count descending then label ascending. Optional
+        grouped case-insensitively across Unicode letters (for example "Épopée"
+        and "épopée" form one entry); the byte-order smallest spelling is
+        displayed. Ordered by count descending then case-insensitive label
+        ascending. Optional
         ownership and reading_state parameters narrow the counted slice (and
         restrict personal tags to works in that slice) with the same semantics
         and validation as GET /works; omitted or empty values count the caller's
