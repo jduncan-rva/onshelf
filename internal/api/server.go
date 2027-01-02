@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -63,8 +62,6 @@ type Server struct {
 	rateLimits *endpointLimiter
 	// tenant is the family context for dispatched requests; nil only on TenantRouter.base.
 	tenant *familyBinding
-	// hasAccounts checks whether initial local setup has completed (gates SSO before setup).
-	hasAccounts func(context.Context) (bool, error)
 	// search holds the optional hybrid-search embedder and reranker; nil stages are skipped.
 	search library.SearchProviders
 }

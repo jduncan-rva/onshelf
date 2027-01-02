@@ -90,13 +90,12 @@ func NewTenantRouter(cfg TenantRouterConfig) (*TenantRouter, error) {
 	}
 	t.accounts.maxMembers = cfg.MaxFamilyMembers
 	t.base = newServer(t.instanceConfig(Config{}), newSharedState(cfg.TrustedProxies), newEndpointLimiter(), nil)
-	t.base.hasAccounts = t.hasFamilies
 	t.own = http.NewServeMux()
 	t.own.HandleFunc("GET /api/v1/auth/status", t.handleAuthStatus)
 	t.own.HandleFunc("POST /api/v1/auth/setup", requireJSON(t.handleSetup))
 	t.own.HandleFunc("POST /api/v1/auth/login", requireJSON(t.handleLogin))
 	t.own.HandleFunc("POST /api/v1/auth/logout", t.handleLogout)
-	t.own.HandleFunc("GET /api/v1/auth/sso/start", t.base.handleSSOStart)
+	t.own.HandleFunc("GET /api/v1/auth/sso/start", t.handleSSOStart)
 	t.own.HandleFunc("GET /api/v1/auth/sso/callback", t.handleSSOCallback)
 	t.familyRoutes()
 	t.handler = protect(http.HandlerFunc(t.route), cfg.CookieSecure)
@@ -464,7 +463,7 @@ func (t *TenantRouter) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 func (t *TenantRouter) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
 	b := t.base
-	identity, ok := b.ssoCallbackIdentity(w, r)
+	identity, ok := t.ssoCallbackIdentity(w, r)
 	if !ok {
 		return
 	}

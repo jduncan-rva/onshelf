@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -148,43 +147,36 @@ func (s *Server) setSSOAttemptCookie(w http.ResponseWriter, value string, maxAge
 
 // ssoReady rejects SSO requests while SSO is disabled or before the initial
 // local admin account exists.
-func (s *Server) ssoReady(w http.ResponseWriter, r *http.Request) bool {
-	if s.cfg.SSO == nil {
-		s.redirectSSOError(w, r, "disabled", "sso is not enabled")
+func (t *TenantRouter) ssoReady(w http.ResponseWriter, r *http.Request) bool {
+	if t.cfg.SSO == nil {
+		t.base.redirectSSOError(w, r, "disabled", "sso is not enabled")
 		return false
 	}
-	set, err := s.accountsExist(r.Context())
+	set, err := t.hasFamilies(r.Context())
 	if err != nil {
-		s.redirectSSOError(w, r, "failed", "count accounts: %v", err)
+		t.base.redirectSSOError(w, r, "failed", "count accounts: %v", err)
 		return false
 	}
 	if !set {
-		s.redirectSSOError(w, r, "setup_required", "initial local setup must be completed before sso sign-in")
+		t.base.redirectSSOError(w, r, "setup_required", "initial local setup must be completed before sso sign-in")
 		return false
 	}
 	return true
 }
 
-// accountsExist reports whether initial local setup has completed.
-func (s *Server) accountsExist(ctx context.Context) (bool, error) {
-	if s.hasAccounts == nil {
-		return false, errors.New("sso setup gate is not configured")
-	}
-	return s.hasAccounts(ctx)
-}
-
-func (s *Server) handleSSOStart(w http.ResponseWriter, r *http.Request) {
-	if !s.ssoReady(w, r) {
+func (t *TenantRouter) handleSSOStart(w http.ResponseWriter, r *http.Request) {
+	if !t.ssoReady(w, r) {
 		return
 	}
+	b := t.base
 	attempt := ssoAttempt{State: randomURLToken(), PKCEVerifier: randomURLToken(), Nonce: randomURLToken()}
 
-	target, err := s.cfg.SSO.AuthCodeURLContext(r.Context(), attempt.State, attempt.PKCEVerifier, attempt.Nonce)
+	target, err := t.cfg.SSO.AuthCodeURLContext(r.Context(), attempt.State, attempt.PKCEVerifier, attempt.Nonce)
 	if err != nil {
-		s.redirectSSOError(w, r, ssoErrorCode(err), "build authorization url: %v", err)
+		b.redirectSSOError(w, r, ssoErrorCode(err), "build authorization url: %v", err)
 		return
 	}
-	s.setSSOAttemptCookie(w, s.ssoAttempts.seal(attempt), int(ssoAttemptTTL/time.Second))
+	b.setSSOAttemptCookie(w, b.ssoAttempts.seal(attempt), int(ssoAttemptTTL/time.Second))
 	http.Redirect(w, r, target, http.StatusFound)
 }
 
@@ -197,40 +189,41 @@ func (s *Server) finishSSOLogin(w http.ResponseWriter, r *http.Request, u *auth.
 // ssoCallbackIdentity clears the attempt cookie and redeems the callback's
 // single-use attempt for a provider-verified identity. On failure it has
 // already redirected with an error code.
-func (s *Server) ssoCallbackIdentity(w http.ResponseWriter, r *http.Request) (auth.SSOIdentity, bool) {
-	s.setSSOAttemptCookie(w, "", -1)
-	if !s.ssoReady(w, r) {
+func (t *TenantRouter) ssoCallbackIdentity(w http.ResponseWriter, r *http.Request) (auth.SSOIdentity, bool) {
+	b := t.base
+	b.setSSOAttemptCookie(w, "", -1)
+	if !t.ssoReady(w, r) {
 		return auth.SSOIdentity{}, false
 	}
 
 	q := r.URL.Query()
 	cookie, err := r.Cookie(ssoAttemptCookieName)
 	if err != nil {
-		s.redirectSSOError(w, r, "expired", "callback without sso attempt cookie")
+		b.redirectSSOError(w, r, "expired", "callback without sso attempt cookie")
 		return auth.SSOIdentity{}, false
 	}
-	attempt, err := s.ssoAttempts.open(cookie.Value, q.Get("state"))
+	attempt, err := b.ssoAttempts.open(cookie.Value, q.Get("state"))
 	if err != nil {
-		s.redirectSSOError(w, r, "expired", "invalid sso sign-in attempt: %v", err)
+		b.redirectSSOError(w, r, "expired", "invalid sso sign-in attempt: %v", err)
 		return auth.SSOIdentity{}, false
 	}
 	if q.Get("error") != "" {
-		s.redirectSSOError(w, r, "cancelled", "provider did not complete sign-in")
+		b.redirectSSOError(w, r, "cancelled", "provider did not complete sign-in")
 		return auth.SSOIdentity{}, false
 	}
 	code := q.Get("code")
 	if code == "" {
-		s.redirectSSOError(w, r, "expired", "callback missing authorization code")
+		b.redirectSSOError(w, r, "expired", "callback missing authorization code")
 		return auth.SSOIdentity{}, false
 	}
 
-	identity, err := s.cfg.SSO.Exchange(r.Context(), code, attempt.PKCEVerifier, attempt.Nonce)
+	identity, err := t.cfg.SSO.Exchange(r.Context(), code, attempt.PKCEVerifier, attempt.Nonce)
 	if err != nil {
-		s.redirectSSOError(w, r, ssoErrorCode(err), "exchange failed: %v", err)
+		b.redirectSSOError(w, r, ssoErrorCode(err), "exchange failed: %v", err)
 		return auth.SSOIdentity{}, false
 	}
-	if !s.ssoAttempts.spend(attempt) {
-		s.redirectSSOError(w, r, "expired", "sso sign-in attempt already redeemed")
+	if !b.ssoAttempts.spend(attempt) {
+		b.redirectSSOError(w, r, "expired", "sso sign-in attempt already redeemed")
 		return auth.SSOIdentity{}, false
 	}
 	return identity, true

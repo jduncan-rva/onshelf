@@ -1246,3 +1246,50 @@ func TestSSOCallbackTenantRouting(t *testing.T) {
 		t.Fatalf("family dirs = %v", dirs)
 	}
 }
+
+func TestSSOControlRegistryErrorRedirects(t *testing.T) {
+	t.Parallel()
+	e := newSSOEnv(t, true, auth.SSOPolicy{AllowEmailLinking: true})
+	e.setupAdmin()
+	s := e.start()
+
+	if err := e.control.Close(); err != nil {
+		t.Fatalf("close control: %v", err)
+	}
+
+	wantFailed := func(rec *httptest.ResponseRecorder, name string) {
+		t.Helper()
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("%s = %d, want %d: %s", name, rec.Code, http.StatusSeeOther, rec.Body.String())
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("%s Cache-Control = %q, want no-store", name, got)
+		}
+		if got := rec.Header().Get("Location"); got != "/?sso_error=failed" {
+			t.Fatalf("%s Location = %q, want /?sso_error=failed", name, got)
+		}
+		if c := findCookie(rec, auth.SessionCookieName); c != nil {
+			t.Fatalf("%s set a session cookie: %+v", name, c)
+		}
+	}
+
+	wantFailed(e.do("GET", "/api/v1/auth/sso/start", "", nil), "start")
+
+	cb := e.callback(url.Values{"state": {s.state}, "code": {s.code}}, s.cookie)
+	wantFailed(cb, "callback")
+	if c := findCookie(cb, ssoAttemptCookieName); c == nil || c.MaxAge >= 0 {
+		t.Fatalf("callback did not clear sso attempt cookie: %+v", c)
+	}
+	if e.idp.tokenCallCount() != 0 {
+		t.Fatalf("token endpoint calls = %d, want 0", e.idp.tokenCallCount())
+	}
+
+	logs := e.logs.String()
+	const wantAudit = `"event":"auth.sso_login","outcome":"failure"`
+	if got := strings.Count(logs, wantAudit); got != 2 {
+		t.Fatalf("failure audit entries = %d, want 2:\n%s", got, logs)
+	}
+	if got := strings.Count(logs, `"reason":"failed"`); got != 2 {
+		t.Fatalf("failed reason audit entries = %d, want 2:\n%s", got, logs)
+	}
+}
