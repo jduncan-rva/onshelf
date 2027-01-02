@@ -7,7 +7,6 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
-	"strings"
 	"sync"
 	"time"
 
@@ -22,7 +21,7 @@ const (
 )
 
 // QueryReranker reranks search candidates with the household reranker
-// settings, caching scores briefly by model, normalized query, and the ordered
+// settings, caching scores briefly by model, exact query text, and the ordered
 // candidates (ids and passage text) so paging never re-calls the provider. It
 // implements library.Reranker and library.RerankAvailability.
 type QueryReranker struct {
@@ -127,7 +126,7 @@ func rerankCacheKey(familyID string, cfg RerankerConfig, query string, cands []l
 	field(cfg.BaseURL)
 	field(cfg.ModelID)
 	field(cfg.apiKey)
-	field(strings.ToLower(strings.Join(strings.Fields(query), " ")))
+	field(query)
 	for _, c := range cands {
 		field(c.WorkID)
 		field(c.Text)
