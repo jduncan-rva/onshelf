@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -167,6 +168,9 @@ func formatPositionLabel(pos *float64) string {
 	v := *pos
 	if v == 0 {
 		return "0"
+	}
+	if math.Trunc(v) == v {
+		return strconv.FormatFloat(v, 'f', 0, 64)
 	}
 	return strconv.FormatFloat(v, 'f', -1, 64)
 }

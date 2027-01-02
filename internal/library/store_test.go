@@ -23,6 +23,7 @@ func TestFormatPositionLabel(t *testing.T) {
 		{name: "positive fraction", pos: ptr(1.5), want: "1.5"},
 		{name: "quarter fraction", pos: ptr(2.25), want: "2.25"},
 		{name: "negative fraction", pos: ptr(-0.5), want: "-0.5"},
+		{name: "exact large int64", pos: ptr(1000000000000000128), want: "1000000000000000128"},
 		{name: "large positive", pos: ptr(1e20), want: "100000000000000000000"},
 		{name: "large negative", pos: ptr(-1e20), want: "-100000000000000000000"},
 		{name: "positive infinity", pos: ptr(math.Inf(1)), want: "+Inf"},
