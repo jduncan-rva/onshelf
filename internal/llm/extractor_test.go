@@ -265,15 +265,22 @@ func runExtractionPersistenceAbortCase(t *testing.T, disabled bool, respond func
 		t.Fatal(err)
 	}
 	impCalls := 0
+	tagCalls := 0
 	srv, _ := mockLLM(t, func(_ int, body map[string]any, w http.ResponseWriter) {
 		rf, _ := body["response_format"].(map[string]any)
 		js, _ := rf["json_schema"].(map[string]any)
 		if js["name"] == "work_index_tags" {
+			tagCalls++
 			reply(w, `{"tags":["literary fiction"]}`)
 			return
 		}
 		impCalls++
 		respond(w)
+	})
+	authorityCalls := 0
+	settings.SetProviderAuthority(func(context.Context) (bool, error) {
+		authorityCalls++
+		return true, nil
 	})
 	if _, err := settings.Save(ctx, Update{Enabled: true, BaseURL: srv.URL + "/v1", ModelID: "m"}); err != nil {
 		t.Fatal(err)
@@ -297,6 +304,19 @@ func runExtractionPersistenceAbortCase(t *testing.T, disabled bool, respond func
 	if err != nil || len(jobs) != 2 {
 		t.Fatalf("pending extractions = %d, err = %v", len(jobs), err)
 	}
+	wantTagStatus := "pending"
+	if disabled {
+		wantTagStatus = "failed"
+	}
+	for _, job := range jobs {
+		var status string
+		if err := conn.QueryRowContext(ctx, `SELECT index_tags_status FROM works WHERE id = ?`, job.WorkID).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		if status != "pending" {
+			t.Fatalf("work %s seeded index_tags_status = %q, want pending", job.WorkID, status)
+		}
+	}
 	if _, err := conn.ExecContext(ctx, `
 		CREATE TRIGGER fail_extraction_update BEFORE UPDATE ON impression_extractions
 		WHEN NEW.work_id = '`+jobs[0].WorkID+`'
@@ -311,6 +331,12 @@ func runExtractionPersistenceAbortCase(t *testing.T, disabled bool, respond func
 	if impCalls != wantLLM {
 		t.Fatalf("impression llm calls = %d, want %d", impCalls, wantLLM)
 	}
+	if tagCalls != 0 {
+		t.Fatalf("tag llm calls = %d, want 0", tagCalls)
+	}
+	if authorityCalls != 1 {
+		t.Fatalf("authority calls = %d, want 1 (tag indexing skipped after extraction abort)", authorityCalls)
+	}
 	for _, job := range jobs {
 		d, err := lib.GetWork(ctx, user.ID, job.WorkID)
 		if err != nil {
@@ -321,6 +347,9 @@ func runExtractionPersistenceAbortCase(t *testing.T, disabled bool, respond func
 		}
 		if d.UserBook.Impression != nil {
 			t.Fatalf("work %s impression = %+v, want nil", job.WorkID, d.UserBook.Impression)
+		}
+		if d.IndexTagsStatus != wantTagStatus {
+			t.Fatalf("work %s index tags status = %q, want %q", job.WorkID, d.IndexTagsStatus, wantTagStatus)
 		}
 	}
 }
@@ -382,10 +411,17 @@ func (f extractionFixture) detail(t *testing.T) *library.WorkDetail {
 func TestExtractorAbortsOnProviderAuthorityError(t *testing.T) {
 	t.Parallel()
 	f := newExtractionFixture(t, func(w http.ResponseWriter) { reply(w, validImpressionReply) })
-	f.settings.SetProviderAuthority(func(context.Context) (bool, error) { return false, errors.New("authority down") })
+	authorityCalls := 0
+	f.settings.SetProviderAuthority(func(context.Context) (bool, error) {
+		authorityCalls++
+		return false, errors.New("authority down")
+	})
 
 	NewExtractor(f.lib, f.settings).RunOnce(context.Background())
 
+	if authorityCalls != 1 {
+		t.Fatalf("authority calls = %d, want 1 (tag indexing skipped after authority error)", authorityCalls)
+	}
 	if n := len(*f.calls); n != 0 {
 		t.Fatalf("llm calls = %d, want 0", n)
 	}
@@ -395,6 +431,26 @@ func TestExtractorAbortsOnProviderAuthorityError(t *testing.T) {
 	}
 	if d.IndexTagsStatus != "pending" {
 		t.Fatalf("index tags status %q, want pending", d.IndexTagsStatus)
+	}
+}
+
+func TestExtractorAbortsOnListPendingError(t *testing.T) {
+	t.Parallel()
+	settings, conn, dir := newTestStore(t)
+	lib := library.NewStore(conn, filepath.Join(dir, "covers"))
+	authorityCalls := 0
+	settings.SetProviderAuthority(func(context.Context) (bool, error) {
+		authorityCalls++
+		return true, nil
+	})
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	NewExtractor(lib, settings).RunOnce(context.Background())
+
+	if authorityCalls != 0 {
+		t.Fatalf("authority calls = %d, want 0 (tag indexing skipped after list pending error)", authorityCalls)
 	}
 }
 
