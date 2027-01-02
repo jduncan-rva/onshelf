@@ -113,9 +113,23 @@ func effectiveSort(f ListFilter, m searchMatch) string {
 }
 
 // rerankStage reranks the pre-rerank order (the fused list, else the lexical
-// or typo-fallback ranking) and records the outcome on res. It returns nil
-// when there is nothing to rank, leaving the plain lexical listing.
+// or typo-fallback ranking) and records the outcome on res. When rr implements
+// RerankAvailability and reports ErrRerankOff, it returns ranked unchanged so
+// lexical searches stay on the paginated lexical path. It returns nil when
+// there is nothing to rank, leaving the plain lexical listing.
 func (s *Store) rerankStage(ctx context.Context, userID string, f ListFilter, m searchMatch, ranked []string, rr Reranker, res *SearchResult) ([]string, error) {
+	if probe, ok := rr.(RerankAvailability); ok {
+		err := probe.CheckRerank(ctx)
+		switch {
+		case ctx.Err() != nil:
+			return nil, ctx.Err()
+		case errors.Is(err, ErrRerankOff):
+			return ranked, nil
+		case err != nil:
+			res.degrade(rerankUnavailableWarning(err))
+			return ranked, nil
+		}
+	}
 	if ranked == nil {
 		lexical, err := s.lexicalRanking(ctx, userID, f, m)
 		if err != nil || len(lexical) == 0 {

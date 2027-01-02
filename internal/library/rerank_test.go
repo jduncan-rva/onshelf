@@ -197,3 +197,107 @@ func TestSearchWorksRerankPoolBound(t *testing.T) {
 		}
 	}
 }
+
+type probingReranker struct {
+	fakeReranker
+	probeErr   error
+	probeCalls int
+}
+
+func (p *probingReranker) CheckRerank(context.Context) error {
+	p.probeCalls++
+	return p.probeErr
+}
+
+func TestSearchWorksSkipsRankingWhenProbeOff(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, user := catalogFixture(t)
+	var jobs []EmbeddingJob
+	var vecs [][]float32
+	for i := range 5 {
+		w, err := store.CreateWork(ctx, user, CreateWorkInput{Title: fmt.Sprintf("Chronicle %02d", i), Owned: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		jobs = append(jobs, EmbeddingJob{WorkID: w.ID, ContentHash: "h"})
+		vecs = append(vecs, []float32{0, 1, 0})
+	}
+	if err := store.SaveWorkEmbeddings(ctx, "m", jobs, vecs); err != nil {
+		t.Fatal(err)
+	}
+	titles := func(res SearchResult) []string {
+		out := make([]string, len(res.Works))
+		for i, w := range res.Works {
+			out[i] = w.Title
+		}
+		return out
+	}
+
+	off := &probingReranker{probeErr: ErrRerankOff}
+	var gotTitles []string
+	var wantTitles []string
+	for _, offset := range []int{0, 2, 4} {
+		f := ListFilter{Query: "chronicle", Limit: 2, Offset: offset}
+		want, err := store.SearchWorks(ctx, user, f, SearchProviders{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.SearchWorks(ctx, user, f, SearchProviders{Reranker: off})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Reranked || got.SearchMode != SearchModeLexical || got.SearchWarning != "" || got.Total != 5 || !slices.Equal(titles(got), titles(want)) {
+			t.Fatalf("offset %d: got=%+v want=%+v", offset, got, want)
+		}
+		gotTitles = append(gotTitles, titles(got)...)
+		wantTitles = append(wantTitles, titles(want)...)
+	}
+	if off.probeCalls != 3 || off.calls != 0 || len(off.seen) != 0 {
+		t.Fatalf("probe=%d rerank=%d seen=%d", off.probeCalls, off.calls, len(off.seen))
+	}
+	if !slices.Equal(gotTitles, wantTitles) {
+		t.Fatalf("pages = %v, want %v", gotTitles, wantTitles)
+	}
+
+	// rerankStage must return nil when off so searchWorks stays on lexicalWorks.
+	f := ListFilter{Query: "chronicle", Sort: "relevance", Limit: 2}
+	stageRes := SearchResult{SearchMode: SearchModeLexical}
+	stageIDs, err := store.rerankStage(ctx, user, f, newSearchMatch(user, f.Query), nil, off, &stageRes)
+	if err != nil || stageIDs != nil || stageRes.Reranked || stageRes.SearchWarning != "" {
+		t.Fatalf("rerankStage off = ids=%v res=%+v err=%v", stageIDs, stageRes, err)
+	}
+
+	// Hybrid ordering stays intact when the reranker probe reports off.
+	emb := &fakeQueryEmbedder{vec: []float32{0, 1, 0}}
+	wantHybrid, err := store.SearchWorks(ctx, user, ListFilter{Query: "chronicle"}, SearchProviders{Embedder: emb})
+	if err != nil {
+		t.Fatal(err)
+	}
+	offHybrid := &probingReranker{probeErr: ErrRerankOff}
+	gotHybrid, err := store.SearchWorks(ctx, user, ListFilter{Query: "chronicle"}, SearchProviders{Embedder: emb, Reranker: offHybrid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotHybrid.SearchMode != SearchModeHybrid || gotHybrid.Reranked || gotHybrid.SearchWarning != "" || !slices.Equal(titles(gotHybrid), titles(wantHybrid)) {
+		t.Fatalf("hybrid off = %+v", gotHybrid)
+	}
+	if offHybrid.calls != 0 || len(offHybrid.seen) != 0 {
+		t.Fatalf("hybrid off called reranker: calls=%d seen=%d", offHybrid.calls, len(offHybrid.seen))
+	}
+
+	// Non-off probe errors degrade without invoking Rerank; canceled context propagates.
+	broken := &probingReranker{probeErr: errors.New("reranker settings could not be loaded")}
+	degraded, err := store.SearchWorks(ctx, user, ListFilter{Query: "chronicle", Limit: 2}, SearchProviders{Reranker: broken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if degraded.Reranked || degraded.SearchMode != SearchModeDegraded || !strings.Contains(degraded.SearchWarning, "settings could not be loaded") || broken.calls != 0 {
+		t.Fatalf("broken probe = %+v calls=%d", degraded, broken.calls)
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := store.SearchWorks(cctx, user, ListFilter{Query: "chronicle"}, SearchProviders{Reranker: off}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled probe = %v", err)
+	}
+}

@@ -69,12 +69,18 @@ func TestQueryRerankerCacheAndFailures(t *testing.T) {
 	q.cache.now = func() time.Time { return now }
 	cands := []library.RerankCandidate{{WorkID: "a", Text: "Title: A"}, {WorkID: "b", Text: "Title: B"}}
 
+	if err := q.CheckRerank(ctx); !errors.Is(err, library.ErrRerankOff) || calls.Load() != 0 {
+		t.Fatalf("unsaved probe: err=%v calls=%d", err, calls.Load())
+	}
 	if _, err := q.Rerank(ctx, "space", cands); !errors.Is(err, library.ErrRerankOff) || calls.Load() != 0 {
 		t.Fatalf("unsaved settings: err=%v calls=%d", err, calls.Load())
 	}
 	const secret = "sk-rerank-secret"
 	if _, err := store.Save(ctx, RerankerUpdate{Enabled: true, BaseURL: srv.URL + "/v1", ModelID: "qwen3-reranker", APIKey: ptr(secret)}); err != nil {
 		t.Fatal(err)
+	}
+	if err := q.CheckRerank(ctx); err != nil || calls.Load() != 0 {
+		t.Fatalf("enabled probe: err=%v calls=%d", err, calls.Load())
 	}
 	scores, err := q.Rerank(ctx, "Space  Opera", cands)
 	if err != nil || !slices.Equal(scores, []float64{0, 1}) {
@@ -103,12 +109,26 @@ func TestQueryRerankerCacheAndFailures(t *testing.T) {
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	cancel()
+	if err := q.CheckRerank(cctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled probe = %v", err)
+	}
 	if _, err := q.Rerank(cctx, "canceled", cands); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled = %v", err)
 	}
 
+	foreign, err := NewFamilyRerankerStore(conn, fixtureFamilyID, otherMasterKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := NewCachedQueryReranker(foreign, "test-family", NewRerankCache()).CheckRerank(ctx); !errors.Is(err, ErrRerankerDecrypt) {
+		t.Fatalf("decrypt probe = %v, want ErrRerankerDecrypt", err)
+	}
+
 	if _, err := store.Save(ctx, RerankerUpdate{Enabled: false, BaseURL: srv.URL + "/v1", ModelID: "qwen3-reranker"}); err != nil {
 		t.Fatal(err)
+	}
+	if err := q.CheckRerank(ctx); !errors.Is(err, library.ErrRerankOff) {
+		t.Fatalf("disabled probe = %v", err)
 	}
 	if _, err := q.Rerank(ctx, "space opera", cands); !errors.Is(err, library.ErrRerankOff) {
 		t.Fatalf("disabled = %v", err)
