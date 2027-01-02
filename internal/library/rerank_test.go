@@ -17,11 +17,15 @@ type fakeReranker struct {
 	err     error
 	calls   int
 	seen    []RerankCandidate
+	onCall  func()
 }
 
 func (f *fakeReranker) Rerank(ctx context.Context, _ string, cands []RerankCandidate) ([]float64, error) {
 	f.calls++
 	f.seen = append(f.seen, cands...)
+	if f.onCall != nil {
+		f.onCall()
+	}
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -159,9 +163,14 @@ func TestSearchWorksRerank(t *testing.T) {
 		t.Fatalf("combined warning = %q", res.SearchWarning)
 	}
 	cctx, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, err := store.SearchWorks(cctx, user, dragon, SearchProviders{Reranker: &fakeReranker{}}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled = %v", err)
+	t.Cleanup(cancel)
+	canceledReranker := &fakeReranker{
+		err:    errors.New("reranker server timed out after 5s"),
+		onCall: cancel,
+	}
+	got, err := store.SearchWorks(cctx, user, dragon, SearchProviders{Reranker: canceledReranker})
+	if canceledReranker.calls != 1 || len(canceledReranker.seen) < 2 || !errors.Is(err, context.Canceled) || len(got.Works) != 0 || got.Total != 0 || got.SearchWarning != "" {
+		t.Fatalf("canceled rerank = calls=%d seen=%d err=%v res=%+v", canceledReranker.calls, len(canceledReranker.seen), err, got)
 	}
 	if _, total, err := store.ListWorks(ctx, user, dragon); err != nil || total != 4 {
 		t.Fatalf("ListWorks = %d %v", total, err)
@@ -202,10 +211,14 @@ type probingReranker struct {
 	fakeReranker
 	probeErr   error
 	probeCalls int
+	onProbe    func()
 }
 
 func (p *probingReranker) CheckRerank(context.Context) error {
 	p.probeCalls++
+	if p.onProbe != nil {
+		p.onProbe()
+	}
 	return p.probeErr
 }
 
@@ -296,8 +309,13 @@ func TestSearchWorksSkipsRankingWhenProbeOff(t *testing.T) {
 		t.Fatalf("broken probe = %+v calls=%d", degraded, broken.calls)
 	}
 	cctx, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, err := store.SearchWorks(cctx, user, ListFilter{Query: "chronicle"}, SearchProviders{Reranker: off}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled probe = %v", err)
+	t.Cleanup(cancel)
+	canceledProbe := &probingReranker{
+		probeErr: ErrRerankOff,
+		onProbe:  cancel,
+	}
+	got, err := store.SearchWorks(cctx, user, ListFilter{Query: "chronicle"}, SearchProviders{Reranker: canceledProbe})
+	if canceledProbe.probeCalls != 1 || canceledProbe.calls != 0 || !errors.Is(err, context.Canceled) || len(got.Works) != 0 || got.Total != 0 || got.SearchWarning != "" {
+		t.Fatalf("canceled probe = probe=%d rerank=%d err=%v res=%+v", canceledProbe.probeCalls, canceledProbe.calls, err, got)
 	}
 }
