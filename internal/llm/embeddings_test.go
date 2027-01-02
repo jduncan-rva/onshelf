@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestEmbeddingSpaceID(t *testing.T) {
@@ -129,6 +131,15 @@ func TestEmbeddingClientRedactedFailures(t *testing.T) {
 		{"malformed", func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte("<html>" + secret))
 		}, KindBadResponse},
+		{"negative index", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"debug":"`+secret+`","data":[{"index":-1,"embedding":[1,0]},{"index":0,"embedding":[0,1]}]}`)
+		}, KindBadResponse},
+		{"out-of-range index", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"debug":"`+secret+`","data":[{"index":0,"embedding":[1,0]},{"index":2,"embedding":[0,1]}]}`)
+		}, KindBadResponse},
+		{"duplicate index", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"debug":"`+secret+`","data":[{"index":0,"embedding":[1,0]},{"index":0,"embedding":[0,1]}]}`)
+		}, KindBadResponse},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -213,6 +224,85 @@ func TestEmbeddingClientOversizedResponse(t *testing.T) {
 		t.Fatalf("oversized reply returned vectors: %v", vecs)
 	}
 	for _, leak := range []string{secret, sentinel} {
+		if strings.Contains(err.Error(), leak) {
+			t.Fatalf("error leaked %q: %v", leak, err)
+		}
+	}
+}
+
+func TestPostProviderJSONClientTimeout(t *testing.T) {
+	t.Parallel()
+	const secret = "sk-embed-timeout-secret"
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+
+	const timeout = 25 * time.Millisecond
+	ctx := context.Background()
+	cfg := ProviderConfig{BaseURL: srv.URL, ModelID: "m", apiKey: secret}
+	call := providerCall{noun: "embedding", path: "/embeddings", timeout: timeout, maxBytes: maxEmbeddingResponse}
+
+	raw, err := postProviderJSON(ctx, noRedirectClient(timeout), cfg, call, map[string]any{"model": "m", "input": []string{"a"}})
+	if ctx.Err() != nil {
+		t.Fatalf("caller context unexpectedly canceled: %v", ctx.Err())
+	}
+	if raw != nil {
+		t.Fatalf("timeout returned body: %q", raw)
+	}
+	e, ok := errors.AsType[*Error](err)
+	if !ok || e.Kind != KindUnreachable {
+		t.Fatalf("err = %v, want KindUnreachable *Error", err)
+	}
+	if !strings.Contains(e.Message, "timed out") {
+		t.Fatalf("err message = %q, want timeout classification", e.Message)
+	}
+	for _, leak := range []string{secret, srv.URL, "Client.Timeout", "context deadline"} {
+		if strings.Contains(err.Error(), leak) {
+			t.Fatalf("error leaked %q: %v", leak, err)
+		}
+	}
+}
+
+func TestPostProviderJSONBodyInterrupted(t *testing.T) {
+	t.Parallel()
+	const secret = "sk-embed-drop-secret"
+	const sentinel = "PARTIAL-BODY-SENTINEL"
+	partial := `{"debug":"` + sentinel + `","secret":"` + secret + `","data":[`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("response writer does not support hijacking")
+			return
+		}
+		conn, buf, err := hj.Hijack()
+		if err != nil {
+			t.Errorf("hijack connection: %v", err)
+			return
+		}
+		_, _ = fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(partial)+1024, partial)
+		_ = buf.Flush()
+		_ = conn.Close()
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := ProviderConfig{BaseURL: srv.URL, ModelID: "m", apiKey: secret}
+	call := providerCall{noun: "embedding", path: "/embeddings", timeout: 5 * time.Second, maxBytes: maxEmbeddingResponse}
+
+	raw, err := postProviderJSON(context.Background(), noRedirectClient(5*time.Second), cfg, call, map[string]any{"model": "m", "input": []string{"a"}})
+	if raw != nil {
+		t.Fatalf("interrupted body returned bytes: %q", raw)
+	}
+	e, ok := errors.AsType[*Error](err)
+	if !ok || e.Kind != KindUnreachable {
+		t.Fatalf("err = %v, want KindUnreachable *Error", err)
+	}
+	for _, leak := range []string{secret, sentinel, srv.URL, "unexpected EOF", partial} {
 		if strings.Contains(err.Error(), leak) {
 			t.Fatalf("error leaked %q: %v", leak, err)
 		}
