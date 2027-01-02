@@ -481,6 +481,11 @@ func replyHardcoverPageCountCase(t *testing.T, w http.ResponseWriter, req hcGrap
 	switch {
 	case strings.HasPrefix(req.Query, "query SeriesBibliography"):
 		_, _ = w.Write([]byte(`{"data":{"series":[]}}`))
+	case strings.Contains(req.Query, "authors(where:"):
+		if req.Variables["name"] != "Frank Herbert" {
+			t.Errorf("author name = %v, want Frank Herbert", req.Variables["name"])
+		}
+		_, _ = w.Write([]byte(`{"data":{"authors":[]}}`))
 	case strings.Contains(req.Query, "editions(where: {asin:"):
 		if asin == "" {
 			t.Errorf("unexpected ASIN query for title-only case: %s", req.Query)

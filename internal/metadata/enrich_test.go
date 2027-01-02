@@ -67,6 +67,8 @@ func olServer(t *testing.T, routes map[string]string) (*Resolver, *[]string) {
 	res := NewResolver(Config{
 		OpenLibraryBase: srv.URL,
 		GoogleBooksBase: srv.URL,
+		WikidataBase:    srv.URL,
+		WikipediaBase:   srv.URL,
 		CoversDir:       filepath.Join(t.TempDir(), "covers"),
 		HTTPClient:      srv.Client(),
 	})
@@ -998,6 +1000,7 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 		})
 		var sawTitleQuery atomic.Bool
 		var seriesHits atomic.Int32
+		var authorHits atomic.Int32
 		srv, hits := newHardcoverTestServer(t, token, func(t *testing.T, w http.ResponseWriter, _ *http.Request, req hcGraphQLReq) {
 			w.Header().Set("Content-Type", "application/json")
 			switch {
@@ -1007,6 +1010,12 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 					t.Errorf("series name = %v, want Dune", req.Variables["name"])
 				}
 				_, _ = w.Write([]byte(`{"data":{"series":[]}}`))
+			case strings.Contains(req.Query, "authors(where:"):
+				authorHits.Add(1)
+				if req.Variables["name"] != "Frank Herbert" {
+					t.Errorf("author name = %v, want Frank Herbert", req.Variables["name"])
+				}
+				_, _ = w.Write([]byte(`{"data":{"authors":[]}}`))
 			case strings.Contains(req.Query, "isbn_13"):
 				_, _ = w.Write([]byte(`{"data":{"editions":[]}}`))
 			case strings.Contains(req.Query, "books(where: {title:"):
@@ -1028,8 +1037,11 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 		}
 		e.RunOnce(context.Background())
 
-		if !sawTitleQuery.Load() || hits.Load()-seriesHits.Load() != 2 {
-			t.Fatalf("sawTitleQuery=%v work hits=%d, want true and 2 (ISBN miss + title fallback)", sawTitleQuery.Load(), hits.Load()-seriesHits.Load())
+		if workHits := hits.Load() - seriesHits.Load() - authorHits.Load(); !sawTitleQuery.Load() || workHits != 2 {
+			t.Fatalf("sawTitleQuery=%v work hits=%d, want true and 2 (ISBN miss + title fallback)", sawTitleQuery.Load(), workHits)
+		}
+		if authorHits.Load() != 1 {
+			t.Fatalf("author hits = %d, want 1", authorHits.Load())
 		}
 		if seriesHits.Load() != 1 {
 			t.Fatalf("series hits = %d, want 1", seriesHits.Load())
@@ -1055,7 +1067,9 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 			"/search.json": `{"docs":[]}`,
 		})
 		var seriesHits atomic.Int32
+		var authorHits atomic.Int32
 		srv, hits := newHardcoverTestServer(t, token, func(t *testing.T, w http.ResponseWriter, _ *http.Request, req hcGraphQLReq) {
+			w.Header().Set("Content-Type", "application/json")
 			if strings.HasPrefix(req.Query, "query SeriesBibliography") {
 				seriesHits.Add(1)
 				if req.Variables["name"] != "Foundation" {
@@ -1064,10 +1078,17 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 				_, _ = w.Write([]byte(`{"data":{"series":[]}}`))
 				return
 			}
+			if strings.Contains(req.Query, "authors(where:") {
+				authorHits.Add(1)
+				if req.Variables["name"] != "Isaac Asimov" {
+					t.Errorf("author name = %v, want Isaac Asimov", req.Variables["name"])
+				}
+				_, _ = w.Write([]byte(`{"data":{"authors":[]}}`))
+				return
+			}
 			if !strings.Contains(req.Query, "editions(where: {asin:") || req.Variables["asin"] != "B00123456X" {
 				t.Errorf("unexpected query=%s vars=%v", req.Query, req.Variables)
 			}
-			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"data":{"editions":[{"book":{"id":77,"title":"Foundation","book_series":[{"position":1,"series":{"name":"Foundation"}}],"contributions":[{"author":{"name":"Isaac Asimov"}}]}}]}}`))
 		})
 		e.resolver.cfg.HardcoverURL = srv.URL
@@ -1085,8 +1106,11 @@ func TestEnricherHardcoverFallback(t *testing.T) {
 		}
 		e.RunOnce(context.Background())
 
-		if workHits := hits.Load() - seriesHits.Load(); workHits != 1 {
+		if workHits := hits.Load() - seriesHits.Load() - authorHits.Load(); workHits != 1 {
 			t.Fatalf("hardcover work hits = %d, want 1", workHits)
+		}
+		if authorHits.Load() != 1 {
+			t.Fatalf("author hits = %d, want 1", authorHits.Load())
 		}
 		if seriesHits.Load() != 1 {
 			t.Fatalf("series hits = %d, want 1", seriesHits.Load())
